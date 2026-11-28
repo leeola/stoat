@@ -82,7 +82,7 @@ pub(crate) fn palette_index(color: Color) -> Option<u8> {
 }
 
 /// Mix `percent` of `toward` into `color`.
-pub(crate) fn blend(color: [u8; 3], toward: [u8; 3], percent: u16) -> [u8; 3] {
+pub fn blend(color: [u8; 3], toward: [u8; 3], percent: u16) -> [u8; 3] {
     let mix = |a: u8, b: u8| {
         let a = u16::from(a) * (100 - percent);
         let b = u16::from(b) * percent;

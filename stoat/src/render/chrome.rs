@@ -126,11 +126,11 @@ const PREVIEW_ISLAND_EDGES: [Edge; 4] = [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM,
 /// The colors of a modal plate, as [`plate_colors`] resolves them for the
 /// theme.
 #[derive(Clone, Copy)]
-pub(crate) struct PlateColors {
+pub struct PlateColors {
     /// The window ground, which fills the plate.
-    pub(crate) ground: [u8; 3],
+    pub ground: [u8; 3],
     /// The editor surface, which fills the plate's Islands.
-    pub(crate) surface: [u8; 3],
+    pub surface: [u8; 3],
 }
 
 /// Where a plate's last Island and the key line and the bottom of the plate
@@ -457,7 +457,7 @@ fn modal_frame_inner(
 /// whose terminal reads `nudge` frames. The theme must give the window ground
 /// and the editor surface in RGB. The plate fills with the ground, and the
 /// boards draw a plate's body panes as Islands on the editor surface.
-pub(crate) fn plate_colors(theme: &Theme, scene: &ApcScene) -> Option<PlateColors> {
+pub fn plate_colors(theme: &Theme, scene: &ApcScene) -> Option<PlateColors> {
     if !(scene.live() && scene.nudges()) {
         return None;
     }

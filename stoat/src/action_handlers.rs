@@ -1,6 +1,6 @@
 mod agent;
 pub mod amend;
-pub(crate) mod blame;
+pub mod blame;
 pub mod code_search;
 mod comment_reflow;
 pub mod commits;
@@ -65,7 +65,7 @@ use crate::{
     pane::{Axis, Direction, DockSide, FocusTarget, View},
     workspace::diff::WorktreeBase,
 };
-pub(crate) use commits::{pump_commits, respawn_commits_panes};
+pub use commits::{pump_commits, respawn_commits_panes};
 pub(crate) use file_finder::close_file_finder;
 pub use file_finder::{file_finder_move_selection, sync_file_finder_preview};
 pub(crate) use palette::{

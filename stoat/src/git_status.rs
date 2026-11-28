@@ -32,12 +32,12 @@ const NEXT_SHOWN: usize = 4;
 
 /// What the git status panel shows of a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GitStatusModel {
+pub struct GitStatusModel {
     /// The repository's working tree, which every row's path lies under, and
     /// which the panel names the rows' paths relative to.
     pub(crate) root: PathBuf,
     /// The branch HEAD is attached to, or `None` when HEAD is detached.
-    pub(crate) branch: Option<String>,
+    pub branch: Option<String>,
     pub(crate) divergence: Divergence,
     /// The branch the divergence measures against, as the right end of the
     /// header names it.
@@ -45,10 +45,10 @@ pub(crate) struct GitStatusModel {
     /// That is the upstream, such as `origin/main`, or `vs main` for a branch
     /// with no upstream. Empty when there is nothing to measure against.
     pub(crate) upstream: String,
-    pub(crate) op: Option<OpBanner>,
+    pub op: Option<OpBanner>,
     /// The sections that hold a file, in the order conflicted, staged,
     /// unstaged, untracked. Empty for a clean working tree.
-    pub(crate) sections: Vec<Section>,
+    pub sections: Vec<Section>,
 }
 
 /// How the header measures HEAD against the branch it follows.
@@ -75,7 +75,7 @@ pub(crate) enum Divergence {
 
 /// The banner that names a merge or a rebase in progress.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OpBanner {
+pub struct OpBanner {
     pub(crate) kind: OpKind,
     /// What the operation joins or where it stands, such as `feature → main`
     /// or `3/7 · 3e9f0aa`.
@@ -96,16 +96,16 @@ pub(crate) enum OpKind {
 
 /// One section of changed files, such as the staged ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Section {
-    pub(crate) kind: SectionKind,
+pub struct Section {
+    pub kind: SectionKind,
     /// The section's files in path order. Never empty, since an empty section
     /// is left out.
-    pub(crate) rows: Vec<FileRow>,
+    pub rows: Vec<FileRow>,
 }
 
 /// The four sections git status sorts a changed file into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SectionKind {
+pub enum SectionKind {
     Conflicted,
     Staged,
     Unstaged,
@@ -114,9 +114,9 @@ pub(crate) enum SectionKind {
 
 /// One changed file in a section.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FileRow {
+pub struct FileRow {
     /// Absolute path, which the panel's keys act on.
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
     pub(crate) kind: RowKind,
     pub(crate) note: Note,
     /// Whether the row lists a file that a rebase's conflict pause holds,
@@ -192,7 +192,7 @@ pub(crate) struct RebaseProgress {
 pub struct GitStatusPanel {
     /// The model the last read produced, or `None` until the first read
     /// lands.
-    pub(crate) model: Option<GitStatusModel>,
+    pub model: Option<GitStatusModel>,
     /// The selected row, as an index into [`Self::rows`].
     pub selected: usize,
     /// The first row the body shows, as an index into [`Self::rows`], which

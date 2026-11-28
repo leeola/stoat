@@ -783,7 +783,7 @@ pub const PREVIEW_WHEEL_ROWS: usize = 3;
 /// shorter preview when the modal itself is short. Dragging the separator to the
 /// modal's bottom edge should leave a diff still worth looking at instead of a
 /// sliver.
-pub(crate) const MIN_PREVIEW_ROWS: u16 = 3;
+pub const MIN_PREVIEW_ROWS: u16 = 3;
 
 /// The logical px of ground above and below a status row's cell row inside
 /// its band.
@@ -1190,10 +1190,10 @@ pub struct Stoat {
     /// claims it.
     pub job_submit: bool,
     /// The Commit Preview, or `None` while it is closed.
-    pub(crate) commit_preview: Option<CommitPreview>,
+    pub commit_preview: Option<CommitPreview>,
     /// The confirm that asks before a blame checkout stashes the working
     /// tree's changes, or `None` while it is closed.
-    pub(crate) checkout_confirm: Option<CheckoutConfirm>,
+    pub checkout_confirm: Option<CheckoutConfirm>,
     /// Confirmation modal shown when [`stoat_action::QuitAll`] fires
     /// with at least one dirty buffer in any workspace. `Some` while
     /// the user is being prompted to discard or cancel; cleared on
@@ -1554,7 +1554,7 @@ pub struct Stoat {
     pub(crate) last_blame_rest: Option<action_handlers::blame::RestKey>,
     /// The read of a blamed file at its commit's parent, which `BlameParent`
     /// arms and [`action_handlers::blame::pump_blame_parent`] polls.
-    pub(crate) pending_blame_parent: Pending<action_handlers::blame::ParentLanding>,
+    pub pending_blame_parent: Pending<action_handlers::blame::ParentLanding>,
     /// Last diagnostic `result_id` the server returned per buffer, sent as
     /// `previous_result_id` on the next pull so the server may answer Unchanged.
     pub pull_diagnostic_result_ids: std::collections::HashMap<BufferId, String>,
@@ -4443,7 +4443,7 @@ impl Stoat {
     ///
     /// The banner shows while the active workspace's review walk is one that a
     /// blame checkout opened. Every other walk shows no banner.
-    pub(crate) fn banner_shown(&self) -> bool {
+    pub fn banner_shown(&self) -> bool {
         matches!(
             self.active_workspace().review_walk,
             Some(ReviewWalk {

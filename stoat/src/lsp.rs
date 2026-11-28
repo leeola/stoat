@@ -6,7 +6,7 @@ pub mod edit_apply;
 pub(crate) mod emoji;
 pub(crate) mod folding;
 pub mod hosts;
-pub(crate) mod hover;
+pub mod hover;
 pub mod pending;
 pub(crate) mod progress;
 pub mod pull_diagnostics;

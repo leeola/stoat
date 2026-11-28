@@ -948,7 +948,7 @@ pub fn editor_shows_changes(stoat: &mut Stoat, editor_id: EditorId) -> bool {
 ///
 /// The press captured its text and cursor row against the checkout that base
 /// named, so neither describes the tree the job writes against.
-pub(super) const BASE_MOVED: &str = "review base moved; press again";
+pub const BASE_MOVED: &str = "review base moved; press again";
 
 /// What the git work of a staging press did, for its landing to report.
 pub(super) enum StageOutcome {

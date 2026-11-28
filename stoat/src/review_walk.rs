@@ -113,7 +113,7 @@ impl ReviewWalk {
     ///
     /// A walk is never built empty, so this has something to return for the
     /// lifetime of the walk.
-    pub(crate) fn current(&self) -> &CommitInfo {
+    pub fn current(&self) -> &CommitInfo {
         &self.commits[self.cursor]
     }
 

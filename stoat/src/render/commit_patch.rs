@@ -54,7 +54,7 @@ static NO_SCOPE: FoldScope = FoldScope {
 
 /// One row of a commit's patch, as the Commit Preview shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PatchRow {
+pub enum PatchRow {
     /// The File Header of file `file` of the document.
     Header { file: usize },
     /// The fold row over the `hidden` unchanged lines above a hunk, which
@@ -69,7 +69,7 @@ pub(crate) enum PatchRow {
 
 /// One line of a hunk in a commit's patch.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PatchLine {
+pub struct PatchLine {
     /// The index of the line's file in the document.
     pub(crate) file: usize,
     /// The line's 1-based number in the parent's text, or `None` for an added

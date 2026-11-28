@@ -29,7 +29,7 @@ pub struct ConflictSession {
     pub(crate) repo: Arc<dyn GitRepo>,
     /// Every conflicted path in the repository whose stages the open read, in
     /// discovery order.
-    pub(crate) files: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
     /// Whether the conflicts come from a merge in progress, as the open read
     /// the repository.
     ///

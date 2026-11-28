@@ -42,16 +42,16 @@ pub(crate) struct PreviewOrigin {
 ///
 /// The preview holds its commit rather than reading the cursor's line, so the
 /// blame keys it binds act on the commit it shows.
-pub(crate) struct CommitPreview {
-    pub(crate) commit: BlameCommit,
+pub struct CommitPreview {
+    pub commit: BlameCommit,
     /// The index in the commit's parents of the parent the patch reads
     /// against, which the meta line names.
-    pub(crate) parent: usize,
+    pub parent: usize,
     /// The patch, `None` while it builds and `Some(None)` for a commit with no
     /// diff to show.
-    pub(crate) document: Option<Option<Arc<DiffDocument>>>,
+    pub document: Option<Option<Arc<DiffDocument>>>,
     /// The rows of the patch, built when the document lands.
-    pub(crate) rows: Vec<PatchRow>,
+    pub rows: Vec<PatchRow>,
     pub(crate) origin: PreviewOrigin,
     /// The row of the patch that holds the origin's line, or `None` before the
     /// patch lands and when no hunk shows that line.
@@ -59,18 +59,18 @@ pub(crate) struct CommitPreview {
     /// Only the patch against the first parent, which the preview opens on,
     /// rings the origin. A step to another parent reads that patch from its
     /// top.
-    pub(crate) origin_row: Option<usize>,
+    pub origin_row: Option<usize>,
     /// Whether the first paint that holds the patch still owes the scroll that
     /// shows the origin.
     pub(crate) seek: bool,
     /// The patch's file count and its added and removed lines, once the build
     /// lands.
-    pub(crate) summary: Option<(usize, u32, u32)>,
+    pub summary: Option<(usize, u32, u32)>,
     /// The rows the patch scrolls down by.
     ///
     /// A step moves it freely and the paint clamps it, since only the built
     /// patch knows how many rows it has.
-    pub(crate) scroll: usize,
+    pub scroll: usize,
     /// The labeled keys of the preview's key block, as its footer lists them.
     pub(crate) hints: Vec<(String, String)>,
     load: Pending<PreviewLoad>,

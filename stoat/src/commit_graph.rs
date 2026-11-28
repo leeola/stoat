@@ -12,7 +12,7 @@ use crate::host::CommitInfo;
 /// lane or a merge converging into one, which the renderer draws as a curve
 /// across the row boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct GraphEdge {
+pub struct GraphEdge {
     pub(crate) from_lane: u16,
     pub(crate) to_lane: u16,
     /// Whether this edge runs to a merge's second or later parent.
@@ -32,8 +32,8 @@ pub(crate) struct GraphEdge {
 /// whenever the walk was truncated or a parent lies off it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphRow {
-    pub(crate) node_lane: u16,
-    pub(crate) edges: Vec<GraphEdge>,
+    pub node_lane: u16,
+    pub edges: Vec<GraphEdge>,
 }
 
 /// Lay `commits` out as lanes, returning one row per commit plus the number of

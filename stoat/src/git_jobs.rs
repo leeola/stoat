@@ -19,10 +19,10 @@ use stoat_scheduler::Task;
 
 /// The change to the editor that a job's work hands back when the write is
 /// done.
-pub(crate) type GitLanding = Box<dyn FnOnce(&mut Stoat) + Send>;
+pub type GitLanding = Box<dyn FnOnce(&mut Stoat) + Send>;
 
 /// A job's git work, which runs on the blocking pool.
-pub(crate) type GitWork = Box<dyn FnOnce() -> GitLanding + Send>;
+pub type GitWork = Box<dyn FnOnce() -> GitLanding + Send>;
 
 /// A job's start, which runs on the loop and returns `None` to refuse.
 type GitStart = Box<dyn FnOnce(&mut Stoat) -> Option<GitWork>>;
@@ -44,7 +44,7 @@ impl GitJob {
     /// `label` names the write in the session log. When the job lands, the log
     /// gets one line with the label, the time the job waited in the queue, and
     /// the time its work ran.
-    pub(crate) fn new(
+    pub fn new(
         label: &'static str,
         key: Option<GitJobKey>,
         start: impl FnOnce(&mut Stoat) -> Option<GitWork> + 'static,
@@ -84,7 +84,7 @@ impl GitJobs {
     }
 
     /// Drop every queued job with `key`. A running one still lands.
-    pub(crate) fn drop_queued(&mut self, key: GitJobKey) {
+    pub fn drop_queued(&mut self, key: GitJobKey) {
         self.queue.retain(|queued| queued.job.key != Some(key));
     }
 }
@@ -228,143 +228,4 @@ pub fn idle_job(key: Option<GitJobKey>) -> GitJob {
     GitJob::new("test", key, |_| {
         Some(Box::new(|| Box::new(|_: &mut Stoat| {}) as GitLanding) as GitWork)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{enqueue, idle_job, GitJob, GitJobKey, GitLanding, GitWork};
-    use crate::{app::Stoat, test_harness::TestHarness, workspace::WorkspaceId};
-    use std::sync::{Arc, Mutex};
-
-    type Log = Arc<Mutex<Vec<String>>>;
-
-    /// A job whose work and landing each append their name to `log`.
-    fn recorded(log: &Log, name: &'static str, key: Option<GitJobKey>) -> GitJob {
-        let log = Arc::clone(log);
-        GitJob::new("test", key, move |_| {
-            Some(Box::new(move || {
-                log.lock().unwrap().push(format!("{name} work"));
-                Box::new(move |_: &mut Stoat| {
-                    log.lock().unwrap().push(format!("{name} landing"));
-                }) as GitLanding
-            }) as GitWork)
-        })
-    }
-
-    #[test]
-    fn jobs_run_one_at_a_time_in_press_order() {
-        let mut h = TestHarness::with_size(80, 24);
-        let log = Log::default();
-
-        enqueue(&mut h.stoat, recorded(&log, "first", None));
-        let refused = Arc::clone(&log);
-        enqueue(
-            &mut h.stoat,
-            GitJob::new("test", None, move |_| {
-                refused.lock().unwrap().push("refused start".to_string());
-                None
-            }),
-        );
-        enqueue(&mut h.stoat, recorded(&log, "second", None));
-        h.settle();
-
-        assert_eq!(
-            *log.lock().unwrap(),
-            [
-                "first work",
-                "first landing",
-                "refused start",
-                "second work",
-                "second landing"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_queued_keyed_job_gives_its_place_to_a_later_one() {
-        let mut h = TestHarness::with_size(80, 24);
-        let log = Log::default();
-        let walk = Some(GitJobKey::WalkLanding);
-
-        enqueue(&mut h.stoat, recorded(&log, "running", walk));
-        enqueue(&mut h.stoat, recorded(&log, "stale", walk));
-        enqueue(&mut h.stoat, recorded(&log, "unkeyed", None));
-        enqueue(&mut h.stoat, recorded(&log, "fresh", walk));
-        h.settle();
-
-        assert_eq!(
-            *log.lock().unwrap(),
-            [
-                "running work",
-                "running landing",
-                "fresh work",
-                "fresh landing",
-                "unkeyed work",
-                "unkeyed landing"
-            ],
-            "the fresh job waits where the stale one did, and the running one lands"
-        );
-    }
-
-    #[test]
-    fn holds_answers_for_running_and_queued_jobs() {
-        let mut h = TestHarness::with_size(80, 24);
-        let held = |h: &TestHarness| {
-            (
-                h.stoat.git_jobs.holds(GitJobKey::RebaseStep),
-                h.stoat.git_jobs.holds(GitJobKey::WalkLanding),
-            )
-        };
-        let mut seen = Vec::new();
-
-        enqueue(&mut h.stoat, idle_job(Some(GitJobKey::RebaseStep)));
-        seen.push(held(&h));
-        enqueue(&mut h.stoat, idle_job(Some(GitJobKey::WalkLanding)));
-        seen.push(held(&h));
-        h.stoat.git_jobs.drop_queued(GitJobKey::WalkLanding);
-        seen.push(held(&h));
-        h.settle();
-        seen.push(held(&h));
-
-        assert_eq!(
-            seen,
-            [(true, false), (true, true), (true, false), (false, false)]
-        );
-    }
-
-    #[test]
-    fn a_job_starts_and_lands_in_the_workspace_that_queued_it() {
-        let mut h = TestHarness::with_size(80, 24);
-        let queued_in = h.stoat.active_workspace;
-        let other = h.create_workspace();
-        let records: Arc<Mutex<Vec<(&'static str, WorkspaceId)>>> = Arc::default();
-
-        enqueue(&mut h.stoat, idle_job(None));
-        let job = {
-            let records = Arc::clone(&records);
-            GitJob::new("test", None, move |stoat| {
-                records
-                    .lock()
-                    .unwrap()
-                    .push(("start", stoat.active_workspace));
-                Some(Box::new(move || {
-                    Box::new(move |stoat: &mut Stoat| {
-                        records
-                            .lock()
-                            .unwrap()
-                            .push(("landing", stoat.active_workspace));
-                    }) as GitLanding
-                }) as GitWork)
-            })
-        };
-        enqueue(&mut h.stoat, job);
-        h.set_active_workspace(other);
-        h.settle();
-
-        assert_eq!(
-            (records.lock().unwrap().clone(), h.stoat.active_workspace),
-            (vec![("start", queued_in), ("landing", queued_in)], other),
-            "the job acts on its own workspace and leaves the reader where they went"
-        );
-    }
 }

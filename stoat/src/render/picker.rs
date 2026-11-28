@@ -2230,7 +2230,7 @@ pub fn render_picker_preview(
 ///
 /// 154 is the step nearest the boards' 0.6, and gives a 5 by 11 pixel cell at
 /// the 9 by 18 pixel grid cell, the boards' 11 px row.
-pub(crate) const PREVIEW_SCALE: u16 = 154;
+pub const PREVIEW_SCALE: u16 = 154;
 
 /// The `(rows, cols)` of Preview Scale cells that a preview over `area` lays
 /// its source out in, or `None` without a scaled cell, where it keeps the grid.

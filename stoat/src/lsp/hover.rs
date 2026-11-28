@@ -35,13 +35,13 @@ use std::path::Path;
 /// the cursor moves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoverResponse {
-    pub(crate) text: String,
-    pub(crate) plain: bool,
-    pub(crate) anchor_offset: usize,
+    pub text: String,
+    pub plain: bool,
+    pub anchor_offset: usize,
     /// The editor focused when the request fired. A response is dropped if
     /// focus has since moved, so a popup never anchors against a pane that did
     /// not request it.
-    pub(crate) editor_id: EditorId,
+    pub editor_id: EditorId,
 }
 
 /// The outcome of a spawned hover request, carried to [`pump_lsp_hover`].

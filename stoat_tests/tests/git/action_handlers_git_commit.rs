@@ -1,0 +1,616 @@
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+use stoat::{
+    app::Stoat,
+    badge::BadgeSource,
+    buffer::BufferId,
+    commit_message::{template, StagedChange},
+    host::{FsHost, StagedKind},
+    rebase::{ActiveRebase, RebaseState},
+    test_harness::TestHarness,
+};
+
+/// Where the fake repository at `/repo` keeps its commit message.
+const MESSAGE: &str = "/repo/.git/COMMIT_EDITMSG";
+
+/// A staged edit of `path`, which HEAD holds.
+fn modified(path: &str) -> StagedChange {
+    StagedChange {
+        kind: StagedKind::Modified,
+        path: path.into(),
+        from: None,
+    }
+}
+
+/// A harness rooted in `/repo`, with HEAD on `main` at `c2` over `c1`, and
+/// each of `staged` staged with its text in the index.
+fn harness(staged: &[(&str, &str)]) -> TestHarness {
+    let mut h = Stoat::test();
+    h.seed_linear_history(
+        "/repo",
+        &[
+            ("c1", "one", &[("a.rs", "1\n")]),
+            ("c2", "two", &[("a.rs", "2\n")]),
+        ],
+    );
+    let mut repo = h.fake_git().add_repo("/repo");
+    repo.branch("main", "c2").set_head_branch("main");
+    for (path, text) in staged {
+        repo.staged_file(path, text).index_file(path, text);
+    }
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+    h
+}
+
+fn submit(h: &mut TestHarness, command: &str) {
+    h.type_text(command);
+    h.type_keys("enter");
+    h.settle();
+}
+
+/// Type `message` at the cursor in insert mode, then return to normal mode.
+fn type_message(h: &mut TestHarness, message: &str) {
+    h.type_keys("i");
+    h.type_text(message);
+    h.type_keys("escape");
+}
+
+fn head(h: &TestHarness) -> Option<String> {
+    h.stoat
+        .git_host
+        .discover(Path::new("/repo"))
+        .and_then(|repo| repo.resolve_rev("HEAD"))
+}
+
+fn head_message(h: &TestHarness) -> Option<String> {
+    h.fake_git().commit_message(Path::new("/repo"), &head(h)?)
+}
+
+/// The open COMMIT_EDITMSG buffer, or `None` while the file is not open.
+fn message_buffer(h: &TestHarness) -> Option<BufferId> {
+    h.stoat
+        .active_workspace()
+        .buffers
+        .id_for_path(Path::new(MESSAGE))
+}
+
+/// The text of COMMIT_EDITMSG on the fake disk, or `None` before a write.
+fn message_file(h: &TestHarness) -> Option<String> {
+    let mut bytes = Vec::new();
+    h.fake_fs().read(Path::new(MESSAGE), &mut bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn pane_count(h: &TestHarness) -> usize {
+    h.stoat.active_workspace().panes.split_pane_ids().len()
+}
+
+fn waiting(h: &TestHarness) -> bool {
+    h.stoat.active_workspace().commit_wait.is_some()
+}
+
+fn review_badge(h: &TestHarness) -> Option<String> {
+    let ws = h.stoat.active_workspace();
+    ws.badges
+        .find_by_source(BadgeSource::Review)
+        .and_then(|id| ws.badges.get(id))
+        .map(|badge| badge.label.clone())
+}
+
+/// Each changed path of `/repo`, relative to it, with whether the index
+/// holds the change.
+fn staged_flags(h: &TestHarness) -> Vec<(PathBuf, bool)> {
+    let repo = h
+        .stoat
+        .git_host
+        .discover(Path::new("/repo"))
+        .expect("the repo");
+    repo.changed_files()
+        .into_iter()
+        .map(|file| {
+            (
+                file.path.strip_prefix("/repo").expect("under /repo").into(),
+                file.staged,
+            )
+        })
+        .collect()
+}
+
+/// `:git commit` writes git's template to COMMIT_EDITMSG and opens it in a
+/// split in normal mode, and the status row names what waits on it.
+#[test]
+fn git_commit_opens_the_message_buffer_in_a_split() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.resize(120, 24);
+    submit(&mut h, ":git commit");
+    h.snapshot();
+
+    let focused = h.stoat.focused_editor_ids().map(|(_, buffer)| buffer);
+    assert_eq!(
+        (
+            pane_count(&h),
+            focused.is_some() && focused == message_buffer(&h),
+            h.stoat.focused_mode(),
+            message_file(&h),
+            h.rendered_text()
+                .contains("COMMIT_EDITMSG [for git commit]"),
+        ),
+        (
+            2,
+            true,
+            "normal",
+            Some(template("", Some("main"), &[modified("a.rs")])),
+            true,
+        ),
+    );
+}
+
+/// `:git commit` and `:git ci` write the staged paths into the template,
+/// and an unstaged edit stays off it.
+#[test]
+fn git_commit_lists_the_staged_paths_in_the_template() {
+    let written = |command: &str| {
+        let mut h = harness(&[("a.rs", "3\n")]);
+        h.fake_git().add_repo("/repo").unstaged_file("c.rs", "edit");
+        submit(&mut h, command);
+        message_file(&h)
+    };
+    let listed = Some(template("", Some("main"), &[modified("a.rs")]));
+    assert_eq!(
+        [written(":git commit"), written(":git ci")],
+        [listed.clone(), listed],
+    );
+}
+
+/// `:git add` and `:git au` stage every tracked change, and an untracked
+/// file stays out of the index.
+#[test]
+fn git_add_stages_the_tracked_changes_and_leaves_untracked_files() {
+    let added = |command: &str| {
+        let mut h = harness(&[]);
+        h.fake_git()
+            .add_repo("/repo")
+            .unstaged_file("c.rs", "edit")
+            .untracked("d.rs");
+        submit(&mut h, command);
+        (staged_flags(&h), h.stoat.pending_message.clone())
+    };
+    let staged = (
+        vec![
+            (PathBuf::from("c.rs"), true),
+            (PathBuf::from("d.rs"), false),
+        ],
+        Some("staged 1 file".to_string()),
+    );
+    assert_eq!(
+        [added(":git add"), added(":git au")],
+        [staged.clone(), staged]
+    );
+}
+
+/// A tree with no tracked change badges and stages nothing, and an
+/// untracked file does not count as one.
+#[test]
+fn git_add_with_no_tracked_change_badges_nothing_to_stage() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").untracked("d.rs");
+    submit(&mut h, ":git add");
+    assert_eq!(
+        (staged_flags(&h), review_badge(&h)),
+        (
+            vec![(PathBuf::from("d.rs"), false)],
+            Some("nothing to stage".to_string())
+        ),
+    );
+}
+
+/// A stage the repository refuses badges the failure and leaves the change
+/// unstaged.
+#[test]
+fn a_refused_stage_badges_the_failure() {
+    let mut h = harness(&[]);
+    h.fake_git()
+        .add_repo("/repo")
+        .unstaged_file("c.rs", "edit")
+        .fail_apply_with("disk full");
+    submit(&mut h, ":git add");
+    assert_eq!(
+        (staged_flags(&h), review_badge(&h)),
+        (
+            vec![(PathBuf::from("c.rs"), false)],
+            Some("stage failed".to_string())
+        ),
+    );
+}
+
+/// A write alone leaves the commit waiting, as a write in git's editor
+/// does.
+#[test]
+fn a_write_alone_commits_nothing() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":w");
+    assert_eq!(
+        (head(&h), message_buffer(&h).is_some(), waiting(&h)),
+        (Some("c2".to_string()), true, true),
+    );
+}
+
+/// `:wq` commits the index with the written message, closes the split, and
+/// names the commit in the status line.
+#[test]
+fn write_quit_commits_the_cleaned_message_and_closes_the_split() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":wq");
+
+    let sha = head(&h).expect("a HEAD");
+    assert_eq!(
+        (
+            head_message(&h),
+            pane_count(&h),
+            h.stoat.pending_message.clone(),
+            waiting(&h),
+            message_buffer(&h),
+        ),
+        (
+            Some("feat: x".to_string()),
+            1,
+            Some(format!("committed {} feat: x", &sha[..7])),
+            false,
+            None,
+        ),
+    );
+}
+
+/// Git's cleanup takes a typed comment line and the trailing blank lines out
+/// of the committed message.
+#[test]
+fn comment_lines_leave_the_committed_message() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    h.type_keys("i");
+    h.type_text("feat: x");
+    h.type_keys("enter");
+    h.type_text("# note");
+    h.type_keys("enter enter escape");
+    submit(&mut h, ":wq");
+    assert_eq!(head_message(&h), Some("feat: x".to_string()));
+}
+
+/// A quit with no write leaves the bare template in the file, which cleans
+/// to an empty message.
+#[test]
+fn a_quit_with_no_write_aborts_with_an_empty_message() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    submit(&mut h, ":q");
+    assert_eq!(
+        (head(&h), review_badge(&h)),
+        (
+            Some("c2".to_string()),
+            Some("commit aborted: empty message".to_string())
+        ),
+    );
+}
+
+/// A quit over unsaved edits abandons the message, as git does when its
+/// editor exits without a write.
+#[test]
+fn a_quit_over_unsaved_edits_aborts_the_commit() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":q");
+    assert_eq!(
+        (head(&h), review_badge(&h)),
+        (
+            Some("c2".to_string()),
+            Some("commit aborted: message closed without a write".to_string())
+        ),
+    );
+}
+
+/// A file that does not read at the commit's turn commits nothing and badges
+/// the read.
+#[test]
+fn an_unreadable_message_commits_nothing() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":w");
+    h.fake_fs()
+        .fail_next_read(MESSAGE, ErrorKind::PermissionDenied);
+    submit(&mut h, ":q");
+    assert_eq!(
+        (head(&h), review_badge(&h)),
+        (
+            Some("c2".to_string()),
+            Some("commit message not read".to_string())
+        ),
+    );
+}
+
+/// A commit the repository refuses opens the message again, so the reader
+/// edits it and retries or closes it.
+#[test]
+fn a_failed_commit_reopens_the_message() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git().add_repo("/repo").fail_apply_with("disk full");
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":wq");
+
+    let first_line = message_buffer(&h).map(|id| {
+        let text = h.buffer_text(id);
+        text.lines().next().unwrap_or("").to_string()
+    });
+    assert_eq!(
+        (head(&h), review_badge(&h), first_line, waiting(&h)),
+        (
+            Some("c2".to_string()),
+            Some("commit failed".to_string()),
+            Some("feat: x".to_string()),
+            true,
+        ),
+    );
+}
+
+/// The reader stages hunks in the diff view and commits from there, so the
+/// message opens beside that pane and the close leaves it as it was.
+#[test]
+fn git_commit_from_a_diff_view_keeps_that_pane() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_fs().insert_file("/repo/a.rs", "3\n");
+    h.open_file(Path::new("/repo/a.rs"));
+    let editor_id = h.stoat.focused_editor_ids().expect("an editor").0;
+    h.stoat
+        .active_workspace_mut()
+        .editors
+        .get_mut(editor_id)
+        .expect("the editor")
+        .set_diff_view(true);
+
+    submit(&mut h, ":git commit");
+    let beside = pane_count(&h);
+    type_message(&mut h, "fix: y");
+    submit(&mut h, ":wq");
+    let focused = h.stoat.focused_editor_ids().map(|(editor, _)| editor);
+    let diff_view = h
+        .stoat
+        .active_workspace()
+        .editors
+        .get(editor_id)
+        .map(|editor| editor.diff_view);
+    assert_eq!(
+        (beside, pane_count(&h), focused, diff_view, head_message(&h)),
+        (
+            2,
+            1,
+            Some(editor_id),
+            Some(true),
+            Some("fix: y".to_string())
+        ),
+    );
+}
+
+/// A second `:git commit` while the message is open changes nothing.
+#[test]
+fn a_second_git_commit_while_the_message_is_open_changes_nothing() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    submit(&mut h, ":git commit");
+    assert_eq!((pane_count(&h), head(&h)), (2, Some("c2".to_string())));
+}
+
+/// `:git amend` and `:git cia` write HEAD's message above the template and
+/// name the amend in the status row, and an empty index opens it too.
+#[test]
+fn git_amend_opens_the_message_buffer_over_heads_message() {
+    let opened = |staged: &[(&str, &str)], command: &str| {
+        let mut h = harness(staged);
+        h.resize(120, 24);
+        submit(&mut h, command);
+        h.snapshot();
+        (
+            message_file(&h),
+            h.rendered_text().contains("COMMIT_EDITMSG [for git amend]"),
+        )
+    };
+    let amending = |staged: &[StagedChange]| (Some(template("two", Some("main"), staged)), true);
+    assert_eq!(
+        [
+            opened(&[("a.rs", "3\n")], ":git amend"),
+            opened(&[("a.rs", "3\n")], ":git cia"),
+            opened(&[], ":git amend"),
+        ],
+        [
+            amending(&[modified("a.rs")]),
+            amending(&[modified("a.rs")]),
+            amending(&[]),
+        ],
+    );
+}
+
+/// `:wq` on the amend message replaces HEAD with a commit of the index and
+/// the edited message, and names the amend in the status line.
+#[test]
+fn write_quit_amends_head_with_the_index_and_the_message() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git amend");
+    type_message(&mut h, "fix: ");
+    submit(&mut h, ":wq");
+
+    let sha = head(&h).expect("a HEAD");
+    let amends: Vec<(String, String)> = h
+        .fake_git()
+        .amend_history(Path::new("/repo"))
+        .into_iter()
+        .map(|amend| (amend.old_head, amend.new_head))
+        .collect();
+    assert_eq!(
+        (head_message(&h), h.stoat.pending_message.clone(), amends),
+        (
+            Some("fix: two".to_string()),
+            Some(format!("amended {} fix: two", &sha[..7])),
+            vec![("c2".to_string(), sha.clone())],
+        ),
+    );
+}
+
+/// The commit moves HEAD under the diffs, so each one recomputes against
+/// the new HEAD, which holds the text that was staged.
+#[test]
+fn a_commit_rediffs_against_the_new_head() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git().add_repo("/repo").head_file("a.rs", "2\n");
+    h.fake_fs().insert_file("/repo/a.rs", "3\n");
+    h.stoat.set_diff_warm_auto(true);
+    h.open_file(Path::new("/repo/a.rs"));
+    h.settle_diff_jobs();
+    let buffer_id = h.stoat.focused_editor_ids().expect("an editor").1;
+    let base = |h: &TestHarness| {
+        let buffer = h
+            .stoat
+            .active_workspace()
+            .buffers
+            .get(buffer_id)
+            .expect("buffer");
+        let guard = buffer.read().expect("poisoned");
+        let map = guard.diff_map.as_ref().expect("a diff map");
+        map.base_text().map(|text| text.to_string())
+    };
+    let before = base(&h);
+
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":wq");
+    h.settle_diff_jobs();
+    assert_eq!(
+        (before.as_deref(), base(&h).as_deref()),
+        (Some("2\n"), Some("3\n")),
+    );
+}
+
+/// Every commits list reloads with the new commit on top.
+#[test]
+fn a_commit_reloads_the_commits_lists() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.open_commits("/repo");
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":wq");
+    let listed: Vec<String> = h
+        .stoat
+        .active_workspace()
+        .focused_commits()
+        .expect("a commits list")
+        .commits
+        .iter()
+        .map(|commit| commit.sha.clone())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            head(&h).expect("a HEAD"),
+            "c2".to_string(),
+            "c1".to_string()
+        ],
+    );
+}
+
+/// An index with no change badges and writes nothing, even over an
+/// unstaged edit.
+#[test]
+fn git_commit_over_a_clean_index_badges_and_opens_nothing() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").unstaged_file("c.rs", "edit");
+    submit(&mut h, ":git commit");
+    assert_eq!(
+        (pane_count(&h), message_file(&h), review_badge(&h)),
+        (1, None, Some("nothing staged".to_string())),
+    );
+}
+
+/// A review walk or a rebase owns HEAD until it ends, so either one refuses
+/// the command.
+#[test]
+fn git_commit_during_a_walk_or_a_rebase_opens_nothing() {
+    let refused = |h: &mut TestHarness| {
+        submit(h, ":git commit");
+        (message_file(h), review_badge(h))
+    };
+    let mut walking = harness(&[]);
+    submit(&mut walking, ":git review main");
+    walking.type_keys("down");
+    walking.type_keys("enter");
+    walking.settle();
+    assert!(
+        walking.stoat.active_workspace().review_walk.is_some(),
+        "the walk must be running for the refusal"
+    );
+    let mut rebasing = harness(&[("a.rs", "3\n")]);
+    rebasing.stoat.active_workspace_mut().rebase_active = Some(ActiveRebase::new(
+        RebaseState::new("/repo".into(), "c1".into(), Vec::new()),
+        None,
+    ));
+    assert_eq!(
+        [refused(&mut walking), refused(&mut rebasing)],
+        [
+            (None, Some("a review walk is open".to_string())),
+            (None, Some("a rebase is in progress".to_string())),
+        ],
+    );
+}
+
+/// A continue during a merge opens the message over the merge's message
+/// with nothing staged. The commit drops the message's comment lines,
+/// takes the merged tip as its second parent, and ends the merge.
+#[test]
+fn a_merge_continue_commits_the_merge_message_over_both_parents() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").merge_in_progress(
+        "f1",
+        Some("feature"),
+        "Merge branch 'feature'\n\n#Conflicts:\n#\ta.rs\n",
+    );
+    submit(&mut h, ":git merge continue");
+    let opened = message_file(&h).is_some_and(|text| text.starts_with("Merge branch 'feature'\n"));
+    submit(&mut h, ":wq");
+
+    let sha = head(&h).expect("a HEAD");
+    let repo = h
+        .stoat
+        .git_host
+        .discover(Path::new("/repo"))
+        .expect("the repo");
+    assert_eq!(
+        (
+            opened,
+            head_message(&h),
+            repo.parent_shas(&sha),
+            repo.merge_state(),
+            h.stoat.pending_message.clone(),
+        ),
+        (
+            true,
+            Some("Merge branch 'feature'".to_string()),
+            vec!["c2".to_string(), "f1".to_string()],
+            None,
+            Some(format!("merged {} Merge branch 'feature'", &sha[..7])),
+        ),
+    );
+}
+
+#[test]
+fn snapshot_commit_message_buffer() {
+    let mut h = harness(&[("a.rs", "3\n"), ("b.rs", "new\n")]);
+    h.resize(90, 12);
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    h.assert_snapshot("commit_message_buffer");
+}

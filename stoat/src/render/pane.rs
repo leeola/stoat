@@ -3941,7 +3941,7 @@ fn paint_segment(
     x
 }
 
-pub(crate) fn mode_segment<'a>(
+pub fn mode_segment<'a>(
     mode: &str,
     theme: &crate::theme::Theme,
     mode_badges: &'a std::collections::BTreeMap<String, String>,

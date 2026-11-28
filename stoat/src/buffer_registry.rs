@@ -114,11 +114,11 @@ pub enum ReadOnly {
 /// disk. This names the working file it stands for and the commit it shows. The
 /// status row and the tab name them, and a blame reads at the commit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RevisionSource {
+pub struct RevisionSource {
     /// The working file's path.
     pub(crate) path: PathBuf,
     /// The full sha of the commit the text stands at.
-    pub(crate) sha: String,
+    pub sha: String,
 }
 
 struct BufferEntry {
@@ -505,7 +505,7 @@ impl BufferRegistry {
 
     /// The file and the commit that `id` holds a revision of, or `None` for a
     /// buffer that is no revision and for an unknown id.
-    pub(crate) fn revision(&self, id: BufferId) -> Option<&RevisionSource> {
+    pub fn revision(&self, id: BufferId) -> Option<&RevisionSource> {
         self.buffers.get(&id)?.revision.as_ref()
     }
 

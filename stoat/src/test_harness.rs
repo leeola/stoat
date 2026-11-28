@@ -64,7 +64,7 @@ const SETTLE_MAX_PASSES: usize = 1000;
 /// Three days and an hour past the time the fake repo dates its first commit
 /// to, so the age column reads the same on every run rather than drifting with
 /// the wall clock the test clock starts at.
-pub(crate) const COMMITS_NOW_EPOCH: i64 = 1_700_000_000 + 3 * 86_400 + 3_600;
+pub const COMMITS_NOW_EPOCH: i64 = 1_700_000_000 + 3 * 86_400 + 3_600;
 
 /// A Cmd that [`TestHarness::submit_run`] started, and the fake session its
 /// process runs on.

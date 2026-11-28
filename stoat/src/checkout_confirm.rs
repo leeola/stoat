@@ -30,22 +30,22 @@ pub(crate) struct CheckoutTarget {
 }
 
 /// A checkout that waits on the reader's word, open over the panes as a modal.
-pub(crate) struct CheckoutConfirm {
+pub struct CheckoutConfirm {
     pub(crate) target: CheckoutTarget,
     /// The branch HEAD stands on, or `None` for a detached HEAD.
-    pub(crate) branch: Option<String>,
+    pub branch: Option<String>,
     /// HEAD's short sha, which the message names for a detached HEAD.
-    pub(crate) head: String,
+    pub head: String,
     /// Each changed file as its two-character status and its repo-relative
     /// path, in the order the repository lists them.
-    pub(crate) files: Vec<(String, String)>,
+    pub files: Vec<(String, String)>,
     /// The Commit Preview that the confirm opened over.
     ///
     /// Stoat shows one modal at a time, so the confirm holds the preview while
     /// it shows, paints it under its own box, and hands it back on a cancel.
-    pub(crate) behind: Option<CommitPreview>,
+    pub behind: Option<CommitPreview>,
     /// The labeled keys of the confirm's key block, as its last row lists them.
-    pub(crate) hints: Vec<(String, String)>,
+    pub hints: Vec<(String, String)>,
 }
 
 /// Open the confirm over `target`, with an open Commit Preview behind it.

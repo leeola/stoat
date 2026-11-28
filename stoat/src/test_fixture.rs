@@ -1302,3 +1302,180 @@ pub mod render_completion {
         }
     }
 }
+
+/// The commits, pickers, graph themes, and graph paint readers that the tests of `commit_picker` in
+/// `stoat` and in `stoat_tests` share.
+pub mod commit_picker {
+    use crate::{
+        buffer::BufferId,
+        commit_graph,
+        commit_list::PreviewCache,
+        commit_picker::{CommitPicker, CommitPickerRole, COMMIT_COLUMNS},
+        editor_state::EditorId,
+        host::CommitInfo,
+        input_view::{InputView, SubmitTarget},
+    };
+    use std::{collections::HashMap, path::PathBuf};
+    use stoatty_protocol::command;
+
+    pub fn commit(sha: &str, summary: &str) -> CommitInfo {
+        CommitInfo {
+            sha: sha.to_string(),
+            short_sha: sha.chars().take(7).collect(),
+            summary: summary.to_string(),
+            author_name: "test".into(),
+            author_email: "t@t".into(),
+            time: 0,
+            parents: Vec::new(),
+        }
+    }
+
+    /// A picker over `commits` (newest first) with `branches` as
+    /// `(name, sha)` pairs, opened over `ref_sha`.
+    pub fn picker(
+        commits: Vec<CommitInfo>,
+        branches: &[(&str, &str)],
+        ref_sha: &str,
+    ) -> CommitPicker {
+        let mut branch_tips: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, sha) in branches {
+            branch_tips
+                .entry((*sha).to_string())
+                .or_default()
+                .push((*name).to_string());
+        }
+        let mut p = CommitPicker {
+            role: CommitPickerRole::PickBase,
+            workdir: PathBuf::from("/repo"),
+            repo: {
+                let host = crate::host::FakeGit::new();
+                host.add_repo("/repo");
+                crate::host::GitHost::discover(&host, std::path::Path::new("/repo"))
+                    .expect("the repo was just added")
+            },
+            ref_sha: ref_sha.to_string(),
+            input: InputView {
+                editor_id: EditorId::default(),
+                buffer_id: BufferId::new(0),
+                target: SubmitTarget::CommitPicker,
+            },
+            commits,
+            branch_tips,
+            filtered: Vec::new(),
+            match_indices: Vec::new(),
+            last_pattern: None,
+            selected: 0,
+            viewport_rows: None,
+            preview_sessions: PreviewCache::default(),
+            pending_preview: None,
+            pending_commits: None,
+            requested_preview: None,
+            filter_column: None,
+            preview_scroll: 0,
+            // The fixture's commits sit at epoch zero, so this dates every row
+            // to "now" and keeps the age column out of the row assertions.
+            now_epoch: 0,
+            scope_stack: Vec::new(),
+            scope_label: None,
+            range_from: None,
+            graph: (Vec::new(), 0),
+            graph_lanes: None,
+            col_widest: [0; COMMIT_COLUMNS],
+            filter_generation: 0,
+            rows: Vec::new(),
+            commits_generation: 0,
+            last_filter_key: None,
+        };
+        p.rebuild_rows();
+        p.graph = commit_graph::assign_lanes(&p.commits);
+        p.refilter("");
+        p
+    }
+
+    /// A history whose newest commit merges a side branch back into the
+    /// mainline, so the graph has a two-parent row to draw.
+    pub fn merge_history() -> Vec<CommitInfo> {
+        let mut merge = commit("mmm0000", "merge the feature");
+        merge.parents = vec!["bbb2222".into(), "fff4444".into()];
+        let mut mainline = commit("bbb2222", "rename the gadget");
+        mainline.parents = vec!["aaa1111".into()];
+        let mut feature = commit("fff4444", "add the widget");
+        feature.parents = vec!["aaa1111".into()];
+
+        vec![
+            merge,
+            mainline,
+            feature,
+            commit("aaa1111", "initial import"),
+        ]
+    }
+
+    /// A theme stating both the RGB foreground the graph's rich path gates on
+    /// and the modal background its blends and halos are drawn from, rather
+    /// than relying on whatever the default carries.
+    pub fn graph_theme() -> crate::theme::Theme {
+        graph_theme_with("")
+    }
+
+    /// [`graph_theme`] with the scope lines of `extra` added.
+    pub fn graph_theme_with(extra: &str) -> crate::theme::Theme {
+        let src = format!(
+            r##"theme t {{ ui.text.fg = "#ffffff"; ui.modal.palette.bg = "#282c34"; {extra} }}"##
+        );
+        let (config, _) = stoat_config::parse(&src);
+        crate::theme::Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+    }
+
+    /// The modal background [`graph_theme`] declares, which is the color every
+    /// halo and merge hole is drawn in.
+    pub const GRAPH_BG: [u8; 3] = [0x28, 0x2c, 0x34];
+
+    /// Every node disc the graph emitted, in emission order, as
+    /// `(width, color)`. A node is the zero-length path the renderer draws as a
+    /// disc, so the lane runs between rows -- which carry two or more points --
+    /// are left out.
+    pub fn node_discs(scene: &mut stoat_widgets::ApcScene) -> Vec<(u16, [u8; 3])> {
+        use stoatty_protocol::command::Command;
+
+        command::decode_stream(scene.buffer())
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::Polyline(line) if line.points.len() == 1 => Some((line.width, line.color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Paint `p`'s graph into a fresh buffer and scene under `theme`, returning
+    /// both so a test can look at either path's output.
+    ///
+    /// `live` is whether the host can draw APC components, the other half of the
+    /// rich-versus-glyph decision alongside the theme's colors.
+    pub fn painted_graph(
+        p: &CommitPicker,
+        theme: &crate::theme::Theme,
+        live: bool,
+    ) -> (ratatui::buffer::Buffer, stoat_widgets::ApcScene) {
+        painted(
+            &crate::render::commit_picker::picker_graph(p, theme),
+            theme,
+            live,
+        )
+    }
+
+    /// Paint `graph` into a fresh 8 by 4 buffer and scene under `theme`.
+    pub fn painted(
+        graph: &crate::render::commit_picker::GraphPaint<'_>,
+        theme: &crate::theme::Theme,
+        live: bool,
+    ) -> (ratatui::buffer::Buffer, stoat_widgets::ApcScene) {
+        let area = ratatui::layout::Rect::new(0, 0, 8, 4);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        let mut scene = stoat_widgets::ApcScene::new();
+        scene.set_live(live);
+        crate::render::commit_picker::paint_commit_graph(
+            graph, 0, area, theme, &mut buf, &mut scene,
+        );
+        (buf, scene)
+    }
+}

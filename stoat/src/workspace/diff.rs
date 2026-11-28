@@ -188,7 +188,7 @@ pub struct PairBase {
     pub text: Arc<String>,
     /// The version of the base file's buffer that `text` was read at, which is
     /// how the diff drive knows the base moved.
-    pub(crate) base_version: u64,
+    pub base_version: u64,
 }
 
 /// Which of its two own bases the working tree diffs against, picked by the

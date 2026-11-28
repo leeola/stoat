@@ -97,7 +97,7 @@ pub mod non_pane_pool {
     pub(crate) const WORKSPACE_SYMBOL: u32 = BASE + 7;
     pub const HOVER: u32 = BASE + 8;
     pub const COMMIT_PICKER_LIST: u32 = BASE + 9;
-    pub(crate) const COMMIT_PICKER_PREVIEW: u32 = BASE + 10;
+    pub const COMMIT_PICKER_PREVIEW: u32 = BASE + 10;
     pub const CODE_SEARCH_LIST: u32 = BASE + 11;
     pub const SYMBOL_FINDER_LIST: u32 = BASE + 12;
     /// The open modal's preview pane. Modals are mutually exclusive, so one id
@@ -1432,7 +1432,7 @@ pub(crate) fn render_help_detail_page(
 ///
 /// Mirrors [`render_finder_page`] but paints commit rows; the page index alone
 /// selects the rows, and the list is read-only here.
-pub(crate) fn render_commits_page(
+pub fn render_commits_page(
     state: &CommitListState,
     page: u64,
     theme: &crate::theme::Theme,
@@ -1463,7 +1463,7 @@ pub(crate) fn render_commits_page(
 /// cells, the same way the diff gutter's rich components reach a page. That is
 /// what makes them glide with the rows instead of staying pinned to the live
 /// grid.
-pub(crate) fn render_commit_picker_list_page(
+pub fn render_commit_picker_list_page(
     picker: &crate::commit_picker::CommitPicker,
     lanes: Option<u16>,
     page: u64,
@@ -1516,7 +1516,7 @@ pub(crate) fn render_commit_picker_list_page(
 /// a row offset and a scene. The preview's per-row separator bars ride that
 /// scene onto the page, so they glide with the diff rows rather than staying
 /// pinned to the live grid.
-pub(crate) fn render_commit_picker_preview_page(
+pub fn render_commit_picker_preview_page(
     doc: &crate::review_session::DiffDocument,
     page: u64,
     theme: &crate::theme::Theme,

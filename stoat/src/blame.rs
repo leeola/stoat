@@ -40,25 +40,25 @@ const DETAILS_CAPACITY: usize = 64;
 /// stops, as a diff does.
 #[derive(Default)]
 pub struct BlameState {
-    files: HashMap<BufferId, BufferBlame>,
+    pub files: HashMap<BufferId, BufferBlame>,
     jobs: HashMap<BufferId, BlameJob>,
     /// HEAD's blame of each path a job resolved, so a re-map after typing reads
     /// no git. `None` for a path HEAD does not hold.
-    base: HashMap<PathBuf, Option<Arc<BlameBase>>>,
+    pub base: HashMap<PathBuf, Option<Arc<BlameBase>>>,
     /// The version of each buffer whose settle window is open, and when it
     /// opened.
     settle: HashMap<BufferId, (u64, Instant)>,
     settle_timers: HashMap<BufferId, Task<()>>,
     /// The count of blames that landed. A landed blame changes the runs of a
     /// blamed pane while its buffer stays the same.
-    pub(crate) epoch: u64,
+    pub epoch: u64,
     /// The Blame Card details of each commit read so far, by full sha. A
     /// commit's message and change never move, so no git write stales them.
     details: HashMap<String, Arc<CommitDetails>>,
 }
 
 /// The commit of one line of a blamed buffer.
-pub(crate) enum LineBlame<'a> {
+pub enum LineBlame<'a> {
     /// The line differs from HEAD's text, or HEAD does not hold the file.
     Uncommitted,
     /// The commit that last changed the line, and its index in the file's
@@ -82,8 +82,8 @@ pub(crate) enum LineBlame<'a> {
 /// The text and the blame read one commit, so the lines the blame counts are
 /// the lines of the text.
 pub struct BlameBase {
-    pub(crate) text: String,
-    pub(crate) blame: FileBlame,
+    pub text: String,
+    pub blame: FileBlame,
     /// The age bucket of each commit of `blame`, by its index, as
     /// [`age_buckets`] ranks them.
     pub(crate) ages: Vec<u8>,
@@ -118,7 +118,7 @@ pub(crate) struct SpanOrigin {
 pub struct BlameRows {
     /// The rows in order, with no gap between two runs. Two adjacent runs name
     /// different commits.
-    pub(crate) runs: Vec<(Range<u32>, Option<u32>)>,
+    pub runs: Vec<(Range<u32>, Option<u32>)>,
     /// The rows of each span in order, with the span's origin. A run of the
     /// column joins the adjacent spans of one commit.
     pub(crate) spans: Vec<(Range<u32>, Option<SpanOrigin>)>,
@@ -126,13 +126,13 @@ pub struct BlameRows {
 
 /// The body of a commit's message and the size of its change, which the Blame
 /// Card reads beyond the commit's blame entry.
-pub(crate) struct CommitDetails {
+pub struct CommitDetails {
     /// The first paragraph of the message after the subject, its lines joined
     /// with spaces, or `None` for a message of one paragraph.
-    pub(crate) body: Option<String>,
-    pub(crate) files: usize,
-    pub(crate) added: u32,
-    pub(crate) removed: u32,
+    pub body: Option<String>,
+    pub files: usize,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// The card that names the commit of the cursor's line in a blamed pane.
@@ -142,32 +142,32 @@ pub(crate) struct CommitDetails {
 pub struct BlameCard {
     pub(crate) editor: EditorId,
     /// The buffer row the card opened on.
-    pub(crate) row: u32,
+    pub row: u32,
     pub commit: BlameCommit,
     /// The body and the change size, `None` until they load.
-    pub(crate) details: Option<Arc<CommitDetails>>,
+    pub details: Option<Arc<CommitDetails>>,
     /// The key and the label of each blame binding the card lists, in keymap
     /// order.
-    pub(crate) hints: Vec<(String, String)>,
+    pub hints: Vec<(String, String)>,
     /// The read of the details on the blocking pool. It answers `None` when it
     /// finds no repository.
     load: Option<Task<Option<CommitDetails>>>,
 }
 
 /// The blame of one buffer.
-struct BufferBlame {
+pub struct BufferBlame {
     /// The buffer version the spans were mapped against.
     version: u64,
     /// Whether the git state moved after the blame read it, which owes the
     /// buffer a run at any version.
     stale: bool,
-    base: Option<Arc<BlameBase>>,
+    pub base: Option<Arc<BlameBase>>,
     /// The runs of the buffer, in line order. Empty for a file outside the
     /// repository, whose lines have no blame.
     spans: Vec<BlameSpan>,
     /// The spans resolved against the buffer text, with the version they were
     /// resolved at.
-    rows: Option<(u64, Arc<BlameRows>)>,
+    pub rows: Option<(u64, Arc<BlameRows>)>,
 }
 
 struct BlameJob {
@@ -312,7 +312,7 @@ impl BlameState {
     ///
     /// `None` before a blame of the buffer lands, for a file outside the
     /// repository, and for a row past the last line.
-    pub(crate) fn line(&self, id: BufferId, row: u32) -> Option<LineBlame<'_>> {
+    pub fn line(&self, id: BufferId, row: u32) -> Option<LineBlame<'_>> {
         let file = self.files.get(&id)?;
         let (rows, origin) = file.rows.as_ref()?.1.span(row)?;
         let Some(origin) = origin else {
@@ -810,26 +810,14 @@ fn resolve_rows(spans: &[BlameSpan], snapshot: &TextBufferSnapshot) -> BlameRows
 mod tests {
     use super::{
         age_buckets, date_time, message_body, parent_line, short_date, BlameState, CommitDetails,
-        LineBlame, DETAILS_CAPACITY,
+        DETAILS_CAPACITY,
     };
-    use crate::{
-        app::Stoat,
-        host::{BlameCommit, CommitInfo},
-        test_harness::{CommitSpec, TestHarness},
-        workspace::diff::DIFF_SETTLE,
-    };
-    use std::{ops::Range, path::Path, sync::Arc, time::Duration};
+    use crate::host::{BlameCommit, CommitInfo};
+    use std::sync::Arc;
 
     /// 2026-11-11T14:02:00Z, in unix epoch seconds.
     const NOV_11: i64 = 1_794_405_720;
     const DAY: i64 = 86_400;
-
-    /// The history every blamed file below sits over: c1 writes `one` to `a.rs`,
-    /// and c2 adds `two`.
-    const HISTORY: &[CommitSpec<'static>] = &[
-        ("c1", "one", &[("a.rs", "one\n")]),
-        ("c2", "two", &[("a.rs", "one\ntwo\n")]),
-    ];
 
     /// A date reads its month and day in the commit's own zone for a year,
     /// and its year after that.
@@ -953,137 +941,6 @@ mod tests {
         );
     }
 
-    /// A committed line names its commit, the index every run of that commit
-    /// shares, and its line and path in the commit's own version of the file. A
-    /// later commit that adds a line above it and drops one between its
-    /// neighbors moves it in HEAD, and a buffer that adds and drops lines moves
-    /// it again, so its commit line differs from its HEAD line and from its
-    /// buffer row. Its commit index differs from the index of its blame run.
-    #[test]
-    fn a_line_names_its_place_in_its_commit() {
-        let mut h = Stoat::test();
-        h.seed_linear_history(
-            "/repo",
-            &[
-                ("c1", "one", &[("a.rs", "a\nb\nc\nd\ne\n")]),
-                ("c2", "two", &[("a.rs", "x\na\nc\nd\ne\n")]),
-            ],
-        );
-        h.stoat.active_workspace_mut().git_root = "/repo".into();
-        h.fake_fs().insert_file("/repo/a.rs", "new\nx\na\nc\ne\n");
-        h.open_file(Path::new("/repo/a.rs"));
-        h.type_keys("space h a");
-        h.settle();
-
-        let at = |place: &str| Some(place.to_string());
-        assert_eq!(
-            commit_lines(&mut h, 0..5),
-            [
-                None,
-                at("c2/0 a.rs:0"),
-                at("c1/1 a.rs:0"),
-                at("c1/1 a.rs:2"),
-                at("c1/1 a.rs:4"),
-            ],
-        );
-    }
-
-    /// A line typed inside a span before the next blame run keeps the span's
-    /// commit, and its commit line stays inside the span's run.
-    #[test]
-    fn a_line_typed_into_a_span_keeps_its_place_inside_the_run() {
-        let mut h = blamed("/repo/a.rs", "one\ntwo\n");
-        h.type_keys("j o");
-        let at = Some("c2/1 a.rs:1".to_string());
-        assert_eq!(commit_lines(&mut h, 1..3), [at.clone(), at]);
-    }
-
-    /// Each line names the commit that last changed it. A line that differs
-    /// from HEAD, and every line of a file HEAD does not hold, is uncommitted.
-    /// A file outside the repository has no blame.
-    #[test]
-    fn a_blamed_buffer_names_the_commit_of_each_line() {
-        let mut clean = blamed("/repo/a.rs", "one\ntwo\n");
-        let mut edited = blamed("/repo/a.rs", "one\nTWO\nthree\n");
-        let mut untracked = blamed("/repo/b.rs", "one\ntwo\n");
-        let mut outside = blamed("/elsewhere/a.rs", "one\ntwo\n");
-        assert_eq!(
-            [
-                blame_runs(&mut clean),
-                blame_runs(&mut edited),
-                blame_runs(&mut untracked),
-                blame_runs(&mut outside),
-            ],
-            [
-                shas(&[(0..1, Some("c1")), (1..2, Some("c2"))]),
-                shas(&[(0..1, Some("c1")), (1..3, None)]),
-                shas(&[(0..2, None)]),
-                shas(&[]),
-            ],
-        );
-    }
-
-    /// A line typed where two runs meet joins the run above it at once, and
-    /// the run after the settle window marks it uncommitted.
-    #[test]
-    fn a_typed_line_turns_uncommitted_once_the_typing_settles() {
-        let mut h = blamed("/repo/a.rs", "one\ntwo\n");
-        h.edit_focused(4..4, "new\n");
-        let typed = blame_runs(&mut h);
-        h.advance_clock(DIFF_SETTLE - Duration::from_millis(1));
-        let settling = blame_runs(&mut h);
-        h.advance_clock(Duration::from_millis(2));
-        assert_eq!(
-            [typed, settling, blame_runs(&mut h)],
-            [
-                shas(&[(0..2, Some("c1")), (2..3, Some("c2"))]),
-                shas(&[(0..2, Some("c1")), (2..3, Some("c2"))]),
-                shas(&[(0..1, Some("c1")), (1..2, None), (2..3, Some("c2"))]),
-            ],
-            "the anchors carry the runs until the window closes, and the run after it maps the lines",
-        );
-    }
-
-    /// A commit under the editor leaves the blame as it was until the git
-    /// state stales the diffs, and then the committed line names its commit.
-    #[test]
-    fn a_git_write_blames_the_buffer_again() {
-        let mut h = blamed("/repo/a.rs", "one\ntwo\nthree\n");
-        commit_three(&h);
-        h.settle();
-        let before = blame_runs(&mut h);
-        h.stoat.active_workspace_mut().invalidate_all_diffs();
-        h.settle();
-        assert_eq!(
-            [before, blame_runs(&mut h)],
-            [
-                shas(&[(0..1, Some("c1")), (1..2, Some("c2")), (2..3, None)]),
-                shas(&[(0..1, Some("c1")), (1..2, Some("c2")), (2..3, Some("c3"))]),
-            ],
-        );
-    }
-
-    /// A blame that read the git state before a write lands, and its buffer
-    /// runs again against the state after it.
-    #[test]
-    fn a_blame_that_ran_across_a_git_write_runs_again() {
-        let mut h = blamed("/repo/a.rs", "one\ntwo\nthree\n");
-        h.stoat.active_workspace_mut().invalidate_all_diffs();
-        h.stoat.drive_pumps();
-        h.run_until_parked();
-        commit_three(&h);
-        h.stoat.active_workspace_mut().invalidate_all_diffs();
-        h.settle();
-        assert_eq!(
-            (blame_runs(&mut h), h.stoat.active_workspace().blame.epoch),
-            (
-                shas(&[(0..1, Some("c1")), (1..2, Some("c2")), (2..3, Some("c3"))]),
-                3
-            ),
-            "the run in flight read c2, so a third run reads c3",
-        );
-    }
-
     /// A kept line matches the parent line it keeps, after a changed block too.
     /// A changed line matches the parent line where its change starts. A change
     /// at the top starts at the first line, and one past the parent's end stays
@@ -1100,116 +957,5 @@ mod tests {
             ],
             [2, 1, 2, 0, 1],
         );
-    }
-
-    /// A blamed pane on a revision buffer blames the file at the revision's
-    /// commit. Every line of `c1`'s text names `c1`, though HEAD's `c2`
-    /// rewrote the first line since. The blame of the revision neither reads
-    /// nor replaces the cached HEAD blame of the file, which the file's own
-    /// blame read first.
-    #[test]
-    fn a_revision_blames_at_its_commit() {
-        let mut h = Stoat::test();
-        h.seed_linear_history(
-            "/repo",
-            &[
-                ("c1", "one", &[("a.rs", "one\ntwo\n")]),
-                ("c2", "rewrite", &[("a.rs", "ONE\ntwo\n")]),
-            ],
-        );
-        h.stoat.active_workspace_mut().git_root = "/repo".into();
-        h.fake_fs().insert_file("/repo/a.rs", "ONE\ntwo\n");
-        h.open_file(Path::new("/repo/a.rs"));
-        h.type_keys("space h a");
-        h.settle();
-
-        let path = Path::new("/repo/a.rs");
-        crate::buffer_lifecycle::show_revision(&mut h.stoat, path, "c1", "one\ntwo\n");
-        h.settle();
-        let cached = h
-            .stoat
-            .active_workspace()
-            .blame
-            .base
-            .get(path)
-            .map(|base| base.as_ref().map(|base| base.text.clone()));
-        assert_eq!(
-            (blame_runs(&mut h), cached),
-            (
-                shas(&[(0..2, Some("c1"))]),
-                Some(Some("ONE\ntwo\n".to_owned()))
-            ),
-        );
-    }
-
-    /// The file at `path` in a blamed pane, holding `content`, in a workspace
-    /// at `/repo` over [`HISTORY`].
-    fn blamed(path: &str, content: &str) -> TestHarness {
-        let mut h = Stoat::test();
-        h.seed_linear_history("/repo", HISTORY);
-        h.stoat.active_workspace_mut().git_root = "/repo".into();
-        h.fake_fs().insert_file(path, content);
-        h.open_file(Path::new(path));
-        h.type_keys("space h a");
-        h.settle();
-        h
-    }
-
-    /// Commit c3, which adds `three` to `a.rs`, and move HEAD to it.
-    fn commit_three(h: &TestHarness) {
-        h.fake_git().add_repo("/repo").commit_with_parent(
-            "c3",
-            "c2",
-            &[("a.rs", "one\ntwo\nthree\n")],
-        );
-    }
-
-    /// The blame runs of the focused buffer as its rows resolve now, each
-    /// commit named by its sha.
-    fn blame_runs(h: &mut TestHarness) -> Vec<(Range<u32>, Option<String>)> {
-        let ws = h.stoat.active_workspace_mut();
-        ws.refresh_blame_rows();
-        let (_, id) = ws.focused_editor().expect("an editor holds the focus");
-        let file = ws.blame.files.get(&id).expect("a blame landed");
-        let (_, rows) = file.rows.as_ref().expect("the rows resolved");
-        rows.runs
-            .iter()
-            .map(|(rows, commit)| {
-                let sha = commit.map(|index| {
-                    let base = file.base.as_ref().expect("a committed run has a base");
-                    base.blame.commits[index as usize].info.sha.clone()
-                });
-                (rows.clone(), sha)
-            })
-            .collect()
-    }
-
-    /// The place in its commit of each row in `rows` of the focused buffer, as
-    /// `<sha>/<commit index> <commit path>:<commit line>`, or `None` for an
-    /// uncommitted row.
-    fn commit_lines(h: &mut TestHarness, rows: Range<u32>) -> Vec<Option<String>> {
-        let ws = h.stoat.active_workspace_mut();
-        ws.refresh_blame_rows();
-        let (_, id) = ws.focused_editor().expect("an editor holds the focus");
-        rows.map(|row| match ws.blame.line(id, row) {
-            Some(LineBlame::Commit {
-                index,
-                commit,
-                commit_line,
-                commit_path,
-            }) => Some(format!(
-                "{}/{index} {}:{commit_line}",
-                commit.info.sha,
-                commit_path.display(),
-            )),
-            _ => None,
-        })
-        .collect()
-    }
-
-    fn shas(runs: &[(Range<u32>, Option<&str>)]) -> Vec<(Range<u32>, Option<String>)> {
-        runs.iter()
-            .map(|(rows, sha)| (rows.clone(), sha.map(str::to_owned)))
-            .collect()
     }
 }

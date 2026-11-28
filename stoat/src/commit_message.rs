@@ -31,18 +31,18 @@ pub(crate) struct CommitDraft {
 /// The editor bridge sends how the buffer left. A clean close commits what the
 /// file holds, and a close over unsaved edits commits nothing, as git does when
 /// its editor exits.
-pub(crate) struct CommitWait {
+pub struct CommitWait {
     pub(crate) draft: CommitDraft,
     pub(crate) outcome: UnboundedReceiver<BridgeOutcome>,
 }
 
 /// One staged change as git lists it under `Changes to be committed:`.
-pub(crate) struct StagedChange {
-    pub(crate) kind: StagedKind,
+pub struct StagedChange {
+    pub kind: StagedKind,
     /// The changed path, relative to the working tree.
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
     /// The path a rename moved from, relative to the working tree.
-    pub(crate) from: Option<PathBuf>,
+    pub from: Option<PathBuf>,
 }
 
 /// The text git writes to COMMIT_EDITMSG before it opens the editor.
@@ -51,7 +51,7 @@ pub(crate) struct StagedChange {
 /// block, which names `branch` and lists each of `staged` under git's label for
 /// its kind. An empty `message` leaves the first line blank, where the reader
 /// types.
-pub(crate) fn template(message: &str, branch: Option<&str>, staged: &[StagedChange]) -> String {
+pub fn template(message: &str, branch: Option<&str>, staged: &[StagedChange]) -> String {
     let mut text = String::new();
     if !message.is_empty() {
         text.push_str(message);

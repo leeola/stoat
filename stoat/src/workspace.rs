@@ -365,7 +365,7 @@ pub struct Workspace {
     /// the dead id its pane names, until
     /// [`respawn_commits_panes`](crate::action_handlers::respawn_commits_panes)
     /// gives that pane a live list.
-    pub(crate) restored_commit_lists: HashMap<CommitListId, CommitListSnap>,
+    pub restored_commit_lists: HashMap<CommitListId, CommitListSnap>,
     /// Every open changes view in the workspace, keyed from the
     /// [`View::DiffChanges`] pane that shows it.
     ///
@@ -418,7 +418,7 @@ pub struct Workspace {
     /// The commit that the held COMMIT_EDITMSG buffer lands when it leaves the
     /// editor. Taken when the buffer leaves, and never saved with the session,
     /// because its channel does not outlive the process.
-    pub(crate) commit_wait: Option<CommitWait>,
+    pub commit_wait: Option<CommitWait>,
     parse_jobs: HashMap<BufferId, ParseJob>,
     /// The languages whose action queries a parse sent to the pool to compile.
     ///
@@ -567,7 +567,7 @@ fn scratch_tree(
 }
 
 impl Workspace {
-    pub(crate) fn new(git_root: PathBuf, executor: &Executor, redraw: Arc<Notify>) -> Self {
+    pub fn new(git_root: PathBuf, executor: &Executor, redraw: Arc<Notify>) -> Self {
         let mut buffers = BufferRegistry::new();
         let mut editors = SlotMap::with_key();
         let panes = scratch_tree(&mut buffers, &mut editors, executor, &redraw);
@@ -803,7 +803,7 @@ impl Workspace {
 
     /// The list the focused split pane shows, or `None` when focus sits on a
     /// dock or the focused pane shows something else.
-    pub(crate) fn focused_commits_id(&self) -> Option<CommitListId> {
+    pub fn focused_commits_id(&self) -> Option<CommitListId> {
         let FocusTarget::SplitPane = self.focus else {
             return None;
         };
@@ -1656,7 +1656,7 @@ impl Workspace {
     ///
     /// Only `path` re-diffs. Every other file keeps its base, so the diffs in
     /// other tabs stay as they are.
-    pub(crate) fn set_pair(&mut self, path: PathBuf, pair: PairBase) {
+    pub fn set_pair(&mut self, path: PathBuf, pair: PairBase) {
         let id = self.buffers.id_for_path(&path);
         self.diff.set_pair(path, pair, id);
     }
@@ -1881,7 +1881,7 @@ impl Workspace {
 
     /// Resolve the blame rows of the buffers that blamed panes show. See
     /// [`BlameState::refresh_rows`].
-    pub(crate) fn refresh_blame_rows(&mut self) {
+    pub fn refresh_blame_rows(&mut self) {
         let mut wanted = Vec::new();
         self.blamed_buffer_ids(&mut wanted);
         self.blame.refresh_rows(&self.buffers, &wanted);

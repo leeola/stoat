@@ -22,7 +22,7 @@ use stoat_widgets::{polyline::Polyline, ApcScene};
 /// Rows the list keeps however small the body gets, so a short modal still
 /// shows enough history to choose from, and dragging the separator all the way
 /// up cannot leave the table unreadable.
-pub(crate) const MIN_LIST_ROWS: u16 = 5;
+pub const MIN_LIST_ROWS: u16 = 5;
 
 /// The commit picker's key line, each a bound key and the word for what it
 /// does.
@@ -35,32 +35,32 @@ const COMMIT_PICKER_HINTS: [(&str, &str); 2] = [("Enter", "open"), ("C-d/C-u", "
 ///
 /// Shared by the renderer and the wheel hit-test so a scroll lands on the
 /// region it appears over.
-pub(crate) struct CommitPickerLayout {
+pub struct CommitPickerLayout {
     /// The bordered modal box.
     pub(crate) modal: Rect,
     /// Inside the border: input row, separator, header, list, then preview.
-    pub(crate) inner: Rect,
+    pub inner: Rect,
     /// The commit table's column labels, above the rows they name. Reserved
     /// here and painted when the rows become a table, so the rects below it
     /// settle once rather than shifting a row later.
     pub(crate) header: Rect,
     /// The node graph, left of the table and spanning the same rows. `None`
     /// when the list is filtered or has no lanes to draw.
-    pub(crate) graph: Option<Rect>,
+    pub graph: Option<Rect>,
     /// The commit rows.
-    pub(crate) list: Rect,
+    pub list: Rect,
     /// The selected commit's diff, at the modal's full width. `None` when the
     /// body has no rows left for it.
-    pub(crate) preview: Option<Rect>,
+    pub preview: Option<Rect>,
     /// The key line under the body, as the box's
     /// [`FinderLayout`](crate::render::file_finder::FinderLayout) holds it.
-    pub(crate) footer: Option<Rect>,
+    pub footer: Option<Rect>,
 }
 
 impl CommitPickerLayout {
     /// The graph column and the table as one rect, which is what scrolls
     /// together and so what a pool covers.
-    pub(crate) fn body(&self) -> Rect {
+    pub fn body(&self) -> Rect {
         match self.graph {
             Some(graph) => Rect::new(
                 graph.x,
@@ -75,20 +75,20 @@ impl CommitPickerLayout {
 
 /// What [`paint_commit_graph`] draws: a list's lane layout over the commits it
 /// lays out, from the commit picker or the commits view.
-pub(crate) struct GraphPaint<'a> {
+pub struct GraphPaint<'a> {
     /// One row per commit of [`Self::commits`].
-    pub(crate) rows: &'a [GraphRow],
+    pub rows: &'a [GraphRow],
     /// Lanes the widest row needs, which the column clamps to its drawn width.
-    pub(crate) lanes: u16,
-    pub(crate) commits: &'a [CommitInfo],
+    pub lanes: u16,
+    pub commits: &'a [CommitInfo],
     /// Full sha to the local branch names pointing at it, which marks a tip.
-    pub(crate) tips: &'a HashMap<String, Vec<String>>,
+    pub tips: &'a HashMap<String, Vec<String>>,
     /// The surface under the graph, which the lanes blend toward and the node
     /// halos and merge holes fill with. `None` leaves the lanes unblended and
     /// the nodes without a halo.
-    pub(crate) background: Option<[u8; 3]>,
+    pub background: Option<[u8; 3]>,
     /// The full sha HEAD points at, whose node fills in the text color.
-    pub(crate) head: Option<&'a str>,
+    pub head: Option<&'a str>,
 }
 
 /// Cells one lane occupies, the second of which separates it from its
@@ -102,7 +102,7 @@ const MAX_DRAWN_LANES: u16 = 8;
 
 /// Width in cells of a graph column showing `lanes`, including the blank cell
 /// separating it from the table's first column.
-pub(crate) fn graph_width(lanes: u16) -> u16 {
+pub fn graph_width(lanes: u16) -> u16 {
     lanes.min(MAX_DRAWN_LANES) * LANE_CELLS + 1
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn graph_width(lanes: u16) -> u16 {
 /// [`CommitPicker::graph_lanes`] so every caller agrees on whether it is
 /// showing. `list_share` is the share of the body the table takes, from
 /// [`modal_split`](crate::app::Stoat::modal_split).
-pub(crate) fn commit_picker_layout(
+pub fn commit_picker_layout(
     area: Rect,
     lanes: Option<u16>,
     zoom: i8,
@@ -181,7 +181,7 @@ pub(crate) fn commit_picker_layout(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_commit_picker(
+pub fn render_commit_picker(
     picker: &mut CommitPicker,
     ws: &mut Workspace,
     theme: &Theme,
@@ -306,7 +306,7 @@ pub(crate) fn render_commit_picker(
 ///
 /// Shared by the live modal and its smooth-scroll page, so both paint one
 /// graph.
-pub(crate) fn picker_graph<'a>(picker: &'a CommitPicker, theme: &Theme) -> GraphPaint<'a> {
+pub fn picker_graph<'a>(picker: &'a CommitPicker, theme: &Theme) -> GraphPaint<'a> {
     GraphPaint {
         rows: &picker.graph.0,
         lanes: picker.graph.1,
@@ -342,20 +342,20 @@ const LANE_BLEND_PERCENT: u16 = 10;
 const LANE_STROKE: u16 = 5;
 
 /// Diameter of a commit's node dot, in sixteenths of a cell.
-pub(crate) const NODE_DIAMETER: u16 = 10;
+pub const NODE_DIAMETER: u16 = 10;
 
 /// Diameter of a branch tip's node dot, in sixteenths of a cell.
 ///
 /// Wider than an ordinary commit's, and drawn in the unblended lane color, so
 /// the rows a reader orients by stand out from the history running past them.
-pub(crate) const BRANCH_NODE_DIAMETER: u16 = 14;
+pub const BRANCH_NODE_DIAMETER: u16 = 14;
 
 /// Sixteenths a node's halo adds to its diameter.
 ///
 /// A lane runs straight through its own node in nearly the same color, so
 /// without a ring of background between them the two read as one thick stroke
 /// instead of a dot threaded onto a line.
-pub(crate) const NODE_HALO: u16 = 4;
+pub const NODE_HALO: u16 = 4;
 
 /// Diameter of the background disc punched out of a merge's node, in
 /// sixteenths of a cell.
@@ -507,7 +507,7 @@ pub(crate) fn paint_commit_graph(
 /// A lane past the drawn width takes the last drawn lane's color, as its node
 /// folds onto that lane. The commits list paints a local branch's badge in the
 /// same color, which ties the name to its line.
-pub(crate) fn tip_colors(theme: &Theme, lanes: u16) -> impl Fn(u16) -> [u8; 3] {
+pub fn tip_colors(theme: &Theme, lanes: u16) -> impl Fn(u16) -> [u8; 3] {
     let palette = lane_palette(theme);
     let drawn = lanes.clamp(1, MAX_DRAWN_LANES);
     move |lane| palette[lane.min(drawn - 1) as usize % palette.len()]
@@ -675,7 +675,7 @@ pub(crate) fn clamped_preview_scroll(scroll: usize, doc: &DiffDocument, height: 
 /// [`chrome::selected_row`](crate::render::chrome::selected_row) with
 /// `panels`, which a pool page passes false.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_commit_picker_rows(
+pub fn paint_commit_picker_rows(
     picker: &CommitPicker,
     start_row: usize,
     header: Rect,

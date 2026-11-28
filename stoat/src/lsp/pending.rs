@@ -32,7 +32,7 @@ impl<T> Pending<T> {
     ///
     /// Dropping a task cancels it, so a debounced trigger re-arms on every tick
     /// without leaving superseded requests running.
-    pub(crate) fn arm(&mut self, task: Task<T>) {
+    pub fn arm(&mut self, task: Task<T>) {
         self.0 = Some(task);
     }
 
