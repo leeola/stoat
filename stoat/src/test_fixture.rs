@@ -62,7 +62,7 @@ pub fn palette_sizing(h: &TestHarness) -> (u16, i8, u16, u16) {
 /// The open argument picker's layout, sized from the same inputs the renderer
 /// reads, so a test rect matches the painted one.
 pub fn palette_arg_layout(h: &TestHarness) -> crate::render::command_palette::PaletteArgLayout {
-    crate::modal_surfaces::open_palette_arg_layout(
+    crate::render::modal_surfaces::open_palette_arg_layout(
         &h.stoat,
         modal_zoom_steps(&h.stoat.modal_zoom, ModalKind::Palette),
     )
@@ -72,7 +72,7 @@ pub fn palette_arg_layout(h: &TestHarness) -> crate::render::command_palette::Pa
 /// The open finder's layout, sized from the same content and zoom the
 /// renderer would read, so a test rect matches the painted one.
 pub fn finder_layout(h: &TestHarness) -> crate::render::file_finder::FinderLayout {
-    crate::modal_surfaces::open_finder_layout(
+    crate::render::modal_surfaces::open_finder_layout(
         &h.stoat,
         modal_zoom_steps(&h.stoat.modal_zoom, ModalKind::FileFinder),
     )

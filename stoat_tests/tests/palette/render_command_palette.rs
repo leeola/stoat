@@ -182,7 +182,7 @@ fn a_failed_pixel_pick_list_draws_its_text_where_a_label_starts() {
     };
     let mut h = pick_palette(r#"pick("ls")"#, failed);
     let (commands, _) = pixel_palette(&mut h);
-    let list = stoat::modal_surfaces::boxed_modal_surfaces(&h.stoat)
+    let list = stoat::render::modal_surfaces::boxed_modal_surfaces(&h.stoat)
         .expect("the palette is open")
         .list;
     let error = style_rgb(h.stoat.theme.get(stoat::theme::scope::UI_ERROR).fg);
@@ -214,7 +214,7 @@ fn a_pixel_pick_list_beside_a_preview_boxes_its_row_three_pixels_in() {
     };
     let mut h = pick_palette(r#"pick("ls", preview: "cat {line}")"#, rows);
     let (commands, _) = pixel_palette(&mut h);
-    let list = stoat::modal_surfaces::boxed_modal_surfaces(&h.stoat)
+    let list = stoat::render::modal_surfaces::boxed_modal_surfaces(&h.stoat)
         .expect("the palette is open")
         .list;
 
@@ -250,7 +250,7 @@ fn a_pixel_cli_list_draws_pixel_rows_over_a_pixel_doc() {
     h.settle();
     let _ = h.snapshot();
     let (commands, islands) = pixel_palette(&mut h);
-    let list = stoat::modal_surfaces::boxed_modal_surfaces(&h.stoat)
+    let list = stoat::render::modal_surfaces::boxed_modal_surfaces(&h.stoat)
         .expect("the palette is open")
         .list;
     let palette = h.stoat.command_palette.as_ref().expect("palette open");

@@ -65,7 +65,6 @@ pub mod location_picker;
 pub mod lsp;
 pub mod markdown;
 pub mod minimap;
-pub mod modal_surfaces;
 pub mod nav_list;
 pub mod osc_cap;
 pub mod pane;

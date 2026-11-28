@@ -144,7 +144,7 @@ pub(super) fn picker_detail(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
         return effect;
     }
 
-    let Some(rows) = crate::modal_surfaces::modal_preview_rows(stoat) else {
+    let Some(rows) = crate::render::modal_surfaces::modal_preview_rows(stoat) else {
         return UpdateEffect::None;
     };
     let step = (rows / 2).max(1) as i32 * dir;
@@ -168,7 +168,7 @@ pub(super) fn picker_detail(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
             return UpdateEffect::Redraw;
         },
         Some(ActiveModal::CommitPreview) => return commit_preview::scroll_by(stoat, step),
-        _ => crate::modal_surfaces::modal_preview_editor(stoat),
+        _ => crate::render::modal_surfaces::modal_preview_editor(stoat),
     };
 
     let Some(editor_id) = editor else {

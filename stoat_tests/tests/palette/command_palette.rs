@@ -1252,7 +1252,7 @@ fn a_pixel_pick_list_pages_by_the_rows_that_fit() {
     h.fake_shell.set_response("ls", stdout(&rows));
     type_settled(&mut h, ":peek ");
 
-    let list = stoat::modal_surfaces::boxed_modal_surfaces(&h.stoat)
+    let list = stoat::render::modal_surfaces::boxed_modal_surfaces(&h.stoat)
         .expect("the palette is open")
         .list;
     let metrics = h
@@ -1591,7 +1591,8 @@ fn ctrl_d_scrolls_the_pick_preview_by_half_its_rows() {
     h.fake_shell.set_response("gh pr view 412", stdout(&long));
     h.type_text(":pr ");
     h.settle();
-    let rows = stoat::modal_surfaces::modal_preview_rows(&h.stoat).expect("the pick preview pane");
+    let rows =
+        stoat::render::modal_surfaces::modal_preview_rows(&h.stoat).expect("the pick preview pane");
     h.type_keys("ctrl-d");
     let editors = &h.stoat.active_workspace().editors;
     let scrolled = editors.get(pick(&h).preview.editor).map(|e| e.scroll_row);
@@ -4889,7 +4890,7 @@ fn the_argument_plate_starts_over_when_the_palette_opens() {
 fn the_zoom_box_of_the_argument_picker_is_its_fitted_plate() {
     let h = argument_plate_harness();
     let zoom_box =
-        stoat::modal_surfaces::open_modal_box(&h.stoat, stoat::app::ModalKind::Palette, 0);
+        stoat::render::modal_surfaces::open_modal_box(&h.stoat, stoat::app::ModalKind::Palette, 0);
 
     assert_eq!(
         zoom_box,
@@ -4906,8 +4907,9 @@ fn zooming_out_stops_the_argument_box_at_twenty_columns() {
     h.type_text(":o ");
     h.settle();
 
-    let width = stoat::modal_surfaces::open_modal_box(&h.stoat, stoat::app::ModalKind::Palette, -4)
-        .map(|modal| modal.width);
+    let width =
+        stoat::render::modal_surfaces::open_modal_box(&h.stoat, stoat::app::ModalKind::Palette, -4)
+            .map(|modal| modal.width);
     assert_eq!(width, Some(20));
 }
 
@@ -4919,7 +4921,8 @@ fn the_command_list_keeps_the_list_modal_width() {
     h.type_text(":");
     h.settle();
 
-    let modal = stoat::modal_surfaces::open_modal_box(&h.stoat, stoat::app::ModalKind::Palette, 0);
+    let modal =
+        stoat::render::modal_surfaces::open_modal_box(&h.stoat, stoat::app::ModalKind::Palette, 0);
     assert_eq!(modal.map(|modal| modal.width), Some(160));
 }
 

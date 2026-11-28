@@ -7,7 +7,8 @@
 //! whatever the model currently holds.
 
 use crate::{
-    action_handlers::{self, commits::CommitStep, diff_changes::StackPress, rebase::RebaseMove},
+    action_handlers,
+    action_handlers::{commits::CommitStep, diff_changes::StackPress, rebase::RebaseMove},
     app,
     app::{
         modal_split_share, modal_zoom_steps, ModalKind, PanelHit, SeparatorAxis, SplitSeparator,
@@ -17,7 +18,8 @@ use crate::{
     buffer::BufferId,
     commit_preview,
     conflict_session::ConflictHover,
-    diff_changes::{self, DiffChangesId, DiffChangesState},
+    diff_changes,
+    diff_changes::{DiffChangesId, DiffChangesState},
     display_map::DisplaySnapshot,
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
@@ -28,18 +30,23 @@ use crate::{
     keymap_state::{active_modal, ActiveModal, StoatKeymapState},
     merge_view::{ChunkState, Side},
     minimap::{
-        density::{self, Density, Tier},
+        density,
+        density::{Density, Tier},
         diff_view::diff_view_window,
         emit::minimap_view_window,
         MinimapDrag, LINES_PER_CELL,
     },
-    modal_surfaces::{
-        boxed_modal_surfaces, modal_preview_editor, open_finder_layout, open_modal_box,
-        pointer_pixel_row,
-    },
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    render::{commit_picker::MIN_LIST_ROWS, conflict_view::ConflictTarget, TypeScale},
+    render::{
+        commit_picker::MIN_LIST_ROWS,
+        conflict_view::ConflictTarget,
+        modal_surfaces::{
+            boxed_modal_surfaces, modal_preview_editor, open_finder_layout, open_modal_box,
+            pointer_pixel_row,
+        },
+        TypeScale,
+    },
     run::{CmdId, GridSelection},
     term_session::TermId,
     theme::TypeRole,
@@ -364,7 +371,7 @@ fn handle_modal_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
 /// the panel's own layout rather than the one-row-per-line list that
 /// [`ModalSurfaces::row_at`] reads. A press off every file row does nothing.
 ///
-/// [`ModalSurfaces::row_at`]: crate::modal_surfaces::ModalSurfaces::row_at
+/// [`ModalSurfaces::row_at`]: crate::render::modal_surfaces::ModalSurfaces::row_at
 fn press_git_status_row(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
     let size = stoat.size();
     let top_rows = stoat.tab_bar_rows() + stoat.banner_rows();

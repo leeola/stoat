@@ -42,7 +42,7 @@ use crate::{
     editor_state::{EditorId, EditorState},
     minimap::rail_strip_id,
     pane::View,
-    smooth_scroll::non_pane_pool,
+    pool_state::non_pane_pool,
     workspace::{Workspace, WorkspaceId},
 };
 use slotmap::SlotMap;

@@ -3,7 +3,6 @@ use crate::keymap;
 use crate::{
     agent_ipc::{AgentControl, AgentEvent},
     agent_status::AgentStatus,
-    apc_emit::{self},
     auto_reload::{FLASH_FADE, FLASH_HOLD},
     badge::BadgeTray,
     blame::{ParentLanding, RestKey},
@@ -1354,7 +1353,7 @@ pub struct Stoat {
     /// idle frame ships nothing. `None` when no detached pane holds focus.
     pub(crate) aux_cursor: Option<(u32, u64, u16)>,
     /// The main-window pool that last took a cursor anchor from
-    /// [`apc_emit::emit_smooth_scroll`].
+    /// `apc_emit::emit_smooth_scroll`.
     ///
     /// The terminal keeps an anchor until it is released, and draws the cursor
     /// on any anchored pool that glides. So the emit releases this pool once its
@@ -1365,26 +1364,26 @@ pub struct Stoat {
     ///
     /// The terminal draws the cursor at the anchor of every pool it
     /// composites, and a resident pool composites at rest too. So
-    /// [`apc_emit::emit_smooth_scroll`] ships every move of the anchor, and an
+    /// `apc_emit::emit_smooth_scroll` ships every move of the anchor, and an
     /// idle frame ships nothing. `None` when no changes view holds one.
     pub stack_cursor: Option<(u32, u64, u16)>,
     /// The surface each pane pool held on the last pass of
-    /// [`apc_emit::emit_smooth_scroll`], by pool id.
+    /// `apc_emit::emit_smooth_scroll`, by pool id.
     ///
     /// A pool id is a pane index, and the root pane of every tab and every
     /// workspace has index 0. The emit compares each pass against this record
     /// and retires a pool whose surface changed under the same id.
     pub(crate) pool_owners: std::collections::BTreeMap<u32, PoolOwner>,
     /// The page each terminal pool last sent, by pool id, which
-    /// [`apc_emit::emit_smooth_scroll`] compares a new render against so that a
+    /// `apc_emit::emit_smooth_scroll` compares a new render against so that a
     /// page stoatty already holds is not sent again.
     pub terminal_pages: std::collections::HashMap<u32, TerminalPage>,
     /// The content page each detached non-editor pane last sent to its aux
-    /// window, by pane index. [`apc_emit::emit_smooth_scroll`] compares a new
+    /// window, by pane index. `apc_emit::emit_smooth_scroll` compares a new
     /// render against it so that only the changed rows go out.
     pub window_pages: std::collections::HashMap<u32, WindowPage>,
     /// Each page that a changes view's pool filled, by pool id and page index,
-    /// which [`apc_emit::emit_smooth_scroll`] compares a page painted after a
+    /// which `apc_emit::emit_smooth_scroll` compares a page painted after a
     /// selection change against, so that only the changed rows go out.
     pub diff_changes_pages: std::collections::HashMap<(u32, u64), HeldStackPage>,
     /// Cold-build worker, held only to keep the spawned scan alive while it
@@ -2514,7 +2513,7 @@ pub struct Stoat {
     /// The hold on the APC batches of the frame that [`Self::run`] publishes,
     /// from the publish until the frame's emits end.
     ///
-    /// [`apc_emit::emit_smooth_scroll`] gives a clone to each pool job it
+    /// `apc_emit::emit_smooth_scroll` gives a clone to each pool job it
     /// starts, so the UI thread waits for the job's batches with the frame's
     /// own. It is `None` outside a publish, so the jobs of a glide tick hold no
     /// frame.
@@ -5607,7 +5606,7 @@ impl Stoat {
                 }
                 ws.panes.set_focus(pane);
                 ws.focus = FocusTarget::SplitPane;
-                apc_emit::raise_detached_window(self, pane);
+                raise_detached_window(self, pane);
                 true
             },
             ViewLocation::Pane { tab, pane } => {
@@ -7679,6 +7678,20 @@ pub fn tick_animation(stoat: &mut Stoat, dt: f32) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 pub fn animating(stoat: &Stoat) -> bool {
     stoat.is_animating()
+}
+
+/// Raise the OS window of `pane` when the pane is detached into one.
+///
+/// Keys route by the focused pane. Without the raise, a detached pane that
+/// takes focus behind other windows takes keys out of the user's sight.
+pub fn raise_detached_window(stoat: &Stoat, pane: PaneId) {
+    if let Placement::Window(window) = &stoat.active_workspace().panes.pane(pane).placement
+        && let Some(tx) = &stoat.apc_tx
+    {
+        let _ = tx.send(command::encode_window_focus(&command::WindowFocusCommand {
+            window: *window,
+        }));
+    }
 }
 
 #[cfg(test)]

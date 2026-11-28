@@ -1,6 +1,5 @@
 use crate::{
-    apc_emit::raise_detached_window,
-    app::{Stoat, UpdateEffect},
+    app::{raise_detached_window, Stoat, UpdateEffect},
     buffer_lifecycle,
     editor_state::EditorId,
     jumplist,

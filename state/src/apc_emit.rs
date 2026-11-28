@@ -792,7 +792,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .flatten()
         .filter(|finder| !finder.shows_no_match())
         .and_then(|_| {
-            crate::modal_surfaces::open_finder_layout(
+            crate::render::modal_surfaces::open_finder_layout(
                 stoat,
                 modal_zoom_steps(&stoat.modal_zoom, ModalKind::FileFinder),
             )
@@ -807,8 +807,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // buffer.
     let modal_preview = (!overlay)
         .then(|| {
-            let rect = crate::modal_surfaces::boxed_modal_surfaces(stoat)?.preview?;
-            let preview = crate::modal_surfaces::modal_preview_pane(stoat)?;
+            let rect = crate::render::modal_surfaces::boxed_modal_surfaces(stoat)?.preview?;
+            let preview = crate::render::modal_surfaces::modal_preview_pane(stoat)?;
             (rect.width > 0 && rect.height > 0).then_some((
                 rect,
                 preview.editor,
@@ -871,7 +871,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 false => p
                     .row_metrics
                     .filter(|_| p.pick.is_some() || p.cli_list.is_some())
-                    .and_then(|_| crate::modal_surfaces::boxed_modal_surfaces(stoat))
+                    .and_then(|_| crate::render::modal_surfaces::boxed_modal_surfaces(stoat))
                     .map(|surfaces| surfaces.list),
             });
     // A Run pane at the board's pixels draws on the live grid too, so the
@@ -924,7 +924,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .filter(|p| p.block.is_none())
         .filter(|p| p.arg_picker.is_some() && p.arg_source().is_some())
         .and_then(|_| {
-            crate::modal_surfaces::open_palette_arg_layout(
+            crate::render::modal_surfaces::open_palette_arg_layout(
                 stoat,
                 modal_zoom_steps(&stoat.modal_zoom, ModalKind::Palette),
             )
@@ -4460,20 +4460,6 @@ fn ask_pixel_pointer(out: &mut Vec<u8>, held: bool, pool: u32, protocol: u32) {
         return;
     }
     stoatty_protocol::command::encode_pool_pointer_into(out, pool, true);
-}
-
-/// Raise the OS window of `pane` when the pane is detached into one.
-///
-/// Keys route by the focused pane. Without the raise, a detached pane that
-/// takes focus behind other windows takes keys out of the user's sight.
-pub fn raise_detached_window(stoat: &Stoat, pane: PaneId) {
-    if let Placement::Window(window) = &stoat.active_workspace().panes.pane(pane).placement
-        && let Some(tx) = &stoat.apc_tx
-    {
-        let _ = tx.send(stoatty_protocol::command::encode_window_focus(
-            &stoatty_protocol::command::WindowFocusCommand { window: *window },
-        ));
-    }
 }
 
 #[cfg(test)]
