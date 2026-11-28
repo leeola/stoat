@@ -17,7 +17,7 @@
 mod flush;
 
 use crate::{
-    render::Hold,
+    pane_cache::Hold,
     ssh::{PassthroughSlot, SlotState, UiControl},
     tty,
     undercurl::UndercurlStamp,

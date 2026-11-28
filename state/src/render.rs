@@ -79,6 +79,7 @@ use crate::{
     lsp::status_servers::StatusServer,
     minimap::{diff_view::DiffViewStrip, emit, EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID},
     pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
+    pane_cache::PaintMark,
     pending_chord::{
         ChordHints, FIND_HINTS, MARK_HINTS, REGISTER_HINTS, REPLACE_HINTS, SURROUND_ADD_HINTS,
         SURROUND_FROM_HINTS, TEXTOBJECT_HINTS,
@@ -94,7 +95,9 @@ use crate::{
         Workspace, WorkspaceId,
     },
 };
-pub(crate) use crate::{cell_text as text, theme_colors::ground_surface, undercurl};
+pub(crate) use crate::{
+    cell_text as text, pane_cache::Hold, theme_colors::ground_surface, undercurl,
+};
 use crossterm::{
     queue,
     style::{Attribute, Color as CrosstermColor, Colored, SetAttribute},
@@ -116,7 +119,6 @@ use std::{
     io,
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 use stoat_config::{LineNumbers, MinimapMode, WrapMode};
 use stoat_widgets::{minimap::Minimap, popover::Popover, ApcScene};
@@ -615,25 +617,6 @@ pub struct BlankedBuffer {
     pub blank: Cell,
     /// The pane captures the blank put back into `buffer`, each in its rect.
     pub holds: Vec<Hold>,
-}
-
-/// A pane's capture that a frame buffer carries, so the paint that takes the
-/// buffer back replays that pane with no copy of its cells.
-///
-/// The frame that replays or captures a pane answers a hold for it, and the
-/// hold rides the [`RenderFrame`](crate::ui::RenderFrame) to the UI thread and
-/// back with the buffer. The blank job that takes the buffer copies each
-/// hold's cells into its rect and blanks every other cell, so a held rect
-/// holds the capture whatever painted over it in the buffer's last frame.
-#[derive(Clone, Debug)]
-pub struct Hold {
-    pub(crate) pane: (WorkspaceId, PaneId),
-    pub rect: Rect,
-    /// Which capture of the pane's cache entry the cells are, as the render
-    /// tick of the frame that took it.
-    pub capture: u64,
-    /// The capture's cells over `rect`, row-major.
-    pub cells: Arc<Vec<Cell>>,
 }
 
 /// A status-bar latency readout holding the most recent paint time and the
@@ -1709,7 +1692,7 @@ pub(crate) fn frame(
         }
 
         let lane = content_lane(pane.index);
-        let mark = pane_cache::PaintMark::take(scene, lane, undercurls);
+        let mark = PaintMark::take(scene, lane, undercurls);
         scene.set_lane(lane);
         pane::render_pane(
             pane,

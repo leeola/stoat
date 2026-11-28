@@ -69,6 +69,7 @@ pub mod modal_surfaces;
 pub mod nav_list;
 pub mod osc_cap;
 pub mod pane;
+pub mod pane_cache;
 pub mod pane_finder;
 pub mod paths;
 pub mod pending_chord;
