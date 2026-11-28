@@ -6,7 +6,7 @@ use stoat::{
     picker::RowMetrics,
     render::{
         chrome::{ISLAND_SIDE, ISLAND_TOP, PLATE_EDGES},
-        editor::ResolvedChrome,
+        editor::resolve_chrome,
         job_list::{job_list_layout, job_list_rows, render_job_list, Columns, STATE_COLS},
     },
     test_fixture::render_job_list::{M1, M2},
@@ -34,7 +34,7 @@ type RunAt = (String, [i16; 2], i16, i16, [u8; 3]);
 fn pixel_commands(h: &mut TestHarness, m: RowMetrics) -> (Vec<Command>, Rect, u16) {
     let mut list = h.stoat.job_list.take().expect("the list is open");
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = h.stoat.size();
     let mut buf = Buffer::empty(area);
     let mut scene = ApcScene::new();

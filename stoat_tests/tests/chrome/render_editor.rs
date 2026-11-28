@@ -264,7 +264,7 @@ fn inlay_hints_paint_in_the_virtual_style() {
     open_search_buffer(&mut h, "let x = 1");
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let inlay_bg = theme
         .get(stoat::theme::scope::UI_VIRTUAL_INLAY)
         .bg
@@ -339,7 +339,7 @@ fn selection_off_an_inlay_row_paints_the_same_as_without_inlays() {
         open_search_buffer(&mut h, "let x = 1\nlet y = 2");
         let theme = h.stoat.theme.clone();
         let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-        let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+        let chrome = stoat::render::editor::resolve_chrome(&theme);
 
         if with_inlay {
             let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
@@ -434,7 +434,7 @@ fn cursors_outside_the_viewport_paint_nothing() {
         open_search_buffer(&mut h, &text);
         let theme = h.stoat.theme.clone();
         let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-        let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+        let chrome = stoat::render::editor::resolve_chrome(&theme);
 
         let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.scroll_row = SCROLL;
@@ -706,7 +706,7 @@ fn selected_first_row(
 ) -> Vec<ratatui::buffer::Cell> {
     open_search_buffer(h, content);
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(theme);
+    let chrome = stoat::render::editor::resolve_chrome(theme);
 
     dispatch(&mut h.stoat, &ExtendToLineEnd);
 
@@ -815,7 +815,7 @@ fn a_selected_wide_glyph_on_an_inlay_row_is_washed_across_both_cells() {
     open_search_buffer(&mut h, "\u{6c49}\u{5b57}x\ny");
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let sel_bg = theme.get(stoat::theme::scope::UI_SELECTION_EDITOR).bg;
 
     {
@@ -875,7 +875,7 @@ fn a_cursor_on_a_wide_glyph_covers_both_its_cells() {
     open_search_buffer(&mut h, "\u{6c49}x\ny");
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let cursor_modifier = theme.cursor_style().add_modifier;
 
     let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
@@ -1020,7 +1020,7 @@ fn wrap_after_render(
 ) -> (Option<u32>, u32, u32) {
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -1197,7 +1197,7 @@ fn a_wrapped_continuation_row_paints_its_indent() {
 
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let area = Rect::new(0, 0, 40, 10);
     let mut buf = Buffer::empty(area);
     {
@@ -1315,7 +1315,7 @@ fn the_cursor_line_number_composites_over_the_fill() {
     h.open_file(&path);
     h.type_keys("j");
 
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let area = Rect::new(0, 0, 40, 4);
     let mut buf = Buffer::filled(area, stoat::render::surface_blank(&theme));
     let mut scene = stoat_widgets::ApcScene::new();
@@ -1392,7 +1392,7 @@ fn cursor_line_rows(theme: &stoat::theme::Theme, focused: bool) -> (Vec<String>,
     h.type_keys("j v l l");
 
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(theme);
+    let chrome = stoat::render::editor::resolve_chrome(theme);
     let area = Rect::new(0, 0, 40, 4);
     let base = stoat::render::surface_blank(theme);
     let mut buf = Buffer::filled(area, base.clone());
@@ -1446,7 +1446,7 @@ fn cursor_line_rows(theme: &stoat::theme::Theme, focused: bool) -> (Vec<String>,
 fn paint_gutter_key(stoat: &mut Stoat, rows: u16, wrap: WrapMode) -> u64 {
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, rows);
     let mut buf = Buffer::empty(area);
@@ -1612,7 +1612,7 @@ fn a_settled_background_rewrap_rebuilds_the_gutter_geometry() {
 fn rich_gutter_numbers(stoat: &mut Stoat, rows: u16) -> Vec<u32> {
     let theme = stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let mut scene = stoat_widgets::ApcScene::new();
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, rows);
@@ -1699,7 +1699,7 @@ fn a_cursor_move_renumbers_the_gutter_lines_and_reuses_its_geometry() {
 fn gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
     let theme = stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let mut scene = stoat_widgets::ApcScene::new();
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let mut buf = Buffer::empty(area);
@@ -1859,7 +1859,7 @@ fn render_without_scene(
 ) -> Buffer {
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -1904,7 +1904,7 @@ fn render_minimap(
 ) -> (Option<Rect>, Vec<String>) {
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, width, rows);
     let mut buf = Buffer::empty(area);
@@ -2097,7 +2097,7 @@ fn relative_line_numbers_center_on_the_cursor_line() {
 fn gutter_mark_cells(stoat: &mut Stoat, rows: u16) -> Vec<(String, Color)> {
     let theme = stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, rows);
     let mut buf = Buffer::empty(area);
@@ -2378,7 +2378,7 @@ fn approval_scopes_take_the_staged_scopes_in_a_theme_without_them() {
             MarkState::Approved,
             MarkState::Unapproved,
         ]
-        .map(|state| stoat::render::editor::mark_state_scope(theme, state))
+        .map(|state| stoat::theme_colors::mark_state_scope(theme, state))
     };
 
     assert_eq!(
@@ -2410,7 +2410,7 @@ fn mark_colors_dim_with_an_unfocused_pane() {
         .clone();
     let rgb =
         |scope: &str| stoat::minimap::color_to_rgb(theme.get(scope).fg.expect("the theme sets it"));
-    let colors = stoat::render::editor::DiffMarkColors::resolve(&theme);
+    let colors = stoat::theme_colors::DiffMarkColors::resolve(&theme);
     let dimmed = colors.dim([0, 0, 0], 0.5);
     let kinds = [
         DiffHunkStatus::Added,
@@ -2520,7 +2520,7 @@ fn a_cursor_on_the_buffer_end_draws_a_block_there() {
 
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, 4);
     let mut buf = Buffer::empty(area);
@@ -2586,7 +2586,7 @@ fn a_cursor_after_a_full_width_line_draws_a_block() {
 
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, 4);
     let mut buf = Buffer::empty(area);
@@ -2699,7 +2699,7 @@ fn severity_colors_resolve_under_the_shipped_theme() {
 #[test]
 fn the_chrome_resolves_once_and_refreshes_on_a_new_theme() {
     let mut h = stoat::test_harness::TestHarness::default();
-    h.stoat.refresh_chrome();
+    stoat::render::editor::refresh_chrome(&mut h.stoat);
     let first = h
         .stoat
         .chrome
@@ -2708,7 +2708,7 @@ fn the_chrome_resolves_once_and_refreshes_on_a_new_theme() {
         .1
         .diff_marks;
 
-    h.stoat.refresh_chrome();
+    stoat::render::editor::refresh_chrome(&mut h.stoat);
     assert_eq!(
         h.stoat.chrome.as_ref().expect("still resolved").0.as_ref() as *const _,
         h.stoat.theme.as_ref() as *const _,
@@ -2719,7 +2719,7 @@ fn the_chrome_resolves_once_and_refreshes_on_a_new_theme() {
     // reloading the config does.
     let epoch = h.stoat.theme_epoch;
     h.stoat.theme = std::sync::Arc::new(stoat::theme::Theme::empty());
-    h.stoat.refresh_chrome();
+    stoat::render::editor::refresh_chrome(&mut h.stoat);
     assert_eq!(h.stoat.theme_epoch, epoch, "the epoch did not move");
 
     let after = h.stoat.chrome.as_ref().expect("re-resolved").1.diff_marks;

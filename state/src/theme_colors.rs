@@ -1,10 +1,16 @@
 //! The color math a theme's colors pass through on the way to the screen: the
 //! RGB channels of a style, blends and dims, perceived brightness, and the
-//! contrast floor that keeps faint text readable.
+//! contrast floor that keeps faint text readable. It also holds the chrome
+//! colors `Stoat` caches per theme, which render resolves and paints from.
 //!
 //! None of it paints a cell, so the state that resolves a color for the window
 //! chrome or the minimap reads it without reaching into render.
 
+use crate::{
+    diff_map::{DiffHunkStatus, MarkState},
+    minimap::color_to_rgb,
+    theme::Theme,
+};
 use ratatui::style::{Color, Style};
 
 /// Luma distance from its field under which a faint foreground is lifted
@@ -20,6 +26,198 @@ use ratatui::style::{Color, Style};
 /// Set above the muted range it exists to catch and below the ordinary syntax
 /// colors, which sit past it and so paint exactly as the theme wrote them.
 pub const FAINT_CONTRAST_FLOOR: f32 = 0.30;
+
+#[derive(Clone, Hash)]
+pub struct SeverityColors {
+    pub(crate) error: [u8; 3],
+    pub(crate) warning: [u8; 3],
+    pub(crate) info: [u8; 3],
+    pub(crate) hint: [u8; 3],
+}
+
+impl SeverityColors {
+    /// Blend every severity color toward `bg` by `amount` (`0.0` is identity),
+    /// dimming the gutter's diagnostic marks with an unfocused pane.
+    fn dim(&self, bg: [u8; 3], amount: f32) -> SeverityColors {
+        SeverityColors {
+            error: dim_rgb(self.error, bg, amount),
+            warning: dim_rgb(self.warning, bg, amount),
+            info: dim_rgb(self.info, bg, amount),
+            hint: dim_rgb(self.hint, bg, amount),
+        }
+    }
+}
+
+/// The diff colors the gutter's hunk and state lanes use.
+///
+/// The four status colors resolve the way the minimap edge lane resolves them.
+/// Each is `theme.get(diff.*)` under [`crate::theme::Theme::get`]'s progressive
+/// scope-broadening fallback, so a theme omitting `diff.modified` or
+/// `diff.moved` still yields a color that agrees with the minimap lane. The four
+/// state colors resolve through [`mark_state_scope`], as the diff view's state
+/// bar does.
+#[derive(Clone, Copy, Hash)]
+pub struct DiffMarkColors {
+    pub added: [u8; 3],
+    pub(crate) modified: [u8; 3],
+    pub(crate) moved: [u8; 3],
+    pub deleted: [u8; 3],
+    pub(crate) staged: [u8; 3],
+    pub(crate) unstaged: [u8; 3],
+    pub(crate) approved: [u8; 3],
+    pub(crate) unapproved: [u8; 3],
+}
+
+impl DiffMarkColors {
+    pub fn resolve(theme: &Theme) -> Self {
+        use crate::theme::scope as s;
+        let get = |scope| color_to_rgb(theme.get(scope).fg.unwrap_or(Color::White));
+        let state = |state| get(mark_state_scope(theme, state));
+        Self {
+            added: get(s::DIFF_ADDED),
+            modified: get(s::DIFF_MODIFIED),
+            moved: get(s::DIFF_MOVED),
+            deleted: get(s::DIFF_DELETED),
+            staged: state(MarkState::Staged),
+            unstaged: state(MarkState::Unstaged),
+            approved: state(MarkState::Approved),
+            unapproved: state(MarkState::Unapproved),
+        }
+    }
+
+    pub(crate) fn for_state(&self, state: MarkState) -> [u8; 3] {
+        match state {
+            MarkState::Staged => self.staged,
+            MarkState::Unstaged => self.unstaged,
+            MarkState::Approved => self.approved,
+            MarkState::Unapproved => self.unapproved,
+        }
+    }
+
+    pub fn for_status(&self, status: DiffHunkStatus) -> [u8; 3] {
+        match status {
+            DiffHunkStatus::Added => self.added,
+            DiffHunkStatus::Modified => self.modified,
+            DiffHunkStatus::Moved => self.moved,
+            DiffHunkStatus::Deleted => self.deleted,
+        }
+    }
+
+    /// Blend every diff-mark color toward `bg` by `amount` (`0.0` is identity),
+    /// dimming the gutter's diff marks with an unfocused pane.
+    pub fn dim(&self, bg: [u8; 3], amount: f32) -> DiffMarkColors {
+        DiffMarkColors {
+            added: dim_rgb(self.added, bg, amount),
+            modified: dim_rgb(self.modified, bg, amount),
+            moved: dim_rgb(self.moved, bg, amount),
+            deleted: dim_rgb(self.deleted, bg, amount),
+            staged: dim_rgb(self.staged, bg, amount),
+            unstaged: dim_rgb(self.unstaged, bg, amount),
+            approved: dim_rgb(self.approved, bg, amount),
+            unapproved: dim_rgb(self.unapproved, bg, amount),
+        }
+    }
+}
+
+/// The resolved colors the rich sub-cell page gutter needs.
+#[derive(Clone)]
+pub struct RichGutterColors {
+    pub(crate) colors: SeverityColors,
+    pub(crate) diff: DiffMarkColors,
+    pub(crate) number_fg: [u8; 3],
+    pub(crate) separator: [u8; 3],
+    pub(crate) bg: [u8; 3],
+    /// The scale the line numbers draw at, the theme's
+    /// [`TypeRole::Small`](crate::theme::TypeRole::Small) size. The gutter's width follows it, so
+    /// the layout reads it too.
+    pub(crate) number_scale: u16,
+}
+
+impl RichGutterColors {
+    /// Blend every foreground color toward the gutter background by `amount`
+    /// (`0.0` is identity), dimming a pooled page's gutter for an unfocused pane.
+    pub(crate) fn dim(&self, amount: f32) -> RichGutterColors {
+        RichGutterColors {
+            colors: self.colors.dim(self.bg, amount),
+            diff: self.diff.dim(self.bg, amount),
+            number_fg: dim_rgb(self.number_fg, self.bg, amount),
+            separator: dim_rgb(self.separator, self.bg, amount),
+            bg: self.bg,
+            number_scale: self.number_scale,
+        }
+    }
+}
+
+/// The theme colors the editor chrome paints from, resolved once per theme.
+///
+/// Every field costs a walk over progressively broadening scopes, and the
+/// gutter alone asks about thirty of those questions. They are all pure
+/// functions of the theme, so a frame that did not change it can read the
+/// previous answers.
+///
+/// Pane-local shading is not baked in. An unfocused pane dims these toward
+/// [`Self::gutter_bg`] at paint time, since the dim varies per pane while the
+/// colors do not.
+pub struct ResolvedChrome {
+    /// `None` when a gutter color is not RGB, which drops the pane to the
+    /// fallback glyph gutter rather than mixing the two.
+    pub rich_gutter: Option<RichGutterColors>,
+    /// `None` when a diagnostic color is missing or not RGB.
+    pub severity: Option<SeverityColors>,
+    pub diff_marks: DiffMarkColors,
+    /// Background the rich gutter fills, and what its foregrounds dim toward.
+    pub gutter_bg: Option<[u8; 3]>,
+    /// The Blame Column's colors. `None` when the theme holds no RGB surface,
+    /// and then a blamed pane shows no column.
+    pub blame: Option<BlameColors>,
+    /// The fill behind the focused plain editor's cursor line, or `None` when
+    /// the theme gives `ui.cursorline` no background and the line takes none.
+    pub(crate) cursor_line: Option<Color>,
+}
+
+/// The colors the Blame Column draws in, resolved once per theme.
+#[derive(Clone)]
+pub struct BlameColors {
+    pub surface: [u8; 3],
+    /// The bar and the short sha of a run, by its commit's age bucket, oldest
+    /// first.
+    pub ages: [[u8; 3]; 4],
+    /// The line over the first row of each run past the file's first line.
+    pub divider: [u8; 3],
+    pub author: [u8; 3],
+    pub date: [u8; 3],
+    /// The bar and the label of an uncommitted run.
+    pub uncommitted: [u8; 3],
+    /// The bar and the short sha of a run of the selected commit.
+    pub selected: [u8; 3],
+    /// The surface beside the lines of the selected commit.
+    pub selected_surface: [u8; 3],
+    pub selected_author: [u8; 3],
+    pub selected_date: [u8; 3],
+    /// The glyph size of a run's label, in 256ths of a cell.
+    pub scale: u16,
+}
+
+impl BlameColors {
+    /// These colors blended toward `bg` by `amount`, as an unfocused pane
+    /// fades its gutter. The scale stays.
+    pub(crate) fn dim(&self, bg: [u8; 3], amount: f32) -> BlameColors {
+        let dim = |color: [u8; 3]| dim_rgb(color, bg, amount);
+        BlameColors {
+            surface: dim(self.surface),
+            ages: self.ages.map(dim),
+            divider: dim(self.divider),
+            author: dim(self.author),
+            date: dim(self.date),
+            uncommitted: dim(self.uncommitted),
+            selected: dim(self.selected),
+            selected_surface: dim(self.selected_surface),
+            selected_author: dim(self.selected_author),
+            selected_date: dim(self.selected_date),
+            scale: self.scale,
+        }
+    }
+}
 
 pub fn style_rgb(color: Option<Color>) -> Option<[u8; 3]> {
     match color {
@@ -174,13 +372,34 @@ pub(crate) fn floor_style(style: Style, bg: [u8; 3]) -> Style {
 /// The ground is `ui.surface.ground`. A theme that sets only
 /// `ui.surface.chrome` grounds the window on the chrome, so one color serves
 /// as both its ground and the ink of its chips.
-pub fn ground_surface(theme: &crate::theme::Theme) -> Option<Color> {
+pub fn ground_surface(theme: &Theme) -> Option<Color> {
     [
         crate::theme::scope::UI_SURFACE_GROUND,
         crate::theme::scope::UI_SURFACE_CHROME,
     ]
     .into_iter()
     .find_map(|scope| theme.try_get(scope).and_then(|s| s.bg))
+}
+
+/// The theme scope a row's state bar paints in for `state`.
+///
+/// A theme that styles neither `diff.approved` nor a scope above it paints an
+/// approved row in `diff.staged`. An unapproved row takes `diff.unstaged` by
+/// the same rule. A theme that sets only the staged scopes thus keeps two
+/// distinct state colors under a review, and the diff view keeps its rich
+/// gutter.
+pub fn mark_state_scope(theme: &Theme, state: MarkState) -> &'static str {
+    use crate::theme::scope as s;
+    let (scope, fallback) = match state {
+        MarkState::Staged => return s::DIFF_STAGED,
+        MarkState::Unstaged => return s::DIFF_UNSTAGED,
+        MarkState::Approved => (s::DIFF_APPROVED, s::DIFF_STAGED),
+        MarkState::Unapproved => (s::DIFF_UNAPPROVED, s::DIFF_UNSTAGED),
+    };
+    match theme.try_get(scope) {
+        Some(_) => scope,
+        None => fallback,
+    }
 }
 
 #[cfg(test)]

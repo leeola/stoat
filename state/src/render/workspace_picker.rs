@@ -631,7 +631,7 @@ mod tests {
             picker,
             &mut workspaces[active],
             theme,
-            &crate::render::editor::ResolvedChrome::resolve(theme),
+            &crate::render::editor::resolve_chrome(theme),
             area,
             buf,
             scene,

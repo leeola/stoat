@@ -847,7 +847,7 @@ fn under_the_plate_the_graph_paints_the_island_surface() {
     let mut picker = h.stoat.commit_picker.take().expect("open");
     let theme =
         graph_theme_with(r##"ui.surface.ground.bg = "#0c0e11"; ui.background.bg = "#17191e";"##);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let dials = stoat::render::commits::PreviewDials::from_stoat(&h.stoat);
     let area = ratatui::layout::Rect::new(0, 0, 160, 40);
     let mut buf = ratatui::buffer::Buffer::empty(area);

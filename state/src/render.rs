@@ -1225,7 +1225,7 @@ pub(crate) fn frame(
 
     // Settled before the frame borrows the rest of the state it paints from,
     // since every pane reads these and only a theme change moves them.
-    stoat.refresh_chrome();
+    editor::refresh_chrome(stoat);
     stoat.refresh_frame_mode();
 
     if let Some(deadline) = stoat.pending_message_deadline

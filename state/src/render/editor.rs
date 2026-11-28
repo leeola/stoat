@@ -1,5 +1,5 @@
-pub(crate) use crate::diagnostic_spans::RowSeverity;
 use crate::{
+    app::Stoat,
     auto_reload::ReloadFlash,
     buffer::BufferId,
     diagnostic_spans::{
@@ -7,16 +7,15 @@ use crate::{
         row_severity_from_spans, severity_rank, DiagnosticPaintScratch, DiagnosticRowsCache,
         EolCursor, GutterSeverityCache, ResolvedDiag,
     },
-    diff_map::{DiffHunkStatus, GutterMark, MarkState},
+    diff_map::{DiffHunkStatus, GutterMark},
     display_map::{
         display_width, tab_map, BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot,
         PaintVersion, TabPoint, WRAP_MARK,
     },
     editor_state::{display_cell_to_offset, EditorState, GutterGeometryCache},
     editor_view,
-    minimap::color_to_rgb,
     render::{
-        blame::{self, BlameColors, BlamePaint},
+        blame::{self, resolve_blame_colors, BlamePaint},
         conflict_view::render_conflict_view,
         paint::{dim_rgb, floor_style, style_rgb},
         review::{
@@ -27,7 +26,9 @@ use crate::{
         TypeScale,
     },
     theme::{Theme, TypeRole},
+    theme_colors::{DiffMarkColors, RichGutterColors, SeverityColors},
 };
+pub(crate) use crate::{diagnostic_spans::RowSeverity, theme_colors::ResolvedChrome};
 use lsp_types::DiagnosticSeverity;
 use ratatui::{
     buffer::{Buffer, Cell},
@@ -115,7 +116,7 @@ pub fn render_editor(
     let chrome = match chrome {
         Some(chrome) => chrome,
         None => {
-            resolved = ResolvedChrome::resolve(theme);
+            resolved = resolve_chrome(theme);
             &resolved
         },
     };
@@ -1258,27 +1259,6 @@ fn severity_scope(sev: DiagnosticSeverity) -> &'static str {
     }
 }
 
-#[derive(Clone, Hash)]
-pub struct SeverityColors {
-    error: [u8; 3],
-    warning: [u8; 3],
-    info: [u8; 3],
-    hint: [u8; 3],
-}
-
-impl SeverityColors {
-    /// Blend every severity color toward `bg` by `amount` (`0.0` is identity),
-    /// dimming the gutter's diagnostic marks with an unfocused pane.
-    fn dim(&self, bg: [u8; 3], amount: f32) -> SeverityColors {
-        SeverityColors {
-            error: dim_rgb(self.error, bg, amount),
-            warning: dim_rgb(self.warning, bg, amount),
-            info: dim_rgb(self.info, bg, amount),
-            hint: dim_rgb(self.hint, bg, amount),
-        }
-    }
-}
-
 /// Extract every diagnostic-severity color as RGB, or `None` if any is missing
 /// or not an RGB color. A `None` here disables the sub-cell gutter for the whole
 /// frame, so it falls back to the ASCII glyphs rather than mixing the two.
@@ -1306,126 +1286,6 @@ fn severity_underline(sev: DiagnosticSeverity) -> UnderlineKind {
     match sev {
         DiagnosticSeverity::HINT => UnderlineKind::Dotted,
         _ => UnderlineKind::Curly,
-    }
-}
-
-/// The diff colors the gutter's hunk and state lanes use.
-///
-/// The four status colors resolve the way the minimap edge lane resolves them.
-/// Each is `theme.get(diff.*)` under [`crate::theme::Theme::get`]'s progressive
-/// scope-broadening fallback, so a theme omitting `diff.modified` or
-/// `diff.moved` still yields a color that agrees with the minimap lane. The four
-/// state colors resolve through [`mark_state_scope`], as the diff view's state
-/// bar does.
-#[derive(Clone, Copy, Hash)]
-pub struct DiffMarkColors {
-    pub added: [u8; 3],
-    modified: [u8; 3],
-    moved: [u8; 3],
-    pub deleted: [u8; 3],
-    staged: [u8; 3],
-    unstaged: [u8; 3],
-    approved: [u8; 3],
-    unapproved: [u8; 3],
-}
-
-impl DiffMarkColors {
-    pub fn resolve(theme: &Theme) -> Self {
-        use crate::theme::scope as s;
-        let get = |scope| color_to_rgb(theme.get(scope).fg.unwrap_or(Color::White));
-        let state = |state| get(mark_state_scope(theme, state));
-        Self {
-            added: get(s::DIFF_ADDED),
-            modified: get(s::DIFF_MODIFIED),
-            moved: get(s::DIFF_MOVED),
-            deleted: get(s::DIFF_DELETED),
-            staged: state(MarkState::Staged),
-            unstaged: state(MarkState::Unstaged),
-            approved: state(MarkState::Approved),
-            unapproved: state(MarkState::Unapproved),
-        }
-    }
-
-    fn for_state(&self, state: MarkState) -> [u8; 3] {
-        match state {
-            MarkState::Staged => self.staged,
-            MarkState::Unstaged => self.unstaged,
-            MarkState::Approved => self.approved,
-            MarkState::Unapproved => self.unapproved,
-        }
-    }
-
-    pub fn for_status(&self, status: DiffHunkStatus) -> [u8; 3] {
-        match status {
-            DiffHunkStatus::Added => self.added,
-            DiffHunkStatus::Modified => self.modified,
-            DiffHunkStatus::Moved => self.moved,
-            DiffHunkStatus::Deleted => self.deleted,
-        }
-    }
-
-    /// Blend every diff-mark color toward `bg` by `amount` (`0.0` is identity),
-    /// dimming the gutter's diff marks with an unfocused pane.
-    pub fn dim(&self, bg: [u8; 3], amount: f32) -> DiffMarkColors {
-        DiffMarkColors {
-            added: dim_rgb(self.added, bg, amount),
-            modified: dim_rgb(self.modified, bg, amount),
-            moved: dim_rgb(self.moved, bg, amount),
-            deleted: dim_rgb(self.deleted, bg, amount),
-            staged: dim_rgb(self.staged, bg, amount),
-            unstaged: dim_rgb(self.unstaged, bg, amount),
-            approved: dim_rgb(self.approved, bg, amount),
-            unapproved: dim_rgb(self.unapproved, bg, amount),
-        }
-    }
-}
-
-/// The theme scope a row's state bar paints in for `state`.
-///
-/// A theme that styles neither `diff.approved` nor a scope above it paints an
-/// approved row in `diff.staged`. An unapproved row takes `diff.unstaged` by
-/// the same rule. A theme that sets only the staged scopes thus keeps two
-/// distinct state colors under a review, and the diff view keeps its rich
-/// gutter.
-pub fn mark_state_scope(theme: &Theme, state: MarkState) -> &'static str {
-    use crate::theme::scope as s;
-    let (scope, fallback) = match state {
-        MarkState::Staged => return s::DIFF_STAGED,
-        MarkState::Unstaged => return s::DIFF_UNSTAGED,
-        MarkState::Approved => (s::DIFF_APPROVED, s::DIFF_STAGED),
-        MarkState::Unapproved => (s::DIFF_UNAPPROVED, s::DIFF_UNSTAGED),
-    };
-    match theme.try_get(scope) {
-        Some(_) => scope,
-        None => fallback,
-    }
-}
-
-/// The resolved colors the rich sub-cell page gutter needs.
-#[derive(Clone)]
-pub struct RichGutterColors {
-    pub(crate) colors: SeverityColors,
-    pub(crate) diff: DiffMarkColors,
-    pub(crate) number_fg: [u8; 3],
-    pub(crate) separator: [u8; 3],
-    pub(crate) bg: [u8; 3],
-    /// The scale the line numbers draw at, the theme's [`TypeRole::Small`]
-    /// size. The gutter's width follows it, so the layout reads it too.
-    pub(crate) number_scale: u16,
-}
-
-impl RichGutterColors {
-    /// Blend every foreground color toward the gutter background by `amount`
-    /// (`0.0` is identity), dimming a pooled page's gutter for an unfocused pane.
-    pub(crate) fn dim(&self, amount: f32) -> RichGutterColors {
-        RichGutterColors {
-            colors: self.colors.dim(self.bg, amount),
-            diff: self.diff.dim(self.bg, amount),
-            number_fg: dim_rgb(self.number_fg, self.bg, amount),
-            separator: dim_rgb(self.separator, self.bg, amount),
-            bg: self.bg,
-            number_scale: self.number_scale,
-        }
     }
 }
 
@@ -1461,46 +1321,35 @@ pub fn resolve_rich_gutter(theme: &Theme, fallback_style: Style) -> Option<RichG
     })
 }
 
-/// The theme colors the editor chrome paints from, resolved once per theme.
-///
-/// Every field costs a walk over progressively broadening scopes, and the
-/// gutter alone asks about thirty of those questions. They are all pure
-/// functions of the theme, so a frame that did not change it can read the
-/// previous answers.
-///
-/// Pane-local shading is not baked in. An unfocused pane dims these toward
-/// [`Self::gutter_bg`] at paint time, since the dim varies per pane while the
-/// colors do not.
-pub struct ResolvedChrome {
-    /// `None` when a gutter color is not RGB, which drops the pane to the
-    /// fallback glyph gutter rather than mixing the two.
-    pub rich_gutter: Option<RichGutterColors>,
-    /// `None` when a diagnostic color is missing or not RGB.
-    pub severity: Option<SeverityColors>,
-    pub diff_marks: DiffMarkColors,
-    /// Background the rich gutter fills, and what its foregrounds dim toward.
-    pub gutter_bg: Option<[u8; 3]>,
-    /// The Blame Column's colors. `None` when the theme holds no RGB surface,
-    /// and then a blamed pane shows no column.
-    pub blame: Option<BlameColors>,
-    /// The fill behind the focused plain editor's cursor line, or `None` when
-    /// the theme gives `ui.cursorline` no background and the line takes none.
-    pub(crate) cursor_line: Option<Color>,
+pub fn resolve_chrome(theme: &Theme) -> ResolvedChrome {
+    let fallback_style = theme.get(crate::theme::scope::UI_TEXT);
+    ResolvedChrome {
+        rich_gutter: resolve_rich_gutter(theme, fallback_style),
+        severity: severity_colors(theme),
+        diff_marks: DiffMarkColors::resolve(theme),
+        gutter_bg: gutter_background(theme, fallback_style),
+        blame: resolve_blame_colors(theme),
+        cursor_line: theme
+            .try_get(crate::theme::scope::UI_CURSORLINE)
+            .and_then(|style| style.bg),
+    }
 }
 
-impl ResolvedChrome {
-    pub fn resolve(theme: &Theme) -> Self {
-        let fallback_style = theme.get(crate::theme::scope::UI_TEXT);
-        Self {
-            rich_gutter: resolve_rich_gutter(theme, fallback_style),
-            severity: severity_colors(theme),
-            diff_marks: DiffMarkColors::resolve(theme),
-            gutter_bg: gutter_background(theme, fallback_style),
-            blame: BlameColors::resolve(theme),
-            cursor_line: theme
-                .try_get(crate::theme::scope::UI_CURSORLINE)
-                .and_then(|style| style.bg),
-        }
+/// Resolve [`Stoat::chrome`] against the active theme when it has not been.
+///
+/// Separate from reading it, so a caller that goes on to borrow the rest of
+/// the state it paints from can settle the rebuild first.
+pub fn refresh_chrome(stoat: &mut Stoat) {
+    // Keyed on the theme handle rather than its contents, and the handle is
+    // retained so its allocation cannot be freed and reused by a later
+    // theme that would then read as unchanged.
+    let fresh = stoat
+        .chrome
+        .as_ref()
+        .is_some_and(|(theme, _)| Arc::ptr_eq(theme, &stoat.theme));
+    if !fresh {
+        let chrome = resolve_chrome(&stoat.theme);
+        stoat.chrome = Some((stoat.theme.clone(), chrome));
     }
 }
 
@@ -3245,8 +3094,8 @@ mod tests {
 
     /// Mark colors with a different value per field, so a bar's color names
     /// the field it took.
-    fn distinct_mark_colors() -> super::DiffMarkColors {
-        super::DiffMarkColors {
+    fn distinct_mark_colors() -> crate::theme_colors::DiffMarkColors {
+        crate::theme_colors::DiffMarkColors {
             added: [10, 20, 30],
             modified: [40, 50, 60],
             moved: [70, 80, 90],
@@ -3259,8 +3108,8 @@ mod tests {
     }
 
     /// Severity colors for a gutter test with no diagnostic in it.
-    fn no_severity() -> super::SeverityColors {
-        super::SeverityColors {
+    fn no_severity() -> crate::theme_colors::SeverityColors {
+        crate::theme_colors::SeverityColors {
             error: [0, 0, 0],
             warning: [0, 0, 0],
             info: [0, 0, 0],

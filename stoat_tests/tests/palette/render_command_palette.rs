@@ -10,7 +10,7 @@ use stoat::{
             block_pixels, palette_arg_layout, render_command_palette, run_block_origin,
             PIXEL_DOC_EDGE, PIXEL_LIST_EDGE,
         },
-        editor::ResolvedChrome,
+        editor::resolve_chrome,
     },
     run::Cmd,
     test_fixture::{
@@ -89,7 +89,7 @@ fn arg_key_line(keys: &str) -> String {
     h.settle();
     let mut palette = h.stoat.command_palette.take().expect("the palette is open");
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = Rect::new(0, 0, 200, 40);
     let mut buf = Buffer::empty(area);
     let mut scene = stoat_widgets::ApcScene::new();
@@ -127,7 +127,7 @@ fn under_the_plate_the_list_and_the_doc_pane_draw_as_islands() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
     let mut palette = h.stoat.command_palette.take().expect("the palette is open");
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = Rect::new(0, 0, 200, 40);
     let mut buf = Buffer::empty(area);
     let mut scene = stoat_widgets::ApcScene::new();
@@ -305,7 +305,7 @@ fn pixel_palette(h: &mut TestHarness) -> (Vec<Command>, Vec<(Rect, [Edge; 4])>) 
     let mut palette = h.stoat.command_palette.take().expect("the palette is open");
     let specs = std::mem::take(&mut h.stoat.cli_specs);
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = h.stoat.size();
     let mut buf = Buffer::empty(area);
     let mut scene = stoat_widgets::ApcScene::new();

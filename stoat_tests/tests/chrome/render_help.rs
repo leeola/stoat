@@ -16,7 +16,7 @@ fn the_footer_ends_in_the_mode_and_context_note() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     let help = h.stoat.help.take().expect("help is open");
     let theme = h.stoat.theme.clone();
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let area = Rect::new(0, 0, 200, 40);
     let mut buf = Buffer::empty(area);
     render_help(
@@ -90,7 +90,7 @@ fn under_the_plate_the_list_and_the_detail_draw_as_islands() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     let help = h.stoat.help.take().expect("help is open");
     let theme = h.stoat.theme.clone();
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let area = Rect::new(0, 0, 200, 40);
     let mut buf = Buffer::empty(area);
     let mut scene = stoat_widgets::ApcScene::new();

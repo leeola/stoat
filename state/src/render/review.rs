@@ -22,6 +22,7 @@ use crate::{
     editor_state::EditorState,
     render::TypeScale,
     theme::{scope as s, TypeRole, FULL_CELL_SCALE},
+    theme_colors,
 };
 use ratatui::{
     buffer::Buffer,
@@ -2689,7 +2690,7 @@ fn base_token_spans(
 /// Paint the diff view's two-cell status column for a hunk row.
 ///
 /// The first cell carries the git bar `▎` in `change_scope`, and the second
-/// the state bar `▎` in the scope [`editor::mark_state_scope`] gives `state`.
+/// the state bar `▎` in the scope [`theme_colors::mark_state_scope`] gives `state`.
 /// With `seam` set, the git cell takes the gutter's `▔` deletion mark. A cell
 /// outside the buffer gets no paint.
 fn paint_status_bars(
@@ -2702,7 +2703,7 @@ fn paint_status_bars(
 ) {
     let cells = [
         (x, if seam { '▔' } else { '▎' }, change_scope),
-        (x + 1, '▎', editor::mark_state_scope(theme, state)),
+        (x + 1, '▎', theme_colors::mark_state_scope(theme, state)),
     ];
     for (cell_x, mark, scope) in cells {
         if cell_x < buf.area.x + buf.area.width {
@@ -3390,7 +3391,7 @@ impl DiffRichColors {
 /// paths never mix.
 ///
 /// An approval scope the theme leaves unstyled takes its staged counterpart
-/// through [`editor::mark_state_scope`], so it never disables rich mode alone.
+/// through [`theme_colors::mark_state_scope`], so it never disables rich mode alone.
 ///
 /// The smooth-scroll emit asks it too, because a pooled diff page lays its
 /// numbers out as runs only when these colors resolve.
@@ -3432,7 +3433,7 @@ pub(crate) fn resolve_diff_rich_colors(
         approved: dim_rgb(
             style_rgb(
                 theme
-                    .get(editor::mark_state_scope(theme, MarkState::Approved))
+                    .get(theme_colors::mark_state_scope(theme, MarkState::Approved))
                     .fg,
             )?,
             bg,
@@ -3441,7 +3442,7 @@ pub(crate) fn resolve_diff_rich_colors(
         unapproved: dim_rgb(
             style_rgb(
                 theme
-                    .get(editor::mark_state_scope(theme, MarkState::Unapproved))
+                    .get(theme_colors::mark_state_scope(theme, MarkState::Unapproved))
                     .fg,
             )?,
             bg,

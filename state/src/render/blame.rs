@@ -1,10 +1,8 @@
 use crate::{
     blame::{self, BlameBase, BlameRows},
-    render::{
-        paint::{dim_rgb, style_rgb},
-        TypeScale,
-    },
+    render::{paint::style_rgb, TypeScale},
     theme::{scope, Theme, TypeRole},
+    theme_colors::BlameColors,
 };
 use ratatui::{
     buffer::Buffer,
@@ -53,29 +51,6 @@ const LABEL_END: u16 = 267;
 /// the column draws in cells.
 const LABEL_CELL_END: u16 = 16;
 
-/// The colors the Blame Column draws in, resolved once per theme.
-#[derive(Clone)]
-pub struct BlameColors {
-    pub surface: [u8; 3],
-    /// The bar and the short sha of a run, by its commit's age bucket, oldest
-    /// first.
-    pub ages: [[u8; 3]; 4],
-    /// The line over the first row of each run past the file's first line.
-    pub divider: [u8; 3],
-    pub author: [u8; 3],
-    pub date: [u8; 3],
-    /// The bar and the label of an uncommitted run.
-    pub uncommitted: [u8; 3],
-    /// The bar and the short sha of a run of the selected commit.
-    pub selected: [u8; 3],
-    /// The surface beside the lines of the selected commit.
-    pub selected_surface: [u8; 3],
-    pub selected_author: [u8; 3],
-    pub selected_date: [u8; 3],
-    /// The glyph size of a run's label, in 256ths of a cell.
-    pub scale: u16,
-}
-
 /// The blame that the column paints its runs from.
 pub struct BlameLines<'a> {
     pub rows: &'a BlameRows,
@@ -108,88 +83,67 @@ pub struct BlamePaint<'a> {
     pub lines: Option<BlameLines<'a>>,
 }
 
-impl BlameColors {
-    /// The column's colors in `theme`, or `None` when the theme holds no RGB
-    /// color for the surface, the divider, the author, or the muted text.
-    ///
-    /// The surface is the `ui.blame.column` background. A theme that leaves it
-    /// unset fills the column with the `ui.surface.raised` background, and
-    /// with the `ui.background` background when that is unset too. An age the
-    /// theme leaves unset draws in the `ui.text.muted` foreground.
-    ///
-    /// The selection takes `ui.blame.selected`, its date
-    /// `ui.blame.selected.date`, and its author `ui.text`. A theme that leaves
-    /// them unset selects with the `ui.text` foreground and the `ui.selection`
-    /// background. A selected color that resolves to no RGB at all falls back
-    /// to the author color, and the selected surface to the surface.
-    pub(crate) fn resolve(theme: &Theme) -> Option<BlameColors> {
-        let fg = |name: &str| style_rgb(theme.try_get(name)?.fg);
-        let bg = |name: &str| style_rgb(theme.try_get(name)?.bg);
-        let surface = [
-            scope::UI_BLAME_COLUMN,
-            scope::UI_SURFACE_RAISED,
-            scope::UI_BACKGROUND,
-        ]
-        .into_iter()
-        .find_map(bg)?;
-        let muted = fg(scope::UI_TEXT_MUTED)?;
-        let author = fg(scope::UI_TEXT_DIM)?;
-        let text = fg(scope::UI_TEXT).unwrap_or(author);
+/// The column's colors in `theme`, or `None` when the theme holds no RGB
+/// color for the surface, the divider, the author, or the muted text.
+///
+/// The surface is the `ui.blame.column` background. A theme that leaves it
+/// unset fills the column with the `ui.surface.raised` background, and
+/// with the `ui.background` background when that is unset too. An age the
+/// theme leaves unset draws in the `ui.text.muted` foreground.
+///
+/// The selection takes `ui.blame.selected`, its date
+/// `ui.blame.selected.date`, and its author `ui.text`. A theme that leaves
+/// them unset selects with the `ui.text` foreground and the `ui.selection`
+/// background. A selected color that resolves to no RGB at all falls back
+/// to the author color, and the selected surface to the surface.
+pub(crate) fn resolve_blame_colors(theme: &Theme) -> Option<BlameColors> {
+    let fg = |name: &str| style_rgb(theme.try_get(name)?.fg);
+    let bg = |name: &str| style_rgb(theme.try_get(name)?.bg);
+    let surface = [
+        scope::UI_BLAME_COLUMN,
+        scope::UI_SURFACE_RAISED,
+        scope::UI_BACKGROUND,
+    ]
+    .into_iter()
+    .find_map(bg)?;
+    let muted = fg(scope::UI_TEXT_MUTED)?;
+    let author = fg(scope::UI_TEXT_DIM)?;
+    let text = fg(scope::UI_TEXT).unwrap_or(author);
 
-        Some(BlameColors {
-            surface,
-            ages: scope::UI_BLAME_AGE.map(|name| fg(name).unwrap_or(muted)),
-            divider: fg(scope::UI_DIVIDER)?,
-            author,
-            date: muted,
-            uncommitted: muted,
-            selected: fg(scope::UI_BLAME_SELECTED).unwrap_or(text),
-            selected_surface: [scope::UI_BLAME_SELECTED, scope::UI_SELECTION]
-                .into_iter()
-                .find_map(bg)
-                .unwrap_or(surface),
-            selected_author: text,
-            selected_date: fg(scope::UI_BLAME_SELECTED_DATE).unwrap_or(text),
-            scale: theme.type_scale(TypeRole::Small),
-        })
-    }
+    Some(BlameColors {
+        surface,
+        ages: scope::UI_BLAME_AGE.map(|name| fg(name).unwrap_or(muted)),
+        divider: fg(scope::UI_DIVIDER)?,
+        author,
+        date: muted,
+        uncommitted: muted,
+        selected: fg(scope::UI_BLAME_SELECTED).unwrap_or(text),
+        selected_surface: [scope::UI_BLAME_SELECTED, scope::UI_SELECTION]
+            .into_iter()
+            .find_map(bg)
+            .unwrap_or(surface),
+        selected_author: text,
+        selected_date: fg(scope::UI_BLAME_SELECTED_DATE).unwrap_or(text),
+        scale: theme.type_scale(TypeRole::Small),
+    })
+}
 
-    /// These colors blended toward `bg` by `amount`, as an unfocused pane
-    /// fades its gutter. The scale stays.
-    pub(crate) fn dim(&self, bg: [u8; 3], amount: f32) -> BlameColors {
-        let dim = |color: [u8; 3]| dim_rgb(color, bg, amount);
-        BlameColors {
-            surface: dim(self.surface),
-            ages: self.ages.map(dim),
-            divider: dim(self.divider),
-            author: dim(self.author),
-            date: dim(self.date),
-            uncommitted: dim(self.uncommitted),
-            selected: dim(self.selected),
-            selected_surface: dim(self.selected_surface),
-            selected_author: dim(self.selected_author),
-            selected_date: dim(self.selected_date),
-            scale: self.scale,
-        }
-    }
-
-    /// The colors of a line of a run of `commit`, the selection's when the
-    /// commit is the one `lines` selects.
-    fn palette(&self, lines: &BlameLines<'_>, commit: Option<u32>) -> LinePalette {
-        match commit.is_some() && commit == lines.selected {
-            true => LinePalette {
-                bar: self.selected,
-                surface: self.selected_surface,
-                author: self.selected_author,
-                date: self.selected_date,
-            },
-            false => LinePalette {
-                bar: run_color(lines, commit, self),
-                surface: self.surface,
-                author: self.author,
-                date: self.date,
-            },
-        }
+/// The colors of a line of a run of `commit`, the selection's when the
+/// commit is the one `lines` selects.
+fn blame_palette(colors: &BlameColors, lines: &BlameLines<'_>, commit: Option<u32>) -> LinePalette {
+    match commit.is_some() && commit == lines.selected {
+        true => LinePalette {
+            bar: colors.selected,
+            surface: colors.selected_surface,
+            author: colors.selected_author,
+            date: colors.selected_date,
+        },
+        false => LinePalette {
+            bar: run_color(lines, commit, colors),
+            surface: colors.surface,
+            author: colors.author,
+            date: colors.date,
+        },
     }
 }
 
@@ -268,7 +222,7 @@ fn paint_components(
 
         let starts = rows.start == line;
         let divider = starts && line > 0;
-        let palette = colors.palette(lines, *commit);
+        let palette = blame_palette(colors, lines, *commit);
         let surface_width = BLAME_SURFACE_WIDTH - RUN_BAR_WIDTH;
         bars.push(area, bar(0, y, RUN_BAR_WIDTH, span, palette.bar));
         if divider {
@@ -357,7 +311,7 @@ fn paint_cells(
         top += height;
 
         let run = lines.and_then(|lines| Some((lines, lines.rows.run(line)?)));
-        let palette = run.map(|(lines, (_, commit))| colors.palette(lines, *commit));
+        let palette = run.map(|(lines, (_, commit))| blame_palette(colors, lines, *commit));
         let surface = rgb(palette
             .as_ref()
             .map_or(colors.surface, |palette| palette.surface));
@@ -468,7 +422,7 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        blame_cells, paint_blame_column, BlameColors, BlameLines, BLAME_COLUMN_CELLS,
+        blame_cells, paint_blame_column, resolve_blame_colors, BlameLines, BLAME_COLUMN_CELLS,
         BLAME_MIN_TEXT_CELLS,
     };
     use crate::{
@@ -476,6 +430,7 @@ mod tests {
         blame::{BlameBase, BlameRows},
         host::{BlameCommit, CommitInfo, FileBlame},
         theme::Theme,
+        theme_colors::BlameColors,
     };
     use ratatui::{
         buffer::Buffer,
@@ -725,7 +680,7 @@ mod tests {
             .0
             .expect("the shipped config parses");
         let theme = Theme::from_config(&config, name).expect("the shipped theme loads");
-        BlameColors::resolve(&theme)
+        resolve_blame_colors(&theme)
     }
 
     /// The blame of [`three_runs`] a day after its new commit, selecting

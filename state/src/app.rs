@@ -66,7 +66,7 @@ use crate::{
     symbol_finder::SymbolFinder,
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
-    theme_colors,
+    theme_colors::{self, ResolvedChrome},
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatchesHold, StoattyPeer},
     undercurl::UndercurlBatch,
@@ -2649,15 +2649,12 @@ pub struct Stoat {
     #[cfg(any(test, feature = "test-support"))]
     pub completion_layouts: std::cell::Cell<u64>,
     /// The editor chrome resolved from [`Self::theme`], rebuilt by
-    /// [`Self::refresh_chrome`] when the theme has been replaced.
+    /// [`refresh_chrome`](crate::render::editor::refresh_chrome) when the theme has been replaced.
     ///
     /// Keyed on the theme's identity rather than [`Self::theme_epoch`], because
     /// the epoch tracks pooled-surface staleness rather than the theme itself
     /// and a config reload replaces the theme without bumping it.
-    pub chrome: Option<(
-        Arc<crate::theme::Theme>,
-        crate::render::editor::ResolvedChrome,
-    )>,
+    pub chrome: Option<(Arc<crate::theme::Theme>, ResolvedChrome)>,
     /// The palettes the minimap strips declare beside
     /// [`Self::minimap_class_table`]'s own, or `None` while the minimap is off.
     ///
@@ -3814,29 +3811,11 @@ impl Stoat {
         Some(result)
     }
 
-    /// Resolve [`Self::chrome`] against the active theme when it has not been.
-    ///
-    /// Separate from reading it, so a caller that goes on to borrow the rest of
-    /// the state it paints from can settle the rebuild first.
-    pub fn refresh_chrome(&mut self) {
-        // Keyed on the theme handle rather than its contents, and the handle is
-        // retained so its allocation cannot be freed and reused by a later
-        // theme that would then read as unchanged.
-        let fresh = self
-            .chrome
-            .as_ref()
-            .is_some_and(|(theme, _)| Arc::ptr_eq(theme, &self.theme));
-        if !fresh {
-            let chrome = crate::render::editor::ResolvedChrome::resolve(&self.theme);
-            self.chrome = Some((self.theme.clone(), chrome));
-        }
-    }
-
     /// Settle [`Self::minimap_palettes`] for the theme and the dim now in force.
     ///
-    /// Separate from reading them for the same reason [`Self::refresh_chrome`]
-    /// is. A caller passes `wanted` as `false` to keep them from being built at
-    /// all, which is what the minimap being off means.
+    /// Separate from reading them for the same reason
+    /// [`refresh_chrome`](crate::render::editor::refresh_chrome) is. A caller passes `wanted` as
+    /// `false` to keep them from being built at all, which is what the minimap being off means.
     pub(crate) fn refresh_minimap_palettes(&mut self, wanted: bool, dim: f32) {
         if !wanted {
             self.minimap_palettes = None;
@@ -5650,9 +5629,10 @@ impl Stoat {
 
     /// Settle [`Self::frame_mode`] onto what [`Self::focused_mode`] answers now.
     ///
-    /// Separate from reading it, the way [`Self::refresh_chrome`] is, so a
-    /// caller that goes on to borrow the workspace mutably can settle the copy
-    /// first and then read it as an ordinary field.
+    /// Separate from reading it, the way
+    /// [`refresh_chrome`](crate::render::editor::refresh_chrome) is, so a caller that goes on to
+    /// borrow the workspace mutably can settle the copy first and then read it as an ordinary
+    /// field.
     pub(crate) fn refresh_frame_mode(&mut self) {
         let mode = self.focused_mode();
         if self.frame_mode != mode {

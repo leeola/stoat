@@ -29,7 +29,8 @@ use crate::{
     keymap::ActionKeys,
     picker::RowStart,
     render::{
-        blame::{self, BlameColors, BlameLines, BLAME_COLUMN_CELLS},
+        blame,
+        blame::{BlameLines, BLAME_COLUMN_CELLS},
         code_search::paint_match_rows,
         command_palette::{arg_rows, command_page_start, paint_palette_rows},
         commits::paint_commit_rows,
@@ -40,7 +41,7 @@ use crate::{
             gutter_diff_marks, gutter_digits, gutter_geometry, line_display_rows,
             measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans, paint_line_diagnostics,
             paint_severity_column, rich_gutter, severity_rows, visible_byte_range, wrap_mark_style,
-            RichGutterColors, RowSeverity, SeverityColors,
+            RowSeverity,
         },
         file_finder::paint_finder_rows,
         help::{paint_help_detail_rows, paint_help_list_rows},
@@ -50,10 +51,12 @@ use crate::{
         review::{diff_gutter_digits, paint_diff_rows, BufferNumbering, DiffDials},
         serialize_buffer,
         symbol_finder::paint_symbol_rows,
-        undercurl::{self, UndercurlBatch},
+        undercurl,
+        undercurl::UndercurlBatch,
         walkthrough::Spotlight,
     },
     symbol_finder::SymbolFinder,
+    theme_colors::{BlameColors, RichGutterColors, SeverityColors},
     user_command::run::CliSpecState,
 };
 use ratatui::{

@@ -368,7 +368,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
     // &Stoat, and the dials are three separate fields on it.
     let preview_dials = crate::render::commits::PreviewDials::from_stoat(stoat);
     let terminal_cursor_editor = stoat.focused_editor_ids().map(|(id, _)| id);
-    stoat.refresh_chrome();
+    crate::render::editor::refresh_chrome(stoat);
     let ws = &mut stoat.workspaces[stoat.active_workspace];
     let windowed = ws.panes.windowed_panes();
     if windowed.is_empty() {
@@ -728,7 +728,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
         return;
     };
-    stoat.refresh_chrome();
+    crate::render::editor::refresh_chrome(stoat);
 
     // Every pool's rectangle moves again on the next event of a resize burst,
     // so the pools render no page for one until the burst's settle deadline

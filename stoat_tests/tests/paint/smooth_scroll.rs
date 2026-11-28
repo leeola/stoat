@@ -3,11 +3,12 @@ use ratatui::style::Style;
 use std::sync::Arc;
 use stoat::{
     display_map::DisplaySnapshot,
-    render::{blame::BlameColors, review::DiffDials},
+    render::review::DiffDials,
     smooth_scroll::{PageBlame, PageGutter},
     test_fixture::smooth_scroll::page_endpoints,
     test_harness::TestHarness,
     theme::Theme,
+    theme_colors::BlameColors,
     LineNumbers,
 };
 use stoatty_protocol::command::{decode, Command};
@@ -64,7 +65,7 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
         Theme::from_config(&config.expect("the theme parses"), "marked").expect("the theme builds")
     };
     let fallback = theme.get(scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
 
     // With line numbers on in fallback mode, the page's degraded cell gutter
@@ -189,7 +190,7 @@ fn a_numberless_page_keeps_the_severity_column() {
 fn a_numberless_page_bars_its_diagnostic_rows() {
     use stoat::{
         diagnostic_spans::RowSeverity,
-        render::editor::ResolvedChrome,
+        render::editor::resolve_chrome,
         smooth_scroll::{render_page_from_snapshot, PageDiagnostics},
         term_screen::TermScreen,
         theme::scope,
@@ -207,7 +208,7 @@ fn a_numberless_page_bars_its_diagnostic_rows() {
         None,
     )
     .diagnostics(PageDiagnostics {
-        colors: ResolvedChrome::resolve(&theme).severity,
+        colors: resolve_chrome(&theme).severity,
         ..Default::default()
     });
     let bytes = render_page_from_snapshot(
@@ -390,7 +391,7 @@ fn a_blamed_page_draws_the_column_the_live_paint_draws() {
         diagnostic_spans::RowSeverity,
         render::{
             blame::{BlameLines, BlamePaint},
-            editor::{render_editor_with_overlay, ResolvedChrome},
+            editor::{render_editor_with_overlay, resolve_chrome},
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot},
         test_harness::TestHarness,
@@ -417,7 +418,7 @@ fn a_blamed_page_draws_the_column_the_live_paint_draws() {
 
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(scope::UI_TEXT);
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let colors = chrome
         .blame
         .clone()
@@ -592,7 +593,7 @@ fn live_and_page_bytes(
         action_handlers::dispatch,
         app,
         render::{
-            editor::{render_editor_with_overlay, ResolvedChrome},
+            editor::{render_editor_with_overlay, resolve_chrome},
             serialize_buffer,
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageDiagnostics},
@@ -614,7 +615,7 @@ fn live_and_page_bytes(
 
     let theme = theme.map_or_else(|| h.stoat.theme.clone(), Arc::new);
     let fallback = theme.get(scope::UI_TEXT);
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let set = h.stoat.diagnostics.clone();
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
 
@@ -733,7 +734,7 @@ fn pooled_page_places_wide_chars_like_the_live_grid() {
     h.settle();
 
     let theme = Theme::empty();
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let fallback = theme.get(scope::UI_TEXT);
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let gutter = PageGutter::new(
@@ -834,7 +835,7 @@ fn a_pooled_page_clips_an_over_wide_line_like_the_live_grid() {
 
     let theme = Theme::empty();
     let fallback = theme.get(scope::UI_TEXT);
-    let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let gutter = PageGutter::new(
         true,
@@ -1872,7 +1873,7 @@ fn a_preview_page_numbers_its_lines_as_the_live_preview_does() {
     use stoat::{
         diagnostic_spans::RowSeverity,
         render::{
-            editor::ResolvedChrome,
+            editor::resolve_chrome,
             picker::{paint_preview_numbers, render_picker_preview, NumberColumn},
             serialize_buffer,
         },
@@ -1894,7 +1895,7 @@ fn a_preview_page_numbers_its_lines_as_the_live_preview_does() {
 
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(scope::UI_TEXT);
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let gutter = PageGutter::new(
         false,
         Arc::new(RowSeverity::default()),
@@ -2032,7 +2033,7 @@ fn a_page_marks_the_target_row_as_the_live_paint_does() {
         diagnostic_spans::RowSeverity,
         picker::PreviewSource,
         render::{
-            editor::ResolvedChrome,
+            editor::resolve_chrome,
             picker::{render_picker_preview, NumberColumn},
             serialize_buffer,
         },
@@ -2053,7 +2054,7 @@ fn a_page_marks_the_target_row_as_the_live_paint_does() {
 
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(scope::UI_TEXT);
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = Rect::new(0, 0, 16, 3);
     let mut finder = h.stoat.file_finder.take().expect("the finder is open");
     let preview = &mut finder.active_core().preview;

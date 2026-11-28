@@ -8,7 +8,7 @@ use stoat::{
     input_view::{InputView, SubmitTarget},
     picker::{PreviewSource, ScaledPreview},
     render::{
-        editor::ResolvedChrome,
+        editor::resolve_chrome,
         picker::{
             filter_header, paint_preview_numbers, render_picker_preview, test_support,
             FilterHeader, FILTER_PROMPT,
@@ -60,7 +60,7 @@ fn painted_header(header: &FilterHeader<'_>, nudges: bool) -> (Buffer, stoat_wid
         &input,
         ws,
         &theme,
-        &ResolvedChrome::resolve(&theme),
+        &resolve_chrome(&theme),
         &mut scene,
     );
     (buf, scene)
@@ -288,7 +288,7 @@ fn painted_preview(
     h.settle();
 
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let mut buf = Buffer::empty(Rect::new(0, 0, 70, 34));
     let mut scene = stoat_widgets::ApcScene::new();
     scene.set_scaled_cell(cell);
@@ -417,7 +417,7 @@ fn marked_preview(target: Option<u32>) -> (Arc<Theme>, PreviewMarks) {
     h.settle();
 
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = Rect::new(0, 0, 40, 6);
     let mut finder = h.stoat.file_finder.take().expect("the finder is open");
     let preview = &mut finder.active_core().preview;

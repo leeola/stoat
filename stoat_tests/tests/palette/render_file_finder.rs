@@ -7,7 +7,7 @@ use stoat::{
     file_finder::FileFinder,
     render::{
         chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
-        editor::ResolvedChrome,
+        editor::resolve_chrome,
         file_finder::{finder_layout, paint_preview_header, render_file_finder, FinderLayout},
     },
     test_fixture::{column_rules, plate_islands},
@@ -34,7 +34,7 @@ fn a_finder_with_no_match_keeps_its_full_box() {
     h.settle();
     let mut finder = h.stoat.file_finder.take().expect("the finder is open");
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = Rect::new(0, 0, 200, 40);
     let mut buf = Buffer::empty(area);
     render_file_finder(
@@ -243,7 +243,7 @@ fn painted_finder(
     theme: &Theme,
 ) -> (Buffer, FinderLayout) {
     let area = Rect::new(0, 0, 200, 40);
-    let chrome = ResolvedChrome::resolve(theme);
+    let chrome = resolve_chrome(theme);
     let mut buf = Buffer::empty(area);
     let mut scene = ApcScene::new();
     scene.set_live(false);
@@ -268,7 +268,7 @@ fn under_the_plate_the_list_and_the_preview_draw_as_islands() {
     h.settle();
     let mut finder = h.stoat.file_finder.take().expect("the finder is open");
     let theme = h.stoat.theme.clone();
-    let chrome = ResolvedChrome::resolve(&theme);
+    let chrome = resolve_chrome(&theme);
     let area = Rect::new(0, 0, 200, 40);
     let mut buf = Buffer::empty(area);
     let mut scene = ApcScene::new();
