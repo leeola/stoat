@@ -866,7 +866,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .flatten()
         .filter(|finder| !finder.shows_no_match())
         .and_then(|_| {
-            crate::mouse::open_finder_layout(
+            crate::modal_surfaces::open_finder_layout(
                 stoat,
                 modal_zoom_steps(&stoat.modal_zoom, ModalKind::FileFinder),
             )
@@ -881,8 +881,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // buffer.
     let modal_preview = (!overlay)
         .then(|| {
-            let rect = crate::mouse::boxed_modal_surfaces(stoat)?.preview?;
-            let preview = crate::mouse::modal_preview_pane(stoat)?;
+            let rect = crate::modal_surfaces::boxed_modal_surfaces(stoat)?.preview?;
+            let preview = crate::modal_surfaces::modal_preview_pane(stoat)?;
             (rect.width > 0 && rect.height > 0).then_some((
                 rect,
                 preview.editor,
@@ -945,7 +945,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 false => p
                     .row_metrics
                     .filter(|_| p.pick.is_some() || p.cli_list.is_some())
-                    .and_then(|_| crate::mouse::boxed_modal_surfaces(stoat))
+                    .and_then(|_| crate::modal_surfaces::boxed_modal_surfaces(stoat))
                     .map(|surfaces| surfaces.list),
             });
     // A Run pane at the board's pixels draws on the live grid too, so the
@@ -998,7 +998,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .filter(|p| p.block.is_none())
         .filter(|p| p.arg_picker.is_some() && p.arg_source().is_some())
         .and_then(|_| {
-            crate::mouse::open_palette_arg_layout(
+            crate::modal_surfaces::open_palette_arg_layout(
                 stoat,
                 modal_zoom_steps(&stoat.modal_zoom, ModalKind::Palette),
             )

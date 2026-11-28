@@ -15,8 +15,9 @@ use stoat::{
     host::NoopLsp,
     keymap_state::active_modal,
     merge_view::Side,
+    modal_surfaces::boxed_modal_surfaces,
     mouse::{
-        boxed_modal_surfaces, editor_screen_to_offset, focus_at, handle_hover, handle_mouse_scroll,
+        editor_screen_to_offset, focus_at, handle_hover, handle_mouse_scroll,
         translate_mouse_to_focused, MinimapDrag,
     },
     pane::{FocusTarget, View},

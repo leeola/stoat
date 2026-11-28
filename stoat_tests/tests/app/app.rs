@@ -49,7 +49,7 @@ use stoat::{
     keymap::{Keymap, KeymapState, StateValue},
     keymap_state::{active_modal, ActiveModal, StoatKeymapState},
     minimap::density::{Density, Tier},
-    mouse,
+    modal_surfaces, mouse,
     mouse::MinimapDrag,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, PaneTree, Placement, View},
     quit_all_confirm::QuitAllConfirm,
@@ -1295,7 +1295,7 @@ fn zoomable_finder() -> stoat::test_harness::TestHarness {
 
 /// The box the finder draws at the level the ledger currently holds for it.
 fn finder_box(h: &stoat::test_harness::TestHarness) -> Option<Rect> {
-    mouse::open_modal_box(
+    modal_surfaces::open_modal_box(
         &h.stoat,
         ModalKind::FileFinder,
         modal_zoom_steps(&h.stoat.modal_zoom, ModalKind::FileFinder),
@@ -1403,7 +1403,7 @@ fn modal_zoom_steps_clamp_at_both_ends() {
     action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
     h.settle();
     assert_eq!(
-        mouse::open_modal_box(&h.stoat, ModalKind::FileFinder, 0),
+        modal_surfaces::open_modal_box(&h.stoat, ModalKind::FileFinder, 0),
         None,
         "the finder does not fit a terminal this small"
     );
@@ -2329,7 +2329,8 @@ fn ctrl_d_still_scrolls_the_preview_of_an_argument_list() {
     h.stoat.active_workspace_mut().git_root = root;
     h.type_text(":o ");
     h.settle();
-    let rows = mouse::modal_preview_rows(&h.stoat).expect("the arg preview pane is present");
+    let rows =
+        modal_surfaces::modal_preview_rows(&h.stoat).expect("the arg preview pane is present");
 
     h.type_keys("ctrl-d");
 

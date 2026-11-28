@@ -6918,7 +6918,7 @@ fn the_preview_keys_page_by_the_scaled_rows() {
     let (rows, _) = pool::scaled_grid(preview.width, preview.height, [9, 18], 154);
 
     assert_eq!(
-        stoat::mouse::modal_preview_rows(&h.stoat),
+        stoat::modal_surfaces::modal_preview_rows(&h.stoat),
         Some(rows as usize)
     );
 }
@@ -8163,7 +8163,7 @@ fn arg_list_pointer(
     h.stoat.set_apc_tx(tx);
 
     let pool = stoat::smooth_scroll::non_pane_pool::PALETTE;
-    let list = stoat::mouse::boxed_modal_surfaces(&h.stoat)
+    let list = stoat::modal_surfaces::boxed_modal_surfaces(&h.stoat)
         .expect("the palette is open")
         .list;
     let commands: Vec<Command> = command::decode_stream(&emit_raw(&mut h, &mut rx))

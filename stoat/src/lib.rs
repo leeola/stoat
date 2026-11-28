@@ -64,6 +64,7 @@ pub mod location_picker;
 pub mod lsp;
 pub(crate) mod markdown;
 pub mod minimap;
+pub mod modal_surfaces;
 pub mod mouse;
 mod nav_list;
 pub(crate) mod osc_cap;

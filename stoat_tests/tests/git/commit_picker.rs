@@ -429,7 +429,7 @@ fn the_preview_rows_are_the_scaled_rows_at_preview_scale() {
         stoatty_protocol::POOL_SCALE_PROTOCOL,
     ] {
         draws_scaled_pools(&mut h, protocol);
-        answered.push(stoat::mouse::modal_preview_rows(&h.stoat));
+        answered.push(stoat::modal_surfaces::modal_preview_rows(&h.stoat));
     }
 
     assert_eq!(
