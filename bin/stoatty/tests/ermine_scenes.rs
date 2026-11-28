@@ -4836,7 +4836,7 @@ fn pixels_of(shot: &Snapshot, (x, y, width, height): PixelRect, color: [u8; 3]) 
         .flat_map(|row| {
             let start = ((row * shot.width + x) * 4) as usize;
             let end = start + (width * 4) as usize;
-            shot.rgba[start..end].chunks_exact(4)
+            shot.rgba[start..end].as_chunks::<4>().0
         })
         .filter(|pixel| pixel[..3] == color)
         .count()
@@ -4849,7 +4849,9 @@ fn brightest(shot: &Snapshot, (x, y, width, height): PixelRect) -> u8 {
             let start = ((row * shot.width + x) * 4) as usize;
             let end = start + (width * 4) as usize;
             shot.rgba[start..end]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| pixel[0].max(pixel[1]).max(pixel[2]))
         })
         .max()
@@ -4868,7 +4870,9 @@ fn pixels_where(
             let start = ((row * shot.width + x) * 4) as usize;
             let end = start + (width * 4) as usize;
             shot.rgba[start..end]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| [pixel[0], pixel[1], pixel[2]])
         })
         .filter(|&rgb| pred(rgb))
@@ -4891,7 +4895,7 @@ fn strip_text_pixels(shot: &Snapshot, (x, y, width, height): PixelRect) -> usize
         .flat_map(|row| {
             let start = ((row * shot.width + x) * 4) as usize;
             let end = start + (width * 4) as usize;
-            shot.rgba[start..end].chunks_exact(4)
+            shot.rgba[start..end].as_chunks::<4>().0
         })
         .filter(|pixel| near(&pixel[..3], STRIP_TEXT) || near(&pixel[..3], BAND_STRIP_TEXT))
         .count()
