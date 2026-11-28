@@ -88,6 +88,12 @@ pub(crate) const SHARE_SCALE: u32 = 10_000;
 /// code search, and commit picker all divide their body the same way.
 pub const DEFAULT_LIST_SHARE: u16 = 4_000;
 
+/// The logical px over and under the lines of a row.
+pub(crate) const ROW_PAD: u16 = 1;
+
+/// The logical px between two rows.
+pub(crate) const ROW_GAP: u16 = 1;
+
 /// Source of process-unique content-version stamps, shared by every pool that
 /// versions its content by a monotonic generation instead of a content hash.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -652,6 +658,138 @@ impl RowTops {
     pub(crate) fn holds(&self, generation: u64, len: usize, width: u16, prefix: &str) -> bool {
         (self.generation, self.len, self.width) == (generation, len, width) && self.prefix == prefix
     }
+}
+
+/// The cell and the display scale that a pixel list lays its rows out by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowMetrics {
+    /// The grid cell in physical px, width then height.
+    pub cell: [u16; 2],
+    /// The physical px of one logical px.
+    pub scale: f32,
+}
+
+impl RowMetrics {
+    /// The physical px of `logical` board px, rounded.
+    pub fn px(&self, logical: u16) -> u32 {
+        (f32::from(logical) * self.scale).round() as u32
+    }
+
+    /// The physical px of the box of a row of `lines` lines, which holds the
+    /// lines and the pad over and under them.
+    pub(crate) fn box_height(&self, lines: u32) -> u32 {
+        lines * self.line_height() + 2 * self.px(ROW_PAD)
+    }
+
+    /// The physical px from the top of a row of `lines` lines to the top of the
+    /// row after it.
+    pub fn pitch(&self, lines: u32) -> u32 {
+        self.box_height(lines) + self.px(ROW_GAP)
+    }
+
+    /// The physical px that a list `rows` cells tall gives its rows.
+    ///
+    /// The gap after the last row stands past the list, so the budget counts
+    /// one gap more than the cells hold.
+    pub(crate) fn extent(&self, rows: u16) -> u32 {
+        u32::from(rows) * self.line_height() + self.px(ROW_GAP)
+    }
+
+    /// The one-line rows whose boxes fit whole in a list `rows` cells tall, at
+    /// least one.
+    ///
+    /// A list of one-line rows steps its window and its page keys by this, so
+    /// the selection never stands in a box that the list cuts.
+    pub fn fit(&self, rows: u16) -> usize {
+        (self.extent(rows) / self.pitch(1)).max(1) as usize
+    }
+
+    /// The physical px from the list's top to the top of result `result`, from
+    /// `tops`, the line that each result starts on as [`RowTops`] sums them.
+    ///
+    /// [`RowTops`]: crate::picker::RowTops
+    pub(crate) fn top(&self, tops: &[u32], result: usize) -> u32 {
+        let spacing = 2 * self.px(ROW_PAD) + self.px(ROW_GAP);
+        tops[result] * self.line_height() + result as u32 * spacing
+    }
+
+    /// Where a paint whose first physical px row is `at` starts, from `tops` as
+    /// [`Self::top`] reads them, or `None` at or past the top of the entry
+    /// after the last measured result.
+    ///
+    /// The paint starts on the last result whose top is at most `at`, with the
+    /// px of that result above `at` skipped.
+    pub(crate) fn start(&self, tops: &[u32], at: u32) -> Option<RowStart> {
+        let end = tops.len().checked_sub(1)?;
+        if at >= self.top(tops, end) {
+            return None;
+        }
+        let (mut low, mut high) = (0, end - 1);
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            match self.top(tops, middle) <= at {
+                true => low = middle,
+                false => high = middle - 1,
+            }
+        }
+        Some(RowStart {
+            result: low,
+            skip: (at - self.top(tops, low)) as u16,
+        })
+    }
+
+    /// The cell row that holds physical px row `y`, and the nudge in logical
+    /// px that sets a line's top on `y` from that row's top.
+    pub(crate) fn place(&self, y: u32) -> (u16, i16) {
+        let height = self.line_height();
+        let offset = (y % height) as f32 / self.scale;
+        ((y / height) as u16, offset.round() as i16)
+    }
+
+    /// The sixteenths of a cell's width nearest `logical` board px.
+    pub(crate) fn cols(&self, logical: u16) -> u16 {
+        self.px_cols(self.px(logical))
+    }
+
+    /// The sixteenths of a cell's width nearest `px` physical px.
+    pub(crate) fn px_cols(&self, px: u32) -> u16 {
+        let width = u32::from(self.cell[0]);
+        ((px * 16 + width / 2) / width) as u16
+    }
+
+    /// The sixteenths of a cell's height nearest `logical` board px.
+    pub(crate) fn rows16(&self, logical: u16) -> u16 {
+        self.px_rows16(self.px(logical))
+    }
+
+    /// The sixteenths of a cell's height nearest `px` physical px.
+    pub(crate) fn px_rows16(&self, px: u32) -> u16 {
+        let height = self.line_height();
+        ((px * 16 + height / 2) / height) as u16
+    }
+
+    /// The sixteenths of a cell's height that the box of a row of `lines`
+    /// lines takes.
+    pub(crate) fn box16(&self, lines: u16) -> u16 {
+        lines * 16 + self.rows16(2 * ROW_PAD)
+    }
+
+    fn line_height(&self) -> u32 {
+        u32::from(self.cell[1])
+    }
+}
+
+/// The first result that a paint of a path list shows, with the count of that
+/// result's cell rows above the paint's area, or of its physical px in a pixel
+/// list.
+///
+/// The live list starts on a whole result. A pooled page starts wherever its
+/// first document row falls, and that row is partway through a label when the
+/// label wraps across the page's top edge.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RowStart {
+    pub(crate) result: usize,
+    pub(crate) skip: u16,
 }
 
 impl Default for PickList {
@@ -2580,6 +2718,15 @@ mod tests {
     use super::*;
     use crate::test_fixture::picker::{narrowing_base, p};
 
+    const M1: RowMetrics = RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    };
+    const M2: RowMetrics = RowMetrics {
+        cell: [18, 36],
+        scale: 2.0,
+    };
+
     /// Walk a cursor through a sequence of deltas, collecting where each one
     /// leaves it, so a whole traversal is one assertion.
     fn walk(len: usize, from: usize, deltas: &[i32]) -> Vec<usize> {
@@ -3683,6 +3830,49 @@ mod tests {
                 .map(|m| m.matched_indices.clone())
                 .collect::<Vec<_>>(),
             "and highlights the same offsets on them",
+        );
+    }
+
+    #[test]
+    fn a_row_is_two_pixels_higher_than_its_lines_and_one_pixel_from_the_next() {
+        let sizes = |m: RowMetrics| [m.box_height(1), m.pitch(1), m.pitch(2), m.extent(27)];
+
+        assert_eq!(
+            [sizes(M1), sizes(M2)],
+            [[20, 21, 39, 487], [40, 42, 78, 974]]
+        );
+    }
+
+    #[test]
+    fn a_pixel_offset_splits_into_a_cell_row_and_a_nudge() {
+        assert_eq!(
+            [M1.place(0), M1.place(22), M1.place(275), M2.place(42)],
+            [(0, 0), (1, 4), (15, 5), (1, 3)]
+        );
+    }
+
+    #[test]
+    fn tops_in_pixels_add_a_pad_and_a_gap_for_each_result() {
+        let tops = [0, 1, 3, 4];
+        let start = |result, skip| Some(RowStart { result, skip });
+
+        assert_eq!(
+            (
+                [0, 1, 2, 3].map(|result| M1.top(&tops, result)),
+                [30, 80, 81].map(|at| M1.start(&tops, at)),
+            ),
+            ([0, 21, 60, 81], [start(1, 9), start(2, 20), None])
+        );
+    }
+
+    #[test]
+    fn a_pixel_size_rounds_to_sixteenths_of_the_cell() {
+        assert_eq!(
+            (
+                [1, 3, 8, 11].map(|px| M1.cols(px)),
+                [2, 6, 15, 16, 20].map(|px| M1.rows16(px)),
+            ),
+            ([2, 5, 14, 20], [2, 5, 13, 14, 18])
         );
     }
 }

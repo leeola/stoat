@@ -20,7 +20,7 @@ use crate::{
         editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
         job_tray,
         paint::{dim_rgb, floor_rgb, luma, style_rgb, FAINT_CONTRAST_FLOOR},
-        pixel_rows::RowMetrics,
+        pixel_rows::{row_metrics_of, RowMetrics},
         popout::{
             paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
             wrap_popout_lines,
@@ -251,7 +251,7 @@ pub(crate) fn render_pane(
         },
         View::Run(run_id) => {
             if let Some(run_state) = runs.get_mut(*run_id) {
-                let pixels = RowMetrics::of(theme, scene)
+                let pixels = row_metrics_of(theme, scene)
                     .filter(|_| scene.inks())
                     .map(|m| (m, island_reach(content_area, frame, m)));
                 render_run_pane(

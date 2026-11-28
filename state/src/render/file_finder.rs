@@ -3,13 +3,11 @@ use crate::{
     editor_state::EditorState,
     file_finder::{FileFinder, FinderScope},
     host::FsHost,
-    picker::{write_row_display, PreviewSource},
+    picker::{write_row_display, PreviewSource, RowStart},
     render::{
         paint::style_rgb,
-        picker::{
-            FilterHeader, Footer, PathRows, RowMarks, RowStart, FILTER_PROMPT, PREVIEW_TEXT_COLUMNS,
-        },
-        pixel_rows::RowMetrics,
+        picker::{FilterHeader, Footer, PathRows, RowMarks, FILTER_PROMPT, PREVIEW_TEXT_COLUMNS},
+        pixel_rows::{row_metrics_of, RowMetrics},
         text::{clip_to_width, write_str_clipped},
         TypeScale,
     },
@@ -333,7 +331,7 @@ pub fn render_file_finder(
     buf: &mut Buffer,
     scene: &mut stoat_widgets::ApcScene,
 ) {
-    let metrics = RowMetrics::of(theme, scene);
+    let metrics = row_metrics_of(theme, scene);
     finder.active_core().preview.pad = match insets && metrics.is_some() {
         true => [0, PREVIEW_HEAD_INSET, 0, 0],
         false => [0; 4],

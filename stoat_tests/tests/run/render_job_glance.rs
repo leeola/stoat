@@ -1,10 +1,7 @@
 use ratatui::{buffer::Buffer, layout::Rect};
 use stoat::{
-    jobs::TraySpan,
-    render::{pixel_rows::RowMetrics, OVERLAY_LANE},
-    run::CmdId,
-    test_fixture::render_job_glance::M1,
-    test_harness::TestHarness,
+    jobs::TraySpan, picker::RowMetrics, render::OVERLAY_LANE, run::CmdId,
+    test_fixture::render_job_glance::M1, test_harness::TestHarness,
 };
 use stoat_config::TabBarMode;
 use stoat_widgets::ApcScene;

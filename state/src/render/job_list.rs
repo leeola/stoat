@@ -22,7 +22,7 @@ use crate::{
         editor::ResolvedChrome,
         paint::style_rgb,
         picker::{self, FilterHeader, Footer, FILTER_PROMPT},
-        pixel_rows::{self, PixelBar, Placer, RowMetrics, ROW_GAP, ROW_PAD},
+        pixel_rows::{self, row_metrics_of, PixelBar, Placer, RowMetrics, ROW_GAP, ROW_PAD},
         text::{write_str, write_str_clipped},
         workspace_picker, TypeScale,
     },
@@ -329,7 +329,7 @@ pub fn job_list_rows(inner: Rect) -> Rect {
 /// The box keeps the height of every row while the filter narrows them, as
 /// the session finder's box does.
 ///
-/// Under [`RowMetrics::of`] the rows stand at the board's pixels, as
+/// Under [`row_metrics_of`] the rows stand at the board's pixels, as
 /// [`job_list_layout`] lays them out and [`paint_pixel_rows`] draws them, and
 /// the plate and the key line follow the Island's bottom edge. The metrics
 /// stay on the list for a press to read.
@@ -342,7 +342,7 @@ pub fn render_job_list(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    list.row_metrics = RowMetrics::of(theme, scene);
+    list.row_metrics = row_metrics_of(theme, scene);
     let Some(layout) = job_list_layout(area, list.entries().len(), list.row_metrics) else {
         return;
     };

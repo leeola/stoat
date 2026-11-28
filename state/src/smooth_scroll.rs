@@ -27,6 +27,7 @@ use crate::{
     file_finder::FileFinder,
     help::Help,
     keymap::ActionKeys,
+    picker::RowStart,
     render::{
         blame::{self, BlameColors, BlameLines, BLAME_COLUMN_CELLS},
         code_search::paint_match_rows,
@@ -44,9 +45,7 @@ use crate::{
         file_finder::paint_finder_rows,
         help::{paint_help_detail_rows, paint_help_list_rows},
         paint::dim_rgb,
-        picker::{
-            page_start, paint_preview_numbers, paint_target_row, NumberColumn, RowMarks, RowStart,
-        },
+        picker::{page_start, paint_preview_numbers, paint_target_row, NumberColumn, RowMarks},
         pixel_rows::RowMetrics,
         review::{diff_gutter_digits, paint_diff_rows, BufferNumbering, DiffDials},
         serialize_buffer,

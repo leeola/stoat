@@ -54,12 +54,12 @@ use stoat::{
     },
     modal_surfaces, mouse,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, PaneTree, Placement, View},
+    picker::RowMetrics,
     quit_all_confirm::QuitAllConfirm,
     render::{
         content_lane,
         hints::HintRow,
         picker::test_support::{rounded_row_boxes, row_boxes, RowBox},
-        pixel_rows::RowMetrics,
         review::{DiffColumns, DiffDials, DiffLayout},
         BlankedBuffer, Hold, TypeScale, STATUS_LANE,
     },

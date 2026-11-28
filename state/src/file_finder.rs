@@ -2,8 +2,10 @@ use crate::{
     host::{FsHost, GitHost},
     input_view::{InputView, SubmitTarget},
     paths,
-    picker::{BaseId, DisplayCache, PathPicker, PendingScan, PreviewPolicy, Scan, ScanTarget},
-    render::{picker::PlateFit, pixel_rows::RowMetrics},
+    picker::{
+        BaseId, DisplayCache, PathPicker, PendingScan, PreviewPolicy, RowMetrics, Scan, ScanTarget,
+    },
+    render::picker::PlateFit,
     workspace::Workspace,
 };
 use globset::{Glob, GlobSet, GlobSetBuilder};

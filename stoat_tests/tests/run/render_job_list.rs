@@ -3,11 +3,11 @@ use std::{sync::Arc, time::Duration};
 use stoat::{
     jobs,
     jobs::JobState,
+    picker::RowMetrics,
     render::{
         chrome::{ISLAND_SIDE, ISLAND_TOP, PLATE_EDGES},
         editor::ResolvedChrome,
         job_list::{job_list_layout, job_list_rows, render_job_list, Columns, STATE_COLS},
-        pixel_rows::RowMetrics,
     },
     test_fixture::render_job_list::{M1, M2},
     test_harness::TestHarness,

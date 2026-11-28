@@ -793,8 +793,8 @@ pub mod render_picker {
 /// in `stoat_tests` share.
 pub mod render_command_palette {
     use crate::{
-        command_palette::DOC_ROWS,
-        render::{command_palette::palette_filter_layout, pixel_rows::RowMetrics},
+        command_palette::DOC_ROWS, picker::RowMetrics,
+        render::command_palette::palette_filter_layout,
     };
     use ratatui::layout::Rect;
 
@@ -1222,7 +1222,7 @@ pub mod render_run_pane {
 
 /// The cell metrics that the tests of `render::job_list` in `stoat` and in `stoat_tests` share.
 pub mod render_job_list {
-    use crate::render::pixel_rows::RowMetrics;
+    use crate::picker::RowMetrics;
 
     /// The board's 9 by 18 px cell at the scale 1.
     pub const M1: RowMetrics = RowMetrics {
@@ -1239,7 +1239,7 @@ pub mod render_job_list {
 
 /// The cell metrics that the tests of `render::job_glance` in `stoat` and in `stoat_tests` share.
 pub mod render_job_glance {
-    use crate::render::pixel_rows::RowMetrics;
+    use crate::picker::RowMetrics;
 
     /// The board's 9 by 18 px cell at the scale 1.
     pub const M1: RowMetrics = RowMetrics {

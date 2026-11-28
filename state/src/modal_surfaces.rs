@@ -9,8 +9,7 @@ use crate::{
     app::{modal_split_share, modal_zoom_steps, ModalKind, Stoat},
     editor_state::EditorId,
     keymap_state::{active_modal, ActiveModal},
-    picker::Preview,
-    render::pixel_rows::RowMetrics,
+    picker::{Preview, RowMetrics},
 };
 use crossterm::event::MouseEvent;
 use ratatui::layout::{Position, Rect};

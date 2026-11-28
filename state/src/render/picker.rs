@@ -12,8 +12,8 @@ use crate::{
     host::FsHost,
     input_view::InputView,
     picker::{
-        write_row_display, PickList, Preview, RowTops, ScaledPreview, PREVIEW_NUMBER_DIGITS,
-        PREVIEW_RULE_CELLS, PREVIEW_SCALE, SHARE_SCALE,
+        write_row_display, PickList, Preview, RowStart, RowTops, ScaledPreview,
+        PREVIEW_NUMBER_DIGITS, PREVIEW_RULE_CELLS, PREVIEW_SCALE, SHARE_SCALE,
     },
     render::{
         chrome::{PlateColors, SELECTED_ROW_RADIUS},
@@ -1350,19 +1350,6 @@ impl PathRows<'_> {
         label_lines(label, is_path, width, starts);
         starts.len() as u16
     }
-}
-
-/// The first result that a paint of a path list shows, with the count of that
-/// result's cell rows above the paint's area, or of its physical px in a pixel
-/// list.
-///
-/// The live list starts on a whole result. A pooled page starts wherever its
-/// first document row falls, and that row is partway through a label when the
-/// label wraps across the page's top edge.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct RowStart {
-    pub(crate) result: usize,
-    pub(crate) skip: u16,
 }
 
 /// The paths whose results end their first row in a mark, and the mark they
@@ -2844,7 +2831,7 @@ mod tests {
     };
     use crate::{
         host::FakeFs,
-        picker::{preview_columns, DEFAULT_LIST_SHARE, INDEXED_ROWS},
+        picker::{preview_columns, RowStart, DEFAULT_LIST_SHARE, INDEXED_ROWS},
         test_fixture::render_picker::{
             painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
             plate_header_theme, plate_run, title_meta, FINDER_HEADER, PLATE_CHIP_FILL,

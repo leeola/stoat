@@ -10,6 +10,7 @@ use crate::{
     input_view::InputView,
     keymap::ActionKeys,
     markdown::StyledLine,
+    picker::RowStart,
     render::{
         chrome::{
             IslandFit, PlateColors, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP,
@@ -17,10 +18,8 @@ use crate::{
         },
         cmd_line::{self, CmdLine, CmdStatus},
         paint::style_rgb,
-        picker::{
-            Footer, ListWindow, PathRows, RowMarks, RowStart, FOOTER_ROWS, PREVIEW_TEXT_COLUMNS,
-        },
-        pixel_rows::{self, PixelBar, Placer, RowMetrics, ROW_PAD},
+        picker::{Footer, ListWindow, PathRows, RowMarks, FOOTER_ROWS, PREVIEW_TEXT_COLUMNS},
+        pixel_rows::{self, row_metrics_of, PixelBar, Placer, RowMetrics, ROW_PAD},
         run_pane,
         text::{clip_to_width, pre_wrap_rows, wrap_text, write_str, write_str_clipped},
         TypeScale,
@@ -650,7 +649,7 @@ pub fn render_command_palette(
     let content_rows = palette.list_rows_hint();
     let status = filter_status(palette, theme);
     let cycle = PaletteScope::cycle(&palette.commands);
-    let pixels = RowMetrics::of(theme, scene);
+    let pixels = row_metrics_of(theme, scene);
     palette.row_metrics = pixels;
     render_palette_filter(
         &palette.input,
@@ -910,7 +909,7 @@ pub fn block_pixels(
     room: u16,
     progress: bool,
 ) -> Option<BlockPixels> {
-    let metrics = RowMetrics::of(theme, scene).filter(|_| scene.inks())?;
+    let metrics = row_metrics_of(theme, scene).filter(|_| scene.inks())?;
     let plate = crate::render::chrome::plate_colors(theme, scene)?;
     let height = (f32::from(metrics.cell[1]) / metrics.scale).round() as u16;
     if !(1..=25).contains(&height) {
@@ -1120,7 +1119,7 @@ fn render_palette_arg_picker(
 
     // A pixel list's rows stand off the cell grid, so the palette's resident
     // pool draws them over the blank list and the live list paints none.
-    let pixels = RowMetrics::of(theme, scene);
+    let pixels = row_metrics_of(theme, scene);
     palette.row_metrics = pixels;
     let window = crate::render::picker::list_window(
         &arg_rows(picker, home),
@@ -1329,7 +1328,7 @@ fn render_palette_pick(
     buf: &mut Buffer,
     scene: &mut stoat_widgets::ApcScene,
 ) {
-    let pixels = RowMetrics::of(theme, scene);
+    let pixels = row_metrics_of(theme, scene);
     palette.row_metrics = pixels;
     let content_rows = palette.list_rows_hint();
     let Some(layout) = palette_filter_layout(
@@ -1470,7 +1469,7 @@ fn render_palette_cli(
     let Some(kind) = palette.cli_list.as_ref().map(|(_, kind, _)| *kind) else {
         return;
     };
-    let pixels = RowMetrics::of(theme, scene);
+    let pixels = row_metrics_of(theme, scene);
     palette.row_metrics = pixels;
     let content_rows = palette.list_rows_hint();
     let Some(layout) = palette_filter_layout(
@@ -1959,7 +1958,7 @@ fn render_palette_history(
     buf: &mut Buffer,
     scene: &mut stoat_widgets::ApcScene,
 ) {
-    let pixels = RowMetrics::of(theme, scene);
+    let pixels = row_metrics_of(theme, scene);
     palette.row_metrics = pixels;
     let content_rows = palette.list_rows_hint();
     let Some(layout) = palette_filter_layout(
@@ -4305,8 +4304,8 @@ mod tests {
         },
         input_history,
         keymap::ActionKeys,
-        picker::Preview,
-        render::{picker::RowStart, pixel_rows::RowMetrics},
+        picker::{Preview, RowStart},
+        render::pixel_rows::RowMetrics,
         test_fixture::render_command_palette::{layout, M1},
         theme::Theme,
         user_command::{

@@ -6,10 +6,8 @@ use ratatui::{
 use std::{ops::Range, path::PathBuf, time::Duration};
 use stoat::{
     pane::{PaneId, View},
-    render::{
-        pixel_rows::RowMetrics,
-        run_pane::{render_run_pane, status_parts},
-    },
+    picker::RowMetrics,
+    render::run_pane::{render_run_pane, status_parts},
     run::{cargo::ONE_FAILURE, vterm::BodyRow, CmdId, GridSelection, RunBox},
     test_fixture::render_run_pane::{finished, status, status_theme},
     test_harness::TestHarness,

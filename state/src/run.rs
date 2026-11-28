@@ -7,7 +7,7 @@ use crate::{
     app::Stoat,
     input_view::{InputView, SubmitTarget},
     pane::{Axis, FocusTarget, PaneId, View},
-    render::pixel_rows::{RowMetrics, ROW_PAD},
+    picker::{RowMetrics, ROW_PAD},
     term_session::{TermId, TermSession},
     workspace::Workspace,
 };

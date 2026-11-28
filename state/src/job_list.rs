@@ -14,7 +14,7 @@ use crate::{
     fuzzy,
     input_view::InputView,
     picker,
-    render::pixel_rows::RowMetrics,
+    picker::RowMetrics,
     run::{CmdId, RunId},
     workspace::Workspace,
 };
