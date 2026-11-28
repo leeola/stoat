@@ -1200,8 +1200,6 @@ mod tests {
         );
     }
 
-    // ----- TestHarness integration tests -----
-
     #[test]
     fn scope_persist_name_and_validation() {
         let named = BTreeMap::from([("code".to_string(), vec!["src/**".to_string()])]);
