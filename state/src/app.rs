@@ -45,7 +45,7 @@ use crate::{
         MinimapDrag,
     },
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
-    pane_cache::{Hold, PaneCacheEntry},
+    pane_cache::PaneCacheEntry,
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
     pool_state::{HeldStackPage, PoolOwner, TerminalPage, WindowPage},
@@ -75,10 +75,7 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use futures::FutureExt;
-use ratatui::{
-    buffer::{Buffer, Cell},
-    layout::Rect,
-};
+use ratatui::layout::Rect;
 use serde_json::{json, Value};
 use slotmap::SlotMap;
 use std::{
@@ -100,8 +97,8 @@ use stoat_widgets::{pool::SmoothScrollState, ApcScene};
 use stoatty_protocol::{
     command::{self, PanelShadow},
     window_ipc::{MouseKind, WindowIpcEvent},
-    BACKDROP_PANEL_PROTOCOL, BATCHED_DECORATIONS_PROTOCOL, INK_PROTOCOL, NUDGE_PROTOCOL,
-    PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL, POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL,
+    BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
+    POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL,
 };
 use tokio::{
     io::AsyncBufReadExt,
@@ -1301,7 +1298,7 @@ pub struct Stoat {
     window_ipc_tx: UnboundedSender<WindowIpc>,
     pub window_ipc_rx: UnboundedReceiver<WindowIpc>,
     /// The UI thread's reports of whether a stoatty answered the ident handshake,
-    /// drained into [`Self::handle_stoatty_present`].
+    /// drained into the run loop's `handle_stoatty_present`.
     ///
     /// Unlike the side channels above, whose senders this struct holds, the
     /// sender lives on the UI thread and so goes away when that thread exits.
@@ -1582,7 +1579,7 @@ pub struct Stoat {
     /// `(buffer, version)` the folding-range trigger last requested for, so an
     /// unchanged tick does not re-request.
     pub(crate) last_folding_range_key: Option<(BufferId, u64)>,
-    pub(crate) render_tick: u64,
+    pub render_tick: u64,
     /// The completion popup's geometry for the frame being painted, so the
     /// paint and the pool emit compute it once between them. Stamped with the
     /// [`Self::render_tick`] it was built for, which is what makes a memo left
@@ -2533,7 +2530,7 @@ pub struct Stoat {
     pub passthrough_link: Option<ssh::PassthroughLink>,
     /// Whether a stoatty answered the startup ident handshake.
     ///
-    /// False until [`Self::handle_stoatty_present`] hears otherwise, and that
+    /// False until the run loop's `handle_stoatty_present` hears otherwise, and that
     /// default carries weight. The rich protocol is only safe to emit once a
     /// listener is confirmed, because a foreign terminal prints the parts of it
     /// that are not APC-wrapped rather than dropping them. No frame may assume
@@ -2567,7 +2564,7 @@ pub struct Stoat {
     /// Diagnostic underline spans collected during the current paint.
     ///
     /// The editor renderer fills this while painting under stoatty, and
-    /// [`Self::paint_into`] turns it into the curly-underline VT re-stamp carried
+    /// the run loop's `paint_into` turns it into the curly-underline VT re-stamp carried
     /// on the frame. Reused across frames like [`Self::apc_scene`], down to each
     /// span's cell record, so a steady frame allocates nothing here.
     pub pending_undercurls: UndercurlBatch,
@@ -3404,69 +3401,6 @@ impl Stoat {
         self.cell_pixels_rx = cell_pixels_rx;
     }
 
-    /// Record that a stoatty is listening, repainting the frames that went out
-    /// before the handshake could say so.
-    ///
-    /// The handshake waits up to a quarter second for a reply, and the app
-    /// renders throughout, so the opening frames are drawn for a foreign
-    /// terminal. Without the repaint a real stoatty session would keep that
-    /// fallback rendering until something else happened to dirty the screen.
-    ///
-    /// This is also where the session-scoped claims go out. The bin layer cannot
-    /// make them itself, because it wires the app up before the run loop starts
-    /// and the flag is necessarily still false there, which would gate them away.
-    ///
-    /// Only a report that names a peer does anything more than keep its display
-    /// scale. A `None` report is the state the app already starts in. A repeat
-    /// for a stoatty already confirmed follows a change of the cell size, as a
-    /// move to a display of another scale gives, and it repaints against that
-    /// size and scale while the protocol of the first report stays.
-    pub fn handle_stoatty_present(&mut self, peer: Option<StoattyPeer>) -> UpdateEffect {
-        // Set before the check below, because a plain terminal reports `None`
-        // and that answer still ends the wait a reconnect is gated on.
-        self.terminal_reported = true;
-        self.display_scale = peer
-            .map(|peer| peer.scale)
-            .filter(|&scale| scale > 0)
-            .map(|scale| scale as f32 / 1000.0);
-
-        let Some(peer) = peer else {
-            return UpdateEffect::None;
-        };
-        if self.stoatty {
-            return UpdateEffect::Redraw;
-        }
-
-        self.stoatty = true;
-        self.stoatty_protocol = peer.protocol;
-        apc_emit::emit_theme_default_colors(self);
-        self.sync_zoom_claim();
-
-        UpdateEffect::Redraw
-    }
-
-    /// Claim the zoom combo as soon as the terminal answers the handshake.
-    ///
-    /// The claim asks for the presses in band, so the round trip is the pty
-    /// both ways: the frame goes out over it and each press comes back over it
-    /// as CSI-u. A link carries the pty, so the claim holds over ssh, which is
-    /// exactly where it never used to. The window socket is not part of it --
-    /// `STOATTY_WINDOW_SOCKET` names a path on the far machine and never
-    /// connects there.
-    ///
-    /// Nothing here releases it. A terminal drops the claim when this process
-    /// leaves the alternate screen, which covers a clean exit and a crash
-    /// alike, and does so without needing to hear from a process that may no
-    /// longer exist.
-    pub(crate) fn sync_zoom_claim(&mut self) {
-        let claim = self.stoatty;
-        if claim == self.zoom_claimed {
-            return;
-        }
-        self.zoom_claimed = claim;
-        apc_emit::emit_zoom_capture(self, claim);
-    }
-
     /// Connect to stoatty's window-event socket at `socket`, if set, so detached
     /// panes receive their windows' focus, resize, and close events.
     ///
@@ -3847,7 +3781,7 @@ impl Stoat {
     /// A stoatty at [`POOL_SCALE_PROTOCOL`] or later draws them. A preview lays
     /// its scaled grid out from this, so it lays out the cells the terminal
     /// draws.
-    pub(crate) fn scaled_cell(&self) -> Option<[u16; 2]> {
+    pub fn scaled_cell(&self) -> Option<[u16; 2]> {
         let capable = self.stoatty && self.stoatty_protocol >= POOL_SCALE_PROTOCOL;
         self.cell_pixels
             .filter(|_| capable)
@@ -5457,74 +5391,6 @@ impl Stoat {
             return None;
         }
         ws.editors.get(pane_editor)?.cursor_screen_cell
-    }
-
-    /// Handles a key while the completion popup is open.
-    ///
-    /// The keys follow the Helix completion menu. Tab, Down, and Ctrl-n select
-    /// the next row, and Shift-Tab, Up, and Ctrl-p select the row before.
-    /// PageDown and Ctrl-d move the selection half a page forward, and PageUp
-    /// and Ctrl-u move it half a page back. All of them wrap at the ends of
-    /// the list, as the menu does. Enter accepts the selected row, because the
-    /// menu accepts on Enter. With no row selected the menu ignores Enter, so
-    /// Enter types its newline.
-    ///
-    /// Each selection key also writes the selected row into the buffer as a
-    /// preview, as the menu does, through [`crate::completion::preview::show`].
-    ///
-    /// Every other key accepts the selected row first and returns `None`, so
-    /// the key then goes on to the insert arms and the keymap over the
-    /// accepted text. Helix replays Enter into the menu for each key the menu
-    /// ignores, Escape among them, so typing on after a Tab keeps the chosen
-    /// row. With no row selected the key only does its own work. A bare
-    /// modifier press accepts nothing, because it is not input.
-    ///
-    /// A selection key or Enter first lands a narrow that is still on the
-    /// pool. The landing narrow then does not clear the row that a selection
-    /// key selects, and Enter reads the selection that the typed keys before
-    /// it left. If the narrow leaves no rows, the popup closes and the key
-    /// does its normal work.
-    pub fn handle_completion_key(&mut self, key: &KeyEvent) -> Option<UpdateEffect> {
-        let step: fn(&mut crate::completion::CompletionPopup) = match (key.code, key.modifiers) {
-            (KeyCode::Tab | KeyCode::Down, KeyModifiers::NONE)
-            | (KeyCode::Char('n'), KeyModifiers::CONTROL) => |popup| popup.select_next(1),
-            (KeyCode::BackTab, _)
-            | (KeyCode::Up, KeyModifiers::NONE)
-            | (KeyCode::Char('p'), KeyModifiers::CONTROL) => |popup| popup.select_prev(1),
-            (KeyCode::PageDown, KeyModifiers::NONE)
-            | (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
-                |popup| popup.select_next(crate::render::completion::half_page(popup))
-            },
-            (KeyCode::PageUp, KeyModifiers::NONE) | (KeyCode::Char('u'), KeyModifiers::CONTROL) => {
-                |popup| popup.select_prev(crate::render::completion::half_page(popup))
-            },
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                crate::completion::request::settle_pending_narrow(self);
-                let selected = self
-                    .pending_completion
-                    .as_ref()
-                    .and_then(|popup| popup.selected())
-                    .is_some();
-                return selected.then(|| crate::completion::accept::execute(self));
-            },
-            (KeyCode::Modifier(_), _) => return None,
-            _ => {
-                if self
-                    .pending_completion
-                    .as_ref()
-                    .is_some_and(|popup| popup.selected_idx.is_some())
-                {
-                    crate::completion::accept::execute(self);
-                }
-                return None;
-            },
-        };
-
-        crate::completion::request::settle_pending_narrow(self);
-        step(self.pending_completion.as_mut()?);
-        crate::completion::resolve::arm_completion_resolve(self);
-        crate::completion::preview::show(self);
-        Some(UpdateEffect::Redraw)
     }
 
     /// True when every cursor in `editor_id` has nothing but whitespace behind
@@ -7330,92 +7196,6 @@ impl Stoat {
         );
     }
 
-    /// Paint the current state into a fresh [`Buffer`] and return it.
-    ///
-    /// A convenience wrapper over [`Self::paint_into`] for the test harness,
-    /// which snapshots the returned buffer. The event loop instead recycles a
-    /// buffer across frames via [`Self::paint_into`], so this is otherwise
-    /// unused.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn render(&mut self) -> Buffer {
-        let mut buf = Buffer::empty(self.size);
-        self.paint_into(&mut buf, None);
-        buf
-    }
-
-    /// Paint the current state into `buf`, reusing its allocation, and answer
-    /// the pane captures the painted buffer holds.
-    ///
-    /// The captures come back as the holds that a blank job puts back, and
-    /// again as the rects and capture ticks that [`RenderFrame::captures`]
-    /// carries to the UI thread.
-    ///
-    /// `blanked` names the cell that every cell of `buf` holds, when a task
-    /// blanked it ahead of this paint, with the held captures the task put back
-    /// in their rects. A buffer blanked to the current theme at the current
-    /// size skips the fill, and its held panes replay with no copy. Any other
-    /// buffer is resized and blanked here first and drops its holds, so both
-    /// paint byte-identically to a fresh buffer.
-    ///
-    /// Blanking to the theme rather than to Reset is what keeps the ambient
-    /// screen following `:theme`. The terminal resolves a cell that reaches it
-    /// at Reset against its own theme instead.
-    pub fn paint_into(
-        &mut self,
-        buf: &mut Buffer,
-        blanked: Option<(&Cell, Vec<Hold>)>,
-    ) -> (Vec<Hold>, Vec<(Rect, u64)>) {
-        self.render_tick += 1;
-        let blank = crate::render::themed_blank(&self.theme);
-        let (blanked, holds) = blanked.unzip();
-        // Checked before the resize, which pads a grown buffer with
-        // `Cell::EMPTY` rather than the blank.
-        let prefilled = buf.area == self.size && blanked == Some(&blank);
-        buf.resize(self.size);
-        let holds = match prefilled {
-            true => holds.unwrap_or_default(),
-            false => {
-                buf.content.fill(blank);
-                Vec::new()
-            },
-        };
-
-        // Keep every editor's syntax coloring in step with the session toggle
-        // before painting, so a newly opened editor inherits the current
-        // state. set_syntax_highlighting is a no-op when already in sync.
-        //
-        // The diff toggle only ever subtracts. A pane the session toggle left
-        // plain stays plain, and a diff view under a diff toggle that is off
-        // goes plain whatever the session says.
-        let syntax = self.syntax_highlight;
-        let diff_syntax = self.diff_syntax;
-        for editor in self.active_workspace_mut().editors.values_mut() {
-            let on = syntax && (diff_syntax || !editor.diff_view);
-            editor.display_map.set_syntax_highlighting(on);
-        }
-
-        // Take the scene and undercurl buffers out so `frame` can hold `&mut`
-        // to them alongside its `&mut self` borrow. Widgets append into the
-        // scene and the editor renderer records diagnostic spans during paint.
-        let mut scene = std::mem::take(&mut self.apc_scene);
-        scene.clear();
-        // Re-declared per frame rather than at construction. The session paints
-        // before the ident handshake answers, so a scene built with `Stoat` would
-        // be stuck at whatever was true then.
-        scene.set_live(self.stoatty);
-        scene.set_batch_protocol(self.stoatty_protocol >= BATCHED_DECORATIONS_PROTOCOL);
-        scene.set_nudge_protocol(self.stoatty_protocol >= NUDGE_PROTOCOL);
-        scene.set_ink_protocol(self.stoatty_protocol >= INK_PROTOCOL);
-        scene.set_scaled_cell(self.scaled_cell());
-        scene.set_pixel_rows(self.pixel_rows().map(|rows| (rows.cell, rows.scale)));
-        let mut undercurls = std::mem::take(&mut self.pending_undercurls);
-        undercurls.begin();
-        let painted = crate::render::frame(self, buf, &mut scene, &mut undercurls, holds);
-        self.apc_scene = scene;
-        self.pending_undercurls = undercurls;
-        painted
-    }
-
     /// Write the elapsed seconds of every running Cmd, and keep
     /// [`Self::cmd_tick`] armed while a running Cmd is on show.
     ///
@@ -7884,16 +7664,6 @@ async fn connect_window_ipc(path: PathBuf, tx: UnboundedSender<WindowIpc>) {
     }
 
     let _ = tx.send(WindowIpc::Disconnected);
-}
-
-/// Paint one frame into `buf`, for a test reading the cells a frame produced.
-///
-/// [`Stoat::paint_into`] stays private. The tests that need it sit in other
-/// modules, and this keeps painting outside the run loop a test-only ability.
-#[cfg(any(test, feature = "test-support"))]
-pub fn paint_frame(stoat: &mut Stoat, buf: &mut Buffer) {
-    stoat.sync_repo_root();
-    stoat.paint_into(buf, None);
 }
 
 /// Step the scroll glides and the flashes by `dt` seconds, reporting whether

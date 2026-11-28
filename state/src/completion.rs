@@ -226,7 +226,7 @@ impl CompletionPopup {
     /// the first row takes the selection, as the Helix menu does for its
     /// forward keys. A `step` of zero counts as one, and a step longer than
     /// the list counts as the whole list.
-    pub(crate) fn select_next(&mut self, step: usize) {
+    pub fn select_next(&mut self, step: usize) {
         let len = self.len();
         if len == 0 {
             return;
@@ -241,7 +241,7 @@ impl CompletionPopup {
     /// the selection lands `step` rows above the end, so one step selects the
     /// last row, as the Helix menu does for its backward keys. `step` counts
     /// as it does for [`Self::select_next`].
-    pub(crate) fn select_prev(&mut self, step: usize) {
+    pub fn select_prev(&mut self, step: usize) {
         let len = self.len();
         if len == 0 {
             return;

@@ -2,6 +2,7 @@ use stoat::{
     action_handlers,
     review_walk::{ReturnRef, ReviewWalk, WalkStash},
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_action::NewTab;
 use stoatty_protocol::{

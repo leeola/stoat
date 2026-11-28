@@ -9,6 +9,7 @@ use stoat::{
     test_fixture::open_scratch_file,
     test_harness,
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_config::LineNumbers;
 

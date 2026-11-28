@@ -4,6 +4,7 @@ use stoat::{
     completion::{CompletionItem, CompletionItemKind, CompletionPopup},
     test_fixture::{open_scratch_file, render_completion::make_item},
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoatty_protocol::command::{
     decode_stream, BorderStyle, Command, Edge, PanelCommand, PanelShadow,

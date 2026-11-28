@@ -603,7 +603,7 @@ pub fn finish(stoat: &mut Stoat, exit_status: Option<i32>) -> UpdateEffect {
     }
 
     stoat.zoom_claimed = false;
-    stoat.sync_zoom_claim();
+    apc_emit::sync_zoom_claim(stoat);
     apc_emit::emit_theme_default_colors(stoat);
 
     // A clean exit is the user closing the remote on purpose. Every other

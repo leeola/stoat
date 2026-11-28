@@ -9,7 +9,7 @@ use stoat::{
     test_harness::TestHarness,
     theme::Theme,
     theme_colors::BlameColors,
-    LineNumbers,
+    EventLoop, LineNumbers,
 };
 use stoatty_protocol::command::{decode, Command};
 

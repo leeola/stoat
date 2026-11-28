@@ -140,7 +140,7 @@ pub(crate) fn revert(stoat: &mut Stoat) -> Option<TextBufferSnapshot> {
 /// Drops the completion request in flight. Its answer replaces the rows that
 /// the reader chooses from, and a preview over the replaced rows then stays in
 /// the buffer as typed text.
-pub(crate) fn show(stoat: &mut Stoat) {
+pub fn show(stoat: &mut Stoat) {
     let Some(item) = stoat
         .pending_completion
         .as_ref()

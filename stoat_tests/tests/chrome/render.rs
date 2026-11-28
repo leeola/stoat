@@ -33,7 +33,7 @@ mod pane_badge_tests {
     use stoat::{
         render::{pane_badge_colors, pane_badges, BADGE_CHROME},
         test_harness::TestHarness,
-        theme_colors,
+        theme_colors, EventLoop,
     };
     use stoatty_protocol::{
         command,
@@ -225,7 +225,7 @@ mod pane_badge_tests {
 }
 
 mod minimap_chrome_tests {
-    use stoat::{test_harness::TestHarness, theme::scope, theme_colors::style_rgb};
+    use stoat::{test_harness::TestHarness, theme::scope, theme_colors::style_rgb, EventLoop};
     use stoatty_protocol::{command, command::Command};
 
     /// A pane's minimap strip is seven cells wide at six lines a cell, and its
@@ -265,6 +265,7 @@ mod modal_dim_tests {
         test_harness::TestHarness,
         theme::scope,
         theme_colors::{dim_rgb, style_rgb},
+        EventLoop,
     };
     use stoat_config::MinimapMode;
     use stoatty_protocol::{command, command::Command};

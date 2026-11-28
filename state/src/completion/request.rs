@@ -859,7 +859,7 @@ fn install_narrow(
 ///
 /// Nothing happens when no narrow is armed. A fetch is a server round trip, and
 /// no keystroke waits on one.
-pub(crate) fn settle_pending_narrow(stoat: &mut Stoat) {
+pub fn settle_pending_narrow(stoat: &mut Stoat) {
     let Some(request) = stoat.pending_narrow.take() else {
         return;
     };

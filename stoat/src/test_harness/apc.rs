@@ -276,7 +276,7 @@ fn fill_interior(
 #[cfg(test)]
 mod tests {
     use super::composite_scene;
-    use crate::action_handlers::dispatch;
+    use crate::{action_handlers::dispatch, event_loop::EventLoop};
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
     use stoatty_protocol::{
         command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow},

@@ -9,7 +9,7 @@ use stoat::{
     },
     test_harness::{CommitSpec, TestHarness},
     theme::{scope, PanelRole},
-    theme_colors,
+    theme_colors, EventLoop,
 };
 use stoat_action::BlamePreview;
 use stoat_config::TabBarMode;

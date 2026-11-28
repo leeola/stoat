@@ -14,6 +14,7 @@ use stoat::{
     theme::{scope, Theme, FULL_CELL_SCALE},
     theme_colors::style_rgb,
     workspace::Workspace,
+    EventLoop,
 };
 use stoat_widgets::{text_run, ApcScene};
 use stoatty_protocol::{

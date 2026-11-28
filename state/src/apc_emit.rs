@@ -242,7 +242,7 @@ pub fn emit_config_reload(stoat: &Stoat) {
 /// terminal predating the mode ignores the request and forwards over the socket
 /// as it always did, which is the same claim honored the older way.
 ///
-/// [`Stoat::sync_zoom_claim`] decides when to call this and holds the reason.
+/// [`sync_zoom_claim`] decides when to call this and holds the reason.
 ///
 /// A no-op until [`Stoat::stoatty`] confirms a listener, since under any
 /// other terminal the combo never reaches stoat at all and that terminal
@@ -255,6 +255,28 @@ pub(crate) fn emit_zoom_capture(stoat: &Stoat, on: bool) {
     let mut out = Vec::new();
     stoatty_protocol::command::encode_zoom_capture_into(&mut out, on, true);
     let _ = apc_tx.send(out);
+}
+
+/// Claim the zoom combo as soon as the terminal answers the handshake.
+///
+/// The claim asks for the presses in band, so the round trip is the pty
+/// both ways: the frame goes out over it and each press comes back over it
+/// as CSI-u. A link carries the pty, so the claim holds over ssh, which is
+/// exactly where it never used to. The window socket is not part of it --
+/// `STOATTY_WINDOW_SOCKET` names a path on the far machine and never
+/// connects there.
+///
+/// Nothing here releases it. A terminal drops the claim when this process
+/// leaves the alternate screen, which covers a clean exit and a crash
+/// alike, and does so without needing to hear from a process that may no
+/// longer exist.
+pub fn sync_zoom_claim(stoat: &mut Stoat) {
+    let claim = stoat.stoatty;
+    if claim == stoat.zoom_claimed {
+        return;
+    }
+    stoat.zoom_claimed = claim;
+    emit_zoom_capture(stoat, claim);
 }
 
 /// Ask the hosting terminal to step its font size by `delta`, positive to

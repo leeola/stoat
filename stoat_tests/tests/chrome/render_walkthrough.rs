@@ -13,6 +13,7 @@ use stoat::{
         run::{part, ID_SPACE, STOP_ID_STRIDE},
         slide, Location, Point, Range, Walkthrough,
     },
+    EventLoop,
 };
 use stoat_action::OpenFile;
 use stoat_config::LineNumbers;

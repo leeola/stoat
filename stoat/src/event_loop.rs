@@ -32,23 +32,30 @@ use crate::{
     minimap::emit::{self},
     mouse::{self, mouse_event_kind},
     pane::{FocusTarget, PaneId, PaneTree, Placement, View},
+    pane_cache::Hold,
     pending_chord::SurroundReplaceStage,
     render::BlankedBuffer,
     run::PtyNotification,
     ssh, term_keys,
     term_session::TermId,
-    ui::{FrameBatches, RenderFrame},
+    ui::{FrameBatches, RenderFrame, StoattyPeer},
     undercurl, view_lifecycle,
     workspace::{BridgeWaiter, Workspace, WorkspaceId},
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::{
+    buffer::{Buffer, Cell},
+    layout::Rect,
+};
 use serde_json::{json, Value};
 use std::{io, path::Path, sync::Arc};
 use stoat_action::{Conflict, DiffFiles, OpenFile};
-use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
+use stoatty_protocol::{
+    window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
+    BATCHED_DECORATIONS_PROTOCOL, INK_PROTOCOL, NUDGE_PROTOCOL,
+};
 use tokio::sync::{
     mpsc::UnboundedReceiver,
     oneshot::{self, error::TryRecvError},
@@ -291,6 +298,57 @@ pub trait EventLoop {
     /// environment, warming diffs, and driving parse jobs answer to a frame
     /// rather than to a request. A fixpoint has no reason to repeat them.
     fn drive_pumps(&mut self) -> bool;
+
+    /// Record that a stoatty is listening, repainting the frames that went out
+    /// before the handshake could say so.
+    ///
+    /// The handshake waits up to a quarter second for a reply, and the app
+    /// renders throughout, so the opening frames are drawn for a foreign
+    /// terminal. Without the repaint a real stoatty session would keep that
+    /// fallback rendering until something else happened to dirty the screen.
+    ///
+    /// This is also where the session-scoped claims go out. The bin layer cannot
+    /// make them itself, because it wires the app up before the run loop starts
+    /// and the flag is necessarily still false there, which would gate them away.
+    ///
+    /// Only a report that names a peer does anything more than keep its display
+    /// scale. A `None` report is the state the app already starts in. A repeat
+    /// for a stoatty already confirmed follows a change of the cell size, as a
+    /// move to a display of another scale gives, and it repaints against that
+    /// size and scale while the protocol of the first report stays.
+    fn handle_stoatty_present(&mut self, peer: Option<StoattyPeer>) -> UpdateEffect;
+
+    /// Paint the current state into a fresh [`Buffer`] and return it.
+    ///
+    /// A convenience wrapper over [`Self::paint_into`] for the test harness,
+    /// which snapshots the returned buffer. The event loop instead recycles a
+    /// buffer across frames via [`Self::paint_into`], so this is otherwise
+    /// unused.
+    #[cfg(any(test, feature = "test-support"))]
+    fn render(&mut self) -> Buffer;
+
+    /// Paint the current state into `buf`, reusing its allocation, and answer
+    /// the pane captures the painted buffer holds.
+    ///
+    /// The captures come back as the holds that a blank job puts back, and
+    /// again as the rects and capture ticks that [`RenderFrame::captures`]
+    /// carries to the UI thread.
+    ///
+    /// `blanked` names the cell that every cell of `buf` holds, when a task
+    /// blanked it ahead of this paint, with the held captures the task put back
+    /// in their rects. A buffer blanked to the current theme at the current
+    /// size skips the fill, and its held panes replay with no copy. Any other
+    /// buffer is resized and blanked here first and drops its holds, so both
+    /// paint byte-identically to a fresh buffer.
+    ///
+    /// Blanking to the theme rather than to Reset is what keeps the ambient
+    /// screen following `:theme`. The terminal resolves a cell that reaches it
+    /// at Reset against its own theme instead.
+    fn paint_into(
+        &mut self,
+        buf: &mut Buffer,
+        blanked: Option<(&Cell, Vec<Hold>)>,
+    ) -> (Vec<Hold>, Vec<(Rect, u64)>);
 }
 
 impl EventLoop for Stoat {
@@ -2171,6 +2229,93 @@ impl EventLoop for Stoat {
             || completion_accept
             || user_commands
     }
+
+    fn handle_stoatty_present(&mut self, peer: Option<StoattyPeer>) -> UpdateEffect {
+        // Set before the check below, because a plain terminal reports `None`
+        // and that answer still ends the wait a reconnect is gated on.
+        self.terminal_reported = true;
+        self.display_scale = peer
+            .map(|peer| peer.scale)
+            .filter(|&scale| scale > 0)
+            .map(|scale| scale as f32 / 1000.0);
+
+        let Some(peer) = peer else {
+            return UpdateEffect::None;
+        };
+        if self.stoatty {
+            return UpdateEffect::Redraw;
+        }
+
+        self.stoatty = true;
+        self.stoatty_protocol = peer.protocol;
+        apc_emit::emit_theme_default_colors(self);
+        apc_emit::sync_zoom_claim(self);
+
+        UpdateEffect::Redraw
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn render(&mut self) -> Buffer {
+        let mut buf = Buffer::empty(self.size);
+        self.paint_into(&mut buf, None);
+        buf
+    }
+
+    fn paint_into(
+        &mut self,
+        buf: &mut Buffer,
+        blanked: Option<(&Cell, Vec<Hold>)>,
+    ) -> (Vec<Hold>, Vec<(Rect, u64)>) {
+        self.render_tick += 1;
+        let blank = crate::render::themed_blank(&self.theme);
+        let (blanked, holds) = blanked.unzip();
+        // Checked before the resize, which pads a grown buffer with
+        // `Cell::EMPTY` rather than the blank.
+        let prefilled = buf.area == self.size && blanked == Some(&blank);
+        buf.resize(self.size);
+        let holds = match prefilled {
+            true => holds.unwrap_or_default(),
+            false => {
+                buf.content.fill(blank);
+                Vec::new()
+            },
+        };
+
+        // Keep every editor's syntax coloring in step with the session toggle
+        // before painting, so a newly opened editor inherits the current
+        // state. set_syntax_highlighting is a no-op when already in sync.
+        //
+        // The diff toggle only ever subtracts. A pane the session toggle left
+        // plain stays plain, and a diff view under a diff toggle that is off
+        // goes plain whatever the session says.
+        let syntax = self.syntax_highlight;
+        let diff_syntax = self.diff_syntax;
+        for editor in self.active_workspace_mut().editors.values_mut() {
+            let on = syntax && (diff_syntax || !editor.diff_view);
+            editor.display_map.set_syntax_highlighting(on);
+        }
+
+        // Take the scene and undercurl buffers out so `frame` can hold `&mut`
+        // to them alongside its `&mut self` borrow. Widgets append into the
+        // scene and the editor renderer records diagnostic spans during paint.
+        let mut scene = std::mem::take(&mut self.apc_scene);
+        scene.clear();
+        // Re-declared per frame rather than at construction. The session paints
+        // before the ident handshake answers, so a scene built with `Stoat` would
+        // be stuck at whatever was true then.
+        scene.set_live(self.stoatty);
+        scene.set_batch_protocol(self.stoatty_protocol >= BATCHED_DECORATIONS_PROTOCOL);
+        scene.set_nudge_protocol(self.stoatty_protocol >= NUDGE_PROTOCOL);
+        scene.set_ink_protocol(self.stoatty_protocol >= INK_PROTOCOL);
+        scene.set_scaled_cell(self.scaled_cell());
+        scene.set_pixel_rows(self.pixel_rows().map(|rows| (rows.cell, rows.scale)));
+        let mut undercurls = std::mem::take(&mut self.pending_undercurls);
+        undercurls.begin();
+        let painted = crate::render::frame(self, buf, &mut scene, &mut undercurls, holds);
+        self.apc_scene = scene;
+        self.pending_undercurls = undercurls;
+        painted
+    }
 }
 
 /// Deliver one window-IPC event, for a test driving an aux window.
@@ -2180,6 +2325,16 @@ impl EventLoop for Stoat {
 #[cfg(any(test, feature = "test-support"))]
 pub fn deliver_window_event(stoat: &mut Stoat, event: WindowIpcEvent) -> UpdateEffect {
     stoat.handle_window_ipc(WindowIpc::Event(event))
+}
+
+/// Paint one frame into `buf`, for a test reading the cells a frame produced.
+///
+/// It settles the repo root first, which [`EventLoop::paint_into`] leaves to its
+/// caller.
+#[cfg(any(test, feature = "test-support"))]
+pub fn paint_frame(stoat: &mut Stoat, buf: &mut Buffer) {
+    stoat.sync_repo_root();
+    stoat.paint_into(buf, None);
 }
 
 /// Route a gesture that stoatty reported in pool `pool`, a terminal pool or
@@ -2629,7 +2784,7 @@ fn handle_insert_key(stoat: &mut Stoat, key: KeyEvent) -> Option<UpdateEffect> {
     }
 
     if stoat.pending_completion.is_some()
-        && let Some(effect) = stoat.handle_completion_key(&key)
+        && let Some(effect) = handle_completion_key(stoat, &key)
     {
         return Some(effect);
     }
@@ -2731,6 +2886,73 @@ fn handle_insert_key(stoat: &mut Stoat, key: KeyEvent) -> Option<UpdateEffect> {
         },
         _ => None,
     }
+}
+
+/// Handles a key while the completion popup is open.
+///
+/// The keys follow the Helix completion menu. Tab, Down, and Ctrl-n select
+/// the next row, and Shift-Tab, Up, and Ctrl-p select the row before.
+/// PageDown and Ctrl-d move the selection half a page forward, and PageUp
+/// and Ctrl-u move it half a page back. All of them wrap at the ends of
+/// the list, as the menu does. Enter accepts the selected row, because the
+/// menu accepts on Enter. With no row selected the menu ignores Enter, so
+/// Enter types its newline.
+///
+/// Each selection key also writes the selected row into the buffer as a
+/// preview, as the menu does, through [`crate::completion::preview::show`].
+///
+/// Every other key accepts the selected row first and returns `None`, so
+/// the key then goes on to the insert arms and the keymap over the
+/// accepted text. Helix replays Enter into the menu for each key the menu
+/// ignores, Escape among them, so typing on after a Tab keeps the chosen
+/// row. With no row selected the key only does its own work. A bare
+/// modifier press accepts nothing, because it is not input.
+///
+/// A selection key or Enter first lands a narrow that is still on the
+/// pool. The landing narrow then does not clear the row that a selection
+/// key selects, and Enter reads the selection that the typed keys before
+/// it left. If the narrow leaves no rows, the popup closes and the key
+/// does its normal work.
+fn handle_completion_key(stoat: &mut Stoat, key: &KeyEvent) -> Option<UpdateEffect> {
+    let step: fn(&mut crate::completion::CompletionPopup) = match (key.code, key.modifiers) {
+        (KeyCode::Tab | KeyCode::Down, KeyModifiers::NONE)
+        | (KeyCode::Char('n'), KeyModifiers::CONTROL) => |popup| popup.select_next(1),
+        (KeyCode::BackTab, _)
+        | (KeyCode::Up, KeyModifiers::NONE)
+        | (KeyCode::Char('p'), KeyModifiers::CONTROL) => |popup| popup.select_prev(1),
+        (KeyCode::PageDown, KeyModifiers::NONE) | (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
+            |popup| popup.select_next(crate::render::completion::half_page(popup))
+        },
+        (KeyCode::PageUp, KeyModifiers::NONE) | (KeyCode::Char('u'), KeyModifiers::CONTROL) => {
+            |popup| popup.select_prev(crate::render::completion::half_page(popup))
+        },
+        (KeyCode::Enter, KeyModifiers::NONE) => {
+            crate::completion::request::settle_pending_narrow(stoat);
+            let selected = stoat
+                .pending_completion
+                .as_ref()
+                .and_then(|popup| popup.selected())
+                .is_some();
+            return selected.then(|| crate::completion::accept::execute(stoat));
+        },
+        (KeyCode::Modifier(_), _) => return None,
+        _ => {
+            if stoat
+                .pending_completion
+                .as_ref()
+                .is_some_and(|popup| popup.selected_idx.is_some())
+            {
+                crate::completion::accept::execute(stoat);
+            }
+            return None;
+        },
+    };
+
+    crate::completion::request::settle_pending_narrow(stoat);
+    step(stoat.pending_completion.as_mut()?);
+    crate::completion::resolve::arm_completion_resolve(stoat);
+    crate::completion::preview::show(stoat);
+    Some(UpdateEffect::Redraw)
 }
 
 /// Close the active workspace's modals, save it, and switch to `ws_id`, for

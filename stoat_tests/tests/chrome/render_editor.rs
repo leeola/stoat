@@ -17,7 +17,7 @@ use stoat::{
     },
     theme::scope as s,
     undercurl::UnderlineKind,
-    Stoat,
+    EventLoop, Stoat,
 };
 use stoat_action::{Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder};
 use stoat_config::{LineNumbers, WrapMode};

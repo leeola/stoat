@@ -9,6 +9,7 @@ use stoat::{
     rebase::{ActiveRebase, RebasePause, RebaseState},
     test_harness::{CommitSpec, TestHarness},
     workspace::diff::DiffBase,
+    EventLoop,
 };
 use stoat_action::{EnterRebase, ExecuteRebase, GitRebase, RebaseContinue, ToggleStageHunk};
 

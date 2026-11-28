@@ -473,7 +473,7 @@ fn a_modal_hover_fills_with_its_modal_background() {
 
     let size = h.stoat.size();
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let fills: Vec<Option<[u8; 3]>> = drain_apc(&mut rx)
@@ -661,7 +661,7 @@ fn apc_scene_emits_nothing_for_a_plain_editor_frame() {
     h.settle();
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     assert!(
@@ -689,7 +689,7 @@ fn status_bar_emits_sub_cell_components_inside_stoatty() {
     h.settle();
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -768,7 +768,7 @@ fn flushed_frame(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
 ) -> Vec<command::Command> {
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
     drain_apc(rx)
 }
@@ -858,7 +858,7 @@ fn rich_status_segments_end_where_a_corner_badge_starts() {
     h.settle();
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
     drain_apc(&mut rx);
 
@@ -869,7 +869,7 @@ fn rich_status_segments_end_where_a_corner_badge_starts() {
         label: "reviewing 1/3".to_owned(),
         detail: None,
     });
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     // The 15-wide box sits one column in from the right edge of 80, so it
@@ -910,7 +910,7 @@ fn overlay_status_message_ends_where_a_corner_badge_starts() {
     });
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     // The 15-wide box starts at column 64 of 80.
@@ -942,7 +942,7 @@ fn overlay_status_bar_emits_sub_cell_components_inside_stoatty() {
     ));
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -992,7 +992,7 @@ fn diagnostic_gutter_emits_sub_cell_bars_inside_stoatty() {
     );
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -1591,7 +1591,7 @@ fn diagnostic_popover_emits_a_popover_frame_inside_stoatty() {
     );
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -1647,7 +1647,7 @@ fn warning_popover(
     );
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
     let popover = drain_apc(&mut rx)
         .into_iter()
@@ -1765,7 +1765,7 @@ fn pane_display_mode_renders_a_bold_digit_badge_per_unfocused_pane() {
 
     h.type_keys("space a e");
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -1803,7 +1803,7 @@ fn pane_display_mode_renders_a_bold_digit_badge_per_unfocused_pane() {
     // Selecting a pane focuses it and returns to normal, so the next frame
     // draws no badges.
     h.type_keys("2");
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
     assert!(
         !drain_apc(&mut rx)
@@ -1815,7 +1815,7 @@ fn pane_display_mode_renders_a_bold_digit_badge_per_unfocused_pane() {
     // Escape from the chord mode also clears the badges.
     h.type_keys("space a e");
     h.type_keys("escape");
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
     assert!(
         !drain_apc(&mut rx)
@@ -1867,7 +1867,7 @@ fn diagnostic_popover_dodges_a_cursor_under_the_below_placement() {
     action_handlers::dispatch(&mut h.stoat, &stoat_action::MoveDown);
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let (cx, cy) = h
@@ -1909,7 +1909,7 @@ fn help_modal_emits_a_panel_inside_stoatty() {
 
     let size = h.stoat.size();
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let modal = help_layout(&h).modal;
@@ -1941,7 +1941,7 @@ fn help_modal_emits_a_panel_under_the_default_theme() {
 
     let size = h.stoat.size();
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let modal = help_layout(&h).modal;
@@ -1975,7 +1975,7 @@ fn help_separator_emits_a_hairline_bar_inside_stoatty() {
 
     let size = h.stoat.size();
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let list = help_layout(&h).list;
@@ -2035,7 +2035,7 @@ fn hints_overlay_emits_scaled_text_runs_inside_stoatty() {
     h.settle();
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -2073,7 +2073,7 @@ fn the_hint_rows_back_their_runs_with_the_modal_fill() {
     h.type_keys("space");
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -2109,7 +2109,7 @@ fn split_panes_clear_to_the_surface_over_a_chrome_ground() {
 
     let size = h.stoat.size();
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
 
     let mut panes: Vec<Rect> = h
         .stoat
@@ -2152,7 +2152,7 @@ fn an_open_dock_clears_to_the_surface_over_a_chrome_ground() {
     h.stoat.active_workspace_mut().layout(size);
 
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
 
     let dock = h
         .stoat
@@ -2205,7 +2205,7 @@ fn split_panes_declare_island_halos_in_place_of_the_gap_hairline() {
         h.settle();
 
         let mut buf = Buffer::empty(h.stoat.size());
-        app::paint_frame(&mut h.stoat, &mut buf);
+        event_loop::paint_frame(&mut h.stoat, &mut buf);
         emit_apc_scene(&mut h.stoat);
 
         let mut contents: Vec<Rect> = h
@@ -2368,7 +2368,7 @@ fn island_halos(
     use stoatty_protocol::command::Command;
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
     drain_apc(rx)
         .into_iter()
@@ -2427,7 +2427,7 @@ fn read_only_paint(h: &mut stoat::test_harness::TestHarness) -> (Vec<command::Co
     use stoatty_protocol::command::{self, BorderStyle, Command};
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     let marks = command::decode_stream(&h.stoat.apc_scene.all_bytes())
         .into_iter()
         .filter(|cmd| match cmd {
@@ -2636,7 +2636,7 @@ fn the_hints_box_anchors_to_the_bottom_right_corner() {
 
     let size = h.stoat.size();
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let panel = drain_apc(&mut rx)
@@ -2673,7 +2673,7 @@ fn the_hints_box_panel_floats_above_pooled_surfaces() {
     h.type_keys("space");
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let flags: Vec<bool> = drain_apc(&mut rx)
@@ -2716,7 +2716,7 @@ fn hover_body_emits_scaled_text_runs_inside_stoatty() {
     h.settle();
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let cmds = drain_apc(&mut rx);
@@ -2744,7 +2744,7 @@ fn pane_divider_emits_a_hairline_bar_inside_stoatty() {
 
     let size = h.stoat.size();
     let mut buf = Buffer::empty(size);
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let dividers = h.stoat.active_workspace().panes.dividers();
@@ -2807,7 +2807,7 @@ fn completion_popup_emits_a_panel_inside_stoatty() {
     }]));
 
     let mut buf = Buffer::empty(h.stoat.size());
-    app::paint_frame(&mut h.stoat, &mut buf);
+    event_loop::paint_frame(&mut h.stoat, &mut buf);
     emit_apc_scene(&mut h.stoat);
 
     let popup_area = stoat::render::completion::completion_popup_layout(&mut h.stoat)

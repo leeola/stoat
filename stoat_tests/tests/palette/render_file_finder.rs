@@ -13,6 +13,7 @@ use stoat::{
     test_fixture::{column_rules, plate_islands},
     theme::{scope, Theme},
     workspace::Workspace,
+    EventLoop,
 };
 use stoat_widgets::ApcScene;
 use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};

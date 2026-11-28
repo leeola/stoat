@@ -1201,8 +1201,8 @@ fn trailing_blank_run(shown: &[(u16, &Cell)]) -> usize {
         .count()
 }
 
-/// Paint one full frame of the TUI into `buf`. Called once per [`Stoat::render`]
-/// tick after the parse pipeline and commits pump have run.
+/// Paint one full frame of the TUI into `buf`. Called once per paint of the run
+/// loop, after the parse pipeline and commits pump have run.
 ///
 /// Retires an expired [`Stoat::pending_message`] up front, then hands the live
 /// one to the panes as a status-bar segment. The panes always keep full height.
@@ -1215,7 +1215,7 @@ fn trailing_blank_run(shown: &[(u16, &Cell)]) -> usize {
 /// Also answers each hold's rect and capture tick, for
 /// [`RenderFrame::captures`](crate::ui::RenderFrame::captures), or none of
 /// them when anything painted over the panes after they painted.
-pub(crate) fn frame(
+pub fn frame(
     stoat: &mut Stoat,
     buf: &mut Buffer,
     scene: &mut ApcScene,

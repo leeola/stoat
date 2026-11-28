@@ -29,6 +29,7 @@ use stoat::{
     pane::View,
     test_harness,
     test_harness::{editor, TestHarness},
+    EventLoop,
 };
 use stoat_action::{LiveReload, MoveDown, OpenFile, Undo};
 use stoat_language::structural_diff;

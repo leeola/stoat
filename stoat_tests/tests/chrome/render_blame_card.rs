@@ -5,6 +5,7 @@ use stoat::{
     render::{blame_card::CARD_EDGES, OVERLAY_LANE},
     test_harness::{CommitSpec, TestHarness},
     theme::PanelRole,
+    EventLoop,
 };
 use stoatty_protocol::{
     command::{decode_stream, BorderStyle, Command, Edge},

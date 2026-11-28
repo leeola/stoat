@@ -3,8 +3,7 @@
 //! Replaces the highlighted item's `replace_range` with its
 //! `insert_text` at every cursor in the focused buffer, puts each cursor
 //! at the end of its own insertion, and clears popup state. Bound to
-//! `Enter` in insert mode via
-//! [`crate::app::Stoat::handle_completion_key`].
+//! `Enter` in insert mode through the run loop's `handle_completion_key`.
 //!
 //! An item's `replace_range` is anchored against the text its source
 //! read, so it still names that text after the keystrokes the popup

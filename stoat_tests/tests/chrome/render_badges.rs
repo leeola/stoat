@@ -2,6 +2,7 @@ use stoat::{
     agent_status::{AgentHookEvent, AgentStatus},
     badge::{Anchor, Badge, BadgeSource},
     test_fixture::corner_badge,
+    EventLoop,
 };
 use stoat_config::TabBarMode;
 use stoatty_protocol::{command, command::Command, NUDGE_PROTOCOL};
