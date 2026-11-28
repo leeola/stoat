@@ -10,12 +10,15 @@ use crate::{
     host::{FsHost, OffsetEncoding},
     input_history::InputHistory,
     jobs,
-    pane::{Axis, FocusTarget, PaneId, View},
+    pane::{FocusTarget, PaneId, View},
     render::{self, paint::style_rgb},
     run::{
+        append_to_run_pane,
         cargo::CmdReport,
+        cmd_width,
         kind::{self, CargoKind, RunKind},
         pty::{self, CmdEnv, CmdSink},
+        run_pane_width,
         vterm::Handoff,
         Cmd, CmdId, PromptInfo, RunId, RunState, VtermGrid,
     },
@@ -983,89 +986,6 @@ pub(crate) fn finished_cmd(
     cmd.ended = Some(now);
     cmd.run_count = 1;
     ws.cmds.insert(cmd)
-}
-
-/// The grid width of a Cmd that [`append_to_run_pane`] places, in chars.
-///
-/// It is the width that [`cmd_width`] gives the Run pane that takes the Cmd,
-/// or the focused pane when a new pane splits it.
-pub fn run_pane_width(stoat: &Stoat) -> u16 {
-    let ws = stoat.active_workspace();
-    let (pane, run) = run_pane_on_show(ws)
-        .map_or_else(|| (ws.panes.focus(), None), |(pane, run)| (pane, Some(run)));
-    cmd_width(ws, pane, run)
-}
-
-/// The grid width of a new Cmd on the stack of the run `run` that the split
-/// pane `pane` shows, in chars, at least 20.
-///
-/// A run that last drew at the board's pixels holds the chars that its body
-/// line holds at the Ui size, as [`RunBox::columns`] counts them. Any other
-/// pane, and a pane with no run yet, holds its cells less three: the body
-/// draws one column inside the stack, which stands one column inside each
-/// side of the pane.
-///
-/// [`RunBox::columns`]: crate::run::RunBox::columns
-fn cmd_width(ws: &Workspace, pane: PaneId, run: Option<RunId>) -> u16 {
-    let pixel_box = run.and_then(|run| ws.runs.get(run)?.pixel_box);
-    let columns = match pixel_box {
-        Some(b) => b.columns(),
-        None => ws.panes.pane(pane).area.width.saturating_sub(3),
-    };
-    columns.max(20)
-}
-
-/// Push the Cmd `cmd` onto a Run pane's stack, and answer that pane's run.
-///
-/// The focused split pane takes the Cmd when it shows a Run pane, else the
-/// first split pane that shows one, else a new Run pane that splits the
-/// focused pane downward, as `SplitDown` does. The stack snaps back to its
-/// prompt. With `focus`, the pane takes the focus and its prompt takes
-/// typing. Without it, the focus stays where it is.
-pub(crate) fn append_to_run_pane(stoat: &mut Stoat, cmd: CmdId, focus: bool) -> RunId {
-    let executor = stoat.executor.clone();
-    let ws = stoat.active_workspace_mut();
-    let (pane, run) = match run_pane_on_show(ws) {
-        Some(shown) => shown,
-        None => {
-            let focused = ws.panes.focus();
-            let state = RunState::new(ws, executor);
-            let run = ws.runs.insert(state);
-            let pane = ws.panes.split(Axis::Horizontal);
-            ws.panes.pane_mut(pane).view = View::Run(run);
-            ws.panes.set_focus(focused);
-            (pane, run)
-        },
-    };
-
-    let Workspace { runs, cmds, .. } = &mut *ws;
-    if let Some(run_state) = runs.get_mut(run) {
-        run_state.blocks.push(cmd);
-        run_state.scroll_offset = 0;
-        run_state.trim_blocks(cmds);
-    }
-    if focus {
-        ws.focus = FocusTarget::SplitPane;
-        ws.panes.set_focus(pane);
-        stoat.transition_mode("insert".into());
-    }
-    run
-}
-
-/// The split pane that shows a Run pane and its run, the focused pane when it
-/// shows one and else the first such pane, or `None` with no Run pane on
-/// show.
-fn run_pane_on_show(ws: &Workspace) -> Option<(PaneId, RunId)> {
-    let focused = ws.panes.focus();
-    if let View::Run(run) = ws.panes.pane(focused).view {
-        return Some((focused, run));
-    }
-    ws.panes
-        .split_panes()
-        .find_map(|(pane, shown)| match shown.view {
-            View::Run(run) => Some((pane, run)),
-            _ => None,
-        })
 }
 
 /// Start the next run of the Cmd `id` of the active workspace from its first

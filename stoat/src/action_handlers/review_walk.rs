@@ -1781,7 +1781,7 @@ fn land_walk(
     stoat.active_workspace_mut().set_diff_base(Some(base));
 
     if let Some(WalkOrigin::Blame { path, row }) = origin {
-        super::file::open_file(stoat, &workdir.join(path), OpenOrigin::Visited);
+        crate::buffer_lifecycle::open_file(stoat, &workdir.join(path), OpenOrigin::Visited);
         if let Some(editor) = super::focused_editor_mut(stoat) {
             super::movement::set_cursor_row(editor, row);
         }
@@ -1798,7 +1798,7 @@ fn land_walk(
     // A commit that changed nothing has no file to open onto, so whatever the
     // last step showed stays up and only the base moves.
     if let Some(rel_path) = landing.first_path {
-        super::file::open_file(stoat, &workdir.join(rel_path), OpenOrigin::Visited);
+        crate::buffer_lifecycle::open_file(stoat, &workdir.join(rel_path), OpenOrigin::Visited);
         // A step reads the commit's file from its first change, so the view
         // opens on the change nearest the top rather than nearest the cursor
         // the last step left.

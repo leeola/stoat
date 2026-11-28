@@ -1436,7 +1436,7 @@ pub(super) fn dispose_palette(stoat: &mut Stoat, palette: CommandPalette) {
 /// pane, as [`run::run_pane_width`] sizes it.
 pub(crate) fn run_block_width(stoat: &Stoat) -> u16 {
     let Some(palette) = stoat.palette_held.as_ref() else {
-        return run::run_pane_width(stoat);
+        return crate::run::run_pane_width(stoat);
     };
     let area = stoat.size();
     let origin = palette
@@ -1461,7 +1461,7 @@ pub(crate) fn open_run_block(stoat: &mut Stoat, id: CmdId) {
         return;
     }
     let Some(mut palette) = stoat.palette_held.take() else {
-        run::append_to_run_pane(stoat, id, false);
+        crate::run::append_to_run_pane(stoat, id, false);
         return;
     };
     let origin = palette

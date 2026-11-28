@@ -335,9 +335,9 @@ pub(super) fn diagnostics_picker_select(stoat: &mut Stoat) -> UpdateEffect {
         Some(path) => {
             let buffer = stoat.active_workspace().buffers.id_for_path(&path);
             let in_stack =
-                buffer.is_some_and(|buffer| super::diff_changes::focus_stack_buffer(stoat, buffer));
+                buffer.is_some_and(|buffer| crate::diff_changes::focus_stack_buffer(stoat, buffer));
             if !in_stack {
-                super::file::open_file(stoat, &path, OpenOrigin::Visited);
+                crate::buffer_lifecycle::open_file(stoat, &path, OpenOrigin::Visited);
             }
             stoat
                 .offset_for_focused_point(line, column, encoding)

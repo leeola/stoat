@@ -27,7 +27,7 @@ use crate::{
 /// excerpt, and the changes view stays. An entry in any other file closes the
 /// changes view.
 pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
-    let in_stack = super::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
+    let in_stack = crate::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
     let resolved = {
         let ws = stoat.active_workspace();
         let pane_id = match ws.focus {

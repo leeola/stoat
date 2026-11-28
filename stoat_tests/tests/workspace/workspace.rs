@@ -353,10 +353,7 @@ fn an_editor_shown_only_in_a_parked_tab_survives_gc() {
     ws.new_tab(&executor);
     assert_ne!(ws.focused_editor().map(|(id, _)| id), Some(parked_editor));
 
-    stoat::action_handlers::gc_editor_if_unreferenced(
-        h.stoat.active_workspace_mut(),
-        parked_editor,
-    );
+    stoat::view_lifecycle::gc_editor_if_unreferenced(h.stoat.active_workspace_mut(), parked_editor);
 
     assert!(
         h.stoat

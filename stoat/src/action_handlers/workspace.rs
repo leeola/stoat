@@ -1,10 +1,10 @@
 use crate::{
-    action_handlers::pane::EditorDisposal,
     app::{Stoat, UpdateEffect},
     host::FsHost,
     input_view::{InputView, SubmitTarget},
     jobs,
     pane::View,
+    view_lifecycle::EditorDisposal,
     workspace::{
         persist,
         registry::{self, RegistryEntry},
@@ -495,7 +495,7 @@ fn release_workspace(stoat: &mut Stoat, id: WorkspaceId) {
 
     let terms: Vec<_> = ws.terms.keys().collect();
     for term_id in terms {
-        super::pane::dispose_view(
+        crate::view_lifecycle::dispose_view(
             ws,
             &executor,
             View::Terminal(term_id),
@@ -504,7 +504,12 @@ fn release_workspace(stoat: &mut Stoat, id: WorkspaceId) {
     }
     let runs: Vec<_> = ws.runs.keys().collect();
     for run_id in runs {
-        super::pane::dispose_view(ws, &executor, View::Run(run_id), EditorDisposal::Remove);
+        crate::view_lifecycle::dispose_view(
+            ws,
+            &executor,
+            View::Run(run_id),
+            EditorDisposal::Remove,
+        );
     }
 
     let uid = ws.uid;

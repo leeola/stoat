@@ -99,11 +99,11 @@ fn closing_a_run_pane_empties_the_cmd_store() {
     let submitted = h.stoat.active_workspace().cmds.len();
 
     let executor = h.stoat.executor.clone();
-    stoat::action_handlers::pane::dispose_view(
+    stoat::view_lifecycle::dispose_view(
         h.stoat.active_workspace_mut(),
         &executor,
         View::Run(run_id),
-        stoat::action_handlers::pane::EditorDisposal::Remove,
+        stoat::view_lifecycle::EditorDisposal::Remove,
     );
 
     let ws = h.stoat.active_workspace();
@@ -287,11 +287,11 @@ fn closing_a_run_pane_kills_its_running_cmds() {
     let handles = ["sleep 9", "sleep 8"].map(|line| h.submit_run(line));
 
     let executor = h.stoat.executor.clone();
-    stoat::action_handlers::pane::dispose_view(
+    stoat::view_lifecycle::dispose_view(
         h.stoat.active_workspace_mut(),
         &executor,
         View::Run(run_id),
-        stoat::action_handlers::pane::EditorDisposal::Remove,
+        stoat::view_lifecycle::EditorDisposal::Remove,
     );
     assert_eq!(
         handles.map(|handle| handle.session.was_killed()),
@@ -1684,7 +1684,7 @@ fn a_cmd_of_a_pixel_pane_takes_the_columns_of_its_body() {
         if !painted {
             h.stoat.active_workspace_mut().runs[run].pixel_box = None;
         }
-        let appended = stoat::action_handlers::run::run_pane_width(&h.stoat);
+        let appended = stoat::run::run_pane_width(&h.stoat);
         let handle = h.submit_run("ls");
         let ws = h.stoat.active_workspace();
         let cells = ws.panes.pane(ws.panes.focus()).area.width - 3;

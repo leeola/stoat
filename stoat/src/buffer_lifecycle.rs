@@ -10,10 +10,7 @@
 //! drive it live in [`crate::action_handlers::file`].
 
 use crate::{
-    action_handlers::{
-        dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, search::SearchText,
-        EditorDisposal,
-    },
+    action_handlers::search::SearchText,
     app::{self, focused_editor_mut, Stoat, UpdateEffect},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
@@ -25,6 +22,9 @@ use crate::{
     jumplist,
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
+    view_lifecycle::{
+        dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, EditorDisposal,
+    },
     workspace::{diff::DiffLanding, BridgeWaiter, Workspace, WorkspaceId},
 };
 use lsp_types::{DidCloseTextDocumentParams, TextDocumentIdentifier};
@@ -106,6 +106,11 @@ impl PendingTarget {
             _ => self == other,
         }
     }
+}
+
+pub(crate) fn open_file(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<BufferId> {
+    let target = stoat.active_workspace().panes.focus();
+    open_file_in_pane(stoat, target, path, origin)
 }
 
 /// Open `path` in pane `target`, recording `origin` as how the buffer was
@@ -864,7 +869,7 @@ pub(crate) fn show_buffer_in_pane(
     // A buffer that lands on a changes view opens over the view the changes
     // view covered, which the editor swap below then records as the pane's
     // last accessed buffer.
-    crate::action_handlers::diff_changes::close_diff_changes_for_open(ws, &executor, target);
+    diff_changes::close_diff_changes_for_open(ws, &executor, target);
     ws.buffers.mark_shown(buffer_id);
     if let View::Editor(eid) = ws.panes.pane(target).view
         && ws

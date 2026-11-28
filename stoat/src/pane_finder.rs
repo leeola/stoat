@@ -1,5 +1,4 @@
 use crate::{
-    action_handlers,
     buffer::BufferId,
     input_view::InputView,
     pane::{Pane, PaneTree, View},
@@ -171,7 +170,7 @@ pub fn rows(ws: &Workspace) -> Vec<PaneRow> {
         let listed = rows
             .iter()
             .any(|row| matches!(&row.target, PaneTarget::View(seen) if seen == view));
-        if listed || !action_handlers::pane::view_is_live(ws, Some(view)) {
+        if listed || !crate::view_lifecycle::view_is_live(ws, Some(view)) {
             continue;
         }
 

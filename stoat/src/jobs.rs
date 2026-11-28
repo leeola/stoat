@@ -8,7 +8,6 @@
 //! holds its id. [`push`] and [`take`] are the only writers of the two.
 
 use crate::{
-    action_handlers,
     app::{Stoat, UpdateEffect},
     pane::View,
     run::{self, kind::RunKind, Cmd, CmdId, RunId},
@@ -310,7 +309,7 @@ pub(crate) fn show_block(stoat: &mut Stoat, id: CmdId) {
             if let Some(run) = holder {
                 ws.runs[run].blocks.retain(|block| *block != id);
             }
-            action_handlers::run::append_to_run_pane(stoat, id, true);
+            run::append_to_run_pane(stoat, id, true);
         },
     }
 }

@@ -293,7 +293,7 @@ fn open_message_buffer(stoat: &mut Stoat, draft: CommitDraft, written: io::Resul
         let pane = ws.panes.split(Axis::Vertical);
         // The split copies the focused view, so the pane takes an editor of its
         // own before the open fills it.
-        let scratch = super::pane::scratch_editor_view(ws, executor);
+        let scratch = crate::view_lifecycle::scratch_editor_view(ws, executor);
         ws.panes.pane_mut(pane).view = scratch;
         ws.focus = FocusTarget::SplitPane;
         pane

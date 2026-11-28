@@ -6,7 +6,7 @@ use crate::{
     run::{agent_socket_path_in, spawn_term_reader, spawn_terminal, TermSpawnEnv},
     term_screen::TermScreen,
     term_session::{TermId, TermSession},
-    workspace::Workspace,
+    view_lifecycle::covered_terminal,
 };
 use futures::FutureExt;
 use std::{path::Path, sync::Arc};
@@ -69,17 +69,6 @@ fn show_in_focused_pane(stoat: &mut Stoat, term_id: TermId) {
         pane.prev_view = Some(std::mem::replace(&mut pane.view, View::Terminal(term_id)));
     }
     stoat.transition_mode("normal".to_string());
-}
-
-/// The live shell `pane` covers, ready to be shown again.
-///
-/// `None` unless the pane's record names a terminal, the workspace still holds
-/// that session, and no view in any tab, window, or dock already shows it.
-pub(super) fn covered_terminal(ws: &Workspace, pane: PaneId) -> Option<TermId> {
-    let Some(View::Terminal(term_id)) = ws.panes.pane(pane).prev_view else {
-        return None;
-    };
-    (ws.terms.contains_key(term_id) && !ws.term_shown(term_id)).then_some(term_id)
 }
 
 /// Bring terminal `term_id` to focus, at the view that shows it, or in the

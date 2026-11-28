@@ -134,7 +134,8 @@ pub(super) fn open_review_agent_edits(stoat: &mut Stoat, edits: &[stoat_action::
         // Join rather than test for absoluteness, since an absolute proposal
         // path comes back from the join unchanged.
         let path = git_root.join(&edit.path);
-        let Some(buffer_id) = super::file::open_file(stoat, &path, OpenOrigin::Named) else {
+        let Some(buffer_id) = crate::buffer_lifecycle::open_file(stoat, &path, OpenOrigin::Named)
+        else {
             continue;
         };
         let Some(buffer) = stoat.active_workspace().buffers.get(buffer_id) else {
@@ -156,7 +157,7 @@ pub(super) fn open_review_agent_edits(stoat: &mut Stoat, edits: &[stoat_action::
     stoat
         .active_workspace_mut()
         .set_diff_base(Some(DiffBase::Memory { files: base_texts }));
-    super::file::open_file(stoat, &first, OpenOrigin::Named);
+    crate::buffer_lifecycle::open_file(stoat, &first, OpenOrigin::Named);
     reopen_diff_view(stoat);
     stoat.set_status("agent edits: save accepts, :reload rejects");
 }

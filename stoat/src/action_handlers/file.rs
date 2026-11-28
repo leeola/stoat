@@ -2,6 +2,7 @@ use crate::{
     apc_emit,
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
+    buffer_lifecycle::open_file,
     buffer_registry::{OpenOrigin, ReadOnly},
     host::LanguageServerFeature,
     lsp::{sync, util},
@@ -1001,11 +1002,6 @@ fn refresh_read_only(stoat: &mut Stoat, buffer_id: BufferId, path: &Path) -> Opt
         .buffers
         .set_read_only(buffer_id, read_only);
     read_only
-}
-
-pub(crate) fn open_file(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<BufferId> {
-    let target = stoat.active_workspace().panes.focus();
-    crate::buffer_lifecycle::open_file_in_pane(stoat, target, path, origin)
 }
 
 /// Open a user config in the focused pane.

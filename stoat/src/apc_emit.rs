@@ -4536,6 +4536,20 @@ fn ask_pixel_pointer(out: &mut Vec<u8>, held: bool, pool: u32, protocol: u32) {
     stoatty_protocol::command::encode_pool_pointer_into(out, pool, true);
 }
 
+/// Raise the OS window of `pane` when the pane is detached into one.
+///
+/// Keys route by the focused pane. Without the raise, a detached pane that
+/// takes focus behind other windows takes keys out of the user's sight.
+pub(crate) fn raise_detached_window(stoat: &Stoat, pane: PaneId) {
+    if let Placement::Window(window) = &stoat.active_workspace().panes.pane(pane).placement
+        && let Some(tx) = &stoat.apc_tx
+    {
+        let _ = tx.send(stoatty_protocol::command::encode_window_focus(
+            &stoatty_protocol::command::WindowFocusCommand { window: *window },
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

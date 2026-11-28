@@ -50,7 +50,6 @@ pub(crate) use crate::app::{
     editor_selection_snapshot, focused_editor_mut, pane_editor_ids, with_focused_editor,
 };
 use crate::{
-    agent_ipc::BridgeOutcome,
     apc_emit,
     app::{focused_selection_snapshot, MessageKind, Stoat, UpdateEffect},
     auto_reload,
@@ -60,7 +59,7 @@ use crate::{
     commit_preview,
     diff_changes::ExpandDir,
     display_map::syntax_theme::SyntaxStyles,
-    editor_state::{EditorId, EditorState},
+    editor_state::EditorState,
     jumplist::JumpList,
     keymap_state::{self, ActiveModal, StoatKeymapState},
     merge_view::Side,
@@ -74,10 +73,7 @@ pub(crate) use palette::{
     close_palette, open_run_block, run_block_width, sync_palette_picker, sync_pick_preview,
 };
 pub use pane::close_pane_by_id;
-pub(crate) use pane::{
-    dispose_view, restore_covered_terminal, restore_pane_after_term_exit, retire_parked_pane,
-    scratch_editor_view, EditorDisposal,
-};
+pub(crate) use pane::{restore_pane_after_term_exit, retire_parked_pane};
 use std::sync::Arc;
 use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitCheckout,
@@ -389,7 +385,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<OpenFile>()
                 .expect("OpenFile action downcast");
-            file::open_file(stoat, &open.path, OpenOrigin::Named);
+            crate::buffer_lifecycle::open_file(stoat, &open.path, OpenOrigin::Named);
             UpdateEffect::Redraw
         },
         ActionKind::OpenConfig => {
@@ -436,7 +432,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<OpenBuffer>()
                 .expect("OpenBuffer action downcast");
-            file::open_file(stoat, &open.path, OpenOrigin::Named);
+            crate::buffer_lifecycle::open_file(stoat, &open.path, OpenOrigin::Named);
             UpdateEffect::Redraw
         },
         ActionKind::NewBuffer => {
@@ -1741,56 +1737,6 @@ pub fn focused_pane_jumplist(stoat: &mut Stoat) -> Option<&mut JumpList> {
         },
         FocusTarget::Dock(_) => None,
     }
-}
-
-/// Remove `editor_id` from the workspace's editor store unless a split pane
-/// still shows it.
-///
-/// Every editor-swapping site calls this on the editor it displaced, so a pane
-/// never leaves a dangling editor behind.
-pub fn gc_editor_if_unreferenced(ws: &mut crate::workspace::Workspace, editor_id: EditorId) {
-    if ws.editor_referenced(editor_id) {
-        return;
-    }
-    if let Some(editor) = ws.editors.remove(editor_id) {
-        drop_unreferenced_scratch(ws, editor.buffer_id);
-    }
-}
-
-/// Drop `id` from the workspace when it is a scratch buffer nothing reaches.
-///
-/// A pane left showing a scratch keeps it in the registry for the workspace's
-/// life: a close, a split, and a terminal exit each make one, no picker lists
-/// them, and a session snapshot writes every one with its history. Sweeping
-/// when a pane moves off is what bounds that.
-///
-/// Kept when the buffer has a path, is a preview surface, is dirty, or another
-/// editor still holds it. Dirty rather than empty is the test, so a scratch
-/// whose edits were undone still goes.
-pub(crate) fn drop_unreferenced_scratch(ws: &mut crate::workspace::Workspace, id: BufferId) {
-    if ws.buffers.path_for(id).is_some() || ws.buffers.is_preview(id) {
-        return;
-    }
-    let dirty = ws
-        .buffers
-        .get(id)
-        .is_none_or(|buffer| buffer.read().expect("buffer poisoned").dirty);
-    if dirty || ws.editors.values().any(|editor| editor.buffer_id == id) {
-        return;
-    }
-
-    ws.buffers.remove(id);
-    ws.release_buffer(id, None);
-    tracing::debug!(target: "stoat::file", buffer_id = ?id, "dropped unreferenced scratch buffer");
-
-    // A jumplist entry outliving its buffer would resolve into nothing on the
-    // next walk, which is what the close path purges for the same reason.
-    for tree in ws.pane_trees_mut() {
-        for pane_id in tree.split_pane_ids() {
-            tree.pane_mut(pane_id).jumplist.remove_buffer(id);
-        }
-    }
-    ws.release_bridge_waiters(id, BridgeOutcome::Closed);
 }
 
 /// Drive [`ActionKind::QuitAll`]. Quits immediately when no buffer is

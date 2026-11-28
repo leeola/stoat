@@ -92,6 +92,7 @@ pub mod toggle;
 pub mod tty;
 pub mod ui;
 pub mod user_command;
+pub mod view_lifecycle;
 mod vt_input;
 pub mod walkthrough;
 pub(crate) mod walkthrough_picker;

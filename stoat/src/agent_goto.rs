@@ -7,13 +7,12 @@
 //! file.
 
 use crate::{
-    action_handlers,
     app::Stoat,
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
     jumplist::JumpEntry,
     pane::{Axis, PaneId, View},
-    walkthrough,
+    view_lifecycle, walkthrough,
     walkthrough::{Point, Range, RangeSpec},
     workspace::Workspace,
 };
@@ -122,7 +121,7 @@ pub(crate) fn target_pane(ws: &mut Workspace, executor: Executor) -> PaneId {
         let pane = ws.panes.split(Axis::Vertical);
         // The split copies the focused view, and an open that fails keeps that
         // copy in a second pane.
-        let scratch = action_handlers::scratch_editor_view(ws, executor);
+        let scratch = view_lifecycle::scratch_editor_view(ws, executor);
         ws.panes.pane_mut(pane).view = scratch;
         ws.panes.set_focus(focused);
         return pane;

@@ -18,10 +18,10 @@
 //! auto-reload tick.
 
 use crate::{
-    action_handlers::{file::open_file, movement, review},
+    action_handlers::{movement, review},
     app::{focused_editor_mut, Stoat, UpdateEffect},
     buffer::{BufferId, SharedBuffer},
-    buffer_lifecycle,
+    buffer_lifecycle::{self, open_file},
     buffer_registry::{AutoReloadMode, OpenOrigin},
     debounce::{self, FS_WATCH_DEBOUNCE},
     diff_changes::{self, DiffChangesId, Landing},

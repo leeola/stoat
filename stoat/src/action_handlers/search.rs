@@ -546,7 +546,7 @@ fn return_to_origin(
         editor.selections.restore(selections);
     }
     if let Some(buffer) = origin_buffer {
-        super::diff_changes::focus_stack_buffer(stoat, buffer);
+        diff_changes::focus_stack_buffer(stoat, buffer);
     }
 }
 
@@ -966,7 +966,7 @@ fn jump_in_stack(
     editor
         .selections
         .replace_primary(hit.start..hit.end, false, buffer_snapshot);
-    super::diff_changes::focus_stack_buffer(stoat, buffer_id);
+    diff_changes::focus_stack_buffer(stoat, buffer_id);
     (outcome, Some(displaced))
 }
 

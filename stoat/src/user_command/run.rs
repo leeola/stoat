@@ -182,24 +182,24 @@ pub fn start(
             effect.merge(UpdateEffect::Redraw)
         },
         Plan::Pane(steps) => {
-            let width = action_handlers::run::run_pane_width(stoat);
+            let width = crate::run::run_pane_width(stoat);
             let source = Some(command.source_tag());
             let (id, effect) =
                 action_handlers::run::start_cmd_steps(stoat, line, steps, source, width);
             if !jobs::claim_for_jobs(stoat, id) {
-                action_handlers::run::append_to_run_pane(stoat, id, false);
+                crate::run::append_to_run_pane(stoat, id, false);
             }
             effect.merge(UpdateEffect::Redraw)
         },
         Plan::Steps(steps) if command.output == Output::Locations && at_run_prompt(stoat) => {
-            let width = action_handlers::run::run_pane_width(stoat);
+            let width = crate::run::run_pane_width(stoat);
             let source = Some(command.source_tag());
             let (id, effect) =
                 action_handlers::run::start_cmd_steps(stoat, line, steps.into(), source, width);
             if let Some(cmd) = stoat.active_workspace_mut().cmds.get_mut(id) {
                 cmd.locations = Some(Vec::new());
             }
-            action_handlers::run::append_to_run_pane(stoat, id, false);
+            crate::run::append_to_run_pane(stoat, id, false);
             effect.merge(UpdateEffect::Redraw)
         },
         Plan::Steps(steps) => {
@@ -846,7 +846,7 @@ fn end_locations(stoat: &mut Stoat, run: CommandRun, output: ShellOutput) {
             Some(output.exit_code),
             run.started,
         );
-        action_handlers::run::append_to_run_pane(stoat, id, false);
+        crate::run::append_to_run_pane(stoat, id, false);
         return;
     }
     let failed =

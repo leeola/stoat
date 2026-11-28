@@ -66,6 +66,7 @@ use crate::{
     theme::PanelRole,
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatches, FrameBatchesHold, RenderFrame, StoattyPeer},
+    view_lifecycle,
     workspace::{BridgeWaiter, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid},
     workspace_picker::WorkspacePicker,
 };
@@ -7928,7 +7929,7 @@ impl Stoat {
                 }
                 ws.panes.set_focus(pane);
                 ws.focus = FocusTarget::SplitPane;
-                action_handlers::pane::raise_detached_window(self, pane);
+                apc_emit::raise_detached_window(self, pane);
                 true
             },
             ViewLocation::Pane { tab, pane } => {
@@ -9408,8 +9409,7 @@ impl Stoat {
                             // The split copies the focused view, and an open
                             // that fails or reads on the pool keeps that copy in
                             // a second pane.
-                            let scratch =
-                                action_handlers::scratch_editor_view(ws, executor.clone());
+                            let scratch = view_lifecycle::scratch_editor_view(ws, executor.clone());
                             ws.panes.pane_mut(pane).view = scratch;
                             ws.focus = FocusTarget::SplitPane;
                             pane
@@ -9438,7 +9438,7 @@ impl Stoat {
                         // The split copies the focused view, and an open that
                         // fails or reads on the pool keeps that copy in a second
                         // pane.
-                        let scratch = action_handlers::scratch_editor_view(ws, executor.clone());
+                        let scratch = view_lifecycle::scratch_editor_view(ws, executor.clone());
                         ws.panes.pane_mut(next).view = scratch;
                         next
                     };

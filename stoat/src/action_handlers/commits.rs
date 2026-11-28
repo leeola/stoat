@@ -1,4 +1,3 @@
-use super::pane::EditorDisposal;
 use crate::{
     app::{Stoat, UpdateEffect},
     commit_list::{
@@ -9,6 +8,7 @@ use crate::{
     display_map::syntax_theme::SyntaxStyles,
     pane::{PaneId, View},
     review_session::DiffDocument,
+    view_lifecycle::EditorDisposal,
     workspace::{diff::BaseHighlightCache, Workspace},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -184,7 +184,7 @@ pub(super) fn close_commits(stoat: &mut Stoat) -> UpdateEffect {
         ws.panes.unwiden();
     }
 
-    if super::pane::view_is_live(ws, covered.as_ref()) {
+    if crate::view_lifecycle::view_is_live(ws, covered.as_ref()) {
         super::pane::show_view_or_scratch(stoat, focus, covered);
     } else if !super::pane::close_pane_by_id(stoat, focus) {
         super::pane::show_view_or_scratch(stoat, focus, None);
@@ -218,7 +218,7 @@ pub(crate) fn restore_covered_commits(stoat: &mut Stoat, pane: PaneId) -> bool {
     let shown = ws.panes.pane_mut(pane);
     shown.prev_view = None;
     let front = std::mem::replace(&mut shown.view, View::Commits(id));
-    super::pane::dispose_view(ws, &executor, front, EditorDisposal::GcIfUnreferenced);
+    crate::view_lifecycle::dispose_view(ws, &executor, front, EditorDisposal::GcIfUnreferenced);
     ws.panes.widen(pane);
     true
 }

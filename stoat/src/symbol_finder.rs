@@ -563,7 +563,7 @@ pub fn open_workspace_symbol_target(
 /// open, the pick opens the file in the focused pane, as a workspace symbol
 /// opens its file.
 fn open_excerpt_symbol_target(stoat: &mut Stoat, buffer: BufferId, path: &Path, offset: usize) {
-    if !crate::action_handlers::diff_changes::focus_stack_buffer(stoat, buffer) {
+    if !crate::diff_changes::focus_stack_buffer(stoat, buffer) {
         let focused = stoat.active_workspace().panes.focus();
         if crate::buffer_lifecycle::open_file_in_pane_now(stoat, focused, path, OpenOrigin::Visited)
             .is_none()

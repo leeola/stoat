@@ -15,7 +15,7 @@ use crate::{
     buffer_lifecycle,
     buffer_registry::{BufferRegistry, OpenOrigin},
     cursor_motion,
-    diff_changes::{self, DiffChangesState, ExpandDir, Landing, ScopeParse},
+    diff_changes::{self, take_down, DiffChangesState, ExpandDir, Landing, ScopeParse},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
     editor_view, jumplist,
@@ -27,7 +27,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use stoat_scheduler::Executor;
 use stoat_text::{cursor_offset, Anchor, Bias, BufferId, Point, Selection, SelectionGoal};
 
 /// What a press on a changes view's stack did.
@@ -207,7 +206,7 @@ fn put_back_covered(
     covered_diff: bool,
 ) -> bool {
     let ws = stoat.active_workspace();
-    let live = pane::view_is_live(ws, covered.as_ref());
+    let live = crate::view_lifecycle::view_is_live(ws, covered.as_ref());
     let rediff = live && covered_diff && matches!(covered, Some(View::Editor(_)));
     let stands = if live {
         pane::show_view_or_scratch(stoat, focus, covered);
@@ -223,40 +222,6 @@ fn put_back_covered(
         review::enter_diff_view(stoat);
     }
     stands
-}
-
-/// Take down the changes view that pane `pane_id` of `ws` shows, before a
-/// buffer opens in the pane, and put back the view it covered.
-///
-/// The buffer then opens as a file over the covered view, which comes back in
-/// normal mode. A covered view that is gone leaves a scratch editor for the
-/// buffer's editor to replace, so the pane never closes under the open.
-///
-/// The excerpt editors go at once, and each buffer only the stack opened waits
-/// for [`diff_changes::pump_diff_changes_stack`] to close it. A jump to an
-/// excerpt's own file therefore finds that buffer still open, and the pump
-/// keeps the buffer once the jump's editor holds it.
-pub(crate) fn close_diff_changes_for_open(
-    ws: &mut Workspace,
-    executor: &Executor,
-    pane_id: PaneId,
-) {
-    let Some(mut state) = take_down(ws, pane_id) else {
-        return;
-    };
-    diff_changes::dispose_excerpts(ws, state.drain_excerpts());
-    let view = state
-        .covered
-        .filter(|view| pane::view_is_live(ws, Some(view)))
-        .unwrap_or_else(|| pane::scratch_editor_view(ws, executor.clone()));
-    if let View::Editor(editor_id) = view
-        && let Some(editor) = ws.editors.get_mut(editor_id)
-    {
-        editor.mode = "normal".to_string();
-        editor.pinned = false;
-    }
-    ws.panes.pane_mut(pane_id).view = view;
-    tracing::info!(target: "stoat::review", "changes view closed for a file open");
 }
 
 /// Park the changes view and open its focused excerpt's file in the per-file
@@ -867,42 +832,6 @@ pub(super) fn land_pick(stoat: &mut Stoat, path: &Path) -> bool {
     true
 }
 
-/// Move the focus of the focused changes view to the excerpt that shows
-/// `buffer_id`, and answer whether the view shows that buffer in a folded
-/// excerpt.
-///
-/// The move places no cursor and pushes no jump. The caller places the cursor
-/// through [`super::focused_editor_mut`], which then answers that excerpt's
-/// editor. A file folded to its header opens, since the move lands on it.
-pub(crate) fn focus_stack_buffer(stoat: &mut Stoat, buffer_id: BufferId) -> bool {
-    let ws = stoat.active_workspace_mut();
-    let Some(id) = ws.focused_diff_changes_id() else {
-        return false;
-    };
-    let Workspace {
-        diff_changes_views,
-        editors,
-        ..
-    } = ws;
-    let Some(state) = diff_changes_views.get_mut(id) else {
-        return false;
-    };
-    let Some(index) = state.excerpts.iter().position(|excerpt| {
-        excerpt.buffer_id == buffer_id && excerpt.folded_version.is_some() && !excerpt.empty
-    }) else {
-        return false;
-    };
-    if state.excerpts[index].collapsed {
-        state.excerpts[index].collapsed = false;
-        diff_changes::layout_stack(state, editors);
-    }
-    if index != state.focused {
-        state.focused = index;
-        state.held_screen_row = None;
-    }
-    true
-}
-
 /// The focused excerpt's file, relative to the repository, and the buffer
 /// position of its cursor.
 ///
@@ -991,21 +920,6 @@ fn page_delta(rows: usize, dir: PageDir) -> i32 {
         PageDir::Down => rows,
         PageDir::Up => -rows,
     }
-}
-
-/// Remove the changes view that pane `pane_id` of `ws` shows, with the widen
-/// it took, and answer its state.
-///
-/// `None` when the pane shows no changes view.
-fn take_down(ws: &mut Workspace, pane_id: PaneId) -> Option<DiffChangesState> {
-    let View::DiffChanges(id) = ws.panes.pane(pane_id).view else {
-        return None;
-    };
-    let state = ws.diff_changes_views.remove(id)?;
-    if ws.panes.widened() == Some(pane_id) {
-        ws.panes.unwiden();
-    }
-    Some(state)
 }
 
 /// The focused excerpt's index and its cursor's display row.

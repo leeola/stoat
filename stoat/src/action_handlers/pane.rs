@@ -1,9 +1,13 @@
 use crate::{
+    apc_emit::raise_detached_window,
     app::{Stoat, UpdateEffect},
     buffer_lifecycle,
-    editor_state::{EditorId, EditorState},
+    editor_state::EditorId,
     jumplist,
     pane::{Axis, Direction, DockSide, DockVisibility, FocusTarget, PaneId, Placement, View},
+    view_lifecycle::{
+        dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live, EditorDisposal,
+    },
     workspace::Workspace,
 };
 use ratatui::layout::Rect;
@@ -255,34 +259,6 @@ pub fn close_pane_by_id(stoat: &mut Stoat, id: PaneId) -> bool {
     true
 }
 
-/// Put the shell `id` covers back on screen in place of the view in front of it.
-///
-/// Returns `false` and changes nothing when the pane covers no live shell. The
-/// view in front is disposed as a pane close disposes it, and the pane's record
-/// of the shell is cleared.
-///
-/// When the pane has focus, the editor goes to normal mode, the mode a shell
-/// that comes back rests in.
-pub(crate) fn restore_covered_terminal(stoat: &mut Stoat, id: PaneId) -> bool {
-    let executor = stoat.executor.clone();
-    let focused = {
-        let ws = stoat.active_workspace_mut();
-        let Some(term_id) = super::terminal::covered_terminal(ws, id) else {
-            return false;
-        };
-        let pane = ws.panes.pane_mut(id);
-        pane.prev_view = None;
-        let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));
-        dispose_view(ws, &executor, front, EditorDisposal::Remove);
-        matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.focus() == id
-    };
-
-    if focused {
-        stoat.transition_mode("normal".to_string());
-    }
-    true
-}
-
 /// Return `id` to the shell it covers, or close it when it covers none.
 ///
 /// Returns `false` when it is the last pane and covers no shell, which is when
@@ -371,97 +347,6 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
     buffer_lifecycle::show_buffer_in_pane(stoat, workspace, id, buffer_id, buffer, executor);
 }
 
-/// What to do with the editor behind a closing [`View::Editor`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EditorDisposal {
-    /// Drop it outright. Correct when a pane closes, since the pane was the
-    /// thing showing it.
-    Remove,
-    /// Drop it only when no pane in any tab still shows it. Correct when a
-    /// whole tab closes, because another tab may be showing the same editor.
-    GcIfUnreferenced,
-}
-
-/// Release whatever `view` owned, which is an editor, a run's shell, a
-/// terminal's PTY child, or a commits list with the view it covered. A label
-/// owns nothing.
-///
-/// Shared by pane close and tab close, which differ only in how they treat the
-/// editor. Killing a PTY is spawned onto `executor` rather than awaited, so the
-/// caller is not blocked on a child that ignores its signal.
-///
-/// An editor's bridge waiters are released when no editor still holds its
-/// buffer, as abandoned when the buffer is dirty.
-pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors: EditorDisposal) {
-    match view {
-        View::Editor(id) => {
-            let buffer_id = ws.editors.get(id).map(|editor| editor.buffer_id);
-            match editors {
-                EditorDisposal::Remove => {
-                    if let Some(editor) = ws.editors.remove(id) {
-                        super::drop_unreferenced_scratch(ws, editor.buffer_id);
-                    }
-                },
-                EditorDisposal::GcIfUnreferenced => super::gc_editor_if_unreferenced(ws, id),
-            }
-            let Some(buffer_id) = buffer_id else {
-                return;
-            };
-            if ws
-                .editors
-                .values()
-                .any(|editor| editor.buffer_id == buffer_id)
-            {
-                return;
-            }
-
-            let outcome = ws.bridge_outcome(buffer_id);
-            ws.release_bridge_waiters(buffer_id, outcome);
-        },
-        View::Run(id) => {
-            ws.remove_run(id);
-        },
-        View::Agent(id) | View::Terminal(id) => {
-            if let Some(term) = ws.terms.remove(id) {
-                let session = term.session;
-                executor
-                    .spawn(async move {
-                        if let Err(err) = session.kill().await {
-                            tracing::warn!(target: "stoat::agent", %err, "failed to kill agent pty child");
-                        }
-                    })
-                    .detach();
-            }
-        },
-        // A pending page or preview task drops with the state. The view the
-        // list covered is reachable through the list alone, so it goes too.
-        View::Commits(id) => match ws.commit_lists.remove(id).and_then(|list| list.covered) {
-            Some(View::Agent(term_id) | View::Terminal(term_id)) if ws.term_shown(term_id) => {},
-            Some(covered) => dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced),
-            None => {},
-        },
-        // The view the changes view covered is reachable through the changes
-        // view alone, so it goes too, as a list's does. The excerpts' editors
-        // go with it, and the buffers the stack opened wait for its pump.
-        View::DiffChanges(id) => {
-            let Some(mut state) = ws.diff_changes_views.remove(id) else {
-                return;
-            };
-            crate::diff_changes::dispose_excerpts(ws, state.drain_excerpts());
-            match state.covered {
-                Some(View::Agent(term_id) | View::Terminal(term_id)) if ws.term_shown(term_id) => {
-                },
-                Some(covered) => {
-                    dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced)
-                },
-                None => {},
-            }
-        },
-        // An image pane owns nothing to dispose. It holds a path and a size.
-        View::Label(_) | View::Image { .. } => {},
-    }
-}
-
 /// Point a pane at its pre-terminal view, or a fresh scratch editor, after its
 /// terminal exits.
 ///
@@ -543,36 +428,6 @@ pub(crate) fn show_view_or_scratch(stoat: &mut Stoat, pane_id: PaneId, view: Opt
         .filter(|view| view_is_live(ws, Some(view)))
         .unwrap_or_else(|| scratch_editor_view(ws, executor));
     ws.panes.pane_mut(pane_id).view = view;
-}
-
-/// Whether `view` names state the workspace still holds, so a pane that shows
-/// it draws something real.
-///
-/// `None` and a `Label` count as dead, so a pane never strands on placeholder
-/// text.
-pub(crate) fn view_is_live(ws: &Workspace, view: Option<&View>) -> bool {
-    match view {
-        Some(View::Editor(id)) => ws.editors.contains_key(*id),
-        Some(View::Run(id)) => ws.runs.contains_key(*id),
-        Some(View::Agent(id) | View::Terminal(id)) => ws.terms.contains_key(*id),
-        Some(View::Commits(id)) => ws.commit_lists.contains_key(*id),
-        Some(View::DiffChanges(id)) => ws.diff_changes_views.contains_key(*id),
-        // An image pane refers to nothing that goes away.
-        Some(View::Image { .. }) => true,
-        Some(View::Label(_)) | None => false,
-    }
-}
-
-/// A fresh scratch editor in `ws`, as the view of a pane that has nothing else
-/// to show.
-pub(crate) fn scratch_editor_view(ws: &mut Workspace, executor: Executor) -> View {
-    let (buffer_id, buffer) = ws.buffers.new_scratch();
-    View::Editor(ws.editors.insert(EditorState::new(
-        buffer_id,
-        buffer,
-        executor,
-        ws.redraw_notify.clone(),
-    )))
 }
 
 pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
@@ -757,20 +612,6 @@ pub(super) fn focus_pane_by_index(stoat: &mut Stoat, index: usize) {
     };
     stoat.active_workspace_mut().panes.set_focus(id);
     raise_detached_window(stoat, id);
-}
-
-/// Raise the OS window of `pane` when the pane is detached into one.
-///
-/// Keys route by the focused pane. Without the raise, a detached pane that
-/// takes focus behind other windows takes keys out of the user's sight.
-pub(crate) fn raise_detached_window(stoat: &Stoat, pane: PaneId) {
-    if let Placement::Window(window) = &stoat.active_workspace().panes.pane(pane).placement
-        && let Some(tx) = &stoat.apc_tx
-    {
-        let _ = tx.send(stoatty_protocol::command::encode_window_focus(
-            &stoatty_protocol::command::WindowFocusCommand { window: *window },
-        ));
-    }
 }
 
 pub(super) fn toggle_dock(stoat: &mut Stoat, side: DockSide) -> UpdateEffect {
