@@ -20,6 +20,7 @@ use stoat::{
     pane::View,
     render::{paint, SINGLE_MINIMAP_STRIP_ID},
     test_fixture::{drain_apc, focused_editor_pane_area, mouse_event},
+    EventLoop,
 };
 use stoat_action::OpenFile;
 use stoat_config::MinimapMode;

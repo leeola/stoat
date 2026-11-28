@@ -10,6 +10,7 @@ use stoat::{
         graph_theme, graph_theme_with, merge_history, node_discs, painted, painted_graph, picker,
         GRAPH_BG,
     },
+    EventLoop,
 };
 use stoatty_protocol::command;
 

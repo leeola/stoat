@@ -13,6 +13,7 @@
 //! speaks.
 
 use crate::{
+    event_loop::EventLoop,
     host::LocalFsWatcher,
     input_parse::{self, InputParseError, InputStep},
     lsp::hosts,

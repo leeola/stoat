@@ -37,6 +37,7 @@ use stoat::{
     test_harness::TestHarness,
     theme::{scope, TypeRole},
     workspace::{diff::WorktreeBase, Workspace},
+    EventLoop,
 };
 use stoat_config::{LineNumbers, MinimapMode, WrapMode};
 use stoat_text::Point;

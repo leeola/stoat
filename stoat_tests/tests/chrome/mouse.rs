@@ -31,6 +31,7 @@ use stoat::{
     run::CmdId,
     test_fixture::{mouse_event, open_scratch_file},
     workspace::Workspace,
+    EventLoop,
 };
 use stoat_action::{
     Action, ActionKind, Conflict, ConflictNextFile, ConflictPickOurs, ConflictPickTheirs, MoveDown,
@@ -2325,7 +2326,7 @@ fn a_press_on_a_chip_reads_the_pointer_s_pixel() {
             cell_row: 9,
             mods: 0,
         };
-        stoat::app::deliver_window_event(&mut h.stoat, press);
+        stoat::event_loop::deliver_window_event(&mut h.stoat, press);
         named.push(h.stoat.job_glance.as_ref().map(|glance| glance.cmd));
     }
 
@@ -2402,7 +2403,7 @@ fn a_press_on_a_pixel_job_row_selects_the_row_under_the_pointer() {
             cell_row: pixel,
             mods: 0,
         };
-        stoat::app::deliver_window_event(&mut h.stoat, press);
+        stoat::event_loop::deliver_window_event(&mut h.stoat, press);
         selected.push(h.stoat.job_list.as_ref().map(|list| list.selected()));
     }
 
@@ -2440,7 +2441,7 @@ fn a_press_under_the_last_pixel_job_row_on_show_names_none() {
         cell_row: 95,
         mods: 0,
     };
-    stoat::app::deliver_window_event(&mut h.stoat, press);
+    stoat::event_loop::deliver_window_event(&mut h.stoat, press);
 
     let list = h.stoat.job_list.as_ref();
     assert_eq!(
@@ -2835,7 +2836,7 @@ fn a_press_on_a_pixel_pick_row_selects_the_row_under_the_pointer() {
                     cell_row: pixel_row,
                     mods: 0,
                 };
-                stoat::app::deliver_window_event(&mut h.stoat, press);
+                stoat::event_loop::deliver_window_event(&mut h.stoat, press);
             },
             None => left_press(&mut h, list.x + 1, list.y + 1),
         }
@@ -2901,7 +2902,7 @@ fn a_press_under_the_last_pixel_pick_row_names_no_row() {
         cell_row: under as u16,
         mods: 0,
     };
-    stoat::app::deliver_window_event(&mut h.stoat, press);
+    stoat::event_loop::deliver_window_event(&mut h.stoat, press);
     let selected = h
         .stoat
         .command_palette
@@ -2947,7 +2948,7 @@ fn reported_presses(presses: &[(u32, u16, u16)]) -> Vec<usize> {
                 cell_row: pixel_row,
                 mods: 0,
             };
-            stoat::app::deliver_window_event(&mut h.stoat, press);
+            stoat::event_loop::deliver_window_event(&mut h.stoat, press);
             let finder = h.stoat.file_finder.as_ref().expect("the finder is open");
             finder.active_core_ref().picklist.selected
         })
@@ -3004,7 +3005,7 @@ fn a_press_on_an_argument_list_lands_on_the_pixel_row_under_the_pointer() {
             cell_row: pixel_row,
             mods: 0,
         };
-        stoat::app::deliver_window_event(&mut h.stoat, press);
+        stoat::event_loop::deliver_window_event(&mut h.stoat, press);
         let palette = h
             .stoat
             .command_palette
@@ -3042,7 +3043,7 @@ fn a_press_on_the_command_list_lands_on_the_pixel_row_under_the_pointer() {
             cell_row: pixel_row,
             mods: 0,
         };
-        stoat::app::deliver_window_event(&mut h.stoat, press);
+        stoat::event_loop::deliver_window_event(&mut h.stoat, press);
         h.stoat
             .command_palette
             .as_ref()

@@ -3,6 +3,7 @@ use stoat::{
     app::{focused_editor_mut, UpdateEffect},
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_action::{
     registry, GotoNextClass, GotoNextComment, GotoNextEntry, GotoNextFunction, GotoNextParameter,

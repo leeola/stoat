@@ -14,6 +14,7 @@ use stoat::{
     run::{Cmd, CmdId, RunId},
     test_harness::{CmdHandle, TestHarness},
     view_lifecycle::{dispose_view, EditorDisposal},
+    EventLoop,
 };
 use stoat_action::{
     ClosePane, CloseWorkspace, JobRerunLast, NewTab, RunSubmitJob, SplitRight, Terminal,

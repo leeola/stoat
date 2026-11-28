@@ -3,7 +3,7 @@ use stoat::{
     action_handlers::dispatch,
     app::focused_editor_mut,
     test_harness::{editor, keys},
-    Stoat,
+    EventLoop, Stoat,
 };
 use stoat_action as action;
 

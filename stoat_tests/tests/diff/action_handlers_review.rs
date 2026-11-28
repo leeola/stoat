@@ -12,6 +12,7 @@ use stoat::{
         diff,
         diff::{editor_shows_changes, DiffBase, WorktreeBase},
     },
+    EventLoop,
 };
 use stoat_action::Action;
 use stoat_text::Point;

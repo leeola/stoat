@@ -14,6 +14,7 @@ use stoat::{
     run::{cargo::ONE_FAILURE, CmdId, PtyNotification},
     test_harness::{editor, TestHarness},
     theme::scope,
+    EventLoop,
 };
 
 /// The user command `hello`, which runs under the default `block` output.

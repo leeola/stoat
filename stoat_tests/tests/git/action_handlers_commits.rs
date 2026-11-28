@@ -5,6 +5,7 @@ use stoat::{
     commit_picker,
     pane::{Axis, View},
     run::pty::PtyNotification,
+    EventLoop,
 };
 
 /// A reload measures the list's ages from the moment it reloads, as an

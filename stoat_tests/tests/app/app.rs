@@ -81,6 +81,7 @@ use stoat::{
     },
     ui::StoattyPeer,
     workspace::{diff::DiffBase, Workspace, WorkspaceId, WorkspaceUid},
+    EventLoop,
 };
 use stoat_action::OpenFile;
 use stoat_config::{LineNumbers, MinimapMode, Settings};

@@ -1,5 +1,6 @@
 use crate::{
     app::{Stoat, UpdateEffect},
+    event_loop::EventLoop,
     keymap,
     register::MacroRecording,
 };

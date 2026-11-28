@@ -17,6 +17,7 @@ use stoat::{
     term_session::TermId,
     test_fixture::fake_term_session,
     workspace::{diff, Workspace},
+    EventLoop,
 };
 use stoat_config::{LineNumbers, WrapMode};
 use stoat_text::Point;
@@ -115,7 +116,7 @@ fn rgb_border_theme() -> stoat::theme::Theme {
 use futures::FutureExt;
 use std::path::PathBuf;
 use stoat::{
-    action_handlers, app, auto_reload,
+    action_handlers, app, auto_reload, event_loop,
     test_fixture::{
         drain_apc, finder_layout, help_layout, open_with_minimap_strip, palette_arg_layout,
         palette_sizing,
@@ -3024,7 +3025,7 @@ fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
         Placement::Window(window) => *window,
         other => panic!("the pane detaches into a window, got {other:?}"),
     };
-    app::deliver_window_event(
+    event_loop::deliver_window_event(
         &mut h.stoat,
         WindowIpcEvent::Resized {
             window,
@@ -3043,7 +3044,7 @@ fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
         "an unchanged status row re-declares nothing"
     );
 
-    app::deliver_window_event(
+    event_loop::deliver_window_event(
         &mut h.stoat,
         WindowIpcEvent::Resized {
             window,
@@ -3186,7 +3187,7 @@ fn a_window_status_row_paints_a_message_in_the_color_of_its_kind() {
         action_handlers::dispatch(&mut h.stoat, &DetachPane);
 
         let (window, pool) = focused_window_status_pool(&h);
-        app::deliver_window_event(
+        event_loop::deliver_window_event(
             &mut h.stoat,
             WindowIpcEvent::Resized {
                 window,
@@ -3289,7 +3290,7 @@ fn detached_diff_row(
     action_handlers::dispatch(&mut h.stoat, &DetachPane);
 
     let (window, pool) = focused_window_status_pool(&h);
-    app::deliver_window_event(
+    event_loop::deliver_window_event(
         &mut h.stoat,
         WindowIpcEvent::Resized {
             window,
@@ -8768,7 +8769,7 @@ fn a_detached_conflict_pane_s_row_runs_whole() {
             stoat::smooth_scroll::non_pane_pool::WINDOW_STATUS + pane.index,
         )
     };
-    app::deliver_window_event(
+    event_loop::deliver_window_event(
         &mut h.stoat,
         WindowIpcEvent::Resized {
             window,

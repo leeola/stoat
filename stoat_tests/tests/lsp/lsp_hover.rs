@@ -7,6 +7,7 @@ use stoat::{
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
     theme::scope,
+    EventLoop,
 };
 
 #[test]

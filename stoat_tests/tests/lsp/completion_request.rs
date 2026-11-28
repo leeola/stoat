@@ -19,6 +19,7 @@ mod harness_tests {
             open_scratch_at,
         },
         test_harness::TestHarness,
+        EventLoop,
     };
     use stoat_action::OpenFile;
 

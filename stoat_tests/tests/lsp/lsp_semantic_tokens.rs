@@ -14,6 +14,7 @@ use stoat::{
         open_buffer, open_stcfg_with_server, seed,
     },
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_action::OpenFile;
 

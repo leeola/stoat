@@ -1,11 +1,13 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, MouseButton, MouseEventKind};
 use std::time::Duration;
 use stoat::{
-    app::{deliver_window_event, Stoat},
+    app::Stoat,
     button_repeat::{DEFAULT_DELAY, DEFAULT_INTERVAL},
+    event_loop::deliver_window_event,
     keymap::Keymap,
     test_fixture::{mouse_event, open_scratch_file},
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_config::{RepeatButton, Settings};
 use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};

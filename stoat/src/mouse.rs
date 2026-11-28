@@ -20,6 +20,7 @@ use crate::{
     display_map::DisplaySnapshot,
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
+    event_loop::EventLoop,
     host::ClipboardKind,
     jobs,
     keymap::WheelDirection,
@@ -66,7 +67,7 @@ const TERM_WHEEL_ROWS: usize = 3;
 /// its button.
 ///
 /// [`None`] for the side buttons, which crossterm does not model.
-/// [`Stoat::handle_side_buttons`] takes every gesture of those before this
+/// [`crate::event_loop::handle_side_buttons`] takes every gesture of those before this
 /// runs, so the case does not arise in practice.
 pub(crate) fn mouse_event_kind(kind: MouseKind) -> Option<MouseEventKind> {
     Some(match kind {

@@ -13,7 +13,7 @@ use stoat::{
     lsp::sync,
     test_harness,
     test_harness::{editor, TestHarness},
-    Stoat,
+    EventLoop, Stoat,
 };
 use stoat_action::{
     ForceSaveBuffer, ForceWriteQuit, GotoLastAccessed, NewWorkspace, OpenFile, SaveBuffer,

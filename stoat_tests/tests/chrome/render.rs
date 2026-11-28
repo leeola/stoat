@@ -518,6 +518,7 @@ mod lsp_filter_tests {
         pending_chord::{TextobjectMode, REGISTER_HINTS},
         render::hints::FooterKeys,
         test_harness::{keys, TestHarness},
+        EventLoop,
     };
     use stoat_action::registry;
 

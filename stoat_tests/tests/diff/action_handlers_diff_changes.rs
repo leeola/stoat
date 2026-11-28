@@ -30,6 +30,7 @@ use stoat::{
     test_fixture::mouse_event,
     test_harness::{editor, keys, TestHarness},
     workspace::Workspace,
+    EventLoop,
 };
 use stoat_action::Action;
 use stoat_config::MinimapMode;

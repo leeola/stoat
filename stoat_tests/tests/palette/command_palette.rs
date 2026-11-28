@@ -25,6 +25,7 @@ use stoat::{
     test_fixture::command_palette::{entry_of, names_for, GREET},
     test_harness::{editor, TestHarness},
     user_command::{run::CliSpecState, CommandSet},
+    EventLoop,
 };
 use stoat_action::{registry, Action, ParamValue, ValueSource};
 

@@ -7,6 +7,7 @@ pub use crate::render::draw_type_at_full_cell;
 use crate::{
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
+    event_loop::EventLoop,
     keymap::resolve_config_action,
     keymap_state::arg_as_str,
     lsp::registry::ServerSelector,

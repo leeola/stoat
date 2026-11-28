@@ -25,6 +25,7 @@ use stoat::{
         diff::{DiffBase, WorktreeBase},
         Workspace,
     },
+    EventLoop,
 };
 use stoat_action::{CloseDiffChanges, DeleteSelection, DiffChanges, Undo};
 use stoat_config::MinimapMode;

@@ -20,6 +20,7 @@ use stoat::{
         editor::{focused_cursor_point, focused_head_row, place_cursor},
         stoat, TestHarness,
     },
+    EventLoop,
 };
 use stoat_action::{Action, AddSelectionBelow, HalfPageDown, PageDown, PageUp};
 use stoat_text::{cursor_offset, Point};

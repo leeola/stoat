@@ -12,6 +12,7 @@ use stoat::{
         flat_symbol, install_two_servers, open_buffer, seed,
     },
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_action::OpenFile;
 use stoat_text::Point;

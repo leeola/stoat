@@ -23,6 +23,7 @@ use stoat::{
     test_harness::{editor, CmdHandle, TestHarness},
     theme::scope,
     workspace::Workspace,
+    EventLoop,
 };
 use stoatty_protocol::{command, command::Command};
 

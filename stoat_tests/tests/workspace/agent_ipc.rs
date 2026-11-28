@@ -5,6 +5,7 @@ use stoat::{
     agent_ipc::{answer_agent_query, AgentControl, AgentQuery, BridgeOutcome},
     test_fixture::{install_two_servers, open_buffer, seed},
     test_harness::TestHarness,
+    EventLoop,
 };
 use tokio::sync::{
     mpsc::{error::TryRecvError, UnboundedReceiver, UnboundedSender},

@@ -34,6 +34,7 @@ pub mod dump;
 pub mod editor_state;
 pub mod editor_view;
 pub(crate) mod emoji_expand;
+pub mod event_loop;
 pub mod file_content;
 pub mod file_finder;
 pub mod image_emit;
@@ -103,6 +104,7 @@ pub mod workspace;
 pub mod workspace_picker;
 
 pub use app::{Stoat, UpdateEffect};
+pub use event_loop::EventLoop;
 pub use stoat_buffer::{buffer, diff_map, display_map, multi_buffer};
 pub use stoat_keymap as keymap;
 pub use stoat_review::{diff, diff_cache, diff_render_cli, merge_view, review_session};

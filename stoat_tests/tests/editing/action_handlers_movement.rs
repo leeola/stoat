@@ -22,6 +22,7 @@ use stoat::{
         stoat, TestHarness,
     },
     workspace::diff::{ChangeDir, ChangeUnit, DiffBase, WorktreeBase},
+    EventLoop,
 };
 use stoat_action::{
     Action, AddSelectionBelow, CollapseSelection, ExtendDown, ExtendGotoLineNumber, ExtendLeft,

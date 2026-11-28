@@ -25,6 +25,7 @@ use stoat::{
         },
         Workspace,
     },
+    EventLoop,
 };
 use stoat_action::{DiffAgainstIndex, ToggleStageHunk};
 

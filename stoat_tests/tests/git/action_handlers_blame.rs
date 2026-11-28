@@ -23,6 +23,7 @@ use stoat::{
     test_harness::{CommitSpec, TestHarness},
     theme::scope,
     workspace::{diff::DiffBase, Workspace},
+    EventLoop,
 };
 use stoat_action::{
     BlameCard, BlameCheckout, BlamePreview, CheckoutConfirmAccept, CommitPreviewParent,

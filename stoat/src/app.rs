@@ -1,22 +1,21 @@
+#[cfg(any(test, feature = "test-support"))]
+use crate::keymap;
 use crate::{
-    action_handlers,
     agent_ipc::{AgentControl, AgentEvent},
     agent_status::AgentStatus,
-    alloc_trim,
     apc_emit::{self, HeldStackPage, PoolOwner, TerminalPage, WindowPage},
     auto_reload::{FLASH_FADE, FLASH_HOLD},
     badge::BadgeTray,
     blame::{ParentLanding, RestKey},
     buffer::BufferId,
-    buffer_registry::{OpenOrigin, PendingFormatOnSave, PendingSave},
-    button_repeat,
+    buffer_registry::{PendingFormatOnSave, PendingSave},
     checkout_confirm::CheckoutConfirm,
     code_index::{
         build::IndexUpdate,
         store::{IndexWrites, ManifestEdit},
     },
     command_palette::CommandPalette,
-    commit_preview::{self, CommitPreview},
+    commit_preview::CommitPreview,
     conflict_session::PendingConflictFile,
     cursor_motion, debounce,
     diff_changes::{REVEAL_FADE, REVEAL_HOLD},
@@ -24,19 +23,15 @@ use crate::{
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view, emoji_expand,
     file_finder::{FileFinder, FinderPathCache},
-    git_jobs::{self, GitJobs},
+    git_jobs::GitJobs,
     git_status::GitStatusPanel,
     help::Help,
     host::{
-        ClipboardKind, EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, LocalEnv, LocalFs,
-        LocalGit, LspHost, NoopFsWatcher,
+        EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, LocalEnv, LocalFs, LocalGit, LspHost,
+        NoopFsWatcher,
     },
-    input_parse::InputStep,
-    keymap::{self, Keymap, ResolvedAction, SideButton, StateValue},
-    keymap_state::{
-        self, active_modal, debug_assert_modal_exclusivity, modal_predicate, normalize_shift_event,
-        ActiveModal, StoatKeymapState,
-    },
+    keymap::{Keymap, ResolvedAction, StateValue},
+    keymap_state::{self, active_modal, ActiveModal, StoatKeymapState},
     lsp::{
         pending::{LabeledPending, Pending, StampedPending},
         requests::{
@@ -49,8 +44,7 @@ use crate::{
         emit::{self},
         MinimapDrag,
     },
-    mouse::{self, mouse_event_kind},
-    pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, PaneTree, Placement, View},
+    pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::DisplayCache,
     quit_all_confirm::QuitAllConfirm,
@@ -58,13 +52,8 @@ use crate::{
     register,
     register::MacroRecording,
     render::{
-        conflict_view::ConflictHover,
-        paint,
-        pane_cache::PaneCacheEntry,
-        pixel_rows::RowMetrics,
-        sanitize,
-        undercurl::{self, UndercurlBatch},
-        BlankedBuffer, Hold, PRIMARY_MODES,
+        conflict_view::ConflictHover, paint, pane_cache::PaneCacheEntry, pixel_rows::RowMetrics,
+        sanitize, undercurl::UndercurlBatch, Hold, PRIMARY_MODES,
     },
     review_walk::{ReviewWalk, WalkOrigin},
     run::{CmdId, PtyNotification, RunId},
@@ -76,21 +65,14 @@ use crate::{
     session_log::SessionLog,
     ssh,
     symbol_finder::SymbolFinder,
-    term_keys,
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
     theme_pool::{ThemePool, VscodeSource},
-    ui::{FrameBatches, FrameBatchesHold, RenderFrame, StoattyPeer},
-    view_lifecycle,
-    workspace::{
-        diff::PendingChangedFileJump, BridgeWaiter, ParseRestyle, Workspace, WorkspaceId,
-        WorkspaceUid,
-    },
+    ui::{FrameBatchesHold, StoattyPeer},
+    workspace::{diff::PendingChangedFileJump, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid},
     workspace_picker::WorkspacePicker,
 };
-use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use futures::FutureExt;
 use ratatui::{
     buffer::{Buffer, Cell},
@@ -106,7 +88,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
-use stoat_action::{Conflict, DiffFiles, OpenFile};
 use stoat_config::{LineNumbers, MinimapMode, Settings, TabBarMode, WrapMode};
 use stoat_language::{self as language, LanguageRegistry};
 use stoat_scheduler::Executor;
@@ -117,17 +98,13 @@ use stoat_text::{
 use stoat_widgets::{pool::SmoothScrollState, ApcScene};
 use stoatty_protocol::{
     command::{self, PanelShadow},
-    window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
+    window_ipc::{MouseKind, WindowIpcEvent},
     BACKDROP_PANEL_PROTOCOL, BATCHED_DECORATIONS_PROTOCOL, INK_PROTOCOL, NUDGE_PROTOCOL,
     PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL, POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL,
 };
 use tokio::{
     io::AsyncBufReadExt,
-    sync::{
-        mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender},
-        oneshot::{self, error::TryRecvError},
-        watch,
-    },
+    sync::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender},
 };
 
 pub const DEFAULT_KEYMAP: &str = include_str!("../../config.stcfg");
@@ -247,17 +224,6 @@ pub const SCROLL_FRAME: std::time::Duration = std::time::Duration::from_millis(1
 /// Alacritty bounds the same loop the same way, releasing the terminal after a
 /// fixed read so the renderer gets a turn.
 pub const PTY_TURN_BUDGET_BYTES: usize = 1 << 20;
-
-/// The number of blank jobs that [`Stoat::run`] keeps in flight on the blocking
-/// pool.
-///
-/// Each job holds a returned screen buffer and blanks it for a later paint. A
-/// key that arrives as soon as the frame before it lands gives one job only
-/// that key's update to land in, and a paint that finds no landed job fills a
-/// buffer on the loop. A second job gives each job two frame intervals, so
-/// presses at that pace still paint into blanked buffers. Each job costs one
-/// more screen buffer.
-const BLANK_JOBS_IN_FLIGHT: usize = 2;
 
 /// Frame interval for the LSP work-done spinner popout, about 10 fps. Fast enough
 /// to read as motion, slow enough not to churn repaints while progress streams.
@@ -556,41 +522,11 @@ fn index_turn_spent(drained: usize, elapsed: std::time::Duration) -> bool {
     drained >= INDEX_DRAIN_CAP || elapsed >= INDEX_DRAIN_BUDGET
 }
 
-/// Takes the buffer of the first blank job that has landed.
-///
-/// A job that ended without a buffer leaves the queue too. The jobs run on
-/// separate pool threads, and a later job sometimes lands before an earlier
-/// one.
-fn take_blanked(
-    jobs: &mut std::collections::VecDeque<oneshot::Receiver<BlankedBuffer>>,
-) -> Option<BlankedBuffer> {
-    let mut landed = None;
-    jobs.retain_mut(|job| {
-        if landed.is_some() {
-            return true;
-        }
-        match job.try_recv() {
-            Ok(blanked) => {
-                landed = Some(blanked);
-                false
-            },
-            Err(TryRecvError::Closed) => false,
-            Err(TryRecvError::Empty) => true,
-        }
-    });
-    landed
-}
-
 /// Index into [`SPINNER_FRAMES`] for a spinner that has animated for `clock`
 /// seconds, wrapping once per full cycle.
 pub(crate) fn spinner_phase(clock: f32) -> u8 {
     ((clock / SPINNER_FRAME_SECS) as u64 % SPINNER_FRAMES.len() as u64) as u8
 }
-
-/// Upper bound on one scroll-animation step's `dt`. A render that runs long, or
-/// a glide resumed after an idle gap, advances by at most this much rather than
-/// a single large jump.
-const MAX_FRAME_DT: f32 = 0.1;
 
 /// Poll cadence for auto-reloading buffers. While any buffer is flagged, a
 /// timer at this interval wakes [`Stoat::drive_background`] so
@@ -763,7 +699,7 @@ pub enum SpawnScope {
 }
 
 /// A finished off-thread workspace restore, produced by the blocking task and
-/// drained by [`Stoat::install_pending_workspace_restore`].
+/// drained by `install_pending_workspace_restore`.
 ///
 /// `outcome` carries the replayed buffer registry and the remaining workspace
 /// state, or the read/parse error. `path` names the session file that a
@@ -772,9 +708,9 @@ pub enum SpawnScope {
 /// identifies the restore target, which the install confirms is still fresh
 /// before it clobbers it.
 pub(crate) struct PendingWorkspaceRestore {
-    workspace: WorkspaceId,
-    path: Option<PathBuf>,
-    outcome: io::Result<(
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) outcome: io::Result<(
         crate::buffer_registry::BufferRegistry,
         crate::workspace::persist::WorkspaceStateV1,
     )>,
@@ -990,7 +926,7 @@ pub fn modal_split_share(
 /// front. See [`Stoat::handle_key`], where that is spelled out against the
 /// readers themselves.
 #[derive(Default)]
-struct KeymapLookup(Option<Option<BoundActions>>);
+pub(crate) struct KeymapLookup(Option<Option<BoundActions>>);
 
 /// The actions a key press's binding names, with the digit a counted binding
 /// captured out of the key itself.
@@ -1017,7 +953,7 @@ struct CursorEdit {
 /// See also:
 /// - [`Stoat::log_focus_change`] for the compare and the line it logs.
 #[derive(PartialEq, Eq)]
-struct FocusSnapshot {
+pub(crate) struct FocusSnapshot {
     workspace: WorkspaceId,
     tab: usize,
     /// The focused split pane's [`Pane::index`](crate::pane::Pane::index).
@@ -1035,12 +971,12 @@ struct FocusSnapshot {
 /// reports to `tx` each time they differ from `last`, the view the watcher got
 /// last.
 pub struct ViewWatcher {
-    uid: WorkspaceUid,
+    pub(crate) uid: WorkspaceUid,
     /// The connection that asked, which an [`AgentControl::ClientGone`] names
     /// when it ends.
     pub client: u64,
-    tx: UnboundedSender<Value>,
-    last: Value,
+    pub(crate) tx: UnboundedSender<Value>,
+    pub(crate) last: Value,
 }
 
 pub struct Stoat {
@@ -1089,7 +1025,7 @@ pub struct Stoat {
     /// persisted, because a zoom is a reaction to what is on screen right now.
     /// Every entry sits within [`MODAL_ZOOM_MIN`]`..=`[`MODAL_ZOOM_MAX`], and
     /// usually within the narrower band that moves the box at the terminal's
-    /// current size, which [`Self::handle_zoom_step`] enforces as the only
+    /// current size, which `handle_zoom_step` enforces as the only
     /// writer. An entry can still sit outside that band after the terminal
     /// shrinks, since nothing rewrites the ledger on resize.
     pub modal_zoom: std::collections::BTreeMap<ModalKind, i8>,
@@ -1099,7 +1035,7 @@ pub struct Stoat {
     ///
     /// A higher level recedes further, which is less unchanged code on screen,
     /// so the shrink half of the zoom combo raises it and the grow half lowers
-    /// it. [`Self::handle_zoom_step`] is the only writer.
+    /// it. `handle_zoom_step` is the only writer.
     ///
     /// Session-scoped and deliberately not persisted, for [`Self::modal_zoom`]'s
     /// reason: the level answers what is on screen right now. One level for the
@@ -1322,19 +1258,19 @@ pub struct Stoat {
     /// is the source of truth for its scope.
     pub badges: BadgeTray,
     pub pty_tx: Sender<PtyNotification>,
-    pty_rx: Receiver<PtyNotification>,
+    pub(crate) pty_rx: Receiver<PtyNotification>,
     /// Hook events from the per-session agent IPC servers. Each
     /// [`crate::agent_ipc::serve_agent_hooks`] task holds a clone of the
     /// sender; [`Self::run`] drains the receiver and applies events to the
     /// owning workspace's [`AgentStatus`] off the paint path.
     pub(crate) agent_event_tx: Sender<AgentEvent>,
-    agent_event_rx: Receiver<AgentEvent>,
+    pub(crate) agent_event_rx: Receiver<AgentEvent>,
     /// Control requests from the per-session agent IPC servers that expect a
     /// reply, kept separate from [`Self::agent_event_tx`] because each carries a
     /// oneshot the event loop fires on completion. [`Self::run`] drains the
     /// receiver and routes each to [`Self::handle_agent_control`].
     pub(crate) agent_control_tx: Sender<AgentControl>,
-    agent_control_rx: Receiver<AgentControl>,
+    pub(crate) agent_control_rx: Receiver<AgentControl>,
     /// Per-file shards from the cold-build scan, drained each tick into the
     /// owning workspace's [`Workspace::code_graph`]. Unbounded so the
     /// streaming build never blocks on a full channel.
@@ -1344,7 +1280,7 @@ pub struct Stoat {
     /// connects to stoatty's `STOATTY_WINDOW_SOCKET`. Drained each tick into
     /// [`Self::handle_window_ipc`].
     window_ipc_tx: UnboundedSender<WindowIpc>,
-    window_ipc_rx: UnboundedReceiver<WindowIpc>,
+    pub(crate) window_ipc_rx: UnboundedReceiver<WindowIpc>,
     /// The UI thread's reports of whether a stoatty answered the ident handshake,
     /// drained into [`Self::handle_stoatty_present`].
     ///
@@ -1353,11 +1289,11 @@ pub struct Stoat {
     /// [`Self::run`] matches `Some` on this arm rather than testing for a closed
     /// channel, which parks the arm once it closes instead of waking the loop on
     /// every poll. Born closed, since a process with no UI thread never reports.
-    stoatty_rx: UnboundedReceiver<Option<StoattyPeer>>,
+    pub(crate) stoatty_rx: UnboundedReceiver<Option<StoattyPeer>>,
     /// A client attached to this session, so the terminal on fd 0 is a new one
     /// that holds nothing this process sent. Born closed like [`Self::stoatty_rx`],
     /// since a run with no attach server never reports.
-    attached_rx: UnboundedReceiver<()>,
+    pub(crate) attached_rx: UnboundedReceiver<()>,
     /// Whether the UI thread has answered the startup ident handshake, either
     /// way. Distinct from [`Self::stoatty`], which says a stoatty answered:
     /// a plain terminal reports too, and a reconnect waits on the report
@@ -1383,7 +1319,7 @@ pub struct Stoat {
     pub images: crate::image_emit::ImageRuntime,
     /// Carries [`Self::cell_pixels`] from the ui thread, which owns the tty this
     /// is read from.
-    cell_pixels_rx: UnboundedReceiver<Option<(u16, u16)>>,
+    pub(crate) cell_pixels_rx: UnboundedReceiver<Option<(u16, u16)>>,
     /// Whether the window-event socket is currently connected. Gates pane
     /// detach, which needs stoatty to host the aux window and report its events.
     pub window_ipc_connected: bool,
@@ -1982,7 +1918,7 @@ pub struct Stoat {
     /// buffer tailing an idle file from painting twice a second. The single
     /// slot coalesces ticks that arrive while the loop is busy.
     pub(crate) auto_reload_tx: Sender<()>,
-    auto_reload_rx: Receiver<()>,
+    pub(crate) auto_reload_rx: Receiver<()>,
     /// LSP-protocol document version per buffer. Starts at 0 from
     /// `did_open` and increments at `did_change` spawn time. Gaps
     /// (e.g. the prior task was cancelled before fire) are allowed
@@ -2254,7 +2190,7 @@ pub struct Stoat {
     /// tools under the same names.
     pub cli_specs: std::collections::HashMap<String, crate::user_command::run::CliSpecState>,
     /// Landing slot for a finished `--continue` session restore, drained by
-    /// [`Self::install_pending_workspace_restore`] in [`Self::drive_background`].
+    /// `install_pending_workspace_restore` in [`Self::drive_background`].
     /// Shared rather than returned because the restore runs detached on
     /// [`Self::executor`] and cannot borrow `self`, like [`Self::pending_env`].
     pub(crate) pending_workspace_restore: Arc<std::sync::Mutex<Option<PendingWorkspaceRestore>>>,
@@ -3534,150 +3470,6 @@ impl Stoat {
         self.executor.spawn(connect_window_ipc(path, tx)).detach();
     }
 
-    /// Apply one window-event socket message to the active workspace.
-    ///
-    /// Connected/Disconnected track the socket state that gates detach. The rest
-    /// route to the pane bound to the reported window. `Focused{0}`, the primary
-    /// window, returns focus to the split layout when it currently sits on a
-    /// detached pane. `Focused{n}` focuses that window's pane, `Resized` re-sizes
-    /// it, and `Closed` reattaches it. Every event is a no-op when no pane
-    /// matches, absorbing a report that races a reattach.
-    pub fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect {
-        let event = match message {
-            WindowIpc::Connected => {
-                self.window_ipc_connected = true;
-                return UpdateEffect::None;
-            },
-            WindowIpc::Disconnected => {
-                self.window_ipc_connected = false;
-                // No release arrives after a disconnect, so the repeat ends here.
-                self.button_repeat = None;
-                return UpdateEffect::None;
-            },
-            WindowIpc::Event(event) => event,
-        };
-
-        // A pool's pointer runs the pane-apply path that a terminal report runs,
-        // and the pane-tree borrow below leaves that path unreachable.
-        if let WindowIpcEvent::PoolMouse {
-            pool,
-            kind,
-            col,
-            row,
-            cell_col,
-            cell_row,
-            mods,
-        } = event
-        {
-            return self.handle_pool_mouse(pool, kind, col, row, (cell_col, cell_row), mods);
-        }
-
-        // A pointer event runs the full pane-apply path, which borrows self more
-        // broadly than the pane-only lifecycle arms below can while holding the
-        // pane-tree borrow.
-        if let WindowIpcEvent::Mouse {
-            window,
-            kind,
-            col,
-            row,
-            mods,
-        } = event
-        {
-            button_repeat::note_press(
-                self,
-                PressSource::Window {
-                    window,
-                    kind,
-                    col,
-                    row,
-                    mods,
-                },
-            );
-            return self.handle_aux_mouse(window, kind, col, row, mods);
-        }
-
-        // A terminal predating the delivery mode reads the claim as the
-        // socket-mode one it has always understood and forwards the press here,
-        // so this is how the same claim is honored by an older host.
-        //
-        // Routing a zoom step reads the open modal and the zoom ledger, neither
-        // of which the pane-tree borrow below leaves reachable.
-        if let WindowIpcEvent::Zoom { delta, .. } = event {
-            return self.handle_zoom_step(delta);
-        }
-
-        // Precision wheel travel routes through the same surfaces a notch does,
-        // and both reads borrow more of self than the pane-tree borrow below
-        // leaves reachable.
-        if let WindowIpcEvent::Wheel {
-            window,
-            col,
-            row,
-            mods,
-            lines,
-        } = event
-        {
-            return self.handle_window_wheel(window, col, row, mods, lines);
-        }
-
-        // The diff chords read the focused view, which the pane-tree borrow
-        // below leaves unreachable for the same reason.
-        if let WindowIpcEvent::Chord { ch, .. } = event {
-            return self.handle_chord(ch);
-        }
-
-        // A grid lands beside the pane tree it is looked up through, which the
-        // pane-tree borrow below leaves unreachable.
-        if let WindowIpcEvent::PoolSized { pool, cols, rows } = event {
-            return self.handle_pool_sized(pool, cols, rows);
-        }
-
-        // An aux window's own resize drag moves its pane's rectangle the way the
-        // terminal's does, and the pools it feeds are the same pools.
-        if let WindowIpcEvent::Resized { .. } = event {
-            debounce::arm_pool_settle(self);
-        }
-
-        let panes = &mut self.active_workspace_mut().panes;
-        match event {
-            WindowIpcEvent::Focused { window: 0 } => {
-                let focused = panes.focus();
-                if matches!(panes.pane(focused).placement, Placement::Window(_))
-                    && let Some(target) = panes.last_split_focus()
-                {
-                    panes.set_focus(target);
-                }
-            },
-            WindowIpcEvent::Focused { window } => {
-                if let Some(id) = pane_for_window(panes, window) {
-                    panes.set_focus(id);
-                }
-            },
-            // The window's last row is its status row, so the pane takes the rows
-            // above it.
-            WindowIpcEvent::Resized { window, cols, rows } => {
-                if let Some(id) = pane_for_window(panes, window) {
-                    panes.pane_mut(id).area = Rect::new(0, 0, cols, rows.saturating_sub(1));
-                }
-            },
-            WindowIpcEvent::Closed { window } => {
-                if let Some(id) = pane_for_window(panes, window) {
-                    panes.attach(id);
-                }
-            },
-            WindowIpcEvent::Mouse { .. } => unreachable!("mouse events return above"),
-            WindowIpcEvent::Zoom { .. } => unreachable!("zoom events return above"),
-            // Only `6`, `7`, `8`, `9` and `0` are spoken for, and each returns above.
-            // Another digit is a chord the terminal forwarded on the claim and
-            // nothing here answers.
-            WindowIpcEvent::Chord { .. } => return UpdateEffect::None,
-            WindowIpcEvent::Wheel { .. } => unreachable!("wheel events return above"),
-            WindowIpcEvent::PoolSized { .. } => unreachable!("pool sizes return above"),
-            WindowIpcEvent::PoolMouse { .. } => unreachable!("pool pointer events return above"),
-        }
-        UpdateEffect::Redraw
-    }
-
     /// Record the `rows` by `cols` grid stoatty reported for terminal pool
     /// `pool`, which sizes that pane's emulator from the next frame on.
     ///
@@ -3685,7 +3477,7 @@ impl Stoat {
     /// no split pane showing a terminal or an agent raced a close or a view
     /// change, and does nothing. So does a grid with no cells, since an emulator
     /// holds at least one.
-    fn handle_pool_sized(&mut self, pool: u32, cols: u16, rows: u16) -> UpdateEffect {
+    pub(crate) fn handle_pool_sized(&mut self, pool: u32, cols: u16, rows: u16) -> UpdateEffect {
         if rows == 0 || cols == 0 {
             return UpdateEffect::None;
         }
@@ -3711,111 +3503,6 @@ impl Stoat {
             true => UpdateEffect::None,
             false => UpdateEffect::Redraw,
         }
-    }
-
-    /// Route a gesture that stoatty reported in pool `pool`, a terminal pool or
-    /// a pixel list's, at grid cell `col`, `row` and at the pool's own `cell`,
-    /// with `mods` as the modifier bitmask.
-    ///
-    /// The grid cell runs the modal gates, the divider arming, and the focus
-    /// that a terminal report runs. The surface that takes the gesture reads
-    /// `cell` through [`Self::pool_pointer`], since only the terminal knows
-    /// which cell of a terminal pool, or which pixel of a pixel list, is under
-    /// the pointer. A side button does nothing.
-    fn handle_pool_mouse(
-        &mut self,
-        pool: u32,
-        kind: MouseKind,
-        col: u16,
-        row: u16,
-        cell: (u16, u16),
-        mods: u8,
-    ) -> UpdateEffect {
-        let Some(kind) = mouse_event_kind(kind) else {
-            return UpdateEffect::None;
-        };
-
-        self.pool_pointer = Some((pool, cell.0, cell.1));
-        let effect = self.route_mouse(MouseEvent {
-            kind,
-            column: col,
-            row,
-            modifiers: ipc_modifiers(mods),
-        });
-        self.pool_pointer = None;
-        effect
-    }
-
-    /// Route a pointer event in grid cells through the pane mouse handlers, and
-    /// reset the chord mode of a pane that the event took the focus from.
-    fn route_mouse(&mut self, mouse: MouseEvent) -> UpdateEffect {
-        button_repeat::note_press(self, PressSource::Terminal(mouse));
-        let workspace_before = self.active_workspace;
-        let focus_before = self.active_workspace().focus;
-        let pane_before = self.active_workspace().panes.focus();
-        let effect = mouse::handle_mouse(self, mouse);
-        self.rest_left_pane(workspace_before, focus_before, pane_before);
-        effect
-    }
-
-    /// Route `lines` of precision wheel travel from `window` at cell `col`,
-    /// `row`, with `mods` as the modifier bitmask.
-    ///
-    /// The primary window runs the same routing a notch takes, so a binding, a
-    /// modal, a popup, and a pane each answer the way they always have. An aux
-    /// window scrolls the pane it holds without focusing it, as its notch path
-    /// does.
-    fn handle_window_wheel(
-        &mut self,
-        window: u32,
-        col: u16,
-        row: u16,
-        mods: u8,
-        lines: f32,
-    ) -> UpdateEffect {
-        if window == 0 {
-            let mouse = MouseEvent {
-                kind: match lines >= 0.0 {
-                    true => MouseEventKind::ScrollDown,
-                    false => MouseEventKind::ScrollUp,
-                },
-                column: col,
-                row,
-                modifiers: ipc_modifiers(mods),
-            };
-            return mouse::handle_mouse_scroll(self, mouse, lines);
-        }
-
-        let Some(pane_id) = pane_for_window(&self.active_workspace().panes, window) else {
-            return UpdateEffect::None;
-        };
-        let (view, area) = {
-            let pane = self.active_workspace().panes.pane(pane_id);
-            (pane.view.clone(), pane.area)
-        };
-        mouse::scroll_view_at(self, view, area, lines)
-    }
-
-    /// Run what the keymap binds to a platform-modifier digit chord.
-    ///
-    /// The keymap decides what a chord does, so the help and the key hints
-    /// list a chord as they list any other key. The chord resolves as super
-    /// plus the digit, which a `Cmd` binding names. The terminal forwards a
-    /// chord whatever is on screen, so the binding's guard is what scopes it,
-    /// and a digit no binding claims changes nothing.
-    ///
-    /// Shared by both deliveries. The window socket carries a chord as its own
-    /// event, while an in-band claim spells it as super plus the digit down the
-    /// pty. Both reach the lookup here, so the two do not drift apart.
-    fn handle_chord(&mut self, ch: char) -> UpdateEffect {
-        let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::SUPER);
-        let Some((actions, captured_digit)) = self
-            .keymap_lookup(&key, &mut KeymapLookup::default())
-            .clone()
-        else {
-            return UpdateEffect::None;
-        };
-        self.run_bound_actions(&actions, captured_digit, false)
     }
 
     /// Flip the syntax coloring of whichever diff surface is on screen, or do
@@ -3869,7 +3556,7 @@ impl Stoat {
     ///
     /// The diff view and the commits screen qualify. A commit preview runs the
     /// diff view's own row painter, so a dial stepped on either shows on both.
-    fn on_a_diff_surface(&self) -> bool {
+    pub(crate) fn on_a_diff_surface(&self) -> bool {
         matches!(
             keymap_state::view_predicate(self.active_workspace()),
             Some("diff" | "commits" | "diff_changes")
@@ -3892,156 +3579,6 @@ impl Stoat {
         let stepped = i32::from(self.diff_tint).saturating_add(delta);
         self.diff_tint = stepped.clamp(0, crate::render::review::DIFF_TINT_MAX.into()) as i8;
         UpdateEffect::Redraw
-    }
-
-    /// Apply `delta` zoom steps to whatever the user is looking at.
-    ///
-    /// An open modal owns the combo. One with a zoom of its own grows or
-    /// shrinks, and one sized entirely by its content swallows the step, since
-    /// resizing a pane hidden behind it would be a change the user cannot see.
-    ///
-    /// With no modal open, a diff surface takes the step as contrast rather
-    /// than size. There is no pane in front of the reader to resize, and how
-    /// far unchanged code recedes is the one dial those screens have. The
-    /// commits screen paints its overlay over the pane grid, so a resize there
-    /// moves a pane the reader never sees. Every other screen and a plain pane
-    /// resize the focused pane against its split.
-    ///
-    /// The diff branch subtracts the step where the others add it, because what
-    /// the reader is zooming there is the changed code. Deepening the recede
-    /// shows less of the unchanged context around it, so the shrink key raises
-    /// the level and the grow key lowers it.
-    ///
-    /// Modal levels are per modal kind and outlive the modal, so reopening one
-    /// brings back the size the user last chose for it. A level is clamped to
-    /// [`Self::modal_zoom_range`] rather than the wider ledger range, so a press
-    /// the box cannot act on is never remembered and the next press the other
-    /// way moves the modal immediately. Clamping the stored level before the
-    /// delta also brings an entry left over from a larger terminal back into
-    /// range on its first press.
-    fn handle_zoom_step(&mut self, delta: i32) -> UpdateEffect {
-        if let Some(kind) = crate::render::zoom_target_kind(self) {
-            let (lo, hi) =
-                mouse::modal_zoom_range(self, kind).unwrap_or((MODAL_ZOOM_MIN, MODAL_ZOOM_MAX));
-            let level = self.modal_zoom.entry(kind).or_insert(0);
-            let stepped = i32::from((*level).clamp(lo, hi)).saturating_add(delta);
-            *level = stepped.clamp(lo.into(), hi.into()) as i8;
-            return UpdateEffect::Redraw;
-        }
-        if crate::render::zoom_context_modal(self) {
-            return UpdateEffect::None;
-        }
-
-        if self.on_a_diff_surface() {
-            let stepped = i32::from(self.diff_soften).saturating_sub(delta);
-            self.diff_soften = stepped.clamp(
-                crate::render::review::DIFF_SOFTEN_MIN.into(),
-                crate::render::review::DIFF_SOFTEN_MAX.into(),
-            ) as i8;
-            return UpdateEffect::Redraw;
-        }
-
-        self.active_workspace_mut().panes.resize_focused_pane(delta);
-        UpdateEffect::Redraw
-    }
-
-    /// Run whatever the keymap binds to a press of the back or forward side
-    /// button, returning [`None`] when `kind` names any other button.
-    ///
-    /// The keymap resolves first and the jumplist is what an unbound button
-    /// falls back to, so a mode that binds the button speaks for it. That is
-    /// what lets a pinned `space_goto` walk hunks on these buttons, back as
-    /// its n arm and forward as its p arm. Bound actions run with
-    /// `dismisses_pinned` false, as a wheel binding does, so the press repeats
-    /// under a pin instead of releasing it.
-    ///
-    /// These buttons reach stoat only over the window socket, since no in-band
-    /// terminal encoding carries them, so this runs before the window's pane
-    /// binding is resolved. The primary window has no binding of its own, and
-    /// its presses act on whatever pane holds focus. An aux window's presses
-    /// focus its pane first, as its other gestures do.
-    ///
-    /// Handling every gesture of both buttons here is what keeps them away from
-    /// [`mouse_event_kind`], which has no crossterm button to map them onto.
-    fn handle_side_buttons(
-        &mut self,
-        window: u32,
-        kind: MouseKind,
-        mods: u8,
-    ) -> Option<UpdateEffect> {
-        let button = match kind {
-            MouseKind::Press(IpcMouseButton::Back) => SideButton::Back,
-            MouseKind::Press(IpcMouseButton::Forward) => SideButton::Forward,
-            MouseKind::Release(IpcMouseButton::Back | IpcMouseButton::Forward)
-            | MouseKind::Drag(IpcMouseButton::Back | IpcMouseButton::Forward) => {
-                return Some(UpdateEffect::None);
-            },
-            _ => return None,
-        };
-
-        if window != 0
-            && let Some(pane_id) = pane_for_window(&self.active_workspace().panes, window)
-        {
-            self.active_workspace_mut().panes.set_focus(pane_id);
-        }
-
-        let bound = {
-            let state = StoatKeymapState::from_stoat(self);
-            self.keymap
-                .lookup_side_button(&state, button, ipc_modifiers(mods))
-        };
-        if let Some(actions) = bound {
-            return Some(self.run_bound_actions(&actions, None, false));
-        }
-
-        Some(match button {
-            SideButton::Back => action_handlers::jump::jump_backward(self),
-            SideButton::Forward => action_handlers::jump::jump_forward(self),
-        })
-    }
-
-    /// Route a pointer event from aux window `window` to the pane bound to it.
-    ///
-    /// Resolves the window's pane and focuses it, so the shared apply targets it
-    /// without the primary grid hit-test ever running -- an aux click cannot
-    /// land on a primary pane whose rect overlaps. `col`/`row` are
-    /// window-relative, which equal pane-relative coordinates since a detached
-    /// pane's area sits at (0, 0).
-    pub(crate) fn handle_aux_mouse(
-        &mut self,
-        window: u32,
-        kind: MouseKind,
-        col: u16,
-        row: u16,
-        mods: u8,
-    ) -> UpdateEffect {
-        if let Some(effect) = self.handle_side_buttons(window, kind, mods) {
-            return effect;
-        }
-
-        let Some(pane_id) = pane_for_window(&self.active_workspace().panes, window) else {
-            return UpdateEffect::None;
-        };
-
-        // A wheel scrolls the window's pane without focusing it, as the primary
-        // wheel scrolls the pane under the cursor rather than the focused one.
-        if matches!(kind, MouseKind::WheelUp | MouseKind::WheelDown) {
-            let (view, area) = {
-                let pane = self.active_workspace().panes.pane(pane_id);
-                (pane.view.clone(), pane.area)
-            };
-            let lines = match matches!(kind, MouseKind::WheelDown) {
-                true => 1.0,
-                false => -1.0,
-            };
-            return mouse::scroll_view_at(self, view, area, lines);
-        }
-
-        let Some(kind) = mouse_event_kind(kind) else {
-            return UpdateEffect::None;
-        };
-        self.active_workspace_mut().panes.set_focus(pane_id);
-        mouse::apply_focused_pane_mouse(self, kind, col, row)
     }
 
     /// Inject the version string the `ShowVersion` action reports. The binary
@@ -4665,68 +4202,6 @@ impl Stoat {
         configured
     }
 
-    /// Convenience wrapper that dispatches the [`OpenFile`] action with `path`.
-    ///
-    /// The action handler reads the file, creates a buffer, and shows it in
-    /// the focused pane. A missing file becomes an empty buffer with the path
-    /// attached (vim-style); other IO errors are logged and ignored.
-    pub fn open_file(&mut self, path: &Path) {
-        let action = OpenFile {
-            path: path.to_path_buf(),
-        };
-        action_handlers::dispatch(self, &action);
-    }
-
-    /// Toggle the side-by-side diff view on the focused editor, as the
-    /// `:diff-files` command does.
-    pub fn toggle_diff_view(&mut self) {
-        action_handlers::dispatch(self, &DiffFiles { rev: None });
-    }
-
-    /// Open the working-tree diff for the `stoat review` entry point.
-    ///
-    /// `DiffFiles` turns the view on for the current editor. On the pathless
-    /// startup scratch, which has no changes of its own, the toggle crosses
-    /// into the first changed file and lands the cursor on its first hunk with
-    /// the view scrolled to it. The file's diff map lands a frame or more
-    /// later. With no changed files it sets the "no more changes" status and
-    /// stays on the scratch.
-    pub fn open_working_tree_diff(&mut self) {
-        action_handlers::dispatch(self, &DiffFiles { rev: None });
-    }
-
-    /// Open the three-way conflict resolve view for the `stoat conflict` entry
-    /// point.
-    ///
-    /// `Conflict` opens the repository's conflicted files in the ours / result /
-    /// theirs view. With no index conflicts, the "no merge conflicts" status
-    /// shows when the worker's read lands, and the startup files view stays.
-    pub fn open_conflict_view(&mut self) {
-        action_handlers::dispatch(self, &Conflict);
-    }
-
-    /// Open the workspace finder for a bare launch.
-    ///
-    /// A launch with nothing to show asks which project to enter rather than
-    /// landing on the scratch, so the finder comes up with the saved sessions
-    /// already listed. Escape dismisses it onto the scratch the launch shows
-    /// otherwise.
-    ///
-    /// When the list holds only the workspace the launch already sits in, the
-    /// finder stays closed and the launch lands on the scratch. A lone row
-    /// offers nothing to pick. An explicit `SwitchWorkspace` still opens the
-    /// finder at one row, because an ask deserves an answer.
-    pub fn open_workspace_picker(&mut self) {
-        action_handlers::workspace::open_workspace_picker(self);
-
-        if let Some(picker) = self
-            .workspace_picker
-            .take_if(|picker| !picker.has_switch_target())
-        {
-            picker.dispose(self.active_workspace_mut());
-        }
-    }
-
     /// Handle that makes [`Self::run`] quit at its next loop turn when
     /// notified via [`tokio::sync::Notify::notify_one`], regardless of the
     /// editor's current mode or focus. The `--timeout` self-driver and the
@@ -4737,333 +4212,10 @@ impl Stoat {
         self.shutdown_notify.clone()
     }
 
-    pub async fn run(
-        &mut self,
-        mut events: UnboundedReceiver<Event>,
-        render: watch::Sender<Option<RenderFrame>>,
-    ) -> io::Result<()> {
-        self.start_index_build();
-
-        // Frame clock for scroll-animation ticks. A single persistent interval,
-        // polled directly in the select! below, keeps the glide at frame rate.
-        // Re-creating an Executor::timer each iteration instead ran far below
-        // frame rate on the production current-thread runtime.
-        let mut frame_timer = tokio::time::interval(SCROLL_FRAME);
-        frame_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut last_tick: Option<std::time::Instant> = None;
-        // Each publish returns the buffer of the frame it replaces. A buffer that
-        // the UI thread no longer holds goes to a blocking-pool job, which blanks
-        // it while newer frames are on screen. The paint that takes it back then
-        // skips the themed fill. A buffer the UI thread still holds, or one that
-        // comes back while `BLANK_JOBS_IN_FLIGHT` jobs run, waits in `recycled`.
-        // A paint that finds no landed job fills that one on the loop.
-        let mut recycled: Option<Arc<Buffer>> = None;
-        let mut blanking = std::collections::VecDeque::new();
-        let mut timer_won = false;
-
-        loop {
-            // The trim runs at the top of a turn, so it comes after the frame of
-            // the turn that released the memory, whatever path that turn took.
-            alloc_trim::run_pending();
-
-            let animating = self.is_animating();
-            let building = self.minimap_build_pending;
-            let dirty = self.pty_dirty;
-            let spinning = self.lsp_progress.current().is_some() || self.diff_warm_busy();
-            let timer_sits_out = std::mem::take(&mut timer_won);
-            let timer_armed = (animating || building || dirty || spinning) && !timer_sits_out;
-            if !animating && !spinning {
-                last_tick = None;
-            }
-            // Wall-clock instant the frame's first event arrived, so
-            // input-to-publish latency spans from it to `send_replace`. Set
-            // only by the input arm, so notify- and timer-woken frames record
-            // no input latency.
-            #[cfg(feature = "perf")]
-            let mut t_event: Option<std::time::Instant> = None;
-            let first = tokio::select! {
-                biased;
-                event = events.recv() => {
-                    let Some(event) = event else { break };
-                    #[cfg(feature = "perf")]
-                    {
-                        t_event = Some(self.executor.now());
-                    }
-                    #[cfg(feature = "perf")]
-                    let started = self.executor.now();
-                    let effect = self.update(event);
-                    #[cfg(feature = "perf")]
-                    self.perf
-                        .record_update(self.executor.now().duration_since(started));
-                    effect
-                }
-                // Second, ahead of every channel arm. A biased select returns at
-                // its first ready arm, and a producer that keeps one of those
-                // channels non-empty would otherwise starve the timer for as
-                // long as it runs. Terminal output only marks the screen dirty,
-                // so this arm is what turns a flood into frames.
-                //
-                // A turn that runs past the frame period leaves the timer due at
-                // the next select. In this place it then wins every turn and
-                // starves every arm below it. So after a win it sits out one
-                // select, and the no-op arm at the bottom ends that select when
-                // no other arm is ready.
-                _ = frame_timer.tick(), if timer_armed => {
-                    timer_won = true;
-                    let now = self.executor.now();
-                    let dt = last_tick
-                        .map(|prev| (now - prev).as_secs_f32().min(MAX_FRAME_DT))
-                        .unwrap_or_else(|| SCROLL_FRAME.as_secs_f32());
-                    #[cfg(feature = "perf")]
-                    self.perf
-                        .record_anim_tick(std::time::Duration::from_secs_f32(dt));
-                    let effect = self.frame_tick(dt);
-                    // Measure the next dt from here, after any synchronous page
-                    // refill inside emit_smooth_scroll. Otherwise a refill's
-                    // render time inflates the following step into a visible
-                    // multi-row jump instead of smooth motion.
-                    last_tick = Some(self.executor.now());
-                    effect
-                }
-                // The spawn waits for the input thread to confirm it stopped
-                // parsing fd 0, so a fast remote's ident never reaches
-                // crossterm and arrives as garbage keys.
-                Some(()) = ssh::ack_recv(&mut self.passthrough_link) => {
-                    ssh::spawn_armed(self)
-                }
-                ev = self.agent_event_rx.recv() => {
-                    let Some(ev) = ev else { continue };
-                    self.handle_agent_event(ev)
-                }
-                ctl = self.agent_control_rx.recv() => {
-                    let Some(ctl) = ctl else { continue };
-                    self.handle_agent_control(ctl)
-                }
-                msg = self.window_ipc_rx.recv() => {
-                    let Some(msg) = msg else { continue };
-                    self.handle_window_ipc(msg)
-                }
-                // Matching `Some` rather than testing for closure parks this arm
-                // once the UI thread drops its sender, where the `continue` its
-                // neighbours use would wake the loop on every poll.
-                Some(present) = self.stoatty_rx.recv() => {
-                    self.handle_stoatty_present(present)
-                        .merge(ssh::reconnect_when_ready(self))
-                }
-                // Parks the same way once the server drops its sender, and for
-                // the same reason as the arm above.
-                Some(()) = self.attached_rx.recv() => ssh::terminal_replaced(self),
-                // A poll tick is a reason to re-stat the followed files, not a
-                // reason to paint. Only the pump finding one of them advanced
-                // asks for a frame.
-                Some(()) = self.auto_reload_rx.recv() => {
-                    if crate::auto_reload::pump_auto_reload(self) {
-                        UpdateEffect::Redraw
-                    } else {
-                        UpdateEffect::None
-                    }
-                }
-                _ = self.redraw_notify.notified() => UpdateEffect::Redraw,
-                // A parse landing has tokens to install and nothing to show for
-                // them unless they restyle what is on screen, so the frame is
-                // earned, as on the drain arm below.
-                _ = self.parse_notify.notified() => {
-                    if self.drive_parse_jobs() {
-                        UpdateEffect::Redraw
-                    } else {
-                        UpdateEffect::None
-                    }
-                }
-                // A drain wake has work to land and nothing to show for it
-                // unless the drain says otherwise, so the frame is earned
-                // rather than assumed.
-                _ = self.drain_notify.notified() => {
-                    // Ahead of drain_external, so the debounces a burst arms
-                    // are visible to the drains in the same turn rather than
-                    // waiting on another wake.
-                    debounce::drain_fs_watch_events(self);
-                    if self.drain_external() {
-                        UpdateEffect::Redraw
-                    } else {
-                        UpdateEffect::None
-                    }
-                }
-                _ = self.shutdown_notify.notified() => UpdateEffect::Quit,
-                // Last but the no-op arm, because the pty is the one arm whose
-                // producer can saturate. A biased select returns at its first
-                // ready arm, so an arm ahead of the others that is never empty
-                // starves every one of them for as long as the flood lasts, and
-                // the fs-watch drain below only runs from its own arm. Every arm
-                // above this costs one poll of an empty receiver per turn, which
-                // is nanoseconds against that.
-                //
-                // Terminal output keeps its throughput either way: a biased
-                // select reaches the last arm whenever none above it is ready,
-                // which is the ordinary case.
-                notif = self.pty_rx.recv() => {
-                    let Some(notif) = notif else { continue };
-                    self.handle_pty_notification(notif)
-                }
-                // Ends a select the timer sits out when no other arm is ready, so
-                // the timer competes again on the next turn at its own pace.
-                _ = std::future::ready(()), if timer_sits_out => UpdateEffect::None,
-            };
-
-            let (drained, coalesced) = self.drain_pending(&mut events);
-
-            // A select arm that is ready returns without awaiting, so a turn
-            // whose channel refilled never hands the runtime back. The timer
-            // driver runs only when it does, so without this the frame timer
-            // above never comes due under a flood, whatever order its arm sits
-            // in.
-            tokio::task::yield_now().await;
-
-            let effect = first.merge(drained);
-            #[cfg(feature = "perf")]
-            self.perf.record_coalesced(coalesced);
-            #[cfg(not(feature = "perf"))]
-            let _ = coalesced;
-
-            match effect {
-                UpdateEffect::Redraw => {
-                    let focus_before = self.focus_before_change();
-                    self.drive_background();
-                    self.log_focus_change(focus_before);
-                    self.notify_view_watchers();
-                    // A remote session owns the screen, so nothing this process
-                    // draws may reach it. Background work still advanced above,
-                    // which is what keeps saves and language servers alive
-                    // under a long ssh run.
-                    if self.passthrough.is_some() {
-                        continue;
-                    }
-                    // A `:wq` deferred behind a write sets `quit_requested` from
-                    // the pump inside `drive_background` once the write lands on
-                    // the last pane, so quit on the frame it completes.
-                    if std::mem::take(&mut self.quit_requested) {
-                        self.log_session_snapshot("exit");
-                        self.save_all_workspaces();
-                        break;
-                    }
-                    let (buffer, undercurl, (holds, captures)) = {
-                        let (mut b, blanked) = match take_blanked(&mut blanking) {
-                            Some(BlankedBuffer {
-                                buffer,
-                                blank,
-                                holds,
-                            }) => (buffer, Some((blank, holds))),
-                            None => {
-                                let spare = recycled
-                                    .take()
-                                    .and_then(|arc| Arc::try_unwrap(arc).ok())
-                                    .unwrap_or_else(|| Buffer::empty(self.size));
-                                (spare, None)
-                            },
-                        };
-                        let (blank, held) = blanked.unzip();
-                        #[cfg(feature = "perf")]
-                        let painted = self.executor.now();
-                        let captured = self.paint_into(&mut b, blank.as_ref().zip(held));
-                        #[cfg(feature = "perf")]
-                        self.perf
-                            .record_paint(self.executor.now().duration_since(painted));
-                        let undercurl = undercurl::build(&b, self.pending_undercurls.spans());
-                        (Arc::new(b), undercurl, captured)
-                    };
-                    let cursor = self.primary_cursor_screen_pos();
-                    let (hold, batches) = FrameBatches::start();
-                    self.frame_batches = Some(hold);
-                    let prior = render.send_replace(Some(RenderFrame {
-                        buffer,
-                        cursor,
-                        undercurl,
-                        resident: apc_emit::resident_pool_rects(self),
-                        holds,
-                        captures,
-                        batches,
-                        #[cfg(feature = "perf")]
-                        input_time: t_event,
-                    }));
-                    // A recycled buffer takes the whole fill on the loop, so
-                    // only a buffer bound for a blank job keeps its holds.
-                    if let Some(frame) = prior {
-                        if blanking.len() == BLANK_JOBS_IN_FLIGHT {
-                            recycled = Some(frame.buffer);
-                        } else {
-                            match Arc::try_unwrap(frame.buffer) {
-                                Ok(buffer) => {
-                                    let (tx, rx) = oneshot::channel();
-                                    let blank = crate::render::themed_blank(&self.theme);
-                                    let holds = frame.holds;
-                                    self.executor
-                                        .spawn_blocking(move || {
-                                            let blanked =
-                                                crate::render::blank_buffer(buffer, blank, holds);
-                                            let _ = tx.send(blanked);
-                                        })
-                                        .detach();
-                                    blanking.push_back(rx);
-                                },
-                                Err(held) => recycled = Some(held),
-                            }
-                        }
-                    }
-                    #[cfg(feature = "perf")]
-                    if let Some(started) = t_event {
-                        self.perf
-                            .record_input_to_publish(self.executor.now().duration_since(started));
-                    }
-                    apc_emit::emit_apc_scene(self);
-                    crate::image_emit::emit_images(self);
-                    apc_emit::emit_windows(self);
-                    apc_emit::emit_smooth_scroll(self);
-                    emit::emit_minimap(self);
-                    // The UI thread holds the frame's synchronized update open
-                    // until every hold is gone, so the loop's own goes after
-                    // the frame's last emit.
-                    self.frame_batches = None;
-                    if render.is_closed() {
-                        break;
-                    }
-                },
-                UpdateEffect::Quit => {
-                    self.log_session_snapshot("exit");
-                    self.save_all_workspaces();
-                    break;
-                },
-                UpdateEffect::None => {},
-            }
-        }
-
-        // A background walk stops at its next batch when its receiver closes,
-        // and the runtime's shutdown waits for each walk that still runs. The
-        // binary exits without dropping this struct, so the receivers close here.
-        self.index_update_rx.close();
-        self.file_finder = None;
-        self.command_palette = None;
-        self.pending_code_search = None;
-
-        // A dropped task is cancelled on the executor's next turn, and the yield
-        // gives it that turn. So the socket files are gone before the caller
-        // starts its shutdown, which a kill cuts short when a server is slow.
-        self.agent_servers.clear();
-        tokio::task::yield_now().await;
-
-        crate::image_emit::emit_drop_all_images(self);
-        apc_emit::emit_reset_default_colors(self);
-
-        tracing::info!(target: "stoat::app", "stoat exiting");
-
-        #[cfg(feature = "perf")]
-        self.log_perf_table();
-
-        Ok(())
-    }
-
     /// Log every main-thread perf metric's percentiles to `stoat::perf` when
     /// the run loop exits, so a session's latency profile lands in the log.
     #[cfg(feature = "perf")]
-    fn log_perf_table(&self) {
+    pub(crate) fn log_perf_table(&self) {
         let metrics = [
             ("update", self.perf.update_stats()),
             ("paint", self.perf.paint_stats()),
@@ -5108,75 +4260,11 @@ impl Stoat {
     }
 
     /// Whether any editor of the active workspace is mid scroll-glide.
-    fn is_gliding(&self) -> bool {
+    pub(crate) fn is_gliding(&self) -> bool {
         self.active_workspace()
             .editors
             .values()
             .any(|editor| editor.scroll_glide != ScrollGlide::None)
-    }
-
-    /// Resolve one frame-timer tick into an [`UpdateEffect`].
-    ///
-    /// While a glide eases, stoatty pushes the eased scroll target to its pool and
-    /// skips the live-grid repaint, since a settled glide repaints once. A plain
-    /// terminal has no pool, so it repaints the eased position each tick instead
-    /// of freezing until the glide settles. Otherwise advance a pending minimap
-    /// build chunk. A visible run or terminal that fed output since the last tick
-    /// then merges in a repaint, so streamed output paces to one repaint per
-    /// frame rather than one per PTY chunk.
-    ///
-    /// A reload flash or a reveal flash merges in a repaint on every tick until
-    /// it fades out, so its wash or mark steps at frame rate. A stoatty glide
-    /// takes that repaint too, because the wash paints on the live grid alone,
-    /// and the flash resumes there once the glide settles.
-    pub fn frame_tick(&mut self, dt: f32) -> UpdateEffect {
-        let gliding = self.is_gliding();
-        let building = self.minimap_build_pending;
-        let effect = if self.tick_scroll_anim(dt) {
-            if self.stoatty {
-                apc_emit::emit_smooth_scroll(self);
-                UpdateEffect::None
-            } else {
-                UpdateEffect::Redraw
-            }
-        } else if gliding {
-            // The glide just landed. Viewport-keyed LSP work is held back while
-            // one is in flight, and a frame tick never reaches the trigger
-            // epilogue at the end of `update`, so the landed viewport asks here.
-            action_handlers::lsp::inlay_hints_trigger(self);
-            UpdateEffect::Redraw
-        } else if building {
-            // A build-only wakeup advances one minimap build chunk with no
-            // repaint. A Redraw frame resumes the build through the seam.
-            emit::emit_minimap(self);
-            UpdateEffect::None
-        } else {
-            UpdateEffect::None
-        };
-
-        let effect = match self.tick_flashes(dt) {
-            true => effect.merge(UpdateEffect::Redraw),
-            false => effect,
-        };
-
-        let effect = if self.lsp_progress.current().is_some() || self.diff_warm_busy() {
-            let before = spinner_phase(self.spinner_clock);
-            self.spinner_clock += dt;
-            if spinner_phase(self.spinner_clock) == before {
-                effect
-            } else {
-                effect.merge(UpdateEffect::Redraw)
-            }
-        } else {
-            self.spinner_clock = 0.0;
-            effect
-        };
-
-        if std::mem::take(&mut self.pty_dirty) {
-            effect.merge(UpdateEffect::Redraw)
-        } else {
-            effect
-        }
     }
 
     /// Age every workspace's reload flashes and every editor's reveal flashes
@@ -5185,7 +4273,7 @@ impl Stoat {
     ///
     /// The step that drops the last flash still answers true, so the frame
     /// after it repaints the text without the wash or the mark.
-    fn tick_flashes(&mut self, dt: f32) -> bool {
+    pub(crate) fn tick_flashes(&mut self, dt: f32) -> bool {
         let mut live = false;
         for ws in self.workspaces.values_mut() {
             live |= !ws.reload_flashes.is_empty();
@@ -5284,80 +4372,6 @@ impl Stoat {
             animating |= editor.scroll_glide != ScrollGlide::None;
         }
         animating
-    }
-
-    /// Apply every message already queued on the input and notification
-    /// channels without blocking, returning their combined [`UpdateEffect`]
-    /// and the count of messages drained (the frame's coalesce count).
-    ///
-    /// Called after [`Self::run`] wakes on its first message so a burst
-    /// collapses into a single render instead of one render per message. A
-    /// paste's worth of keystrokes or a flood of PTY notifications all apply
-    /// before that one render.
-    ///
-    /// Each channel is drained only to its currently-queued extent. Messages
-    /// that arrive mid-drain are handled on the next loop iteration.
-    ///
-    /// That bound decides how much work one turn does, and nothing more. The
-    /// frame between two turns comes from the caller's select, where the pty
-    /// arm sits behind every other one, and from the yield that turn ends on.
-    pub fn drain_pending(
-        &mut self,
-        events: &mut UnboundedReceiver<Event>,
-    ) -> (UpdateEffect, usize) {
-        let mut effect = UpdateEffect::None;
-        let mut coalesced = 0;
-
-        while let Ok(event) = events.try_recv() {
-            effect = effect.merge(self.update(event));
-            coalesced += 1;
-        }
-        let mut pty_bytes = 0;
-        while pty_bytes < PTY_TURN_BUDGET_BYTES {
-            let Ok(notif) = self.pty_rx.try_recv() else {
-                break;
-            };
-            pty_bytes += notif.payload_len();
-            effect = effect.merge(self.handle_pty_notification(notif));
-            coalesced += 1;
-        }
-        while let Ok(ev) = self.agent_event_rx.try_recv() {
-            effect = effect.merge(self.handle_agent_event(ev));
-            coalesced += 1;
-        }
-        while let Ok(ctl) = self.agent_control_rx.try_recv() {
-            effect = effect.merge(self.handle_agent_control(ctl));
-            coalesced += 1;
-        }
-        while let Ok(msg) = self.window_ipc_rx.try_recv() {
-            effect = effect.merge(self.handle_window_ipc(msg));
-            coalesced += 1;
-        }
-        while let Ok(present) = self.stoatty_rx.try_recv() {
-            effect = effect.merge(self.handle_stoatty_present(present));
-            coalesced += 1;
-        }
-        // A report drained here rather than through the select arm still has to
-        // release a workspace waiting on it.
-        effect = effect.merge(ssh::reconnect_when_ready(self));
-        // The last report wins: an intermediate size from a drag that is already
-        // over describes a window that no longer exists.
-        let before = self.cell_pixels;
-        while let Ok(cell_pixels) = self.cell_pixels_rx.try_recv() {
-            self.cell_pixels = cell_pixels;
-            coalesced += 1;
-        }
-        // A window that moves to a display of another scale changes the cell
-        // size, and only a fresh ident states the scale of the new display.
-        if let (Some(before), Some(after)) = (before, self.cell_pixels)
-            && before != after
-            && self.stoatty
-        {
-            ssh::reidentify_terminal(self);
-        }
-        self.drain_index_updates();
-
-        (effect, coalesced)
     }
 
     /// Watches the working tree of the repository that holds the active
@@ -5798,7 +4812,7 @@ impl Stoat {
     /// Kick off an off-thread restore of `workspace` from `path`.
     ///
     /// Shows a "restoring session" badge and replays the persisted buffers on
-    /// the blocking pool. [`Self::install_pending_workspace_restore`] installs
+    /// the blocking pool. `install_pending_workspace_restore` installs
     /// the result on the next [`Self::drive_background`], or drops it if the
     /// workspace stopped being fresh while the restore ran. Keeping the read and
     /// op-log replay off the main thread lets the first frame paint immediately.
@@ -5829,7 +4843,7 @@ impl Stoat {
     /// of a live workspace makes.
     ///
     /// Shows the "restoring session" badge and replays the buffers on the
-    /// blocking pool. [`Self::install_pending_workspace_restore`] installs the
+    /// blocking pool. `install_pending_workspace_restore` installs the
     /// result as it installs a session restore, so the run loop pays for no op
     /// log replay.
     pub(crate) fn spawn_state_restore(
@@ -5872,100 +4886,6 @@ impl Stoat {
         });
     }
 
-    /// Install a finished workspace restore, or drop it.
-    ///
-    /// Drains [`Self::pending_workspace_restore`], a no-op when nothing
-    /// finished. The "restoring session" badge clears regardless of outcome. A
-    /// read or parse error logs and leaves the fresh workspace in place. A
-    /// target the user edited while the restore ran, no longer
-    /// [`Workspace::is_fresh`], is left untouched so live state is never
-    /// clobbered. Otherwise the buffers and panes install. When the target is
-    /// still active, the restored files open with their language servers, and
-    /// terminals and commits lists respawn. A target the reader switched away
-    /// from waits for [`Self::start_background_restore`] instead.
-    ///
-    /// A restore that does not install leaves the session file alone. See
-    /// [`Self::fork_unrestored`].
-    fn install_pending_workspace_restore(&mut self) {
-        let pending = self
-            .pending_workspace_restore
-            .lock()
-            .expect("pending workspace restore mutex")
-            .take();
-        let Some(PendingWorkspaceRestore {
-            workspace,
-            path,
-            outcome,
-        }) = pending
-        else {
-            return;
-        };
-
-        if let Some(ws) = self.workspaces.get_mut(workspace) {
-            ws.badges
-                .remove_by_source(crate::badge::BadgeSource::SessionRestore);
-        }
-
-        let (buffers, state) = match outcome {
-            Ok(parts) => parts,
-            Err(err) => {
-                tracing::warn!(
-                    ?path,
-                    ?err,
-                    "failed to restore workspace state; starting fresh"
-                );
-                if let Some(path) = &path {
-                    self.fork_unrestored(workspace, path);
-                }
-                return;
-            },
-        };
-
-        if !self
-            .workspaces
-            .get(workspace)
-            .is_some_and(|ws| ws.is_fresh())
-        {
-            tracing::warn!(
-                ?path,
-                "workspace changed before session restore landed; dropping restore"
-            );
-            if let Some(path) = &path {
-                self.fork_unrestored(workspace, path);
-            }
-            return;
-        }
-
-        let registry = self.language_registry.clone();
-        let executor = self.executor.clone();
-        if let Some(ws) = self.workspaces.get_mut(workspace) {
-            ws.install_restored(buffers, state, &executor);
-            ws.assign_languages_from_paths(&registry);
-            tracing::info!(
-                target: "stoat::session",
-                session = ?path,
-                buffers = ws.buffers.len(),
-                open = ?ws.buffers.open_paths(),
-                "session restored"
-            );
-        }
-        self.log_session_snapshot("restore");
-        if self.active_workspace != workspace {
-            if let Some(ws) = self.workspaces.get_mut(workspace) {
-                ws.restored_in_background = true;
-            }
-            return;
-        }
-        crate::lsp::drain::reopen_buffers(self, None);
-        action_handlers::respawn_terminal_panes(self);
-        action_handlers::respawn_commits_panes(self);
-        action_handlers::diff_changes::respawn_diff_changes_panes(self);
-        if self.active_workspace().remote.is_some() {
-            self.remote_pending = true;
-            ssh::reconnect_when_ready(self);
-        }
-    }
-
     /// Give `workspace` a new identity when it still carries the uid of the
     /// session file at `path`, which a restore that did not install leaves.
     ///
@@ -5977,33 +4897,13 @@ impl Stoat {
     ///
     /// The check compares the file stem with the uid, so it reads no disk. A
     /// `--continue` target carries a uid of its own, so it keeps it.
-    fn fork_unrestored(&mut self, workspace: WorkspaceId, path: &Path) {
+    pub(crate) fn fork_unrestored(&mut self, workspace: WorkspaceId, path: &Path) {
         let Some(ws) = self.workspaces.get_mut(workspace) else {
             return;
         };
         if path.file_stem() == Some(OsStr::new(&ws.uid.to_string())) {
             ws.fork_identity(&self.executor);
         }
-    }
-
-    /// Start the restored terminal panes and commits panes of the active
-    /// workspace when its restore installed while another workspace was active.
-    ///
-    /// A terminal shell and a commits list read the active workspace's root,
-    /// and the shell its environment, so this waits for the switch. Running
-    /// from [`Self::drive_background`] serves every path that makes the
-    /// workspace active. The restored buffers need nothing here, because the
-    /// switch itself opens them on the language servers.
-    ///
-    /// The remote reconnect needs no deferral, because every workspace switch
-    /// reconnects a remote workspace.
-    fn start_background_restore(&mut self) {
-        if !std::mem::take(&mut self.active_workspace_mut().restored_in_background) {
-            return;
-        }
-        action_handlers::respawn_terminal_panes(self);
-        action_handlers::respawn_commits_panes(self);
-        action_handlers::diff_changes::respawn_diff_changes_panes(self);
     }
 
     /// Persist a workspace's state, serializing it off this thread.
@@ -6092,7 +4992,7 @@ impl Stoat {
 
     /// Persist every open workspace. Invoked on quit so workspaces that were
     /// left in the background get their latest state written out.
-    fn save_all_workspaces(&self) {
+    pub(crate) fn save_all_workspaces(&self) {
         for ws in self.workspaces.values() {
             self.save_workspace_now(ws);
         }
@@ -6104,7 +5004,7 @@ impl Stoat {
     ///
     /// `reason` names the event that asked for the line. The line lists every
     /// open path, so it is built only when the target logs at `debug`.
-    fn log_session_snapshot(&mut self, reason: &str) {
+    pub(crate) fn log_session_snapshot(&mut self, reason: &str) {
         if !tracing::enabled!(target: "stoat::session", tracing::Level::DEBUG) {
             return;
         }
@@ -6140,7 +5040,7 @@ impl Stoat {
     /// [`debounce::drain_fs_watch_events`] is deliberately absent. It arms the
     /// debounce windows rather than dispatching them, so it has nothing to
     /// report and belongs at the event edge.
-    fn drain_external(&mut self) -> bool {
+    pub(crate) fn drain_external(&mut self) -> bool {
         crate::lsp::drain::drain_lsp_notifications(self);
         crate::lsp::drain::drain_lsp_incoming_requests(self);
         crate::lsp::drain::install_pending_lsp_host(self);
@@ -6160,144 +5060,12 @@ impl Stoat {
             || watched_file_walks
     }
 
-    pub fn update(&mut self, event: Event) -> UpdateEffect {
-        // A remote session owns the keyboard. These were already parsed out of
-        // the byte stream before the switch, so they are the tail of what the
-        // user typed at this editor and belong to nobody now. A resize still
-        // lands, or this side lays out against a stale grid on return.
-        if self.passthrough.is_some()
-            && matches!(event, Event::Key(_) | Event::Mouse(_) | Event::Paste(_))
-        {
-            return UpdateEffect::None;
-        }
-
-        self.sync_repo_root();
-        debounce::drain_fs_watch_events(self);
-        self.drain_external();
-        let focus_before = self.focus_before_change();
-        let chord_before = crate::render::pending_chord_hints(self);
-
-        // Only what the user did. A resize arms nothing because their next
-        // input does, and fs-watch or LSP traffic moves disk-backed state the
-        // session file does not own.
-        let user_input = matches!(
-            &event,
-            Event::Key(key) if key.kind == KeyEventKind::Press,
-        ) || matches!(&event, Event::Mouse(_) | Event::Paste(_));
-        // Before the event's own handling, so a reload key keeps the seat it
-        // takes.
-        if user_input {
-            self.drop_view_holds();
-        }
-
-        let effect = match event {
-            Event::Resize(w, h) => {
-                self.size = Rect::new(0, 0, w, h);
-                let size = self.layout_size();
-                self.active_workspace_mut().layout(size);
-                tracing::debug!(target: "stoat::app", cols = w, rows = h, "terminal resized");
-                // A drag reports a resize per column or row it crosses, and each
-                // one moves every pool's rectangle, so the pools hold their
-                // fills until this window closes.
-                debounce::arm_pool_settle(self);
-                UpdateEffect::Redraw
-            },
-            Event::Key(key) if key.kind == KeyEventKind::Press => {
-                self.button_repeat = None;
-                let scrolloff = self.settings.scrolloff.unwrap_or(3);
-
-                // A key pressed mid wheel-glide first clamps the anchored cursor
-                // into the landing scrolloff band, so the deferred follow cannot
-                // strand it off-screen and `ensure_cursor_in_view` cannot snap
-                // the view backward to where the cursor used to be.
-                if let Some(editor) = focused_editor_mut(self)
-                    && editor.scroll_glide == ScrollGlide::Wheel
-                {
-                    editor_view::clamp_cursor_to_view(editor, scrolloff);
-                }
-
-                let before = self.focused_cursor_pos();
-                let workspace_before = self.active_workspace;
-                let focus_before = self.active_workspace().focus;
-                let pane_before = self.active_workspace().panes.focus();
-                let popup_before = self.pending_completion.is_some();
-                let effect = self.handle_key(key);
-                self.rest_left_pane(workspace_before, focus_before, pane_before);
-                let cursor_moved = self.focused_cursor_pos() != before;
-
-                // A key the completion popup does not own accepts the selected
-                // row and then does its own work. An unbound key has no work of
-                // its own and reports no change, but the accept wrote the row
-                // and closed the popup, so the frame repaints.
-                let popup_closed = popup_before && self.pending_completion.is_none();
-
-                // Re-follow the cursor when a key moved it, pulling the view
-                // along so a count jump past the margin lands the view on the
-                // cursor rather than stranding it on the edge. A keyboard scroll
-                // (z j / z k) never moves the cursor, so its view stays put. A
-                // changes view scrolls its stack, since each excerpt paints at
-                // the stack rows the layout gives it. It first opens a fold
-                // that hides the cursor, which moves the rows the follow reads.
-                let scrolled = if self.active_workspace().focused_diff_changes_id().is_some() {
-                    let revealed = crate::diff_changes::reveal_cursor(self);
-                    let scrolled =
-                        cursor_moved && crate::diff_changes::follow_cursor(self, scrolloff);
-                    revealed || scrolled
-                } else {
-                    match focused_editor_mut(self) {
-                        Some(editor) => cursor_moved && editor_view::follow_jump(editor, scrolloff),
-                        None => false,
-                    }
-                };
-
-                if scrolled || popup_closed {
-                    effect.merge(UpdateEffect::Redraw)
-                } else {
-                    effect
-                }
-            },
-            Event::Mouse(mouse) => self.route_mouse(mouse),
-            Event::Paste(text) => self.handle_paste(&text),
-            Event::FocusGained => {
-                self.window_focused = true;
-                UpdateEffect::Redraw
-            },
-            Event::FocusLost => {
-                self.window_focused = false;
-                UpdateEffect::Redraw
-            },
-            _ => UpdateEffect::None,
-        };
-        crate::lsp::sync::notify_buffer_changes_pending(self);
-        crate::completion::request::trigger(self);
-        crate::lsp::signature_help::signature_help_trigger(self);
-        action_handlers::lsp::inlay_hints_trigger(self);
-        crate::lsp::document_highlight::document_highlight_trigger(self);
-        crate::lsp::pull_diagnostics::pull_diagnostics_trigger(self);
-        crate::lsp::semantic_tokens::semantic_tokens_trigger(self);
-        crate::lsp::folding::folding_ranges_trigger(self);
-        action_handlers::blame::sync_card(self);
-        self.log_focus_change(focus_before);
-
-        if user_input {
-            debounce::arm_workspace_autosave(self);
-        }
-
-        // A chord whose char finds nothing returns no effect, and the skipped
-        // frame is the one that takes its hints box down.
-        if crate::render::pending_chord_hints(self) != chord_before {
-            effect.merge(UpdateEffect::Redraw)
-        } else {
-            effect
-        }
-    }
-
     /// Where the user is before a call that moves focus, for
     /// [`Self::log_focus_change`] to compare against after the call.
     ///
     /// `None` when the `stoat::focus` log is off, so a run without the line
     /// takes no snapshot and no copy of the mode.
-    fn focus_before_change(&self) -> Option<FocusSnapshot> {
+    pub(crate) fn focus_before_change(&self) -> Option<FocusSnapshot> {
         tracing::enabled!(target: "stoat::focus", tracing::Level::DEBUG)
             .then(|| self.focus_snapshot())
     }
@@ -6323,7 +5091,7 @@ impl Stoat {
     /// The line comes from a compare, not from the setters. The mode and the
     /// pane focus change at many sites, and some of them go around the setters,
     /// so a line per setter misses some moves and repeats others.
-    fn log_focus_change(&mut self, before: Option<FocusSnapshot>) {
+    pub(crate) fn log_focus_change(&mut self, before: Option<FocusSnapshot>) {
         let Some(before) = before else {
             return;
         };
@@ -6424,7 +5192,7 @@ impl Stoat {
     /// Takes the memo by reference rather than holding it on the pass, because
     /// it is only good for the one key press it was derived for and a field
     /// would outlive that.
-    fn keymap_lookup<'memo>(
+    pub(crate) fn keymap_lookup<'memo>(
         &self,
         key: &KeyEvent,
         memo: &'memo mut KeymapLookup,
@@ -6436,771 +5204,6 @@ impl Stoat {
             let state = StoatKeymapState::from_stoat(self);
             self.keymap.lookup_with_capture(&state, key)
         })
-    }
-
-    pub fn handle_key(&mut self, key: KeyEvent) -> UpdateEffect {
-        debug_assert_modal_exclusivity(self);
-
-        // A version notice is a one-shot message. Any key press retires it.
-        self.badges
-            .remove_by_source(crate::badge::BadgeSource::Version);
-        self.lsp_message = None;
-
-        // The keymap state and binding lookup are derived at most once per press
-        // and only for a press that reads them. `from_stoat` is expensive (two
-        // buffer read locks, a snapshot clone, mode and language allocations)
-        // and the lookup scans every compiled binding, while the busiest keys
-        // want neither. A printable insert character types without consulting
-        // the keymap. Terminal passthrough reads a scoped lookup of its own,
-        // and none for a printable key.
-        //
-        // Deriving late is sound for the same reason deriving once was. None of
-        // the fall-through mutations between the readers below feed a keymap
-        // predicate, so the state is the same wherever it is read.
-        //
-        // Normalization runs first so the Ctrl-C block matches on the same key
-        // the lookup used.
-        let key = normalize_shift_event(key);
-        let mut lookup = KeymapLookup::default();
-
-        // This line diagnoses a key that appears dead in a running build. It
-        // names which layer dropped the press. An absent line means the event
-        // never arrived, an unexpected modal or mode means the keymap context
-        // was wrong, and a `None` action field means no binding matched. It is
-        // silent under the default `stoat=debug` filter, and a trace level for
-        // `stoat::keys` shows it.
-        tracing::trace!(
-            target: "stoat::keys",
-            code = ?key.code,
-            mods = ?key.modifiers,
-            modal = ?modal_predicate(self),
-            mode = %self.focused_mode(),
-            // Evaluated only when the filter enables this line, so a release
-            // run never derives the lookup for it and a debug run keeps
-            // today's diagnostics.
-            actions = ?self
-                .keymap_lookup(&key, &mut lookup)
-                .as_ref()
-                .map(|(actions, _)| {
-                    actions
-                        .iter()
-                        .map(|a| {
-                            if keymap::is_unknown_action(&a.name) {
-                                format!("{} (unknown)", a.name)
-                            } else {
-                                a.name.clone()
-                            }
-                        })
-                        .collect::<Vec<String>>()
-                }),
-            "key dispatch"
-        );
-
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            // The recording holds the press that closes a modal, so a replay
-            // closes it too. A completion popup or a hover arrives
-            // asynchronously, so a replay finds none to dismiss, and the press
-            // that dismissed one stays out.
-            if active_modal(self).is_some() {
-                action_handlers::macro_recording::capture(self, &key);
-            }
-            // A Run Block takes Ctrl-C as its running Cmd's interrupt and stays
-            // open, so no key kills the Cmd it shows.
-            if active_modal(self) == Some(ActiveModal::RunBlock)
-                && let Some(cmd) = self
-                    .run_block_cmd()
-                    .and_then(|id| self.active_workspace_mut().cmds.get_mut(id))
-                    .filter(|cmd| !cmd.finished)
-                && let Some(process) = &cmd.process
-            {
-                process.send_interrupt();
-                cmd.stopped = true;
-                return UpdateEffect::Redraw;
-            }
-            // The Glance of a Job and the Job List take Ctrl-C through their own
-            // binding, which interrupts the running Cmd they act on, so the
-            // press closes no modal here.
-            if !matches!(
-                active_modal(self),
-                Some(ActiveModal::JobGlance | ActiveModal::JobList)
-            ) && action_handlers::close_topmost_modal(self)
-            {
-                return UpdateEffect::Redraw;
-            }
-            if self.pending_completion.is_some() {
-                crate::completion::request::abort(self);
-                return UpdateEffect::Redraw;
-            }
-            if self.pending_hover.is_some() {
-                self.pending_hover = None;
-                self.pending_hover_request.clear();
-                return UpdateEffect::Redraw;
-            }
-            if let Some(agent_id) = self.term_input_target() {
-                mouse::clear_term_selection(self, agent_id);
-                let effect = self.show_term_live_screen(agent_id);
-                self.write_to_term(agent_id, &[0x03]);
-                return effect;
-            }
-            // Ctrl-C with a keymap binding (`pane == run` -> RunInterrupt) routes
-            // through the keymap below. An unbound Ctrl-C quits.
-            if self.keymap_lookup(&key, &mut lookup).is_none() {
-                return UpdateEffect::Quit;
-            }
-        }
-
-        // The zoom combo and the diff digit chords, arriving as bytes because
-        // the host was asked to deliver them that way. Over the window socket
-        // the same press never reaches here at all, being routed straight to
-        // the same step, so this sits ahead of every reader that would
-        // otherwise take it: terminal passthrough would hand it to a run pane's
-        // child, macro capture would record a press the socket transport does
-        // not, and the keymap would resolve `=` or `-` to whatever the mode
-        // binds, which in insert mode is typing the character.
-        //
-        // Only the five digits the shipped config binds as diff chords. Any
-        // other super-digit falls to the keymap below, the same lookup the
-        // socket delivery reaches through the chord handler, so both deliveries
-        // treat it alike.
-        //
-        // Exactly super, not super among others. That is what the host writes,
-        // and a press carrying more is a different chord the keymap should get.
-        if key.modifiers == KeyModifiers::SUPER {
-            match key.code {
-                KeyCode::Char('=') => return self.handle_zoom_step(1),
-                KeyCode::Char('-') => return self.handle_zoom_step(-1),
-                KeyCode::Char(ch @ ('6' | '7' | '8' | '9' | '0')) => return self.handle_chord(ch),
-                _ => {},
-            }
-        }
-
-        if let Some(count) = self.pending_macro_replay.take() {
-            // A recording needs the key that answers the chord to replay it
-            // later, whether the key names a register or cancels the chord.
-            // Both arms return here, before the capture every other key goes
-            // through below.
-            action_handlers::macro_recording::capture(self, &key);
-            if let KeyCode::Char(ch) = key.code {
-                return action_handlers::macro_recording::execute_replay(self, ch, count);
-            }
-            return UpdateEffect::Redraw;
-        }
-
-        // Only a session that is recording can be toggled out of it, and the
-        // false branch calls `capture`, which is itself a no-op with nothing
-        // recording. So a session that never records never looks this up.
-        let is_record_macro_toggle = self.macro_recording.is_some()
-            && self
-                .keymap_lookup(&key, &mut lookup)
-                .as_ref()
-                .is_some_and(|(actions, _)| actions.iter().any(|a| a.name == "RecordMacro"));
-        if !is_record_macro_toggle {
-            action_handlers::macro_recording::capture(self, &key);
-        }
-
-        if let Some(term_id) = self.term_input_target() {
-            if let Some((actions, captured_digit)) = self.passthrough_binding(&key) {
-                return self.run_bound_actions(
-                    &actions,
-                    captured_digit,
-                    matches!(key.code, KeyCode::Esc),
-                );
-            }
-            return self.route_key_to_term(term_id, key);
-        }
-
-        // The guards below all turn on the mode, and resolving it walks the
-        // modal stack and clones a pane-tree view, so it is resolved once here
-        // and read as the three questions they ask of it. The answer is taken
-        // rather than borrowed because the chain mutates as it goes, and taken
-        // apart rather than copied because a String per keystroke is the sort
-        // of cost this avoids.
-        //
-        // One answer serves the whole chain because nothing in it changes the
-        // mode. The insert block returns on every path that mutates, and each
-        // guard below clears only its own pending flag. The assertion at the
-        // end of the chain is what keeps that true.
-        let (insert_mode, normal_mode, takes_pending) = {
-            let mode = self.focused_mode();
-            (
-                mode == "insert",
-                mode == "normal",
-                mode == "normal" || mode == "select",
-            )
-        };
-
-        if insert_mode {
-            // A non-printable key the keymap binds falls through to the lookup
-            // below, so bindings like `pane == run { Enter -> RunSubmit }`
-            // override the built-in insert arms. Printable characters always
-            // type, and an unbound key keeps today's insert defaults.
-            let printable = is_printable_key(&key);
-            // handle_insert_key keeps priority for printable typing and for its
-            // transient sub-modes (a completion popup, a pending insert
-            // register), whose keys it owns. Otherwise a keymap binding for a
-            // non-printable key wins over the built-in defaults. Esc with a
-            // completion popup open is the exception. handle_insert_key returns
-            // None for it, so it falls through to the keymap and leaves insert.
-            let insert_first =
-                printable || self.pending_completion.is_some() || self.pending_insert_register;
-            // Short-circuits for a printable character, which is what keeps
-            // ordinary typing off the lookup entirely.
-            let keymap_binds = !insert_first && self.keymap_lookup(&key, &mut lookup).is_some();
-            if !keymap_binds && let Some(effect) = self.handle_insert_key(key) {
-                // If help is open, keep its filtered list in sync after every
-                // text mutation in the prompt input.
-                if self.help.is_some() {
-                    let active_idx = self.active_workspace;
-                    let workspaces = &mut self.workspaces;
-                    if let Some(help) = self.help.as_mut() {
-                        help.sync_filter(&workspaces[active_idx]);
-                    }
-                }
-                return effect;
-            }
-        }
-
-        if takes_pending && self.pending_code_action_picker.is_some() {
-            if let KeyCode::Char(ch) = key.code {
-                match ch {
-                    'j' => {
-                        if let Some(picker) = self.pending_code_action_picker.as_mut() {
-                            let max = picker.entries.len().saturating_sub(1);
-                            picker.selected_idx = (picker.selected_idx + 1).min(max);
-                        }
-                        return UpdateEffect::Redraw;
-                    },
-                    'k' => {
-                        if let Some(picker) = self.pending_code_action_picker.as_mut() {
-                            picker.selected_idx = picker.selected_idx.saturating_sub(1);
-                        }
-                        return UpdateEffect::Redraw;
-                    },
-                    _ => {},
-                }
-                if let Some(digit) = ch.to_digit(10)
-                    && (1..=9).contains(&digit)
-                {
-                    let viewport_top = self
-                        .pending_code_action_picker
-                        .as_ref()
-                        .map(|p| {
-                            crate::render::symbol_picker::viewport_top_for_picker(
-                                p.selected_idx,
-                                p.entries.len(),
-                            )
-                        })
-                        .unwrap_or(0);
-                    let index = viewport_top + (digit as usize - 1);
-                    action_handlers::lsp::pick_code_action(self, index);
-                    return UpdateEffect::Redraw;
-                }
-            }
-            if matches!(key.code, KeyCode::Down) {
-                if let Some(picker) = self.pending_code_action_picker.as_mut() {
-                    let max = picker.entries.len().saturating_sub(1);
-                    picker.selected_idx = (picker.selected_idx + 1).min(max);
-                }
-                return UpdateEffect::Redraw;
-            }
-            if matches!(key.code, KeyCode::Up) {
-                if let Some(picker) = self.pending_code_action_picker.as_mut() {
-                    picker.selected_idx = picker.selected_idx.saturating_sub(1);
-                }
-                return UpdateEffect::Redraw;
-            }
-            if matches!(key.code, KeyCode::Enter) {
-                let index = self
-                    .pending_code_action_picker
-                    .as_ref()
-                    .map(|p| p.selected_idx);
-                if let Some(index) = index {
-                    action_handlers::lsp::pick_code_action(self, index);
-                    return UpdateEffect::Redraw;
-                }
-            }
-            if matches!(key.code, KeyCode::Esc) {
-                self.pending_code_action_picker = None;
-                self.pending_code_action_request.clear();
-                return UpdateEffect::Redraw;
-            }
-            self.pending_code_action_picker = None;
-            self.pending_code_action_request.clear();
-        }
-
-        if takes_pending && self.pending_symbol_picker.is_some() {
-            if let KeyCode::Char(ch) = key.code {
-                match ch {
-                    'j' => {
-                        if let Some(picker) = self.pending_symbol_picker.as_mut() {
-                            let max = picker.entries.len().saturating_sub(1);
-                            picker.selected_idx = (picker.selected_idx + 1).min(max);
-                        }
-                        return UpdateEffect::Redraw;
-                    },
-                    'k' => {
-                        if let Some(picker) = self.pending_symbol_picker.as_mut() {
-                            picker.selected_idx = picker.selected_idx.saturating_sub(1);
-                        }
-                        return UpdateEffect::Redraw;
-                    },
-                    _ => {},
-                }
-                if let Some(digit) = ch.to_digit(10)
-                    && (1..=9).contains(&digit)
-                {
-                    let viewport_top = self
-                        .pending_symbol_picker
-                        .as_ref()
-                        .map(|p| {
-                            crate::render::symbol_picker::viewport_top_for_picker(
-                                p.selected_idx,
-                                p.entries.len(),
-                            )
-                        })
-                        .unwrap_or(0);
-                    let index = viewport_top + (digit as usize - 1);
-                    action_handlers::lsp::pick_symbol(self, index);
-                    return UpdateEffect::Redraw;
-                }
-            }
-            if matches!(key.code, KeyCode::Down) {
-                if let Some(picker) = self.pending_symbol_picker.as_mut() {
-                    let max = picker.entries.len().saturating_sub(1);
-                    picker.selected_idx = (picker.selected_idx + 1).min(max);
-                }
-                return UpdateEffect::Redraw;
-            }
-            if matches!(key.code, KeyCode::Up) {
-                if let Some(picker) = self.pending_symbol_picker.as_mut() {
-                    picker.selected_idx = picker.selected_idx.saturating_sub(1);
-                }
-                return UpdateEffect::Redraw;
-            }
-            if matches!(key.code, KeyCode::Enter) {
-                let index = self.pending_symbol_picker.as_ref().map(|p| p.selected_idx);
-                if let Some(index) = index {
-                    action_handlers::lsp::pick_symbol(self, index);
-                    return UpdateEffect::Redraw;
-                }
-            }
-            if matches!(key.code, KeyCode::Esc) {
-                self.pending_symbol_picker = None;
-                self.pending_symbol_picker_request.clear();
-                return UpdateEffect::Redraw;
-            }
-            self.pending_symbol_picker = None;
-            self.pending_symbol_picker_request.clear();
-        }
-
-        // A hover popup consumes half-page scroll keys and auto-closes on any
-        // other key (Helix's popup behavior). Ctrl-d/PageDown and Ctrl-u/PageUp
-        // scroll it while open, shadowing normal-mode half-page motion. Escape
-        // closes and is consumed. Every other key closes it and then dispatches,
-        // which also covers the SetMode-only keys that `continue` before the
-        // post-dispatch clear below. Ctrl-c is consumed by the close in the
-        // Ctrl-c block above, so it never reaches here.
-        if takes_pending && self.pending_hover.is_some() {
-            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-            let scroll_down =
-                matches!(key.code, KeyCode::PageDown) || (ctrl && key.code == KeyCode::Char('d'));
-            let scroll_up =
-                matches!(key.code, KeyCode::PageUp) || (ctrl && key.code == KeyCode::Char('u'));
-            if scroll_down || scroll_up {
-                if let Some(popup) = self.pending_hover.as_mut() {
-                    if scroll_down {
-                        popup.scroll_half_pages += 1;
-                    } else {
-                        popup.scroll_half_pages = popup.scroll_half_pages.saturating_sub(1);
-                    }
-                }
-                return UpdateEffect::Redraw;
-            }
-            // `y` yanks a live hover selection into the register and keeps the
-            // popup and selection open. With no selection it falls through to
-            // the auto-close, so a bare `y` still dispatches as normal.
-            if key.code == KeyCode::Char('y') && !ctrl {
-                let text = self
-                    .pending_hover
-                    .as_ref()
-                    .map(crate::render::hover::hover_selected_text)
-                    .unwrap_or_default();
-                if !text.is_empty() {
-                    let fragments = text.split('\n').map(String::from).collect();
-                    // This yank is intercepted ahead of the dispatch that
-                    // spends the selection for every other command, so it
-                    // spends its own.
-                    self.take_selected_register();
-                    let target = self.active_register();
-                    action_handlers::yank::write_fragments_to_register(self, target, fragments);
-                    self.set_status("yanked hover selection");
-                    return UpdateEffect::Redraw;
-                }
-            }
-            // A pinned card stays up through an incidental key. Esc below is
-            // deliberate, so it takes the card down like anything else.
-            let pinned = self
-                .pending_hover
-                .as_ref()
-                .is_some_and(|popup| popup.pinned);
-            if !pinned || matches!(key.code, KeyCode::Esc) {
-                self.pending_hover = None;
-                self.pending_hover_request.clear();
-            }
-            if matches!(key.code, KeyCode::Esc) {
-                return UpdateEffect::Redraw;
-            }
-        }
-
-        if takes_pending && self.pending_find.is_some() {
-            // Enter names a line ending rather than a character to search for.
-            // One line ends in LF where the next ends in CRLF, so the target is
-            // computed from the row. Tab is an ordinary target that the terminal
-            // reports as its own key rather than as the character it stands for.
-            if matches!(key.code, KeyCode::Enter) {
-                let (kind, extend, count) = self.pending_find.take().expect("checked above");
-                return action_handlers::movement::execute_find_line_ending(
-                    self, kind, extend, count,
-                );
-            }
-            let target = match key.code {
-                KeyCode::Tab => Some('\t'),
-                KeyCode::Char(ch) => Some(ch),
-                _ => None,
-            };
-            if let Some(ch) = target {
-                let (kind, extend, count) = self.pending_find.take().expect("checked above");
-                return action_handlers::movement::execute_find(self, kind, ch, extend, count);
-            }
-            // Cancelling costs the one press and nothing else, as it does for
-            // every chord below. The hover popup and the symbol picker above
-            // let the key through on purpose, being popups rather than chords.
-            self.pending_find = None;
-            return UpdateEffect::Redraw;
-        }
-
-        if normal_mode && self.pending_mark.is_some() {
-            if let KeyCode::Char(ch) = key.code {
-                let request = self.pending_mark.take().expect("checked above");
-                return action_handlers::marks::execute_mark(self, request, ch);
-            }
-            self.pending_mark = None;
-            return UpdateEffect::Redraw;
-        }
-
-        if takes_pending && self.pending_replace {
-            self.pending_replace = false;
-            let mut encoded = [0u8; 4];
-            let text = match key.code {
-                KeyCode::Char(ch) => Some(&*ch.encode_utf8(&mut encoded)),
-                // Enter names a line ending and Tab a tab, so both replace a
-                // run with whitespace no printable key reaches. Always LF: a
-                // buffer holds LF whatever its file uses, and the CRLF a file
-                // arrived with is restored on save.
-                KeyCode::Enter => Some("\n"),
-                KeyCode::Tab => Some("\t"),
-                _ => None,
-            };
-            let Some(text) = text else {
-                return UpdateEffect::Redraw;
-            };
-            return action_handlers::with_action_group(self, |stoat| {
-                action_handlers::movement::execute_replace(stoat, text)
-            });
-        }
-
-        if takes_pending && self.pending_surround_add {
-            self.pending_surround_add = false;
-            match key.code {
-                KeyCode::Char(ch) => {
-                    return action_handlers::with_action_group(self, |stoat| {
-                        action_handlers::surround::execute_surround_add(stoat, ch)
-                    });
-                },
-                // Enter names a line ending, which is how a selection gets put
-                // on a line of its own. Always LF: a buffer holds LF whatever
-                // its file uses, and the CRLF a file arrived with is restored
-                // on save. Inserting one here leaves a stray carriage return in
-                // the text instead.
-                KeyCode::Enter => {
-                    return action_handlers::with_action_group(self, |stoat| {
-                        action_handlers::surround::execute_surround_add_pair(stoat, "\n", "\n")
-                    });
-                },
-                // Cancelling costs the one press and nothing else, as it does
-                // for every chord below.
-                _ => return UpdateEffect::Redraw,
-            }
-        }
-
-        if takes_pending && self.pending_register_select {
-            if let KeyCode::Char(ch) = key.code {
-                self.pending_register_select = false;
-                action_handlers::yank::execute_select_register(self, ch);
-                return UpdateEffect::Redraw;
-            }
-            self.pending_register_select = false;
-            return UpdateEffect::Redraw;
-        }
-
-        if takes_pending && self.pending_surround_replace != SurroundReplaceStage::Idle {
-            if let KeyCode::Char(ch) = key.code {
-                let stage = self.pending_surround_replace;
-                self.pending_surround_replace = SurroundReplaceStage::Idle;
-                match stage {
-                    SurroundReplaceStage::AwaitFrom => {
-                        self.pending_surround_replace = SurroundReplaceStage::AwaitTo(ch);
-                        return UpdateEffect::Redraw;
-                    },
-                    SurroundReplaceStage::AwaitTo(from) => {
-                        return action_handlers::with_action_group(self, |stoat| {
-                            action_handlers::surround::execute_surround_replace(stoat, from, ch)
-                        });
-                    },
-                    SurroundReplaceStage::Idle => unreachable!(),
-                }
-            }
-            self.pending_surround_replace = SurroundReplaceStage::Idle;
-            return UpdateEffect::Redraw;
-        }
-
-        if takes_pending && self.pending_surround_delete {
-            if let KeyCode::Char(ch) = key.code {
-                self.pending_surround_delete = false;
-                return action_handlers::with_action_group(self, |stoat| {
-                    action_handlers::surround::execute_surround_delete(stoat, ch)
-                });
-            }
-            self.pending_surround_delete = false;
-            return UpdateEffect::Redraw;
-        }
-
-        if takes_pending && self.pending_textobject_select.is_some() {
-            if let KeyCode::Char(ch) = key.code {
-                let (mode, count) = self.pending_textobject_select.expect("checked above");
-                self.pending_textobject_select = None;
-                return action_handlers::textobject::execute_select_textobject(
-                    self, mode, ch, count,
-                );
-            }
-            // Cancelling costs the one press and nothing else. A fall-through
-            // runs the key's own binding as well, which drops the chord and
-            // leaves select mode on the same Escape.
-            self.pending_textobject_select = None;
-            return UpdateEffect::Redraw;
-        }
-
-        if takes_pending && self.pending_goto_word.is_some() {
-            if let KeyCode::Char(ch) = key.code {
-                let labels = self.pending_goto_word.as_ref().expect("checked above");
-                match crate::goto_word::step_jump(labels, &self.pending_goto_word_input, ch) {
-                    crate::goto_word::JumpStep::Jump(range) => {
-                        self.pending_goto_word = None;
-                        self.pending_goto_word_input.clear();
-                        return match self.pending_goto_word_extend.take() {
-                            Some(primary) => action_handlers::movement::extend_to_word_range(
-                                self, primary, range,
-                            ),
-                            None => action_handlers::movement::jump_to_word_range(self, range),
-                        };
-                    },
-                    crate::goto_word::JumpStep::Continue => {
-                        self.pending_goto_word_input.push(ch);
-                        return UpdateEffect::Redraw;
-                    },
-                    crate::goto_word::JumpStep::Cancel => {
-                        self.pending_goto_word = None;
-                        self.pending_goto_word_extend = None;
-                        self.pending_goto_word_input.clear();
-                        return UpdateEffect::Redraw;
-                    },
-                }
-            }
-            // Consumed for the reason the textobject arm above gives.
-            self.pending_goto_word = None;
-            self.pending_goto_word_extend = None;
-            self.pending_goto_word_input.clear();
-            return UpdateEffect::Redraw;
-        }
-
-        // The guards above are read at the mode this press started in, which
-        // holds only while none of them changes it. They clear pending flags
-        // and nothing else today, and this is what says so if that stops being
-        // true.
-        debug_assert_eq!(
-            takes_pending,
-            matches!(self.focused_mode(), "normal" | "select"),
-            "a key guard changed the mode the guards after it were read at"
-        );
-
-        // The held review and walkthrough modes step by a count as normal mode
-        // does, but none of the chords above arm in them.
-        let count_active_mode =
-            takes_pending || matches!(self.focused_mode(), "review" | "walkthrough");
-        if count_active_mode
-            && self.pending_count.is_some()
-            && key.modifiers.is_empty()
-            && let KeyCode::Char(ch) = key.code
-            && ch.is_ascii_digit()
-        {
-            let digit = ch.to_digit(10).expect("ascii digit");
-            let new_count = self
-                .pending_count
-                .unwrap_or(0)
-                .saturating_mul(10)
-                .saturating_add(digit);
-            self.pending_count = Some(new_count);
-            return UpdateEffect::Redraw;
-        }
-
-        let Some((actions, captured_digit)) = self.keymap_lookup(&key, &mut lookup).clone() else {
-            if count_active_mode
-                && let KeyCode::Char(ch) = key.code
-                && ch.is_ascii_digit()
-                && key.modifiers.is_empty()
-            {
-                let digit = ch.to_digit(10).expect("ascii digit");
-                self.pending_count = Some(digit);
-                return UpdateEffect::Redraw;
-            }
-            return UpdateEffect::None;
-        };
-
-        self.run_bound_actions(&actions, captured_digit, matches!(key.code, KeyCode::Esc))
-    }
-
-    /// Run a binding's resolved actions, applying the mode switches, variable
-    /// sets, and dispatches it names, and report what the frame owes.
-    ///
-    /// `captured_digit` binds a `$num` argument when the winning key was the
-    /// digit placeholder. Pass `None` from a path with no placeholder to bind.
-    ///
-    /// Every input path that resolves a binding runs it through here, so a
-    /// wheel gesture and a key press share one set of chord semantics.
-    /// `dismisses_pinned` says the input that produced these actions was a
-    /// deliberate dismissal, which is Esc and nothing else here.
-    ///
-    /// A mode binds Esc to an action, so it never reaches the plain-key branch
-    /// while that mode is active, and a pinned card would survive the one key
-    /// meant to take it down. The caller knows which key it was; this does not.
-    pub fn run_bound_actions(
-        &mut self,
-        actions: &Arc<[ResolvedAction]>,
-        captured_digit: Option<f64>,
-        dismisses_pinned: bool,
-    ) -> UpdateEffect {
-        let mut effect = UpdateEffect::None;
-        let mut dispatched_action = false;
-        let mut dispatched_hover = false;
-        let mut dispatched_code_action = false;
-        let mut dispatched_rename_symbol = false;
-        let mut dispatched_symbol_picker = false;
-        // A dispatch that raises its own popup keeps it. An unchanged generation
-        // means every popup on screen predates the chord, which is what the
-        // post-dispatch clear below is for.
-        let hover_before = self.pending_hover.as_ref().map(|popup| popup.generation);
-        // The editing half of an insert-entry chord runs before the mode
-        // switch, so it has to know the switch follows and leave its undo
-        // group open for the session to adopt.
-        self.group_held_for_insert = actions.iter().any(|ra| {
-            ra.name == "SetMode"
-                && ra
-                    .args
-                    .first()
-                    .and_then(keymap_state::arg_as_str)
-                    .is_some_and(|mode| mode.as_str() == "insert")
-        });
-        // A pinned mode outlives every binding that rides a mode switch on top
-        // of real work, so that switch is dropped and the chord's keys repeat.
-        // A binding that switches and nothing else -- Escape -- is the release,
-        // so its switch runs.
-        let holds_mode = self.focused_editor_pinned()
-            && !actions
-                .iter()
-                .all(|ra| ra.name == "SetMode" || ra.name == "SetVar");
-        let mut entered_primary = false;
-        for ra in actions.iter() {
-            if ra.name == "SetMode" {
-                if holds_mode {
-                    continue;
-                }
-                if let Some(mode_name) = ra.args.first().and_then(keymap_state::arg_as_str) {
-                    entered_primary |= PRIMARY_MODES.contains(&mode_name.as_str());
-                    self.transition_mode(mode_name);
-                    effect = UpdateEffect::Redraw;
-                }
-                continue;
-            }
-            if ra.name == "SetVar" {
-                self.set_user_var(ra);
-                effect = UpdateEffect::Redraw;
-                continue;
-            }
-            if ra.name == "Hover" {
-                dispatched_hover = true;
-            }
-            if ra.name == "CodeAction" {
-                dispatched_code_action = true;
-            }
-            if ra.name == "RenameSymbol" {
-                dispatched_rename_symbol = true;
-            }
-            if ra.name == "OpenSymbolPicker" {
-                dispatched_symbol_picker = true;
-            }
-            if let Some(action) = keymap::resolve_action(&ra.name, &ra.args, captured_digit) {
-                dispatched_action = true;
-                let e = action_handlers::dispatch(self, &*action);
-                match e {
-                    UpdateEffect::Quit => return UpdateEffect::Quit,
-                    UpdateEffect::Redraw => effect = UpdateEffect::Redraw,
-                    UpdateEffect::None => {},
-                }
-            }
-        }
-        // The chord is over, so a later dispatch from anywhere else seals its
-        // own group again.
-        self.group_held_for_insert = false;
-        // A deliberate dismissal takes the popup down whatever the binding did.
-        // It cannot ride the action-dependent clear below, because a mode binds
-        // Esc to a mode switch, which returns before anything counts as
-        // dispatched.
-        if dismisses_pinned {
-            self.pending_hover = None;
-            self.pending_hover_request.clear();
-        }
-        // A switch into a primary mode ends the command a count prefixed, as
-        // an action does. A chord mode keeps the count, because the key after
-        // it still completes the command.
-        if entered_primary {
-            self.pending_count = None;
-        }
-        if dispatched_action {
-            self.pending_count = None;
-            if !dispatched_hover {
-                let popup = self.pending_hover.as_ref();
-                let stale = popup.map(|popup| popup.generation) == hover_before;
-                // A pinned card outlives an action the same way it outlives a
-                // key press. The tour, not the last thing dispatched, decides
-                // when it goes.
-                if stale && !popup.is_some_and(|popup| popup.pinned) {
-                    self.pending_hover = None;
-                }
-                self.pending_hover_request.clear();
-            }
-            if !dispatched_code_action {
-                self.pending_code_action_picker = None;
-                self.pending_code_action_request.clear();
-            }
-            if !dispatched_rename_symbol {
-                self.pending_prepare_rename.clear();
-            }
-            if !dispatched_symbol_picker {
-                self.pending_symbol_picker = None;
-                self.pending_symbol_picker_request.clear();
-            }
-        }
-        effect
     }
 
     /// The terminal or agent session that takes raw keystrokes, if any.
@@ -7239,7 +5242,7 @@ impl Stoat {
     /// names the mode alone, such as normal-mode Escape, is an editor key that
     /// a terminal at rest also matches. A printable key is never looked up, so
     /// typing derives no keymap state.
-    fn passthrough_binding(&self, key: &KeyEvent) -> Option<BoundActions> {
+    pub(crate) fn passthrough_binding(&self, key: &KeyEvent) -> Option<BoundActions> {
         if is_printable_key(key) {
             return None;
         }
@@ -7252,60 +5255,13 @@ impl Stoat {
             .lookup_scoped(&StoatKeymapState::from_stoat(self), key, "pane", pane)
     }
 
-    /// Encode `key` the way xterm does and send it to the PTY of `agent_id`.
-    ///
-    /// Every key that reaches here is sent, Escape included. A key with no
-    /// encoding is swallowed. A key that a pane-scoped binding takes never
-    /// reaches here. See [`Self::passthrough_binding`].
-    ///
-    /// The cursor keys follow the child's own application cursor mode, and every
-    /// key the kitty keyboard flags the child pushed, both read from its screen,
-    /// the way a paste follows its bracketed-paste mode.
-    ///
-    /// The view returns to the live screen first, so the key lands in sight.
-    fn route_key_to_term(&mut self, agent_id: TermId, key: KeyEvent) -> UpdateEffect {
-        mouse::clear_term_selection(self, agent_id);
-        let effect = self.show_term_live_screen(agent_id);
-        let Some((app_cursor, keyboard)) = self
-            .active_workspace()
-            .terms
-            .get(agent_id)
-            .map(|session| (session.term.app_cursor(), session.term.keyboard_modes()))
-        else {
-            return effect;
-        };
-
-        if let Some(bytes) = term_keys::encode(&key, app_cursor, keyboard) {
-            self.write_to_term(agent_id, &bytes);
-        }
-        effect
-    }
-
-    /// Encode a paste of `text` and send it to the terminal's PTY.
-    ///
-    /// Returns [`UpdateEffect::Redraw`] only when the view comes back from
-    /// history. Nothing else on screen changes until the child echoes the text
-    /// back, and that read is what asks for the repaint.
-    fn route_paste_to_term(&mut self, term_id: TermId, text: &str) -> UpdateEffect {
-        mouse::clear_term_selection(self, term_id);
-        let effect = self.show_term_live_screen(term_id);
-        let bracketed = self
-            .active_workspace()
-            .terms
-            .get(term_id)
-            .is_some_and(|session| session.term.bracketed_paste());
-
-        self.write_to_term(term_id, &encode_paste_to_pty(text, bracketed));
-        effect
-    }
-
     /// Return the terminal's view to the live screen, so input sent to the
     /// child lands in sight.
     ///
     /// Answers [`UpdateEffect::Redraw`] when the view was back in history,
     /// because the jump shows before the child echoes anything, and a key the
     /// child does not echo asks for no repaint at all.
-    fn show_term_live_screen(&mut self, term_id: TermId) -> UpdateEffect {
+    pub(crate) fn show_term_live_screen(&mut self, term_id: TermId) -> UpdateEffect {
         let moved = self
             .active_workspace_mut()
             .terms
@@ -7449,57 +5405,6 @@ impl Stoat {
         Some((input.editor_id, input.buffer_id))
     }
 
-    /// Insert a bracketed paste's text wherever typing would land, as one edit.
-    ///
-    /// The characters arrive as text and never as keys, so a paste in normal
-    /// mode inserts rather than running what it spells. It also leaves the mode
-    /// alone, which is what bracketed paste means: the reader asked for these
-    /// characters in the buffer, not for a mode change.
-    ///
-    /// One [`Self::editor_insert`] covers the pane's buffer and every modal's
-    /// input alike, since [`Self::focused_editor_ids`] already resolves to
-    /// whichever of them typing would reach.
-    ///
-    /// Line endings are normalized because a terminal forwards whatever the
-    /// clipboard held, and a buffer holds LF.
-    ///
-    /// Into a modal's input they then collapse to spaces, since those are drawn
-    /// as a single row and a break would leave the cursor on a row that is
-    /// never painted. Every character still arrives, which is what a reader
-    /// pasting a wrapped path or a wrapped query wants.
-    fn handle_paste(&mut self, text: &str) -> UpdateEffect {
-        if text.is_empty() {
-            return UpdateEffect::None;
-        }
-
-        // Asked before the editor resolve, which answers `None` for a focused
-        // terminal and would drop the paste. Keystrokes in the same focus state
-        // route through this, and paste has no reason to differ. Its overlay
-        // precedence is also what keeps a modal's paste in the modal.
-        if let Some(term_id) = self.term_input_target() {
-            return self.route_paste_to_term(term_id, text);
-        }
-
-        let Some((editor_id, buffer_id)) = self.focused_editor_ids() else {
-            return UpdateEffect::None;
-        };
-
-        let mut normalized = match text.contains('\r') {
-            true => text.replace("\r\n", "\n").replace('\r', "\n"),
-            false => text.to_owned(),
-        };
-        if self.active_modal_input().is_some() {
-            normalized = normalized.replace('\n', " ");
-        }
-
-        let opened = self.begin_paste_undo_group();
-        self.editor_insert(editor_id, buffer_id, &normalized);
-        if opened {
-            self.seal_focused_undo_group();
-        }
-        UpdateEffect::Redraw
-    }
-
     pub fn focused_editor_ids(&self) -> Option<(EditorId, BufferId)> {
         let ws = self.active_workspace();
 
@@ -7561,129 +5466,6 @@ impl Stoat {
         ws.editors.get(pane_editor)?.cursor_screen_cell
     }
 
-    fn handle_insert_key(&mut self, key: KeyEvent) -> Option<UpdateEffect> {
-        let (editor_id, buffer_id) = self.focused_editor_ids()?;
-
-        if self.pending_insert_register {
-            self.pending_insert_register = false;
-            if let KeyCode::Char(ch) = key.code
-                && let Some(fragments) = action_handlers::yank::read_register_fragments(
-                    self,
-                    action_handlers::yank::register_for_char(ch),
-                )
-            {
-                self.editor_insert_register(editor_id, buffer_id, &fragments);
-            }
-            return Some(UpdateEffect::Redraw);
-        }
-
-        if self.pending_completion.is_some()
-            && let Some(effect) = self.handle_completion_key(&key)
-        {
-            return Some(effect);
-        }
-
-        match key.code {
-            KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
-                self.editor_delete_word_backward(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
-                self.editor_kill_to_line_start(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Char('k') if key.modifiers == KeyModifiers::CONTROL => {
-                self.editor_kill_to_line_end(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Char('d') if key.modifiers == KeyModifiers::ALT => {
-                self.editor_delete_word_forward(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Char('h') if key.modifiers == KeyModifiers::CONTROL => {
-                self.editor_backspace(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Char('d') if key.modifiers == KeyModifiers::CONTROL => {
-                self.editor_delete(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => {
-                self.editor_insert_newline(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Char(ch)
-                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
-            {
-                self.editor_insert_char(editor_id, buffer_id, ch);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Backspace if key.modifiers == KeyModifiers::ALT => {
-                self.editor_delete_word_backward(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Backspace => {
-                self.editor_backspace(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Delete if key.modifiers == KeyModifiers::ALT => {
-                self.editor_delete_word_forward(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Delete => {
-                self.editor_delete(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Enter
-                if key.modifiers.contains(KeyModifiers::SHIFT)
-                    || key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                self.editor_insert(editor_id, buffer_id, "\n");
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Enter if key.modifiers.is_empty() => {
-                self.editor_insert_newline(editor_id, buffer_id);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Left => {
-                action_handlers::dispatch(self, &stoat_action::MoveLeft);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Right => {
-                action_handlers::dispatch(self, &stoat_action::MoveRight);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Up => {
-                action_handlers::dispatch(self, &stoat_action::MoveUp);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Down => {
-                action_handlers::dispatch(self, &stoat_action::MoveDown);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::Home => {
-                action_handlers::dispatch(self, &stoat_action::GotoLineStart);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::End => {
-                // Not the GotoLineEnd action, which lands on the last character
-                // for a block cursor to sit on. A caret about to type belongs
-                // past it.
-                action_handlers::movement::goto_line_end_newline(self, false);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::PageUp => {
-                action_handlers::dispatch(self, &stoat_action::PageUp);
-                Some(UpdateEffect::Redraw)
-            },
-            KeyCode::PageDown => {
-                action_handlers::dispatch(self, &stoat_action::PageDown);
-                Some(UpdateEffect::Redraw)
-            },
-            _ => None,
-        }
-    }
-
     /// Handles a key while the completion popup is open.
     ///
     /// The keys follow the Helix completion menu. Tab, Down, and Ctrl-n select
@@ -7709,7 +5491,7 @@ impl Stoat {
     /// key selects, and Enter reads the selection that the typed keys before
     /// it left. If the narrow leaves no rows, the popup closes and the key
     /// does its normal work.
-    fn handle_completion_key(&mut self, key: &KeyEvent) -> Option<UpdateEffect> {
+    pub(crate) fn handle_completion_key(&mut self, key: &KeyEvent) -> Option<UpdateEffect> {
         let step: fn(&mut crate::completion::CompletionPopup) = match (key.code, key.modifiers) {
             (KeyCode::Tab | KeyCode::Down, KeyModifiers::NONE)
             | (KeyCode::Char('n'), KeyModifiers::CONTROL) => |popup| popup.select_next(1),
@@ -8010,7 +5792,7 @@ impl Stoat {
 
     /// Release every view and changes view stack of the active workspace that
     /// a reload holds, since the reader acted and the view follows them again.
-    fn drop_view_holds(&mut self) {
+    pub(crate) fn drop_view_holds(&mut self) {
         let ws = self.active_workspace_mut();
         for (_, editor) in ws.editors.iter_mut() {
             editor.view_hold = None;
@@ -8037,7 +5819,12 @@ impl Stoat {
     ///
     /// `workspace`, `focus`, and `pane` are the active workspace, its focus
     /// target, and its focused split pane, all read before the event.
-    fn rest_left_pane(&mut self, workspace: WorkspaceId, focus: FocusTarget, pane: PaneId) {
+    pub(crate) fn rest_left_pane(
+        &mut self,
+        workspace: WorkspaceId,
+        focus: FocusTarget,
+        pane: PaneId,
+    ) {
         if self.active_workspace == workspace {
             let ws = self.active_workspace();
             if ws.focus == focus && (focus != FocusTarget::SplitPane || ws.panes.focus() == pane) {
@@ -8153,7 +5940,7 @@ impl Stoat {
     /// per cursor, so outside an insert session those records would undo one at
     /// a time. Inside one, the session's own group already covers them and
     /// opening another would split the session in two.
-    fn begin_paste_undo_group(&mut self) -> bool {
+    pub(crate) fn begin_paste_undo_group(&mut self) -> bool {
         let Some((buffer_id, before)) = self.focused_undo_snapshot() else {
             return false;
         };
@@ -8166,7 +5953,7 @@ impl Stoat {
     /// Seal the focused buffer's open undo group, capturing the selections to
     /// restore on redo. A group that took no edits was never materialized, so
     /// sealing one leaves no step behind.
-    fn seal_focused_undo_group(&mut self) {
+    pub(crate) fn seal_focused_undo_group(&mut self) {
         let Some((buffer_id, after)) = self.focused_undo_snapshot() else {
             return;
         };
@@ -8184,7 +5971,7 @@ impl Stoat {
     }
 
     /// Step each selection's head back one grapheme, undoing the reach
-    /// [`action_handlers::movement::append_mode`] added so leaving the insert
+    /// `append_mode` added so leaving the insert
     /// lands on the last typed character rather than one cell past it.
     ///
     /// The anchor stays put, so what was selected before `a` comes back rather
@@ -8315,7 +6102,7 @@ impl Stoat {
     /// Apply a `SetVar(name, value)` action to [`Self::user_vars`].
     ///
     /// An action that [`keymap_state::user_var`] refuses warns and is dropped.
-    fn set_user_var(&mut self, action: &ResolvedAction) {
+    pub(crate) fn set_user_var(&mut self, action: &ResolvedAction) {
         match keymap_state::user_var(action) {
             Ok((name, value)) => {
                 self.user_vars.insert(name, value);
@@ -8388,7 +6175,12 @@ impl Stoat {
     /// Typing is the only thing that pairs. A paste and an accepted completion
     /// both reach [`Self::editor_insert`] directly, and neither is a reader
     /// reaching for a bracket.
-    fn editor_insert_char(&mut self, editor_id: EditorId, buffer_id: BufferId, ch: char) {
+    pub(crate) fn editor_insert_char(
+        &mut self,
+        editor_id: EditorId,
+        buffer_id: BufferId,
+        ch: char,
+    ) {
         let mut encoded = [0u8; 4];
         let text = ch.encode_utf8(&mut encoded);
 
@@ -9044,7 +6836,7 @@ impl Stoat {
         }
     }
 
-    fn editor_backspace(&mut self, editor_id: EditorId, buffer_id: BufferId) {
+    pub(crate) fn editor_backspace(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         let indent_width = self.buffer_indent_style(buffer_id).indent_width(TAB_WIDTH);
         let pairs = self.auto_pairs_for(buffer_id);
         self.editor_delete_ranges(editor_id, buffer_id, move |rope, cursor| {
@@ -9052,31 +6844,31 @@ impl Stoat {
         });
     }
 
-    fn editor_delete_word_backward(&mut self, editor_id: EditorId, buffer_id: BufferId) {
+    pub(crate) fn editor_delete_word_backward(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         self.editor_delete_ranges(editor_id, buffer_id, |rope, cursor| {
             (stoat_text::prev_word_start(rope, cursor), cursor)
         });
     }
 
-    fn editor_delete(&mut self, editor_id: EditorId, buffer_id: BufferId) {
+    pub(crate) fn editor_delete(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         self.editor_delete_ranges(editor_id, buffer_id, |rope, cursor| {
             (cursor, rope.next_grapheme_boundary(cursor))
         });
     }
 
-    fn editor_delete_word_forward(&mut self, editor_id: EditorId, buffer_id: BufferId) {
+    pub(crate) fn editor_delete_word_forward(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         self.editor_delete_ranges(editor_id, buffer_id, |rope, cursor| {
             (cursor, stoat_text::next_word_end(rope, cursor))
         });
     }
 
-    fn editor_kill_to_line_start(&mut self, editor_id: EditorId, buffer_id: BufferId) {
+    pub(crate) fn editor_kill_to_line_start(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         self.editor_delete_ranges(editor_id, buffer_id, |rope, cursor| {
             (kill_to_line_start_target(rope, cursor), cursor)
         });
     }
 
-    fn editor_kill_to_line_end(&mut self, editor_id: EditorId, buffer_id: BufferId) {
+    pub(crate) fn editor_kill_to_line_end(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         self.editor_delete_ranges(editor_id, buffer_id, |rope, cursor| {
             let row = rope.offset_to_point(cursor).row;
             let line_end = rope.point_to_offset(stoat_text::Point::new(row, rope.line_len(row)));
@@ -9094,7 +6886,7 @@ impl Stoat {
     /// multi-cursor yank recorded what each cursor took, so each fragment goes
     /// back to the cursor in its position. Cursors past the fragment count
     /// repeat the last, which is what pasting the same register does.
-    fn editor_insert_register(
+    pub(crate) fn editor_insert_register(
         &mut self,
         editor_id: EditorId,
         buffer_id: BufferId,
@@ -9131,7 +6923,7 @@ impl Stoat {
         self.editor_insert_each(editor_id, buffer_id, insertions);
     }
 
-    fn editor_insert_newline(&mut self, editor_id: EditorId, buffer_id: BufferId) {
+    pub(crate) fn editor_insert_newline(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         let cursors = self.editor_cursor_offsets(editor_id);
 
         let breaks = {
@@ -9365,299 +7157,6 @@ impl Stoat {
         UpdateEffect::Redraw
     }
 
-    /// Open the files an owned shell or agent asked for, in the workspace whose
-    /// session matches the request's `uid`, and register waiters so closing
-    /// those buffers or their panes unblocks the caller.
-    ///
-    /// Switches the active workspace to the owning session so the files land
-    /// beside the caller. A switch closes the modals of the workspace it leaves
-    /// and saves that workspace first. A request that waits parks a clone of
-    /// its sender on each opened buffer through [`Workspace::hold_buffer`]. A
-    /// buffer that is already held gains a second waiter. A file that reads on
-    /// the blocking pool parks the sender on that read, which hands it to the
-    /// buffer the read installs as. The request's `done` then answers whether
-    /// anything is held, so a caller never waits on files that did not open.
-    /// Returns [`UpdateEffect::None`] when no live workspace owns the session
-    /// or the request names no file.
-    ///
-    /// An [`AgentControl::ClientGone`] drops the waiters and the view watcher
-    /// of a connection that went away, and leaves the active workspace as it
-    /// is.
-    ///
-    /// An [`AgentControl::Goto`] switches to the owning session the same way,
-    /// then shows its file with the range selected, as
-    /// [`crate::agent_goto::goto`] describes.
-    ///
-    /// An [`AgentControl::Act`] runs its action as a key bound to the text
-    /// runs it, through [`Self::run_bound_actions`]. It returns that run's
-    /// effect, raised to a redraw at least, because a request for another
-    /// session switches the active workspace. An action that
-    /// [`keymap_state::parse_bound_action`] refuses replies its reason and
-    /// changes nothing, not even the active workspace.
-    ///
-    /// An [`AgentControl::Keys`] sends each key through [`Self::update`], the
-    /// path of a key from the terminal, and replies with the count of keys
-    /// sent. It returns the merged effect of those keys, raised to a redraw at
-    /// least for the same reason as an act.
-    ///
-    /// An [`AgentControl::Watch`] registers a view watcher and sends it the
-    /// session's `focus` and `selection` reports at once. After each turn that
-    /// redraws, the run loop sends the reports again to each watcher whose
-    /// view changed. A watch for a session that no workspace holds replies an
-    /// error and registers nothing.
-    pub fn handle_agent_control(&mut self, ctl: AgentControl) -> UpdateEffect {
-        match ctl {
-            AgentControl::Open {
-                uid,
-                client,
-                term,
-                paths,
-                split,
-                hold,
-                done,
-            } => {
-                let Some(ws_id) = self
-                    .workspaces
-                    .iter()
-                    .find(|(_, ws)| ws.uid == uid)
-                    .map(|(id, _)| id)
-                else {
-                    let _ = done.send(false);
-                    return UpdateEffect::None;
-                };
-                self.enter_agent_workspace(ws_id);
-
-                let executor = self.executor.clone();
-                let target = {
-                    let ws = self.active_workspace_mut();
-                    match term.and_then(|token| Self::terminal_pane_for_token(ws, token)) {
-                        Some((pane, term_id)) => {
-                            // The reverse of the record `open_terminal_pane`
-                            // makes, so the shell stays reachable behind the
-                            // buffer now covering it.
-                            ws.panes.pane_mut(pane).prev_view = Some(View::Terminal(term_id));
-                            ws.panes.set_focus(pane);
-                            ws.focus = FocusTarget::SplitPane;
-                            pane
-                        },
-                        None if split => {
-                            let pane = ws.panes.split(crate::pane::Axis::Vertical);
-                            // The split copies the focused view, and an open
-                            // that fails or reads on the pool keeps that copy in
-                            // a second pane.
-                            let scratch = view_lifecycle::scratch_editor_view(ws, executor.clone());
-                            ws.panes.pane_mut(pane).view = scratch;
-                            ws.focus = FocusTarget::SplitPane;
-                            pane
-                        },
-                        None => crate::agent_goto::target_pane(ws, executor.clone()),
-                    }
-                };
-
-                let Some((first, rest)) = paths.split_first() else {
-                    let _ = done.send(false);
-                    return UpdateEffect::None;
-                };
-                let mut opens = vec![(
-                    first,
-                    crate::buffer_lifecycle::open_file_in_pane(
-                        self,
-                        target,
-                        first,
-                        OpenOrigin::Named,
-                    ),
-                )];
-                for path in rest {
-                    let next = {
-                        let ws = self.active_workspace_mut();
-                        let next = ws.panes.split(crate::pane::Axis::Vertical);
-                        // The split copies the focused view, and an open that
-                        // fails or reads on the pool keeps that copy in a second
-                        // pane.
-                        let scratch = view_lifecycle::scratch_editor_view(ws, executor.clone());
-                        ws.panes.pane_mut(next).view = scratch;
-                        next
-                    };
-                    opens.push((
-                        path,
-                        crate::buffer_lifecycle::open_file_in_pane(
-                            self,
-                            next,
-                            path,
-                            OpenOrigin::Named,
-                        ),
-                    ));
-                }
-
-                // The original sender drops with the match, so the clones on
-                // the buffers and on the reads still on the pool are the only
-                // ones. The command returns when the last buffer leaves the
-                // editor.
-                let held = match hold {
-                    Some(hold) => {
-                        let label = match term {
-                            Some(token) => self
-                                .active_workspace()
-                                .terms
-                                .values()
-                                .find(|session| session.token == token)
-                                .and_then(|session| session.session.foreground_process_name())
-                                .unwrap_or_else(|| "shell".to_string()),
-                            None => "agent".to_string(),
-                        };
-                        let mut held = false;
-                        for (path, opened) in opens {
-                            let waiter = BridgeWaiter {
-                                client,
-                                label: label.clone(),
-                                done: hold.clone(),
-                            };
-                            held |= match opened {
-                                Some(id) => {
-                                    self.active_workspace_mut().hold_buffer(id, waiter);
-                                    true
-                                },
-                                None => {
-                                    crate::buffer_lifecycle::hold_pending_open(self, path, waiter)
-                                },
-                            };
-                        }
-                        held
-                    },
-                    None => false,
-                };
-                let _ = done.send(held);
-                UpdateEffect::Redraw
-            },
-            AgentControl::Goto {
-                uid,
-                path,
-                spec,
-                reply,
-            } => {
-                let Some(ws_id) = self
-                    .workspaces
-                    .iter()
-                    .find(|(_, ws)| ws.uid == uid)
-                    .map(|(id, _)| id)
-                else {
-                    let _ = reply.send(json!({ "error": "unknown session" }));
-                    return UpdateEffect::None;
-                };
-                self.enter_agent_workspace(ws_id);
-                let _ = reply.send(crate::agent_goto::goto(self, &path, spec));
-                UpdateEffect::Redraw
-            },
-            AgentControl::Act { uid, expr, reply } => {
-                let Some(ws_id) = self
-                    .workspaces
-                    .iter()
-                    .find(|(_, ws)| ws.uid == uid)
-                    .map(|(id, _)| id)
-                else {
-                    let _ = reply.send(json!({ "error": "unknown session" }));
-                    return UpdateEffect::None;
-                };
-                let action = match keymap_state::parse_bound_action(&expr) {
-                    Ok(action) => action,
-                    Err(reason) => {
-                        let _ = reply.send(json!({ "error": reason }));
-                        return UpdateEffect::None;
-                    },
-                };
-
-                self.enter_agent_workspace(ws_id);
-                let name = action.name.clone();
-                let effect = self.run_bound_actions(&Arc::from([action]), None, false);
-                let _ = reply.send(json!({ "reply": "act", "action": name }));
-                effect.merge(UpdateEffect::Redraw)
-            },
-            AgentControl::Keys { uid, steps, reply } => {
-                let Some(ws_id) = self
-                    .workspaces
-                    .iter()
-                    .find(|(_, ws)| ws.uid == uid)
-                    .map(|(id, _)| id)
-                else {
-                    let _ = reply.send(json!({ "error": "unknown session" }));
-                    return UpdateEffect::None;
-                };
-
-                self.enter_agent_workspace(ws_id);
-                let mut effect = UpdateEffect::None;
-                let mut count = 0;
-                for step in steps {
-                    if let InputStep::Key(key) = step {
-                        effect = effect.merge(self.update(Event::Key(key)));
-                        count += 1;
-                    }
-                }
-                let _ = reply.send(json!({ "reply": "keys", "count": count }));
-                effect.merge(UpdateEffect::Redraw)
-            },
-            AgentControl::Watch { uid, client, tx } => {
-                if !self.workspaces.iter().any(|(_, ws)| ws.uid == uid) {
-                    let _ = tx.send(json!({ "error": "unknown session" }));
-                    return UpdateEffect::None;
-                }
-                self.view_watchers.push(ViewWatcher {
-                    uid,
-                    client,
-                    tx,
-                    last: Value::Null,
-                });
-                self.notify_view_watchers();
-                UpdateEffect::None
-            },
-            AgentControl::ClientGone { uid, client } => {
-                self.view_watchers
-                    .retain(|watcher| (watcher.uid, watcher.client) != (uid, client));
-                let Some((id, ws)) = self.workspaces.iter_mut().find(|(_, ws)| ws.uid == uid)
-                else {
-                    return UpdateEffect::None;
-                };
-                ws.drop_client_waiters(client);
-                crate::buffer_lifecycle::drop_pending_waiters(self, id, client);
-                UpdateEffect::Redraw
-            },
-            AgentControl::Query {
-                uid,
-                request,
-                reply,
-            } => {
-                crate::agent_ipc::answer_agent_query(self, uid, request, reply);
-                UpdateEffect::None
-            },
-        }
-    }
-
-    /// Close the active workspace's modals, save it, and switch to `ws_id`, for
-    /// an agent request that opens files there.
-    ///
-    /// A modal input owns an editor and a buffer under keys of the workspace it
-    /// opened in, and those keys repeat across workspaces. Left open over
-    /// another workspace, the modal types into the editor there under the same
-    /// key, and its close disposes that editor. Hover state and a drag in
-    /// progress belong to the workspace left, so they go too.
-    ///
-    /// A request for the active workspace changes nothing.
-    fn enter_agent_workspace(&mut self, ws_id: WorkspaceId) {
-        if ws_id == self.active_workspace {
-            return;
-        }
-
-        while active_modal(self).is_some() {
-            action_handlers::close_topmost_modal(self);
-        }
-        self.pending_hover = None;
-        self.pending_hover_request.clear();
-        self.editor_drag = None;
-        self.terminal_drag = None;
-
-        self.save_workspace(self.active_workspace);
-        action_handlers::workspace::switch_active_workspace(self, ws_id);
-    }
-
     /// Send each view watcher the `focus` and `selection` reports of its
     /// session when they differ from the view it got last.
     ///
@@ -9684,7 +7183,7 @@ impl Stoat {
     ///
     /// `None` when no session carries the token, or when the one that does
     /// shows only in a dock, which holds no buffer to open into.
-    fn terminal_pane_for_token(ws: &Workspace, token: u64) -> Option<(PaneId, TermId)> {
+    pub(crate) fn terminal_pane_for_token(ws: &Workspace, token: u64) -> Option<(PaneId, TermId)> {
         let term_id = ws
             .terms
             .iter()
@@ -9736,308 +7235,11 @@ impl Stoat {
         Ok(())
     }
 
-    /// Handle each notification that a PTY reader queued, as the run loop
-    /// does, and answer whether there was one.
-    ///
-    /// A test drives the readers through its scheduler rather than through
-    /// the run loop, so it collects their notifications here.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn handle_queued_pty(&mut self) -> bool {
-        let mut handled = false;
-        while let Ok(notif) = self.pty_rx.try_recv() {
-            self.handle_pty_notification(notif);
-            handled = true;
-        }
-        handled
-    }
-
-    pub fn handle_pty_notification(&mut self, notif: PtyNotification) -> UpdateEffect {
-        match notif {
-            PtyNotification::SshOutput { data } => ssh::forward_output(self, data),
-            PtyNotification::SshExited { exit_status } => ssh::finish(self, exit_status),
-            PtyNotification::CmdOutput { workspace, .. }
-            | PtyNotification::CmdExited { workspace, .. }
-            | PtyNotification::TermOutput { workspace, .. }
-            | PtyNotification::TermExited { workspace, .. } => {
-                let on_screen = workspace == self.active_workspace;
-                self.in_workspace(workspace, |stoat| {
-                    stoat.handle_session_notification(notif, on_screen)
-                })
-                .unwrap_or(UpdateEffect::None)
-            },
-        }
-    }
-
-    /// Apply a run or terminal notification to the active workspace.
-    ///
-    /// [`Self::handle_pty_notification`] calls this inside [`Self::in_workspace`],
-    /// so the active workspace is the one that owns the session.
-    ///
-    /// Only an owner on screen marks the frame dirty, asks for a redraw, or
-    /// leaves insert mode after its terminal pane closes. An owner in the
-    /// background keeps its state current, and a switch to it repaints.
-    ///
-    /// A step of a config command's Cmd that exits 0 with a step after it
-    /// starts the steps after it, as [`action_handlers::run::run_steps`] runs
-    /// them. Any other exit ends the Cmd.
-    fn handle_session_notification(
-        &mut self,
-        notif: PtyNotification,
-        on_screen: bool,
-    ) -> UpdateEffect {
-        let clipboard_host = self.clipboard_host.clone();
-        let env_host = self.env_host.clone();
-        let executor = self.executor.clone();
-        let palette_cmd = self.run_block_cmd();
-        let ws = self.active_workspace_mut();
-        match notif {
-            PtyNotification::CmdOutput {
-                cmd: id, run, data, ..
-            } => {
-                let Workspace { runs, cmds, .. } = ws;
-                // Output of an earlier run of the Cmd never lands in a later
-                // run's grid.
-                let Some(cmd) = cmds.get_mut(id).filter(|cmd| cmd.run_count == run) else {
-                    return UpdateEffect::None;
-                };
-                cmd.feed(&data);
-                for text in cmd.grid.clipboard_writes.drain(..) {
-                    crate::host::clipboard_copy(
-                        clipboard_host.as_ref(),
-                        env_host.as_ref(),
-                        ClipboardKind::System,
-                        &text,
-                    );
-                }
-                if cmd.grid.alt_screen_detected {
-                    cmd.grid.alt_screen_detected = false;
-                    action_handlers::run::hand_off(self, id);
-                    return if on_screen {
-                        UpdateEffect::Redraw
-                    } else {
-                        UpdateEffect::None
-                    };
-                }
-                let in_jobs = cmd.in_jobs;
-                if palette_cmd == Some(id) {
-                    if on_screen {
-                        self.pty_dirty = true;
-                    }
-                    return UpdateEffect::None;
-                }
-                let Some((run_id, run_state)) =
-                    runs.iter_mut().find(|(_, run)| run.blocks.contains(&id))
-                else {
-                    if on_screen && in_jobs {
-                        self.pty_dirty = true;
-                    }
-                    return UpdateEffect::None;
-                };
-                run_state.trim_blocks(cmds);
-                // The Cmd still feeds while hidden, but a hidden one drives no
-                // repaint. Revealing it repaints on the toggle's own dispatch.
-                // A Job repaints even when no visible pane shows its stack,
-                // because the Job Tray carries it.
-                if on_screen && (in_jobs || Self::run_visible(ws, run_id)) {
-                    self.pty_dirty = true;
-                }
-                UpdateEffect::None
-            },
-            PtyNotification::CmdExited {
-                cmd: id,
-                run,
-                exit_status,
-                ..
-            } => {
-                let now = executor.now();
-                let Some(cmd) = ws.cmds.get_mut(id).filter(|cmd| cmd.run_count == run) else {
-                    return UpdateEffect::None;
-                };
-                if !cmd.finished && exit_status == Some(0) && cmd.step + 1 < cmd.steps.len() {
-                    cmd.exit_status = exit_status;
-                    cmd.process = None;
-                    cmd.step += 1;
-                    let effect = action_handlers::run::run_steps(self, id, on_screen);
-                    return match on_screen {
-                        true => effect.merge(UpdateEffect::Redraw),
-                        false => effect,
-                    };
-                }
-                if !cmd.finished {
-                    cmd.finished = true;
-                    cmd.exit_status = exit_status;
-                    cmd.ended = Some(now);
-                    cmd.process = None;
-                    let runtime_ms = cmd
-                        .started
-                        .map(|started| now.saturating_duration_since(started).as_millis());
-                    tracing::info!(
-                        target: "stoat::run",
-                        command = %cmd.command,
-                        exit = ?exit_status,
-                        ?runtime_ms,
-                        "run finished"
-                    );
-                }
-                if on_screen {
-                    UpdateEffect::Redraw
-                } else {
-                    UpdateEffect::None
-                }
-            },
-            PtyNotification::TermOutput { agent_id, data, .. } => {
-                // Computed before the feed so the later self.write_to_term does
-                // not collide with a borrow of ws. A hidden term still feeds but
-                // drives no repaint until a surface reveals it.
-                let visible = Self::term_visible(ws, agent_id);
-                let Some(agent) = ws.terms.get_mut(agent_id) else {
-                    return UpdateEffect::None;
-                };
-                let replies = agent.term.feed(&data);
-                let clipboard_writes = agent.term.take_clipboard_writes();
-                let retitled = agent.term.take_retitled();
-                if !replies.is_empty() {
-                    self.write_to_term(agent_id, &replies);
-                }
-                for text in clipboard_writes {
-                    crate::host::clipboard_copy(
-                        clipboard_host.as_ref(),
-                        env_host.as_ref(),
-                        ClipboardKind::System,
-                        &text,
-                    );
-                }
-                if on_screen && (visible || retitled) {
-                    self.pty_dirty = true;
-                }
-                UpdateEffect::None
-            },
-            PtyNotification::TermExited { term_id, .. } => {
-                tracing::info!(target: "stoat::terminal", ?term_id, "terminal exited");
-                if action_handlers::run::retire_handoff(self, term_id) {
-                    return if on_screen {
-                        UpdateEffect::Redraw
-                    } else {
-                        UpdateEffect::None
-                    };
-                }
-                let ws = self.active_workspace_mut();
-                let pane_ids = ws
-                    .panes
-                    .split_pane_ids()
-                    .into_iter()
-                    .filter(
-                        |&id| matches!(ws.panes.pane(id).view, View::Terminal(t) if t == term_id),
-                    )
-                    .collect::<Vec<_>>();
-                let dock_ids = ws
-                    .docks
-                    .iter()
-                    .filter_map(|(id, dock)| {
-                        matches!(dock.view, View::Terminal(t) if t == term_id).then_some(id)
-                    })
-                    .collect::<Vec<_>>();
-                // A pane in a parked tab names the session too, and it paints
-                // blank and swallows every key once its tab comes back unless it
-                // retires with the rest.
-                let mut parked = Vec::new();
-                for (tab, slot) in ws.tabs.iter().enumerate() {
-                    let Some(tree) = &slot.parked else {
-                        continue;
-                    };
-                    for id in tree.split_pane_ids() {
-                        if matches!(tree.pane(id).view, View::Terminal(t) if t == term_id) {
-                            parked.push((tab, id));
-                        }
-                    }
-                }
-
-                // With nothing showing the session as a terminal, what happens
-                // next turns on whether an agent view holds it, in any tab. An
-                // agent shares the reader and keeps its last frame after the
-                // shell dies, so its session has to outlive the exit, and its
-                // badge shows the exit. A session no view holds at all is a
-                // terminal hidden behind a buffer, which retires like any other.
-                // Its records go with it, since the Terminal action has nothing
-                // to return to once the shell is gone.
-                if pane_ids.is_empty() && dock_ids.is_empty() && parked.is_empty() {
-                    let agent_displayed = ws.pane_trees().any(|tree| {
-                        tree.split_panes()
-                            .any(|(_, pane)| matches!(pane.view, View::Agent(t) if t == term_id))
-                    }) || ws
-                        .docks
-                        .iter()
-                        .any(|(_, dock)| matches!(dock.view, View::Agent(t) if t == term_id));
-                    if agent_displayed {
-                        if let Some(agent) = &mut ws.agent {
-                            agent.mark_exited();
-                        }
-                        return if on_screen {
-                            UpdateEffect::Redraw
-                        } else {
-                            UpdateEffect::None
-                        };
-                    }
-
-                    ws.terms.remove(term_id);
-                    for tree in ws.pane_trees_mut() {
-                        for id in tree.split_pane_ids() {
-                            let names_exited = matches!(
-                                tree.pane(id).prev_view,
-                                Some(View::Terminal(t) | View::Agent(t)) if t == term_id,
-                            );
-                            if names_exited {
-                                tree.pane_mut(id).prev_view = None;
-                            }
-                        }
-                    }
-                    // Nothing on screen showed it, so nothing on screen changed.
-                    return UpdateEffect::None;
-                }
-
-                // Keys reach a terminal only when a split pane holds focus
-                // (see `term_input_target`), so a focused dock must not
-                // trigger the reset. Recorded before the loop closes
-                // or restores the pane, which reassigns focus.
-                let exited_held_focus = matches!(ws.focus, FocusTarget::SplitPane)
-                    && pane_ids.contains(&ws.panes.focus());
-
-                ws.terms.remove(term_id);
-                for dock_id in dock_ids {
-                    if let Some(dock) = ws.docks.get_mut(dock_id) {
-                        dock.view = View::Label("terminal exited".into());
-                    }
-                }
-                for (tab, pane) in parked {
-                    action_handlers::retire_parked_pane(ws, &executor, tab, pane);
-                }
-
-                for pane_id in pane_ids {
-                    if !action_handlers::close_pane_by_id(self, pane_id) {
-                        action_handlers::restore_pane_after_term_exit(self, pane_id);
-                    }
-                }
-
-                if !on_screen {
-                    return UpdateEffect::None;
-                }
-                if exited_held_focus && self.focused_mode() == "insert" {
-                    self.transition_mode("normal".to_string());
-                }
-                UpdateEffect::Redraw
-            },
-            // The ssh session belongs to no workspace, so the caller handles it.
-            PtyNotification::SshOutput { .. } | PtyNotification::SshExited { .. } => {
-                UpdateEffect::None
-            },
-        }
-    }
-
     /// Whether any visible surface shows run `run_id`.
     ///
     /// A split pane always counts as visible. A dock counts only when not hidden.
     /// Gates a run block's output-driven repaint.
-    fn run_visible(ws: &Workspace, run_id: RunId) -> bool {
+    pub(crate) fn run_visible(ws: &Workspace, run_id: RunId) -> bool {
         ws.panes
             .split_panes()
             .any(|(_, pane)| matches!(pane.view, View::Run(id) if id == run_id))
@@ -10052,7 +7254,7 @@ impl Stoat {
     ///
     /// A split pane always counts as visible. A dock counts only when not hidden. Gates
     /// a terminal's output-driven repaint.
-    fn term_visible(ws: &Workspace, term_id: TermId) -> bool {
+    pub(crate) fn term_visible(ws: &Workspace, term_id: TermId) -> bool {
         ws.panes.split_panes().any(
             |(_, pane)| matches!(pane.view, View::Agent(id) | View::Terminal(id) if id == term_id),
         ) || ws.docks.values().any(|dock| {
@@ -10126,7 +7328,7 @@ impl Stoat {
     /// Gated on [`Self::diff_warm_auto`] like the diff-cache warm, so the test
     /// harness never spawns git diff jobs unbidden. Production enables it at
     /// startup.
-    fn drive_diff_jobs(&mut self) {
+    pub(crate) fn drive_diff_jobs(&mut self) {
         if !self.diff_warm_auto {
             return;
         }
@@ -10237,46 +7439,6 @@ impl Stoat {
         painted
     }
 
-    /// Drive the background work whose results feed the next paint: parse-job
-    /// scheduling and the commit, review, LSP, and completion result pumps.
-    ///
-    /// Run from the event loop after input is handled and before the redraw,
-    /// keeping [`Self::render`] a pure paint. Tests that previously relied on
-    /// `render` to drive this call it directly.
-    ///
-    /// This drives the diff jobs before the pumps, so a pump reads the maps
-    /// that landed. It drives them again after the pumps, so a map that a pump
-    /// staled starts its job in the same frame. A landed stage stales its
-    /// buffer's map, and a write under `.git` stales every map. A diff open's
-    /// hunks land in the pumps too, and the second drive then starts the job
-    /// that brings their colors in the same frame.
-    pub fn drive_background(&mut self) {
-        crate::project_env::ensure_loaded(self);
-        crate::project_env::install_pending(self);
-        self.install_pending_workspace_restore();
-        self.start_background_restore();
-        action_handlers::review_walk::check_restored_walk(self);
-        crate::session_log::sync(self);
-        crate::diff_warm::ensure_diff_warm(self);
-        crate::diff_warm::install_finished(self);
-        crate::buffer_lifecycle::install_pending_opens(self);
-        action_handlers::sync_palette_picker(self);
-        action_handlers::run::sync_run_prompts(self);
-        action_handlers::sync_file_finder_preview(self);
-        action_handlers::search::sync_search_preview(self);
-        action_handlers::split_selection::sync_regex_preview(self);
-        self.drive_parse_jobs();
-        self.drive_diff_jobs();
-
-        action_handlers::run::pump_handoffs(self);
-        self.tick_cmds();
-        self.drive_pumps();
-        // Not gated on the pumps' progress. The `.git` refresh drain stales
-        // every map and still reports none.
-        self.drive_diff_jobs();
-        button_repeat::drain(self);
-    }
-
     /// Write the elapsed seconds of every running Cmd, and keep
     /// [`Self::cmd_tick`] armed while a running Cmd is on show.
     ///
@@ -10289,7 +7451,7 @@ impl Stoat {
     /// its time there alone. The timer fires at the soonest next whole second
     /// among the shown Cmds, so each second's count lands on the frame the
     /// wake starts.
-    fn tick_cmds(&mut self) {
+    pub(crate) fn tick_cmds(&mut self) {
         let now = self.executor.now();
         for ws in self.workspaces.values_mut() {
             for cmd in ws.cmds.values_mut() {
@@ -10337,104 +7499,6 @@ impl Stoat {
         self.cmd_tick = Some(self.spawn_woken(async move {
             timer.await;
         }));
-    }
-
-    /// Advance every asynchronous request the editor has out, and report
-    /// whether any of them moved.
-    ///
-    /// The run loop reaches this through [`Self::drive_background`], once per
-    /// painted frame. Tests reach it directly and repeat it until it reports
-    /// `false`, which is how a chain that takes several passes to resolve
-    /// settles without the test counting the passes.
-    ///
-    /// This binds each result first and combines them after. A short-circuited
-    /// OR leaves later pumps unpolled, and the fixpoint depends on every pump
-    /// running on every pass.
-    ///
-    /// [`Self::drive_background`] keeps the rest to itself. Loading the project
-    /// environment, warming diffs, and driving parse jobs answer to a frame
-    /// rather than to a request. A fixpoint has no reason to repeat them.
-    pub fn drive_pumps(&mut self) -> bool {
-        let external = self.drain_external();
-
-        let commits = action_handlers::pump_commits(self);
-        let commit_picker = action_handlers::review_walk::pump_commit_picker(self);
-        action_handlers::review_walk::sync_commit_picker(self);
-
-        let code_search = action_handlers::code_search::pump_code_search(self);
-        action_handlers::code_search::sync_code_search(self);
-
-        let git_jobs = git_jobs::pump(self);
-        let commit_wait = action_handlers::git_commit::pump_commit_wait(self);
-        let blame = {
-            let Self {
-                workspaces,
-                active_workspace,
-                executor,
-                git_host,
-                redraw_notify,
-                ..
-            } = self;
-            workspaces[*active_workspace].pump_blame(executor, git_host, redraw_notify)
-        };
-        let blame_card = action_handlers::blame::pump_card(self);
-        let blame_rest = action_handlers::blame::pump_rest(self);
-        let blame_parent = action_handlers::blame::pump_blame_parent(self);
-        let commit_preview = commit_preview::pump(self);
-
-        let changed_file_jump = action_handlers::movement::pump_changed_file_jump(self);
-        let diff_wants = action_handlers::review::pump_diff_wants(self);
-        let conflict_file = action_handlers::conflict_view::pump_conflict_file(self);
-        let diff_changes_stack = crate::diff_changes::pump_diff_changes_stack(self);
-        let diff_nav_jump = crate::code_index::nav::pump_diff_nav_jump(self);
-        let lsp = action_handlers::lsp::pump_all(self);
-        action_handlers::workspace::sync_workspace_picker(self);
-        crate::jobs::sync_glance(self);
-        action_handlers::jobs::sync_job_list(self);
-        action_handlers::picker::sync_location_picker(self);
-        action_handlers::picker::sync_diagnostics_picker(self);
-        action_handlers::picker::sync_jumplist_picker(self);
-        action_handlers::picker::sync_walkthrough_picker(self);
-        action_handlers::picker::sync_pane_finder(self);
-
-        let followed_change = action_handlers::file::drain_followed_change(self);
-        let live_reload = crate::auto_reload::drain_live_reload(self);
-        let auto_reload = crate::auto_reload::pump_auto_reload_install(self);
-
-        let format_on_save = action_handlers::file::pump_format_on_save(self);
-        let pending_save = action_handlers::file::pump_pending_save(self);
-        let completion = crate::completion::request::pump(self);
-        let completion_resolve = crate::completion::resolve::pump_completion_resolve(self);
-        let completion_accept = crate::completion::accept::pump_completion_accept(self);
-        let user_commands = action_handlers::user_command::pump(self);
-        action_handlers::sync_pick_preview(self);
-
-        external
-            || commits
-            || commit_picker
-            || git_jobs
-            || commit_wait
-            || blame
-            || blame_card
-            || blame_rest
-            || blame_parent
-            || commit_preview
-            || code_search
-            || changed_file_jump
-            || diff_wants
-            || conflict_file
-            || diff_changes_stack
-            || diff_nav_jump
-            || lsp
-            || followed_change
-            || live_reload
-            || auto_reload
-            || format_on_save
-            || pending_save
-            || completion
-            || completion_resolve
-            || completion_accept
-            || user_commands
     }
 
     /// Resolve a `(line, column)` 0-based point to a byte
@@ -10806,63 +7870,9 @@ fn kill_to_line_start_target(rope: &Rope, cursor: usize) -> usize {
 
 /// Whether `key` types a character, which is a `Char` with no modifier or with
 /// Shift alone.
-fn is_printable_key(key: &KeyEvent) -> bool {
+pub(crate) fn is_printable_key(key: &KeyEvent) -> bool {
     matches!(key.code, KeyCode::Char(_))
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-}
-
-/// The byte sequence a VT terminal sends for a paste of `text`.
-///
-/// `bracketed` is the child's own DECSET 2004 state, read from
-/// [`TermScreen::bracketed_paste`]. Under it the payload is wrapped in the
-/// guard markers, with every embedded end guard stripped so pasted bytes never
-/// close the bracket early and have the rest run as typed input. The strip
-/// repeats until no end guard remains, because the bytes on the two sides of a
-/// removed guard sometimes join into another.
-///
-/// Without bracketed paste, newlines become carriage returns, which is what
-/// the Enter key sends, so a pasted multi-line command submits each line as
-/// typing it does.
-fn encode_paste_to_pty(text: &str, bracketed: bool) -> Vec<u8> {
-    if bracketed {
-        // Each pass makes the text shorter, so the loop ends.
-        let mut guarded = text.replace("\x1b[201~", "");
-        while guarded.contains("\x1b[201~") {
-            guarded = guarded.replace("\x1b[201~", "");
-        }
-        format!("\x1b[200~{guarded}\x1b[201~").into_bytes()
-    } else {
-        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
-    }
-}
-
-/// Crossterm modifiers from a window-IPC modifier bitmask.
-///
-/// The socket packs shift at `0x1`, control at `0x2`, alt at `0x4`, and super
-/// at `0x8`, which is this project's own layout rather than the terminal's, so
-/// the mapping back belongs on this side of the wire.
-fn ipc_modifiers(mods: u8) -> KeyModifiers {
-    let mut out = KeyModifiers::empty();
-    for (bit, modifier) in [
-        (0x1, KeyModifiers::SHIFT),
-        (0x2, KeyModifiers::CONTROL),
-        (0x4, KeyModifiers::ALT),
-        (0x8, KeyModifiers::SUPER),
-    ] {
-        if mods & bit != 0 {
-            out |= modifier;
-        }
-    }
-    out
-}
-
-/// The detached pane bound to aux window `window`, or `None` when none is.
-fn pane_for_window(panes: &PaneTree, window: u32) -> Option<PaneId> {
-    panes
-        .windowed_panes()
-        .into_iter()
-        .find(|(_, w)| *w == window)
-        .map(|(id, _)| id)
 }
 
 /// Dispatch every notification `host` has queued, up to a per-tick cap.
@@ -10915,15 +7925,6 @@ pub fn paint_frame(stoat: &mut Stoat, buf: &mut Buffer) {
     stoat.paint_into(buf, None);
 }
 
-/// Deliver one window-IPC event, for a test driving an aux window.
-///
-/// Takes the event rather than the private [`WindowIpc`] wrapper, so neither the
-/// enum nor [`Stoat::handle_window_ipc`] widens for a test elsewhere.
-#[cfg(any(test, feature = "test-support"))]
-pub fn deliver_window_event(stoat: &mut Stoat, event: WindowIpcEvent) -> UpdateEffect {
-    stoat.handle_window_ipc(WindowIpc::Event(event))
-}
-
 /// Step the scroll glides and the flashes by `dt` seconds, reporting whether
 /// any still runs.
 #[cfg(any(test, feature = "test-support"))]
@@ -10947,7 +7948,7 @@ mod tests {
         display_map::PaintVersion,
         render::{review::DiffDials, walkthrough::Spotlight},
     };
-    use crossterm::event::MouseButton;
+    use crossterm::event::{MouseButton, MouseEventKind};
 
     /// A launch resolves the mouse capture policy before the UI thread starts,
     /// then builds the settings, keymap and theme pool, and a config reload
@@ -11083,42 +8084,6 @@ mod tests {
     }
 
     #[test]
-    fn a_landed_blank_job_behind_a_running_one_is_taken() {
-        let (_running, pending) = oneshot::channel();
-        let (ended, closed) = oneshot::channel();
-        drop(ended);
-        let (done, landed) = oneshot::channel();
-        let _ = done.send(BlankedBuffer {
-            buffer: Buffer::empty(Rect::new(0, 0, 3, 1)),
-            blank: Cell::EMPTY,
-            holds: Vec::new(),
-        });
-        let mut jobs = std::collections::VecDeque::from([pending, closed, landed]);
-
-        let taken = take_blanked(&mut jobs).map(|blanked| blanked.buffer.area.width);
-
-        assert_eq!(
-            (taken, jobs.len()),
-            (Some(3), 1),
-            "the landed buffer, with only the running job left",
-        );
-    }
-
-    #[test]
-    fn encode_paste_to_pty_normalizes_newlines_when_unbracketed() {
-        assert_eq!(encode_paste_to_pty("a\r\nb\nc", false), b"a\rb\rc".to_vec());
-    }
-
-    #[test]
-    fn encode_paste_to_pty_strips_a_nested_end_guard() {
-        assert_eq!(
-            encode_paste_to_pty("a\x1b[20\x1b[201~1~b", true),
-            b"\x1b[200~ab\x1b[201~".to_vec(),
-            "the guard that the first strip joins together goes too"
-        );
-    }
-
-    #[test]
     fn hover_hit_test_inverts_the_stoatty_scale() {
         use crate::render::hover::HoverPopup;
         use ratatui::style::Style;
@@ -11179,82 +8144,6 @@ mod tests {
         assert_eq!(redraw.merge(quit), quit);
         assert_eq!(quit.merge(redraw), quit);
         assert_eq!(none.merge(none), none);
-    }
-
-    #[cfg(feature = "perf")]
-    #[test]
-    fn input_driven_frame_carries_an_input_timestamp() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        rt.block_on(async {
-            let mut h = Stoat::test();
-            h.stoat.persistence_disabled = true;
-
-            let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
-            let (render_tx, render_rx) = watch::channel(None);
-            // Queue one input event and drop the sender. The loop drains the
-            // event (publishing its frame), then breaks on the closed channel
-            // before any background redraw can supersede it in the watch.
-            event_tx.send(Event::Resize(80, 24)).expect("send");
-            drop(event_tx);
-
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                h.stoat.run(event_rx, render_tx),
-            )
-            .await
-            .expect("run should quit")
-            .expect("run ok");
-
-            let frame = render_rx.borrow();
-            let frame = frame.as_ref().expect("a frame was published");
-            assert!(
-                frame.input_time.is_some(),
-                "an events.recv()-driven frame carries the input timestamp"
-            );
-        });
-    }
-
-    #[cfg(feature = "perf")]
-    #[test]
-    fn notify_driven_frame_has_no_input_timestamp() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        rt.block_on(async {
-            let mut h = Stoat::test();
-            h.stoat.persistence_disabled = true;
-            // Give the frame a real size without routing through the event
-            // channel, so no input timestamp is captured.
-            h.stoat.update(Event::Resize(80, 24));
-            let shutdown = h.stoat.shutdown_handle();
-
-            let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
-            let (render_tx, render_rx) = watch::channel(None);
-            // A redraw-notify wakes a frame with no input behind it. The biased
-            // loop takes the redraw arm, publishing a frame, then quits.
-            h.stoat.redraw_notify.notify_one();
-            shutdown.notify_one();
-            let _keep = event_tx;
-
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                h.stoat.run(event_rx, render_tx),
-            )
-            .await
-            .expect("run should quit")
-            .expect("run ok");
-
-            let frame = render_rx.borrow();
-            let frame = frame.as_ref().expect("a frame was published");
-            assert!(
-                frame.input_time.is_none(),
-                "a redraw-notify frame carries no input timestamp"
-            );
-        });
     }
 
     #[test]

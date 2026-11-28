@@ -5,6 +5,7 @@ use stoat::{
     pane::View,
     term_session::TermId,
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_action::registry;
 use stoat_config::{LineNumbers, TabBarMode};

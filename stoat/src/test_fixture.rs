@@ -16,6 +16,7 @@ use crate::{
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     diff_map::{DiffHunkStatus, GutterMark, MarkState},
     editor_state::EditorId,
+    event_loop::EventLoop,
     host::{lsp::IncomingRequest, FakeTerminalSession},
     keymap::{KeymapState, ResolvedAction, ResolvedArg, StateValue},
     keymap_state::StoatKeymapState,

@@ -6,6 +6,7 @@ use stoat::{
     help::{help_input_mode, Help, HelpInput, HelpScope, SnapshotState},
     keymap::{CompiledKey, ResolvedAction, ResolvedArg},
     test_harness::{keys, TestHarness},
+    EventLoop,
 };
 use stoat_config::Value;
 

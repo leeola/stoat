@@ -6,6 +6,7 @@ use crate::{
     buffer_registry::OpenOrigin,
     command_palette::{self, Availability, PaletteCommand, RunLine},
     commit_picker,
+    event_loop::EventLoop,
     file_finder::OpenIntent,
     host::{FsHost, OffsetEncoding},
     input_history::InputHistory,

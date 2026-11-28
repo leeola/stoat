@@ -203,7 +203,7 @@ pub struct Workspace {
     ///
     /// A server spawn and a terminal shell read the active workspace's root and
     /// environment, so they start only once this workspace is active. See
-    /// [`crate::app::Stoat::start_background_restore`].
+    /// `start_background_restore`.
     pub(crate) restored_in_background: bool,
     /// The order of this workspace's session writes, shared with each write
     /// the blocking pool holds, so a close or a delete stops the writes still

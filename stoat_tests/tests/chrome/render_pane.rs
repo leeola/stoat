@@ -25,7 +25,7 @@ use stoat::{
     },
     term_session::TermId,
     workspace::diff::{RepoStatus, WorktreeBase, DIFF_SETTLE},
-    Stoat,
+    EventLoop, Stoat,
 };
 use stoat_action::{
     AddSelectionAbove, AddSelectionBelow, Conflict, KeepPrimarySelection, MoveDown, OpenFile,

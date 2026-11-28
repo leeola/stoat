@@ -14,6 +14,7 @@ use stoat::{
     picker::{DisplayCache, PathPicker, ScanTarget},
     test_fixture,
     test_harness::{keys, TestHarness},
+    EventLoop,
 };
 use stoat_action::Action;
 

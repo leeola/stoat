@@ -20,6 +20,7 @@ use stoat::{
     test_harness::TestHarness,
     theme::scope,
     user_command::run::{load_cli, CommandEvent, LoadedCli},
+    EventLoop,
 };
 use stoat_host::{FakeShell, FakeShellInvocation};
 

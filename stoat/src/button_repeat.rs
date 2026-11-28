@@ -13,6 +13,7 @@
 
 use crate::{
     app::{ButtonRepeat, PressSource, Stoat},
+    event_loop::EventLoop,
     mouse,
 };
 use crossterm::event::{MouseButton, MouseEventKind};

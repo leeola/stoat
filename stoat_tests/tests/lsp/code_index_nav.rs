@@ -14,6 +14,7 @@ use stoat::{
     },
     host::FakeFs,
     test_harness::{draw_type_at_full_cell, TestHarness},
+    EventLoop,
 };
 use stoat_action::{registry, GotoDiffCalleeDown};
 use stoat_config::Settings;

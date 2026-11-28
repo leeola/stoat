@@ -18,6 +18,7 @@ use stoat::{
     test_harness::TestHarness,
     theme::scope,
     workspace::{BridgeWaiter, ParseJob, TabConflictMark, Workspace},
+    EventLoop,
 };
 use stoat_action::{Conflict, NewTab, OpenRun};
 use tokio::sync::mpsc;

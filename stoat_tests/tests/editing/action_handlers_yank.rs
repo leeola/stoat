@@ -4,6 +4,7 @@ use stoat::{
     host::{ClipboardHost, ClipboardKind},
     test_fixture::open_scratch_at,
     test_harness::{keys, TestHarness},
+    EventLoop,
 };
 use stoat_action as action;
 use stoat_text::{Anchor, Bias, Selection, SelectionGoal};

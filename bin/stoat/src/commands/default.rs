@@ -13,7 +13,7 @@ use stoat::{
     host::{EnvHost, FsHost, LocalClipboard, LocalEnv, LocalFs, LocalFsWatcher},
     input_parse::{self, InputStep},
     lsp::hosts,
-    Axis, Settings, Stoat,
+    Axis, EventLoop, Settings, Stoat,
 };
 use stoat_cli::{CommonArgs, FixtureArgs, FixtureSub};
 use stoat_scheduler::{Executor, TokioScheduler};

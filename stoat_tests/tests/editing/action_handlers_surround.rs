@@ -11,6 +11,7 @@ use stoat::{
     pending_chord::SurroundReplaceStage,
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
+    EventLoop,
 };
 use stoat_action as action;
 use stoat_text::Rope;

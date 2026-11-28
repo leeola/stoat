@@ -20,6 +20,7 @@ use stoat::{
     },
     theme::{scope as s, scope::UI_SELECTION_EDITOR, Theme},
     workspace::diff::WorktreeBase,
+    EventLoop,
 };
 use stoat_config::LineNumbers;
 use stoat_text::Point;

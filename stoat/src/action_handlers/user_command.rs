@@ -9,6 +9,7 @@ use crate::{
     app::{MessageKind, Stoat, UpdateEffect},
     buffer_lifecycle,
     command_palette::{ArgRow, PickLoad},
+    event_loop::EventLoop,
     host::ShellOutput,
     jobs,
     location_picker::{self, ParsedLocation},

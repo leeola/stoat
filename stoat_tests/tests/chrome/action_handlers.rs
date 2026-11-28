@@ -11,6 +11,7 @@ use stoat::{
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
+    EventLoop,
 };
 use stoat_action::{
     FocusPane, ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext,

@@ -29,6 +29,7 @@ use stoat::{
     test_harness::TestHarness,
     theme::Theme,
     workspace::{diff::WorktreeBase, Workspace},
+    EventLoop,
 };
 use stoat_config::MinimapMode;
 use stoat_language::HighlightId;

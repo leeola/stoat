@@ -9,6 +9,7 @@ use stoat::{
     run::Cmd,
     test_fixture::{diag, drain_apc, open_scratch_file, store_two_tours},
     test_harness::{editor, keys, stoat, TestHarness},
+    EventLoop,
 };
 use stoat_action::{Action, MoveDown, SaveSelection};
 use stoat_text::Point;

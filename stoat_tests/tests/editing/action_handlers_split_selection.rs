@@ -6,7 +6,7 @@ use stoat::{
     editor_state::ScrollGlide,
     search_state,
     test_harness::{editor, keys, TestHarness},
-    Stoat,
+    EventLoop, Stoat,
 };
 use stoat_action as action;
 use stoat_action::Action;

@@ -15,6 +15,7 @@ use stoat::{
     },
     test_harness::TestHarness,
     workspace::diff::enter_diff_view,
+    EventLoop,
 };
 use stoat_action::{Conflict, ConflictPickOurs, DiffSyntax, DiffTintUp};
 use stoat_config::MinimapMode;

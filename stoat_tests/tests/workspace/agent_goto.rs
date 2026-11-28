@@ -7,7 +7,7 @@ use stoat::{
     session_report,
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
-    walkthrough,
+    walkthrough, EventLoop,
 };
 use tokio::sync::oneshot;
 
