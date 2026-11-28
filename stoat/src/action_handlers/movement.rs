@@ -18,15 +18,15 @@ use crate::{
     jumplist,
     jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
-    pane::{FocusTarget, PaneId},
+    pane::FocusTarget,
     pending_chord::{FindKind, LastMotion, NodeBound, ParaDir, SiblingDir},
     selection::{
         anchor_selection, forward_block_cursor, land_block_cursor, merge_overlapping_spans,
         ResolvedRead, SpanLanding,
     },
     workspace::{
-        diff::{self, DiffBase, DiffLanding},
-        Workspace, WorkspaceId,
+        diff::{self, ChangedFileJump, DiffBase, DiffLanding, PendingChangedFileJump},
+        Workspace,
     },
 };
 use std::{
@@ -36,7 +36,6 @@ use std::{
     sync::{mpsc, Arc},
 };
 use stoat_language::structural_diff;
-use stoat_scheduler::Task;
 use stoat_text::{
     cursor_offset, date_time_increment, integer_increment, next_char_boundary,
     next_long_word_end_range, next_long_word_start_range, next_word_end_range,
@@ -4275,56 +4274,6 @@ pub(super) fn stop_landing_cell(rope: &Rope, rows: Range<u32>, diff_walk: bool) 
     let first_row = landing_row(rope, &rows, diff_walk).min(rope.max_point().row);
     let start = rope.point_to_offset(Point::new(first_row, 0));
     start..rope.next_grapheme_boundary(start)
-}
-
-/// A cross-file changed hop whose scan has not landed yet.
-///
-/// Held on [`Stoat`] between the keypress that armed it and the
-/// [`pump_changed_file_jump`] that applies it. The two halves the keypress
-/// knows and the scan does not travel here.
-pub struct PendingChangedFileJump {
-    rx: mpsc::Receiver<ChangedFileJump>,
-    _task: Task<()>,
-    /// Whether the buffer the hop left was in diff view, which the target
-    /// inherits so the mode survives crossing a file boundary.
-    source_diff_view: bool,
-    /// The jumplist entry for where the hop started, pushed once it lands so a
-    /// scan that finds nowhere to go records no jump.
-    origin: Option<JumpEntry>,
-    /// Which way the hop went, which the landing needs to bias its centering
-    /// toward the file the reader came from. The scan lands long after the
-    /// keypress that knew this.
-    dir: ChangeDir,
-    /// The stops the walk that armed the hop reads, which the landing in the
-    /// target file reads too.
-    unit: ChangeUnit,
-    /// The workspace whose key armed the hop. The hop lands only while this
-    /// workspace is active.
-    workspace: WorkspaceId,
-    /// The split pane whose key armed the hop. The hop lands only while this
-    /// pane holds the focus, so a switch before the scan lands drops it.
-    pane: PaneId,
-}
-
-/// What a changed-file scan decided.
-enum ChangedFileJump {
-    /// Open `path` and land on its first or last stop.
-    ///
-    /// A hop always lands on a change, so the scan walks past every candidate
-    /// that offers no landing row rather than opening one blind.
-    ///
-    /// `line` and `rows` are the scan's stop and the buffer rows its hunk
-    /// occupies. The landing reads the opened file's own map, and these are its
-    /// fallback for a map that offers no stop. They ride the message because
-    /// the target is not open when the scan picks it.
-    To {
-        path: PathBuf,
-        line: u32,
-        rows: Range<u32>,
-        wrapped: bool,
-    },
-    /// Nowhere else to go.
-    NoMoreChanges,
 }
 
 /// What a hop compares a candidate file against to find the file's stops.

@@ -28,6 +28,13 @@ const YEAR_SECONDS: i64 = 365 * 86_400;
 /// The most commits whose Blame Card details [`BlameState`] keeps.
 const DETAILS_CAPACITY: usize = 64;
 
+/// The rest the card's timer waits on, as the focused editor, its cursor's
+/// buffer row, and its buffer's version.
+///
+/// A move inside one line keeps the key, and a move to another line or an
+/// edit changes it.
+pub(crate) type RestKey = (EditorId, u32, u64);
+
 /// The commit of each line of every blamed buffer in a workspace.
 ///
 /// The blame reads HEAD. A buffer line that differs from HEAD's text, through
@@ -186,6 +193,25 @@ struct BlameJobOutput {
     /// The base the job read. `None` for a path outside the repository.
     base: Option<Option<Arc<BlameBase>>>,
     spans: Vec<BlameSpan>,
+}
+
+/// What the read of a blamed file at its commit's parent found, which
+/// [`pump_blame_parent`] shows.
+///
+/// [`pump_blame_parent`]: crate::action_handlers::blame::pump_blame_parent
+pub struct ParentLanding {
+    /// The file's path in the working tree.
+    pub(crate) path: PathBuf,
+    /// The full sha of the commit's first parent, which the text stands at.
+    pub(crate) parent: String,
+    /// The full sha of the blamed commit, where a file the parent does not hold
+    /// starts.
+    pub(crate) commit: String,
+    /// The file's text at the parent, or `None` for a file the parent does not
+    /// hold.
+    pub(crate) text: Option<String>,
+    /// The parent's line that matches the blamed line.
+    pub(crate) row: u32,
 }
 
 impl BlameState {

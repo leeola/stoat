@@ -11,7 +11,9 @@
 //! lines.
 
 use crate::{
+    diff_changes::DiffChangesId,
     display_map::{highlights::HighlightStyleId, syntax_theme::SyntaxStyles},
+    editor_state::EditorId,
     theme::{scope, Theme},
 };
 use band::LineStat;
@@ -1911,6 +1913,22 @@ impl MinimapContent {
             _ => self.queued.push(splice),
         }
     }
+}
+
+/// The view a minimap scrub drives, from the press on its strip until the
+/// release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimapDrag {
+    /// An editor, whose viewport eases to the line under the pointer.
+    Editor(EditorId),
+    /// A changes view, whose cursor lands on the row under the pointer.
+    DiffChanges(DiffChangesId),
+    /// An editor's Coverage Rail, whose press eases the viewport to the line
+    /// the rail shows under the pointer, at the rail's fold.
+    Rail(EditorId),
+    /// A changes view's Coverage Rail, whose press lands the cursor on the
+    /// stack row the rail shows under the pointer, at the rail's fold.
+    DiffChangesRail(DiffChangesId),
 }
 
 /// Index ranges of `changed` splitting it into runs of consecutive rows.

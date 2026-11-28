@@ -538,7 +538,7 @@ fn a_format_answer_polled_before_it_lands_asks_for_the_pass_that_writes() {
     let path = open_rs(&mut h, &PathBuf::from("/fos-late"), "a.rs", b"fn a() {}\n");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
     let workspace = h.stoat.active_workspace;
-    let outcome = stoat::action_handlers::file::FormatOnSaveOutcome {
+    let outcome = stoat::buffer_registry::FormatOnSaveOutcome {
         workspace,
         buffer_id,
         uri: stoat::lsp::util::path_to_uri(&path).expect("a file uri"),
@@ -556,7 +556,7 @@ fn a_format_answer_polled_before_it_lands_asks_for_the_pass_that_writes() {
         .spawn(async move { rx.await.expect("the test answers") });
     h.stoat
         .pending_format_on_save
-        .push(stoat::action_handlers::file::PendingFormatOnSave {
+        .push(stoat::buffer_registry::PendingFormatOnSave {
             workspace,
             buffer_id,
             task,

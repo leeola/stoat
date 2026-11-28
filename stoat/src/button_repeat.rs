@@ -11,40 +11,18 @@
 //! re-resolves its binding in the mode of the moment, and an unbound one walks
 //! the jumplist.
 
-use crate::{app::Stoat, mouse};
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use std::time::{Duration, Instant};
+use crate::{
+    app::{ButtonRepeat, PressSource, Stoat},
+    mouse,
+};
+use crossterm::event::{MouseButton, MouseEventKind};
+use std::time::Duration;
 use stoat_config::RepeatButton;
-use stoat_scheduler::Task;
 use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind};
 
 pub const DEFAULT_DELAY: Duration = Duration::from_millis(500);
 pub const DEFAULT_INTERVAL: Duration = Duration::from_millis(40);
 const DEFAULT_BUTTONS: [RepeatButton; 2] = [RepeatButton::Back, RepeatButton::Forward];
-
-/// The press a repeat replays, in the shape of the entry it arrived through.
-#[derive(Clone, Copy)]
-pub(crate) enum PressSource {
-    /// A press the terminal reported in-band.
-    Terminal(MouseEvent),
-    /// A press stoatty reported over the window socket.
-    Window {
-        window: u32,
-        kind: MouseKind,
-        col: u16,
-        row: u16,
-        mods: u8,
-    },
-}
-
-/// The armed repeat of a held button.
-pub struct ButtonRepeat {
-    source: PressSource,
-    /// When the next replay is due, on the scheduler clock.
-    due: Instant,
-    /// Wakes the run loop at `due`. Dropping it cancels the wake.
-    _timer: Task<()>,
-}
 
 /// Arm or end the repeat for a pointer gesture from a real entry.
 ///

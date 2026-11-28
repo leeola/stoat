@@ -3,7 +3,9 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_lifecycle::open_file,
-    buffer_registry::{OpenOrigin, ReadOnly},
+    buffer_registry::{
+        FormatOnSaveOutcome, OpenOrigin, PendingFormatOnSave, PendingSave, ReadOnly,
+    },
     host::LanguageServerFeature,
     lsp::{sync, util},
     workspace::{diff, WorkspaceId},
@@ -20,7 +22,7 @@ use std::{
     pin::Pin,
     sync::{mpsc, Arc},
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use stoat_text::Rope;
 
@@ -308,42 +310,6 @@ fn read_only_message(stoat: &Stoat, buffer_id: BufferId, kind: ReadOnly, path: &
             format!("{name} is read only: a revision of {sha}")
         },
     }
-}
-
-/// What a completed format-on-save request hands back to the pump.
-///
-/// Carries the buffer and path to write, plus the edits to apply first. The
-/// edits are `None` when the server errored or the save-time budget elapsed, in
-/// which case the buffer is written unchanged.
-pub struct FormatOnSaveOutcome {
-    /// The workspace the save started in, where the outcome lands. A buffer id
-    /// names a buffer only within its own workspace.
-    pub workspace: WorkspaceId,
-    pub buffer_id: BufferId,
-    pub path: PathBuf,
-    pub uri: Uri,
-    pub edits: Option<Vec<TextEdit>>,
-    /// The buffer version the edits were computed against. The editor stays
-    /// interactive for the whole request, so an edit inside the budget shifts
-    /// every offset the edits name and [`pump_format_on_save`] discards them.
-    pub version: u64,
-    /// The units the formatting server reads positions in.
-    pub encoding: crate::host::OffsetEncoding,
-    /// Whether the save that armed this was a forced one, which the write needs
-    /// to know because the disk-change guard runs there rather than at the
-    /// command.
-    pub force: bool,
-}
-
-/// A buffer's format-on-save request on its way back from the server.
-///
-/// The outcome names its buffer too, but only once it resolves. A save of the
-/// same buffer reads the names here to know that this request already stands
-/// for it.
-pub struct PendingFormatOnSave {
-    pub workspace: WorkspaceId,
-    pub buffer_id: BufferId,
-    pub task: stoat_scheduler::Task<FormatOnSaveOutcome>,
 }
 
 /// Save-time budget for `format_on_save`. A formatting response slower than this
@@ -714,26 +680,6 @@ fn is_config_path(path: &Path) -> bool {
     .into_iter()
     .flatten()
     .any(|config| config == path)
-}
-
-/// A buffer's bytes on their way to disk.
-pub(crate) struct PendingSave {
-    rx: mpsc::Receiver<std::io::Result<()>>,
-    _task: stoat_scheduler::Task<()>,
-    /// The workspace the write started in, where its outcome lands. A buffer id
-    /// names a buffer only within its own workspace.
-    workspace: WorkspaceId,
-    buffer_id: BufferId,
-    path: PathBuf,
-    /// The buffer version the written bytes came from.
-    ///
-    /// A buffer that has moved past it stays dirty when the write lands, since
-    /// the disk then holds older text than the buffer does.
-    version: u64,
-    /// The written text's length before its line endings are restored. A CRLF
-    /// file gets one more byte per line on disk than this count.
-    bytes: usize,
-    started: Instant,
 }
 
 /// Start streaming `buffer_id`'s current text to `path` off the run loop.

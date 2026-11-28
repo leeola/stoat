@@ -11,7 +11,7 @@
 //! [`Workspace`](super::Workspace) keeps the driving loop, since scheduling a
 //! diff needs the buffer registry and the pane layout as well as this state.
 
-use super::Workspace;
+use super::{Workspace, WorkspaceId};
 use crate::{
     app::Stoat,
     buffer::{BufferId, TextBufferSnapshot},
@@ -45,7 +45,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -1459,6 +1459,58 @@ impl DiffLanding {
             Self::HeldRow { .. } => "HeldRow",
         }
     }
+}
+
+/// A cross-file changed hop whose scan has not landed yet.
+///
+/// Held on [`Stoat`] between the keypress that armed it and the
+/// [`pump_changed_file_jump`] that applies it. The two halves the keypress
+/// knows and the scan does not travel here.
+///
+/// [`pump_changed_file_jump`]: crate::action_handlers::movement::pump_changed_file_jump
+pub struct PendingChangedFileJump {
+    pub(crate) rx: mpsc::Receiver<ChangedFileJump>,
+    pub(crate) _task: Task<()>,
+    /// Whether the buffer the hop left was in diff view, which the target
+    /// inherits so the mode survives crossing a file boundary.
+    pub(crate) source_diff_view: bool,
+    /// The jumplist entry for where the hop started, pushed once it lands so a
+    /// scan that finds nowhere to go records no jump.
+    pub(crate) origin: Option<JumpEntry>,
+    /// Which way the hop went, which the landing needs to bias its centering
+    /// toward the file the reader came from. The scan lands long after the
+    /// keypress that knew this.
+    pub(crate) dir: ChangeDir,
+    /// The stops the walk that armed the hop reads, which the landing in the
+    /// target file reads too.
+    pub(crate) unit: ChangeUnit,
+    /// The workspace whose key armed the hop. The hop lands only while this
+    /// workspace is active.
+    pub(crate) workspace: WorkspaceId,
+    /// The split pane whose key armed the hop. The hop lands only while this
+    /// pane holds the focus, so a switch before the scan lands drops it.
+    pub(crate) pane: PaneId,
+}
+
+/// What a changed-file scan decided.
+pub(crate) enum ChangedFileJump {
+    /// Open `path` and land on its first or last stop.
+    ///
+    /// A hop always lands on a change, so the scan walks past every candidate
+    /// that offers no landing row rather than opening one blind.
+    ///
+    /// `line` and `rows` are the scan's stop and the buffer rows its hunk
+    /// occupies. The landing reads the opened file's own map, and these are its
+    /// fallback for a map that offers no stop. They ride the message because
+    /// the target is not open when the scan picks it.
+    To {
+        path: PathBuf,
+        line: u32,
+        rows: Range<u32>,
+        wrapped: bool,
+    },
+    /// Nowhere else to go.
+    NoMoreChanges,
 }
 
 /// Turn the diff view on for the focused editor where it stands.

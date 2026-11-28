@@ -3,20 +3,22 @@ use crate::{
     display_map::DisplaySnapshot,
     editor_state::EditorId,
     host::git::{GitRepo, MergeState},
+    jumplist::JumpEntry,
     merge_view::{AlignRow, ChunkState, MergeDoc, RowPick},
     multi_buffer::{MultiBuffer, MultiBufferSnapshot},
     render::conflict_view::ConflictHover,
-    workspace::{diff, Workspace},
+    workspace::{diff, Workspace, WorkspaceId},
 };
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
-    sync::Arc,
+    sync::{mpsc, Arc},
 };
 use stoat_action::ActionKind;
-use stoat_text::{Anchor, BufferId, Point};
+use stoat_scheduler::Task;
+use stoat_text::{Anchor, BufferId, LineEnding, Point};
 
 /// A live three-way conflict resolution across a repository's conflicted files.
 ///
@@ -327,6 +329,63 @@ pub struct ConflictFrame {
     /// The open chunk's side the pointer rests over, as the last motion event
     /// found it.
     pub hover: Option<ConflictHover>,
+}
+
+/// A conflicted file's three-way alignment, once the worker has produced it.
+///
+/// The fields beside the document ride back with the answer, so the landing
+/// reads none of them a second time.
+pub(crate) struct ConflictDoc {
+    pub(crate) doc: MergeDoc,
+    /// The terminator the conflicted file uses, read from its stages before
+    /// they were normalized away.
+    pub(crate) ending: LineEnding,
+    pub(crate) path: PathBuf,
+}
+
+/// The pane state an open's press saw, which its landing needs to install the
+/// session and swap the center editor into the pane.
+///
+/// It travels with the worker's answer, because there is no session to hold it
+/// yet.
+pub(crate) struct ConflictIntent {
+    pub(crate) git_root: PathBuf,
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) saved_editor: EditorId,
+    pub(crate) origin: Option<JumpEntry>,
+}
+
+/// The repository an open discovered, with every conflicted path whose stages
+/// it read, the names of the sides it merges, and whether a merge is in
+/// progress.
+pub(crate) struct FoundConflicts {
+    pub(crate) repo: Arc<dyn GitRepo>,
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) merging: bool,
+    pub(crate) labels: ConflictLabels,
+}
+
+/// What an open's worker read and aligned.
+pub(crate) struct ConflictLoad {
+    /// The discovery the landing makes the session.
+    pub(crate) found: FoundConflicts,
+    /// The alignment of each path of [`FoundConflicts::files`], in its order.
+    pub(crate) docs: Vec<ConflictDoc>,
+    /// The place in `docs` of the file the focused buffer shows, or 0.
+    pub(crate) current: usize,
+}
+
+/// An open whose conflicted files have not landed their alignment yet.
+///
+/// Held on [`Stoat`] between the press that armed it and the
+/// [`pump_conflict_file`] that applies it.
+///
+/// [`Stoat`]: crate::app::Stoat
+/// [`pump_conflict_file`]: crate::action_handlers::conflict_view::pump_conflict_file
+pub struct PendingConflictFile {
+    pub(crate) rx: mpsc::Receiver<Result<ConflictLoad, &'static str>>,
+    pub(crate) _task: Task<()>,
+    pub(crate) intent: ConflictIntent,
 }
 
 /// The focused conflict view's [`ConflictPosition`], or `None` when the focused

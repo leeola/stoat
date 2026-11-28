@@ -1,7 +1,7 @@
 use crate::{
     action_handlers::{review, review_walk},
     app::{Stoat, UpdateEffect},
-    blame::{self, BlameCard, CommitDetails, LineBlame},
+    blame::{self, BlameCard, CommitDetails, LineBlame, ParentLanding, RestKey},
     buffer::BufferId,
     buffer_lifecycle,
     checkout_confirm::{self, CheckoutTarget},
@@ -33,30 +33,6 @@ const BLAME_LOADING: &str = "blame is loading";
 
 /// The status a blame key sets on a line that no commit holds.
 const LINE_UNCOMMITTED: &str = "line is not committed";
-
-/// The rest the card's timer waits on, as the focused editor, its cursor's
-/// buffer row, and its buffer's version.
-///
-/// A move inside one line keeps the key, and a move to another line or an
-/// edit changes it.
-pub(crate) type RestKey = (EditorId, u32, u64);
-
-/// What the read of a blamed file at its commit's parent found, which
-/// [`pump_blame_parent`] shows.
-pub struct ParentLanding {
-    /// The file's path in the working tree.
-    path: PathBuf,
-    /// The full sha of the commit's first parent, which the text stands at.
-    parent: String,
-    /// The full sha of the blamed commit, where a file the parent does not hold
-    /// starts.
-    commit: String,
-    /// The file's text at the parent, or `None` for a file the parent does not
-    /// hold.
-    text: Option<String>,
-    /// The parent's line that matches the blamed line.
-    row: u32,
-}
 
 /// Show or hide the Blame Column of the focused split pane.
 ///

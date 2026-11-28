@@ -8,8 +8,7 @@ use stoat::{
     buffer_registry::RetainedLspTokens,
     display_map::highlights::BufferSemanticTokens,
     editor_state::EditorId,
-    minimap::{density, emit, EdgeClass},
-    mouse::MinimapDrag,
+    minimap::{density, emit, EdgeClass, MinimapDrag},
     render::rail_strip_id,
     test_fixture::{
         apply_minimap, drain_apc, marked_rows, minimap_declarations, mouse_event, rail_mark,

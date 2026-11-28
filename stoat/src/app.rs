@@ -6,9 +6,10 @@ use crate::{
     apc_emit::{self, HeldStackPage, PoolOwner, TerminalPage, WindowPage},
     auto_reload::{FLASH_FADE, FLASH_HOLD},
     badge::BadgeTray,
+    blame::{ParentLanding, RestKey},
     buffer::BufferId,
-    buffer_registry::OpenOrigin,
-    button_repeat::{self, ButtonRepeat, PressSource},
+    buffer_registry::{OpenOrigin, PendingFormatOnSave, PendingSave},
+    button_repeat,
     checkout_confirm::CheckoutConfirm,
     code_index::{
         build::IndexUpdate,
@@ -16,6 +17,7 @@ use crate::{
     },
     command_palette::CommandPalette,
     commit_preview::{self, CommitPreview},
+    conflict_session::PendingConflictFile,
     cursor_motion, debounce,
     diff_changes::{REVEAL_FADE, REVEAL_HOLD},
     display_map::syntax_theme::{self, SyntaxStyles},
@@ -37,16 +39,24 @@ use crate::{
     },
     lsp::{
         pending::{LabeledPending, Pending, StampedPending},
+        requests::{
+            CodeActionPicker, FormatResponse, InlayHintResponse, RenameInputState, RenamePrep,
+            WorkspaceSymbolEntry,
+        },
         watched_files::FileWatchers,
     },
-    minimap::emit::{self},
-    mouse::{self, mouse_event_kind, MinimapDrag},
+    minimap::{
+        emit::{self},
+        MinimapDrag,
+    },
+    mouse::{self, mouse_event_kind},
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, PaneTree, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::DisplayCache,
     quit_all_confirm::QuitAllConfirm,
     rebase::RebasePause,
     register,
+    register::MacroRecording,
     render::{
         conflict_view::ConflictHover,
         paint,
@@ -72,7 +82,10 @@ use crate::{
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatches, FrameBatchesHold, RenderFrame, StoattyPeer},
     view_lifecycle,
-    workspace::{BridgeWaiter, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid},
+    workspace::{
+        diff::PendingChangedFileJump, BridgeWaiter, ParseRestyle, Workspace, WorkspaceId,
+        WorkspaceUid,
+    },
     workspace_picker::WorkspacePicker,
 };
 use crossterm::event::{
@@ -682,6 +695,30 @@ pub(crate) enum PanelHit {
     Dock(DockId),
 }
 
+/// The press a repeat replays, in the shape of the entry it arrived through.
+#[derive(Clone, Copy)]
+pub(crate) enum PressSource {
+    /// A press the terminal reported in-band.
+    Terminal(MouseEvent),
+    /// A press stoatty reported over the window socket.
+    Window {
+        window: u32,
+        kind: MouseKind,
+        col: u16,
+        row: u16,
+        mods: u8,
+    },
+}
+
+/// The armed repeat of a held button.
+pub struct ButtonRepeat {
+    pub(crate) source: PressSource,
+    /// When the next replay is due, on the scheduler clock.
+    pub(crate) due: std::time::Instant,
+    /// Wakes the run loop at `due`. Dropping it cancels the wake.
+    pub(crate) _timer: stoat_scheduler::Task<()>,
+}
+
 impl UpdateEffect {
     /// Combine two effects, keeping the more urgent outcome.
     ///
@@ -1181,7 +1218,7 @@ pub struct Stoat {
     /// since they change what a file holds and not whether it is listed.
     pub finder_path_epoch: u64,
     /// Open document-symbol finder modal, or `None`. Fed by
-    /// [`action_handlers::lsp::pump_lsp_symbol_picker`] and refiltered on the
+    /// `pump_lsp_symbol_picker` and refiltered on the
     /// render path.
     pub symbol_finder: Option<SymbolFinder>,
     pub workspace_picker: Option<WorkspacePicker>,
@@ -1247,8 +1284,8 @@ pub struct Stoat {
     pub filter_selections_input: Option<FilterSelectionsInputState>,
     /// Active macro recording. `Some` between two `Q` presses;
     /// every key dispatched in the meantime is appended via
-    /// [`action_handlers::macro_recording::capture`].
-    pub macro_recording: Option<action_handlers::macro_recording::MacroRecording>,
+    /// `capture`.
+    pub macro_recording: Option<MacroRecording>,
     /// How many times the armed replay chord runs its macro, `None` while no
     /// chord is armed.
     ///
@@ -1435,15 +1472,15 @@ pub struct Stoat {
     #[cfg(feature = "perf")]
     pub(crate) perf: crate::perf::PerfStats,
     /// A cross-file changed-file hop scanning off the UI thread, applied by
-    /// [`action_handlers::movement::pump_changed_file_jump`] when it lands.
-    pub pending_changed_file_jump: Option<action_handlers::movement::PendingChangedFileJump>,
+    /// `pump_changed_file_jump` when it lands.
+    pub pending_changed_file_jump: Option<PendingChangedFileJump>,
     /// The conflicted files an open reads and aligns off the UI thread, applied
-    /// by [`action_handlers::conflict_view::pump_conflict_file`] when they land.
+    /// by `pump_conflict_file` when they land.
     ///
     /// An open discovers the repository and lists its conflicts, which loads
     /// the whole index. Each file then reads its three stages, and its
     /// alignment runs two structural diffs against the ancestor.
-    pub pending_conflict_file: Option<action_handlers::conflict_view::PendingConflictFile>,
+    pub pending_conflict_file: Option<PendingConflictFile>,
     /// The git writes the loop started, run one at a time in press order.
     ///
     /// Two writes on the pool race, so every write the loop starts waits here
@@ -1535,9 +1572,9 @@ pub struct Stoat {
     /// editor. Toggled by `ToggleInlayHints`, off by default. Not persisted.
     pub inlay_hints_enabled: bool,
     /// In-flight viewport inlay-hint request, armed by
-    /// [`action_handlers::lsp::inlay_hints_trigger`] behind a debounce and
-    /// applied by [`action_handlers::lsp::pump_lsp_inlay_hints`].
-    pub(crate) pending_inlay_hint_request: Pending<Option<action_handlers::lsp::InlayHintResponse>>,
+    /// `inlay_hints_trigger` behind a debounce and
+    /// applied by `pump_lsp_inlay_hints`.
+    pub(crate) pending_inlay_hint_request: Pending<Option<InlayHintResponse>>,
     /// `(buffer, version, first row, last row)` the inlay-hint trigger last
     /// requested for, so an unchanged tick does not re-request.
     pub last_inlay_hint_key: Option<(BufferId, u64, u32, u32)>,
@@ -1551,15 +1588,15 @@ pub struct Stoat {
     /// requested for, so an unchanged tick does not re-request.
     pub(crate) last_document_highlight_key: Option<(BufferId, u64, usize)>,
     /// The timer that opens the Blame Card once the cursor rests on a line of a
-    /// blamed pane, armed by [`action_handlers::blame::sync_card`] and polled by
-    /// [`action_handlers::blame::pump_rest`].
-    pub(crate) blame_rest: Pending<action_handlers::blame::RestKey>,
+    /// blamed pane, armed by `sync_card` and polled by
+    /// `pump_rest`.
+    pub(crate) blame_rest: Pending<RestKey>,
     /// The rest key the Blame Card timer last started for, so an event that
     /// keeps the key keeps the timer.
-    pub(crate) last_blame_rest: Option<action_handlers::blame::RestKey>,
+    pub(crate) last_blame_rest: Option<RestKey>,
     /// The read of a blamed file at its commit's parent, which `BlameParent`
-    /// arms and [`action_handlers::blame::pump_blame_parent`] polls.
-    pub pending_blame_parent: Pending<action_handlers::blame::ParentLanding>,
+    /// arms and `pump_blame_parent` polls.
+    pub pending_blame_parent: Pending<ParentLanding>,
     /// Last diagnostic `result_id` the server returned per buffer, sent as
     /// `previous_result_id` on the next pull so the server may answer Unchanged.
     pub pull_diagnostic_result_ids: std::collections::HashMap<BufferId, String>,
@@ -1639,8 +1676,8 @@ pub struct Stoat {
     /// button is held.
     ///
     /// A key press and a window-socket disconnect end it, as do the gestures
-    /// [`button_repeat::note_press`] reads. Its timer only wakes the run loop.
-    /// [`button_repeat::drain`] reads the due time on the scheduler clock, and
+    /// `note_press` reads. Its timer only wakes the run loop.
+    /// `drain` reads the due time on the scheduler clock, and
     /// dropping the repeat cancels the wake, as replacing
     /// [`Self::pending_message_expiry`] does.
     pub button_repeat: Option<ButtonRepeat>,
@@ -1675,7 +1712,7 @@ pub struct Stoat {
     pub pending_find: Option<(FindKind, bool, u32)>,
     /// Pending mark chord (`m`/`'`/`` ` ``). When `Some`, the next
     /// printable char keypress in normal mode either stores or jumps
-    /// to the named mark per [`action_handlers::marks::execute_mark`]
+    /// to the named mark per `execute_mark`
     /// and clears this field. A non-char keypress also clears it.
     pub pending_mark: Option<MarkRequest>,
     /// Buffer-local marks keyed by `(BufferId, char)` -> stable
@@ -1710,13 +1747,13 @@ pub struct Stoat {
     /// Set after a `SurroundAdd` action arms the chord. While true,
     /// the next printable char keypress in normal/select mode wraps
     /// every non-empty selection with that char's surround pair via
-    /// [`action_handlers::surround::execute_surround_add`] and clears
+    /// `execute_surround_add` and clears
     /// the flag. Non-char keypresses also clear the flag.
     pub pending_surround_add: bool,
     /// Two-step capture state for `SurroundReplace`: the action arms
     /// `AwaitFrom`; the next char keypress transitions to
     /// `AwaitTo(from)`; the following char keypress applies the edit
-    /// via [`action_handlers::surround::execute_surround_replace`]
+    /// via `execute_surround_replace`
     /// and clears the state. Non-char keypresses also clear the
     /// state.
     pub pending_surround_replace: SurroundReplaceStage,
@@ -1724,7 +1761,7 @@ pub struct Stoat {
     /// true, the next printable char keypress in normal/select mode
     /// finds the enclosing surround pair for that char around every
     /// cursor and removes it via
-    /// [`action_handlers::surround::execute_surround_delete`].
+    /// `execute_surround_delete`.
     /// Non-char keypresses also clear the flag.
     pub pending_surround_delete: bool,
     /// How far out the armed surround chord reaches, as the count typed
@@ -1741,7 +1778,7 @@ pub struct Stoat {
     /// select mode names the textobject type (`f` function, `t`
     /// class, `p` paragraph, `a` parameter, `c` comment) and is
     /// resolved via
-    /// [`action_handlers::textobject::execute_select_textobject`].
+    /// `execute_select_textobject`.
     /// Non-char keypresses also clear the state.
     ///
     /// The count rides along because dispatching the arming action consumes
@@ -1749,8 +1786,8 @@ pub struct Stoat {
     pub pending_textobject_select: Option<(TextobjectMode, usize)>,
     /// Active search input modal. Some while the user is typing a
     /// `/` (forward) or `?` (reverse) search query; cleared by
-    /// [`action_handlers::search::search_submit`] or
-    /// [`action_handlers::search::search_cancel`].
+    /// `search_submit` or
+    /// `search_cancel`.
     pub search_input: Option<SearchInputState>,
     /// The texts of the buffers a search last scanned, held across the
     /// prompt's keystrokes and each `n` and `N`. See
@@ -2277,7 +2314,7 @@ pub struct Stoat {
     /// label of the jump kind ("definition", "references", ...) so the
     /// pump can name it in a zero-result message. Replacing the entry
     /// drops the prior task, cancelling its spawned future before the
-    /// response can land. Polled by [`action_handlers::lsp::pump_lsp_jumps`]
+    /// response can land. Polled by `pump_lsp_jumps`
     /// at the top of each render tick. `Ready(Some)` opens the target
     /// file in the focused pane (when cross-file) and jumps the primary
     /// cursor. A zero-result `Ready` reports "lsp: no {label} found" in
@@ -2287,13 +2324,13 @@ pub struct Stoat {
     /// In-flight `textDocument/hover` request. Replacing the entry
     /// drops the prior task, cancelling its spawned future before the
     /// response can land. Polled by
-    /// [`action_handlers::pump_lsp_hover`] at the top of each render
+    /// `pump_lsp_hover` at the top of each render
     /// tick, which resolves the [`HoverOutcome`] into a popup or an
     /// honest status message.
     pub pending_hover_request: Pending<crate::lsp::hover::HoverOutcome>,
 
     /// Hover popup content waiting to be painted. Set by
-    /// [`action_handlers::pump_lsp_hover`] when a hover response lands.
+    /// `pump_lsp_hover` when a hover response lands.
     ///
     /// In normal or select mode the next key press closes it (the auto-close
     /// intercept in [`Self::handle_key`]): Escape and Ctrl-c are consumed by the
@@ -2306,7 +2343,7 @@ pub struct Stoat {
 
     /// The commit card of the cursor line in a blamed pane, opened by `K`.
     ///
-    /// [`action_handlers::blame::sync_card`] closes it after an event when the
+    /// `sync_card` closes it after an event when the
     /// cursor leaves its line, the pane stops blaming, the focus moves, or a
     /// modal opens. The card and the hover popup never show together.
     pub blame_card: Option<crate::blame::BlameCard>,
@@ -2340,42 +2377,42 @@ pub struct Stoat {
 
     /// In-flight `textDocument/codeAction` request. Replacing the
     /// entry drops the prior task, cancelling its spawned future.
-    /// Polled by [`action_handlers::lsp::pump_lsp_code_actions`] each
+    /// Polled by `pump_lsp_code_actions` each
     /// render tick; on `Ready(Some)` populates
     /// [`Self::pending_code_action_picker`].
     pub pending_code_action_request: Pending<Option<Vec<lsp_types::CodeActionOrCommand>>>,
 
     /// Selectable code-action picker waiting for the user to choose
     /// (number keys 1-9) or cancel (Escape / any other action).
-    pub pending_code_action_picker: Option<action_handlers::lsp::CodeActionPicker>,
+    pub pending_code_action_picker: Option<CodeActionPicker>,
 
     /// In-flight `codeAction/resolve` request triggered after the
     /// user picks an unresolved code action. Polled by
-    /// [`action_handlers::lsp::pump_lsp_code_action_resolve`]; on
+    /// `pump_lsp_code_action_resolve`; on
     /// `Ready(Some(edit))` the edit is applied via
     /// [`crate::lsp::edit_apply::apply_workspace_edit`].
     pub pending_code_action_resolve: StampedPending<Option<lsp_types::WorkspaceEdit>>,
 
     /// In-flight `textDocument/prepareRename` request. On response,
-    /// [`action_handlers::lsp::pump_lsp_prepare_rename`] opens
+    /// `pump_lsp_prepare_rename` opens
     /// [`Self::rename_input`] seeded with the symbol placeholder.
-    pub pending_prepare_rename: Pending<Option<action_handlers::lsp::RenamePrep>>,
+    pub pending_prepare_rename: Pending<Option<RenamePrep>>,
 
     /// One-line input modal for entering a new symbol name. Created
     /// by the prepare-rename pump after a successful prepare response;
     /// consumed by `rename_input_submit` (Enter) which fires the
     /// rename request, or `rename_input_cancel` (Escape) which discards.
-    pub rename_input: Option<action_handlers::lsp::RenameInputState>,
+    pub rename_input: Option<RenameInputState>,
 
     /// In-flight `textDocument/rename` request issued after the user
     /// submits the rename input. Polled by
-    /// [`action_handlers::lsp::pump_lsp_rename`]; on `Ready(Some(edit))`
+    /// `pump_lsp_rename`; on `Ready(Some(edit))`
     /// the edit is applied via
     /// [`crate::lsp::edit_apply::apply_workspace_edit`].
     pub(crate) pending_rename: StampedPending<Option<lsp_types::WorkspaceEdit>>,
 
     /// In-flight `textDocument/documentSymbol` request. Polled by
-    /// [`action_handlers::lsp::pump_lsp_symbol_picker`], which installs the
+    /// `pump_lsp_symbol_picker`, which installs the
     /// entries into [`Self::symbol_finder`] on response.
     pub pending_symbol_picker_request: Pending<Vec<crate::symbol_finder::SymbolFinderEntry>>,
 
@@ -2385,33 +2422,33 @@ pub struct Stoat {
 
     /// In-flight `workspace/symbol` request for the [`Self::symbol_finder`]
     /// modal's workspace scope, re-issued as the query changes. Polled by
-    /// [`action_handlers::lsp::pump_lsp_workspace_symbol`], which installs the
+    /// `pump_lsp_workspace_symbol`, which installs the
     /// merged entries into the finder.
-    pub pending_workspace_symbol_request: Pending<Vec<action_handlers::lsp::WorkspaceSymbolEntry>>,
+    pub pending_workspace_symbol_request: Pending<Vec<WorkspaceSymbolEntry>>,
 
     /// In-flight `textDocument/rangeFormatting` request triggered by
     /// `FormatSelections`. Polled by
-    /// [`action_handlers::lsp::pump_lsp_format`]; on `Ready(Some)`
+    /// `pump_lsp_format`; on `Ready(Some)`
     /// the returned text edits are applied via
     /// [`crate::lsp::edit_apply::apply_workspace_edit`].
-    pub(crate) pending_format_request: StampedPending<Option<action_handlers::lsp::FormatResponse>>,
+    pub(crate) pending_format_request: StampedPending<Option<FormatResponse>>,
     /// In-flight format-on-save requests, one per buffer that a save formats.
     ///
     /// A save with `format_on_save` enabled arms a formatting request bounded
-    /// by a save-time budget, and [`action_handlers::file::pump_format_on_save`]
+    /// by a save-time budget, and `pump_format_on_save`
     /// applies any edits and writes the buffer. While an entry names a buffer,
     /// further saves of that buffer are dropped so a burst does not queue
     /// duplicate writes. A save of any other buffer goes ahead.
-    pub pending_format_on_save: Vec<action_handlers::file::PendingFormatOnSave>,
+    pub pending_format_on_save: Vec<PendingFormatOnSave>,
     /// In-flight writes of buffers to disk, one per buffer.
     ///
     /// The bytes stream from a clone of the rope on a blocking thread, so a
     /// slow disk costs the run loop nothing, and
-    /// [`action_handlers::file::pump_pending_save`] lands each outcome. While an
+    /// `pump_pending_save` lands each outcome. While an
     /// entry names a buffer, further saves of that buffer are dropped so a
     /// burst does not queue duplicate writes.
-    pub(crate) pending_saves: Vec<action_handlers::file::PendingSave>,
-    /// The pane a `:wq` ([`action_handlers::file::write_quit`]) was pressed in,
+    pub(crate) pending_saves: Vec<PendingSave>,
+    /// The pane a `:wq` (`write_quit`) was pressed in,
     /// with its workspace, the buffer it saves, and whether it is the forced
     /// `:wq!`, while that buffer's write is on its way.
     ///

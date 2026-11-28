@@ -11,6 +11,7 @@ pub mod pending;
 pub(crate) mod progress;
 pub mod pull_diagnostics;
 pub mod registry;
+pub mod requests;
 pub mod semantic_tokens;
 pub(crate) mod servers;
 pub(crate) mod session;

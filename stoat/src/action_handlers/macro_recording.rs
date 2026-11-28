@@ -1,17 +1,9 @@
 use crate::{
     app::{Stoat, UpdateEffect},
     keymap,
-    register::Register,
+    register::MacroRecording,
 };
 use crossterm::event::{Event, KeyEvent};
-
-/// State for an in-progress macro recording. The `keys` vector grows
-/// every time `Stoat::handle_key` accepts a key while this is `Some`,
-/// excluding the `Q` keypress that toggles recording itself.
-pub struct MacroRecording {
-    pub(crate) register: Register,
-    pub keys: Vec<KeyEvent>,
-}
 
 /// Toggle recording. Off -> start recording into the most-recently
 /// selected register (or `@` when none was set); on -> stop and write the

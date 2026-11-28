@@ -29,7 +29,7 @@ use crate::{
         density::{self, Density, Tier},
         diff_view::diff_view_window,
         emit::minimap_view_window,
-        LINES_PER_CELL,
+        MinimapDrag, LINES_PER_CELL,
     },
     modal_surfaces::{
         boxed_modal_surfaces, modal_preview_editor, open_finder_layout, open_modal_box,
@@ -931,22 +931,6 @@ pub(crate) fn apply_focused_pane_mouse(
         "mouse event routed to focused element"
     );
     UpdateEffect::None
-}
-
-/// The view a minimap scrub drives, from the press on its strip until the
-/// release.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MinimapDrag {
-    /// An editor, whose viewport eases to the line under the pointer.
-    Editor(EditorId),
-    /// A changes view, whose cursor lands on the row under the pointer.
-    DiffChanges(DiffChangesId),
-    /// An editor's Coverage Rail, whose press eases the viewport to the line
-    /// the rail shows under the pointer, at the rail's fold.
-    Rail(EditorId),
-    /// A changes view's Coverage Rail, whose press lands the cursor on the
-    /// stack row the rail shows under the pointer, at the rail's fold.
-    DiffChangesRail(DiffChangesId),
 }
 
 /// Route a left press or drag over a pane's minimap strip to a scrub. Returns

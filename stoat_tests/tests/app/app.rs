@@ -17,7 +17,6 @@ use std::{
 };
 use stoat::{
     action_handlers,
-    action_handlers::lsp::RenameInputState,
     agent_ipc::{AgentControl, AgentEvent, BridgeOutcome},
     agent_status::{AgentHookEvent, AgentStatus},
     alloc_trim,
@@ -48,9 +47,12 @@ use stoat::{
     input_view::{InputView, SubmitTarget},
     keymap::{Keymap, KeymapState, StateValue},
     keymap_state::{active_modal, ActiveModal, StoatKeymapState},
-    minimap::density::{Density, Tier},
+    lsp::requests::RenameInputState,
+    minimap::{
+        density::{Density, Tier},
+        MinimapDrag,
+    },
     modal_surfaces, mouse,
-    mouse::MinimapDrag,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, PaneTree, Placement, View},
     quit_all_confirm::QuitAllConfirm,
     render::{

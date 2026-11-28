@@ -2,22 +2,19 @@ use super::focused_editor_mut;
 use crate::{
     app::Stoat,
     conflict_session::{
-        self, ConflictLabels, ConflictSession, ConflictViewState, FileResolveState,
+        self, ConflictDoc, ConflictIntent, ConflictLabels, ConflictLoad, ConflictSession,
+        ConflictViewState, FileResolveState, FoundConflicts, PendingConflictFile,
     },
     display_map::{BlockPlacement, BlockProperties, BlockStyle},
     editor_state::{EditorId, EditorState},
     editor_view,
     git_jobs::{self, GitJob, GitLanding, GitWork},
     git_status::Note,
-    host::{
-        git::{GitHost, GitRepo},
-        ConflictedFile,
-    },
+    host::{git::GitHost, ConflictedFile},
     jumplist,
     jumplist::JumpEntry,
     merge_view::{ChunkState, ConflictChunk, MergeDoc, MergeRow, RowPick, Side},
     pane::View,
-    workspace::WorkspaceId,
 };
 use ratatui::text::Line;
 use std::{
@@ -29,7 +26,6 @@ use std::{
 };
 use stoat_action::ActionKind;
 use stoat_language::LanguageRegistry;
-use stoat_scheduler::Task;
 use stoat_text::{Anchor, Bias, LineEnding, SelectionGoal};
 
 /// Open the three-way conflict resolve view on the repository's conflicted
@@ -169,30 +165,6 @@ fn open_landed(stoat: &mut Stoat, load: ConflictLoad, intent: ConflictIntent) {
     land_first_chunk(stoat, first_chunk_offset, origin);
 }
 
-/// A conflicted file's three-way alignment, once the worker has produced it.
-///
-/// The fields beside the document ride back with the answer, so the landing
-/// reads none of them a second time.
-struct ConflictDoc {
-    doc: MergeDoc,
-    /// The terminator the conflicted file uses, read from its stages before
-    /// they were normalized away.
-    ending: LineEnding,
-    path: PathBuf,
-}
-
-/// The pane state an open's press saw, which its landing needs to install the
-/// session and swap the center editor into the pane.
-///
-/// It travels with the worker's answer, because there is no session to hold it
-/// yet.
-struct ConflictIntent {
-    git_root: PathBuf,
-    workspace: WorkspaceId,
-    saved_editor: EditorId,
-    origin: Option<JumpEntry>,
-}
-
 /// Where an open's worker reads the conflicted files it aligns.
 ///
 /// The worker discovers the repository and opens on the conflicted file the
@@ -201,36 +173,6 @@ struct ConflictSource {
     git_host: Arc<dyn GitHost>,
     git_root: PathBuf,
     focused: Option<PathBuf>,
-}
-
-/// The repository an open discovered, with every conflicted path whose stages
-/// it read, the names of the sides it merges, and whether a merge is in
-/// progress.
-struct FoundConflicts {
-    repo: Arc<dyn GitRepo>,
-    files: Vec<PathBuf>,
-    merging: bool,
-    labels: ConflictLabels,
-}
-
-/// What an open's worker read and aligned.
-struct ConflictLoad {
-    /// The discovery the landing makes the session.
-    found: FoundConflicts,
-    /// The alignment of each path of [`FoundConflicts::files`], in its order.
-    docs: Vec<ConflictDoc>,
-    /// The place in `docs` of the file the focused buffer shows, or 0.
-    current: usize,
-}
-
-/// An open whose conflicted files have not landed their alignment yet.
-///
-/// Held on [`Stoat`] between the press that armed it and the
-/// [`pump_conflict_file`] that applies it.
-pub struct PendingConflictFile {
-    rx: mpsc::Receiver<Result<ConflictLoad, &'static str>>,
-    _task: Task<()>,
-    intent: ConflictIntent,
 }
 
 /// Read and align every conflicted file on a worker, to be finished by
