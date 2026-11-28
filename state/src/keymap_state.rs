@@ -117,7 +117,7 @@ pub struct Flags {
 pub const PRIMARY_MODES: &[&str] = &["normal", "insert", "select"];
 
 impl Flags {
-    pub(crate) fn from_workspace(ws: &Workspace) -> Self {
+    pub fn from_workspace(ws: &Workspace) -> Self {
         let focused = ws.panes.pane(ws.panes.focus());
         // Both walks return at once on a dock, so a dock focus reads neither.
         let jumps = matches!(ws.focus, FocusTarget::SplitPane).then_some(&focused.jumplist);
@@ -144,7 +144,7 @@ impl Flags {
     }
 
     /// Copies in the values the app holds outside any workspace.
-    pub(crate) fn with_app(mut self, app: AppFlags) -> Self {
+    pub fn with_app(mut self, app: AppFlags) -> Self {
         self.window_ipc = app.window_ipc;
         self.workspaces = app.workspaces;
         self.last_picker = app.last_picker;
@@ -160,7 +160,7 @@ impl Flags {
 /// borrow, which rules out a read of the whole [`Stoat`] after it.
 /// [`Flags::with_app`] copies them into the workspace's flags.
 #[derive(Clone, Copy, Default, Hash)]
-pub(crate) struct AppFlags {
+pub struct AppFlags {
     pub(crate) window_ipc: bool,
     pub(crate) workspaces: u32,
     pub(crate) last_picker: bool,
@@ -169,7 +169,7 @@ pub(crate) struct AppFlags {
 }
 
 impl AppFlags {
-    pub(crate) fn from_stoat(stoat: &Stoat) -> Self {
+    pub fn from_stoat(stoat: &Stoat) -> Self {
         Self {
             window_ipc: stoat.window_ipc_connected,
             workspaces: u32::try_from(stoat.workspaces.len()).unwrap_or(u32::MAX),
@@ -280,7 +280,7 @@ impl<'a> StoatKeymapState<'a> {
         Self::with_flags(mode, Flags::default())
     }
 
-    pub(crate) fn with_flags(mode: &str, flags: Flags) -> Self {
+    pub fn with_flags(mode: &str, flags: Flags) -> Self {
         Self {
             mode_value: StateValue::String(mode.into()),
             rebase_exec: StateValue::Bool(flags.rebase_exec),
@@ -346,7 +346,7 @@ impl<'a> StoatKeymapState<'a> {
     ///
     /// Lets the hint-overlay renderer show the bindings of the finder's scope,
     /// such as Tab in the buffer picker, without a full [`Self::from_stoat`].
-    pub(crate) fn with_scope(mut self, scope: Option<&str>) -> Self {
+    pub fn with_scope(mut self, scope: Option<&str>) -> Self {
         self.scope = scope.map(|s| StateValue::String(s.into()));
         self
     }
@@ -356,7 +356,7 @@ impl<'a> StoatKeymapState<'a> {
     /// Lets the hint-overlay renderer scope bindings to the foreground screen
     /// (`view == review`) without a full [`Self::from_stoat`], which it cannot
     /// call while holding a workspace borrow.
-    pub(crate) fn with_view(mut self, view: Option<&str>) -> Self {
+    pub fn with_view(mut self, view: Option<&str>) -> Self {
         self.view = view.map(|v| StateValue::String(v.into()));
         self
     }
@@ -367,7 +367,7 @@ impl<'a> StoatKeymapState<'a> {
     /// pane's kind (`pane == run`). The renderer holds a mutable workspace
     /// borrow, so it builds its state without [`Self::from_stoat`], which
     /// reads the whole [`Stoat`].
-    pub(crate) fn with_pane(mut self, pane: Option<&str>) -> Self {
+    pub fn with_pane(mut self, pane: Option<&str>) -> Self {
         self.pane = pane.map(|p| StateValue::String(p.into()));
         self
     }
@@ -379,7 +379,7 @@ impl<'a> StoatKeymapState<'a> {
     /// `Some(None)` (index present, cursor on no token) leaves `token` absent but
     /// marks the index known. `Some(Some(kind))` sets `token` to the kind's
     /// config name.
-    pub(crate) fn with_token(mut self, token: Option<Option<LspSymbolKind>>) -> Self {
+    pub fn with_token(mut self, token: Option<Option<LspSymbolKind>>) -> Self {
         let (value, known) = match token {
             None => (None, false),
             Some(None) => (None, true),
@@ -393,7 +393,7 @@ impl<'a> StoatKeymapState<'a> {
     /// Set the `lsp`/`lang`/`diags`/`has_selection`/`modified`/`changes`/
     /// `pair_diff`/`comment`/`blame` predicate values from a focused-buffer
     /// derivation (see [`focus_flags`]).
-    pub(crate) fn with_focus_flags(mut self, flags: FocusFlags) -> Self {
+    pub fn with_focus_flags(mut self, flags: FocusFlags) -> Self {
         self.lsp = StateValue::Bool(flags.lsp);
         self.lang = flags.lang.map(|l| StateValue::String(l.into()));
         self.diags = StateValue::Bool(flags.diags);
@@ -473,7 +473,7 @@ impl KeymapState for StoatKeymapState<'_> {
 /// `Some(Some(kind))` when one does. The cursor offset resolves against the
 /// buffer's own snapshot (a read lock) rather than the editor's display map,
 /// which would need `&mut`.
-pub(crate) fn cursor_token(ws: &Workspace) -> Option<Option<LspSymbolKind>> {
+pub fn cursor_token(ws: &Workspace) -> Option<Option<LspSymbolKind>> {
     let (editor, buffer_id) = resolve_focus(ws)?;
     let offset = {
         let buffer = ws.buffers.get(buffer_id)?;
@@ -494,7 +494,7 @@ pub(crate) fn cursor_token(ws: &Workspace) -> Option<Option<LspSymbolKind>> {
 /// `false` when the focused pane is not an editor, which a terminal pane or an
 /// empty split is. Neither carries a pin, because only an editor's bindings
 /// chain the mode switch a pin drops.
-pub(crate) fn focused_pane_pinned(ws: &Workspace) -> bool {
+pub fn focused_pane_pinned(ws: &Workspace) -> bool {
     resolve_focus(ws).is_some_and(|(editor, _)| editor.pinned)
 }
 
@@ -549,7 +549,7 @@ pub struct FocusFlags {
 
 /// Derive [`FocusFlags`] for the focused buffer, sharing [`resolve_focus`] with
 /// [`cursor_token`] so the focus lookup is written once.
-pub(crate) fn focus_flags(
+pub fn focus_flags(
     ws: &Workspace,
     diagnostics: &DiagnosticSet,
     registry: &LspRegistry,
@@ -636,7 +636,7 @@ fn focused_view(ws: &Workspace) -> Option<&View> {
 /// A changes view with an excerpt answers `editor`, since its focused
 /// excerpt's editor takes the keys, so the editor's chords bind there. The
 /// `view` predicate still names the changes view, so its own block applies.
-pub(crate) fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
+pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
     let view = focused_view(ws)?;
     if let View::DiffChanges(id) = view
         && ws
@@ -746,7 +746,7 @@ impl ActiveModal {
     ///
     /// The incremental `/` input is `isearch` rather than `search`, because a
     /// binding under it is scoped to the incremental walk, not to searching.
-    pub(crate) fn context_str(self) -> &'static str {
+    pub fn context_str(self) -> &'static str {
         match self {
             Self::QuitConfirm => "quit_confirm",
             Self::CheckoutConfirm => "checkout_confirm",
@@ -780,7 +780,7 @@ impl ActiveModal {
     /// Only the pickers have a name. A text input paints its query in the
     /// status row or in a popup of its own. The quit box takes no query.
     /// Under these modals the row keeps its mode chip and its screen label.
-    pub(crate) fn label(self) -> Option<&'static str> {
+    pub fn label(self) -> Option<&'static str> {
         match self {
             Self::FileFinder => Some("find file"),
             Self::Help => Some("help"),
@@ -816,7 +816,7 @@ impl ActiveModal {
     /// area as a box. Search and SplitSelection draw in the focused pane's
     /// status bar, Rename draws a popup beside the cursor, and only
     /// FilterSelections and ShellInput do not paint.
-    pub(crate) fn hides_minimap(self) -> bool {
+    pub fn hides_minimap(self) -> bool {
         !matches!(
             self,
             Self::Rename
@@ -845,7 +845,7 @@ impl ActiveModal {
     /// cursor, while only FilterSelections and ShellInput do not paint. All of
     /// them leave the frame free to paint the key-hints box over the editor
     /// behind them.
-    pub(crate) fn paints_own_box(self) -> bool {
+    pub fn paints_own_box(self) -> bool {
         !matches!(
             self,
             Self::Rename
@@ -874,7 +874,7 @@ impl ActiveModal {
     /// checkout confirm lists its keys in its last row. The git status panel
     /// names its keys in its section heads and its banner, and in a short
     /// window the box covers its rows.
-    pub(crate) fn hints_on_request(self) -> bool {
+    pub fn hints_on_request(self) -> bool {
         matches!(
             self,
             Self::FileFinder
@@ -1140,7 +1140,7 @@ pub(crate) fn action_display_desc(action: &ResolvedAction) -> String {
 /// is not a primary one, so it reads `+name`, the mode's name less its
 /// `space_` prefix and with spaces for underscores, such as `+pane nav`. A
 /// switch back to a primary mode keeps its `normal mode` label.
-pub(crate) fn binding_display_desc(actions: &[ResolvedAction], label: Option<&str>) -> String {
+pub fn binding_display_desc(actions: &[ResolvedAction], label: Option<&str>) -> String {
     if let Some(label) = label {
         return label.to_string();
     }
@@ -1160,7 +1160,7 @@ pub(crate) fn binding_display_desc(actions: &[ResolvedAction], label: Option<&st
 
 /// Reports whether `actions` only switch to a primary mode, as every chord's
 /// Escape does.
-pub(crate) fn only_enters_primary_mode(actions: &[ResolvedAction]) -> bool {
+pub fn only_enters_primary_mode(actions: &[ResolvedAction]) -> bool {
     actions.iter().all(|action| action.name == "SetMode")
         && entered_mode(actions).is_some_and(|mode| PRIMARY_MODES.contains(&mode.as_str()))
 }

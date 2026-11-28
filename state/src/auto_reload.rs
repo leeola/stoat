@@ -153,7 +153,7 @@ impl ReloadFlash {
     /// The full share holds through [`FLASH_HOLD`], so the eye finds the
     /// change. It then eases out over [`FLASH_FADE`] on a quadratic curve that
     /// slows into zero, so the wash leaves no hard edge as it ends.
-    pub(crate) fn strength(&self) -> f32 {
+    pub fn strength(&self) -> f32 {
         let fading = self.age - FLASH_HOLD;
         if fading <= 0.0 {
             return FLASH_PEAK;

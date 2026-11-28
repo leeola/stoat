@@ -14,13 +14,13 @@ use crate::{
 pub struct StatusServer {
     /// The abbreviation the server status popout paints, from
     /// [`lsp_short_name`].
-    pub(crate) short: String,
+    pub short: String,
     /// The server's own name, which the status bar paints and the busy lookup
     /// is keyed by.
-    pub(crate) name: String,
+    pub name: String,
     /// Whether the server has work-done progress in flight, which drives the
     /// badge's spinner glyph.
-    pub(crate) busy: bool,
+    pub busy: bool,
 }
 
 /// The status bar's server list for the focused buffer, held across frames.
@@ -30,7 +30,7 @@ pub struct StatusServer {
 /// the focus or the registry's server set does. Only [`StatusServer::busy`]
 /// changes per frame, and that is a map lookup.
 #[derive(Default)]
-pub(crate) struct LspServerList {
+pub struct LspServerList {
     /// Focused buffer the names were derived for, `None` when the focused pane
     /// holds no editor.
     buffer: Option<BufferId>,
@@ -45,7 +45,7 @@ impl LspServerList {
     /// Rebuilds the names only when the focus or the server set has moved since
     /// the last call, then refreshes every busy flag, which is the only part a
     /// steady frame can change.
-    pub(crate) fn refresh(
+    pub fn refresh(
         &mut self,
         buffer: Option<BufferId>,
         buffers: &BufferRegistry,
@@ -87,7 +87,7 @@ impl LspServerList {
 /// A multi-token name takes the initial of each token ("rust-analyzer" -> "RA");
 /// a single token takes its first two characters ("pyright" -> "PY"). Clamped to
 /// three characters so a long name still reads as a compact fixture.
-pub(crate) fn lsp_short_name(name: &str) -> String {
+pub fn lsp_short_name(name: &str) -> String {
     let tokens: Vec<&str> = name.split(['-', '_']).filter(|t| !t.is_empty()).collect();
     let letters: String = if tokens.len() > 1 {
         tokens

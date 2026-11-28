@@ -38,29 +38,29 @@ pub struct PaneCacheKey {
     /// Which buffer, and how far its text has moved. The paint version does not
     /// carry this, because a display map answers only for the mapping it
     /// applies to whatever text it was handed.
-    pub(crate) buffer: BufferId,
-    pub(crate) buffer_version: u64,
+    pub buffer: BufferId,
+    pub buffer_version: u64,
     /// The five display layers and the display map's own settings, composed.
-    pub(crate) paint_version: PaintVersion,
+    pub paint_version: PaintVersion,
     /// What the pane resolves its wrap width from, before installing it on the
     /// display map.
     ///
     /// The install does move the paint version, so this looks redundant. It is
     /// not, because the key is built before the paint that would install it, so
     /// without these a width change would be answered one frame late.
-    pub(crate) wrap: (Option<WrapMode>, WrapMode, u32),
+    pub wrap: (Option<WrapMode>, WrapMode, u32),
     /// Which row the viewport starts at. Not visible to any layer version: the
     /// same text scrolled by one row is the same snapshot.
-    pub(crate) scroll_row: u32,
+    pub scroll_row: u32,
     /// Where the pane is and how big it is, which decides every geometry the
     /// paint derives.
-    pub(crate) area: Rect,
+    pub area: Rect,
     /// The pane's position in the layout, which is the id its minimap strip is
     /// published under.
-    pub(crate) pane_index: usize,
+    pub pane_index: usize,
     /// The theme and the settings the paint reads off the app, neither of which
     /// passes through a display layer.
-    pub(crate) paint_generation: u64,
+    pub paint_generation: u64,
     /// The dim the pane's cells and minimap palette are blended by, per
     /// render's `FrameCtx::pane_dim`, as bits so the key stays
     /// comparable.
@@ -70,63 +70,63 @@ pub struct PaneCacheKey {
     /// goes for the line numbering below. Anything the frame reads off settings
     /// without a version of its own belongs here rather than trusting the
     /// generation to have seen it.
-    pub(crate) dim_bits: u32,
-    pub(crate) line_numbers: LineNumbers,
+    pub dim_bits: u32,
+    pub line_numbers: LineNumbers,
     /// The diagnostics the gutter and the underlines are drawn from.
-    pub(crate) diagnostics_version: u64,
+    pub diagnostics_version: u64,
     /// The diff the gutter indicators are drawn from, and in the diff view both
     /// of its columns.
-    pub(crate) diff_version: usize,
+    pub diff_version: usize,
     /// Whether the editor shows the diff view, which paints the base beside the
     /// buffer.
-    pub(crate) diff_view: bool,
+    pub diff_view: bool,
     /// The diff view's dials, as the soften scale and the tint amount in bits,
     /// then the bold and the underline flags.
     ///
     /// A dial turn moves no generation, so the key holds the dials themselves.
     /// Outside the diff view nothing reads them, and they hold zeros there so a
     /// turn repaints no plain pane.
-    pub(crate) diff_dials: (u32, u32, bool, bool),
+    pub diff_dials: (u32, u32, bool, bool),
     /// The minimap content published for this pane's buffer, which the strip
     /// paints from and which no display version covers.
-    pub(crate) minimap_content_id: u32,
+    pub minimap_content_id: u32,
     /// The Coverage Rail published beside the strip, which the paint declares
     /// in the strip's last cell. The minimap emit after the paint that sized
     /// the strip makes the rail, so no display version covers it either.
     /// `None` while the strip shows no rail.
-    pub(crate) minimap_rail_id: Option<u32>,
+    pub minimap_rail_id: Option<u32>,
     /// Whether a minimap strip is drawn at all.
-    pub(crate) minimap_enabled: bool,
+    pub minimap_enabled: bool,
     /// Whether the pane holds the focus. A focused editor numbers its lines
     /// from the cursor and paints its selections, which an unfocused one skips.
-    pub(crate) focused: bool,
+    pub focused: bool,
     /// The selection set the pane paints, by its identity. The cursor and
     /// every selection move with it.
     ///
     /// `None` for a changes view whose focused excerpt holds one bare cursor
     /// that the terminal draws. That cursor paints no cell, so a move of it
     /// inside the window replays the pane.
-    pub(crate) selections: Option<u64>,
+    pub selections: Option<u64>,
     /// Whether a focused pane is in insert mode, where relative numbering
     /// gives way to absolute numbers. `false` for an unfocused pane, which
     /// numbers its lines absolutely in any mode.
-    pub(crate) insert_mode: bool,
+    pub insert_mode: bool,
     /// The cell under the mouse, which a focused pane highlights. `None` for an
     /// unfocused pane, which paints no hover.
-    pub(crate) hover_cell: Option<(u16, u16)>,
+    pub hover_cell: Option<(u16, u16)>,
     /// Whether a live scene takes the rich gutter and the cursor, which a dead
     /// one leaves to the cells.
-    pub(crate) scene_live: bool,
+    pub scene_live: bool,
     /// Whether the terminal draws the pane's primary cursor, which the pane
     /// otherwise paints as a block. A modal input takes the terminal cursor
     /// whether or not it moves anything else in the pane, so this field
     /// repaints the cell when nothing else does.
-    pub(crate) terminal_cursor: bool,
+    pub terminal_cursor: bool,
     /// Why the buffer must not write back, which a plain editor names on the
     /// ring it draws around its text. A save that finds write access lifts it,
     /// and no version moves with that. `None` for a changes view and a
     /// terminal pane.
-    pub(crate) read_only: Option<ReadOnly>,
+    pub read_only: Option<ReadOnly>,
     /// The landed blames, as [`BlameState::epoch`] counts them, for a pane
     /// that shows the Blame Column, and `None` for any other pane.
     ///
@@ -134,15 +134,15 @@ pub struct PaneCacheKey {
     /// which changes the column while no version of the buffer moves.
     ///
     /// [`BlameState::epoch`]: crate::blame::BlameState::epoch
-    pub(crate) blame: Option<u64>,
+    pub blame: Option<u64>,
     /// The excerpts a changes view's window shows, hashed with the focused
     /// index, the window's rows, and whether the terminal composites the
     /// stack. Each one counts its buffer, placement, rows, path, fold,
     /// versions, and diagnostics. Zero for an editor pane.
-    pub(crate) stack: u64,
+    pub stack: u64,
     /// The terminal a terminal pane shows and its painted selection, hashed.
     /// Zero for any other pane.
-    pub(crate) terminal: u64,
+    pub terminal: u64,
 }
 
 /// One pane's last content paint, held so a frame whose key still matches puts
@@ -198,13 +198,13 @@ pub struct PaneCacheEntry {
     /// the capture then stays current, so a held buffer puts the cells back
     /// with no copy. The damaged rows add up until the screen no longer names
     /// them, and then the pane paints whole and captures again.
-    pub(crate) generation: u64,
+    pub generation: u64,
 }
 
 /// The content lane's length and the span count to hand
 /// [`PaneCacheEntry::capture_into`] once the pane has painted.
 #[derive(Clone, Copy)]
-pub(crate) struct PaintMark {
+pub struct PaintMark {
     /// The pane's content lane, with the lane's length before the paint.
     lane: (u32, usize),
     spans: usize,
@@ -213,7 +213,7 @@ pub(crate) struct PaintMark {
 impl PaintMark {
     /// Where the frame's append-only channels stood before a pane painted its
     /// content into `lane`.
-    pub(crate) fn take(scene: &ApcScene, lane: u32, undercurls: &UndercurlBatch) -> Self {
+    pub fn take(scene: &ApcScene, lane: u32, undercurls: &UndercurlBatch) -> Self {
         Self {
             lane: (lane, scene.lane_bytes(lane).len()),
             spans: undercurls.spans().len(),
@@ -243,7 +243,7 @@ impl PaneCacheEntry {
     /// `tick`, the render tick of the frame that painted, as its id, and
     /// `generation`, the screen generation of a terminal pane's paint.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn capture_into(
+    pub fn capture_into(
         &mut self,
         key: PaneCacheKey,
         rect: Rect,
@@ -309,7 +309,7 @@ impl PaneCacheEntry {
     /// With `copy` false, `buf` already holds the cells, from a [`Hold`] of
     /// this capture, so the replay leaves them and writes the scene and the
     /// undercurls alone.
-    pub(crate) fn replay(
+    pub fn replay(
         &mut self,
         buf: &mut Buffer,
         scene: &mut ApcScene,
@@ -342,7 +342,7 @@ impl PaneCacheEntry {
 
     /// The capture this entry holds, as the [`Hold`] that a frame buffer
     /// carries for `pane`.
-    pub(crate) fn hold(&self, pane: (WorkspaceId, PaneId)) -> Hold {
+    pub fn hold(&self, pane: (WorkspaceId, PaneId)) -> Hold {
         let (rect, cells) = &self.region;
         Hold {
             pane,
@@ -353,7 +353,7 @@ impl PaneCacheEntry {
     }
 
     /// Whether `hold` names the capture this entry holds.
-    pub(crate) fn is_held_by(&self, hold: &Hold) -> bool {
+    pub fn is_held_by(&self, hold: &Hold) -> bool {
         hold.capture == self.capture_seq && hold.rect == self.region.0
     }
 }
@@ -368,7 +368,7 @@ impl PaneCacheEntry {
 /// holds the capture whatever painted over it in the buffer's last frame.
 #[derive(Clone, Debug)]
 pub struct Hold {
-    pub(crate) pane: (WorkspaceId, PaneId),
+    pub pane: (WorkspaceId, PaneId),
     pub rect: Rect,
     /// Which capture of the pane's cache entry the cells are, as the render
     /// tick of the frame that took it.

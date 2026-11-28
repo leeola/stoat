@@ -304,7 +304,7 @@ pub struct CompletionLayout {
     /// detail shows.
     pub inner: Rect,
     /// Index of the first visible item, the list's scroll offset.
-    pub(crate) viewport_top: usize,
+    pub viewport_top: usize,
     /// The detail and documentation line of the selected row, painted on the
     /// footer row under the hairline below [`Self::inner`].
     ///
@@ -323,11 +323,11 @@ pub struct CompletionLayout {
 /// The labels are not hashed. A re-query is what replaces them, and it bumps
 /// the generation.
 #[derive(PartialEq)]
-pub(crate) struct LayoutKey {
-    pub(crate) tick: u64,
-    pub(crate) generation: u64,
+pub struct LayoutKey {
+    pub tick: u64,
+    pub generation: u64,
     /// The popup's own geometry inputs, or `None` when no popup is open.
-    pub(crate) popup: Option<(usize, Option<usize>, Range<usize>, usize)>,
+    pub popup: Option<(usize, Option<usize>, Range<usize>, usize)>,
 }
 
 /// One frame's completion geometry, so the frame's two consumers compute it
@@ -341,9 +341,9 @@ pub(crate) struct LayoutKey {
 /// `layout` is `None` when no popup shows that frame. That answer is kept
 /// rather than treated as an empty memo, since establishing it costs the second
 /// consumer the same work all over again.
-pub(crate) struct CompletionLayoutMemo {
-    pub(crate) key: LayoutKey,
-    pub(crate) layout: Option<(String, CompletionLayout)>,
+pub struct CompletionLayoutMemo {
+    pub key: LayoutKey,
+    pub layout: Option<(String, CompletionLayout)>,
 }
 
 /// Returns the sources that apply, in priority order

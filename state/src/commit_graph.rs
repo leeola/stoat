@@ -13,8 +13,8 @@ use crate::host::CommitInfo;
 /// across the row boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GraphEdge {
-    pub(crate) from_lane: u16,
-    pub(crate) to_lane: u16,
+    pub from_lane: u16,
+    pub to_lane: u16,
     /// Whether this edge runs to a merge's second or later parent.
     ///
     /// Such an edge is the merged-in branch's own line arriving at the merge
@@ -22,7 +22,7 @@ pub struct GraphEdge {
     /// case where the renderer takes a color from [`Self::to_lane`] instead of
     /// [`Self::from_lane`]. Ordered last so sorting a row's edges still keys on
     /// the lanes.
-    pub(crate) second_parent: bool,
+    pub second_parent: bool,
 }
 
 /// Where one commit sits in the graph and what runs below it.

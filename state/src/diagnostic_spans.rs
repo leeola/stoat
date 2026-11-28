@@ -25,12 +25,12 @@ use stoat_text::{Anchor, Bias};
 /// line-based rather than reinterpreting byte ranges at line boundaries.
 #[derive(Clone, Copy, Debug)]
 pub struct ResolvedDiag {
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) severity: DiagnosticSeverity,
-    pub(crate) unnecessary: bool,
-    pub(crate) start_line: u32,
-    pub(crate) end_line: u32,
+    pub start: usize,
+    pub end: usize,
+    pub severity: DiagnosticSeverity,
+    pub unnecessary: bool,
+    pub start_line: u32,
+    pub end_line: u32,
     pub index: usize,
 }
 
@@ -87,7 +87,7 @@ pub struct DiagnosticSpanCache {
     /// A painter off the run loop holds the text without the set. The cache
     /// rebuilds once for each publish and not for each buffer version, so a
     /// keystroke allocates no string.
-    pub(crate) messages: Arc<[Box<str>]>,
+    pub messages: Arc<[Box<str>]>,
 }
 
 impl DiagnosticSpanCache {
@@ -136,7 +136,7 @@ impl DiagnosticSpanCache {
     ///
     /// One batch resolve over the spans the bounds kept, so the cost follows
     /// what the viewport covers rather than what the file holds.
-    pub(crate) fn resolve_overlapping(
+    pub fn resolve_overlapping(
         &self,
         byte_range: &Range<usize>,
         snapshot: &crate::multi_buffer::MultiBufferSnapshot,
@@ -150,7 +150,7 @@ impl DiagnosticSpanCache {
     /// It serves a reader that paints rows outside the viewport. It keeps the
     /// zero-width spans at the two ends of the file, which the bounds of
     /// [`Self::resolve_overlapping`] drop.
-    pub(crate) fn resolve_all(
+    pub fn resolve_all(
         &self,
         snapshot: &crate::multi_buffer::MultiBufferSnapshot,
     ) -> Vec<ResolvedDiag> {
@@ -164,7 +164,7 @@ impl DiagnosticSpanCache {
     ///
     /// Ties go to the earliest span, matching a scan of the whole slice, since
     /// the bounds below preserve the order the spans are sorted in.
-    pub(crate) fn cursor_line_diagnostic(
+    pub fn cursor_line_diagnostic(
         &mut self,
         line: u32,
         snapshot: &crate::multi_buffer::MultiBufferSnapshot,
@@ -205,8 +205,8 @@ impl DiagnosticSpanCache {
 /// shifted through the edits since each diagnostic was published, so typing
 /// moves them without the server saying anything.
 pub struct GutterSeverityCache {
-    pub(crate) version: u64,
-    pub(crate) buffer_version: u64,
+    pub version: u64,
+    pub buffer_version: u64,
     pub map: Arc<RowSeverity>,
     /// Every diagnostic of the buffer, resolved against the cache's buffer
     /// version, in start order.
@@ -231,12 +231,12 @@ pub struct RowSeverity {
 }
 
 impl RowSeverity {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
     }
 
     /// The severity at `row`, or `None` where no diagnostic reaches it.
-    pub(crate) fn at(&self, row: u32) -> Option<DiagnosticSeverity> {
+    pub fn at(&self, row: u32) -> Option<DiagnosticSeverity> {
         let index = self.runs.partition_point(|(rows, _)| rows.end <= row);
         let (rows, severity) = self.runs.get(index)?;
         rows.contains(&row).then_some(*severity)
@@ -276,15 +276,15 @@ impl RowSeverity {
 /// the last one. None of them carries meaning across calls, and the paint clears
 /// each before use.
 #[derive(Default)]
-pub(crate) struct DiagnosticPaintScratch {
+pub struct DiagnosticPaintScratch {
     /// The viewport's spans, least-severe first.
-    pub(crate) ordered: Vec<ResolvedDiag>,
+    pub ordered: Vec<ResolvedDiag>,
     /// Cells an `Unnecessary` span has already muted, so overlapping spans
     /// never blend a shared cell twice.
-    pub(crate) muted_cells: HashSet<(u16, u16)>,
+    pub muted_cells: HashSet<(u16, u16)>,
     /// The cell runs one span painted, as `(x, y, len)`, on their way to
     /// becoming undercurl spans. Refilled per span rather than per frame.
-    pub(crate) runs: Vec<(u16, u16, u16)>,
+    pub runs: Vec<(u16, u16, u16)>,
 }
 
 /// The visible rows carrying a diagnostic, for the gutter with line numbers off.
@@ -296,7 +296,7 @@ pub(crate) struct DiagnosticPaintScratch {
 /// shares no fields with this one, so mixing them would leave whichever path ran
 /// last holding a half-filled entry.
 pub struct DiagnosticRowsCache {
-    pub(crate) key: u64,
+    pub key: u64,
     /// `(offset from the top of the viewport, severity)` for the rows that carry
     /// one. Rows without a diagnostic are absent, both painters skipping them.
     pub rows: Vec<(u16, DiagnosticSeverity)>,
@@ -312,11 +312,11 @@ pub struct DiagnosticRowsCache {
 #[derive(Clone, Copy, Debug)]
 pub struct EolCursor {
     /// The buffer row the cursor sits on.
-    pub(crate) line: u32,
+    pub line: u32,
     /// The diagnostic that the cursor's line reads out.
-    pub(crate) readout: Option<ResolvedDiag>,
+    pub readout: Option<ResolvedDiag>,
     /// The index of the diagnostic that the popover shows.
-    pub(crate) suppress: Option<usize>,
+    pub suppress: Option<usize>,
 }
 
 /// Every diagnostic for `path` in its publish anchors, sorted by start.
@@ -473,7 +473,7 @@ fn prefix_max_end_indices(
     indices
 }
 
-pub(crate) fn severity_rank(sev: DiagnosticSeverity) -> u8 {
+pub fn severity_rank(sev: DiagnosticSeverity) -> u8 {
     match sev {
         DiagnosticSeverity::ERROR => 0,
         DiagnosticSeverity::WARNING => 1,
@@ -524,10 +524,7 @@ pub fn diagnostic_at_offset(
 ///
 /// It reads the resolved list alone and no anchor, so it answers off the run
 /// loop as it does on it.
-pub(crate) fn line_start_diagnostics(
-    spans: &[ResolvedDiag],
-    lines: &[u32],
-) -> Vec<Option<ResolvedDiag>> {
+pub fn line_start_diagnostics(spans: &[ResolvedDiag], lines: &[u32]) -> Vec<Option<ResolvedDiag>> {
     lines
         .iter()
         .map(|&line| {
@@ -550,7 +547,7 @@ pub(crate) fn line_start_diagnostics(
 ///
 /// Swept over the spans' endpoints, so the cost follows how many diagnostics
 /// there are rather than how many rows they cover.
-pub(crate) fn row_severity_from_spans(spans: &[ResolvedDiag]) -> RowSeverity {
+pub fn row_severity_from_spans(spans: &[ResolvedDiag]) -> RowSeverity {
     // A span opens at its first row and closes past its last, so a row's
     // severities are the ones opened and not yet closed when the sweep reaches
     // it.

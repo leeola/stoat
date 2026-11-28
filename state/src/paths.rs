@@ -63,11 +63,7 @@ pub fn user_themes_dir() -> Option<PathBuf> {
     Xdg::new().ok().map(|x| x.config_dir().join("stoat/themes"))
 }
 
-pub(crate) fn display_relative_with_home(
-    path: &Path,
-    context: &Path,
-    home: Option<&Path>,
-) -> String {
+pub fn display_relative_with_home(path: &Path, context: &Path, home: Option<&Path>) -> String {
     let mut out = String::new();
     write_display_relative_with_home(&mut out, path, context, home);
     out
@@ -133,7 +129,7 @@ pub fn display_name(path: &Path) -> String {
 /// Truncates from the left, marking the cut with a leading ellipsis, because
 /// the basename is what identifies a row and the leading directories are what
 /// a narrow column can afford to lose.
-pub(crate) fn display_path(path: &Path, git_root: &Path, max_chars: usize) -> String {
+pub fn display_path(path: &Path, git_root: &Path, max_chars: usize) -> String {
     let relative = path
         .strip_prefix(git_root)
         .unwrap_or(path)

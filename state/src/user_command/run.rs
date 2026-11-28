@@ -303,7 +303,7 @@ pub fn load_cli(
 ///
 /// It is the command `completions` when the tool declares one, and
 /// `<tool> --help` otherwise.
-pub(crate) fn help_source(tool: &str, completions: Option<&str>) -> String {
+pub fn help_source(tool: &str, completions: Option<&str>) -> String {
     completions.map_or_else(|| format!("{tool} --help"), str::to_owned)
 }
 

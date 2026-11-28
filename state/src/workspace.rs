@@ -296,7 +296,7 @@ pub struct Workspace {
     /// Each paint stamps it through [`Self::refresh_band_pane`], and every
     /// reader of the band takes it from here. The band then stays on an editor
     /// or a changes view while focus moves to a pane or a dock with no strip.
-    pub(crate) band_pane: Option<PaneId>,
+    pub band_pane: Option<PaneId>,
     /// The app's redraw handle, so editors created after construction reach it.
     ///
     /// Held here rather than passed per call because the two places editors are
@@ -853,7 +853,7 @@ impl Workspace {
     /// one on screen, and else takes the first such pane in pane order. A dock
     /// that takes focus leaves the pane tree's focus in place, so it does not
     /// move the band.
-    pub(crate) fn refresh_band_pane(&mut self) {
+    pub fn refresh_band_pane(&mut self) {
         let strip_pane = |id: PaneId| {
             self.panes.contains(id) && {
                 let pane = self.panes.pane(id);
@@ -879,7 +879,7 @@ impl Workspace {
     ///
     /// A close between two paints leaves the stamped id behind, so the lookup
     /// asks the pane tree before it reads the pane.
-    pub(crate) fn band_view(&self) -> Option<&View> {
+    pub fn band_view(&self) -> Option<&View> {
         let id = self.band_pane.filter(|&id| self.panes.contains(id))?;
         Some(&self.panes.pane(id).view)
     }
@@ -1644,7 +1644,7 @@ impl Workspace {
     }
 
     /// Every file measured against another file, with its pair.
-    pub(crate) fn pairs(&self) -> impl Iterator<Item = (&Path, &PairBase)> {
+    pub fn pairs(&self) -> impl Iterator<Item = (&Path, &PairBase)> {
         self.diff
             .pairs
             .iter()
@@ -1758,7 +1758,7 @@ impl Workspace {
     ///
     /// The tally comes shared, so a caller holds it while it borrows the
     /// workspace mutably, as a frame does through its pane loop.
-    pub(crate) fn repo_tallies(&self) -> Option<Arc<HunkTallies>> {
+    pub fn repo_tallies(&self) -> Option<Arc<HunkTallies>> {
         self.diff.repo_hunk_tallies.clone()
     }
 
@@ -2593,7 +2593,7 @@ impl Workspace {
 ///
 /// It borrows the two fields alone. A frame holds the name while it paints the
 /// panes, and that paint borrows the rest of the workspace mutably.
-pub(crate) fn display_name_of<'a>(name: &'a str, git_root: &'a Path) -> &'a str {
+pub fn display_name_of<'a>(name: &'a str, git_root: &'a Path) -> &'a str {
     if !name.is_empty() {
         return name;
     }

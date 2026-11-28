@@ -178,7 +178,7 @@ pub struct BuildReport {
     /// progress bar names.
     pub(crate) progress: Option<(u32, u32)>,
     /// The errors that named a location, in the order they arrived.
-    pub(crate) errors: Vec<Diagnostic>,
+    pub errors: Vec<Diagnostic>,
     /// The warnings that named a location, in the order they arrived.
     pub(crate) warnings: Vec<Diagnostic>,
     /// The header of the diagnostic whose location line has not arrived.
@@ -188,7 +188,7 @@ pub struct BuildReport {
 /// One error or warning of a build, as its header and its location line name
 /// it.
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Diagnostic {
+pub struct Diagnostic {
     /// The header's text after its colon, such as `mismatched types`.
     pub(crate) message: String,
     pub(crate) location: ParsedLocation,
@@ -238,7 +238,7 @@ impl CmdReport {
     /// A test run counts the tests that finished against the tests that its
     /// binaries said they would run. A build counts the units of cargo's
     /// progress bar.
-    pub(crate) fn progress(&self) -> Option<(u32, u32)> {
+    pub fn progress(&self) -> Option<(u32, u32)> {
         match self {
             CmdReport::Test(report) => (report.total > 0).then(|| (report.done(), report.total)),
             CmdReport::Build(report) => report.progress,
@@ -268,7 +268,7 @@ impl TestReport {
     /// They are the sums of the `test result:` lines when every binary that
     /// started printed one, since those count the tests of the whole run.
     /// Otherwise they are the result lines read so far.
-    pub(crate) fn totals(&self) -> (u32, u32, u32) {
+    pub fn totals(&self) -> (u32, u32, u32) {
         if self.summaries > 0 && self.summaries == self.binaries {
             self.summed
         } else {

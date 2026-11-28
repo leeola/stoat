@@ -14,7 +14,7 @@ use crate::workspace::diff::{ChangeDir, ChangeUnit};
 /// char, Enter finds a line ending, and Tab finds a tab. The keys match
 /// [`REPLACE_HINTS`], but the two chords act differently on those keys, so
 /// each keeps its own table.
-pub(crate) const FIND_HINTS: &[(&str, &str)] =
+pub const FIND_HINTS: &[(&str, &str)] =
     &[("any", "that char"), ("Ret", "line ending"), ("Tab", "tab")];
 
 /// The keys an armed `r` chord takes, each with the label its hint row reads.
@@ -23,7 +23,7 @@ pub(crate) const FIND_HINTS: &[(&str, &str)] =
 /// char in place of each selected char. Enter puts a line ending there, and
 /// Tab puts a tab. The Enter row reads `Ret`, the label that the keymap's hint
 /// boxes give that key.
-pub(crate) const REPLACE_HINTS: &[(&str, &str)] = &[
+pub const REPLACE_HINTS: &[(&str, &str)] = &[
     ("any", "replace each selected char"),
     ("Ret", "replace with newline"),
     ("Tab", "replace with tab"),
@@ -35,7 +35,7 @@ pub(crate) const REPLACE_HINTS: &[(&str, &str)] = &[
 /// A lowercase letter names a mark in the buffer. An uppercase letter also
 /// records the file path, so the mark outlives the buffer. Any other char
 /// names a buffer mark too, but the box lists the letters only.
-pub(crate) const MARK_HINTS: &[(&str, &str)] = &[("a-z", "buffer mark"), ("A-Z", "global mark")];
+pub const MARK_HINTS: &[(&str, &str)] = &[("a-z", "buffer mark"), ("A-Z", "global mark")];
 
 /// The chars an armed `m s` chord takes, each with the label its hint row
 /// reads.
@@ -48,7 +48,7 @@ pub(crate) const MARK_HINTS: &[(&str, &str)] = &[("a-z", "buffer mark"), ("A-Z",
 ///
 /// The box leaves out the rarer pairs in `BRACKET_PAIRS` to stay short.
 /// Those chars wrap in their pair too, which the `any` row does not say.
-pub(crate) const SURROUND_ADD_HINTS: &[(&str, &str)] = &[
+pub const SURROUND_ADD_HINTS: &[(&str, &str)] = &[
     ("(", "pair"),
     ("[", "pair"),
     ("{", "pair"),
@@ -68,7 +68,7 @@ pub(crate) const SURROUND_ADD_HINTS: &[(&str, &str)] = &[
 /// Every other char names its pair through `surround_pair_for`, so a quote
 /// names a pair of that quote. As in [`SURROUND_ADD_HINTS`], the box leaves
 /// out the rarer pairs in `BRACKET_PAIRS`.
-pub(crate) const SURROUND_FROM_HINTS: &[(&str, &str)] = &[
+pub const SURROUND_FROM_HINTS: &[(&str, &str)] = &[
     ("m", "closest pair"),
     ("(", "pair"),
     ("[", "pair"),
@@ -102,7 +102,7 @@ pub(crate) const SURROUND_TO_HINTS: &[(&str, &str)] = &[
 /// types are listed whether or not the buffer's grammar answers them, since
 /// the chord takes their chars either way. The seven pair chars share the
 /// `pair` label, so the hints box folds them into one row.
-pub(crate) const TEXTOBJECT_HINTS: &[(&str, &str)] = &[
+pub const TEXTOBJECT_HINTS: &[(&str, &str)] = &[
     ("w", "word"),
     ("W", "WORD"),
     ("p", "paragraph"),
@@ -150,8 +150,8 @@ pub const REGISTER_HINTS: &[(&str, &str)] = &[
 /// chars that share a label fold into one row.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ChordHints {
-    pub(crate) title: &'static str,
-    pub(crate) rows: &'static [(&'static str, &'static str)],
+    pub title: &'static str,
+    pub rows: &'static [(&'static str, &'static str)],
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -165,7 +165,7 @@ pub enum FindKind {
 
 impl FindKind {
     /// The title of the hints box an armed chord of this kind shows.
-    pub(crate) fn hint_title(self) -> &'static str {
+    pub fn hint_title(self) -> &'static str {
         match self {
             FindKind::NextChar => "find next",
             FindKind::PrevChar => "find prev",
@@ -184,7 +184,7 @@ pub enum MarkRequest {
 
 impl MarkRequest {
     /// The title of the hints box an armed chord of this request shows.
-    pub(crate) fn hint_title(self) -> &'static str {
+    pub fn hint_title(self) -> &'static str {
         match self {
             MarkRequest::Set => "set mark",
             MarkRequest::GotoLine => "goto mark line",
@@ -207,7 +207,7 @@ pub enum SurroundReplaceStage {
 
 impl SurroundReplaceStage {
     /// The hints box for the char this stage waits on, or `None` while idle.
-    pub(crate) fn hints(self) -> Option<ChordHints> {
+    pub fn hints(self) -> Option<ChordHints> {
         match self {
             SurroundReplaceStage::Idle => None,
             SurroundReplaceStage::AwaitFrom => Some(ChordHints {
@@ -231,7 +231,7 @@ pub enum TextobjectMode {
 
 impl TextobjectMode {
     /// The title of the hints box an armed chord of this mode shows.
-    pub(crate) fn hint_title(self) -> &'static str {
+    pub fn hint_title(self) -> &'static str {
         match self {
             TextobjectMode::Around => "around",
             TextobjectMode::Inner => "inside",

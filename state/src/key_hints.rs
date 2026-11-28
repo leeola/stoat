@@ -48,11 +48,11 @@ pub struct HintsCache {
     /// [`Self::rows`].
     pub footer_keys: FooterKeys,
     /// The most recent layout of [`Self::rows`], or `None` before one is built.
-    pub(crate) layout: Option<HintsLayout>,
+    pub layout: Option<HintsLayout>,
 }
 
 impl HintsCache {
-    pub(crate) fn new(key: u64, rows: Vec<HintRow>, footer_keys: FooterKeys) -> Self {
+    pub fn new(key: u64, rows: Vec<HintRow>, footer_keys: FooterKeys) -> Self {
         Self {
             key,
             rows,
@@ -67,15 +67,15 @@ impl HintsCache {
 /// Laying out rescans each column's widths and formats two strings per row. The
 /// box is always on over the conflict screen, so deriving that per frame would
 /// rebuild a few hundred strings for a box that did not move.
-pub(crate) struct HintsLayout {
+pub struct HintsLayout {
     /// Everything the layout was derived from, so a frame that changed none of
     /// it paints from what is here.
-    pub(crate) key: LayoutKey,
-    pub(crate) columns: Vec<LaidColumn>,
+    pub key: LayoutKey,
+    pub columns: Vec<LaidColumn>,
     /// Rows in the tallest column, which the footer separator sits below.
-    pub(crate) max_col_rows: usize,
-    pub(crate) box_width: u16,
-    pub(crate) box_height: u16,
+    pub max_col_rows: usize,
+    pub box_width: u16,
+    pub box_height: u16,
 }
 
 /// The inputs [`HintsLayout`] is derived from.
@@ -85,22 +85,22 @@ pub(crate) struct HintsLayout {
 /// them. A footer counting chunks changes length as the reader advances, so
 /// its presence alone does not catch a box that needs to be wider.
 #[derive(PartialEq, Eq)]
-pub(crate) struct LayoutKey {
-    pub(crate) rows: u64,
-    pub(crate) area_width: u16,
-    pub(crate) area_height: u16,
-    pub(crate) title_len: usize,
-    pub(crate) subtitle_len: usize,
+pub struct LayoutKey {
+    pub rows: u64,
+    pub area_width: u16,
+    pub area_height: u16,
+    pub title_len: usize,
+    pub subtitle_len: usize,
     /// The footer's own text, 0 when the caller passes none.
-    pub(crate) footer_len: usize,
+    pub footer_len: usize,
     /// The keys and words at the footer's right.
-    pub(crate) right_len: usize,
+    pub right_len: usize,
 }
 
 impl LayoutKey {
     /// The rows the footer takes, none for a footer with no text and no keys,
     /// so that box ends at its last row rather than in a blank one.
-    pub(crate) fn footer_rows(&self) -> usize {
+    pub fn footer_rows(&self) -> usize {
         match (self.footer_len, self.right_len) {
             (0, 0) => 0,
             _ => FOOTER_ROWS,
@@ -109,17 +109,17 @@ impl LayoutKey {
 }
 
 /// One column of the box, holding each row's text as it will be painted.
-pub(crate) struct LaidColumn {
+pub struct LaidColumn {
     /// Right-aligned key and indented action, ready to hand to the painter,
     /// with the toggle that marks the cell after the key.
-    pub(crate) cells: Vec<LaidCell>,
-    pub(crate) key_width: usize,
-    pub(crate) action_width: usize,
+    pub cells: Vec<LaidCell>,
+    pub key_width: usize,
+    pub action_width: usize,
 }
 
 /// How a set of [`LaidColumn`]s fits the area's width, best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Fit {
+pub enum Fit {
     /// Every action text shows whole.
     Whole,
     /// Some action text is cut so the columns fit.
@@ -130,9 +130,9 @@ pub(crate) enum Fit {
 
 /// One row of a [`LaidColumn`].
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LaidCell {
-    pub(crate) key: String,
-    pub(crate) action: String,
-    pub(crate) toggle: Option<Toggle>,
-    pub(crate) submenu: bool,
+pub struct LaidCell {
+    pub key: String,
+    pub action: String,
+    pub toggle: Option<Toggle>,
+    pub submenu: bool,
 }

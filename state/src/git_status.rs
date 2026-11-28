@@ -38,13 +38,13 @@ pub struct GitStatusModel {
     pub root: PathBuf,
     /// The branch HEAD is attached to, or `None` when HEAD is detached.
     pub branch: Option<String>,
-    pub(crate) divergence: Divergence,
+    pub divergence: Divergence,
     /// The branch the divergence measures against, as the right end of the
     /// header names it.
     ///
     /// That is the upstream, such as `origin/main`, or `vs main` for a branch
     /// with no upstream. Empty when there is nothing to measure against.
-    pub(crate) upstream: String,
+    pub upstream: String,
     pub op: Option<OpBanner>,
     /// The sections that hold a file, in the order conflicted, staged,
     /// unstaged, untracked. Empty for a clean working tree.
@@ -53,7 +53,7 @@ pub struct GitStatusModel {
 
 /// How the header measures HEAD against the branch it follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Divergence {
+pub enum Divergence {
     /// HEAD and the named branch hold the same commits.
     Equal(String),
     /// The commits HEAD holds that the branch lacks, then the commits the
@@ -79,12 +79,12 @@ pub struct OpBanner {
     pub kind: OpKind,
     /// What the operation joins or where it stands, such as `feature → main`
     /// or `3/7 · 3e9f0aa`.
-    pub(crate) head: String,
-    pub(crate) message: String,
-    pub(crate) detail: String,
+    pub head: String,
+    pub message: String,
+    pub detail: String,
     /// The keys the operation takes, each as the key, its label, and the
     /// scope its key paints in.
-    pub(crate) keys: Vec<(&'static str, &'static str, &'static str)>,
+    pub keys: Vec<(&'static str, &'static str, &'static str)>,
 }
 
 /// Which operation a banner names.
@@ -117,8 +117,8 @@ pub enum SectionKind {
 pub struct FileRow {
     /// Absolute path, which the panel's keys act on.
     pub path: PathBuf,
-    pub(crate) kind: RowKind,
-    pub(crate) note: Note,
+    pub kind: RowKind,
+    pub note: Note,
     /// Whether the row lists a file that a rebase's conflict pause holds,
     /// rather than a file of the index or the working tree.
     ///
@@ -129,7 +129,7 @@ pub struct FileRow {
 
 /// What a row's change does to its file, as its kind letter names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowKind {
+pub enum RowKind {
     Unmerged,
     Modified,
     Added,
@@ -197,13 +197,13 @@ pub struct GitStatusPanel {
     pub selected: usize,
     /// The first row the body shows, as an index into [`Self::rows`], which
     /// [`Self::scroll_into_view`] moves to keep the selected row in view.
-    pub(crate) top: usize,
+    pub top: usize,
 }
 
 /// One line of the panel's body, which lists each section's head over its
 /// rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BodyLine<'a> {
+pub enum BodyLine<'a> {
     Head(&'a Section),
     /// A file row, with its index among the rows of every section.
     Row(&'a Section, usize, &'a FileRow),
@@ -249,7 +249,7 @@ impl GitStatusPanel {
     /// The section of the first row keeps its head above it, so a scrolled
     /// body still names the section its first rows belong to. The sections
     /// before it show nothing.
-    pub(crate) fn body_lines(&self) -> impl Iterator<Item = BodyLine<'_>> {
+    pub fn body_lines(&self) -> impl Iterator<Item = BodyLine<'_>> {
         let top = self.top;
         let mut start = 0;
         self.model
@@ -276,7 +276,7 @@ impl GitStatusPanel {
     /// A move down stops at the first top that shows the row, so the row lands
     /// on the body's last line. A move up sets the top to the row, so the row
     /// shows under its section's head.
-    pub(crate) fn scroll_into_view(&mut self, height: usize) {
+    pub fn scroll_into_view(&mut self, height: usize) {
         self.top = self.top.min(self.selected);
         while self.top < self.selected && !self.shows_selected(height) {
             self.top += 1;
@@ -356,7 +356,7 @@ impl GitStatusModel {
 
 impl OpKind {
     /// The text of the banner's tag chip.
-    pub(crate) fn tag(self) -> &'static str {
+    pub fn tag(self) -> &'static str {
         match self {
             Self::Merge => "MERGE",
             Self::Rebase => "REB",
@@ -365,7 +365,7 @@ impl OpKind {
 
     /// The scope of the banner, whose background tints the banner and whose
     /// foreground colors its bar and its chip.
-    pub(crate) fn scope(self) -> &'static str {
+    pub fn scope(self) -> &'static str {
         match self {
             Self::Merge => scope::VCS_MERGE_BANNER,
             Self::Rebase => scope::VCS_REBASE_BANNER,
@@ -375,7 +375,7 @@ impl OpKind {
 
 impl SectionKind {
     /// The title at the head of the section.
-    pub(crate) fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::Conflicted => "conflicted",
             Self::Staged => "staged",
@@ -385,7 +385,7 @@ impl SectionKind {
     }
 
     /// The keys the section's head names for its rows.
-    pub(crate) fn keys(self) -> &'static str {
+    pub fn keys(self) -> &'static str {
         match self {
             Self::Conflicted => "Enter merge \u{b7} o t file",
             Self::Staged => "u unstage",
@@ -395,7 +395,7 @@ impl SectionKind {
     }
 
     /// The scope of the section's head and of its rows' bars.
-    pub(crate) fn scope(self) -> &'static str {
+    pub fn scope(self) -> &'static str {
         match self {
             Self::Conflicted => scope::VCS_STATUS_CONFLICTED,
             Self::Staged => scope::VCS_STATUS_STAGED,
@@ -407,7 +407,7 @@ impl SectionKind {
 
 impl RowKind {
     /// The letter the row leads with, as git status names the change.
-    pub(crate) fn letter(self) -> char {
+    pub fn letter(self) -> char {
         match self {
             Self::Unmerged => 'U',
             Self::Modified => 'M',
@@ -419,7 +419,7 @@ impl RowKind {
     }
 
     /// The scope the kind letter paints in.
-    pub(crate) fn scope(self) -> &'static str {
+    pub fn scope(self) -> &'static str {
         let [added, modified, deleted, renamed, untracked, unmerged] = scope::VCS_STATUS_KIND;
         match self {
             Self::Unmerged => unmerged,

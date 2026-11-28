@@ -57,7 +57,7 @@ static SET_MODE_PARAMS: &[ParamDef] = &[ParamDef {
 }];
 
 pub struct Help {
-    pub(crate) input: InputView,
+    pub input: InputView,
     scope: HelpScope,
     snapshot_mode: String,
     active: Vec<(String, Vec<ResolvedAction>)>,
@@ -247,7 +247,7 @@ impl Help {
         &self.filtered
     }
 
-    pub(crate) fn needle(&self) -> &str {
+    pub fn needle(&self) -> &str {
         &self.needle
     }
 

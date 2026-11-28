@@ -29,10 +29,10 @@ pub const FAINT_CONTRAST_FLOOR: f32 = 0.30;
 
 #[derive(Clone, Hash)]
 pub struct SeverityColors {
-    pub(crate) error: [u8; 3],
-    pub(crate) warning: [u8; 3],
-    pub(crate) info: [u8; 3],
-    pub(crate) hint: [u8; 3],
+    pub error: [u8; 3],
+    pub warning: [u8; 3],
+    pub info: [u8; 3],
+    pub hint: [u8; 3],
 }
 
 impl SeverityColors {
@@ -59,13 +59,13 @@ impl SeverityColors {
 #[derive(Clone, Copy, Hash)]
 pub struct DiffMarkColors {
     pub added: [u8; 3],
-    pub(crate) modified: [u8; 3],
-    pub(crate) moved: [u8; 3],
+    pub modified: [u8; 3],
+    pub moved: [u8; 3],
     pub deleted: [u8; 3],
-    pub(crate) staged: [u8; 3],
-    pub(crate) unstaged: [u8; 3],
-    pub(crate) approved: [u8; 3],
-    pub(crate) unapproved: [u8; 3],
+    pub staged: [u8; 3],
+    pub unstaged: [u8; 3],
+    pub approved: [u8; 3],
+    pub unapproved: [u8; 3],
 }
 
 impl DiffMarkColors {
@@ -85,7 +85,7 @@ impl DiffMarkColors {
         }
     }
 
-    pub(crate) fn for_state(&self, state: MarkState) -> [u8; 3] {
+    pub fn for_state(&self, state: MarkState) -> [u8; 3] {
         match state {
             MarkState::Staged => self.staged,
             MarkState::Unstaged => self.unstaged,
@@ -122,21 +122,21 @@ impl DiffMarkColors {
 /// The resolved colors the rich sub-cell page gutter needs.
 #[derive(Clone)]
 pub struct RichGutterColors {
-    pub(crate) colors: SeverityColors,
-    pub(crate) diff: DiffMarkColors,
-    pub(crate) number_fg: [u8; 3],
-    pub(crate) separator: [u8; 3],
-    pub(crate) bg: [u8; 3],
+    pub colors: SeverityColors,
+    pub diff: DiffMarkColors,
+    pub number_fg: [u8; 3],
+    pub separator: [u8; 3],
+    pub bg: [u8; 3],
     /// The scale the line numbers draw at, the theme's
     /// [`TypeRole::Small`](crate::theme::TypeRole::Small) size. The gutter's width follows it, so
     /// the layout reads it too.
-    pub(crate) number_scale: u16,
+    pub number_scale: u16,
 }
 
 impl RichGutterColors {
     /// Blend every foreground color toward the gutter background by `amount`
     /// (`0.0` is identity), dimming a pooled page's gutter for an unfocused pane.
-    pub(crate) fn dim(&self, amount: f32) -> RichGutterColors {
+    pub fn dim(&self, amount: f32) -> RichGutterColors {
         RichGutterColors {
             colors: self.colors.dim(self.bg, amount),
             diff: self.diff.dim(self.bg, amount),
@@ -172,7 +172,7 @@ pub struct ResolvedChrome {
     pub blame: Option<BlameColors>,
     /// The fill behind the focused plain editor's cursor line, or `None` when
     /// the theme gives `ui.cursorline` no background and the line takes none.
-    pub(crate) cursor_line: Option<Color>,
+    pub cursor_line: Option<Color>,
 }
 
 /// The colors the Blame Column draws in, resolved once per theme.
@@ -201,7 +201,7 @@ pub struct BlameColors {
 impl BlameColors {
     /// These colors blended toward `bg` by `amount`, as an unfocused pane
     /// fades its gutter. The scale stays.
-    pub(crate) fn dim(&self, bg: [u8; 3], amount: f32) -> BlameColors {
+    pub fn dim(&self, bg: [u8; 3], amount: f32) -> BlameColors {
         let dim = |color: [u8; 3]| dim_rgb(color, bg, amount);
         BlameColors {
             surface: dim(self.surface),
@@ -233,7 +233,7 @@ pub fn style_rgb(color: Option<Color>) -> Option<[u8; 3]> {
 /// SGR 30 to 37 and 90 to 97 name them, and an indexed color is its index. A
 /// program's output names its colors so, and only the terminal holds the RGB
 /// of each entry.
-pub(crate) fn palette_index(color: Color) -> Option<u8> {
+pub fn palette_index(color: Color) -> Option<u8> {
     Some(match color {
         Color::Black => 0,
         Color::Red => 1,
@@ -326,7 +326,7 @@ pub(crate) fn brighten_rgb(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
 /// A wash over text takes this form and not [`brighten_rgb`], because a wash
 /// must not reorder the brightness of the text it covers. The proportional lift
 /// moves a fainter color further, so the text that receded most lands brightest.
-pub(crate) fn floor_rgb(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
+pub fn floor_rgb(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
     let (fg_luma, bg_luma) = (luma(fg), luma(bg));
     if (fg_luma - bg_luma).abs() >= FAINT_CONTRAST_FLOOR {
         return fg;
@@ -346,7 +346,7 @@ pub(crate) fn floor_rgb(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
 ///
 /// A non-RGB foreground has no channels to measure, so it comes back unchanged
 /// the way it does from every other blend here.
-pub(crate) fn brighten_style(style: Style, bg: [u8; 3]) -> Style {
+pub fn brighten_style(style: Style, bg: [u8; 3]) -> Style {
     let Some(fg) = style_rgb(style.fg) else {
         return style;
     };
@@ -358,7 +358,7 @@ pub(crate) fn brighten_style(style: Style, bg: [u8; 3]) -> Style {
 /// [`floor_rgb`].
 ///
 /// A non-RGB foreground has no channels to measure, so it comes back unchanged.
-pub(crate) fn floor_style(style: Style, bg: [u8; 3]) -> Style {
+pub fn floor_style(style: Style, bg: [u8; 3]) -> Style {
     let Some(fg) = style_rgb(style.fg) else {
         return style;
     };

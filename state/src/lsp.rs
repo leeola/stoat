@@ -8,7 +8,7 @@ pub mod folding;
 pub mod hosts;
 pub mod hover;
 pub mod pending;
-pub(crate) mod progress;
+pub mod progress;
 pub mod pull_diagnostics;
 pub mod registry;
 pub mod requests;
@@ -68,7 +68,7 @@ pub(crate) fn buffer_version(editor: &mut EditorState) -> u64 {
 /// highlight, diagnostics, semantic tokens, folding) are deliberately
 /// excluded because they fire on every edit and scroll and would flash the
 /// segment constantly.
-pub(crate) fn lsp_pending_label(stoat: &Stoat) -> Option<&'static str> {
+pub fn lsp_pending_label(stoat: &Stoat) -> Option<&'static str> {
     if let Some(label) = stoat.pending_lsp_jump.label() {
         return Some(label);
     }

@@ -52,16 +52,16 @@ pub enum CommitColumn {
 }
 
 /// How many columns [`CommitRow`] carries, indexable by `CommitColumn as usize`.
-pub(crate) const COMMIT_COLUMNS: usize = 5;
+pub const COMMIT_COLUMNS: usize = 5;
 
 /// One cell of a [`CommitRow`], and where it sits in the row's haystack.
 #[derive(Clone)]
-pub(crate) struct CommitCell {
-    pub(crate) text: String,
+pub struct CommitCell {
+    pub text: String,
     /// Character offset of this cell's first character within
     /// [`CommitRow::text`], so a match offset resolves to a cell and a position
     /// inside it.
-    pub(crate) start: usize,
+    pub start: usize,
 }
 
 /// One rendered picker row, holding both its cells and the joined text they
@@ -74,7 +74,7 @@ pub(crate) struct CommitCell {
 #[derive(Clone)]
 pub struct CommitRow {
     pub(crate) text: String,
-    pub(crate) cells: [CommitCell; COMMIT_COLUMNS],
+    pub cells: [CommitCell; COMMIT_COLUMNS],
 }
 
 /// Seconds in each unit an age is reported in, largest first, so a difference
@@ -96,7 +96,7 @@ const AGE_UNITS: [(i64, &str, &str); 5] = [
 ///
 /// Anything under a minute, and anything dated in the future (a skewed clock,
 /// a rewritten author date), reads as `now` rather than a negative age.
-pub(crate) fn age_label(now_epoch: i64, commit_time: i64) -> String {
+pub fn age_label(now_epoch: i64, commit_time: i64) -> String {
     let age = now_epoch.saturating_sub(commit_time);
     for (seconds, suffix, _) in AGE_UNITS {
         if age >= seconds {
@@ -234,7 +234,7 @@ pub struct CommitPicker {
     pub selected: usize,
     /// Rendered list height, refreshed each frame so [`Self::page`] can size
     /// its step. `None` before the first render.
-    pub(crate) viewport_rows: Option<usize>,
+    pub viewport_rows: Option<usize>,
     pub preview_sessions: PreviewCache,
     pub pending_preview: Option<PendingPreview>,
     /// History walk running on a worker, waiting to be installed.
@@ -281,7 +281,7 @@ pub struct CommitPicker {
     /// it. That is also why the graph column only shows while the query is
     /// empty. A filtered list is non-contiguous, and edges drawn between rows
     /// that are no longer adjacent would claim a history that does not exist.
-    pub(crate) graph: (Vec<GraphRow>, u16),
+    pub graph: (Vec<GraphRow>, u16),
     /// Lanes the graph column should draw, or `None` while it hides.
     ///
     /// The graph is laid out over [`Self::commits`], so it only lines up while
@@ -303,10 +303,10 @@ pub struct CommitPicker {
     /// for two reasons. Columns sized to the visible slice resize under the
     /// user as a wider cell scrolls into view, and a pooled page painting an
     /// arbitrary span has to land on the same geometry every other page did.
-    pub(crate) col_widest: [u16; COMMIT_COLUMNS],
+    pub col_widest: [u16; COMMIT_COLUMNS],
     /// Bumped by every [`Self::refilter`], so a pool can tell that the rows it
     /// buffered are stale without hashing the whole filtered list.
-    pub(crate) filter_generation: u64,
+    pub filter_generation: u64,
     /// One built [`CommitRow`] per entry in [`Self::commits`], in the same
     /// order.
     ///
@@ -651,7 +651,7 @@ impl CommitPicker {
     ///
     /// `scratch` holds a derived list and `matching` is working memory, both
     /// reused across the rows a caller paints.
-    pub(crate) fn row_indices<'a>(
+    pub fn row_indices<'a>(
         &'a self,
         row: usize,
         scratch: &'a mut Vec<u32>,
@@ -724,7 +724,7 @@ impl CommitPicker {
     ///
     /// The window is the caller's to choose. A live picker follows its
     /// selection, while a pooled page covers a fixed span of the list.
-    pub(crate) fn window(&self, start_row: usize, rows: usize) -> Vec<CommitRow> {
+    pub fn window(&self, start_row: usize, rows: usize) -> Vec<CommitRow> {
         self.filtered
             .iter()
             .skip(start_row)

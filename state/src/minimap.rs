@@ -134,7 +134,7 @@ const CONTENT_RUNS: usize = MAX_RUNS - 3;
 const RAIL_MARK_COLS: u8 = 2;
 
 /// Columns a Coverage Rail declares across its one cell.
-pub(crate) const RAIL_MAX_COLUMNS: u8 = 3;
+pub const RAIL_MAX_COLUMNS: u8 = 3;
 
 /// Bytes of a line that [`summarize_line`] reaches.
 ///

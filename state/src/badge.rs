@@ -18,7 +18,7 @@ pub enum Anchor {
 }
 
 impl Anchor {
-    pub(crate) const ALL: [Anchor; 8] = [
+    pub const ALL: [Anchor; 8] = [
         Anchor::TopLeft,
         Anchor::TopCenter,
         Anchor::TopRight,
@@ -87,15 +87,15 @@ pub struct Badge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StackDirection {
+pub enum StackDirection {
     Horizontal,
     Vertical,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Tray {
-    pub(crate) stack: StackDirection,
-    pub(crate) max_visible: u8,
+pub struct Tray {
+    pub stack: StackDirection,
+    pub max_visible: u8,
 }
 
 pub struct BadgeTray {
@@ -104,7 +104,7 @@ pub struct BadgeTray {
 }
 
 impl BadgeTray {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let trays = Anchor::ALL.map(|anchor| {
             let stack = match anchor {
                 Anchor::TopCenter | Anchor::BottomCenter => StackDirection::Horizontal,
@@ -152,11 +152,11 @@ impl BadgeTray {
         self.badges.get_mut(id)
     }
 
-    pub(crate) fn at_anchor(&self, anchor: Anchor) -> impl Iterator<Item = (BadgeId, &Badge)> {
+    pub fn at_anchor(&self, anchor: Anchor) -> impl Iterator<Item = (BadgeId, &Badge)> {
         self.badges.iter().filter(move |(_, b)| b.anchor == anchor)
     }
 
-    pub(crate) fn tray(&self, anchor: Anchor) -> &Tray {
+    pub fn tray(&self, anchor: Anchor) -> &Tray {
         &self.trays[anchor as usize]
     }
 
@@ -175,8 +175,14 @@ impl BadgeTray {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.badges.is_empty()
+    }
+}
+
+impl Default for BadgeTray {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

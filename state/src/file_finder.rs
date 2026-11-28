@@ -115,7 +115,7 @@ impl FinderScope {
     /// The two buffer scopes and [`FinderScope::Diff`] have names here although
     /// they never persist, since a binding scoped to one of them has to name
     /// it. A named scope reads as its config name.
-    pub(crate) fn context_name(&self) -> &str {
+    pub fn context_name(&self) -> &str {
         match self {
             FinderScope::All => "all",
             FinderScope::Modified => "modified",
@@ -245,14 +245,14 @@ pub struct FileFinder {
     ///
     /// See also:
     /// - render's `refit_finder_plate`, which the background pump calls to measure it.
-    pub(crate) plate_fit: Option<PlateFit>,
+    pub plate_fit: Option<PlateFit>,
     /// The cell and scale that the last frame laid the list out by, or `None`
     /// for a list on whole cell rows.
     ///
     /// The pool that pages a pixel list and the hit test read the layout after
     /// the paint, so the paint keeps its measure here, as it keeps
     /// `viewport_rows`.
-    pub(crate) row_metrics: Option<RowMetrics>,
+    pub row_metrics: Option<RowMetrics>,
 }
 
 /// Source tags for [`base_id`], so two scopes carrying the same generation
@@ -686,7 +686,7 @@ pub struct FileScopes {
     /// [`Self::buffer_paths`].
     ///
     /// Sorted, because the row paint finds a row's dot here by binary search.
-    pub(crate) dirty_buffer_paths: Vec<PathBuf>,
+    pub dirty_buffer_paths: Vec<PathBuf>,
     /// Config-defined named scopes, compiled at open time in alphabetical
     /// (BTreeMap) order. Shift-Tab cycles through them after Modified.
     pub named_scopes: Vec<(String, GlobSet)>,

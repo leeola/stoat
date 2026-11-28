@@ -1,13 +1,13 @@
 use ratatui::{buffer::Buffer, style::Style};
 use std::ops::Range;
 
-pub(crate) fn write_cell(buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style) {
+pub fn write_cell(buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style) {
     if x < buf.area.x + buf.area.width && y < buf.area.y + buf.area.height {
         buf[(x, y)].set_char(ch).set_style(style);
     }
 }
 
-pub(crate) fn write_str(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style) {
+pub fn write_str(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style) {
     for (i, ch) in s.chars().enumerate() {
         let col = x + i as u16;
         if col >= buf.area.x + buf.area.width {
@@ -20,14 +20,7 @@ pub(crate) fn write_str(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style)
     }
 }
 
-pub(crate) fn write_str_clipped(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    s: &str,
-    style: Style,
-    end_x: u16,
-) {
+pub fn write_str_clipped(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style, end_x: u16) {
     for (i, ch) in s.chars().enumerate() {
         let col = x + i as u16;
         if col >= end_x || col >= buf.area.x + buf.area.width {
@@ -216,7 +209,7 @@ fn styled_words(line: &[(String, Style)]) -> Vec<Vec<(String, Style)>> {
     words
 }
 
-pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
     }
@@ -271,7 +264,7 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 /// The ranges keep every cell, its spaces among them, so a caller places each
 /// char and the caret in its row, which [`wrap_text`] and [`wrap_styled`]
 /// lose when they drop the spaces at a break.
-pub(crate) fn pre_wrap_rows(cells: &[char], room: usize, caret_cell: bool) -> Vec<Range<usize>> {
+pub fn pre_wrap_rows(cells: &[char], room: usize, caret_cell: bool) -> Vec<Range<usize>> {
     let room = room.max(1);
     let total = cells.len() + usize::from(caret_cell);
     let breaks_at = |end: usize| {
@@ -299,7 +292,7 @@ pub(crate) fn pre_wrap_rows(cells: &[char], room: usize, caret_cell: bool) -> Ve
 /// The popups that use this lay their text out in character positions, which
 /// keeps the truncation in the same units as the layout. See
 /// [`truncate_to_cols`] for the display-column counterpart.
-pub(crate) fn truncate_to_width(line: &str, width: usize) -> String {
+pub fn truncate_to_width(line: &str, width: usize) -> String {
     if line.chars().count() <= width {
         return line.to_string();
     }
@@ -314,14 +307,14 @@ pub(crate) fn truncate_to_width(line: &str, width: usize) -> String {
 /// result a borrow. Taking `width` characters instead collects them.
 ///
 /// Counts characters, not display columns, so a wide glyph still counts once.
-pub(crate) fn clip_to_width(line: &str, width: usize) -> &str {
+pub fn clip_to_width(line: &str, width: usize) -> &str {
     match line.char_indices().nth(width) {
         Some((end, _)) => &line[..end],
         None => line,
     }
 }
 
-pub(crate) fn truncate_to_cols(text: &str, max_cols: usize) -> String {
+pub fn truncate_to_cols(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {
         return String::new();
     }

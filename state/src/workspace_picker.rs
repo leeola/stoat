@@ -82,7 +82,7 @@ pub struct WorkspacePicker {
     /// Rows the last render painted, stamped by the renderer and read by
     /// [`Self::page`]. `None` until the first frame, since the modal sizes
     /// itself to its entries and only render knows how many fit.
-    pub(crate) viewport_rows: Option<usize>,
+    pub viewport_rows: Option<usize>,
     /// The open workspace whose row [`Self::omit_active`] dropped.
     ///
     /// The row is omitted only for a workspace that holds nothing and that no
@@ -246,7 +246,7 @@ impl WorkspacePicker {
     /// Matched offsets to highlight in filtered `row`'s haystack.
     ///
     /// See [`picker::row_indices`] for what `scratch` and `matching` are for.
-    pub(crate) fn row_indices<'a>(
+    pub fn row_indices<'a>(
         &'a self,
         row: usize,
         scratch: &'a mut Vec<u32>,
@@ -491,7 +491,7 @@ impl WorkspacePicker {
     ///
     /// See also:
     /// - [`Self::family_name`] for the name a root without a row reads as.
-    pub(crate) fn family_title(&self) -> Option<&str> {
+    pub fn family_title(&self) -> Option<&str> {
         match self.scope {
             PickerScope::All => None,
             PickerScope::Family => Some(self.family_name()),
@@ -503,7 +503,7 @@ impl WorkspacePicker {
     /// A root without a row reads as `family`, because an untouched root
     /// leaves no saved session, and the picker omits the row of an untouched
     /// active workspace.
-    pub(crate) fn family_name(&self) -> &str {
+    pub fn family_name(&self) -> &str {
         self.entries
             .iter()
             .find(|entry| entry.uid == self.family_root)
@@ -515,7 +515,7 @@ impl WorkspacePicker {
     ///
     /// Recency order separates a family in the full list, so the row spells
     /// the tie itself. A root without a row leaves no prefix.
-    pub(crate) fn display_label(&self, idx: usize) -> String {
+    pub fn display_label(&self, idx: usize) -> String {
         let entry = &self.entries[idx];
         let parent = entry
             .parent

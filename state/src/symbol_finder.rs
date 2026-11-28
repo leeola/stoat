@@ -86,13 +86,13 @@ pub struct SymbolFinder {
     /// block derives its offsets rather than going unhighlighted.
     last_pattern: Option<fuzzy::Pattern>,
     pub selected: usize,
-    pub(crate) viewport_rows: Option<usize>,
+    pub viewport_rows: Option<usize>,
     /// Read-only pane showing the selected symbol's source. Kept in sync by
     /// `sync_symbol_finder`.
     pub preview: Preview,
     /// Rows the preview pane rendered last, driving the scroll centering.
     /// `None` until the first render lays the pane out.
-    pub(crate) preview_rows: Option<usize>,
+    pub preview_rows: Option<usize>,
     /// Buffer the finder opened over. The workspace scope routes re-issued
     /// requests through it when its named servers no longer resolve.
     pub buffer_id: BufferId,
@@ -139,7 +139,7 @@ pub struct SymbolFinder {
     /// an identical outcome. Ranking runs from the per-frame sync and walks
     /// every entry with a fuzzy traceback, so a modal left sitting over a
     /// workspace's symbols would otherwise re-rank thousands of them a frame.
-    pub(crate) last_filter_key: Option<u64>,
+    pub last_filter_key: Option<u64>,
     /// Ranking, selection, and pane height the preview pane was last built for.
     ///
     /// The ranking key belongs in it because a new query repoints the same
@@ -235,7 +235,7 @@ impl SymbolFinder {
     }
 
     /// Adjust the selection cursor by `delta`, saturating at list bounds.
-    pub(crate) fn move_selection(&mut self, delta: i32) {
+    pub fn move_selection(&mut self, delta: i32) {
         picker::nav_move(self.filtered.len(), &mut self.selected, delta);
     }
 
@@ -259,7 +259,7 @@ impl SymbolFinder {
     /// `theme_epoch`, so a modal painting frame after frame over one symbol
     /// renders it once. The styles are baked into the lines, which is why a
     /// theme change rebuilds them rather than reusing what it finds.
-    pub(crate) fn styled_doc_lines(
+    pub fn styled_doc_lines(
         &mut self,
         theme_epoch: u64,
         theme: &Theme,
@@ -287,7 +287,7 @@ impl SymbolFinder {
     /// Matched offsets to highlight in filtered `row`'s title.
     ///
     /// See [`picker::row_indices`] for what `scratch` and `matching` are for.
-    pub(crate) fn row_indices<'a>(
+    pub fn row_indices<'a>(
         &'a self,
         row: usize,
         scratch: &'a mut Vec<u32>,
@@ -344,7 +344,7 @@ fn rank_entries(
 /// on selection.
 #[derive(Debug, Clone)]
 pub struct SymbolEntry {
-    pub(crate) title: String,
+    pub title: String,
     pub symbol: SymbolKey,
 }
 
@@ -360,7 +360,7 @@ pub struct SymbolEntry {
 #[derive(Debug, Clone)]
 pub struct SymbolPicker {
     pub entries: Vec<SymbolEntry>,
-    pub(crate) anchor_offset: usize,
+    pub anchor_offset: usize,
     pub selected_idx: usize,
 }
 

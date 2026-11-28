@@ -42,7 +42,7 @@ pub struct JobEntry {
 
 /// The rows that the Job List keeps, which `S-Tab` cycles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum JobScope {
+pub enum JobScope {
     All,
     Running,
 }
@@ -129,7 +129,7 @@ impl JobList {
         self.selected
     }
 
-    pub(crate) fn scope(&self) -> JobScope {
+    pub fn scope(&self) -> JobScope {
         self.scope
     }
 
@@ -141,7 +141,7 @@ impl JobList {
     /// Matched offsets to highlight in filtered `row`'s line.
     ///
     /// See [`picker::row_indices`] for what `scratch` and `matching` are for.
-    pub(crate) fn row_indices<'a>(
+    pub fn row_indices<'a>(
         &'a self,
         row: usize,
         scratch: &'a mut Vec<u32>,

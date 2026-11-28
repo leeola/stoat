@@ -529,7 +529,7 @@ pub(crate) fn centered_scroll(
 /// A reload's [`ViewHold`] scrolls so its text sits on its screen row again,
 /// on every paint until the reader next acts. It keeps the wheel fraction, and
 /// a held row or a pending center drops it, since each is a deliberate move.
-pub(crate) fn apply_held_screen_row(editor: &mut EditorState) {
+pub fn apply_held_screen_row(editor: &mut EditorState) {
     if editor.held_screen_row.is_some() || editor.pending_center.is_some() {
         editor.view_hold = None;
     }
@@ -600,7 +600,7 @@ fn apply_view_hold(editor: &mut EditorState, mut hold: ViewHold) -> Option<ViewH
 ///
 /// The bound admits the `scrolloff` padding that [`land_jump`] leaves under the
 /// last line, so a jump that lands at the end keeps its float.
-pub(crate) fn clamp_scroll_to_display(editor: &mut EditorState, scrolloff: u32) {
+pub fn clamp_scroll_to_display(editor: &mut EditorState, scrolloff: u32) {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
     let line_count = editor.display_map.snapshot().line_count();
     let max_scroll = max_scroll_row(line_count, viewport) + scrolloff.min(viewport / 2);
@@ -627,7 +627,7 @@ pub fn cursor_display_row(editor: &mut EditorState) -> u32 {
 /// Like [`cursor_display_row`] but also returns the column, for callers placing
 /// a pool cursor in a detached pane's window where no live paint recorded the
 /// screen cell.
-pub(crate) fn cursor_display_cell(editor: &mut EditorState) -> (u32, u32) {
+pub fn cursor_display_cell(editor: &mut EditorState) -> (u32, u32) {
     let snapshot = editor.display_map.snapshot();
     let buffer_snapshot = snapshot.buffer_snapshot();
     let rope = buffer_snapshot.rope();

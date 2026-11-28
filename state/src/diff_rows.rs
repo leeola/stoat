@@ -24,7 +24,7 @@ use stoat_text::{patch::Patch, Point};
 /// the block row's offset, the row the block follows, and the buffer row survive
 /// here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum DiffRowKind {
+pub enum DiffRowKind {
     /// A row of a spliced block. A deleted base line is a block of its own, so
     /// `segment` is which of its wrapped rows this is, zero for the first. A
     /// paired base line's overflow block carries on past the segments its live
@@ -45,23 +45,23 @@ pub(crate) enum DiffRowKind {
 
 /// One display row's derived state, as the diff and conflict bodies read it.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct DiffRowState {
-    pub(crate) kind: DiffRowKind,
-    pub(crate) status: DiffStatus,
+pub struct DiffRowState {
+    pub kind: DiffRowKind,
+    pub status: DiffStatus,
     /// The status bars a live row paints, `None` for a row no hunk covers.
-    pub(crate) mark: Option<GutterMark>,
+    pub mark: Option<GutterMark>,
     /// Whether a base row sits beside this one in the left column.
     ///
     /// A modified hunk pairs base row i with live row i as far as its base text
     /// reaches, so its first rows carry one and its last do not. False for
     /// every other status: an unchanged row mirrors its own base line by a
     /// different route, and an added one has no base row at all.
-    pub(crate) paired: bool,
+    pub paired: bool,
     /// Whether this row is a soft-wrap continuation of the buffer row above.
     ///
     /// A continuation carries the row's text and nothing else: no line number,
     /// no status glyph, and no base line of its own.
-    pub(crate) continuation: bool,
+    pub continuation: bool,
     /// Whether a `Modified` hunk with token detail covers this `Modified` row,
     /// so the chars outside its change spans are unchanged text.
     ///
@@ -70,18 +70,18 @@ pub(crate) struct DiffRowState {
     /// continuation of a refined line holds no span when the change falls on
     /// another of its rows, and its chars are still unchanged text. False for a
     /// block row.
-    pub(crate) refined: bool,
+    pub refined: bool,
     /// Whether the right column marks this block row with a removal tick.
     ///
     /// Only the first row of a pure removal ticks, and only when the live rows
     /// beside the gap carry no bar. False for every live row.
-    pub(crate) removal_tick: bool,
+    pub removal_tick: bool,
     /// Display-column ranges to mark, each with its kind and its
     /// [`ProseChange`]. Empty for a row no hunk refines.
     ///
     /// Only the part of each span that falls on this display row, so a wrapped
     /// line's rows each mark their own cells.
-    pub(crate) change_spans: Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
+    pub change_spans: Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
 }
 
 /// The visible rows' derived state, held across repaints.
@@ -130,7 +130,7 @@ fn diff_row_key(
 /// The rows are borrowed from the cache rather than handed back by value, a
 /// copy per frame being the cost this exists to avoid. A caller with no cache of
 /// its own passes a local one, which builds once and drops with the paint.
-pub(crate) fn diff_row_states<'c>(
+pub fn diff_row_states<'c>(
     snapshot: &DisplaySnapshot,
     rows: std::ops::Range<u32>,
     cache: &'c mut Option<DiffRowCache>,

@@ -93,7 +93,7 @@ pub struct BlameBase {
     pub blame: FileBlame,
     /// The age bucket of each commit of `blame`, by its index, as
     /// [`age_buckets`] ranks them.
-    pub(crate) ages: Vec<u8>,
+    pub ages: Vec<u8>,
 }
 
 /// A run of consecutive buffer lines that keep consecutive lines of one blame
@@ -108,7 +108,7 @@ struct BlameSpan {
 
 /// Where the lines of a span sit in HEAD's blame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SpanOrigin {
+pub struct SpanOrigin {
     /// The index of the commit in [`FileBlame::commits`].
     commit: u32,
     /// The index in [`FileBlame::runs`] of the run that holds the span's lines.
@@ -128,7 +128,7 @@ pub struct BlameRows {
     pub runs: Vec<(Range<u32>, Option<u32>)>,
     /// The rows of each span in order, with the span's origin. A run of the
     /// column joins the adjacent spans of one commit.
-    pub(crate) spans: Vec<(Range<u32>, Option<SpanOrigin>)>,
+    pub spans: Vec<(Range<u32>, Option<SpanOrigin>)>,
 }
 
 /// The body of a commit's message and the size of its change, which the Blame
@@ -488,7 +488,7 @@ impl BlameState {
 impl BlameRows {
     /// The run that holds row `row`, as its rows and its commit, or `None` for
     /// a row past the last run.
-    pub(crate) fn run(&self, row: u32) -> Option<&(Range<u32>, Option<u32>)> {
+    pub fn run(&self, row: u32) -> Option<&(Range<u32>, Option<u32>)> {
         let after = self.runs.partition_point(|(rows, _)| rows.end <= row);
         self.runs.get(after).filter(|(rows, _)| rows.contains(&row))
     }
@@ -599,7 +599,7 @@ fn message_body(message: &str) -> Option<String> {
 /// room is short.
 ///
 /// A name with no word in it answers whole.
-pub(crate) fn author_word(name: &str) -> &str {
+pub fn author_word(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
 }
 
@@ -627,7 +627,7 @@ pub fn short_date(time: i64, utc_offset_minutes: i32, now_epoch: i64) -> String 
 /// A commit of the 365 days before `now_epoch` shows `MM/DD HH:MM`, and an
 /// older one leads with its year, as `YYYY/MM/DD HH:MM`. A time or an offset
 /// that no date holds shows `--/-- --:--`.
-pub(crate) fn date_time(time: i64, utc_offset_minutes: i32, now_epoch: i64) -> String {
+pub fn date_time(time: i64, utc_offset_minutes: i32, now_epoch: i64) -> String {
     let Some(date) = zoned(time, utc_offset_minutes) else {
         return "--/-- --:--".to_owned();
     };

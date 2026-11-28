@@ -25,7 +25,7 @@ const FISH_VALUE: &str = "VALUE";
 pub struct CliSpec {
     /// The first usage line as a palette signature, such as
     /// `[flags] <pattern> [path...]`, or `None` for a help with no usage line.
-    pub(crate) usage: Option<String>,
+    pub usage: Option<String>,
     pub flags: Vec<CliFlag>,
     pub subcommands: Vec<CliSubcommand>,
 }
@@ -94,7 +94,7 @@ struct Complete<'a> {
 /// describes.
 ///
 /// A part that the text holds in no shape the parser reads is empty.
-pub(crate) fn parse_help(text: &str) -> CliSpec {
+pub fn parse_help(text: &str) -> CliSpec {
     let lines: Vec<&str> = text.lines().collect();
     CliSpec {
         usage: usage_text(&lines).map(usage_signature),

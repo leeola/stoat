@@ -103,7 +103,7 @@ pub struct FileResolveState {
 /// reassembles a region.
 #[derive(Clone)]
 pub struct ConflictViewState {
-    pub(crate) doc: MergeDoc,
+    pub doc: MergeDoc,
     /// Start/end anchors of each chunk's center region, so the renderer can
     /// resolve the current row span of a chunk (which shrinks when a pick
     /// reassembles the region) and align the side columns to it.
@@ -114,13 +114,13 @@ pub struct ConflictViewState {
     pub picks: Vec<Vec<RowPick>>,
     /// The file's path from the repository's root, which the File Header
     /// names.
-    pub(crate) rel_path: String,
+    pub rel_path: String,
     /// The lines theirs adds and removes against ours, which the File Header
     /// counts.
     ///
     /// Counted once, since the merge document never changes and the painter
     /// runs every frame.
-    pub(crate) line_counts: (u32, u32),
+    pub line_counts: (u32, u32),
     /// The names the MergeGrid header gives the two sides.
     pub labels: ConflictLabels,
     /// The chunk whose chip shows its pick buttons, as
@@ -210,7 +210,7 @@ impl ConflictViewState {
     /// For a reader holding the state by shared reference. A pooled page fill
     /// shares it with the editor rather than owning a copy, and the live paint
     /// of the same frame has already built the layout it wants.
-    pub(crate) fn derived_current(
+    pub fn derived_current(
         &self,
         snapshot: &DisplaySnapshot,
     ) -> Option<(&MergeDoc, &ConflictDerived)> {
@@ -276,13 +276,13 @@ impl ConflictLabels {
     }
 
     /// Ours in one word, HEAD's branch or `HEAD` on a detached HEAD.
-    pub(crate) fn ours_short(&self) -> &str {
+    pub fn ours_short(&self) -> &str {
         self.ours_branch.as_deref().unwrap_or("HEAD")
     }
 
     /// Theirs in one word, the merge head's branch, else its short sha, else
     /// `theirs` with no merge.
-    pub(crate) fn theirs_short(&self) -> &str {
+    pub fn theirs_short(&self) -> &str {
         self.theirs_name
             .as_deref()
             .or(self.theirs_sha.as_deref())
@@ -325,7 +325,7 @@ pub struct ConflictPosition {
 pub struct ConflictFrame {
     /// The position the frame read, `None` when the focused pane shows no
     /// conflict view.
-    pub(crate) position: Option<ConflictPosition>,
+    pub position: Option<ConflictPosition>,
     /// The open chunk's side the pointer rests over, as the last motion event
     /// found it.
     pub hover: Option<ConflictHover>,

@@ -39,7 +39,7 @@ pub const PREVIEW_BYTE_LIMIT: usize = 128 * 1024;
 /// Deriving them is the expensive half of matching, and a list this deep is
 /// already far past what a viewport shows or a reader pages through. Rows below
 /// it derive theirs when something actually paints them.
-pub(crate) const INDEXED_ROWS: usize = 512;
+pub const INDEXED_ROWS: usize = 512;
 
 /// How many candidates a scan needs before it splits across cores.
 ///
@@ -65,11 +65,11 @@ pub const PREVIEW_SCALE: u16 = 154;
 ///
 /// Four digits and the cell before the text are the board's 44 px column, so
 /// a short file's text starts where a long file's does.
-pub(crate) const PREVIEW_NUMBER_DIGITS: u16 = 4;
+pub const PREVIEW_NUMBER_DIGITS: u16 = 4;
 
 /// Cells a scaled preview's number column takes past its digits, which hold
 /// its rule and the gap from the rule to the text.
-pub(crate) const PREVIEW_RULE_CELLS: u16 = 2;
+pub const PREVIEW_RULE_CELLS: u16 = 2;
 
 /// The units of a list pane's share of its body, which ten thousand of make
 /// the whole body.
@@ -79,7 +79,7 @@ pub(crate) const PREVIEW_RULE_CELLS: u16 = 2;
 /// lets the layout recover the exact column the pointer left. A whole percent
 /// is coarser than a column on a body wider than 100 columns, so it moves the
 /// separator a column off the pointer there.
-pub(crate) const SHARE_SCALE: u32 = 10_000;
+pub const SHARE_SCALE: u32 = 10_000;
 
 /// Share of a modal's body its list pane takes, in [`SHARE_SCALE`] units,
 /// before the user drags the separator to a share of their own.
@@ -89,10 +89,10 @@ pub(crate) const SHARE_SCALE: u32 = 10_000;
 pub const DEFAULT_LIST_SHARE: u16 = 4_000;
 
 /// The logical px over and under the lines of a row.
-pub(crate) const ROW_PAD: u16 = 1;
+pub const ROW_PAD: u16 = 1;
 
 /// The logical px between two rows.
-pub(crate) const ROW_GAP: u16 = 1;
+pub const ROW_GAP: u16 = 1;
 
 /// Source of process-unique content-version stamps, shared by every pool that
 /// versions its content by a monotonic generation instead of a content hash.
@@ -250,7 +250,7 @@ pub struct PickList {
     ///
     /// This is what makes a shorter display cache safe to treat as a prefix of
     /// a longer base rather than as something built from other paths entirely.
-    pub(crate) base_generation: u64,
+    pub base_generation: u64,
     /// Indices into `base`, after filtering, in display order.
     pub filtered: Vec<usize>,
     /// Per-row matched character offsets into the row's display string, for the
@@ -261,7 +261,7 @@ pub struct PickList {
     ///
     /// Read it through [`Self::row_indices`], which covers the rows past the
     /// end of this.
-    pub(crate) match_indices: Vec<Vec<u32>>,
+    pub match_indices: Vec<Vec<u32>>,
     /// How many leading rows of `filtered` are ranked and have their offsets in
     /// [`Self::match_indices`].
     ///
@@ -276,7 +276,7 @@ pub struct PickList {
     ///
     /// A listing ranks nothing, so its rows past here keep listing order, and
     /// each derives the offsets of its `./` anchor on demand.
-    pub(crate) indexed: usize,
+    pub indexed: usize,
     pub selected: usize,
     /// The count of results that the rendered list shows whole, refreshed each
     /// frame by the owner's render so [`PickList::page`] steps by results.
@@ -290,11 +290,11 @@ pub struct PickList {
     ///
     /// Derived state. `render::picker::ensure_row_tops` builds and extends it,
     /// and `render::picker::row_tops` answers it only while its key holds.
-    pub(crate) row_tops: Option<RowTops>,
+    pub row_tops: Option<RowTops>,
     /// Process-monotonic stamp bumped on construction and every refilter, so a
     /// render pool versions the filter state in O(1) instead of hashing the
     /// whole filtered index.
-    pub(crate) filter_generation: u64,
+    pub filter_generation: u64,
     /// When set, rows and fuzzy haystacks render as `<owning-root basename>/<path
     /// relative to that root>` by longest-prefix match instead of relative to a
     /// single `git_root`. Set for the cross-workspace scope. `None` leaves every
@@ -306,7 +306,7 @@ pub struct PickList {
     /// For a candidate set whose order carries meaning, such as branches with
     /// HEAD's first, where Enter on an empty query takes the first row. A
     /// pattern still ranks by score.
-    pub(crate) keeps_base_order: bool,
+    pub keeps_base_order: bool,
     /// Rendered display string per base path, or `None` before the first
     /// [`Self::refilter`].
     ///
@@ -340,14 +340,14 @@ pub struct PickList {
     /// atoms to match on. Maintained only by [`Self::remember_filter`] and
     /// [`Self::forget_filter`], which is what keeps it from drifting away from
     /// the query it stands for.
-    pub(crate) last_pattern: Option<fuzzy::Pattern>,
+    pub last_pattern: Option<fuzzy::Pattern>,
     /// How many candidates the last [`Self::refilter`] handed the matcher.
     ///
     /// A query that extends its predecessor scores only the rows that already
     /// matched, so this falls away from the base length as a query grows. It is
     /// the only outward sign that the narrowing happened, results being
     /// identical either way.
-    pub(crate) scored: usize,
+    pub scored: usize,
 }
 
 /// One query's scan over a pick list's display rows, carrying everything it
@@ -641,21 +641,21 @@ pub struct BaseId {
 /// the sum of the heights before each result. The key names what those heights
 /// depend on, which is the rows of a filter, the list width, and the browse
 /// prefix. A change to any of them starts the table over.
-pub(crate) struct RowTops {
-    pub(crate) generation: u64,
-    pub(crate) len: usize,
-    pub(crate) width: u16,
-    pub(crate) prefix: String,
+pub struct RowTops {
+    pub generation: u64,
+    pub len: usize,
+    pub width: u16,
+    pub prefix: String,
     /// The row that result `i` starts on at index `i`, then the row after the
     /// last measured result.
-    pub(crate) tops: Vec<u32>,
+    pub tops: Vec<u32>,
 }
 
 impl RowTops {
     /// Whether the table holds for the rows of filter `generation`, `len`
     /// results long, in a list `width` cells wide whose labels start with
     /// `prefix`.
-    pub(crate) fn holds(&self, generation: u64, len: usize, width: u16, prefix: &str) -> bool {
+    pub fn holds(&self, generation: u64, len: usize, width: u16, prefix: &str) -> bool {
         (self.generation, self.len, self.width) == (generation, len, width) && self.prefix == prefix
     }
 }
@@ -677,7 +677,7 @@ impl RowMetrics {
 
     /// The physical px of the box of a row of `lines` lines, which holds the
     /// lines and the pad over and under them.
-    pub(crate) fn box_height(&self, lines: u32) -> u32 {
+    pub fn box_height(&self, lines: u32) -> u32 {
         lines * self.line_height() + 2 * self.px(ROW_PAD)
     }
 
@@ -691,7 +691,7 @@ impl RowMetrics {
     ///
     /// The gap after the last row stands past the list, so the budget counts
     /// one gap more than the cells hold.
-    pub(crate) fn extent(&self, rows: u16) -> u32 {
+    pub fn extent(&self, rows: u16) -> u32 {
         u32::from(rows) * self.line_height() + self.px(ROW_GAP)
     }
 
@@ -708,7 +708,7 @@ impl RowMetrics {
     /// `tops`, the line that each result starts on as [`RowTops`] sums them.
     ///
     /// [`RowTops`]: crate::picker::RowTops
-    pub(crate) fn top(&self, tops: &[u32], result: usize) -> u32 {
+    pub fn top(&self, tops: &[u32], result: usize) -> u32 {
         let spacing = 2 * self.px(ROW_PAD) + self.px(ROW_GAP);
         tops[result] * self.line_height() + result as u32 * spacing
     }
@@ -719,7 +719,7 @@ impl RowMetrics {
     ///
     /// The paint starts on the last result whose top is at most `at`, with the
     /// px of that result above `at` skipped.
-    pub(crate) fn start(&self, tops: &[u32], at: u32) -> Option<RowStart> {
+    pub fn start(&self, tops: &[u32], at: u32) -> Option<RowStart> {
         let end = tops.len().checked_sub(1)?;
         if at >= self.top(tops, end) {
             return None;
@@ -740,37 +740,37 @@ impl RowMetrics {
 
     /// The cell row that holds physical px row `y`, and the nudge in logical
     /// px that sets a line's top on `y` from that row's top.
-    pub(crate) fn place(&self, y: u32) -> (u16, i16) {
+    pub fn place(&self, y: u32) -> (u16, i16) {
         let height = self.line_height();
         let offset = (y % height) as f32 / self.scale;
         ((y / height) as u16, offset.round() as i16)
     }
 
     /// The sixteenths of a cell's width nearest `logical` board px.
-    pub(crate) fn cols(&self, logical: u16) -> u16 {
+    pub fn cols(&self, logical: u16) -> u16 {
         self.px_cols(self.px(logical))
     }
 
     /// The sixteenths of a cell's width nearest `px` physical px.
-    pub(crate) fn px_cols(&self, px: u32) -> u16 {
+    pub fn px_cols(&self, px: u32) -> u16 {
         let width = u32::from(self.cell[0]);
         ((px * 16 + width / 2) / width) as u16
     }
 
     /// The sixteenths of a cell's height nearest `logical` board px.
-    pub(crate) fn rows16(&self, logical: u16) -> u16 {
+    pub fn rows16(&self, logical: u16) -> u16 {
         self.px_rows16(self.px(logical))
     }
 
     /// The sixteenths of a cell's height nearest `px` physical px.
-    pub(crate) fn px_rows16(&self, px: u32) -> u16 {
+    pub fn px_rows16(&self, px: u32) -> u16 {
         let height = self.line_height();
         ((px * 16 + height / 2) / height) as u16
     }
 
     /// The sixteenths of a cell's height that the box of a row of `lines`
     /// lines takes.
-    pub(crate) fn box16(&self, lines: u16) -> u16 {
+    pub fn box16(&self, lines: u16) -> u16 {
         lines * 16 + self.rows16(2 * ROW_PAD)
     }
 
@@ -787,9 +787,9 @@ impl RowMetrics {
 /// first document row falls, and that row is partway through a label when the
 /// label wraps across the page's top edge.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct RowStart {
-    pub(crate) result: usize,
-    pub(crate) skip: u16,
+pub struct RowStart {
+    pub result: usize,
+    pub skip: u16,
 }
 
 /// The list columns and the preview text of a fitted plate, measured when the
@@ -799,23 +799,23 @@ pub(crate) struct RowStart {
 /// results, so a selection move never moves the plate. A label that a
 /// selection scrolls into view wider than the list wraps at `/`, as a label
 /// past the plate's cap does.
-pub(crate) struct PlateFit {
+pub struct PlateFit {
     /// The [`PickList::filter_generation`] of the rows the fit measured.
-    pub(crate) generation: u64,
+    pub generation: u64,
     /// The results of the window the fit measured.
-    pub(crate) list_rows: u16,
+    pub list_rows: u16,
     /// The list's columns, as render's `list_columns` gives them.
-    pub(crate) list: u16,
+    pub list: u16,
     /// The columns of text the preview takes, the typical line of the widest
     /// file in the window, from render's `PREVIEW_TEXT_MIN` to
     /// `PREVIEW_TEXT_COLUMNS`.
-    pub(crate) preview_text: u16,
+    pub preview_text: u16,
     /// The typical line of each file the fits of this list have sampled, by
     /// path.
     ///
     /// A refit keeps these, so a filter change reads only the files that no
     /// earlier window showed.
-    pub(crate) samples: HashMap<PathBuf, u16>,
+    pub samples: HashMap<PathBuf, u16>,
 }
 
 impl Default for PickList {
@@ -1000,7 +1000,7 @@ impl PickList {
     /// block was never indexed, so it is derived now into `scratch`, which a
     /// caller painting a window reuses across its rows. `matching` is working
     /// memory for the same window, and holds nothing the caller needs to read.
-    pub(crate) fn row_indices<'a>(
+    pub fn row_indices<'a>(
         &'a self,
         row: usize,
         scratch: &'a mut Vec<u32>,
@@ -1267,7 +1267,7 @@ pub fn row_display(
 ///
 /// For the row paint, which draws one candidate per visible row every frame and
 /// would otherwise allocate a fresh string for each.
-pub(crate) fn write_row_display(
+pub fn write_row_display(
     out: &mut String,
     path: &Path,
     git_root: &Path,
@@ -2022,7 +2022,7 @@ pub struct Preview {
     /// Nothing reads them. The paint lays the editor out at the scaled grid,
     /// which sets its viewport rows, its scroll clamp, and its number column.
     /// The preview's pool pages the editor itself.
-    pub(crate) scratch: Buffer,
+    pub scratch: Buffer,
     /// Where the last render laid the editor out at Preview Scale, or `None`
     /// when it drew at the grid size.
     ///
@@ -2173,7 +2173,7 @@ impl Preview {
     ///
     /// A directory listing, a terminal screen, and the text a picker composes
     /// have no lines a reader goes to by number.
-    pub(crate) fn numbers_lines(&self) -> bool {
+    pub fn numbers_lines(&self) -> bool {
         matches!(
             self.rendered_for,
             Some(PreviewSource::File(_) | PreviewSource::Buffer(_))
@@ -2238,7 +2238,7 @@ impl Preview {
     /// A preview holding no real workspace slots, for unit tests that construct
     /// a picker but never render or sync the pane.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn test_dummy() -> Self {
+    pub fn test_dummy() -> Self {
         Self {
             editor: EditorId::default(),
             buffer: BufferId::new(0),
@@ -2389,7 +2389,7 @@ pub struct TargetPicker<E> {
     /// The shared preview pane showing the selected entry's source.
     pub preview: Preview,
     /// Rows the preview pane rendered last, placing the target line within it.
-    pub(crate) preview_rows: Option<usize>,
+    pub preview_rows: Option<usize>,
     /// The entry the preview currently shows, so an unchanged selection costs
     /// no reload.
     previewed: Option<usize>,
@@ -2643,7 +2643,7 @@ impl<E> TargetPicker<E> {
     /// Rows past the eagerly indexed block derive their offsets here, one row
     /// at a time into scratch the whole window shares, so a long list pays for
     /// indices only on the rows it shows.
-    pub(crate) fn row_indices<'a>(
+    pub fn row_indices<'a>(
         &'a self,
         row: usize,
         scratch: &'a mut Vec<u32>,
@@ -2730,7 +2730,7 @@ struct RankOutcome {
 /// size. A grid preview takes `text` columns. A scaled preview takes `text`
 /// scaled cells of text and the scaled cells of its ruled number column, and
 /// fits them into grid columns.
-pub(crate) fn preview_columns(text: u16, scaled: Option<(u16, u16)>) -> u16 {
+pub fn preview_columns(text: u16, scaled: Option<(u16, u16)>) -> u16 {
     let Some((scaled_width, grid_width)) = scaled else {
         return text;
     };

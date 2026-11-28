@@ -45,7 +45,7 @@ pub const DOC_ROWS: u16 = 6;
 /// sets it, and 4 px under its last, so 8 rows of 18 px make the board's
 /// 150 px island. The box keeps the height of [`DOC_ROWS`], so the list gives
 /// the doc its 2 rows.
-pub(crate) const PIXEL_DOC_ROWS: u16 = 8;
+pub const PIXEL_DOC_ROWS: u16 = 8;
 
 /// The physical px rows that each pixel History entry on show takes from the
 /// top of History's list, with the index of the entry's line in the palette
@@ -53,7 +53,7 @@ pub(crate) const PIXEL_DOC_ROWS: u16 = 8;
 ///
 /// A press reads it, because pixel rows stand off the cell grid and two
 /// entries can share a cell row.
-pub(crate) type HistorySpans = Vec<(Range<u32>, usize)>;
+pub type HistorySpans = Vec<(Range<u32>, usize)>;
 
 pub struct CommandPalette {
     /// The single command-line input, holding the raw text typed after `:`.
@@ -67,7 +67,7 @@ pub struct CommandPalette {
     pub filtered: Vec<PaletteCommand>,
     /// Per-row matched character offsets into each entry's name, parallel to
     /// [`Self::filtered`], used by the renderer to highlight matched cells.
-    pub(crate) match_indices: Vec<Vec<u32>>,
+    pub match_indices: Vec<Vec<u32>>,
     pub selected: usize,
     /// `Some` once the input parses as a known command followed by a space:
     /// the palette is collecting that command's trailing argument inline. The
@@ -83,7 +83,7 @@ pub struct CommandPalette {
     /// The command group the input's first token names while no command
     /// parses, such as `git` for `:git `. The list then holds only that
     /// group's commands, and the text after the token narrows them.
-    pub(crate) group: Option<&'static str>,
+    pub group: Option<&'static str>,
     /// Which subset of actions the palette currently lists. Captured at
     /// open time and toggled by `PaletteScopeToggle` (Shift-Tab).
     pub scope: PaletteScope,
@@ -134,7 +134,7 @@ pub struct CommandPalette {
     ///
     /// See also:
     /// - render's `refit_arg_plate`, which the background pump calls to measure it.
-    pub(crate) arg_plate_fit: Option<PlateFit>,
+    pub arg_plate_fit: Option<PlateFit>,
     /// The cell and scale that the last frame laid the command list or the
     /// argument list out by, or `None` for a list on whole cell rows.
     ///
@@ -154,14 +154,14 @@ pub struct CommandPalette {
     /// draws them, or `None` for an input that names no command.
     ///
     /// Each change of the input sets it, so an idle frame walks no registry.
-    pub(crate) resolved: Option<ResolvedCommand>,
+    pub resolved: Option<ResolvedCommand>,
     /// The keys that run each action from the state the palette opened in,
     /// which the doc region names under the selected command.
     ///
     /// Built one time at open, as
     /// [`keys_by_action`](crate::keymap::Keymap::keys_by_action) builds it, so
     /// a frame walks no keymap.
-    pub(crate) keys: ActionKeys,
+    pub keys: ActionKeys,
     /// The lines of the selected entry's doc that the doc island scrolls
     /// past, 0 for a doc that shows from its first line.
     ///
@@ -273,14 +273,14 @@ impl PaletteCommand {
 /// The ghost is the rest of the command's name that the user did not type, so
 /// a typed `o` reads as `open`. It is display only: the input, its caret, Tab,
 /// and Enter never see it.
-pub(crate) struct ResolvedCommand {
+pub struct ResolvedCommand {
     /// The command that the head names, which decides whether the head draws
     /// as a command or as an internal action.
-    pub(crate) entry: PaletteCommand,
+    pub entry: PaletteCommand,
     /// The typed head's length in chars, from the input's start.
-    pub(crate) head_chars: usize,
+    pub head_chars: usize,
     /// The text after the head, empty for a head that spells the whole name.
-    pub(crate) ghost: String,
+    pub ghost: String,
 }
 
 /// A row of an argument list that the palette builds, as the text it shows
@@ -397,7 +397,7 @@ impl ArgList {
     /// The matched char offsets of the label of filtered row `row`.
     ///
     /// See [`picker::row_indices`] for what `scratch` and `matching` are for.
-    pub(crate) fn row_indices<'a>(
+    pub fn row_indices<'a>(
         &'a self,
         row: usize,
         scratch: &'a mut Vec<u32>,
@@ -561,7 +561,7 @@ static ACTION_ROW_PARAMS: &[ParamDef] = &[
 
 /// The palette's `action` row, which ends the root list and opens the list of
 /// the internal actions.
-pub(crate) fn action_row() -> &'static registry::RegistryEntry {
+pub fn action_row() -> &'static registry::RegistryEntry {
     static ROW: OnceLock<registry::RegistryEntry> = OnceLock::new();
     ROW.get_or_init(|| registry::RegistryEntry {
         def: &ActionRowDef,
@@ -576,7 +576,7 @@ pub(crate) fn action_row() -> &'static registry::RegistryEntry {
 }
 
 /// Whether `entry` is the palette's `action` row.
-pub(crate) fn is_action_row(entry: &registry::RegistryEntry) -> bool {
+pub fn is_action_row(entry: &registry::RegistryEntry) -> bool {
     ptr::eq(entry, action_row())
 }
 
@@ -811,7 +811,7 @@ impl ArgPicker {
     ///
     /// The list comes from the git-status query of the file scope, so it is
     /// empty until that answer lands.
-    pub(crate) fn modified_paths(&self) -> &[PathBuf] {
+    pub fn modified_paths(&self) -> &[PathBuf] {
         self.scopes
             .as_ref()
             .map_or(&[], |scopes| scopes.modified_paths.as_slice())
@@ -986,7 +986,7 @@ impl PaletteScope {
     /// [`PaletteScope::Config`] joins the cycle while `commands` holds a block
     /// command, and [`PaletteScope::Cli`] while it holds a `cli` command,
     /// because a scope stays out of the cycle until it lists a row.
-    pub(crate) fn cycle(commands: &CommandSet) -> Vec<PaletteScope> {
+    pub fn cycle(commands: &CommandSet) -> Vec<PaletteScope> {
         let mut scopes = vec![PaletteScope::Active, PaletteScope::All];
         for scope in [PaletteScope::Config, PaletteScope::Cli] {
             if commands.iter().any(|command| scope.lists(command)) {
@@ -1014,14 +1014,14 @@ impl PaletteScope {
     /// They are the built-in commands, the `action` row, and the internal
     /// actions under that row. The Config and Cli scopes list user commands
     /// alone.
-    pub(crate) fn lists_registry(self) -> bool {
+    pub fn lists_registry(self) -> bool {
         matches!(self, PaletteScope::Active | PaletteScope::All)
     }
 
     /// The names of the scopes that `S-Tab` reaches from this one, joined by
     /// ` / `, as the palette's key line names them. The names stand in the
     /// order that the key reaches the scopes in `cycle`.
-    pub(crate) fn next_names(self, cycle: &[PaletteScope]) -> String {
+    pub fn next_names(self, cycle: &[PaletteScope]) -> String {
         let at = cycle.iter().position(|scope| *scope == self).unwrap_or(0);
         let names: Vec<&str> = cycle
             .iter()
@@ -1352,7 +1352,7 @@ impl CommandPalette {
     /// The bytes at the start of each listed command name that the group's
     /// title already shows, the group token and its space, which the rows
     /// leave out. Zero outside a group.
-    pub(crate) fn name_offset(&self) -> usize {
+    pub fn name_offset(&self) -> usize {
         self.group.map_or(0, |group| group.len() + 1)
     }
 
@@ -1407,7 +1407,7 @@ impl CommandPalette {
     /// `None` while no command parses, and once the typed tokens run past the
     /// last parameter. A command with one parameter takes the whole tail as its
     /// value, so that parameter answers however many spaces the tail holds.
-    pub(crate) fn arg_param(&self) -> Option<&'static ParamDef> {
+    pub fn arg_param(&self) -> Option<&'static ParamDef> {
         match self.command.as_ref()? {
             PaletteCommand::Action(entry) => param_at(entry.def.params(), self.typed_arg),
             PaletteCommand::User(_) => None,
@@ -1416,7 +1416,7 @@ impl CommandPalette {
 
     /// The argument of the user command that the text being typed fills, or
     /// `None` while no user command parses.
-    pub(crate) fn user_arg(&self) -> Option<&CommandArg> {
+    pub fn user_arg(&self) -> Option<&CommandArg> {
         match self.command.as_ref()? {
             PaletteCommand::User(command) => command.args.get(self.typed_arg),
             PaletteCommand::Action(_) => None,
@@ -1859,7 +1859,7 @@ impl CommandPalette {
     /// The key line of an argument stage names `C-Enter` while this holds,
     /// because that key runs such a Cmd as a Job. It reads the output alone,
     /// so a command of action steps under `block` holds it too.
-    pub(crate) fn starts_cmd(&self) -> bool {
+    pub fn starts_cmd(&self) -> bool {
         match &self.command {
             Some(PaletteCommand::Action(entry)) => entry.def.kind() == ActionKind::Run,
             Some(PaletteCommand::User(user)) => {
@@ -1875,7 +1875,7 @@ impl CommandPalette {
     /// The key line of a pick list names it. The line reads the values of
     /// [`Self::enter_values`], as the run reads them. A `file` or `dir` value
     /// keeps its leading `~/`, which only the run expands.
-    pub(crate) fn enter_line(&mut self, ws: &Workspace) -> Option<String> {
+    pub fn enter_line(&mut self, ws: &Workspace) -> Option<String> {
         let PaletteCommand::User(command) = self.command.clone()? else {
             return None;
         };
@@ -2789,7 +2789,7 @@ fn rank_entries(
 
 /// The rows of the palette's doc, [`PIXEL_DOC_ROWS`] for a doc that lays its
 /// lines out by `pixels` and [`DOC_ROWS`] for one on whole cells.
-pub(crate) fn doc_rows(pixels: Option<RowMetrics>) -> u16 {
+pub fn doc_rows(pixels: Option<RowMetrics>) -> u16 {
     match pixels {
         Some(_) => PIXEL_DOC_ROWS,
         None => DOC_ROWS,

@@ -55,16 +55,16 @@ pub struct CellRange {
 /// Signed, because a mark pads outward from the cells it covers and a range at
 /// the pane's left edge pads past it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct SixteenthRect {
-    pub(crate) x: i16,
-    pub(crate) y: i16,
-    pub(crate) w: u16,
-    pub(crate) h: u16,
+pub struct SixteenthRect {
+    pub x: i16,
+    pub y: i16,
+    pub w: u16,
+    pub h: u16,
 }
 
 /// The shape the focus mark takes around the stop's subject.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Mark {
+pub enum Mark {
     /// A single row, circled. A ring says "this word" without covering it.
     Ellipse(SixteenthRect),
     /// Several rows, boxed. A ring around a block clears the corners only from
@@ -79,7 +79,7 @@ pub struct Callout {
     /// the text it came from and to a marker color.
     pub key: usize,
     /// The label box, in whole cells.
-    pub(crate) label: Rect,
+    pub label: Rect,
     /// The connector from the code to the label, or `None` for a range that
     /// covers no row.
     ///
@@ -95,7 +95,7 @@ pub struct Callout {
 /// How a connector runs between its code and its label, in sixteenths of a
 /// cell.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum Route {
+pub enum Route {
     Straight,
     /// A curve through one midpoint, which the terminal's spline passes.
     Bowed((i16, i16)),
@@ -113,11 +113,11 @@ pub struct Link {
     /// A line that leaves beside text on the annotation's row runs through
     /// that text on its way to the label, so the point depends on where each
     /// row's text ends.
-    pub(crate) from: (i16, i16),
+    pub from: (i16, i16),
     /// Where the line meets the label, in sixteenths of a cell, just left of
     /// the label's left edge.
-    pub(crate) to: (i16, i16),
-    pub(crate) route: Route,
+    pub to: (i16, i16),
+    pub route: Route,
 }
 
 /// A part of a slide, for the timing table.
@@ -133,7 +133,7 @@ pub enum Part {
 
 /// How prominently one part draws.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Emphasis {
+pub enum Emphasis {
     /// Nothing is singled out, so everything draws alike.
     Plain,
     /// The part the reader is on.
@@ -145,11 +145,11 @@ pub(crate) enum Emphasis {
 /// Everything a stop draws, and when.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Slide {
-    pub(crate) focus: Option<Mark>,
+    pub focus: Option<Mark>,
     /// The narration card, in whole cells.
-    pub(crate) card: Option<Rect>,
+    pub card: Option<Rect>,
     /// Whether a connector joins the focus mark to the card.
-    pub(crate) focus_link: bool,
+    pub focus_link: bool,
     /// One callout per annotation the reader has reached.
     pub callouts: Vec<Callout>,
     /// When each part starts and how long it draws, in milliseconds from the
@@ -166,7 +166,7 @@ impl Slide {
     /// Everything is [`Emphasis::Plain`] until the reader walks into the
     /// annotations. From then on exactly one is current and the rest recede, so
     /// a stop with six labels still reads as being about one of them.
-    pub(crate) fn emphasis(&self, key: usize) -> Emphasis {
+    pub fn emphasis(&self, key: usize) -> Emphasis {
         match self.current {
             None => Emphasis::Plain,
             Some(current) if current == key => Emphasis::Current,
@@ -178,13 +178,13 @@ impl Slide {
 /// One annotation as the caller measured it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct AnnotationCells {
-    pub(crate) key: usize,
+    pub key: usize,
     pub range: CellRange,
     /// The label's lines, already wrapped by the caller.
     ///
     /// A wrap needs the font and the text. Placement needs only the extent, so
     /// the split there keeps this function pure and the wrap testable alone.
-    pub(crate) label_lines: Vec<String>,
+    pub label_lines: Vec<String>,
 }
 
 /// The screen geometry one stop is laid out against.
@@ -205,24 +205,24 @@ pub struct SlideInput {
     /// A connector's bow is measured in pixels, so the midpoint that takes a
     /// line around a box depends on the cell's shape. An unknown size counts
     /// as a square cell.
-    pub(crate) cell_pixels: Option<(u16, u16)>,
+    pub cell_pixels: Option<(u16, u16)>,
     /// The card's size in whole cells, or `None` when the stop has no
     /// narration.
-    pub(crate) card: Option<(u16, u16)>,
+    pub card: Option<(u16, u16)>,
     /// The key of the annotation the reader is on, or `None` while the reader
     /// is on the focus.
     ///
     /// Annotations past it are not yet reached and draw no callout. Their
     /// labels still hold their place in the plan.
-    pub(crate) current: Option<usize>,
+    pub current: Option<usize>,
     /// Whether the reader has dismissed the card. A hidden card takes no space
     /// and no connector points at it.
-    pub(crate) card_hidden: bool,
+    pub card_hidden: bool,
     /// Milliseconds every part waits before its own start.
     ///
     /// A jump to a stop off-screen glides there first, and a slide drawn during
     /// that glide lands against the rows the pane leaves behind.
-    pub(crate) start_offset_ms: u16,
+    pub start_offset_ms: u16,
 }
 
 /// Lay out one stop.
@@ -872,7 +872,7 @@ const LINK_LANE: i32 = CELL / 2;
 /// The terminal clamps the rounding at each corner to half of the shorter leg
 /// it joins. The corner into a label draws at the full radius only when the
 /// leg before it is two radii long, which [`elbow_via`] reserves.
-pub(crate) const LINK_CORNER: i32 = CELL;
+pub const LINK_CORNER: i32 = CELL;
 
 /// The least rise, in sixteenths of a cell height, that a connector turns an
 /// elbow across.

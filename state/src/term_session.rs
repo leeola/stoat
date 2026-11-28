@@ -99,7 +99,7 @@ impl TermSession {
 
     /// The name that the session's tab and pane show, the title the child set
     /// or else the [`Self::label`] of its handoff.
-    pub(crate) fn display_title(&self) -> Option<&str> {
+    pub fn display_title(&self) -> Option<&str> {
         self.term.title().or(self.label.as_deref())
     }
 

@@ -280,7 +280,7 @@ fn read_or_report(stoat: &mut Stoat, absolute: &Path) -> Option<OpenContent> {
 
 /// `path` as an absolute path, where a relative one starts at the active
 /// workspace's root.
-pub(crate) fn absolute_path(stoat: &Stoat, path: &Path) -> PathBuf {
+pub fn absolute_path(stoat: &Stoat, path: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
     }

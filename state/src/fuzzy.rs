@@ -43,7 +43,7 @@ thread_local! {
 ///
 /// Do not call this from inside `f`. The matcher is behind a [`RefCell`], so a
 /// nested call panics rather than handing out a second mutable borrow.
-pub(crate) fn with_matcher<R>(f: impl FnOnce(&mut Matcher) -> R) -> R {
+pub fn with_matcher<R>(f: impl FnOnce(&mut Matcher) -> R) -> R {
     MATCHER.with(|matcher| f(&mut matcher.borrow_mut()))
 }
 
@@ -402,7 +402,7 @@ struct Scored {
 /// Holds nothing between candidates, so a caller running [`indices_of_parsed`]
 /// over a set of rows keeps one for the whole set and never inspects it.
 #[derive(Default)]
-pub(crate) struct Scratch {
+pub struct Scratch {
     /// Matched indices per query atom. The atom count is fixed for a whole
     /// [`match_and_rank`] call, so this settles on the first candidate.
     per_atom: Vec<Vec<u32>>,

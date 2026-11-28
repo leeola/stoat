@@ -32,7 +32,7 @@ impl JobState {
     ///
     /// It is U+25CF while the Cmd runs, and U+2713, U+2717, or U+25A0 for a
     /// Cmd that ended ok, failed, or stopped.
-    pub(crate) fn mark(self) -> char {
+    pub fn mark(self) -> char {
         match self {
             JobState::Running => '\u{25cf}',
             JobState::Ok => '\u{2713}',
@@ -42,7 +42,7 @@ impl JobState {
     }
 
     /// The word that names the state, such as `running`.
-    pub(crate) fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             JobState::Running => "running",
             JobState::Ok => "ok",
@@ -81,7 +81,7 @@ impl TraySpan {
     /// A Glance in cells ends there, under the chip's right edge. A chip in
     /// cells ends on a cell edge, and a chip at the board's pixels ends at
     /// most half a cell from the nearest one.
-    pub(crate) fn right_edge(&self, cell_width: Option<u16>) -> u16 {
+    pub fn right_edge(&self, cell_width: Option<u16>) -> u16 {
         match (&self.px, cell_width) {
             (Some(px), Some(width)) => {
                 let width = u32::from(width);
@@ -93,18 +93,18 @@ impl TraySpan {
 }
 
 /// What a Job shows of its Cmd wherever the Job draws, such as its Tray Chip.
-pub(crate) struct JobView {
+pub struct JobView {
     /// The Cmd of the Job.
-    pub(crate) id: CmdId,
-    pub(crate) state: JobState,
+    pub id: CmdId,
+    pub state: JobState,
     /// The first two words of the Cmd's line, one space apart, which name
     /// the program and its first argument, such as `cargo test`.
-    pub(crate) name: String,
+    pub name: String,
     /// The done and the total count of a running Cmd's progress, as
     /// [`Cmd::progress`] reads them.
-    pub(crate) progress: Option<(u32, u32)>,
+    pub progress: Option<(u32, u32)>,
     /// The time of the Cmd, as [`time_text`] reads it.
-    pub(crate) time: String,
+    pub time: String,
 }
 
 /// Put the Cmd `id` in the tray, and answer whether it went in.
@@ -242,7 +242,7 @@ pub fn time_text(cmd: &Cmd) -> String {
 
 /// The view of each Job of `ws`, oldest first, one for each id of the tray
 /// that the store holds.
-pub(crate) fn views(ws: &Workspace) -> Vec<JobView> {
+pub fn views(ws: &Workspace) -> Vec<JobView> {
     ws.jobs
         .iter()
         .filter_map(|id| ws.cmds.get(*id).map(|cmd| view_of(*id, cmd)))

@@ -251,7 +251,7 @@ fn diagnostic_haystack(entry: &DiagnosticsEntry) -> String {
 ///
 /// The renderer highlights only the matched characters that fall in the message
 /// column, so it subtracts this from every match offset.
-pub(crate) fn haystack_prefix_len(entry: &DiagnosticsEntry) -> u32 {
+pub fn haystack_prefix_len(entry: &DiagnosticsEntry) -> u32 {
     let haystack = diagnostic_haystack(entry);
     (haystack.chars().count() - entry.message.chars().count()) as u32
 }

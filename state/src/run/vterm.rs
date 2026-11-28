@@ -727,7 +727,7 @@ pub struct Cmd {
     pub elapsed_secs: u64,
     /// The counts that the current run's output reports, for a kind whose
     /// output the block reads, as its lines arrive.
-    pub(crate) report: Option<CmdReport>,
+    pub report: Option<CmdReport>,
     /// The lines of the current run's output that name a location, in order,
     /// for a Cmd of a `locations` command, or `None` for any other Cmd.
     ///
@@ -876,7 +876,7 @@ impl Cmd {
     /// The done and the total count of a running Cmd's progress, as
     /// [`CmdReport::progress`] reads them, or `None` for a Cmd that finished
     /// or whose output names no total.
-    pub(crate) fn progress(&self) -> Option<(u32, u32)> {
+    pub fn progress(&self) -> Option<(u32, u32)> {
         self.report
             .as_ref()
             .filter(|_| !self.finished)
@@ -1144,7 +1144,7 @@ fn location_rows(locations: &[ParsedLocation]) -> Vec<BodyRow> {
 }
 
 /// `count` and its noun, `one` for a count of 1 and `many` for any other.
-pub(crate) fn counted(count: usize, one: &str, many: &str) -> String {
+pub fn counted(count: usize, one: &str, many: &str) -> String {
     match count {
         1 => format!("1 {one}"),
         _ => format!("{count} {many}"),

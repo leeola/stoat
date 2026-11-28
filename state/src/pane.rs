@@ -338,7 +338,7 @@ pub struct PaneTree {
     /// from [`crate::Stoat::status_rows`] before each layout, and a restored or
     /// copied tree holds one until then.
     #[serde(skip, default = "one_row")]
-    pub(crate) row_gap: u16,
+    pub row_gap: u16,
 }
 
 impl PaneTree {
@@ -779,7 +779,7 @@ impl PaneTree {
 
     /// The rect the tree lays its panes out in, as the last [`Self::resize`]
     /// set it.
-    pub(crate) fn area(&self) -> Rect {
+    pub fn area(&self) -> Rect {
         self.area
     }
 

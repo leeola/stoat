@@ -50,7 +50,7 @@ use stoat_text::{Bias, Rope};
 ///
 /// The summaries themselves sync afterward at the frame seam in
 /// [`emit_minimap`]. A no-op with the minimap off.
-pub(crate) fn ensure_minimap_content_ids(stoat: &mut Stoat) {
+pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
     if !stoat.minimap_enabled() {
         return;
     }
@@ -121,13 +121,13 @@ pub(super) const WEIGHTED_RUN_PROTOCOL: u32 = 4;
 /// Every fading strip declares the same palette, so the frame builds it once
 /// and keeps it until the theme or the dim moves. See
 /// [`Stoat::refresh_minimap_palettes`].
-pub(crate) struct MinimapPalettes {
+pub struct MinimapPalettes {
     theme: Arc<Theme>,
     dim: f32,
     /// The class table's palette at the frame's fade. `None` when no fade
     /// applies or the background is not RGB, where a fading strip declares the
     /// palette undimmed.
-    pub(crate) dimmed: Option<Vec<[u8; 3]>>,
+    pub dimmed: Option<Vec<[u8; 3]>>,
 }
 
 impl MinimapPalettes {
@@ -852,7 +852,7 @@ struct MinimapEdges<'a> {
     /// not put. Held once for the pass, since `mark_of` runs per row and the
     /// diff job's own rows are already behind.
     diff: OnceCell<Option<crate::diff_map::LiveHunks<'a>>>,
-    severity_map: &'a crate::render::editor::RowSeverity,
+    severity_map: &'a crate::diagnostic_spans::RowSeverity,
     class_table: &'a crate::minimap::ClassTable,
 }
 
@@ -893,7 +893,7 @@ impl EdgeSource for MinimapEdges<'_> {
 /// both shows both.
 fn minimap_row_mark(
     diff: Option<&crate::diff_map::LiveHunks<'_>>,
-    severity_map: &crate::render::editor::RowSeverity,
+    severity_map: &crate::diagnostic_spans::RowSeverity,
     class_table: &crate::minimap::ClassTable,
     row: u32,
 ) -> RowMark {

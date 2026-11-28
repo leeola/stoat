@@ -49,7 +49,7 @@ impl RebaseState {
     }
 
     /// Keep `selected` within `[scroll_top, scroll_top + height)`.
-    pub(crate) fn ensure_selected_visible(&mut self, height: usize) {
+    pub fn ensure_selected_visible(&mut self, height: usize) {
         if height == 0 {
             return;
         }

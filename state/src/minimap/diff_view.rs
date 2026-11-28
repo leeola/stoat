@@ -91,7 +91,7 @@ impl DiffViewStrip {
 
     /// The content id of the Coverage Rail the strip holds, `None` while the
     /// display fits the strip and so shows no rail.
-    pub(crate) fn held_rail_id(&self) -> Option<u32> {
+    pub fn held_rail_id(&self) -> Option<u32> {
         self.rail.held_id()
     }
 

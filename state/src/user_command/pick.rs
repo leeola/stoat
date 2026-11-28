@@ -56,7 +56,7 @@ pub fn parse_rows(stdout: &[u8]) -> Vec<PickRow> {
 ///
 /// The words stop before the first word that starts with `-`, and at three
 /// words. So `gh pr list --json number` reads as `gh pr list`.
-pub(crate) fn list_head(command: &str) -> String {
+pub fn list_head(command: &str) -> String {
     let words: Vec<&str> = command
         .split_whitespace()
         .take_while(|word| !word.starts_with('-'))

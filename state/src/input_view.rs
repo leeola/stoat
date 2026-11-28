@@ -132,7 +132,7 @@ impl InputView {
     /// cursor past the text's end covers the cell after its last char, so the
     /// index is then the text's char count. A painter that holds the editors
     /// apart from their workspace reads the caret through this.
-    pub(crate) fn caret_in(&self, editors: &SlotMap<EditorId, EditorState>) -> (String, usize) {
+    pub fn caret_in(&self, editors: &SlotMap<EditorId, EditorState>) -> (String, usize) {
         let Some(editor) = editors.get(self.editor_id) else {
             return (String::new(), 0);
         };

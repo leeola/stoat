@@ -191,7 +191,7 @@ impl InputHistory {
 
     /// The needle of the active walk, the text typed before the walk started,
     /// or `""` with no walk.
-    pub(crate) fn needle(&self) -> &str {
+    pub fn needle(&self) -> &str {
         self.pending
             .as_deref()
             .filter(|_| self.is_walking())
@@ -246,7 +246,7 @@ impl InputHistory {
 /// found with ASCII case ignored as a walk of [`InputHistory`] matches it. A
 /// word that `line` does not hold marks nothing. The palette draws the ranges
 /// in its History rows and in the recalled input.
-pub(crate) fn word_spans(line: &str, needle: &str) -> Vec<Range<usize>> {
+pub fn word_spans(line: &str, needle: &str) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = needle
         .split_whitespace()
         .filter_map(|word| {

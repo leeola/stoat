@@ -1,14 +1,14 @@
-//! Every module of the editor below the handlers and the event loop: the state,
-//! its persistence, and the paint that reads it.
+//! Every module of the editor below the paint, the handlers, and the event loop:
+//! the state and its persistence.
 //!
-//! Nothing here dispatches an action or runs the loop, so an edit to the handlers,
-//! the loop, or the mouse routing in `stoat` recompiles none of it.
+//! Nothing here paints, dispatches an action, or runs the loop, so an edit to the
+//! paint in `stoat_render` or to the handlers, the loop, or the mouse routing in
+//! `stoat` recompiles none of it.
 
 pub mod agent_goto;
 pub mod agent_ipc;
 pub mod agent_status;
 pub mod alloc_trim;
-pub mod apc_emit;
 pub mod app;
 pub mod attach;
 pub mod auto_reload;
@@ -81,7 +81,6 @@ pub mod quit_all_confirm;
 pub mod rebase;
 pub mod register;
 pub mod reload_landing;
-pub mod render;
 pub mod review_approval;
 pub mod review_walk;
 pub mod run;
@@ -89,7 +88,6 @@ pub mod sanitize;
 pub mod search_state;
 pub mod session_log;
 pub mod session_report;
-pub mod smooth_scroll;
 pub mod ssh;
 pub mod state_sweep;
 pub mod symbol_finder;
@@ -112,9 +110,8 @@ pub mod workspace_picker;
 pub use app::{Stoat, UpdateEffect};
 pub use stoat_buffer::{buffer, diff_map, display_map, multi_buffer};
 pub use stoat_keymap as keymap;
-use stoat_review::review;
 pub use stoat_review::{
-    diff, diff_cache, diff_render_cli, merge_view, review_apply, review_session,
+    diff, diff_cache, diff_render_cli, merge_view, review, review_apply, review_session,
 };
 pub use stoat_selection as selection;
 pub(crate) use stoat_syntax as syntax_parse;

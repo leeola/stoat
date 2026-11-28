@@ -63,12 +63,12 @@ impl WalkthroughPicker {
         self.picker.entries()
     }
 
-    pub(crate) fn filtered(&self) -> &[usize] {
+    pub fn filtered(&self) -> &[usize] {
         self.picker.filtered()
     }
 
     /// Cursor into the filtered rows, not into the entries.
-    pub(crate) fn selected(&self) -> usize {
+    pub fn selected(&self) -> usize {
         self.picker.selected()
     }
 
@@ -107,7 +107,7 @@ pub fn walkthrough_target(entry: &WalkthroughRow) -> (PreviewSource, u32) {
 ///
 /// The renderer highlights only the matched characters that fall in the title
 /// column, so it subtracts this from every match offset.
-pub(crate) fn haystack_prefix_len(entry: &WalkthroughRow) -> u32 {
+pub fn haystack_prefix_len(entry: &WalkthroughRow) -> u32 {
     (entry.slug.chars().count() + 1) as u32
 }
 

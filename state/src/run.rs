@@ -467,11 +467,11 @@ pub struct RunBox {
     pub metrics: RowMetrics,
     /// The text scale of a body line, which sets how far each of its chars
     /// advances.
-    pub(crate) scale: u16,
+    pub scale: u16,
     /// The pane's area that the stack drew in.
-    pub(crate) area: Rect,
+    pub area: Rect,
     pub left: u32,
-    pub(crate) width: u32,
+    pub width: u32,
     pub(crate) bottom: u32,
 }
 
@@ -530,7 +530,7 @@ impl RunBox {
     ///
     /// Under the rule the prompt pads 6 px, draws its Cmd Line, and pads 2 px
     /// down to the content's bottom.
-    pub(crate) fn rule_y(&self) -> u32 {
+    pub fn rule_y(&self) -> u32 {
         let m = &self.metrics;
         let prompt = m.px(1) + m.px(6) + m.box_height(1) + m.px(2);
         self.bottom.saturating_sub(prompt)
@@ -560,7 +560,7 @@ impl RunBox {
 /// [`RunState::window_px`] places it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StackLine {
-    pub(crate) cmd: CmdId,
+    pub cmd: CmdId,
     /// The line's place in its block, 0 for the header, as
     /// [`Cmd::rendered_line_span`] counts a block's lines and the hint after
     /// them.
@@ -568,12 +568,12 @@ pub struct StackLine {
     /// The physical px from the area's top to the top of the line's text.
     pub top: u32,
     /// Whether the line ends its block, so the block's rule runs under it.
-    pub(crate) last: bool,
+    pub last: bool,
 }
 
 /// The lines of one block at the board's pixels, which are its header, its
 /// body rows, its error line, and the hint of the newest block.
-pub(crate) struct BlockShape {
+pub struct BlockShape {
     /// The block's lines.
     pub(crate) span: usize,
     /// The lines between the header and the hint.
@@ -587,7 +587,7 @@ pub(crate) struct BlockShape {
 impl BlockShape {
     /// The shape of `cmd`'s block, with the hint as its last line where `hint`
     /// holds.
-    pub(crate) fn of(cmd: &Cmd, hint: bool) -> BlockShape {
+    pub fn of(cmd: &Cmd, hint: bool) -> BlockShape {
         let span = cmd.rendered_line_span() + usize::from(hint);
         BlockShape {
             span,
@@ -598,7 +598,7 @@ impl BlockShape {
     }
 
     /// The px from the block's top to the top of the box of line `line`.
-    pub(crate) fn slot_top(&self, b: &RunBox, line: usize) -> u32 {
+    pub fn slot_top(&self, b: &RunBox, line: usize) -> u32 {
         let m = &b.metrics;
         match line.checked_sub(1) {
             None => m.px(4),
@@ -607,7 +607,7 @@ impl BlockShape {
     }
 
     /// The height of the box of line `line`.
-    pub(crate) fn slot_height(&self, b: &RunBox, line: usize) -> u32 {
+    pub fn slot_height(&self, b: &RunBox, line: usize) -> u32 {
         match line {
             0 => b.metrics.box_height(1),
             _ if self.is_hint(line) => b.hint_height(),
@@ -616,7 +616,7 @@ impl BlockShape {
     }
 
     /// The px from the top of line `line`'s box to the top of its text.
-    pub(crate) fn text_inset(&self, b: &RunBox, line: usize) -> u32 {
+    pub fn text_inset(&self, b: &RunBox, line: usize) -> u32 {
         match line {
             0 => b.metrics.px(ROW_PAD),
             _ if self.is_hint(line) => b.metrics.px(2),
@@ -625,7 +625,7 @@ impl BlockShape {
     }
 
     /// Whether line `line` is the hint.
-    pub(crate) fn is_hint(&self, line: usize) -> bool {
+    pub fn is_hint(&self, line: usize) -> bool {
         self.hint && line + 1 == self.span
     }
 }
@@ -636,7 +636,7 @@ impl BlockShape {
 /// shortened to its first character, keeping a leading dot (`.config` ->
 /// `.c`); the final component is kept whole. A non-`home` absolute path keeps
 /// its leading slash (`/usr/local/bin` -> `/u/l/bin`).
-pub(crate) fn abbreviate_path(path: &Path, home: Option<&Path>) -> String {
+pub fn abbreviate_path(path: &Path, home: Option<&Path>) -> String {
     let (tilde, rest) = match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) => (true, rest),
         None => (false, path),
@@ -694,7 +694,7 @@ fn abbreviate_component(name: &str) -> String {
 /// from an hour `h:mm:ss` (`1:02:05`). The decimal digit is cut rather than
 /// rounded, so a runtime never reads as the next unit's first value, as
 /// 59.99 s would read `60.0s`.
-pub(crate) fn format_runtime(elapsed: Duration) -> String {
+pub fn format_runtime(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     match secs {
         0 => format!("{}ms", elapsed.as_millis()),
@@ -712,7 +712,7 @@ pub(crate) fn format_runtime(elapsed: Duration) -> String {
 /// It reads `m:ss` from zero (`0:00`, `2:31`) and `h:mm:ss` from an hour
 /// (`1:02:05`). A running Cmd's status counts whole seconds, so it has no
 /// millisecond form.
-pub(crate) fn format_elapsed(secs: u64) -> String {
+pub fn format_elapsed(secs: u64) -> String {
     match secs {
         0..3600 => format!("{}:{:02}", secs / 60, secs % 60),
         _ => format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60),

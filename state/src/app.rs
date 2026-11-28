@@ -228,7 +228,7 @@ const SPINNER_FRAME_SECS: f32 = 0.1;
 
 /// Braille glyphs cycled to animate an in-flight LSP work-done spinner, one per
 /// [`SPINNER_FRAME_SECS`] window.
-pub(crate) const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+pub const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 /// Everything a parsed config resolves into, rebuilt wholesale at startup and
 /// again whenever the config is reloaded.
@@ -767,7 +767,7 @@ pub const MIN_PREVIEW_ROWS: u16 = 3;
 /// The boards draw a status row 24 px tall over an 18 px cell row. A band
 /// states its height as one cell row plus this pad on each side, so it keeps
 /// the text centered at any font size.
-pub(crate) const STATUS_ROW_PAD: u8 = 3;
+pub const STATUS_ROW_PAD: u8 = 3;
 
 /// The logical px of ground above and below the tab bar's cell row inside its
 /// band.
@@ -775,7 +775,7 @@ pub(crate) const STATUS_ROW_PAD: u8 = 3;
 /// The boards draw the tab bar 32 px tall over an 18 px cell row. The band
 /// states its height as one cell row plus this pad on each side, as a status
 /// row's band does with [`STATUS_ROW_PAD`].
-pub(crate) const TAB_BAR_PAD: u8 = 7;
+pub const TAB_BAR_PAD: u8 = 7;
 
 /// The logical px the checkout banner's box stands outside its cell row at
 /// the top and the bottom.
@@ -783,7 +783,7 @@ pub(crate) const TAB_BAR_PAD: u8 = 7;
 /// The boards draw the banner 26 px tall over an 18 px cell row. The box
 /// states its height as the cell row plus this pad on each side, so it keeps
 /// its height at any font size.
-pub(crate) const BANNER_PAD: u8 = 4;
+pub const BANNER_PAD: u8 = 4;
 
 /// Which way a modal's list/preview separator runs, and so which pointer
 /// coordinate a drag along it reads.
@@ -1007,7 +1007,7 @@ pub struct Stoat {
     /// [`Self::focused_mode`] borrows the whole app, which a paint holding the
     /// active workspace mutably cannot do. Rewritten only when the mode string
     /// actually differs, so the steady frame reads it without copying it.
-    pub(crate) frame_mode: String,
+    pub frame_mode: String,
     /// Config-defined session variables set by `SetVar`. Session-local and never
     /// persisted. The keymap reads them after its built-in predicate fields.
     pub user_vars: std::collections::HashMap<String, StateValue>,
@@ -1351,7 +1351,7 @@ pub struct Stoat {
     /// The pool cursor last shipped for a focused detached pane, as `(pool, row,
     /// col)`, so [`Self::emit_smooth_scroll`] re-emits only when it moves and an
     /// idle frame ships nothing. `None` when no detached pane holds focus.
-    pub(crate) aux_cursor: Option<(u32, u64, u16)>,
+    pub aux_cursor: Option<(u32, u64, u16)>,
     /// The main-window pool that last took a cursor anchor from
     /// `apc_emit::emit_smooth_scroll`.
     ///
@@ -1373,7 +1373,7 @@ pub struct Stoat {
     /// A pool id is a pane index, and the root pane of every tab and every
     /// workspace has index 0. The emit compares each pass against this record
     /// and retires a pool whose surface changed under the same id.
-    pub(crate) pool_owners: std::collections::BTreeMap<u32, PoolOwner>,
+    pub pool_owners: std::collections::BTreeMap<u32, PoolOwner>,
     /// The page each terminal pool last sent, by pool id, which
     /// `apc_emit::emit_smooth_scroll` compares a new render against so that a
     /// page stoatty already holds is not sent again.
@@ -1583,7 +1583,7 @@ pub struct Stoat {
     /// paint and the pool emit compute it once between them. Stamped with the
     /// [`Self::render_tick`] it was built for, which is what makes a memo left
     /// by an earlier frame recognizable. Transient render state, not persisted.
-    pub(crate) completion_layout: Option<crate::completion::CompletionLayoutMemo>,
+    pub completion_layout: Option<crate::completion::CompletionLayoutMemo>,
     /// Transient one-line message painted in a reserved bottom row,
     /// such as a failed-save error. Set through [`Self::set_status`],
     /// which stamps [`Self::pending_message_deadline`]. The message
@@ -1597,11 +1597,11 @@ pub struct Stoat {
     /// When the current [`Self::pending_message`] expires, on the
     /// scheduler clock. Render's `frame` clears the message
     /// once [`Executor::now`] reaches this.
-    pub(crate) pending_message_deadline: Option<std::time::Instant>,
+    pub pending_message_deadline: Option<std::time::Instant>,
     /// The timer task that wakes the run loop at the deadline so an
     /// idle screen retires the message without waiting for input.
     /// Replacing it cancels the prior timer.
-    pub(crate) pending_message_expiry: Option<stoat_scheduler::Task<()>>,
+    pub pending_message_expiry: Option<stoat_scheduler::Task<()>>,
     /// The timer that wakes the run loop when a retiring walkthrough slide has
     /// finished un-drawing itself, so an idle screen drops it without a key
     /// press. Replacing it cancels the prior timer.
@@ -2254,7 +2254,7 @@ pub struct Stoat {
     /// The status bar's server list for the focused buffer, held across frames
     /// so a steady frame refreshes the busy flags rather than re-deriving the
     /// names. Transient render state, not persisted.
-    pub(crate) lsp_server_list: crate::lsp::status_servers::LspServerList,
+    pub lsp_server_list: crate::lsp::status_servers::LspServerList,
     /// Freshest `window/showMessage` text from the language server,
     /// shown in the status line until the next key press. Set by
     /// [`Self::drain_lsp_notifications`] and cleared at the top of
@@ -2660,7 +2660,7 @@ pub struct Stoat {
     /// Keyed on the theme's identity, the way [`Self::chrome`] is keyed. That
     /// covers the class table too, since a config install replaces
     /// [`Self::theme`] and [`Self::minimap_class_table`] together.
-    pub(crate) minimap_palettes: Option<emit::MinimapPalettes>,
+    pub minimap_palettes: Option<emit::MinimapPalettes>,
     /// Smooth-scroll pool emit state for the focused editor. Tracks the
     /// last-declared pool region, filled page window, and emitted scroll row
     /// so each frame emits only the deltas.
@@ -3749,7 +3749,7 @@ impl Stoat {
     /// Separate from reading them for the same reason
     /// render's `refresh_chrome` is. A caller passes `wanted` as
     /// `false` to keep them from being built at all, which is what the minimap being off means.
-    pub(crate) fn refresh_minimap_palettes(&mut self, wanted: bool, dim: f32) {
+    pub fn refresh_minimap_palettes(&mut self, wanted: bool, dim: f32) {
         if !wanted {
             self.minimap_palettes = None;
             return;
@@ -3808,7 +3808,7 @@ impl Stoat {
     /// A stoatty at [`POOL_INSET_PROTOCOL`] or later does. An earlier one
     /// places the pages on the region's first cell, so a surface that needs a
     /// page between two cell edges keeps its cell layout there.
-    pub(crate) fn pool_insets(&self) -> bool {
+    pub fn pool_insets(&self) -> bool {
         self.stoatty && self.stoatty_protocol >= POOL_INSET_PROTOCOL
     }
 
@@ -3820,7 +3820,7 @@ impl Stoat {
     /// so a fitted preview fits its scaled cells of text into grid columns by
     /// this pair, as [`preview_columns`](crate::picker::preview_columns)
     /// does.
-    pub(crate) fn preview_scale(&self) -> Option<(u16, u16)> {
+    pub fn preview_scale(&self) -> Option<(u16, u16)> {
         self.scaled_cell().map(|[width, _]| {
             let scaled_width = command::scaled_cell_side(width, crate::picker::PREVIEW_SCALE);
             (scaled_width, width)
@@ -3908,7 +3908,7 @@ impl Stoat {
     /// an older stoatty keep the flush layout. A theme with no RGB ground
     /// surface sets no ground apart from the panes, so it keeps the flush layout
     /// too.
-    pub(crate) fn islands_on(&self) -> bool {
+    pub fn islands_on(&self) -> bool {
         self.stoatty
             && self.stoatty_protocol >= BACKDROP_PANEL_PROTOCOL
             && theme_colors::style_rgb(theme_colors::ground_surface(&self.theme)).is_some()
@@ -3975,7 +3975,7 @@ impl Stoat {
     /// A whole cell carries the margin the Ermine boards draw as 8 px, because
     /// the panes lay out in whole cells. Each island reaches into the cell
     /// until 8 px of it stay on the window ground.
-    pub(crate) fn island_margin(&self) -> u16 {
+    pub fn island_margin(&self) -> u16 {
         u16::from(self.islands_on())
     }
 
@@ -5498,7 +5498,7 @@ impl Stoat {
     /// render's `refresh_chrome` is, so a caller that goes on to
     /// borrow the workspace mutably can settle the copy first and then read it as an ordinary
     /// field.
-    pub(crate) fn refresh_frame_mode(&mut self) {
+    pub fn refresh_frame_mode(&mut self) {
         let mode = self.focused_mode();
         if self.frame_mode != mode {
             let mode = mode.to_string();
@@ -7447,7 +7447,7 @@ fn is_insert_run_mode(mode: &str) -> bool {
 /// Keyed on the `_pin` naming convention rather than a list, the way
 /// [`Stoat::in_select_mode`] keys on the `select_` prefix. A named chord gets
 /// the behavior by being named for it.
-pub(crate) fn is_pinned_mode(mode: &str) -> bool {
+pub fn is_pinned_mode(mode: &str) -> bool {
     mode.ends_with("_pin")
 }
 

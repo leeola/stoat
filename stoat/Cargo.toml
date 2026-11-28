@@ -10,7 +10,7 @@ workspace = true
 [features]
 # Compile in main-thread latency instrumentation. Off by default so release
 # builds carry no timing rings or per-frame measurement.
-perf = ["stoat_state/perf"]
+perf = ["stoat_render/perf", "stoat_state/perf"]
 # Compile in the deterministic git/rust fixture materializer. Off by default
 # so production builds carry no test-scaffolding code.
 fixture = []
@@ -19,6 +19,7 @@ fixture = []
 # carry no harness.
 test-support = [
   "dep:insta",
+  "stoat_render/test-support",
   "stoat_scheduler/test-support",
   "stoat_state/test-support",
 ]
@@ -28,6 +29,7 @@ codegraph = { path = "../codegraph" }
 stoat_action = { path = "../action" }
 stoat_config = { path = "../config" }
 stoat_language = { path = "../language" }
+stoat_render = { path = "../render" }
 stoat_scheduler = { path = "../scheduler" }
 stoat_state = { path = "../state" }
 stoat_text = { path = "../text" }
@@ -57,6 +59,7 @@ insta = "1"
 portable-pty.workspace = true
 libc.workspace = true
 stoat_log = { path = "../log" }
+stoat_render = { path = "../render", features = ["test-support"] }
 stoat_scheduler = { path = "../scheduler", features = ["test-support"] }
 stoat_state = { path = "../state", features = ["test-support"] }
 tracing-subscriber.workspace = true

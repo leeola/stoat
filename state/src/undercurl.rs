@@ -67,7 +67,7 @@ impl UndercurlBatch {
 
     /// Add a span over `len` cells from `(x, y)`, reusing a retired span's cell
     /// record when one is available.
-    pub(crate) fn push(&mut self, x: u16, y: u16, len: u16, color: [u8; 3], style: UnderlineKind) {
+    pub fn push(&mut self, x: u16, y: u16, len: u16, color: [u8; 3], style: UnderlineKind) {
         match self.spans.get_mut(self.live) {
             Some(span) => {
                 span.x = x;

@@ -66,7 +66,7 @@ pub struct CommitPreview {
     pub origin_row: Option<usize>,
     /// Whether the first paint that holds the patch still owes the scroll that
     /// shows the origin.
-    pub(crate) seek: bool,
+    pub seek: bool,
     /// The patch's file count and its added and removed lines, once the build
     /// lands.
     pub summary: Option<(usize, u32, u32)>,
@@ -76,7 +76,7 @@ pub struct CommitPreview {
     /// patch knows how many rows it has.
     pub scroll: usize,
     /// The labeled keys of the preview's key block, as its footer lists them.
-    pub(crate) hints: Vec<(String, String)>,
+    pub hints: Vec<(String, String)>,
     load: Pending<PreviewLoad>,
 }
 
@@ -132,20 +132,20 @@ pub enum PatchRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PatchLine {
     /// The index of the line's file in the document.
-    pub(crate) file: usize,
+    pub file: usize,
     /// The line's 1-based number in the parent's text, or `None` for an added
     /// line.
-    pub(crate) old: Option<u32>,
+    pub old: Option<u32>,
     /// The line's 1-based number in the commit's text, or `None` for a
     /// removed line.
-    pub(crate) new: Option<u32>,
-    pub(crate) kind: LineKind,
+    pub new: Option<u32>,
+    pub kind: LineKind,
     /// The chunk the line comes from.
-    pub(crate) chunk: ReviewChunkId,
+    pub chunk: ReviewChunkId,
     /// The index in the chunk's hunk of the [`ReviewRow`] the line comes from.
     /// A removed line shows the row's left side, and any other line its right
     /// side.
-    pub(crate) row: usize,
+    pub row: usize,
 }
 
 /// What one row of a commit's unified preview shows, which decides its lane
@@ -153,7 +153,7 @@ pub struct PatchLine {
 ///
 /// The commits view's preview and the Commit Preview's patch both read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LineKind {
+pub enum LineKind {
     /// A line both sides hold, shown as its live line.
     Context,
     /// A base line the commit removed.
@@ -613,7 +613,7 @@ pub(crate) fn attach_preview_highlights(
 /// before each hunk that unchanged lines part from the file's top or from the
 /// hunk before it, and none follows the last hunk. A run of changed rows lists
 /// its removed lines and then its added lines, as a unified diff does.
-pub(crate) fn patch_rows(doc: &DiffDocument) -> Vec<PatchRow> {
+pub fn patch_rows(doc: &DiffDocument) -> Vec<PatchRow> {
     let mut rows = Vec::new();
     for (file, entry) in doc.files.iter().enumerate() {
         rows.push(PatchRow::Header { file });
@@ -664,7 +664,7 @@ pub(crate) fn origin_row(
 ///
 /// The scroll puts the File Header of the origin's file at the top when the
 /// origin then shows, and otherwise puts the origin one third down the body.
-pub(crate) fn origin_scroll(rows: &[PatchRow], origin: usize, body_rows: usize) -> usize {
+pub fn origin_scroll(rows: &[PatchRow], origin: usize, body_rows: usize) -> usize {
     let header = rows.get(..=origin).and_then(|above| {
         above
             .iter()
@@ -743,7 +743,7 @@ fn push_lines(rows: &mut Vec<PatchRow>, file: usize, chunk: ReviewChunkId, hunk:
 }
 
 /// The lines file `file` of `doc` adds and removes, which its header counts.
-pub(crate) fn file_stats(doc: &DiffDocument, file: usize) -> ExcerptStats {
+pub fn file_stats(doc: &DiffDocument, file: usize) -> ExcerptStats {
     doc.files[file]
         .chunks
         .iter()

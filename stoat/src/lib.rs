@@ -9,11 +9,12 @@ pub mod mouse;
 pub mod ssh_session;
 
 pub use event_loop::EventLoop;
+pub use stoat_render::{apc_emit, render, smooth_scroll};
 #[cfg(feature = "perf")]
 pub use stoat_state::perf;
 pub(crate) use stoat_state::{agent_goto, cell_text, goto_word, markdown, walkthrough_picker};
 pub use stoat_state::{
-    agent_ipc, agent_status, alloc_trim, apc_emit, app, attach, auto_reload, badge, blame, buffer,
+    agent_ipc, agent_status, alloc_trim, app, attach, auto_reload, badge, blame, buffer,
     buffer_lifecycle, buffer_registry, claude_plugin, cli_spec, code_index, code_search,
     command_palette, commit_graph, commit_list, commit_message, commit_picker, commit_preview,
     completion, conflict_session, cursor_motion, debounce, default_mouse_capture_policy,
@@ -23,22 +24,21 @@ pub use stoat_state::{
     input_view, job_list, jobs, jumplist, jumplist_picker, key_hints, keymap, keymap_state,
     location_picker, log, lsp, merge_view, minimap, multi_buffer, pane, pane_cache, pane_finder,
     paths, pending_chord, picker, pool_state, project_env, quit_all_confirm, rebase, register,
-    render, resolve_mouse_captured, review_session, review_walk, run, search_state, selection,
-    session_log, session_report, smooth_scroll, ssh, symbol_finder, term_screen, term_session,
-    theme, theme_colors, toggle, tty, ui, undercurl, user_command, user_config_path,
-    user_themes_dir, view_lifecycle, walkthrough, workspace, workspace_picker, Anchor, Axis,
-    BadgeId, BadgeSource, BadgeState, BlockMap, BlockPoint, BlockRow, BlockRowKind, BlockSnapshot,
-    BufferId, ChangeKind, ChangeSpan, Chunk, ChunkRenderer, ChunkRendererId, ChunkReplacement,
-    Crease, CreaseId, CreaseMap, CreaseSnapshot, DiffHunk, DiffHunkStatus, DiffMap, DiffStatus,
-    Direction, DisplayMap, DisplayPoint, DisplayRow, DisplaySnapshot, DockId, DockPanel, DockSide,
-    DockVisibility, FocusTarget, FoldMap, FoldPlaceholder, FoldPoint, FoldSnapshot, HighlightKey,
-    HighlightLayer, HighlightStyle, HighlightStyleId, HighlightStyleInterner, HighlightedChunk,
-    Highlights, InlayHighlight, InlayHighlights, InlayId, InlayKind, InlayMap, InlayOffset,
-    InlayPoint, InlaySnapshot, LineNumbers, MouseCapturePolicy, MultiBuffer, MultiBufferSnapshot,
-    Pane, PaneId, PaneTree, Placement, RunId, SemanticTokenHighlight, SemanticTokensHighlights,
-    Settings, SharedBuffer, Stoat, TabMap, TabPoint, TabRow, TabSnapshot, TextBuffer,
-    TextBufferSnapshot, TextHighlights, TokenDetail, UpdateEffect, View, WrapMap, WrapPoint,
-    WrapSnapshot,
+    resolve_mouse_captured, review_session, review_walk, run, search_state, selection, session_log,
+    session_report, ssh, symbol_finder, term_screen, term_session, theme, theme_colors, toggle,
+    tty, ui, undercurl, user_command, user_config_path, user_themes_dir, view_lifecycle,
+    walkthrough, workspace, workspace_picker, Anchor, Axis, BadgeId, BadgeSource, BadgeState,
+    BlockMap, BlockPoint, BlockRow, BlockRowKind, BlockSnapshot, BufferId, ChangeKind, ChangeSpan,
+    Chunk, ChunkRenderer, ChunkRendererId, ChunkReplacement, Crease, CreaseId, CreaseMap,
+    CreaseSnapshot, DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, Direction, DisplayMap,
+    DisplayPoint, DisplayRow, DisplaySnapshot, DockId, DockPanel, DockSide, DockVisibility,
+    FocusTarget, FoldMap, FoldPlaceholder, FoldPoint, FoldSnapshot, HighlightKey, HighlightLayer,
+    HighlightStyle, HighlightStyleId, HighlightStyleInterner, HighlightedChunk, Highlights,
+    InlayHighlight, InlayHighlights, InlayId, InlayKind, InlayMap, InlayOffset, InlayPoint,
+    InlaySnapshot, LineNumbers, MouseCapturePolicy, MultiBuffer, MultiBufferSnapshot, Pane, PaneId,
+    PaneTree, Placement, RunId, SemanticTokenHighlight, SemanticTokensHighlights, Settings,
+    SharedBuffer, Stoat, TabMap, TabPoint, TabRow, TabSnapshot, TextBuffer, TextBufferSnapshot,
+    TextHighlights, TokenDetail, UpdateEffect, View, WrapMap, WrapPoint, WrapSnapshot,
 };
 use stoat_state::{checkout_confirm, review_apply, term_keys};
 

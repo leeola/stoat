@@ -105,7 +105,7 @@ pub struct HoverPopup {
     pub anchor_offset: usize,
     /// The editor that requested this hover. Set from the response's
     /// [`HoverResponse::editor_id`] once focus is confirmed unchanged.
-    pub(crate) editor_id: EditorId,
+    pub editor_id: EditorId,
     /// Half-page scroll offset applied by render's `render_hover`,
     /// advanced by Ctrl-d/Ctrl-u while the popup is open. Clamped to the content
     /// height at render, so an over-scroll past the bottom does not accumulate.

@@ -47,18 +47,18 @@ pub struct ViewHold {
     pub(crate) anchor: Anchor,
     pub(crate) screen_row: u32,
     /// The `scroll_row` the last paint left, `None` before the first one.
-    pub(crate) rested: Option<u32>,
+    pub rested: Option<u32>,
 }
 
 /// A status-bar filename and the inputs it was rendered from.
 ///
 /// All three form the key. The buffer can be renamed under the editor, and the
 /// workspace root or home can move without the buffer changing at all.
-pub(crate) struct StatusFilename {
-    pub(crate) path: Option<PathBuf>,
-    pub(crate) workspace_root: PathBuf,
-    pub(crate) home: Option<PathBuf>,
-    pub(crate) rendered: String,
+pub struct StatusFilename {
+    pub path: Option<PathBuf>,
+    pub workspace_root: PathBuf,
+    pub home: Option<PathBuf>,
+    pub rendered: String,
 }
 
 /// Cached gutter geometry for one set of drawn-gutter inputs, in three layers.
@@ -91,12 +91,12 @@ pub(crate) struct StatusFilename {
 pub struct GutterGeometryCache {
     pub geometry_key: u64,
     pub folded: Vec<(u32, u16)>,
-    pub(crate) width_digits: u16,
-    pub(crate) marks: BTreeMap<u32, GutterMark>,
-    pub(crate) lines_key: Option<u64>,
+    pub width_digits: u16,
+    pub marks: BTreeMap<u32, GutterMark>,
+    pub lines_key: Option<u64>,
     pub lines: Vec<GutterLine>,
-    pub(crate) scene_key: Option<u64>,
-    pub(crate) scene_bytes: Vec<u8>,
+    pub scene_key: Option<u64>,
+    pub scene_bytes: Vec<u8>,
 }
 
 /// The APC frame a status bar last emitted, held so an unchanged repaint
@@ -114,8 +114,8 @@ pub struct GutterGeometryCache {
 /// the tab bar are drawn from state no editor owns, so they encode every frame.
 #[derive(Default)]
 pub struct StatusSceneCache {
-    pub(crate) key: Option<u64>,
-    pub(crate) bytes: Vec<u8>,
+    pub key: Option<u64>,
+    pub bytes: Vec<u8>,
 }
 
 pub struct EditorState {
@@ -171,7 +171,7 @@ pub struct EditorState {
     /// tick. Holding this value steady while [`Self::scroll_glide`] is active
     /// keeps the content version stable so the buffered window does not refill
     /// per dragged row. The settle emit refreshes it. Transient, not persisted.
-    pub(crate) pool_current_line: Option<u32>,
+    pub pool_current_line: Option<u32>,
     /// The cursor buffer line that a pooled page's Blame Column last selected
     /// its commit from, in any numbering mode.
     ///
@@ -179,7 +179,7 @@ pub struct EditorState {
     /// dragged cursor does not move the selection and redecorate the window
     /// per row. `None` for an editor whose pane holds no focus. Transient, not
     /// persisted.
-    pub(crate) pool_cursor_line: Option<u32>,
+    pub pool_cursor_line: Option<u32>,
     /// A reload's seat placed the view with the text under it, so the terminal
     /// takes the next scroll target with no ease. The emit drops the pane's
     /// pool when that target moved and declares it again on the target.
@@ -188,7 +188,7 @@ pub struct EditorState {
     /// rows until the declared pool's pages fill, a shift below one row for
     /// the frames of one fill, which is the price of no ease. Transient, not
     /// persisted.
-    pub(crate) pool_swap: bool,
+    pub pool_swap: bool,
     /// Last-rendered viewport height in rows. Page-motion handlers read
     /// this to compute scroll distance without taking a dependency on
     /// the render pipeline's layout `Rect`. `None` until the editor has
@@ -263,7 +263,7 @@ pub struct EditorState {
     /// buffer, display-map and diff versions and the painted window. Spares
     /// those loops a block-tree descent and a hunk-tree seek per row per frame.
     /// Transient render state, not persisted.
-    pub(crate) diff_row_cache: Option<crate::diff_rows::DiffRowCache>,
+    pub diff_row_cache: Option<crate::diff_rows::DiffRowCache>,
     /// The status bar's rendered filename, with the path, workspace root and
     /// home it was rendered from.
     ///
@@ -271,14 +271,14 @@ pub struct EditorState {
     /// segments for every pane on every repaint, so the same string would
     /// otherwise be rebuilt per pane per frame for a name that changes only when
     /// the buffer or the workspace does. Transient render state, not persisted.
-    pub(crate) status_filename: Option<StatusFilename>,
+    pub status_filename: Option<StatusFilename>,
     /// The visible rows carrying a diagnostic, for the gutter painted with line
     /// numbers off.
     ///
     /// Deriving it resolves every visible display row down the layer stack to a
     /// buffer row, which the line-numbers-on gutter already caches and this one
     /// repeated per row per frame. Transient render state, not persisted.
-    pub(crate) diagnostic_rows_cache: Option<crate::diagnostic_spans::DiagnosticRowsCache>,
+    pub diagnostic_rows_cache: Option<crate::diagnostic_spans::DiagnosticRowsCache>,
     /// Ids of the LSP inlay-hint inlays currently spliced into this editor's
     /// display map. Kept so a refresh can remove the prior hints before adding
     /// the new set. Transient render state, not persisted.
@@ -304,14 +304,14 @@ pub struct EditorState {
     /// Collections the diagnostic paint refills every frame, retained so it
     /// reuses their capacity instead of allocating a pair per pane per frame.
     /// Holds nothing between frames. Transient render state, not persisted.
-    pub(crate) diagnostic_paint_scratch: crate::diagnostic_spans::DiagnosticPaintScratch,
+    pub diagnostic_paint_scratch: crate::diagnostic_spans::DiagnosticPaintScratch,
     /// The cursor inputs of the last paint's end-of-line diagnostic messages,
     /// or `None` after a paint that printed none.
     ///
     /// Only the paint knows whether the pane painted as focused and whether
     /// the popover drew, so a pooled page prints from this record what the
     /// live grid printed. Transient render state, not persisted.
-    pub(crate) eol_cursor: Option<crate::diagnostic_spans::EolCursor>,
+    pub eol_cursor: Option<crate::diagnostic_spans::EolCursor>,
     /// Cells the last render reserved on the left for the line numbers or the
     /// diagnostic gutter, so click-to-offset subtracts the inset that moved
     /// the text rect.
@@ -323,7 +323,7 @@ pub struct EditorState {
     /// The gutter digit count the changes view stack this editor is an excerpt
     /// of shares, so the text column lines up down the stack. `None` for an
     /// editor that sizes its diff gutter from its own buffer.
-    pub(crate) stack_gutter_digits: Option<u16>,
+    pub stack_gutter_digits: Option<u16>,
     /// The marks on the rows the expands of a changes view opened in this
     /// excerpt editor, each until its fade ends. Empty for any other editor.
     /// Transient render state, not persisted.

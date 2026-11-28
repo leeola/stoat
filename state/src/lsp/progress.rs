@@ -15,10 +15,10 @@ use std::collections::HashMap;
 /// clock dependency.
 #[derive(Debug, Clone)]
 pub struct LspProgressEntry {
-    pub(crate) server: String,
-    pub(crate) title: String,
-    pub(crate) message: Option<String>,
-    pub(crate) percentage: Option<u32>,
+    pub server: String,
+    pub title: String,
+    pub message: Option<String>,
+    pub percentage: Option<u32>,
     pub(crate) sequence: u64,
 }
 
@@ -108,7 +108,7 @@ impl LspProgressMap {
 
     /// Every in-flight entry across servers, freshest (most recently updated)
     /// first, for the detailed status popout to list.
-    pub(crate) fn entries_by_freshness(&self) -> Vec<&LspProgressEntry> {
+    pub fn entries_by_freshness(&self) -> Vec<&LspProgressEntry> {
         let mut entries: Vec<&LspProgressEntry> = self.entries.values().collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.sequence));
         entries

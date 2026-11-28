@@ -117,7 +117,7 @@ impl WalkthroughRun {
     /// rest of the frame. So the last layout is kept and handed back while its
     /// input holds. The input carries everything the layout reads, so equality
     /// alone decides the reuse and nothing has to clear the record.
-    pub(crate) fn slide_for(&mut self, input: &SlideInput) -> Slide {
+    pub fn slide_for(&mut self, input: &SlideInput) -> Slide {
         if let Some((held, slide)) = &self.last_layout
             && held == input
         {
@@ -147,7 +147,7 @@ impl WalkthroughRun {
     }
 
     /// How many of a stop's annotations fit its reserved ids.
-    pub(crate) fn drawable_annotations(&self) -> usize {
+    pub fn drawable_annotations(&self) -> usize {
         let room = STOP_ID_STRIDE - part::ANNOTATION_BASE;
         (room / part::ANNOTATION_STRIDE) as usize
     }
@@ -216,7 +216,7 @@ impl WalkthroughRun {
     /// The slug names which tour is open, since a workspace stores several, and
     /// the count says how far through it the reader has come. The status line
     /// says both on arrival, but a status message expires where a tour does not.
-    pub(crate) fn badge(&self) -> Badge {
+    pub fn badge(&self) -> Badge {
         let (at, stops) = self.progress();
         Badge {
             source: BadgeSource::Walkthrough,

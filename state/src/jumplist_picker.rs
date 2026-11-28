@@ -128,7 +128,7 @@ fn jumplist_haystack(entry: &JumplistEntry) -> String {
 ///
 /// The renderer highlights only the matched characters that fall in the
 /// snippet column, so it subtracts this from every match offset.
-pub(crate) fn haystack_prefix_len(entry: &JumplistEntry) -> u32 {
+pub fn haystack_prefix_len(entry: &JumplistEntry) -> u32 {
     let haystack = jumplist_haystack(entry);
     (haystack.chars().count() - entry.snippet.chars().count()) as u32
 }

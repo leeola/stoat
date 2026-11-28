@@ -22,23 +22,23 @@ use stoatty_protocol::command::PoolRegionCommand;
 pub struct TerminalPage {
     /// The terminal the held page shows. A pool that passes to another one
     /// sends a whole page, whatever its cells.
-    pub(crate) term: TermId,
+    pub term: TermId,
     /// The page stoatty holds, at the grid it reported.
     pub page: Buffer,
     /// The buffer the next render draws into, swapped with `page` when that
     /// render goes out, so that a compare allocates nothing.
-    pub(crate) spare: Buffer,
+    pub spare: Buffer,
     /// The screen generation `page` shows.
     ///
     /// While the page's other inputs hold, an update renders and compares only
     /// the rows the screen damaged since, as
     /// [`TermScreen::damaged_rows_since`](crate::term_screen::TermScreen::damaged_rows_since)
     /// answers them.
-    pub(crate) generation: u64,
+    pub generation: u64,
     /// A hash of the theme, the focus, the fade the page takes, and the
     /// selection, which is what `page` shows besides the screen. A move of any
     /// of them changes rows that no screen damage names.
-    pub(crate) inputs: u64,
+    pub inputs: u64,
 }
 
 /// The content page a detached non-editor pane last sent to its aux window,
@@ -50,15 +50,15 @@ pub struct TerminalPage {
 pub struct WindowPage {
     /// The view the held page shows. A pane that changes view sends a whole
     /// page, whatever its cells.
-    pub(crate) view: View,
+    pub view: View,
     /// The rectangle the held page was declared at. A pane that moves or
     /// resizes sends a whole page.
-    pub(crate) region: PoolRegionCommand,
+    pub region: PoolRegionCommand,
     /// The page stoatty holds.
-    pub(crate) page: Buffer,
+    pub page: Buffer,
     /// The buffer the next render's content rows are copied into, swapped
     /// with `page` when they go out, so that a compare allocates nothing.
-    pub(crate) spare: Buffer,
+    pub spare: Buffer,
 }
 
 /// A page that a changes view's pool filled, held to send only the rows that a
@@ -77,7 +77,7 @@ pub struct HeldStackPage {
     pub page: Buffer,
     /// The selections and the cursor row the page numbers from, as
     /// [`painted_selection`] stamps them.
-    pub(crate) selection: PaintedSelection,
+    pub selection: PaintedSelection,
 }
 
 /// The focused excerpt's selections and the cursor row that relative numbers
@@ -87,14 +87,14 @@ pub struct HeldStackPage {
 /// A move of `cells` therefore repaints the page and patches its rows, while a
 /// move of `cursor_row` alone sends new decorations over the cells it keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PaintedSelection {
+pub struct PaintedSelection {
     /// A stamp of what the focused excerpt paints into the cells, or `None`
     /// where it paints no cell.
-    pub(crate) cells: Option<u64>,
+    pub cells: Option<u64>,
     /// The focused excerpt and its cursor's display row, which every
     /// excerpt's relative numbers count from, where the gutter lays its
     /// numbers as runs.
-    pub(crate) cursor_row: Option<(usize, u32)>,
+    pub cursor_row: Option<(usize, u32)>,
 }
 
 /// The surface whose pages a pane pool holds.
@@ -104,7 +104,7 @@ pub(crate) struct PaintedSelection {
 /// to surface with no pass in between where it is absent, and only its owner
 /// tells the two surfaces apart.
 #[derive(PartialEq, Eq)]
-pub(crate) enum PoolOwner {
+pub enum PoolOwner {
     Editor(WorkspaceId, EditorId),
     Terminal(WorkspaceId, TermId),
     DiffChanges(WorkspaceId, DiffChangesId),
@@ -127,7 +127,7 @@ pub mod non_pane_pool {
     /// [`NON_PANE_POOL_BASE`](stoatty_protocol::command::NON_PANE_POOL_BASE) to
     /// decide which pools a modal box occludes, so both sides share that
     /// constant.
-    pub(crate) const BASE: u32 = NON_PANE_POOL_BASE;
+    pub const BASE: u32 = NON_PANE_POOL_BASE;
     pub const COMMITS: u32 = BASE;
     pub const FINDER: u32 = BASE + 1;
     pub const PALETTE: u32 = BASE + 2;
@@ -136,9 +136,9 @@ pub mod non_pane_pool {
     pub const HELP_DETAIL: u32 = BASE + 5;
     // No surface emit reads these two reserved ids.
     #[allow(dead_code)]
-    pub(crate) const SYMBOL: u32 = BASE + 6;
+    pub const SYMBOL: u32 = BASE + 6;
     #[allow(dead_code)]
-    pub(crate) const WORKSPACE_SYMBOL: u32 = BASE + 7;
+    pub const WORKSPACE_SYMBOL: u32 = BASE + 7;
     pub const HOVER: u32 = BASE + 8;
     pub const COMMIT_PICKER_LIST: u32 = BASE + 9;
     pub const COMMIT_PICKER_PREVIEW: u32 = BASE + 10;

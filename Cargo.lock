@@ -4023,6 +4023,7 @@ dependencies = [
  "stoat_config",
  "stoat_language",
  "stoat_log",
+ "stoat_render",
  "stoat_scheduler",
  "stoat_state",
  "stoat_text",
@@ -4216,6 +4217,27 @@ dependencies = [
  "time",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "stoat_render"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "lsp-types",
+ "memchr",
+ "nucleo",
+ "ratatui",
+ "slotmap",
+ "stoat_action",
+ "stoat_config",
+ "stoat_language",
+ "stoat_scheduler",
+ "stoat_state",
+ "stoat_text",
+ "stoat_widgets",
+ "stoatty_protocol",
+ "unicode-width",
 ]
 
 [[package]]

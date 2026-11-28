@@ -224,7 +224,7 @@ impl CommandSet {
     /// declaration that fails a check is left out, and the others load. The
     /// errors of `embedded` go to the log, and the answer holds the errors of
     /// `user`, each at the span of its fault.
-    pub(crate) fn build(
+    pub fn build(
         embedded: (&Config, &str),
         user: Option<(&Config, &str)>,
     ) -> (CommandSet, Vec<ParseError>) {
@@ -273,7 +273,7 @@ impl UserCommand {
     /// The arguments as the palette's usage line writes them, one space apart.
     /// A required argument reads `<name>`, and an optional one `[name]`. A
     /// `cli` command reads `[args...]`, its one optional tail.
-    pub(crate) fn signature(&self) -> String {
+    pub fn signature(&self) -> String {
         if let RunSpec::Cli { .. } = self.run {
             return "[args...]".to_owned();
         }

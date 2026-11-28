@@ -70,11 +70,11 @@ const EXPAND_STEP: u32 = 10;
 /// The ExpandOptions board draws each button as an 18 px square, 3 px in from
 /// the row's left and 1 px from the next. One board px is two sixteenths
 /// across.
-pub(crate) const FOLD_BUTTON_MARGIN: u16 = 6;
+pub const FOLD_BUTTON_MARGIN: u16 = 6;
 /// The width of a Fold Button's square box, in sixteenths of a cell.
-pub(crate) const FOLD_BUTTON_WIDTH: u16 = 36;
+pub const FOLD_BUTTON_WIDTH: u16 = 36;
 /// The space between two Fold Buttons, in sixteenths of a cell.
-pub(crate) const FOLD_BUTTON_GAP: u16 = 2;
+pub const FOLD_BUTTON_GAP: u16 = 2;
 
 /// The seconds a revealed row's mark holds at full strength, as the
 /// ExpandFlow board times it.
@@ -211,7 +211,7 @@ pub struct StackHold {
     pub(crate) seat: StackSeat,
     pub(crate) screen_row: usize,
     /// The scroll the last paint left, `None` before the first one.
-    pub(crate) rested: Option<usize>,
+    pub rested: Option<usize>,
 }
 
 /// What a [`StackHold`] keeps on its screen row.
@@ -249,7 +249,7 @@ pub struct PinnedScope {
 
 impl PinnedHeader {
     /// The rows at the top of the view that pinned rows cover.
-    pub(crate) fn rows(&self) -> usize {
+    pub fn rows(&self) -> usize {
         usize::from(self.file.is_some()) + usize::from(self.scope.is_some())
     }
 }
@@ -333,7 +333,7 @@ impl Excerpt {
 
     /// The Scope that the row under the header shows, which a folded file
     /// hides with its rows.
-    pub(crate) fn shown_scope(&self) -> Option<&Arc<FoldScope>> {
+    pub fn shown_scope(&self) -> Option<&Arc<FoldScope>> {
         self.scope_row.as_ref().filter(|_| !self.collapsed)
     }
 
@@ -342,7 +342,7 @@ impl Excerpt {
     ///
     /// A file listed for an unsaved edit alone shows with no entry, and its
     /// File Header reads it as modified.
-    pub(crate) fn file_kind<'a>(&self, tallies: Option<&'a HunkTallies>) -> Option<&'a FileKind> {
+    pub fn file_kind<'a>(&self, tallies: Option<&'a HunkTallies>) -> Option<&'a FileKind> {
         let change = tallies?.change(Path::new(&self.rel_path))?;
         Some(&change.kind)
     }
@@ -382,7 +382,7 @@ pub struct ExcerptStats {
 
 impl ExcerptStats {
     /// Counts the hunks of `map`.
-    pub(crate) fn of(map: &DiffMap) -> Self {
+    pub fn of(map: &DiffMap) -> Self {
         map.hunks().fold(Self::default(), |stats, hunk| {
             // A moved-to hunk's base range names the lines it came from. The
             // moved-away hunk, which holds no live rows, removes those lines,
@@ -460,7 +460,7 @@ pub enum FoldEdge {
 /// The Fold Buttons a fold row carries, by the hunks on either side of its
 /// fold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FoldButtons {
+pub enum FoldButtons {
     /// The fold above a file's first hunk, which only grows up.
     Up,
     /// The fold below a file's last hunk, which only grows down.
@@ -474,7 +474,7 @@ pub(crate) enum FoldButtons {
 impl FoldButtons {
     /// The arrow of each button from left to right, with the edge a press on
     /// it opens the fold from.
-    pub(crate) fn glyphs(self) -> &'static [(char, FoldEdge)] {
+    pub fn glyphs(self) -> &'static [(char, FoldEdge)] {
         match self {
             Self::Up => &[('\u{2191}', FoldEdge::Bottom)],
             Self::Down => &[('\u{2193}', FoldEdge::Top)],
@@ -503,7 +503,7 @@ impl RevealFlash {
     /// The full mark holds through [`REVEAL_HOLD`], so the eye finds the
     /// opened rows. It then eases out over [`REVEAL_FADE`] on the curve a
     /// reload flash fades on, so the mark leaves no hard edge as it ends.
-    pub(crate) fn strength(&self) -> f32 {
+    pub fn strength(&self) -> f32 {
         // The end reads the whole age, the sum the frame timer drops a flash
         // at. At that age `age - REVEAL_HOLD` rounds below `REVEAL_FADE` in
         // f32, which leaves a sliver of strength.
@@ -520,14 +520,14 @@ impl RevealFlash {
 
 /// One run of the Scope a fold row names, with the role that colors it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ScopePart {
+pub struct ScopePart {
     pub text: String,
     pub role: ScopeRole,
 }
 
 /// The theme scope a [`ScopePart`] takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScopeRole {
+pub enum ScopeRole {
     /// An item's keyword, in `diff.scope.keyword`.
     Keyword,
     /// An item's name, in `diff.scope.name`.
@@ -553,7 +553,7 @@ impl ScopePart {
 
 impl ScopeRole {
     /// The theme scope whose foreground colors a part of this role.
-    pub(crate) fn theme_scope(self) -> &'static str {
+    pub fn theme_scope(self) -> &'static str {
         match self {
             Self::Keyword => scope::DIFF_SCOPE_KEYWORD,
             Self::Name => scope::DIFF_SCOPE_NAME,
@@ -817,7 +817,7 @@ impl DiffChangesState {
     ///
     /// Each count is the sum of [`ExcerptStats`] over the excerpts, so the
     /// stack counts what its file headers count.
-    pub(crate) fn line_counts(&self, buffers: &BufferRegistry) -> (u32, u32) {
+    pub fn line_counts(&self, buffers: &BufferRegistry) -> (u32, u32) {
         self.excerpts
             .iter()
             .map(|excerpt| excerpt_stats(excerpt, buffers))
@@ -1237,7 +1237,7 @@ pub fn excerpt_rows(excerpt: &Excerpt, editors: &mut SlotMap<EditorId, EditorSta
 }
 
 /// The size of `excerpt`'s diff, all zero while its buffer has no diff map.
-pub(crate) fn excerpt_stats(excerpt: &Excerpt, buffers: &BufferRegistry) -> ExcerptStats {
+pub fn excerpt_stats(excerpt: &Excerpt, buffers: &BufferRegistry) -> ExcerptStats {
     let Some(buffer) = buffers.get(excerpt.buffer_id) else {
         return ExcerptStats::default();
     };
@@ -1266,7 +1266,7 @@ pub fn hidden_lines(excerpt: &Excerpt, kind: &FileKind, buffers: &BufferRegistry
 
 /// The lines `rope` holds, as [`fold_lines`] counts them, so the empty row
 /// after a final newline holds no line.
-pub(crate) fn rope_lines(rope: &Rope) -> u32 {
+pub fn rope_lines(rope: &Rope) -> u32 {
     fold_lines(rope, &(0..rope.max_point().row + 1))
 }
 
@@ -1274,7 +1274,7 @@ pub(crate) fn rope_lines(rope: &Rope) -> u32 {
 /// on the base half.
 ///
 /// `false` while the buffer waits on its diff map.
-pub(crate) fn excerpt_no_base(excerpt: &Excerpt, buffers: &BufferRegistry) -> bool {
+pub fn excerpt_no_base(excerpt: &Excerpt, buffers: &BufferRegistry) -> bool {
     buffers.get(excerpt.buffer_id).is_some_and(|buffer| {
         buffer
             .read()
@@ -1320,7 +1320,7 @@ pub fn cursor_stack_row(
 /// negative for the focused excerpt and the excerpts above it.
 ///
 /// `None` on an empty stack, and while the focused excerpt shows no rows.
-pub(crate) fn step_origins(
+pub fn step_origins(
     state: &DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
 ) -> Option<Vec<i64>> {
@@ -1478,7 +1478,7 @@ pub fn fold_button_at(
 /// The focused excerpt's editor and its cursor's buffer position.
 ///
 /// `None` on an empty stack.
-pub(crate) fn focused_cursor(
+pub fn focused_cursor(
     state: &DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
 ) -> Option<(EditorId, Point)> {
@@ -1581,7 +1581,7 @@ fn stack_seat(
 /// paint and a seat whose text left the stack. The scroll stops at the last
 /// page, and the move marks the stack's pool for a swap and records the
 /// cursor as followed, so the paint scrolls to it no further.
-pub(crate) fn apply_stack_hold(
+pub fn apply_stack_hold(
     state: &mut DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
     total: usize,
@@ -3323,7 +3323,7 @@ pub(crate) fn first_text_byte(rope: &Rope, row: u32) -> usize {
 /// A whole added item takes `+` before the chain, and a whole removed item
 /// takes `U+2212`. A renamed item reads its old name, `U+2192`, and its new
 /// name.
-pub(crate) fn scope_parts(scope: &FoldScope, room: u16, scale: u16) -> Vec<ScopePart> {
+pub fn scope_parts(scope: &FoldScope, room: u16, scale: u16) -> Vec<ScopePart> {
     if scope.is_top_level() {
         return Vec::new();
     }
@@ -3460,7 +3460,7 @@ fn join_items(items: &[Vec<ScopePart>], shape: &[Option<usize>]) -> Vec<ScopePar
 
 /// The lines `gap` hides. The empty row after a final newline holds no line,
 /// so the count leaves it out.
-pub(crate) fn fold_lines(rope: &Rope, gap: &Range<u32>) -> u32 {
+pub fn fold_lines(rope: &Rope, gap: &Range<u32>) -> u32 {
     let line_count = rope.max_point().row + 1;
     let after_final_newline = gap.end == line_count && rope.line_len(line_count - 1) == 0;
     gap.end - gap.start - u32::from(after_final_newline)
@@ -3556,7 +3556,7 @@ fn reveal_rows(gap: &Range<u32>, lines: u32, edge: FoldEdge) -> Range<u32> {
 ///
 /// A fold of [`EXPAND_STEP`] lines or fewer opens whole, and so does a fold
 /// with no hunk on either side.
-pub(crate) fn fold_buttons(gap: &Range<u32>, lines: u32, line_count: u32) -> FoldButtons {
+pub fn fold_buttons(gap: &Range<u32>, lines: u32, line_count: u32) -> FoldButtons {
     let (top, bottom) = (gap.start == 0, gap.end == line_count);
     if lines <= EXPAND_STEP || (top && bottom) {
         return FoldButtons::Whole;
@@ -3574,7 +3574,7 @@ pub(crate) fn fold_buttons(gap: &Range<u32>, lines: u32, line_count: u32) -> Fol
 /// A box that ends partway into a cell takes that cell, and the next box's
 /// cells start after it. The first button takes cells 0 to 2, and the second
 /// takes cells 3 and 4.
-pub(crate) fn fold_button_cells(slot: usize) -> Range<u16> {
+pub fn fold_button_cells(slot: usize) -> Range<u16> {
     let end = |slot: u16| {
         (FOLD_BUTTON_MARGIN + slot * (FOLD_BUTTON_WIDTH + FOLD_BUTTON_GAP) + FOLD_BUTTON_WIDTH)
             .div_ceil(16)
@@ -3600,7 +3600,7 @@ fn fold_gaps(snapshot: &DisplaySnapshot) -> Vec<Range<u32>> {
 
 /// The buffer rows of the fold row whose fold holds buffer row `row`, or `None`
 /// when no fold row holds it.
-pub(crate) fn fold_gap(snapshot: &DisplaySnapshot, row: u32) -> Option<Range<u32>> {
+pub fn fold_gap(snapshot: &DisplaySnapshot, row: u32) -> Option<Range<u32>> {
     let folds = snapshot.fold_snapshot();
     let inlays = folds.inlay_snapshot();
     let start = inlays.to_inlay_point(Point::new(row, 0));
@@ -3716,7 +3716,7 @@ pub fn take_down(ws: &mut Workspace, pane_id: PaneId) -> Option<DiffChangesState
 /// stands for the lines the fold hides. The diff view paints it as a band across
 /// both sides, where any other fold's placeholder trails the text of the row it
 /// starts on.
-pub(crate) fn fold_row_placeholder(lines: u32) -> FoldPlaceholder {
+pub fn fold_row_placeholder(lines: u32) -> FoldPlaceholder {
     let noun = if lines == 1 { "line" } else { "lines" };
     FoldPlaceholder::fold_row(format!("\u{22ef} {lines} {noun}"))
 }
