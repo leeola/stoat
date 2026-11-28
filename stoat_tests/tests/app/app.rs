@@ -35,6 +35,7 @@ use stoat::{
     buffer::BufferId,
     buffer_registry::OpenOrigin,
     code_index::build::IndexUpdate,
+    code_search,
     commit_list::CommitListState,
     cursor_motion, debounce,
     debounce::{FS_WATCH_DEBOUNCE, INDEX_EDIT_DEBOUNCE},
@@ -13666,8 +13667,7 @@ fn a_quit_closes_the_receivers_that_background_walks_stop_on() {
     fn start_code_search(stoat: &mut Stoat) {
         action_handlers::dispatch(stoat, &stoat_action::OpenCodeSearch);
         let root = stoat.active_workspace().git_root.clone();
-        stoat.pending_code_search =
-            action_handlers::code_search::spawn_code_search(stoat, root, "fn");
+        stoat.pending_code_search = code_search::spawn_code_search(stoat, root, "fn");
     }
     /// Whether the index channel is closed and whether the finder, the
     /// palette, and a code search scan are held.

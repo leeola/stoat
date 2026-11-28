@@ -13,6 +13,7 @@ pub mod lsp;
 pub mod path;
 pub mod preview;
 pub mod request;
+pub mod resolve;
 pub(crate) mod snippet;
 pub mod word;
 

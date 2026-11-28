@@ -13,11 +13,11 @@
 //! [`crate::app::Stoat::diff_warm_busy`].
 
 use crate::{
-    action_handlers::review,
     app::Stoat,
     diff,
-    diff_cache::DiffCache,
+    diff_cache::{DiffCache, DiffCacheKey},
     host::{FsHost, GitHost},
+    review::ReviewHunk,
     review_session::DiffDocument,
 };
 use std::{
@@ -27,7 +27,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use stoat_language::LanguageRegistry;
+use stoat_language::{Language, LanguageRegistry};
 use stoat_scheduler::Task;
 
 /// An in-flight background warm pass.
@@ -118,7 +118,7 @@ fn warm(
     let missing: Vec<_> = inputs
         .into_iter()
         .filter(|input| {
-            let key = review::diff_cache_key(
+            let key = diff_cache_key(
                 &input.base_text,
                 &input.buffer_text,
                 input.language.as_ref(),
@@ -136,5 +136,43 @@ fn warm(
 
     let mut doc = DiffDocument::default();
     doc.add_files(missing);
-    review::populate_diff_cache_from(cache, &doc, cancel);
+    populate_diff_cache_from(cache, &doc, cancel);
+}
+
+/// Write each of `session`'s files' hunks into `cache` move-aware, so a later
+/// review open serves them without re-diffing.
+///
+/// Locks the cache once per file rather than for the whole session, and checks
+/// `cancel` between files, so the background warm ([`crate::diff_warm`]) can be
+/// superseded mid-write without blocking a real scan or leaving the lock held.
+pub(crate) fn populate_diff_cache_from(
+    cache: &Mutex<DiffCache>,
+    doc: &DiffDocument,
+    cancel: &AtomicBool,
+) {
+    for file in &doc.files {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let hunks: Vec<ReviewHunk> = file
+            .chunks
+            .iter()
+            .filter_map(|id| doc.chunks.get(id).map(|c| c.hunk.clone()))
+            .collect();
+        let key = diff_cache_key(&file.base_text, &file.buffer_text, file.language.as_ref());
+        cache
+            .lock()
+            .expect("diff_cache poisoned")
+            .insert(key, Arc::new(hunks), true);
+    }
+}
+
+/// Cache key matching what [`populate_diff_cache`] writes, so a scan reads back
+/// the hunks a prior install stored for an unchanged file.
+pub fn diff_cache_key(base: &str, buffer: &str, language: Option<&Arc<Language>>) -> DiffCacheKey {
+    DiffCacheKey {
+        left_hash: blake3::hash(base.as_bytes()).into(),
+        right_hash: blake3::hash(buffer.as_bytes()).into(),
+        language: language.map(|l| l.name.to_string()),
+    }
 }

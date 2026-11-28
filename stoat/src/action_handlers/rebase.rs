@@ -534,7 +534,7 @@ fn run_rebase_step(
             }) => (tree, message, author_name, author_email),
             Ok(CherryPickOutcome::Conflict { files }) => {
                 return StepOutcome::Conflict {
-                    merge_rows: super::conflict::aligned_slots(&files, 0),
+                    merge_rows: crate::rebase::aligned_slots(&files, 0),
                     files,
                 };
             },

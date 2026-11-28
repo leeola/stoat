@@ -3,7 +3,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{GitApplyError, GitRepo},
-    rebase::{ConflictResolution, RebasePause},
+    rebase::{fill_slot, ConflictResolution, RebasePause},
 };
 use std::path::PathBuf;
 
@@ -13,41 +13,6 @@ pub(super) enum ConflictChoice {
     Theirs,
 }
 
-/// One empty row slot per file, with `selected`'s filled.
-///
-/// Called where a pause is installed, so the file the screen opens on is
-/// aligned before its first paint rather than during it.
-pub(crate) fn aligned_slots(
-    files: &[crate::host::ConflictedFile],
-    selected: usize,
-) -> Vec<Option<Vec<crate::merge_view::MergeRow>>> {
-    let mut slots = vec![None; files.len()];
-    fill_slot(files, &mut slots, selected);
-    slots
-}
-
-/// Align `index`'s file into its slot, unless it is aligned already.
-///
-/// Both halves of the paint read the slot, so this runs where the selection
-/// moves rather than where it is drawn.
-fn fill_slot(
-    files: &[crate::host::ConflictedFile],
-    slots: &mut [Option<Vec<crate::merge_view::MergeRow>>],
-    index: usize,
-) {
-    let (Some(file), Some(slot)) = (files.get(index), slots.get_mut(index)) else {
-        return;
-    };
-    if slot.is_some() {
-        return;
-    }
-    *slot = Some(crate::merge_view::build_merge_rows(
-        file.ancestor.as_deref().unwrap_or(""),
-        file.ours.as_deref().unwrap_or(""),
-        file.theirs.as_deref().unwrap_or(""),
-        None,
-    ));
-}
 /// Select the conflicted file at `index`, or do nothing when it names none.
 ///
 /// A press selects and nothing more. Taking a side stays on its own key, so a

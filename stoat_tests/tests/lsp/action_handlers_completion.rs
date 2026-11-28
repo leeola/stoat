@@ -228,7 +228,7 @@ fn selecting_lsp_item_resolves_documentation() {
         .set_completion_resolve("foo", resolved_with_doc("foo", "foo docs"));
     h.stoat.pending_completion = Some(popup(vec![lsp_row("foo")]));
 
-    stoat::action_handlers::completion::arm_completion_resolve(&mut h.stoat);
+    stoat::completion::resolve::arm_completion_resolve(&mut h.stoat);
     h.advance_clock(std::time::Duration::from_millis(150));
 
     let popup = h.stoat.pending_completion.as_ref().expect("popup");
@@ -252,11 +252,11 @@ fn navigating_away_discards_the_pending_resolve() {
         .set_completion_resolve("bar", resolved_with_doc("bar", "bar docs"));
     h.stoat.pending_completion = Some(popup(vec![lsp_row("foo"), lsp_row("bar")]));
 
-    stoat::action_handlers::completion::arm_completion_resolve(&mut h.stoat);
+    stoat::completion::resolve::arm_completion_resolve(&mut h.stoat);
     // Move to "bar" before the debounce elapses. Re-arming cancels
     // foo's in-flight resolve.
     h.stoat.pending_completion.as_mut().unwrap().selected_idx = Some(1);
-    stoat::action_handlers::completion::arm_completion_resolve(&mut h.stoat);
+    stoat::completion::resolve::arm_completion_resolve(&mut h.stoat);
     h.advance_clock(std::time::Duration::from_millis(150));
 
     let popup = h.stoat.pending_completion.as_ref().expect("popup");

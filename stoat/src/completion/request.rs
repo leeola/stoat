@@ -753,7 +753,7 @@ fn install_popup(stoat: &mut Stoat, popup: CompletionPopup) {
         stoat.completion_generation = stoat.completion_generation.wrapping_add(1);
         stoat.pending_completion = Some(popup);
     }
-    crate::action_handlers::completion::arm_completion_resolve(stoat);
+    crate::completion::resolve::arm_completion_resolve(stoat);
 }
 
 /// Install a re-ask's answer over the popup it was asked for.

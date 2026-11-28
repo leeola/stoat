@@ -5,6 +5,7 @@ use crate::{
     buffer_registry::OpenOrigin,
     commit_list::PendingPreview,
     commit_picker::{self, CommitPicker, CommitPickerRole, LoadedCommits, RangeFrom},
+    commit_preview,
     git_jobs::{self, GitJob, GitJobKey, GitLanding, GitWork},
     host::CommitInfo,
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan, WalkStash},
@@ -1369,7 +1370,7 @@ fn ensure_selected_preview(stoat: &mut Stoat) {
         sha.clone(),
         stoat.language_registry.clone(),
         stoat.redraw_notify.clone(),
-        super::commits::PreviewHighlights::from_stoat(stoat),
+        commit_preview::PreviewHighlights::from_stoat(stoat),
     );
 
     if let Some(picker) = stoat.commit_picker.as_mut() {
@@ -1438,13 +1439,13 @@ fn spawn_preview_load(
     sha: String,
     language_registry: Arc<stoat_language::LanguageRegistry>,
     redraw: Arc<tokio::sync::Notify>,
-    highlights: super::commits::PreviewHighlights,
+    highlights: commit_preview::PreviewHighlights,
 ) -> Task<crate::commit_list::PreviewLoad> {
     executor.spawn_blocking(move || {
         let parent = repo.parent_sha(&sha);
-        let document = match super::review::changed_or_whole(&*repo, parent.as_deref(), &sha) {
+        let document = match commit_preview::changed_or_whole(&*repo, parent.as_deref(), &sha) {
             Some(changes) => {
-                super::review::build_document_from_changes(&language_registry, &workdir, changes)
+                commit_preview::build_document_from_changes(&language_registry, &workdir, changes)
                     .map(|mut doc| {
                         highlights.attach(&mut doc);
                         doc

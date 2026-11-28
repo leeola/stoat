@@ -12,7 +12,6 @@
 //! drives the app rather than living inside it.
 
 use crate::{
-    action_handlers,
     app::Stoat,
     auto_reload,
     host::{FsEventKind, FsMetadata, GitRepo},
@@ -852,9 +851,7 @@ pub(crate) fn drain_pending_code_search(stoat: &mut Stoat) -> bool {
             continue;
         }
         let git_root = stoat.active_workspace().git_root.clone();
-        if let Some(pending) =
-            action_handlers::code_search::spawn_code_search(stoat, git_root, &query)
-        {
+        if let Some(pending) = crate::code_search::spawn_code_search(stoat, git_root, &query) {
             stoat.pending_code_search = Some(pending);
             tracing::info!(
                 target: "stoat::search",

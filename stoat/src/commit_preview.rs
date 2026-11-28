@@ -7,21 +7,25 @@
 //! HEAD, and the buffers stay as they were while it shows.
 
 use crate::{
-    action_handlers::{
-        commits::{self, PreviewHighlights},
-        review,
-    },
     app::{Stoat, UpdateEffect},
     commit_list::PreviewLoad,
-    host::{BlameCommit, CommitInfo},
+    display_map::{syntax_theme::SyntaxStyles, FoldEnd, FoldScope, ScopeMark},
+    host::{BlameCommit, CommitInfo, GitRepo},
     keymap::Keymap,
     keymap_state::{Flags, StoatKeymapState},
     lsp::pending::Pending,
     render::commit_patch::{self, PatchRow},
+    review::ReviewFileInput,
     review_session::DiffDocument,
+    workspace::diff::{compute_base_highlights, BaseHighlightCache},
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use stoat_language::LanguageRegistry;
 use stoat_scheduler::Task;
+use stoat_text::Rope;
 
 /// The `modal` predicate value of the preview, which its key block matches.
 const MODAL: &str = "commit_preview";
@@ -74,6 +78,39 @@ pub struct CommitPreview {
     /// The labeled keys of the preview's key block, as its footer lists them.
     pub(crate) hints: Vec<(String, String)>,
     load: Pending<PreviewLoad>,
+}
+
+/// What a preview build needs to bake syntax colors into its session.
+///
+/// The three pieces travel together because they are only ever used together,
+/// and they cross into a blocking closure, so they are owned rather than
+/// borrowed. An `attach` with highlighting off is a no-op, which is what makes
+/// a preview match a syntax-off editor.
+#[derive(Clone)]
+pub(crate) struct PreviewHighlights {
+    pub(crate) styles: SyntaxStyles,
+    pub(crate) cache: BaseHighlightCache,
+    pub(crate) enabled: bool,
+}
+
+impl PreviewHighlights {
+    /// Read what a preview build needs off `stoat`.
+    pub(crate) fn from_stoat(stoat: &Stoat) -> Self {
+        Self {
+            styles: stoat.syntax_styles.clone(),
+            cache: stoat.base_highlights_cache.clone(),
+            enabled: stoat.syntax_highlight,
+        }
+    }
+
+    /// Bake both sides' spans into `session`, or nothing when highlighting is
+    /// off.
+    pub(crate) fn attach(&self, doc: &mut DiffDocument) {
+        if !self.enabled {
+            return;
+        }
+        attach_preview_highlights(doc, &self.styles, &self.cache);
+    }
 }
 
 /// Open the preview on `commit` and start the build of its patch.
@@ -276,7 +313,7 @@ fn start_load(stoat: &Stoat, commit: &CommitInfo, parent: usize) -> Option<Task<
     let registry = stoat.language_registry.clone();
     let highlights = PreviewHighlights::from_stoat(stoat);
     if parent == 0 {
-        return Some(commits::spawn_commit_preview_load(
+        return Some(spawn_commit_preview_load(
             &stoat.executor,
             repo,
             workdir,
@@ -289,8 +326,8 @@ fn start_load(stoat: &Stoat, commit: &CommitInfo, parent: usize) -> Option<Task<
 
     let base = commit.parents.get(parent)?.clone();
     Some(stoat.executor.spawn_blocking(move || {
-        let document = review::changed_or_whole(&*repo, Some(&base), &sha)
-            .and_then(|changes| review::build_document_from_changes(&registry, &workdir, changes))
+        let document = changed_or_whole(&*repo, Some(&base), &sha)
+            .and_then(|changes| build_document_from_changes(&registry, &workdir, changes))
             .map(|mut doc| {
                 highlights.attach(&mut doc);
                 doc
@@ -321,4 +358,323 @@ fn footer_hints(keymap: &Keymap) -> Vec<(String, String)> {
         }
     }
     hints
+}
+
+/// Spawn the blocking summary read and diff build for `sha`, waking the run
+/// loop through `redraw` when they land.
+///
+/// The wake is what makes the preview appear on its own, for the reason
+/// [`spawn_commit_log_load`] describes. It fires on a failed tree read too,
+/// since the pump has a pending handle to clear either way.
+///
+/// [`spawn_commit_log_load`]: crate::action_handlers::commits::spawn_commit_log_load
+pub(crate) fn spawn_commit_preview_load(
+    executor: &stoat_scheduler::Executor,
+    repo: Arc<dyn GitRepo>,
+    workdir: PathBuf,
+    sha: String,
+    language_registry: Arc<LanguageRegistry>,
+    redraw: Arc<tokio::sync::Notify>,
+    highlights: PreviewHighlights,
+) -> Task<PreviewLoad> {
+    executor.spawn_blocking(move || {
+        // Read here rather than on the run loop. The tree walk behind it costs
+        // tens of milliseconds on a wide commit, which held a frame per row
+        // while the selection moved. One walk answers both halves.
+        let (summary, changes) = match repo.commit_changes(&sha) {
+            Some(both) => both,
+            // A commit the walk cannot read leaves the whole tree as the
+            // change, which is what a shallow clone's first commit is.
+            None => (
+                repo.commit_file_changes(&sha),
+                repo.changed_contents(None, &sha).unwrap_or_default(),
+            ),
+        };
+        let message = repo.commit_message(&sha);
+        let document =
+            build_document_from_changes(&language_registry, &workdir, changes).map(|mut doc| {
+                highlights.attach(&mut doc);
+                doc
+            });
+        redraw.notify_one();
+        PreviewLoad {
+            summary: Some(summary),
+            message,
+            document,
+        }
+    })
+}
+
+/// The files `new` changed against `base`, falling back to what `new` holds
+/// outright when `base` cannot be read.
+///
+/// A base the repository cannot produce is treated as no base at all, so the
+/// commit still shows as whole-file additions rather than as nothing. The scans
+/// have always been this forgiving, having read the base tree with a default on
+/// failure.
+pub(crate) fn changed_or_whole(
+    repo: &dyn GitRepo,
+    base: Option<&str>,
+    new: &str,
+) -> Option<Vec<(PathBuf, String, String)>> {
+    repo.changed_contents(base, new)
+        .or_else(|| repo.changed_contents(None, new))
+}
+
+/// Common builder used by the commit scans, over the changed files a repo
+/// reported as `(repo-relative path, base, buffer)`.
+///
+/// A pair whose two sides are equal is skipped, so a caller that reports a
+/// path without a content change contributes nothing.
+///
+/// Each chunk carries the Scope of its first changed line, which costs one
+/// parse of each buffer whose language has an outline query.
+///
+/// Takes the language registry directly rather than `&Stoat` so it runs
+/// inside the off-loop scan closures, including the commit-preview builds.
+pub(crate) fn build_document_from_changes(
+    langs: &LanguageRegistry,
+    workdir: &Path,
+    changes: Vec<(PathBuf, String, String)>,
+) -> Option<DiffDocument> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut doc = DiffDocument::default();
+    let mut inputs: Vec<ReviewFileInput> = Vec::new();
+    for (rel, base, buffer) in changes {
+        if base == buffer {
+            continue;
+        }
+        let abs = workdir.join(&rel);
+        let lang = langs.for_path(&abs);
+        inputs.push(ReviewFileInput {
+            path: abs,
+            rel_path: rel.display().to_string(),
+            language: lang,
+            base_text: Arc::new(base),
+            buffer_text: Arc::new(buffer),
+        });
+    }
+    doc.add_files(inputs);
+    if doc.order.is_empty() {
+        return None;
+    }
+    attach_chunk_scopes(&mut doc);
+    Some(doc)
+}
+
+/// Set the Scope of each chunk of `doc`, the chain of items that hold the
+/// chunk's first changed line.
+///
+/// A change reads the buffer's tree, and a pure removal reads the base's. The
+/// buffer parses with no memo, since the document's memo holds bases and a
+/// buffer tree filed there evicts a base that a later diff reads. The base tree
+/// is the one the diff filed in that memo.
+fn attach_chunk_scopes(doc: &mut DiffDocument) {
+    let memo = doc.tree_cache.clone();
+    let DiffDocument { files, chunks, .. } = doc;
+    for file in files.iter() {
+        let Some(language) = file.language.as_ref() else {
+            continue;
+        };
+        let Some(query) = language.outline_query() else {
+            continue;
+        };
+        let buffer =
+            stoat_language::structural_diff::parse_memoized(language, &file.buffer_text, None)
+                .map(|tree| (tree, Rope::from(file.buffer_text.as_str())));
+        let mut base = None;
+
+        for id in &file.chunks {
+            let Some(chunk) = chunks.get_mut(id) else {
+                continue;
+            };
+            let (row, parsed) = match chunk.buffer_line_range.is_empty() {
+                false => (chunk.buffer_line_range.start, buffer.as_ref()),
+                true => {
+                    let base = base.get_or_insert_with(|| {
+                        stoat_language::structural_diff::parse_memoized(
+                            language,
+                            &file.base_text,
+                            Some(&memo),
+                        )
+                        .map(|tree| (tree, Rope::from(file.base_text.as_str())))
+                    });
+                    (chunk.base_line_range.start, base.as_ref())
+                },
+            };
+            let Some((tree, rope)) = parsed else {
+                continue;
+            };
+
+            let byte = crate::diff_changes::first_text_byte(rope, row);
+            let segments = stoat_language::scope_chain(query, tree.root_node(), rope, byte);
+            if !segments.is_empty() {
+                chunk.scope = Some(Arc::new(FoldScope {
+                    segments,
+                    split: None,
+                    end: FoldEnd::None,
+                    mark: ScopeMark::None,
+                }));
+            }
+        }
+    }
+}
+
+/// Bake tree-sitter spans for both sides of every file the session holds.
+///
+/// A preview paints the same token colors the editor does, so the spans have
+/// to exist before paint. They are resolved here, on the blocking pool that
+/// builds the session, rather than at paint time on the UI thread.
+///
+/// The memoized pipeline means an unchanged text parses once and resolves once
+/// per theme, so a session over files the last preview already read costs hash
+/// lookups. A file with no language is skipped and keeps `None`, which paints
+/// untokenized, matching a syntax-off editor.
+///
+/// The styles bake against the theme in force here, so whoever switches themes
+/// drops the documents holding them.
+///
+/// The base side reads the tree the changeset diff filed in the document's
+/// memo, so a base parses once per preview. The buffer side parses here. The
+/// diff files left sides only, so the memo answers nothing for a buffer, and a
+/// buffer tree stored there evicts a base that the files behind it read.
+pub(crate) fn attach_preview_highlights(
+    doc: &mut DiffDocument,
+    styles: &SyntaxStyles,
+    cache: &BaseHighlightCache,
+) {
+    let memo = doc.tree_cache.clone();
+    for file in &mut doc.files {
+        let Some(language) = file.language.clone() else {
+            continue;
+        };
+        file.base_highlights = Some(compute_base_highlights(
+            &file.base_text,
+            &language,
+            styles,
+            cache,
+            Some(&memo),
+        ));
+        file.buffer_highlights = Some(compute_base_highlights(
+            &file.buffer_text,
+            &language,
+            styles,
+            cache,
+            None,
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{attach_preview_highlights, build_document_from_changes};
+    use crate::{
+        display_map::syntax_theme::SyntaxStyles,
+        review_session::DiffDocument,
+        theme::Theme,
+        workspace::diff::{BaseHighlightCache, BaseHighlightMemo},
+    };
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+    use stoat_language::{structural_diff::TreeCache, LanguageRegistry};
+
+    /// A preview parses each file's base twice, once for the changeset diff
+    /// and once for the left column's colors, which is 4 ms twice on a large
+    /// file. One memo serves both.
+    ///
+    /// Two things have to hold. The base call must reach the memo, which an
+    /// empty one filling by that call alone shows. The buffer call must not,
+    /// since the diff files left sides only and a buffer tree there evicts a
+    /// base the files behind it read.
+    #[test]
+    fn a_preview_parses_each_base_once() {
+        let langs = LanguageRegistry::standard();
+        let styles = SyntaxStyles::from_theme(&Theme::empty());
+        let cache: BaseHighlightCache = Arc::new(Mutex::new(BaseHighlightMemo::default()));
+        let memo_len =
+            |doc: &DiffDocument| doc.tree_cache.lock().expect("tree memo poisoned").len();
+
+        let changes = vec![
+            (
+                PathBuf::from("a.rs"),
+                "fn a() {}\n".into(),
+                "fn a() { 1 }\n".into(),
+            ),
+            (
+                PathBuf::from("b.rs"),
+                "fn b() {}\n".into(),
+                "fn b() { 2 }\n".into(),
+            ),
+        ];
+        let mut doc = build_document_from_changes(&langs, Path::new("/work"), changes)
+            .expect("two changed files build a document");
+        assert_eq!(memo_len(&doc), 2, "the diff files one base per file");
+
+        // A fresh memo, so what the highlight pass files is what this counts.
+        doc.tree_cache = TreeCache::default();
+        attach_preview_highlights(&mut doc, &styles, &cache);
+        assert_eq!(
+            memo_len(&doc),
+            2,
+            "the base side goes through the memo and the buffer side does not",
+        );
+    }
+
+    /// Each chunk carries the Scope of its first changed line. A change inside
+    /// a function names the function, a removal names it from the parent's
+    /// text, and a change at the top level names nothing. A changed line that
+    /// opens a function inside an impl names both, since the chain reads the
+    /// line's first non-blank byte.
+    #[test]
+    fn each_chunk_carries_the_scope_of_its_first_change() {
+        let changes = vec![
+            (
+                PathBuf::from("a.rs"),
+                "fn alpha() {\n    1;\n}\n".into(),
+                "fn alpha() {\n    2;\n}\n".into(),
+            ),
+            (
+                PathBuf::from("b.rs"),
+                "// head\nfn beta() {\n    1;\n    2;\n}\n".into(),
+                "// head\nfn beta() {\n    1;\n}\n".into(),
+            ),
+            (PathBuf::from("c.rs"), "// one\n".into(), "// two\n".into()),
+            (
+                PathBuf::from("d.rs"),
+                "impl A {\n    fn gamma() {}\n}\n".into(),
+                "impl A {\n    fn gamma() { 1 }\n}\n".into(),
+            ),
+        ];
+        let doc =
+            build_document_from_changes(&LanguageRegistry::standard(), Path::new("/work"), changes)
+                .expect("four changed files build a document");
+
+        let scopes: Vec<Option<Vec<String>>> = doc
+            .files
+            .iter()
+            .map(|file| {
+                doc.chunks[&file.chunks[0]].scope.as_ref().map(|scope| {
+                    scope
+                        .segments
+                        .iter()
+                        .map(|segment| format!("{:?} {}", segment.keyword, segment.name))
+                        .collect()
+                })
+            })
+            .collect();
+        let chain = |segments: &[&str]| Some(segments.iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            scopes,
+            [
+                chain(&["Some(\"fn\") alpha"]),
+                chain(&["Some(\"fn\") beta"]),
+                None,
+                chain(&["Some(\"impl\") A", "Some(\"fn\") gamma"]),
+            ],
+        );
+    }
 }

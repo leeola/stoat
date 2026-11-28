@@ -1,8 +1,7 @@
 use std::path::Path;
 use stoat::{
-    action_handlers::review::diff_cache_key,
     debounce,
-    diff_warm::{ensure_diff_warm, install_finished},
+    diff_warm::{diff_cache_key, ensure_diff_warm, install_finished},
     test_harness::TestHarness,
 };
 

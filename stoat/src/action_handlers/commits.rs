@@ -5,11 +5,10 @@ use crate::{
         SelectionSearch,
     },
     commit_picker,
-    display_map::syntax_theme::SyntaxStyles,
+    commit_preview::{spawn_commit_preview_load, PreviewHighlights},
     pane::{PaneId, View},
-    review_session::DiffDocument,
     view_lifecycle::EditorDisposal,
-    workspace::{diff::BaseHighlightCache, Workspace},
+    workspace::Workspace,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -613,83 +612,6 @@ fn names_by_sha(refs: Vec<(String, String)>) -> HashMap<String, Vec<String>> {
         names.sort_unstable();
     }
     by_sha
-}
-
-/// What a preview build needs to bake syntax colors into its session.
-///
-/// The three pieces travel together because they are only ever used together,
-/// and they cross into a blocking closure, so they are owned rather than
-/// borrowed. An `attach` with highlighting off is a no-op, which is what makes
-/// a preview match a syntax-off editor.
-#[derive(Clone)]
-pub(crate) struct PreviewHighlights {
-    pub(super) styles: SyntaxStyles,
-    pub(super) cache: BaseHighlightCache,
-    pub(super) enabled: bool,
-}
-
-impl PreviewHighlights {
-    /// Read what a preview build needs off `stoat`.
-    pub(crate) fn from_stoat(stoat: &Stoat) -> Self {
-        Self {
-            styles: stoat.syntax_styles.clone(),
-            cache: stoat.base_highlights_cache.clone(),
-            enabled: stoat.syntax_highlight,
-        }
-    }
-
-    /// Bake both sides' spans into `session`, or nothing when highlighting is
-    /// off.
-    pub(crate) fn attach(&self, doc: &mut DiffDocument) {
-        if !self.enabled {
-            return;
-        }
-        super::review::attach_preview_highlights(doc, &self.styles, &self.cache);
-    }
-}
-/// Spawn the blocking summary read and diff build for `sha`, waking the run
-/// loop through `redraw` when they land.
-///
-/// The wake is what makes the preview appear on its own, for the reason
-/// [`spawn_commit_log_load`] describes. It fires on a failed tree read too,
-/// since the pump has a pending handle to clear either way.
-pub(crate) fn spawn_commit_preview_load(
-    executor: &stoat_scheduler::Executor,
-    repo: Arc<dyn crate::host::GitRepo>,
-    workdir: std::path::PathBuf,
-    sha: String,
-    language_registry: Arc<stoat_language::LanguageRegistry>,
-    redraw: Arc<tokio::sync::Notify>,
-    highlights: PreviewHighlights,
-) -> stoat_scheduler::Task<crate::commit_list::PreviewLoad> {
-    executor.spawn_blocking(move || {
-        // Read here rather than on the run loop. The tree walk behind it costs
-        // tens of milliseconds on a wide commit, which held a frame per row
-        // while the selection moved. One walk answers both halves.
-        let (summary, changes) = match repo.commit_changes(&sha) {
-            Some(both) => both,
-            // A commit the walk cannot read leaves the whole tree as the
-            // change, which is what a shallow clone's first commit is.
-            None => (
-                repo.commit_file_changes(&sha),
-                repo.changed_contents(None, &sha).unwrap_or_default(),
-            ),
-        };
-        let message = repo.commit_message(&sha);
-        let document =
-            super::review::build_document_from_changes(&language_registry, &workdir, changes).map(
-                |mut doc| {
-                    highlights.attach(&mut doc);
-                    doc
-                },
-            );
-        redraw.notify_one();
-        crate::commit_list::PreviewLoad {
-            summary: Some(summary),
-            message,
-            document,
-        }
-    })
 }
 
 #[cfg(test)]

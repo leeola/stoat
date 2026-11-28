@@ -1450,7 +1450,7 @@ pub struct Stoat {
     /// lands.
     pub pending_diff_nav_jump: Option<crate::code_index::nav::PendingDiffNavJump>,
     /// In-flight code-search scan streaming match batches from the blocking pool.
-    pub pending_code_search: Option<action_handlers::code_search::PendingCodeSearch>,
+    pub pending_code_search: Option<crate::code_search::PendingCodeSearch>,
     /// Timer that forwards the latest code-search query on
     /// [`Self::code_search_query_tx`] after [`debounce::CODE_SEARCH_DEBOUNCE`]. A new
     /// keystroke drops it, cancelling the pending scan trigger.
@@ -2460,11 +2460,11 @@ pub struct Stoat {
     /// In-flight debounced `completionItem/resolve` for the popup's
     /// selected row. Replacing the entry drops the prior task, so
     /// navigating past a row cancels its resolve. Polled by
-    /// [`action_handlers::completion::pump_completion_resolve`], which
+    /// [`crate::completion::resolve::pump_completion_resolve`], which
     /// patches the resolved detail/documentation back into
     /// [`Self::pending_completion`].
     pub(crate) pending_completion_resolve:
-        Pending<Option<action_handlers::completion::ResolvedCompletion>>,
+        Pending<Option<crate::completion::resolve::ResolvedCompletion>>,
 
     /// In-flight `completionItem/resolve` fired when an LSP completion is
     /// accepted, resolving its `additionalTextEdits` (imports) under a
@@ -7711,7 +7711,7 @@ impl Stoat {
 
         crate::completion::request::settle_pending_narrow(self);
         step(self.pending_completion.as_mut()?);
-        action_handlers::completion::arm_completion_resolve(self);
+        crate::completion::resolve::arm_completion_resolve(self);
         crate::completion::preview::show(self);
         Some(UpdateEffect::Redraw)
     }
@@ -10368,7 +10368,7 @@ impl Stoat {
         let format_on_save = action_handlers::file::pump_format_on_save(self);
         let pending_save = action_handlers::file::pump_pending_save(self);
         let completion = crate::completion::request::pump(self);
-        let completion_resolve = action_handlers::completion::pump_completion_resolve(self);
+        let completion_resolve = crate::completion::resolve::pump_completion_resolve(self);
         let completion_accept = crate::completion::accept::pump_completion_accept(self);
         let user_commands = crate::user_command::run::pump(self);
         action_handlers::sync_pick_preview(self);

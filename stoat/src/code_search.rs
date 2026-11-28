@@ -1,4 +1,6 @@
+use self::ast::ast_scan_file;
 use crate::{
+    app::Stoat,
     host::FsHost,
     input_view::{InputView, SubmitTarget},
     picker::Preview,
@@ -7,6 +9,7 @@ use crate::{
 use ast_grep_core::Pattern;
 use regex::Regex;
 use std::{
+    collections::{HashMap, HashSet},
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{
@@ -16,7 +19,11 @@ use std::{
 };
 use stoat_host::fs::WALK_BATCH_SIZE;
 use stoat_language::Language;
-use stoat_scheduler::Executor;
+use stoat_scheduler::{Executor, Task};
+use tokio::sync::{
+    mpsc::{UnboundedReceiver, UnboundedSender},
+    Notify,
+};
 
 pub mod ast;
 
@@ -193,6 +200,313 @@ impl CodeSearchFinder {
         self.input.dispose(ws);
         self.preview.dispose(ws);
     }
+}
+
+/// An in-flight code-search scan streaming match batches from the blocking pool.
+///
+/// Dropping this cancels the walk, since the streaming walker stops via
+/// [`ControlFlow::Break`] once its receiver is gone.
+pub struct PendingCodeSearch {
+    pub(crate) rx: UnboundedReceiver<Vec<SearchMatch>>,
+    pub(crate) _task: Task<()>,
+}
+
+/// Collects the paths a walk offers, so the rest of the modal session can scan
+/// them without walking again.
+///
+/// Recording is all-or-nothing. A scan stops its walk as soon as its receiver
+/// goes, which happens whenever the match cap truncates the list or the user
+/// types again, and such a walk has seen only part of the tree. Publishing that
+/// part would silently shrink every later query in the session, so a walk that
+/// broke publishes nothing and the next query walks for real.
+struct WalkRecorder {
+    paths: Option<Vec<PathBuf>>,
+}
+
+impl WalkRecorder {
+    fn new() -> Self {
+        Self {
+            paths: Some(Vec::new()),
+        }
+    }
+
+    /// Fold `batch` into the recording, or abandon the recording if `flow` says
+    /// the scan that just read `batch` gave up.
+    fn record(&mut self, batch: Vec<PathBuf>, flow: ControlFlow<()>) {
+        match flow {
+            ControlFlow::Continue(()) => {
+                if let Some(paths) = self.paths.as_mut() {
+                    paths.extend(batch);
+                }
+            },
+            ControlFlow::Break(()) => self.paths = None,
+        }
+    }
+
+    /// Publish a completed walk into `cache`, leaving a broken one unpublished.
+    ///
+    /// Losing the race to another scan is not an error. Both walked the same
+    /// tree, so either answer serves.
+    fn publish(self, cache: &OnceLock<Arc<Vec<PathBuf>>>) {
+        if let Some(paths) = self.paths {
+            let _ = cache.set(Arc::new(paths));
+        }
+    }
+}
+
+/// Spawn the streaming workspace scan for `query` under the finder's current
+/// mode, rooted at `git_root`.
+///
+/// Returns `None` when no finder is open or the pattern does not compile, so an
+/// invalid pattern never starts a walk. Regex mode scans every file; AST mode
+/// scans only files of the finder's target language. Each non-empty batch pings
+/// the redraw notifier so the open modal repaints as matches stream in.
+///
+/// The tree is walked only until one scan finishes walking it. After that the
+/// session scans the files that walk found, which is why refining a query is
+/// cheaper than the query before it and why a file created since then does not
+/// match. See [`CodeSearchFinder::walked`].
+pub fn spawn_code_search(
+    stoat: &Stoat,
+    git_root: PathBuf,
+    query: &str,
+) -> Option<PendingCodeSearch> {
+    let finder = stoat.code_search.as_ref()?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let fs_host = stoat.fs_host.clone();
+    let redraw_notify = stoat.redraw_notify.clone();
+    let overlay = dirty_buffer_overlay(stoat);
+
+    let walked = finder.walked.clone();
+
+    let task = match finder.mode {
+        SearchMode::Regex => {
+            let regex = crate::search_state::compile_search_regex(
+                query,
+                crate::search_state::smart_case(stoat),
+            )
+            .ok()?;
+            stoat.executor.spawn_blocking(move || {
+                let overlaid_seen: Mutex<HashSet<PathBuf>> = Mutex::new(HashSet::new());
+
+                {
+                    let scan_batch = |batch: &[PathBuf]| {
+                        // Cloned per batch rather than shared across the
+                        // scanning threads, which keeps them off one internal
+                        // cache pool. The clone shares the compiled program, so
+                        // it costs a refcount and amortises over the batch.
+                        let regex = regex.clone();
+
+                        // One buffer for the batch rather than one per file. The
+                        // callback is shared across the scanning threads, so it
+                        // cannot hold state between calls and this is as long as
+                        // a buffer can live.
+                        let mut read_buf = Vec::new();
+
+                        let mut matches = Vec::new();
+                        let mut overlaid = Vec::new();
+                        for path in batch {
+                            match overlay.get(path) {
+                                Some(text) => {
+                                    overlaid.push(path.clone());
+                                    scan_text(&regex, text, path, &mut matches);
+                                },
+                                None => {
+                                    scan_file(&*fs_host, &regex, path, &mut read_buf, &mut matches)
+                                },
+                            }
+                        }
+
+                        flush_batch(matches, overlaid, &overlaid_seen, &tx, &redraw_notify)
+                    };
+
+                    scan_walk(&*fs_host, &git_root, &walked, &scan_batch);
+                }
+
+                let overlaid_seen = overlaid_seen.into_inner().expect("overlaid set poisoned");
+
+                // A buffer the scan never offered is one the workspace does not
+                // have on disk yet, or one its ignore rules skip. It is still
+                // open and still edited, so it still matches.
+                let mut matches = Vec::new();
+                for (path, text) in overlay.iter() {
+                    if !overlaid_seen.contains(path) {
+                        scan_text(&regex, text, path, &mut matches);
+                    }
+                }
+                if !matches.is_empty() && tx.send(matches).is_ok() {
+                    redraw_notify.notify_one();
+                }
+            })
+        },
+        SearchMode::Ast => {
+            let lang = finder.target_lang.as_ref()?.clone();
+            let ast_lang = ast::AstLang::new(lang.clone());
+            let pattern = Pattern::try_new(query, ast_lang.clone()).ok()?;
+            let language_registry = stoat.language_registry.clone();
+            let target_name = lang.name;
+            let parse_cache = finder.parse_cache.clone();
+            stoat.executor.spawn_blocking(move || {
+                // Every file locks only the shard its path hashes to, so files
+                // that hash apart parse at the same time while a refined query
+                // still finds the parse the last one left.
+                let scan = |path: &Path, text: &str, matches: &mut Vec<_>| {
+                    let shard = &parse_cache[ast::parse_cache_shard(path)];
+                    let mut cache = shard.lock().expect("parse cache poisoned");
+                    ast_scan_file(text, &ast_lang, &pattern, path, &mut cache, matches);
+                };
+
+                let overlaid_seen: Mutex<HashSet<PathBuf>> = Mutex::new(HashSet::new());
+
+                {
+                    let scan_batch = |batch: &[PathBuf]| {
+                        // One buffer for the batch rather than one per file. The
+                        // callback is shared across the scanning threads, so it
+                        // cannot hold state between calls and this is as long as
+                        // a buffer can live.
+                        let mut read_buf = Vec::new();
+
+                        let mut matches = Vec::new();
+                        let mut overlaid = Vec::new();
+                        for path in batch {
+                            if language_registry.for_path(path).map(|l| l.name) != Some(target_name)
+                            {
+                                continue;
+                            }
+                            match overlay.get(path) {
+                                Some(text) => {
+                                    overlaid.push(path.clone());
+                                    scan(path, text, &mut matches);
+                                },
+                                None => {
+                                    if let Some(text) = read_text(&*fs_host, path, &mut read_buf) {
+                                        scan(path, text, &mut matches);
+                                    }
+                                },
+                            }
+                        }
+
+                        flush_batch(matches, overlaid, &overlaid_seen, &tx, &redraw_notify)
+                    };
+
+                    scan_walk(&*fs_host, &git_root, &walked, &scan_batch);
+                }
+
+                let overlaid_seen = overlaid_seen.into_inner().expect("overlaid set poisoned");
+
+                // A buffer the scan never offered is one the workspace does not
+                // have on disk yet, or one its ignore rules skip. It is still
+                // open and still edited, so it still matches.
+                let mut matches = Vec::new();
+                for (path, text) in overlay.iter() {
+                    if !overlaid_seen.contains(path)
+                        && language_registry.for_path(path).map(|l| l.name) == Some(target_name)
+                    {
+                        scan(path, text, &mut matches);
+                    }
+                }
+                if !matches.is_empty() && tx.send(matches).is_ok() {
+                    redraw_notify.notify_one();
+                }
+            })
+        },
+    };
+    Some(PendingCodeSearch { rx, _task: task })
+}
+
+/// The unsaved text of every dirty file-backed buffer, keyed by its path.
+///
+/// A search reads these instead of the files behind them, so a match reflects
+/// what the user is looking at and its offset indexes that same text. Clean
+/// buffers are left out because they equal their files, and scratch buffers
+/// because they have no path a walked one could equal.
+///
+/// Taken once per query rather than read per file, so one scan sees one
+/// consistent state of the workspace even while the user keeps typing.
+fn dirty_buffer_overlay(stoat: &Stoat) -> Arc<HashMap<PathBuf, Arc<str>>> {
+    let buffers = &stoat.active_workspace().buffers;
+    let overlay = buffers
+        .dirty_buffers()
+        .into_iter()
+        .filter_map(|dirty| {
+            let path = dirty.path?;
+            let buffer = buffers.get(dirty.id)?;
+            let text = buffer
+                .read()
+                .expect("buffer poisoned")
+                .snapshot
+                .visible_text
+                .to_string();
+            Some((path, Arc::from(text.as_str())))
+        })
+        .collect();
+
+    Arc::new(overlay)
+}
+
+/// Run `scan_batch` on the workspace files under `git_root`.
+///
+/// The paths that an earlier scan in the session published into `walked` stand
+/// in for the tree. Without them, the scan walks the tree. A walk that reaches
+/// its end publishes its paths into `walked` for the scans after it.
+fn scan_walk(
+    fs_host: &dyn FsHost,
+    git_root: &Path,
+    walked: &OnceLock<Arc<Vec<PathBuf>>>,
+    scan_batch: &(dyn Fn(&[PathBuf]) -> ControlFlow<()> + Sync),
+) {
+    match walked.get() {
+        Some(paths) => scan_paths_parallel(paths, scan_batch),
+        None => {
+            let recorder = Mutex::new(WalkRecorder::new());
+            fs_host.walk_workspace_files_parallel(git_root, &|batch| {
+                let flow = scan_batch(&batch);
+                recorder
+                    .lock()
+                    .expect("walk recorder poisoned")
+                    .record(batch, flow);
+                flow
+            });
+            recorder
+                .into_inner()
+                .expect("walk recorder poisoned")
+                .publish(walked);
+        },
+    }
+}
+
+/// Send a batch's matches to the modal and add its overlaid paths to
+/// `overlaid_seen`.
+///
+/// Returns [`ControlFlow::Break`] when the receiver of `tx` is gone. A batch
+/// without matches checks too, so a walk through files that do not match still
+/// stops.
+fn flush_batch(
+    matches: Vec<SearchMatch>,
+    overlaid: Vec<PathBuf>,
+    overlaid_seen: &Mutex<HashSet<PathBuf>>,
+    tx: &UnboundedSender<Vec<SearchMatch>>,
+    redraw_notify: &Notify,
+) -> ControlFlow<()> {
+    // Recorded per batch rather than per path, so the shared set is touched
+    // once by a thread that saw an overlaid file and not at all by one that
+    // did not.
+    if !overlaid.is_empty() {
+        overlaid_seen
+            .lock()
+            .expect("overlaid set poisoned")
+            .extend(overlaid);
+    }
+
+    if !matches.is_empty() {
+        if tx.send(matches).is_err() {
+            return ControlFlow::Break(());
+        }
+        redraw_notify.notify_one();
+    } else if tx.is_closed() {
+        return ControlFlow::Break(());
+    }
+    ControlFlow::Continue(())
 }
 
 const SNIPPET_MAX_CHARS: usize = 80;
@@ -673,5 +987,77 @@ mod tests {
         let (fs, root) = fake_with(&[("a.rs", "ab")]);
         let matches = perform_search(&fs, &root, "").unwrap();
         assert!(!matches.is_empty(), "empty regex should match");
+    }
+}
+
+/// A walk that breaks is unreachable through the modal, since a scan under the
+/// test scheduler runs inline while its receiver is still alive. Neither the
+/// match cap nor a re-typed query can cut one short there, so the rule that
+/// keeps a partial tree out of the cache is pinned on the recorder directly.
+#[cfg(test)]
+mod walk_recorder_tests {
+    use super::WalkRecorder;
+    use std::{
+        ops::ControlFlow,
+        path::PathBuf,
+        sync::{Arc, OnceLock},
+    };
+
+    fn batch(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn a_completed_walk_publishes_every_batch() {
+        let mut recorder = WalkRecorder::new();
+        recorder.record(batch(&["/repo/a.rs"]), ControlFlow::Continue(()));
+        recorder.record(batch(&["/repo/b.rs"]), ControlFlow::Continue(()));
+
+        let cache = OnceLock::new();
+        recorder.publish(&cache);
+        assert_eq!(
+            cache.get().map(|held| &**held),
+            Some(&batch(&["/repo/a.rs", "/repo/b.rs"])),
+        );
+    }
+
+    #[test]
+    fn a_broken_walk_publishes_nothing() {
+        let mut recorder = WalkRecorder::new();
+        recorder.record(batch(&["/repo/a.rs"]), ControlFlow::Continue(()));
+        recorder.record(batch(&["/repo/b.rs"]), ControlFlow::Break(()));
+
+        let cache = OnceLock::new();
+        recorder.publish(&cache);
+        assert_eq!(cache.get(), None, "half a tree is worse than none");
+    }
+
+    /// The parallel walker's other threads finish the batch they are inside
+    /// when one of them breaks, so batches keep arriving after the break.
+    #[test]
+    fn a_batch_after_the_break_does_not_revive_the_recording() {
+        let mut recorder = WalkRecorder::new();
+        recorder.record(batch(&["/repo/a.rs"]), ControlFlow::Break(()));
+        recorder.record(batch(&["/repo/b.rs"]), ControlFlow::Continue(()));
+
+        let cache = OnceLock::new();
+        recorder.publish(&cache);
+        assert_eq!(cache.get(), None);
+    }
+
+    #[test]
+    fn publishing_into_a_filled_cache_leaves_it_alone() {
+        let cache = OnceLock::new();
+        let _ = cache.set(Arc::new(batch(&["/repo/a.rs"])));
+
+        let mut recorder = WalkRecorder::new();
+        recorder.record(batch(&["/repo/b.rs"]), ControlFlow::Continue(()));
+        recorder.publish(&cache);
+
+        assert_eq!(
+            cache.get().map(|held| &**held),
+            Some(&batch(&["/repo/a.rs"])),
+            "the first walk to finish is the one the session keeps"
+        );
     }
 }
