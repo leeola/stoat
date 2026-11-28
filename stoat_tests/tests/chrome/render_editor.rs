@@ -9,9 +9,9 @@ use stoat::{
     action_handlers::dispatch,
     auto_reload::ReloadFlash,
     buffer::BufferId,
+    diagnostic_spans::RowSeverity,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkState, StagedMark, TokenDetail},
     render::{
-        editor::RowSeverity,
         review,
         review::{DiffColumns, DiffDials, DiffLayout},
     },

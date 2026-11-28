@@ -43,8 +43,10 @@ use stoat::{
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
     host::{FsEventKind, FsHost, LspNotification},
-    input_parse::{self, InputStep},
+    input_parse,
+    input_parse::InputStep,
     input_view::{InputView, SubmitTarget},
+    key_hints::HintRow,
     keymap::{Keymap, KeymapState, StateValue},
     keymap_state::{active_modal, ActiveModal, StoatKeymapState},
     lsp::requests::RenameInputState,
@@ -58,7 +60,6 @@ use stoat::{
     quit_all_confirm::QuitAllConfirm,
     render::{
         content_lane,
-        hints::HintRow,
         picker::test_support::{rounded_row_boxes, row_boxes, RowBox},
         review::{DiffColumns, DiffDials, DiffLayout},
         BlankedBuffer, Hold, TypeScale, STATUS_LANE,
@@ -9599,7 +9600,7 @@ fn hover_layout_at(
     anchor_line: usize,
 ) -> (Rect, Rect, (u16, u16)) {
     use ratatui::style::Style;
-    use stoat::{render::hover::HoverPopup, test_harness::TestHarness};
+    use stoat::{lsp::hover::HoverPopup, test_harness::TestHarness};
 
     let mut h = TestHarness::with_size(width, height);
     let root = PathBuf::from("/hover");
@@ -9689,9 +9690,9 @@ fn hover_popup_caps_at_helix_absolute_limits() {
 
 /// A hover popup at a fixed area (`9,1 22x7`) with interior (`10,2 20x5`),
 /// `lines` as single unstyled spans and the given scroll offset.
-fn hover_sel_popup(lines: &[&str], scroll_half_pages: usize) -> stoat::render::hover::HoverPopup {
+fn hover_sel_popup(lines: &[&str], scroll_half_pages: usize) -> stoat::lsp::hover::HoverPopup {
     use ratatui::style::Style;
-    let mut popup = stoat::render::hover::HoverPopup::new(
+    let mut popup = stoat::lsp::hover::HoverPopup::new(
         lines
             .iter()
             .map(|l| vec![(l.to_string(), Style::default())])
@@ -9773,7 +9774,7 @@ fn a_press_outside_the_hover_closes_it_and_still_lands() {
 #[test]
 fn unplaceable_hover_popup_stops_consuming_mouse_input() {
     use ratatui::style::Style;
-    use stoat::render::hover::HoverPopup;
+    use stoat::lsp::hover::HoverPopup;
 
     let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "alpha beta gamma\n");
@@ -9859,7 +9860,7 @@ fn hover_selection_maps_through_the_scroll_offset() {
 fn hover_grid_highlight_paints_the_selection_bg() {
     use ratatui::style::Style;
     use stoat::{
-        render::hover::{HoverPopup, HoverSelection},
+        lsp::hover::{HoverPopup, HoverSelection},
         test_harness::TestHarness,
     };
 
@@ -9911,7 +9912,7 @@ fn hover_grid_highlight_paints_the_selection_bg() {
 
 #[test]
 fn hover_y_yanks_the_live_selection() {
-    use stoat::{register::Register, render::hover::HoverSelection};
+    use stoat::{lsp::hover::HoverSelection, register::Register};
 
     let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "x\n");
@@ -9944,7 +9945,7 @@ fn hover_y_yanks_the_live_selection() {
 /// last command left behind.
 #[test]
 fn hover_y_does_not_reuse_a_spent_register() {
-    use stoat::{register::Register, render::hover::HoverSelection};
+    use stoat::{lsp::hover::HoverSelection, register::Register};
 
     let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "x\n");

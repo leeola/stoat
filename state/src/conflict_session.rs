@@ -4,11 +4,11 @@ use crate::{
     editor_state::EditorId,
     host::git::{GitRepo, MergeState},
     jumplist::JumpEntry,
-    merge_view::{AlignRow, ChunkState, MergeDoc, RowPick},
+    merge_view::{AlignRow, ChunkState, MergeDoc, RowPick, Side},
     multi_buffer::{MultiBuffer, MultiBufferSnapshot},
-    render::conflict_view::ConflictHover,
     workspace::{diff, Workspace, WorkspaceId},
 };
+use ratatui::layout::Rect;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -385,6 +385,38 @@ pub struct PendingConflictFile {
     pub rx: mpsc::Receiver<Result<ConflictLoad, &'static str>>,
     pub _task: Task<()>,
     pub intent: ConflictIntent,
+}
+
+/// Where the MergeGrid's columns, rows, and chips fell in the frame that
+/// painted it, in the frame's absolute cells.
+///
+/// The paint records it on the editor, so a reader outside the painter places
+/// itself against the columns the frame drew rather than laying out columns
+/// of its own. The status row splits its runs at the merged column's edges,
+/// and a press finds the chip or the pick button under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictLayout {
+    pub ours: Range<u16>,
+    pub merged: Range<u16>,
+    pub theirs: Range<u16>,
+    /// The rows under the header, across all three columns.
+    pub body: Rect,
+    /// The cells of each chunk's chip on screen, with the chunk it names.
+    pub chips: Vec<(Rect, usize)>,
+    /// The cells of each pick button of the open chip menu, with the pick it
+    /// takes.
+    pub buttons: Vec<(Rect, ActionKind)>,
+}
+
+/// The open chunk's side the pointer rests over, which the MergeGrid rings and
+/// names the pick of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConflictHover {
+    pub chunk: usize,
+    pub side: Side,
+    /// The merge row of the one line an Alt press takes, set while Alt is
+    /// held. `None` rings the whole side, which a plain press takes.
+    pub merge_row: Option<usize>,
 }
 
 /// The focused conflict view's [`ConflictPosition`], or `None` when the focused

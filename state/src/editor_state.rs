@@ -1,21 +1,22 @@
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer},
-    conflict_session::{ConflictFrame, ConflictViewState},
+    conflict_session::{ConflictFrame, ConflictLayout, ConflictViewState},
     diff_changes::RevealFlash,
+    diff_map::GutterMark,
     display_map::{CachedHighlightEndpoints, DisplayMap, DisplayPoint, DisplaySnapshot},
     minimap::density::Density,
     multi_buffer::MultiBuffer,
-    render::conflict_view::ConflictLayout,
     selection::SelectionsCollection,
 };
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
 use slotmap::new_key_type;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use stoat_config::WrapMode;
 use stoat_scheduler::Executor;
 use stoat_text::{Anchor, Bias, Selection};
+use stoat_widgets::gutter::GutterLine;
 use tokio::sync::Notify;
 
 new_key_type! { pub struct EditorId; }
@@ -58,6 +59,63 @@ pub(crate) struct StatusFilename {
     pub(crate) workspace_root: PathBuf,
     pub(crate) home: Option<PathBuf>,
     pub(crate) rendered: String,
+}
+
+/// Cached gutter geometry for one set of drawn-gutter inputs, in three layers.
+///
+/// The geometry layer holds the folded gutter lines, digit width, and per-row
+/// diff marks. Rebuilding it is the expensive half, costing a block-tree query
+/// per visible row and an anchor resolve over every diff hunk in the file.
+/// [`Self::geometry_key`] guards it and hashes only what those collections
+/// read, namely the viewport window and the buffer, fold, diff, and severity
+/// versions.
+///
+/// The lines layer is the rich component lines, guarded by [`Self::lines_key`]
+/// over the geometry key plus the two inputs only the lines read, the
+/// relative-numbering cursor line and the resolved colors baked into them.
+/// Keeping it separate matters because relative numbering is the default, so
+/// every vertical cursor move changes the line inputs while leaving the
+/// geometry identical, and the cheap layer rebuilds alone.
+///
+/// The scene layer is the APC frame those lines encode to, guarded by
+/// [`Self::scene_key`] over the lines key plus the rect and colors the encoding
+/// reads. It exists because the frame is rebuilt every repaint and then thrown
+/// away unchanged by the scene's own flush comparison, so a pane that repaints
+/// for a reason the gutter does not share re-encodes four commands a row for
+/// nothing.
+///
+/// `lines_key` is `None` while the lines are unbuilt, which is both a fresh
+/// geometry and the whole of fallback mode, where nothing paints from them.
+/// `scene_key` is `None` under the same conditions, and on a dead scene, which
+/// drops every append and so records an empty frame.
+pub struct GutterGeometryCache {
+    pub geometry_key: u64,
+    pub folded: Vec<(u32, u16)>,
+    pub(crate) width_digits: u16,
+    pub(crate) marks: BTreeMap<u32, GutterMark>,
+    pub(crate) lines_key: Option<u64>,
+    pub lines: Vec<GutterLine>,
+    pub(crate) scene_key: Option<u64>,
+    pub(crate) scene_bytes: Vec<u8>,
+}
+
+/// The APC frame a status bar last emitted, held so an unchanged repaint
+/// splices it instead of encoding it again.
+///
+/// The bar is re-encoded every frame and then discarded unchanged by the
+/// scene's own flush comparison, so a pane that repaints for a reason the bar
+/// does not share pays a text run per segment for nothing.
+///
+/// `key` is `None` while nothing is recorded, which covers a bar that has only
+/// ever taken the cell fallback. A frame is recorded only under a live scene,
+/// since a dead one drops the appends and records nothing.
+///
+/// Only the editor pane's bar has somewhere to keep one. The overlay bar and
+/// the tab bar are drawn from state no editor owns, so they encode every frame.
+#[derive(Default)]
+pub struct StatusSceneCache {
+    pub(crate) key: Option<u64>,
+    pub(crate) bytes: Vec<u8>,
 }
 
 pub struct EditorState {
@@ -220,25 +278,25 @@ pub struct EditorState {
     /// Deriving it resolves every visible display row down the layer stack to a
     /// buffer row, which the line-numbers-on gutter already caches and this one
     /// repeated per row per frame. Transient render state, not persisted.
-    pub(crate) diagnostic_rows_cache: Option<crate::render::editor::DiagnosticRowsCache>,
+    pub(crate) diagnostic_rows_cache: Option<crate::diagnostic_spans::DiagnosticRowsCache>,
     /// Ids of the LSP inlay-hint inlays currently spliced into this editor's
     /// display map. Kept so a refresh can remove the prior hints before adding
     /// the new set. Transient render state, not persisted.
     pub hint_inlay_ids: Vec<crate::display_map::InlayId>,
     /// Cached diagnostic gutter severity map, keyed by the diagnostic-set
     /// version. Transient render state, not persisted.
-    pub gutter_severity_cache: Option<crate::render::editor::GutterSeverityCache>,
+    pub gutter_severity_cache: Option<crate::diagnostic_spans::GutterSeverityCache>,
     /// Cached gutter geometry (folded lines, digit width, and diff marks) and
     /// the rich component lines built from it, each keyed by the inputs it
     /// reads. Lets an unchanged repaint reuse the collections instead of
     /// rebuilding them every frame, and a cursor move rebuild only the lines.
     /// Transient render state, not persisted.
-    pub gutter_geometry_cache: Option<crate::render::editor::GutterGeometryCache>,
+    pub gutter_geometry_cache: Option<GutterGeometryCache>,
     /// The APC frame the status row of this editor's pane last emitted, keyed
     /// by the segments and rect it was built from, so an unchanged
     /// repaint splices the frame instead of encoding it again. Transient render
     /// state, not persisted.
-    pub status_scene_cache: crate::render::pane::StatusSceneCache,
+    pub status_scene_cache: StatusSceneCache,
     /// Diagnostic spans resolved to byte offsets, keyed by the diagnostic-set
     /// and buffer versions, so the per-frame render paths reuse one resolution.
     /// Transient render state, not persisted.
@@ -246,14 +304,14 @@ pub struct EditorState {
     /// Collections the diagnostic paint refills every frame, retained so it
     /// reuses their capacity instead of allocating a pair per pane per frame.
     /// Holds nothing between frames. Transient render state, not persisted.
-    pub(crate) diagnostic_paint_scratch: crate::render::editor::DiagnosticPaintScratch,
+    pub(crate) diagnostic_paint_scratch: crate::diagnostic_spans::DiagnosticPaintScratch,
     /// The cursor inputs of the last paint's end-of-line diagnostic messages,
     /// or `None` after a paint that printed none.
     ///
     /// Only the paint knows whether the pane painted as focused and whether
     /// the popover drew, so a pooled page prints from this record what the
     /// live grid printed. Transient render state, not persisted.
-    pub(crate) eol_cursor: Option<crate::render::editor::EolCursor>,
+    pub(crate) eol_cursor: Option<crate::diagnostic_spans::EolCursor>,
     /// Cells the last render reserved on the left for the line numbers or the
     /// diagnostic gutter, so click-to-offset subtracts the inset that moved
     /// the text rect.

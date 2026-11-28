@@ -12,7 +12,7 @@
 
 use crate::editor_state::EditorState;
 use lsp_types::{DiagnosticSeverity, DiagnosticTag};
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{collections::HashSet, ops::Range, path::Path, sync::Arc};
 use stoat_text::{Anchor, Bias};
 
 /// A diagnostic resolved to byte offsets once per (set, buffer) version, so the
@@ -193,6 +193,130 @@ impl DiagnosticSpanCache {
         self.cursor_line_diag = Some((line, buffer_version, found));
         found
     }
+}
+
+/// Cached gutter severity map for one diagnostic set against one buffer.
+///
+/// `map` is the worst severity per buffer row, over the whole buffer, because
+/// the page gutter and the minimap read rows outside the viewport. The paint
+/// rebuilds it when the version or the buffer moves, not every frame.
+///
+/// The buffer version belongs in the key because the rows come from spans
+/// shifted through the edits since each diagnostic was published, so typing
+/// moves them without the server saying anything.
+pub struct GutterSeverityCache {
+    pub(crate) version: u64,
+    pub(crate) buffer_version: u64,
+    pub map: Arc<RowSeverity>,
+    /// Every diagnostic of the buffer, resolved against the cache's buffer
+    /// version, in start order.
+    ///
+    /// A pooled page renders off the run loop, where the anchored
+    /// [`DiagnosticSpanCache`] does not reach, so the page paints its diagnostic
+    /// spans from this list.
+    pub spans: Arc<[ResolvedDiag]>,
+}
+
+/// The severity each buffer row carries, held as the runs it comes in rather
+/// than a row at a time.
+///
+/// A diagnostic covers a contiguous run, and one over a `#[cfg]`-excluded block
+/// or a test module covers thousands of rows. The map this replaced held an
+/// entry for each, and it is rebuilt on every buffer version because the
+/// anchors move under typing, so a keystroke paid for every covered row.
+#[derive(Default, Clone, PartialEq, Eq, Debug)]
+pub struct RowSeverity {
+    /// Sorted by start row and disjoint, so a lookup is one partition point.
+    runs: Vec<(Range<u32>, DiagnosticSeverity)>,
+}
+
+impl RowSeverity {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// The severity at `row`, or `None` where no diagnostic reaches it.
+    pub(crate) fn at(&self, row: u32) -> Option<DiagnosticSeverity> {
+        let index = self.runs.partition_point(|(rows, _)| rows.end <= row);
+        let (rows, severity) = self.runs.get(index)?;
+        rows.contains(&row).then_some(*severity)
+    }
+
+    /// Build from single rows, for a caller naming the rows directly rather
+    /// than the spans they came from.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_rows(rows: impl IntoIterator<Item = (u32, DiagnosticSeverity)>) -> Self {
+        let mut runs: Vec<(Range<u32>, DiagnosticSeverity)> = rows
+            .into_iter()
+            .map(|(row, severity)| (row..row + 1, severity))
+            .collect();
+        runs.sort_unstable_by_key(|(rows, _)| rows.start);
+        Self { runs }
+    }
+
+    /// Every row in `rows` a diagnostic reaches, in order.
+    ///
+    /// The minimap marks each one, so this spells a run back out into the rows
+    /// it stands for. Clipped to the query, so a diagnostic covering a whole
+    /// file costs only the rows asked about.
+    pub fn rows_in(&self, rows: Range<u32>) -> Vec<u32> {
+        let first = self.runs.partition_point(|(run, _)| run.end <= rows.start);
+        self.runs[first..]
+            .iter()
+            .take_while(|(run, _)| run.start < rows.end)
+            .flat_map(|(run, _)| run.start.max(rows.start)..run.end.min(rows.end))
+            .collect()
+    }
+}
+
+/// The collections [`paint_diagnostic_spans`](crate::render::editor::paint_diagnostic_spans)
+/// refills on every call.
+///
+/// Lives on the editor rather than the paint so a frame reuses the capacity of
+/// the last one. None of them carries meaning across calls, and the paint clears
+/// each before use.
+#[derive(Default)]
+pub(crate) struct DiagnosticPaintScratch {
+    /// The viewport's spans, least-severe first.
+    pub(crate) ordered: Vec<ResolvedDiag>,
+    /// Cells an `Unnecessary` span has already muted, so overlapping spans
+    /// never blend a shared cell twice.
+    pub(crate) muted_cells: HashSet<(u16, u16)>,
+    /// The cell runs one span painted, as `(x, y, len)`, on their way to
+    /// becoming undercurl spans. Refilled per span rather than per frame.
+    pub(crate) runs: Vec<(u16, u16, u16)>,
+}
+
+/// The visible rows carrying a diagnostic, for the gutter with line numbers off.
+///
+/// Held rather than re-derived because resolving each visible display row to its
+/// buffer row is a descent down the layer stack, and the gutter asks for every
+/// row on every repaint. The line-numbers-on gutter caches the same question
+/// under [`GutterGeometryCache`](crate::editor_state::GutterGeometryCache), but
+/// shares no fields with this one, so mixing them would leave whichever path ran
+/// last holding a half-filled entry.
+pub struct DiagnosticRowsCache {
+    pub(crate) key: u64,
+    /// `(offset from the top of the viewport, severity)` for the rows that carry
+    /// one. Rows without a diagnostic are absent, both painters skipping them.
+    pub rows: Vec<(u16, DiagnosticSeverity)>,
+}
+
+/// The cursor's inputs to the end-of-line diagnostic messages.
+///
+/// The cursor's line reads out the worst diagnostic that reaches it from
+/// anywhere. Every other line reads the worst diagnostic that starts on it, and
+/// the diagnostic that the popover shows prints on no line. One value carries
+/// these, so [`paint_line_diagnostics`](crate::render::editor::paint_line_diagnostics)
+/// reads no cache.
+#[derive(Clone, Copy, Debug)]
+pub struct EolCursor {
+    /// The buffer row the cursor sits on.
+    pub(crate) line: u32,
+    /// The diagnostic that the cursor's line reads out.
+    pub(crate) readout: Option<ResolvedDiag>,
+    /// The index of the diagnostic that the popover shows.
+    pub(crate) suppress: Option<usize>,
 }
 
 /// Every diagnostic for `path` in its publish anchors, sorted by start.
@@ -416,6 +540,63 @@ pub(crate) fn line_start_diagnostics(
         })
         .collect()
 }
+
+/// Build the row severities from resolved diagnostic spans, the worst severity
+/// (lowest LSP code) winning where several overlap a row.
+///
+/// The rows come from `spans` rather than from the diagnostics themselves so
+/// they name where the text is now. A diagnostic's own rows are where the
+/// server last saw it, and the reader has been typing since.
+///
+/// Swept over the spans' endpoints, so the cost follows how many diagnostics
+/// there are rather than how many rows they cover.
+pub(crate) fn row_severity_from_spans(spans: &[ResolvedDiag]) -> RowSeverity {
+    // A span opens at its first row and closes past its last, so a row's
+    // severities are the ones opened and not yet closed when the sweep reaches
+    // it.
+    let mut events: Vec<(u32, i32, DiagnosticSeverity)> = Vec::with_capacity(spans.len() * 2);
+    for span in spans {
+        events.push((span.start_line, 1, span.severity));
+        events.push((span.end_line + 1, -1, span.severity));
+    }
+    events.sort_unstable_by_key(|&(row, _, _)| row);
+
+    // Counted per rank rather than kept as a set, there being four of them.
+    let mut open = [0i32; 4];
+    let mut runs: Vec<(Range<u32>, DiagnosticSeverity)> = Vec::new();
+    let mut index = 0;
+    while index < events.len() {
+        let row = events[index].0;
+        while let Some(&(_, delta, severity)) = events.get(index).filter(|e| e.0 == row) {
+            open[severity_rank(severity) as usize] += delta;
+            index += 1;
+        }
+
+        // Nothing is open past the last event, every span having closed, so a
+        // run always has the next boundary to end at.
+        let Some(&(next_row, _, _)) = events.get(index) else {
+            break;
+        };
+        let Some(rank) = open.iter().position(|&count| count > 0) else {
+            continue;
+        };
+        let severity = SEVERITY_BY_RANK[rank];
+        match runs.last_mut() {
+            Some((rows, held)) if rows.end == row && *held == severity => rows.end = next_row,
+            _ => runs.push((row..next_row, severity)),
+        }
+    }
+    RowSeverity { runs }
+}
+
+/// The severities [`severity_rank`] numbers, which is how a sweep counting by
+/// rank names the one it settled on.
+const SEVERITY_BY_RANK: [DiagnosticSeverity; 4] = [
+    DiagnosticSeverity::ERROR,
+    DiagnosticSeverity::WARNING,
+    DiagnosticSeverity::INFORMATION,
+    DiagnosticSeverity::HINT,
+];
 
 #[cfg(test)]
 mod tests {
@@ -829,5 +1010,44 @@ mod tests {
             [(0, 15, 20, 2)],
             "and still over that word, a line further down",
         );
+    }
+
+    /// Overlapping spans of mixed severity, so the sweep has to keep the worst
+    /// one inside the overlap and hand each row back to the one still open once
+    /// the other closes. The gaps between them answer nothing.
+    #[test]
+    fn row_severity_keeps_the_worst_of_overlapping_spans() {
+        let span = |start_line, end_line, severity| super::ResolvedDiag {
+            start: 0,
+            end: 0,
+            severity,
+            unnecessary: false,
+            start_line,
+            end_line,
+            index: 0,
+        };
+        let severity = super::row_severity_from_spans(&[
+            span(2, 8, DiagnosticSeverity::WARNING),
+            span(5, 6, DiagnosticSeverity::ERROR),
+            span(12, 12, DiagnosticSeverity::HINT),
+        ]);
+
+        let at: Vec<Option<DiagnosticSeverity>> = (0..14).map(|row| severity.at(row)).collect();
+        let w = Some(DiagnosticSeverity::WARNING);
+        let e = Some(DiagnosticSeverity::ERROR);
+        let h = Some(DiagnosticSeverity::HINT);
+        assert_eq!(
+            at,
+            vec![None, None, w, w, w, e, e, w, w, None, None, None, h, None],
+            "the error wins rows 5 and 6, the warning holds either side of it",
+        );
+
+        assert_eq!(
+            severity.rows_in(4..8),
+            vec![4, 5, 6, 7],
+            "the run spells back out to the rows asked about, clipped to them",
+        );
+        assert_eq!(severity.rows_in(9..12), Vec::<u32>::new(), "a gap has none");
+        assert!(super::row_severity_from_spans(&[]).is_empty());
     }
 }

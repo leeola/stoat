@@ -2419,7 +2419,7 @@ mod tests {
     fn a_popup_stores_the_width_measuring_its_lines_would_find() {
         use crate::{
             editor_state::EditorId,
-            render::{hover, hover::HoverPopup},
+            lsp::hover::{self, HoverPopup},
         };
 
         let span = |text: &str| (text.to_string(), Style::default());

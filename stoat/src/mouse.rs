@@ -16,6 +16,7 @@ use crate::{
     },
     buffer::BufferId,
     commit_preview,
+    conflict_session::ConflictHover,
     diff_changes::{self, DiffChangesId, DiffChangesState},
     display_map::DisplaySnapshot,
     editor_state::{EditorId, EditorState, ScrollGlide},
@@ -38,11 +39,7 @@ use crate::{
     },
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    render::{
-        commit_picker::MIN_LIST_ROWS,
-        conflict_view::{ConflictHover, ConflictTarget},
-        TypeScale,
-    },
+    render::{commit_picker::MIN_LIST_ROWS, conflict_view::ConflictTarget, TypeScale},
     run::{CmdId, GridSelection},
     term_session::TermId,
     theme::TypeRole,
@@ -1442,7 +1439,7 @@ fn handle_hover_selection_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<
                 stoat.theme.type_scale(TypeRole::Ui),
             );
             if let Some(popup) = stoat.pending_hover.as_mut() {
-                popup.selection = Some(crate::render::hover::HoverSelection {
+                popup.selection = Some(crate::lsp::hover::HoverSelection {
                     anchor: pos,
                     head: pos,
                     dragging: true,
@@ -1480,7 +1477,7 @@ fn handle_hover_selection_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<
             {
                 sel.dragging = false;
             }
-            let text = crate::render::hover::hover_selected_text(stoat.pending_hover.as_ref()?);
+            let text = crate::lsp::hover::hover_selected_text(stoat.pending_hover.as_ref()?);
             if text.is_empty() {
                 if let Some(popup) = stoat.pending_hover.as_mut() {
                     popup.selection = None;

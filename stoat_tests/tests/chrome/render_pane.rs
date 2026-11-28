@@ -11,6 +11,7 @@ use stoat::{
     app::{focused_editor_mut, MessageKind},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     blame, buffer_lifecycle, commit_picker,
+    conflict_session::ConflictLayout,
     diff_map::{DiffMap, MarkKind},
     editor_state::EditorState,
     host::{git::FileKind, LspNotification},
@@ -18,7 +19,6 @@ use stoat::{
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     rebase::RebaseState,
     render::{
-        conflict_view::ConflictLayout,
         diff_changes,
         pane::{focused_staged_label, muted_tint, name_segments, repo_segments},
         TypeScale,

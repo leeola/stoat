@@ -69,13 +69,14 @@ use crate::{
     diff_changes::{DiffChangesId, DiffChangesState},
     editor_state::{EditorId, EditorState},
     host::git::HunkTallies,
+    key_hints,
     keymap::KeymapState,
     keymap_state::{
         active_modal, binding_display_desc, cursor_token, focus_flags, focused_pane_pinned,
         only_enters_primary_mode, pane_predicate, ActiveModal, AppFlags, Flags, FocusFlags,
         StoatKeymapState, PRIMARY_MODES,
     },
-    lsp::{progress::LspProgressMap, registry::LspRegistry},
+    lsp::status_servers::StatusServer,
     minimap::{diff_view::DiffViewStrip, emit, EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID},
     pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
     pending_chord::{
@@ -304,78 +305,6 @@ impl MinimapChrome<'_> {
                 .get(&(self.workspace, editor.buffer_id))
                 .map(|content| (content.content_id(), content.held_rail_id())),
         }
-    }
-}
-
-/// One language server as the status bar shows it.
-pub struct StatusServer {
-    /// The abbreviation the server status popout paints, from
-    /// [`pane::lsp_short_name`].
-    pub(crate) short: String,
-    /// The server's own name, which the status bar paints and the busy lookup
-    /// is keyed by.
-    pub(crate) name: String,
-    /// Whether the server has work-done progress in flight, which drives the
-    /// badge's spinner glyph.
-    pub(crate) busy: bool,
-}
-
-/// The status bar's server list for the focused buffer, held across frames.
-///
-/// Deriving it costs a string for the language, a vector of server names, and
-/// three allocations per server for the abbreviation, none of which moves unless
-/// the focus or the registry's server set does. Only [`StatusServer::busy`]
-/// changes per frame, and that is a map lookup.
-#[derive(Default)]
-pub(crate) struct LspServerList {
-    /// Focused buffer the names were derived for, `None` when the focused pane
-    /// holds no editor.
-    buffer: Option<BufferId>,
-    /// [`LspRegistry::generation`] the names were derived at.
-    generation: u64,
-    servers: Vec<StatusServer>,
-}
-
-impl LspServerList {
-    /// Bring the list up to date for `buffer` and hand back what the bar paints.
-    ///
-    /// Rebuilds the names only when the focus or the server set has moved since
-    /// the last call, then refreshes every busy flag, which is the only part a
-    /// steady frame can change.
-    fn refresh(
-        &mut self,
-        buffer: Option<BufferId>,
-        buffers: &BufferRegistry,
-        registry: &LspRegistry,
-        progress: &LspProgressMap,
-    ) -> &[StatusServer] {
-        let generation = registry.generation();
-        if self.buffer != buffer || self.generation != generation {
-            self.buffer = buffer;
-            self.generation = generation;
-            self.servers.clear();
-
-            let language =
-                buffer.and_then(|buffer| crate::lsp::session::lsp_language_name(buffers, buffer));
-            if let Some(language) = language {
-                self.servers
-                    .extend(
-                        registry
-                            .names_for_language(&language)
-                            .into_iter()
-                            .map(|name| StatusServer {
-                                short: pane::lsp_short_name(&name),
-                                name,
-                                busy: false,
-                            }),
-                    );
-            }
-        }
-
-        for server in &mut self.servers {
-            server.busy = progress.server_busy(&server.name);
-        }
-        &self.servers
     }
 }
 
@@ -2733,8 +2662,8 @@ pub(crate) fn frame(
             // An armed chord takes either footer key as its char, and the toggle
             // hides no box that shows on its own.
             let footer_keys = match (chord.is_some(), auto_shown) {
-                (true, _) => hints::FooterKeys::default(),
-                (false, true) => hints::FooterKeys {
+                (true, _) => key_hints::FooterKeys::default(),
+                (false, true) => key_hints::FooterKeys {
                     hide: None,
                     ..hints_footer_keys(&stoat.keymap, &state, mode)
                 },
@@ -2744,7 +2673,7 @@ pub(crate) fn frame(
                 Some(chord) => hints::chord_rows(chord),
                 None => hint_rows(&stoat.keymap, &state, mode, screen, own_box, pane),
             };
-            stoat.hints_cache = Some(hints::HintsCache::new(key, rows, footer_keys));
+            stoat.hints_cache = Some(key_hints::HintsCache::new(key, rows, footer_keys));
         }
 
         let conflict_footer = conflict_position
@@ -2833,7 +2762,7 @@ fn hint_rows(
     screen: Option<&str>,
     own_box: Option<&str>,
     pane: Option<&str>,
-) -> Vec<hints::HintRow> {
+) -> Vec<key_hints::HintRow> {
     let (raw, chord) = if let Some(view) = screen.filter(|_| own_box.is_some()) {
         (keymap.scoped_bindings(state, "view", view), false)
     } else if let Some(kind @ ("terminal" | "agent")) = pane.filter(|_| mode == "normal") {
@@ -2930,7 +2859,7 @@ fn hints_footer_keys(
     keymap: &crate::keymap::Keymap,
     state: &dyn KeymapState,
     mode: &str,
-) -> hints::FooterKeys {
+) -> key_hints::FooterKeys {
     let help = match PRIMARY_MODES.contains(&mode) {
         true => keymap.key_for_action(
             &StoatKeymapState::with_flags("normal", Flags::default()),
@@ -2938,7 +2867,7 @@ fn hints_footer_keys(
         ),
         false => keymap.key_for_action(state, "OpenHelp"),
     };
-    hints::FooterKeys {
+    key_hints::FooterKeys {
         hide: keymap.key_for_action(state, "ToggleKeyHints"),
         help,
     }
@@ -3206,7 +3135,7 @@ pub fn pending_chord_hints(stoat: &Stoat) -> Option<ChordHints> {
 /// as text in its query or as a binding of its own.
 #[allow(clippy::too_many_arguments)]
 fn cached_modal_hints(
-    cache: &mut Option<hints::HintsCache>,
+    cache: &mut Option<key_hints::HintsCache>,
     keymap: &crate::keymap::Keymap,
     mode: &str,
     modal: &'static str,
@@ -3248,14 +3177,14 @@ fn cached_modal_hints(
                 )
             })
             .collect();
-        let footer_keys = hints::FooterKeys {
+        let footer_keys = key_hints::FooterKeys {
             hide: match on_request {
                 true => keymap.key_for_action(&state, "ToggleKeyHints"),
                 false => None,
             },
             help: None,
         };
-        *cache = Some(hints::HintsCache::new(
+        *cache = Some(key_hints::HintsCache::new(
             key,
             hints::group_by_action(&bindings),
             footer_keys,

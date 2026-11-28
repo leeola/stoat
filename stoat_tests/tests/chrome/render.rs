@@ -361,9 +361,10 @@ mod modal_dim_tests {
 mod dispatch_tests {
     use stoat::{
         action_handlers::dispatch,
+        key_hints::FooterKeys,
         keymap_state::{modal_predicate, Flags, FocusFlags},
         location_picker::LocationEntry,
-        render::{hints::FooterKeys, hints_cache_key},
+        render::hints_cache_key,
     };
     use stoat_action::Action;
 
@@ -513,9 +514,9 @@ mod lsp_filter_tests {
     use std::{path::Path, sync::Arc};
     use stoat::{
         app::UpdateEffect,
+        key_hints::FooterKeys,
         lsp::LspSymbolKind,
         pending_chord::{TextobjectMode, REGISTER_HINTS},
-        render::hints::FooterKeys,
         test_harness::{keys, TestHarness},
         EventLoop,
     };

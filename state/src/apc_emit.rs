@@ -15,12 +15,13 @@ use crate::{
     app::{modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat},
     buffer_registry::BufferRegistry,
     commit_list::Preview,
-    diagnostic_spans::{self, ResolvedDiag},
+    diagnostic_spans::{self, EolCursor, ResolvedDiag},
     diff_changes::{self, DiffChangesId, DiffChangesState},
     display_map::{highlights::HighlightEndpoints, DisplayPoint, DisplaySnapshot, PaintVersion},
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
     input_view::InputView,
+    lsp::hover::HoverFrame,
     minimap::{
         density, diff_view::diff_view_window, emit::minimap_view_window, rail_strip_id,
         LINES_PER_CELL,
@@ -29,8 +30,6 @@ use crate::{
     pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage, WindowPage},
     render::{
         diff_changes::{merge_note, PagePaint},
-        editor::EolCursor,
-        hover::HoverFrame,
         pixel_rows::RowMetrics,
         review::DiffDials,
         undercurl::UndercurlBatch,

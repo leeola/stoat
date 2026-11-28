@@ -17,6 +17,7 @@ pub(crate) mod servers;
 pub mod session;
 pub mod signature_help;
 pub mod stamp;
+pub mod status_servers;
 pub mod stcfg;
 pub mod sync;
 pub mod util;

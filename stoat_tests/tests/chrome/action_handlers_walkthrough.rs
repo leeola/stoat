@@ -18,7 +18,7 @@ use stoat::{
     host::FakeFs,
     keymap::{KeymapState, StateValue},
     keymap_state::StoatKeymapState,
-    render::hover::HoverFrame,
+    lsp::hover::HoverFrame,
     review_walk::ReturnRef,
     test_harness::{draw_type_at_full_cell, TestHarness},
     walkthrough::{Location, Point, Range, Walkthrough},

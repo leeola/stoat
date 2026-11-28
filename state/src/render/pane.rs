@@ -3,19 +3,19 @@ use crate::{
     blame::{self, LineBlame},
     buffer::BufferId,
     buffer_registry::{BufferRegistry, ReadOnly},
-    conflict_session::{ConflictLabels, ConflictPosition},
+    conflict_session::{ConflictLabels, ConflictLayout, ConflictPosition},
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats},
     diff_map::MarkKind,
     display_map::FoldScope,
-    editor_state::{EditorId, EditorState},
+    editor_state::{EditorId, EditorState, StatusSceneCache},
     host::git::FileKind,
     jobs::{self, TraySpan},
+    lsp::status_servers::lsp_short_name,
     minimap::{rail_strip_id, RAIL_MAX_COLUMNS},
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     render::{
         blame::{BlameLines, BlamePaint},
         chrome, commits,
-        conflict_view::ConflictLayout,
         diff_changes::{self, MergeNote},
         editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
         job_tray,
@@ -1506,25 +1506,6 @@ pub(crate) fn paint_pane_status_cells(cells: &PaneStatusCells, area: Rect, buf: 
         }
     }
     paint_runs_fallback(buf, &cells.runs);
-}
-
-/// The APC frame a status bar last emitted, held so an unchanged repaint
-/// splices it instead of encoding it again.
-///
-/// The bar is re-encoded every frame and then discarded unchanged by the
-/// scene's own flush comparison, so a pane that repaints for a reason the bar
-/// does not share pays a text run per segment for nothing.
-///
-/// `key` is `None` while nothing is recorded, which covers a bar that has only
-/// ever taken the cell fallback. A frame is recorded only under a live scene,
-/// since a dead one drops the appends and records nothing.
-///
-/// Only the editor pane's bar has somewhere to keep one. The overlay bar and
-/// the tab bar are drawn from state no editor owns, so they encode every frame.
-#[derive(Default)]
-pub struct StatusSceneCache {
-    key: Option<u64>,
-    bytes: Vec<u8>,
 }
 
 /// Render the built status runs as rich APC components inside stoatty, or into
@@ -3900,28 +3881,6 @@ fn lsp_progress_label(entry: &crate::lsp::progress::LspProgressEntry) -> String 
     format!(" {body} ")
 }
 
-/// A short uppercase abbreviation of an LSP server name for its status-bar badge.
-///
-/// A multi-token name takes the initial of each token ("rust-analyzer" -> "RA");
-/// a single token takes its first two characters ("pyright" -> "PY"). Clamped to
-/// three characters so a long name still reads as a compact fixture.
-pub(crate) fn lsp_short_name(name: &str) -> String {
-    let tokens: Vec<&str> = name.split(['-', '_']).filter(|t| !t.is_empty()).collect();
-    let letters: String = if tokens.len() > 1 {
-        tokens
-            .iter()
-            .filter_map(|token| token.chars().next())
-            .collect()
-    } else {
-        name.chars().take(2).collect()
-    };
-    letters
-        .chars()
-        .take(3)
-        .collect::<String>()
-        .to_ascii_uppercase()
-}
-
 fn paint_segment(
     buf: &mut Buffer,
     y: u16,
@@ -4357,15 +4316,6 @@ mod tests {
                 [red, red, red],
             ],
         );
-    }
-
-    #[test]
-    fn lsp_short_name_abbreviates_server_names() {
-        use super::lsp_short_name;
-        assert_eq!(lsp_short_name("rust-analyzer"), "RA");
-        assert_eq!(lsp_short_name("pyright"), "PY");
-        assert_eq!(lsp_short_name("typescript-language-server"), "TLS");
-        assert_eq!(lsp_short_name("gopls"), "GO");
     }
 
     /// The text the staged label's segments read, styles left out, for a repo

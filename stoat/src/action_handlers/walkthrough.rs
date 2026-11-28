@@ -11,10 +11,8 @@ use crate::{
     editor_state::EditorState,
     file_content::read_string_via_host,
     host::CommitInfo,
-    render::{
-        hover::{HoverFrame, HoverPopup},
-        walkthrough::EXIT_MS,
-    },
+    lsp::hover::{HoverFrame, HoverPopup},
+    render::walkthrough::EXIT_MS,
     review_walk::{WalkOrigin, WalkSpan},
     walkthrough::{
         self, frame_lines,

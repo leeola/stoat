@@ -11,9 +11,9 @@
 //! scene components, and the layout paints only under a live scene. Without one
 //! the view keeps the cell layout of [`super::render_conflict_view`].
 
-use super::{ConflictHover, GridPaint, BAND_TINT};
+use super::{GridPaint, BAND_TINT};
 use crate::{
-    conflict_session::{ConflictDerived, ConflictLabels, ConflictPosition},
+    conflict_session::{ConflictDerived, ConflictHover, ConflictLabels, ConflictPosition},
     diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{CachedHighlightEndpoints, DisplaySnapshot},
     merge_view::{AlignRow, ChunkState, MergeDoc, MergeRow, Side},

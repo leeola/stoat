@@ -59,6 +59,7 @@ pub mod job_list;
 pub mod jobs;
 pub mod jumplist;
 pub mod jumplist_picker;
+pub mod key_hints;
 pub mod keymap_state;
 pub mod location_picker;
 pub mod lsp;

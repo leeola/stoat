@@ -9,11 +9,13 @@ use std::{
 use stoat::{
     action_handlers,
     app::{UpdateEffect, PREVIEW_WHEEL_ROWS, WHEEL_BINDING_COOLDOWN},
+    conflict_session::{ConflictHover, ConflictLayout},
     diff_changes,
     diff_changes::DiffChangesState,
     editor_state::{EditorId, EditorState},
     host::NoopLsp,
     keymap_state::active_modal,
+    lsp::hover::HoverPopup,
     merge_view::Side,
     minimap::MinimapDrag,
     modal_surfaces::boxed_modal_surfaces,
@@ -23,10 +25,6 @@ use stoat::{
     },
     pane::{FocusTarget, View},
     rebase::RebasePause,
-    render::{
-        conflict_view::{ConflictHover, ConflictLayout},
-        hover::HoverPopup,
-    },
     review_walk::{ReturnRef, ReviewWalk},
     run::CmdId,
     test_fixture::{mouse_event, open_scratch_file},
@@ -226,7 +224,7 @@ fn mouse_above_focused_pane_saturates_to_zero() {
 #[test]
 fn hover_popup_overflows_across_a_vertical_split() {
     use ratatui::style::Style;
-    use stoat::{render::hover::HoverPopup, test_harness::TestHarness};
+    use stoat::{lsp::hover::HoverPopup, test_harness::TestHarness};
 
     let mut h = TestHarness::with_size(80, 24);
     let root = PathBuf::from("/hover");
@@ -321,7 +319,7 @@ fn closing_a_mouse_focused_pane_leaves_focus_readers_panic_free() {
 #[test]
 fn hover_popup_overflows_into_the_pane_below() {
     use ratatui::style::Style;
-    use stoat::{render::hover::HoverPopup, test_harness::TestHarness};
+    use stoat::{lsp::hover::HoverPopup, test_harness::TestHarness};
 
     let mut h = TestHarness::with_size(40, 24);
     let root = PathBuf::from("/hover");
@@ -1162,7 +1160,7 @@ fn a_press_where_a_covered_divider_was_arms_no_drag() {
 #[test]
 fn mouse_focus_change_closes_the_hover_popup() {
     use ratatui::style::Style;
-    use stoat::render::hover::HoverPopup;
+    use stoat::lsp::hover::HoverPopup;
 
     let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();

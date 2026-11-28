@@ -12,8 +12,9 @@ use stoat::{
     cursor_motion, debounce, diff_changes,
     editor_state::{EditorId, ScrollGlide},
     editor_view,
+    lsp::hover::HoverFrame,
     pane::{Placement, View},
-    render::{hover::HoverFrame, TypeScale},
+    render::TypeScale,
     term_session::TermId,
     test_fixture::fake_term_session,
     workspace::{diff, Workspace},
@@ -301,7 +302,7 @@ fn emit_smooth_scroll_retires_pools_in_overlay_mode() {
 #[test]
 fn emit_smooth_scroll_pools_the_hover_and_retires_it_on_close() {
     use ratatui::style::Style;
-    use stoat::render::hover::HoverPopup;
+    use stoat::lsp::hover::HoverPopup;
     use stoatty_protocol::command::Command;
 
     let mut h = stoat::test_harness::TestHarness::default();
@@ -347,7 +348,7 @@ fn emit_smooth_scroll_pools_the_hover_and_retires_it_on_close() {
 #[test]
 fn a_live_hover_selection_retires_the_pool() {
     use ratatui::style::Style;
-    use stoat::render::hover::{HoverPopup, HoverSelection};
+    use stoat::lsp::hover::{HoverPopup, HoverSelection};
     use stoatty_protocol::command::Command;
 
     let mut h = stoat::test_harness::TestHarness::default();
@@ -403,7 +404,7 @@ fn hover_harness() -> (
     EditorId,
 ) {
     use ratatui::style::Style;
-    use stoat::render::hover::HoverPopup;
+    use stoat::lsp::hover::HoverPopup;
 
     let mut h = stoat::test_harness::TestHarness::default();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -532,7 +533,7 @@ fn a_sketch_card_pools_its_body_without_riding_the_pane() {
 #[test]
 fn a_hover_overflowing_its_pane_ships_no_anchor() {
     use ratatui::style::Style;
-    use stoat::render::hover::HoverPopup;
+    use stoat::lsp::hover::HoverPopup;
     use stoatty_protocol::command::Command;
 
     let (mut h, mut rx, _) = hover_harness();

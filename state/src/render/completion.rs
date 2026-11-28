@@ -1,6 +1,9 @@
 use crate::{
     app::Stoat,
-    completion::{CompletionItem, CompletionItemKind, CompletionPopup},
+    completion::{
+        CompletionItem, CompletionItemKind, CompletionLayout, CompletionLayoutMemo,
+        CompletionPopup, LayoutKey,
+    },
     fuzzy,
     pane::{FocusTarget, View},
     render::{
@@ -37,62 +40,6 @@ const FOOTER_ROWS: u16 = 2;
 
 /// The corner radius of the live popup's selected row, in logical pixels.
 const SELECTED_ROW_RADIUS: u8 = 4;
-
-/// The on-screen rectangles of the completion popup, derived from `stoat` by
-/// [`completion_popup_layout`], plus the scroll offset of the first visible row.
-///
-/// The popup is cursor-anchored, so the rects move with the cursor each frame.
-/// Shared by the renderer and the smooth-scroll emit so the pooled list region
-/// matches the painted one exactly.
-pub struct CompletionLayout {
-    /// The bordered popup rect.
-    pub popup_area: Rect,
-    /// The scrolling row region inside the border, which is also the pool
-    /// region. It leaves out the footer's hairline and detail rows when a
-    /// detail shows.
-    pub inner: Rect,
-    /// Index of the first visible item, the list's scroll offset.
-    pub(crate) viewport_top: usize,
-    /// The detail and documentation line of the selected row, painted on the
-    /// footer row under the hairline below [`Self::inner`].
-    ///
-    /// `None` when no row is selected, when the selected row has neither, or
-    /// when the box leaves no list row above the footer.
-    pub detail: Option<String>,
-}
-
-/// What a computed completion geometry is only valid for.
-///
-/// The frame tick carries the cursor and the pane rects, which move once a
-/// frame at most. The rest is the popup itself, because a caller that changes
-/// the popup and emits again without a repaint asks for geometry the paint
-/// never produced, and the tick alone hands it the previous answer.
-///
-/// The labels are not hashed. A re-query is what replaces them, and it bumps
-/// the generation.
-#[derive(PartialEq)]
-struct LayoutKey {
-    tick: u64,
-    generation: u64,
-    /// The popup's own geometry inputs, or `None` when no popup is open.
-    popup: Option<(usize, Option<usize>, Range<usize>, usize)>,
-}
-
-/// One frame's completion geometry, so the frame's two consumers compute it
-/// once between them.
-///
-/// The paint and the pool emit both need the same rects, and both run inside a
-/// single Redraw. Producing them locks the focused buffer for the match prefix
-/// and measures every visible label, which is what makes computing them twice
-/// worth avoiding.
-///
-/// `layout` is `None` when no popup shows that frame. That answer is kept
-/// rather than treated as an empty memo, since establishing it costs the second
-/// consumer the same work all over again.
-pub(crate) struct CompletionLayoutMemo {
-    key: LayoutKey,
-    pub(crate) layout: Option<(String, CompletionLayout)>,
-}
 
 /// This frame's completion geometry, computed here or handed back from the memo
 /// the frame's other consumer parked.

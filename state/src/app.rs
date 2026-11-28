@@ -16,7 +16,7 @@ use crate::{
     },
     command_palette::CommandPalette,
     commit_preview::CommitPreview,
-    conflict_session::PendingConflictFile,
+    conflict_session::{ConflictHover, PendingConflictFile},
     cursor_motion, debounce,
     diff_changes::{REVEAL_FADE, REVEAL_HOLD},
     display_map::syntax_theme::{self, SyntaxStyles},
@@ -52,7 +52,7 @@ use crate::{
     rebase::RebasePause,
     register,
     register::MacroRecording,
-    render::{conflict_view::ConflictHover, pane_cache::PaneCacheEntry, Hold},
+    render::{pane_cache::PaneCacheEntry, Hold},
     review_walk::{ReviewWalk, WalkOrigin},
     run::{CmdId, PtyNotification, RunId},
     sanitize,
@@ -1522,7 +1522,7 @@ pub struct Stoat {
     pub screen_hints_hidden: bool,
     /// Grouped hint rows cached for the current keymap-state hash, letting an
     /// unchanged frame skip the full keybinding walk and regrouping.
-    pub hints_cache: Option<crate::render::hints::HintsCache>,
+    pub hints_cache: Option<crate::key_hints::HintsCache>,
     /// Whether LSP inlay hints are requested and rendered for the focused
     /// editor. Toggled by `ToggleInlayHints`, off by default. Not persisted.
     pub inlay_hints_enabled: bool,
@@ -1587,7 +1587,7 @@ pub struct Stoat {
     /// paint and the pool emit compute it once between them. Stamped with the
     /// [`Self::render_tick`] it was built for, which is what makes a memo left
     /// by an earlier frame recognizable. Transient render state, not persisted.
-    pub(crate) completion_layout: Option<crate::render::completion::CompletionLayoutMemo>,
+    pub(crate) completion_layout: Option<crate::completion::CompletionLayoutMemo>,
     /// Transient one-line message painted in a reserved bottom row,
     /// such as a failed-save error. Set through [`Self::set_status`],
     /// which stamps [`Self::pending_message_deadline`]. The message
@@ -2258,7 +2258,7 @@ pub struct Stoat {
     /// The status bar's server list for the focused buffer, held across frames
     /// so a steady frame refreshes the busy flags rather than re-deriving the
     /// names. Transient render state, not persisted.
-    pub(crate) lsp_server_list: crate::render::LspServerList,
+    pub(crate) lsp_server_list: crate::lsp::status_servers::LspServerList,
     /// Freshest `window/showMessage` text from the language server,
     /// shown in the status line until the next key press. Set by
     /// [`Self::drain_lsp_notifications`] and cleared at the top of
@@ -2294,7 +2294,7 @@ pub struct Stoat {
     ///
     /// The mouse follows the same rule. A press outside the popup's rect closes
     /// it and then falls through, so the click still lands where it was aimed.
-    pub pending_hover: Option<crate::render::hover::HoverPopup>,
+    pub pending_hover: Option<crate::lsp::hover::HoverPopup>,
 
     /// The commit card of the cursor line in a blamed pane, opened by `K`.
     ///
@@ -3145,7 +3145,7 @@ impl Stoat {
                 crate::workspace::diff::BaseHighlightMemo::default(),
             )),
             lsp_progress: crate::lsp::progress::LspProgressMap::new(),
-            lsp_server_list: crate::render::LspServerList::default(),
+            lsp_server_list: crate::lsp::status_servers::LspServerList::default(),
             lsp_message: None,
             pending_lsp_jump: LabeledPending::default(),
             pending_hover_request: Pending::default(),
@@ -8076,7 +8076,7 @@ mod tests {
 
     #[test]
     fn hover_hit_test_inverts_the_stoatty_scale() {
-        use crate::render::hover::HoverPopup;
+        use crate::lsp::hover::HoverPopup;
         use ratatui::style::Style;
 
         let mut popup = HoverPopup::new(

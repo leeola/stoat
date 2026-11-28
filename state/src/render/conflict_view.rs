@@ -1,5 +1,5 @@
 use crate::{
-    conflict_session::{ConflictDerived, ConflictFrame},
+    conflict_session::{ConflictDerived, ConflictFrame, ConflictHover, ConflictLayout},
     display_map::{CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot},
     editor_state::EditorState,
     editor_view,
@@ -52,27 +52,6 @@ pub struct GridPaint<'a> {
     pub hover: Option<ConflictHover>,
 }
 
-/// Where the MergeGrid's columns, rows, and chips fell in the frame that
-/// painted it, in the frame's absolute cells.
-///
-/// The paint records it on the editor, so a reader outside the painter places
-/// itself against the columns the frame drew rather than laying out columns
-/// of its own. The status row splits its runs at the merged column's edges,
-/// and a press finds the chip or the pick button under it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConflictLayout {
-    pub ours: Range<u16>,
-    pub merged: Range<u16>,
-    pub theirs: Range<u16>,
-    /// The rows under the header, across all three columns.
-    pub body: Rect,
-    /// The cells of each chunk's chip on screen, with the chunk it names.
-    pub chips: Vec<(Rect, usize)>,
-    /// The cells of each pick button of the open chip menu, with the pick it
-    /// takes.
-    pub buttons: Vec<(Rect, ActionKind)>,
-}
-
 /// What a press on the conflict view's MergeGrid lands on, as
 /// [`conflict_target`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,17 +68,6 @@ pub enum ConflictTarget {
         /// row of the chunk's band past that side's lines.
         merge_row: Option<usize>,
     },
-}
-
-/// The open chunk's side the pointer rests over, which the MergeGrid rings and
-/// names the pick of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ConflictHover {
-    pub chunk: usize,
-    pub side: Side,
-    /// The merge row of the one line an Alt press takes, set while Alt is
-    /// held. `None` rings the whole side, which a plain press takes.
-    pub merge_row: Option<usize>,
 }
 
 /// Column geometry for the conflict view's cell layout, the one a terminal with

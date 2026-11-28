@@ -40,10 +40,8 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::{
-            editor::{render_editor_with_overlay, RowSeverity},
-            serialize_buffer,
-        },
+        diagnostic_spans::RowSeverity,
+        render::{editor::render_editor_with_overlay, serialize_buffer},
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
         LineNumbers,
@@ -190,7 +188,8 @@ fn a_numberless_page_keeps_the_severity_column() {
 #[test]
 fn a_numberless_page_bars_its_diagnostic_rows() {
     use stoat::{
-        render::editor::{ResolvedChrome, RowSeverity},
+        diagnostic_spans::RowSeverity,
+        render::editor::ResolvedChrome,
         smooth_scroll::{render_page_from_snapshot, PageDiagnostics},
         term_screen::TermScreen,
         theme::scope,
@@ -341,7 +340,7 @@ fn a_blamed_page_moves_its_text_past_the_blame_column() {
 /// cells nothing reads, and carries the column's surface on each row.
 #[test]
 fn a_blamed_numberless_decorations_refill_carries_the_surface() {
-    use stoat::{render::editor::RowSeverity, smooth_scroll::render_page_decorations};
+    use stoat::{diagnostic_spans::RowSeverity, smooth_scroll::render_page_decorations};
     use stoatty_protocol::command::decode_stream;
 
     let (snapshot, numbered, fallback) = rich_gutter_page();
@@ -388,9 +387,10 @@ fn a_blamed_page_draws_the_column_the_live_paint_draws() {
     use std::path::Path;
     use stoat::{
         app,
+        diagnostic_spans::RowSeverity,
         render::{
             blame::{BlameLines, BlamePaint},
-            editor::{render_editor_with_overlay, ResolvedChrome, RowSeverity},
+            editor::{render_editor_with_overlay, ResolvedChrome},
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot},
         test_harness::TestHarness,
@@ -714,10 +714,8 @@ fn pooled_page_places_wide_chars_like_the_live_grid() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::{
-            editor::{render_editor_with_overlay, RowSeverity},
-            serialize_buffer,
-        },
+        diagnostic_spans::RowSeverity,
+        render::{editor::render_editor_with_overlay, serialize_buffer},
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
         LineNumbers,
@@ -810,10 +808,8 @@ fn a_pooled_page_clips_an_over_wide_line_like_the_live_grid() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::{
-            editor::{render_editor_with_overlay, RowSeverity},
-            serialize_buffer,
-        },
+        diagnostic_spans::RowSeverity,
+        render::{editor::render_editor_with_overlay, serialize_buffer},
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
         LineNumbers,
@@ -916,7 +912,8 @@ fn a_dimmed_page_is_the_undimmed_page_with_the_cell_blend() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::{editor::RowSeverity, pane::dim_pane_content},
+        diagnostic_spans::RowSeverity,
+        render::pane::dim_pane_content,
         smooth_scroll::{dim_page, render_page_from_snapshot, PageGutter},
         theme::scope,
         theme_colors::style_rgb,
@@ -1000,7 +997,8 @@ fn a_lit_page_is_the_dimmed_page_with_the_annotation_recolored() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::{editor::RowSeverity, walkthrough::Spotlight},
+        diagnostic_spans::RowSeverity,
+        render::walkthrough::Spotlight,
         smooth_scroll::{light_page_range, render_page_from_snapshot, PageGutter},
         theme::scope,
     };
@@ -1161,7 +1159,7 @@ fn pooled_page_paints_relative_numbers() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::editor::RowSeverity,
+        diagnostic_spans::RowSeverity,
         smooth_scroll::{paint_page_gutter, PageGutter},
         theme::Theme,
     };
@@ -1251,8 +1249,8 @@ fn a_shared_endpoint_set_paints_each_page_as_its_own_would() {
         action_handlers::dispatch,
         app,
         buffer::BufferId,
+        diagnostic_spans::RowSeverity,
         display_map::highlights::{HighlightStyle, HighlightStyleInterner, SemanticTokenHighlight},
-        render::editor::RowSeverity,
         smooth_scroll::{page_top_row, render_page_fill, PageGutter},
         theme::{scope, Theme},
     };
@@ -1350,7 +1348,7 @@ fn render_page_fill_wraps_the_page_in_fill_frames() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::editor::RowSeverity,
+        diagnostic_spans::RowSeverity,
         smooth_scroll::{render_page_fill, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
     };
@@ -1481,10 +1479,8 @@ fn a_rich_page_gutter_writes_no_cell() {
 fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::dispatch,
-        app,
-        render::editor::{resolve_rich_gutter, RowSeverity},
-        theme::scope,
+        action_handlers::dispatch, app, diagnostic_spans::RowSeverity,
+        render::editor::resolve_rich_gutter, theme::scope,
     };
     use stoat_action::OpenFile;
 
@@ -1522,7 +1518,8 @@ fn a_decorations_batch_carries_the_components_a_whole_fill_lays_over_its_cells()
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::editor::{resolve_rich_gutter, RowSeverity},
+        diagnostic_spans::RowSeverity,
+        render::editor::resolve_rich_gutter,
         smooth_scroll::{render_page_decorations, render_page_fill, PageGutter},
         theme::scope,
     };
@@ -1604,9 +1601,10 @@ fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
     use stoat::{
         action_handlers::dispatch,
         app,
+        diagnostic_spans::RowSeverity,
         diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
         minimap::color_to_rgb,
-        render::editor::{resolve_rich_gutter, RowSeverity},
+        render::editor::resolve_rich_gutter,
         smooth_scroll::{render_page_decorations, PageGutter},
         theme::scope,
     };
@@ -1726,7 +1724,8 @@ fn a_page_draws_its_cursor_line_as_one_bar() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::editor::{resolve_rich_gutter, RowSeverity},
+        diagnostic_spans::RowSeverity,
+        render::editor::resolve_rich_gutter,
         smooth_scroll::{render_page_decorations, PageGutter},
         theme::scope,
     };
@@ -1796,11 +1795,8 @@ fn a_pooled_page_marks_a_diagnostic_with_an_icon_or_a_dot() {
     use lsp_types::DiagnosticSeverity;
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::dispatch,
-        app,
-        render::editor::{resolve_rich_gutter, RowSeverity},
-        smooth_scroll::render_page_decorations,
-        theme::scope,
+        action_handlers::dispatch, app, diagnostic_spans::RowSeverity,
+        render::editor::resolve_rich_gutter, smooth_scroll::render_page_decorations, theme::scope,
     };
     use stoat_action::OpenFile;
     use stoatty_protocol::command::decode_stream;
@@ -1874,8 +1870,9 @@ fn a_preview_page_numbers_its_lines_as_the_live_preview_does() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
+        diagnostic_spans::RowSeverity,
         render::{
-            editor::{ResolvedChrome, RowSeverity},
+            editor::ResolvedChrome,
             picker::{paint_preview_numbers, render_picker_preview, NumberColumn},
             serialize_buffer,
         },
@@ -2032,9 +2029,10 @@ fn a_page_marks_the_target_row_as_the_live_paint_does() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
+        diagnostic_spans::RowSeverity,
         picker::PreviewSource,
         render::{
-            editor::{ResolvedChrome, RowSeverity},
+            editor::ResolvedChrome,
             picker::{render_picker_preview, NumberColumn},
             serialize_buffer,
         },

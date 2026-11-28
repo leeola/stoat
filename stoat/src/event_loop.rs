@@ -1443,7 +1443,7 @@ impl EventLoop for Stoat {
                 let text = self
                     .pending_hover
                     .as_ref()
-                    .map(crate::render::hover::hover_selected_text)
+                    .map(crate::lsp::hover::hover_selected_text)
                     .unwrap_or_default();
                 if !text.is_empty() {
                     let fragments = text.split('\n').map(String::from).collect();

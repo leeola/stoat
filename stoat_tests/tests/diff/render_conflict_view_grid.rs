@@ -7,10 +7,11 @@ use std::{path::PathBuf, sync::Arc};
 use stoat::{
     action_handlers::{conflict_view, dispatch},
     app::focused_editor_mut,
+    conflict_session::ConflictHover,
     merge_view::Side,
     render::conflict_view::{
         grid::{number_scale, GridColumns, HEADER_ROWS},
-        render_conflict_view, ConflictHover,
+        render_conflict_view,
     },
     test_fixture::render_conflict_view_grid::{
         rgb, AREA, CHIP_CONFLICT, CHIP_OURS, CHIP_THEIRS, DANGER, DIVIDER, MUTED, SPECIAL, SUCCESS,
