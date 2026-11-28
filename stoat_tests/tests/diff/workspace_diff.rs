@@ -1797,7 +1797,6 @@ fn a_newline_added_at_the_end_of_a_file_with_no_language_washes_nothing() {
         "a terminator-only change names no changed chars, and the base row keeps its text"
     );
 }
-
 /// The base text of `buffer_id`'s installed diff map.
 fn base_text_of(h: &TestHarness, buffer_id: BufferId) -> String {
     let ws = h.stoat.active_workspace();

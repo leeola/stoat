@@ -28,19 +28,14 @@ use stoat_language::SymbolKind;
 use stoat_scheduler::TestScheduler;
 
 const FIRST: &str = "fn one() {}\nfn two() {}\n";
-
 const SECOND: &str = "fn three() {}\n";
-
 /// [`FIRST`] with `fn two` renamed, the working-tree edit a diff tour
 /// explains.
 const RENAMED: &str = "fn one() {}\nfn deux() {}\n";
-
 /// Stop 1's narration. Stop 2 has none, so one tour covers both cases.
 const NARRATION: &str = "The **entry** point.";
-
 /// Annotation a1's narration. a2 has none, so one walk covers both cases.
 const ANNOTATION_NARRATION: &str = "Where the call **lands**.";
-
 /// The description of the tour in [`harness_with_tour`]. The tour in
 /// [`stoat_with_tour`] has none, so the two cover both cases.
 const DESCRIPTION: &str = "From the **entry** to the exit.";

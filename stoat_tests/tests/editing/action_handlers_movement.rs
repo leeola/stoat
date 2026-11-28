@@ -6564,7 +6564,6 @@ fn goto_edge_change_lands_on_the_outer_marked_runs() {
         "and one step from the first edge reaches the last"
     );
 }
-
 /// The ends of the list are taken whatever the cursor is near, so a cursor on
 /// the first hunk still reaches the last.
 #[test]

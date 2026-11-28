@@ -26,19 +26,12 @@ use stoat_widgets::ApcScene;
 use stoatty_protocol::command::{decode_stream, Command};
 
 const BASE: [u8; 3] = [0x17, 0x19, 0x1e];
-
 const HAIRLINE: [u8; 3] = [0x2e, 0x32, 0x3b];
-
 const TINT_OURS: [u8; 3] = [0x18, 0x24, 0x1b];
-
 const TINT_THEIRS: [u8; 3] = [0x23, 0x1d, 0x2e];
-
 const TINT_CONFLICT: [u8; 3] = [0x2a, 0x1b, 0x1d];
-
 const CHIP_BOTH: [u8; 3] = [0x1f, 0x2a, 0x3d];
-
 const ACCENT: [u8; 3] = [0x7f, 0xb0, 0xff];
-
 const CHROME: [u8; 3] = [0x12, 0x14, 0x18];
 
 /// The first sixteenth under the column header and the File Header, where the

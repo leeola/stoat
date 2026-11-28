@@ -79,7 +79,6 @@ fn set_theme_drops_the_cached_commit_previews() {
         "the switch dropped the cached session and the pending request"
     );
 }
-
 #[test]
 fn set_theme_switches_active_theme() {
     use ratatui::style::Color;

@@ -950,7 +950,6 @@ fn a_cancelled_prompt_records_no_pattern() {
         "only the submitted pattern is in the list"
     );
 }
-
 /// The editor sits on the match before Enter, which is the whole point of
 /// the preview. The user judges the query by what they see.
 #[test]

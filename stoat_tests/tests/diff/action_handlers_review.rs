@@ -1513,7 +1513,6 @@ fn context_stops_at_a_hunk_closer_than_the_context_width() {
         "the patch stops one row short of the neighbor: {patch}"
     );
 }
-
 /// The other hunk of the same pair stages on its own too, so the split is
 /// the gutter's and not an artifact of which one comes first.
 #[test]
@@ -2799,7 +2798,6 @@ fn stage_line_ignores_a_hunk_the_old_chunking_would_have_merged() {
         "and the patch stops well short of it: {patch}"
     );
 }
-
 #[test]
 fn unstage_line_reverts_the_staged_line_to_head() {
     let mut h = TestHarness::with_size(80, 14);

@@ -1533,11 +1533,8 @@ mod tests {
     use stoatty_protocol::command::{decode_stream, Command};
 
     const MERGED_HEAD: [u8; 3] = [0x1b, 0x1d, 0x22];
-
     const CONFLICT: [u8; 3] = [0xf5, 0x9a, 0xa0];
-
     const TAG_CONFLICT: [u8; 3] = [0x3a, 0x20, 0x26];
-
     const DISABLED: [u8; 3] = [0x5b, 0x61, 0x6d];
 
     #[test]

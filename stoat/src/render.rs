@@ -3861,7 +3861,6 @@ mod serialize_tests {
     use unicode_width::UnicodeWidthStr;
 
     const BLANK_FG: Color = Color::Rgb(200, 200, 200);
-
     const BLANK_BG: Color = Color::Rgb(10, 20, 30);
 
     /// The cell a wide glyph covers prints nothing, so the cells after the

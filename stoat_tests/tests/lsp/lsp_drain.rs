@@ -21,7 +21,6 @@ use stoat_config::Settings;
 
 /// The text of `a.rs` as [`edited_with_only_a_up`] opens it.
 const OPENED: &str = "fn a() {}\n";
-
 /// The text of `a.rs` after the edit [`edited_with_only_a_up`] makes.
 const EDITED: &str = "// x\nfn a() {}\n";
 

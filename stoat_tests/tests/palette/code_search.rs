@@ -135,7 +135,6 @@ fn the_typed_text_is_the_needle_the_walk_filters_on() {
         "the needle skips the newer query it does not match"
     );
 }
-
 /// Open `name` under the root, type `insert` into it, and leave it dirty
 /// and unsaved, then open the code-search modal over the workspace.
 fn open_over_with_edit(files: &[(&str, &str)], name: &str, insert: &str) -> TestHarness {

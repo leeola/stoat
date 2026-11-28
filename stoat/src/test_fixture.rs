@@ -852,21 +852,13 @@ pub mod render_conflict_view_grid {
     use ratatui::{layout::Rect, style::Color};
 
     pub const SUCCESS: [u8; 3] = [0x8f, 0xd1, 0x8a];
-
     pub const SPECIAL: [u8; 3] = [0xc5, 0x9a, 0xf0];
-
     pub const DANGER: [u8; 3] = [0xf2, 0x77, 0x7f];
-
     pub const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
-
     pub const TEXT: [u8; 3] = [0xdf, 0xe2, 0xe8];
-
     pub const DIVIDER: [u8; 3] = [0x22, 0x25, 0x2b];
-
     pub const CHIP_CONFLICT: [u8; 3] = [0x33, 0x20, 0x1f];
-
     pub const CHIP_OURS: [u8; 3] = [0x1d, 0x2a, 0x1f];
-
     pub const CHIP_THEIRS: [u8; 3] = [0x2a, 0x22, 0x36];
 
     /// The paint area, wide enough that the merged column ends past its chip, and
@@ -983,15 +975,10 @@ pub mod render_picker {
     };
 
     pub const PLATE_GROUND: [u8; 3] = [1, 1, 1];
-
     pub const PLATE_LABEL: [u8; 3] = [3, 3, 3];
-
     pub const PLATE_TEXT: [u8; 3] = [4, 4, 4];
-
     pub const PLATE_MUTED: [u8; 3] = [5, 5, 5];
-
     pub const PLATE_CHIP_TEXT: [u8; 3] = [6, 6, 6];
-
     pub const PLATE_CHIP_FILL: [u8; 3] = [7, 7, 7];
 
     /// A theme of the `PLATE_` colors, whose plate needs a scene that reads

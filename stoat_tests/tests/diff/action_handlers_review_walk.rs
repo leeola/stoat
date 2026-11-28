@@ -1371,7 +1371,6 @@ fn the_badge_names_the_commit_and_the_position() {
     h.settle();
     assert_eq!(review_badge(&h).as_deref(), Some("reviewing b2c3d4e (2/3)"));
 }
-
 /// Drive a walk without the commit picker that normally installs one.
 ///
 /// The picker spawns a preview build per selected commit, and a commit
