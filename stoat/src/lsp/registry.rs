@@ -12,7 +12,7 @@ use std::{
 /// still minus `except`. A language pairs a primary server with specialized
 /// ones (e.g. a completion-only server) without their features overlapping.
 #[derive(Debug, Clone)]
-pub(crate) struct ServerSelector {
+pub struct ServerSelector {
     pub(crate) name: String,
     pub(crate) only: HashSet<LanguageServerFeature>,
     pub(crate) except: HashSet<LanguageServerFeature>,
@@ -26,7 +26,7 @@ impl ServerSelector {
 
     /// A selector for `name` with no feature filter, serving every feature.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn all(name: String) -> Self {
+    pub fn all(name: String) -> Self {
         Self {
             name,
             only: HashSet::new(),
@@ -73,7 +73,7 @@ pub struct LspRegistry {
 }
 
 impl LspRegistry {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             clients: HashMap::new(),
             languages: HashMap::new(),
@@ -95,7 +95,7 @@ impl LspRegistry {
     }
 
     /// Register `host` under server `name`, replacing any prior host for it.
-    pub(crate) fn insert(&mut self, name: String, host: Arc<dyn LspHost>) {
+    pub fn insert(&mut self, name: String, host: Arc<dyn LspHost>) {
         self.clients.insert(name, host);
         self.generation = self.generation.wrapping_add(1);
     }
@@ -104,15 +104,15 @@ impl LspRegistry {
     ///
     /// A test convenience for the one-server-per-language case. Production sets
     /// the full selector list via [`Self::set_selectors`].
-    #[cfg(test)]
-    pub(crate) fn set_language(&mut self, language: String, name: String) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_language(&mut self, language: String, name: String) {
         self.languages
             .insert(language, vec![ServerSelector::all(name)]);
         self.generation = self.generation.wrapping_add(1);
     }
 
     /// Set `language`'s ordered server selectors, replacing any prior list.
-    pub(crate) fn set_selectors(&mut self, language: String, selectors: Vec<ServerSelector>) {
+    pub fn set_selectors(&mut self, language: String, selectors: Vec<ServerSelector>) {
         self.languages.insert(language, selectors);
         self.generation = self.generation.wrapping_add(1);
     }
@@ -363,8 +363,14 @@ impl LspRegistry {
     }
 
     /// Whether any server spawn has been attempted.
-    pub(crate) fn spawn_attempted_any(&self) -> bool {
+    pub fn spawn_attempted_any(&self) -> bool {
         !self.spawn_attempted.is_empty()
+    }
+}
+
+impl Default for LspRegistry {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

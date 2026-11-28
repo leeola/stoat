@@ -1,4 +1,10 @@
-use crate::{
+use futures::channel::oneshot;
+use lsp_types::{DocumentSymbol, DocumentSymbolResponse};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use stoat::{
     diff_changes::DiffChangesState,
     symbol_finder::{SymbolFinderScope, SymbolTarget},
     test_fixture::{
@@ -7,66 +13,24 @@ use crate::{
     },
     test_harness::TestHarness,
 };
-use futures::channel::oneshot;
-use ratatui::style::Style;
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
 use stoat_action::OpenFile;
 use stoat_text::Point;
 
-/// The layout reads the stored width instead of measuring, so it has to be
-/// what measuring would have found. The fixture puts the widest line in the
-/// middle and splits lines across spans, since taking the first, the last,
-/// or one span per line all give a plausible wrong answer.
-#[test]
-fn a_popup_stores_the_width_measuring_its_lines_would_find() {
-    use crate::{
-        editor_state::EditorId,
-        render::{hover, hover::HoverPopup},
-    };
-
-    let span = |text: &str| (text.to_string(), Style::default());
-    let lines = vec![
-        vec![span("short")],
-        vec![span("four"), span("teen chars")],
-        vec![span("middling")],
-    ];
-
-    let popup = HoverPopup::new(lines.clone(), 0, EditorId::default());
-    assert_eq!(popup.max_line_width, 14);
-    assert_eq!(
-        popup.max_line_width,
-        lines
-            .iter()
-            .map(|line| hover::line_width(line))
-            .max()
-            .unwrap_or(0),
-    );
-
-    assert_eq!(
-        HoverPopup::new(Vec::new(), 0, EditorId::default()).max_line_width,
-        0,
-        "an empty body measures zero rather than panicking"
-    );
-}
-
 #[test]
 fn lsp_for_feature_routes_to_the_capable_server() {
-    use crate::{
+    use lsp_types::{CompletionOptions, HoverProviderCapability, ServerCapabilities};
+    use stoat::{
         host::{LanguageServerFeature, LspHost},
         lsp::registry::ServerSelector,
     };
-    use lsp_types::{CompletionOptions, HoverProviderCapability, ServerCapabilities};
 
     let mut h = TestHarness::with_size(80, 24);
-    let hover_server = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let hover_server = std::sync::Arc::new(stoat::host::FakeLsp::new());
     hover_server.set_capabilities(ServerCapabilities {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         ..ServerCapabilities::default()
     });
-    let completion_server = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let completion_server = std::sync::Arc::new(stoat::host::FakeLsp::new());
     completion_server.set_capabilities(ServerCapabilities {
         completion_provider: Some(CompletionOptions::default()),
         ..ServerCapabilities::default()
@@ -98,14 +62,14 @@ fn lsp_for_feature_routes_to_the_capable_server() {
     let completion: std::sync::Arc<dyn LspHost> = completion_server.clone();
     assert!(
         std::sync::Arc::ptr_eq(
-            &crate::lsp::hosts::lsp_for_feature(&h.stoat, id, LanguageServerFeature::Hover),
+            &stoat::lsp::hosts::lsp_for_feature(&h.stoat, id, LanguageServerFeature::Hover),
             &hover,
         ),
         "hover routes to the hover-capable server"
     );
     assert!(
         std::sync::Arc::ptr_eq(
-            &crate::lsp::hosts::lsp_for_feature(&h.stoat, id, LanguageServerFeature::Completion),
+            &stoat::lsp::hosts::lsp_for_feature(&h.stoat, id, LanguageServerFeature::Completion),
             &completion,
         ),
         "completion routes to the completion-capable server"
@@ -114,13 +78,13 @@ fn lsp_for_feature_routes_to_the_capable_server() {
 
 #[test]
 fn goto_definition_routes_to_a_secondary_when_the_primary_lacks_it() {
-    use crate::lsp::registry::ServerSelector;
     use lsp_types::{OneOf, ServerCapabilities};
+    use stoat::lsp::registry::ServerSelector;
 
     let mut h = TestHarness::with_size(80, 24);
-    let primary = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let primary = std::sync::Arc::new(stoat::host::FakeLsp::new());
     primary.set_capabilities(ServerCapabilities::default());
-    let secondary = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let secondary = std::sync::Arc::new(stoat::host::FakeLsp::new());
     secondary.set_capabilities(ServerCapabilities {
         definition_provider: Some(OneOf::Left(true)),
         ..ServerCapabilities::default()
@@ -144,7 +108,7 @@ fn goto_definition_routes_to_a_secondary_when_the_primary_lacks_it() {
     open_buffer(&mut h, path.clone());
     secondary.set_definition(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 2, 0);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
     assert_eq!(
@@ -159,20 +123,20 @@ fn goto_definition_routes_to_a_secondary_when_the_primary_lacks_it() {
 fn two_definition_servers(
     h: &mut TestHarness,
 ) -> (
-    std::sync::Arc<crate::host::FakeLsp>,
-    std::sync::Arc<crate::host::FakeLsp>,
+    std::sync::Arc<stoat::host::FakeLsp>,
+    std::sync::Arc<stoat::host::FakeLsp>,
     PathBuf,
 ) {
-    use crate::lsp::registry::ServerSelector;
     use lsp_types::{OneOf, ServerCapabilities};
+    use stoat::lsp::registry::ServerSelector;
 
     let caps = ServerCapabilities {
         definition_provider: Some(OneOf::Left(true)),
         ..ServerCapabilities::default()
     };
-    let primary = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let primary = std::sync::Arc::new(stoat::host::FakeLsp::new());
     primary.set_capabilities(caps.clone());
-    let secondary = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let secondary = std::sync::Arc::new(stoat::host::FakeLsp::new());
     secondary.set_capabilities(caps);
     h.stoat
         .lsp_registry
@@ -202,7 +166,7 @@ fn goto_definition_merges_distinct_locations_from_two_servers() {
     primary.set_definition(p, 0, 0, p, 1, 0);
     secondary.set_definition(p, 0, 0, p, 2, 0);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
     let picker = h.stoat.location_picker.as_ref().expect("picker open");
@@ -218,7 +182,7 @@ fn goto_definition_dedups_a_shared_location() {
     primary.set_definition(p, 0, 0, p, 2, 0);
     secondary.set_definition(p, 0, 0, p, 2, 0);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
     assert!(
@@ -236,7 +200,7 @@ fn goto_definition_survives_a_failing_server() {
     primary.set_method_error("textDocument/definition", std::io::ErrorKind::Other);
     secondary.set_definition(p, 0, 0, p, 2, 0);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
     assert!(h.stoat.location_picker.is_none());
@@ -249,16 +213,16 @@ fn goto_definition_survives_a_failing_server() {
 
 #[test]
 fn workspace_symbol_submit_uses_the_host_stashed_at_open() {
-    use crate::lsp::registry::ServerSelector;
     use lsp_types::{OneOf, ServerCapabilities, SymbolKind};
+    use stoat::lsp::registry::ServerSelector;
 
     let mut h = TestHarness::with_size(80, 24);
-    let capable = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let capable = std::sync::Arc::new(stoat::host::FakeLsp::new());
     capable.set_capabilities(ServerCapabilities {
         workspace_symbol_provider: Some(OneOf::Left(true)),
         ..ServerCapabilities::default()
     });
-    let other = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let other = std::sync::Arc::new(stoat::host::FakeLsp::new());
     other.set_capabilities(ServerCapabilities::default());
     h.stoat
         .lsp_registry
@@ -284,7 +248,7 @@ fn workspace_symbol_submit_uses_the_host_stashed_at_open() {
         3,
     );
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
 
     // The capable server drops workspace symbols mid-query, so re-resolving
@@ -305,11 +269,11 @@ fn workspace_symbol_submit_uses_the_host_stashed_at_open() {
 
 #[test]
 fn drive_background_applies_pushed_diagnostics() {
-    use crate::host::lsp::LspNotification;
+    use stoat::host::lsp::LspNotification;
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("main.rs", "abc\ndef\n")]);
     let path = root.join("main.rs");
-    let uri = super::path_to_uri(&path).expect("file uri");
+    let uri = stoat::action_handlers::lsp::path_to_uri(&path).expect("file uri");
     h.fake_lsp()
         .push_notification(LspNotification::Diagnostics {
             uri,
@@ -331,7 +295,7 @@ fn goto_next_diagnostic_jumps_forward() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(1, 0, "first"), diag(2, 0, "second")]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 4);
 }
 
@@ -344,13 +308,13 @@ fn goto_first_diagnostic_reaches_back_past_the_cursor() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(1, 0, "first"), diag(2, 0, "second")]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoLastDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoLastDiagnostic);
     assert_eq!(h.primary_head_offset(), 8, "test setup: on the last");
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoFirstDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoFirstDiagnostic);
     assert_eq!(h.primary_head_offset(), 4);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);
     assert_eq!(
         h.primary_head_offset(),
         8,
@@ -369,7 +333,7 @@ fn goto_first_diagnostic_with_none_pushes_no_jump() {
     // A known entry to land on. A push by the no-op takes its place as what
     // the jump back reaches.
     h.type_keys("l");
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::SaveSelection);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SaveSelection);
     h.type_keys("l l");
     assert_eq!(
         h.primary_head_offset(),
@@ -378,12 +342,12 @@ fn goto_first_diagnostic_with_none_pushes_no_jump() {
     );
 
     assert_eq!(
-        crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoFirstDiagnostic),
-        crate::app::UpdateEffect::None,
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoFirstDiagnostic),
+        stoat::app::UpdateEffect::None,
     );
     assert_eq!(h.primary_head_offset(), 3, "the cursor stayed put");
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);
     assert_eq!(
         h.primary_head_offset(),
         1,
@@ -398,19 +362,19 @@ fn goto_next_diagnostic_steps_through_each() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(1, 0, "first"), diag(2, 0, "second")]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 4);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 8);
 }
 
 #[test]
 fn goto_diagnostic_converts_each_servers_position_with_its_encoding() {
-    use crate::host::OffsetEncoding;
+    use stoat::host::OffsetEncoding;
     let mut h = TestHarness::with_size(80, 24);
-    let ra = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let ra = std::sync::Arc::new(stoat::host::FakeLsp::new());
     ra.set_offset_encoding(OffsetEncoding::Utf8);
-    let clippy = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let clippy = std::sync::Arc::new(stoat::host::FakeLsp::new());
     clippy.set_offset_encoding(OffsetEncoding::Utf16);
     h.stoat.lsp_registry.insert("ra".into(), ra);
     h.stoat.lsp_registry.insert("clippy".into(), clippy);
@@ -426,7 +390,7 @@ fn goto_diagnostic_converts_each_servers_position_with_its_encoding() {
         path.clone(),
         "ra".into(),
         vec![diag(0, 2, "ra")],
-        crate::lsp::util::publish_spans(
+        stoat::lsp::util::publish_spans(
             &path,
             &[diag(0, 2, "ra")],
             OffsetEncoding::Utf8,
@@ -438,7 +402,7 @@ fn goto_diagnostic_converts_each_servers_position_with_its_encoding() {
         path,
         "clippy".into(),
         vec![diag(1, 1, "clippy")],
-        crate::lsp::util::publish_spans(
+        stoat::lsp::util::publish_spans(
             &path2,
             &[diag(1, 1, "clippy")],
             OffsetEncoding::Utf16,
@@ -446,9 +410,9 @@ fn goto_diagnostic_converts_each_servers_position_with_its_encoding() {
         ),
     );
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 2, "ra's utf-8 column lands on x");
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(
         h.primary_head_offset(),
         6,
@@ -463,8 +427,8 @@ fn goto_next_diagnostic_no_op_after_last() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(0, 0, "only")]);
-    crate::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 11);
 }
 
@@ -475,10 +439,10 @@ fn goto_prev_diagnostic_jumps_backward() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(0, 0, "first"), diag(2, 0, "third")]);
-    crate::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
+    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
     assert_eq!(h.primary_head_offset(), 8);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
     assert_eq!(h.primary_head_offset(), 0);
 }
 
@@ -489,20 +453,20 @@ fn goto_prev_diagnostic_no_op_before_first() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(2, 0, "only")]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
     assert_eq!(h.primary_head_offset(), 0);
 }
 
 #[test]
 fn diagnostics_picker_enter_jumps_focused_cursor() {
-    use crate::test_harness::keys;
     use crossterm::event::{Event, KeyCode};
+    use stoat::test_harness::keys;
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("a.rs", "abc\ndef\nghi\n")]);
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(1, 0, "first"), diag(2, 0, "second")]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenDiagnosticsPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenDiagnosticsPicker);
     assert!(h.stoat.diagnostics_picker.is_some());
 
     h.stoat.update(Event::Key(keys::key(KeyCode::Down)));
@@ -513,15 +477,15 @@ fn diagnostics_picker_enter_jumps_focused_cursor() {
 
 #[test]
 fn diagnostics_picker_esc_closes_without_jumping() {
-    use crate::test_harness::keys;
     use crossterm::event::{Event, KeyCode};
+    use stoat::test_harness::keys;
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("a.rs", "abc\ndef\nghi\n")]);
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(1, 0, "first")]);
     let before = h.primary_head_offset();
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenDiagnosticsPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenDiagnosticsPicker);
     h.stoat.update(Event::Key(keys::key(KeyCode::Esc)));
     assert!(h.stoat.diagnostics_picker.is_none());
     assert_eq!(h.primary_head_offset(), before);
@@ -534,7 +498,7 @@ fn a_diagnostics_select_takes_the_row_its_query_names() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(1, 0, "first"), diag(2, 0, "second")]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenDiagnosticsPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenDiagnosticsPicker);
 
     type_and_enter_in_one_burst(&mut h, "second");
     assert_eq!(
@@ -549,9 +513,9 @@ fn goto_diagnostic_no_op_with_empty_diagnostics() {
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("a.rs", "abc\n")]);
     open_buffer(&mut h, root.join("a.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 0);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
     assert_eq!(h.primary_head_offset(), 0);
 }
 
@@ -662,7 +626,7 @@ fn goto_next_diagnostic_selects_the_span() {
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![wide_diag(1, 1, 3), wide_diag(2, 2, 3)]);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(
         h.selection_spans(),
         vec![(8, 11, false)],
@@ -679,9 +643,9 @@ fn goto_prev_diagnostic_selects_reversed() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![wide_diag(1, 1, 3), wide_diag(2, 2, 3)]);
-    crate::action_handlers::movement::jump_to_offset(&mut h.stoat, 20);
+    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 20);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
     assert_eq!(h.selection_spans(), vec![(16, 19, true)]);
 }
 
@@ -694,12 +658,12 @@ fn goto_next_diagnostic_pushes_a_jump() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![wide_diag(1, 1, 3)]);
-    crate::action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
+    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 10, "the span's last cell");
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);
     assert_eq!(h.primary_head_offset(), 2);
 }
 
@@ -714,10 +678,10 @@ fn repeat_last_motion_replays_a_diagnostic_jump() {
 
     h.type_keys("f b");
     assert_eq!(h.primary_head_offset(), 1, "the find lands first");
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 4);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RepeatLastMotion);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RepeatLastMotion);
     assert_eq!(
         h.primary_head_offset(),
         8,
@@ -732,7 +696,7 @@ fn space_l_shift_w_jumps_to_prev_diagnostic() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(0, 0, "first"), diag(2, 0, "third")]);
-    crate::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
+    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
     h.type_keys("space l shift-w");
     assert_eq!(h.primary_head_offset(), 8);
     assert_eq!(h.stoat.focused_mode(), "normal");
@@ -757,7 +721,7 @@ fn enable_goto_references(h: &TestHarness) {
 fn focused_buffer_path(h: &TestHarness) -> PathBuf {
     let ws = h.stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus());
-    let crate::pane::View::Editor(eid) = pane.view else {
+    let stoat::pane::View::Editor(eid) = pane.view else {
         panic!("focused pane is not an editor");
     };
     let buffer_id = ws.editors.get(eid).expect("editor").buffer_id;
@@ -770,8 +734,8 @@ fn focused_buffer_path(h: &TestHarness) -> PathBuf {
 /// Type `text` and press Enter as one burst of input, which the run loop
 /// handles before the frame that refilters an open picker.
 fn type_and_enter_in_one_burst(h: &mut TestHarness, text: &str) {
-    use crate::test_harness::keys;
     use crossterm::event::{Event, KeyCode};
+    use stoat::test_harness::keys;
     for code in text.chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
         h.stoat.update(Event::Key(keys::key(code)));
     }
@@ -785,11 +749,11 @@ fn a_request_from_a_changes_view_names_the_excerpts_file_and_cursor() {
     h.stage_review_scenario("/repo", &[("main.rs", "abc\ndef\n", "abc\nDEF\n")]);
     h.cover_with_diff_changes(false);
     h.settle();
-    if let Some(editor) = crate::action_handlers::focused_editor_mut(&mut h.stoat) {
-        crate::diff_changes::place_cursor(editor, Point::new(1, 2));
+    if let Some(editor) = stoat::action_handlers::focused_editor_mut(&mut h.stoat) {
+        stoat::diff_changes::place_cursor(editor, Point::new(1, 2));
     }
 
-    let site = super::lsp_request_site(&mut h.stoat).expect("a request site");
+    let site = stoat::action_handlers::lsp::lsp_request_site(&mut h.stoat).expect("a request site");
     assert_eq!(
         (site.path, site.rope.offset_to_point(site.offset)),
         (PathBuf::from("/repo/main.rs"), Point::new(1, 2)),
@@ -817,7 +781,7 @@ fn goto_from_a_changes_view(
     h.settle();
     h.fake_lsp()
         .set_definition(source, 0, 0, target.0, target.1, 0);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
     h
 }
@@ -828,7 +792,7 @@ fn landed(h: &mut TestHarness) -> (Option<&'static str>, PathBuf, Point, usize) 
     (
         h.stoat.current_view(),
         focused_buffer_path(h),
-        crate::test_harness::editor::focused_cursor_point(&mut h.stoat),
+        stoat::test_harness::editor::focused_cursor_point(&mut h.stoat),
         h.stoat.active_workspace().diff_changes_views.len(),
     )
 }
@@ -847,7 +811,7 @@ fn a_definition_from_a_changes_view_opens_its_file_over_the_view() {
         ("/repo/main.rs", 1),
     );
     let jumped = landed(&mut h);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoLastAccessed);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoLastAccessed);
     assert_eq!(
         (jumped, focused_buffer_path(&h)),
         (
@@ -901,7 +865,7 @@ fn goto_definition_jumps_within_same_file() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_definition(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 2, 0);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
     assert!(
         h.stoat.location_picker.is_none(),
@@ -929,7 +893,7 @@ fn goto_definition_over_a_link_lands_on_the_name() {
         Range::new(Position::new(2, 0), Position::new(3, 11)),
         Range::new(Position::new(3, 3), Position::new(3, 6)),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
     assert_eq!(
         h.primary_head_offset(),
@@ -968,14 +932,14 @@ fn goto_definition_centers_a_small_block() {
         Range::new(Position::new(100, 0), Position::new(105, 1)),
         Range::new(Position::new(102, 3), Position::new(102, 9)),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
-    let editor = crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let viewport = editor.viewport_rows.expect("the render measured the pane");
     assert_eq!(
         (
-            crate::render::editor::editor_cursor_position(editor).map(|(line, _)| line - 1),
+            stoat::render::editor::editor_cursor_position(editor).map(|(line, _)| line - 1),
             103 - editor.scroll_row,
         ),
         (Some(102), viewport / 2),
@@ -1000,7 +964,7 @@ fn goto_declaration_jumps_within_same_file() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_declaration(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 2, 0);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDeclaration);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDeclaration);
     h.settle();
     assert_eq!(h.primary_head_offset(), 8);
     assert_eq!(focused_buffer_path(&h), path);
@@ -1014,7 +978,7 @@ fn goto_declaration_unsupported_capability_is_noop() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_declaration(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 0, 2);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDeclaration);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDeclaration);
     h.settle();
     assert_eq!(h.primary_head_offset(), 0);
     assert!(h.stoat.pending_lsp_jump.label().is_none());
@@ -1037,8 +1001,8 @@ fn space_l_shift_j_jumps_to_declaration() {
 
 #[test]
 fn goto_definition_multiple_targets_opens_picker() {
-    use crate::test_harness::keys;
     use crossterm::event::{Event, KeyCode};
+    use stoat::test_harness::keys;
     let mut h = TestHarness::with_size(80, 24);
     enable_goto_definition(&h);
     let root = seed(
@@ -1058,7 +1022,7 @@ fn goto_definition_multiple_targets_opens_picker() {
         0,
         &[(lib, 0, 3), (lib, 1, 3), (lib, 2, 3)],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
     let picker = h.stoat.location_picker.as_ref().expect("picker open");
@@ -1136,7 +1100,7 @@ fn a_location_select_takes_the_row_its_query_names() {
         0,
         &[(lib, 0, 3), (lib, 1, 3), (lib, 2, 3)],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
     type_and_enter_in_one_burst(&mut h, "three");
@@ -1170,7 +1134,7 @@ fn goto_definition_opens_target_file() {
         1,
         3,
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
     assert_eq!(focused_buffer_path(&h), lib_path);
     assert_eq!(h.primary_head_offset(), 15);
@@ -1237,14 +1201,14 @@ fn goto_definition_into_a_large_file_lands_on_the_target() {
 /// A picked workspace symbol lands in a file over 1 MiB the way a goto does.
 #[test]
 fn a_workspace_symbol_in_a_large_file_lands_on_the_target() {
-    use crate::host::OffsetEncoding;
     use lsp_types::Position;
+    use stoat::host::OffsetEncoding;
     let mut h = TestHarness::with_size(80, 24);
     let big = format!("fn one() {{}}\n{}", "\n".repeat(1 << 20));
     let root = seed(&mut h, &[("main.rs", "abc\n"), ("big.rs", big.as_str())]);
     open_buffer(&mut h, root.join("main.rs"));
 
-    crate::action_handlers::lsp::open_workspace_symbol_target(
+    stoat::action_handlers::lsp::open_workspace_symbol_target(
         &mut h.stoat,
         &root.join("big.rs"),
         Position::new(0, 3),
@@ -1271,14 +1235,14 @@ fn goto_definition_in(
     let main_path = root.join("main.rs");
     open_buffer(h, main_path.clone());
     h.fake_lsp().set_definition(
-        main_path.to_str().unwrap(),
+        main_path.to_str().expect("utf8 path"),
         0,
         0,
-        root.join(target).to_str().unwrap(),
+        root.join(target).to_str().expect("utf8 path"),
         line,
         column,
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
     (focused_buffer_path(h), h.primary_head_offset())
 }
@@ -1290,7 +1254,7 @@ fn goto_definition_no_result_is_noop() {
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     let path = root.join("main.rs");
     open_buffer(&mut h, path.clone());
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
     assert_eq!(h.primary_head_offset(), 0);
     assert_eq!(focused_buffer_path(&h), path);
@@ -1310,7 +1274,7 @@ fn in_flight_code_action_shows_a_status_segment() {
     // Hold the response open so the request stays in flight through render.
     h.fake_lsp()
         .set_request_delay("textDocument/codeAction", Duration::from_secs(60));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     assert!(
         h.stoat.pending_code_action_request.is_pending(),
@@ -1335,7 +1299,7 @@ fn code_action_no_result_reports_none_available() {
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     open_buffer(&mut h, root.join("main.rs"));
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
 
     assert_eq!(
@@ -1352,7 +1316,7 @@ fn goto_definition_unsupported_capability_is_noop() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_definition(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 0, 2);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
     assert_eq!(h.primary_head_offset(), 0);
     assert!(h.stoat.pending_lsp_jump.label().is_none());
@@ -1360,8 +1324,8 @@ fn goto_definition_unsupported_capability_is_noop() {
 
 #[test]
 fn goto_references_multiple_opens_picker() {
-    use crate::test_harness::keys;
     use crossterm::event::{Event, KeyCode};
+    use stoat::test_harness::keys;
     let mut h = TestHarness::with_size(80, 24);
     enable_goto_references(&h);
     let root = seed(&mut h, &[("main.rs", "abc\ndef\nghi\n")]);
@@ -1370,7 +1334,7 @@ fn goto_references_multiple_opens_picker() {
     let p = path.to_str().unwrap();
     h.fake_lsp()
         .set_references(p, 0, 0, &[(p, 0, 0), (p, 1, 0), (p, 2, 0)]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoReferences);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoReferences);
     h.settle();
 
     let picker = h.stoat.location_picker.as_ref().expect("picker open");
@@ -1388,8 +1352,8 @@ fn goto_references_multiple_opens_picker() {
 /// reads a closed file of its own.
 #[test]
 fn references_from_two_servers_read_a_closed_file_once_on_the_pool() {
-    use crate::host::FakeFsOp;
     use lsp_types::{OneOf, ServerCapabilities};
+    use stoat::host::FakeFsOp;
 
     let mut h = TestHarness::with_size(80, 24);
     let (primary, secondary) = install_two_servers(
@@ -1430,7 +1394,7 @@ fn references_from_two_servers_read_a_closed_file_once_on_the_pool() {
             .count()
     };
     let (reads, hops) = (lib_reads(&h), h.blocking_calls());
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoReferences);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoReferences);
     h.run_until_parked();
     assert_eq!(
         lib_reads(&h) - reads,
@@ -1469,7 +1433,7 @@ fn goto_references_unsupported_uses_code_graph() {
     let p = path.to_str().unwrap();
     h.fake_lsp()
         .set_references(p, 0, 0, &[(p, 0, 0), (p, 1, 0), (p, 2, 0)]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoReferences);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoReferences);
     h.settle();
 
     assert!(h.stoat.location_picker.is_none(), "LSP path is gated off");
@@ -1513,7 +1477,7 @@ fn goto_type_definition_jumps_within_same_file() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_type_definition(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 2, 0);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
     h.settle();
     assert_eq!(h.primary_head_offset(), 8);
     assert_eq!(focused_buffer_path(&h), path);
@@ -1541,7 +1505,7 @@ fn goto_type_definition_opens_target_file() {
         1,
         7,
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
     h.settle();
     assert_eq!(focused_buffer_path(&h), types_path);
     assert_eq!(h.primary_head_offset(), 19);
@@ -1554,7 +1518,7 @@ fn goto_type_definition_no_result_is_noop() {
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     let path = root.join("main.rs");
     open_buffer(&mut h, path.clone());
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
     h.settle();
     assert_eq!(h.primary_head_offset(), 0);
     assert_eq!(focused_buffer_path(&h), path);
@@ -1573,7 +1537,7 @@ fn goto_type_definition_unsupported_capability_is_noop() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_type_definition(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 0, 2);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoTypeDefinition);
     h.settle();
     assert_eq!(h.primary_head_offset(), 0);
     assert!(h.stoat.pending_lsp_jump.label().is_none());
@@ -1611,7 +1575,7 @@ fn goto_implementation_jumps_within_same_file() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_implementation(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 2, 0);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
     h.settle();
     assert_eq!(h.primary_head_offset(), 8);
     assert_eq!(focused_buffer_path(&h), path);
@@ -1639,7 +1603,7 @@ fn goto_implementation_opens_target_file() {
         1,
         5,
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
     h.settle();
     assert_eq!(focused_buffer_path(&h), impl_path);
     assert_eq!(h.primary_head_offset(), 23);
@@ -1652,7 +1616,7 @@ fn goto_implementation_no_result_is_noop() {
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     let path = root.join("main.rs");
     open_buffer(&mut h, path.clone());
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
     h.settle();
     assert_eq!(h.primary_head_offset(), 0);
     assert_eq!(focused_buffer_path(&h), path);
@@ -1671,7 +1635,7 @@ fn goto_implementation_unsupported_capability_is_noop() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_implementation(path.to_str().unwrap(), 0, 0, path.to_str().unwrap(), 0, 2);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoImplementation);
     h.settle();
     assert_eq!(h.primary_head_offset(), 0);
     assert!(h.stoat.pending_lsp_jump.label().is_none());
@@ -1712,11 +1676,11 @@ fn goto_definition_without_a_server_reports_no_server() {
     let mut h = TestHarness::with_size(80, 24);
     h.allow_host_swap();
     h.stoat
-        .set_lsp_host(std::sync::Arc::new(crate::host::NoopLsp));
+        .set_lsp_host(std::sync::Arc::new(stoat::host::NoopLsp));
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     open_buffer(&mut h, root.join("main.rs"));
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
 
     assert_eq!(
         h.stoat.pending_message.as_deref(),
@@ -1735,7 +1699,7 @@ fn unsupported_feature_with_two_servers_reports_does_not_support() {
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     open_buffer(&mut h, root.join("main.rs"));
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::Hover);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Hover);
 
     assert_eq!(
         h.stoat.pending_message.as_deref(),
@@ -1820,7 +1784,7 @@ fn code_action_unsupported_capability_is_noop() {
         path.to_str().unwrap(),
         vec![direct_action("X", path.to_str().unwrap(), 0, 0, "X")],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     assert!(h.stoat.pending_code_action_picker.is_none());
     assert!(!h.stoat.pending_code_action_request.is_pending());
@@ -1832,7 +1796,7 @@ fn code_action_no_response_clears_picker() {
     enable_code_action(&h);
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     open_buffer(&mut h, root.join("main.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     assert!(h.stoat.pending_code_action_picker.is_none());
     assert!(!h.stoat.pending_code_action_request.is_pending());
@@ -1852,7 +1816,7 @@ fn code_action_populates_picker_with_titles() {
             direct_action("Inline variable", path.to_str().unwrap(), 0, 0, ""),
         ],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     let picker = h
         .stoat
@@ -1877,7 +1841,7 @@ fn code_action_retains_command_only_entries() {
             direct_action("Real edit", path.to_str().unwrap(), 0, 0, "X"),
         ],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     let picker = h
         .stoat
@@ -2041,11 +2005,11 @@ fn a_direct_code_action_is_skipped_when_the_buffer_moved() {
             "// hi\n",
         )],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
 
     edit_focused_buffer_directly(&mut h, "x");
-    crate::action_handlers::lsp::pick_code_action(&mut h.stoat, 0);
+    stoat::action_handlers::lsp::pick_code_action(&mut h.stoat, 0);
 
     assert_eq!(
         (h.buffer_text_at(&path), h.stoat.pending_message.as_deref()),
@@ -2065,10 +2029,10 @@ fn code_action_resolve_path_applies_resolved_edit() {
     open_buffer(&mut h, path.clone());
     h.fake_lsp()
         .set_code_actions(path.to_str().unwrap(), vec![unresolved_action("Refactor")]);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     assert!(h.stoat.pending_code_action_picker.is_some());
-    crate::action_handlers::lsp::pick_code_action(&mut h.stoat, 0);
+    stoat::action_handlers::lsp::pick_code_action(&mut h.stoat, 0);
     h.settle();
     assert!(h.stoat.pending_code_action_picker.is_none());
     assert!(!h.stoat.pending_code_action_resolve.is_pending());
@@ -2076,15 +2040,15 @@ fn code_action_resolve_path_applies_resolved_edit() {
 
 #[test]
 fn code_action_resolve_routes_back_to_the_producing_server() {
-    use crate::lsp::registry::ServerSelector;
     use lsp_types::{
         request::CodeActionResolveRequest, CodeActionProviderCapability, ServerCapabilities,
     };
+    use stoat::lsp::registry::ServerSelector;
 
     let mut h = TestHarness::with_size(80, 24);
-    let primary = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let primary = std::sync::Arc::new(stoat::host::FakeLsp::new());
     primary.set_capabilities(ServerCapabilities::default());
-    let producer = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let producer = std::sync::Arc::new(stoat::host::FakeLsp::new());
     producer.set_capabilities(ServerCapabilities {
         code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         ..ServerCapabilities::default()
@@ -2109,14 +2073,14 @@ fn code_action_resolve_routes_back_to_the_producing_server() {
     producer.set_code_actions(path.to_str().unwrap(), vec![unresolved_action("Refactor")]);
     producer.set_pending_mode::<CodeActionResolveRequest>(true);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     assert!(
         h.stoat.pending_code_action_picker.is_some(),
         "the producing server served the code action"
     );
 
-    crate::action_handlers::lsp::pick_code_action(&mut h.stoat, 0);
+    stoat::action_handlers::lsp::pick_code_action(&mut h.stoat, 0);
     h.settle();
 
     assert_eq!(
@@ -2180,7 +2144,7 @@ fn snapshot_code_action_picker() {
             direct_action("Inline", path.to_str().unwrap(), 0, 0, "X"),
         ],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CodeAction);
     h.settle();
     h.assert_snapshot("snapshot_code_action_picker");
 }
@@ -2225,7 +2189,7 @@ fn rename_unsupported_capability_is_noop() {
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     open_buffer(&mut h, root.join("main.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
     h.settle();
     assert!(h.stoat.rename_input.is_none());
     assert!(!h.stoat.pending_prepare_rename.is_pending());
@@ -2237,7 +2201,7 @@ fn rename_no_response_does_not_open_modal() {
     enable_rename(&h);
     let root = seed(&mut h, &[("main.rs", "abc\n")]);
     open_buffer(&mut h, root.join("main.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
     h.settle();
     assert!(h.stoat.rename_input.is_none());
 }
@@ -2259,7 +2223,7 @@ fn rename_range_response_seeds_placeholder_from_rope() {
             LspPosition::new(0, 6),
         )),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
     h.settle();
     let modal = h.stoat.rename_input.as_ref().expect("modal open");
     assert_eq!(modal.input.text(h.stoat.active_workspace()), "foo");
@@ -2294,7 +2258,7 @@ fn rename_range_response_with_an_inverted_range_seeds_nothing() {
             LspPosition::new(0, 6),
         )),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
     h.settle();
     let modal = h.stoat.rename_input.as_ref().expect("modal open");
     assert_eq!(modal.input.text(h.stoat.active_workspace()), "");
@@ -2317,7 +2281,7 @@ fn rename_with_placeholder_form() {
             placeholder: "Renamed".to_string(),
         },
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
     h.settle();
     let modal = h.stoat.rename_input.as_ref().expect("modal open");
     assert_eq!(modal.input.text(h.stoat.active_workspace()), "Renamed");
@@ -2349,7 +2313,7 @@ fn rename_submit_applies_workspace_edit() {
     h.type_keys("space l r");
     h.settle();
     assert!(h.stoat.rename_input.is_some());
-    crate::action_handlers::lsp::rename_input_submit(&mut h.stoat);
+    stoat::action_handlers::lsp::rename_input_submit(&mut h.stoat);
     h.settle();
     assert!(h.stoat.rename_input.is_none());
     assert_eq!(h.buffer_text_at(&path), "fn bar() {}\n");
@@ -2388,9 +2352,9 @@ fn a_rename_sends_its_edit_with_no_key_after_it() {
         0,
         rename_workspace_edit(path.to_str().unwrap(), 0, 3, 3, "bar"),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
     h.settle();
-    crate::action_handlers::lsp::rename_input_submit(&mut h.stoat);
+    stoat::action_handlers::lsp::rename_input_submit(&mut h.stoat);
     h.settle();
 
     h.advance_clock(Duration::from_millis(60));
@@ -2438,7 +2402,7 @@ fn a_rename_reply_is_dropped_when_the_buffer_moved_under_it() {
     h.type_keys("space l r");
     h.settle();
 
-    crate::action_handlers::lsp::rename_input_submit(&mut h.stoat);
+    stoat::action_handlers::lsp::rename_input_submit(&mut h.stoat);
     edit_focused_buffer_directly(&mut h, "x");
     h.settle();
 
@@ -2469,7 +2433,7 @@ fn rename_cancel_discards_modal() {
     h.type_keys("space l r");
     h.settle();
     assert!(h.stoat.rename_input.is_some());
-    let cancelled = crate::action_handlers::lsp::rename_input_cancel(&mut h.stoat);
+    let cancelled = stoat::action_handlers::lsp::rename_input_cancel(&mut h.stoat);
     assert!(cancelled);
     assert!(h.stoat.rename_input.is_none());
     assert_eq!(h.buffer_text_at(&path), "fn foo() {}\n");
@@ -2551,7 +2515,7 @@ fn open_rename_input() -> TestHarness {
     let path = root.join("main.rs");
     open_buffer(&mut h, path.clone());
     h.fake_lsp().set_prepare_rename(
-        path.to_str().unwrap(),
+        path.to_str().expect("utf8 path"),
         0,
         0,
         PrepareRenameResponse::Range(LspRange::new(
@@ -2590,12 +2554,10 @@ fn snapshot_rename_input_modal() {
             LspPosition::new(0, 6),
         )),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
     h.settle();
     h.assert_snapshot("snapshot_rename_input");
 }
-
-use lsp_types::{DocumentSymbol, DocumentSymbolResponse};
 
 #[test]
 fn symbol_picker_unsupported_capability_is_noop() {
@@ -2607,7 +2569,7 @@ fn symbol_picker_unsupported_capability_is_noop() {
         path.to_str().unwrap(),
         DocumentSymbolResponse::Flat(vec![flat_symbol("foo", path.to_str().unwrap(), 0, 3)]),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     assert!(h.stoat.symbol_finder.is_none());
     assert!(!h.stoat.pending_symbol_picker_request.is_pending());
@@ -2619,7 +2581,7 @@ fn symbol_picker_no_response_keeps_modal_open() {
     enable_document_symbols(&h);
     let root = seed(&mut h, &[("main.rs", "fn foo() {}\n")]);
     open_buffer(&mut h, root.join("main.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     let finder = h.stoat.symbol_finder.as_ref().expect("modal stays open");
     assert!(finder.entries.is_empty(), "no symbols yields an empty list");
@@ -2639,7 +2601,7 @@ fn symbol_picker_populates_with_flat_symbols() {
             flat_symbol("bar", path.to_str().unwrap(), 1, 3),
         ]),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     let finder = h.stoat.symbol_finder.as_ref().expect("finder open");
     let titles: Vec<&str> = finder.entries.iter().map(|e| e.title.as_str()).collect();
@@ -2667,7 +2629,7 @@ fn stack_symbol_list(enable: fn(&TestHarness)) -> TestHarness {
     }
     h.cover_with_diff_changes(false);
     h.settle();
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     h
 }
@@ -2713,8 +2675,8 @@ fn a_symbol_list_over_a_changes_view_shows_its_scope_files_and_preview() {
 #[test]
 fn a_symbol_pick_lands_on_the_other_excerpt() {
     let mut h = stack_symbol_list(enable_document_symbols);
-    crate::symbol_finder::symbol_finder_move_selection(&mut h.stoat, 1);
-    crate::symbol_finder::symbol_finder_submit(&mut h.stoat);
+    stoat::symbol_finder::symbol_finder_move_selection(&mut h.stoat, 1);
+    stoat::symbol_finder::symbol_finder_submit(&mut h.stoat);
 
     let ws = h.stoat.active_workspace_mut();
     let (rel_path, editor_id) = {
@@ -2725,7 +2687,7 @@ fn a_symbol_pick_lands_on_the_other_excerpt() {
         (excerpt.rel_path.clone(), excerpt.editor_id)
     };
     let editor = ws.editors.get_mut(editor_id).expect("an excerpt editor");
-    let cursor = crate::diff_changes::cursor_point(editor);
+    let cursor = stoat::diff_changes::cursor_point(editor);
     assert_eq!(
         (h.stoat.current_view(), rel_path.as_str(), cursor),
         (Some("diff_changes"), "b.rs", Point::new(0, 3)),
@@ -2735,12 +2697,12 @@ fn a_symbol_pick_lands_on_the_other_excerpt() {
 #[test]
 fn a_symbol_pick_after_the_view_closes_opens_the_file() {
     let mut h = stack_symbol_list(enable_document_symbols);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::CloseDiffChanges);
-    crate::symbol_finder::symbol_finder_move_selection(&mut h.stoat, 1);
-    crate::symbol_finder::symbol_finder_submit(&mut h.stoat);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CloseDiffChanges);
+    stoat::symbol_finder::symbol_finder_move_selection(&mut h.stoat, 1);
+    stoat::symbol_finder::symbol_finder_submit(&mut h.stoat);
 
-    let editor = crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("an editor");
-    let (buffer_id, cursor) = (editor.buffer_id, crate::diff_changes::cursor_point(editor));
+    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("an editor");
+    let (buffer_id, cursor) = (editor.buffer_id, stoat::diff_changes::cursor_point(editor));
     let path = h
         .stoat
         .active_workspace()
@@ -2813,7 +2775,7 @@ fn symbol_picker_flattens_nested_symbols() {
         path.to_str().unwrap(),
         DocumentSymbolResponse::Nested(vec![outer]),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     let finder = h.stoat.symbol_finder.as_ref().expect("finder open");
     let titles: Vec<&str> = finder.entries.iter().map(|e| e.title.as_str()).collect();
@@ -2854,7 +2816,7 @@ fn symbol_picker_keeps_all_entries() {
         .collect();
     h.fake_lsp()
         .set_document_symbols(path.to_str().unwrap(), DocumentSymbolResponse::Flat(many));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     let finder = h.stoat.symbol_finder.as_ref().expect("finder open");
     assert_eq!(finder.entries.len(), 15);
@@ -2940,7 +2902,7 @@ fn snapshot_symbol_picker() {
             flat_symbol("bar", path.to_str().unwrap(), 1, 3),
         ]),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     h.assert_snapshot("snapshot_symbol_picker");
 }
@@ -2962,7 +2924,7 @@ fn a_symbol_doc_polled_before_it_lands_asks_for_the_pass_that_shows_it() {
         path.to_str().unwrap(),
         DocumentSymbolResponse::Flat(vec![flat_symbol("target", path.to_str().unwrap(), 0, 3)]),
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
 
     let (tx, rx) = oneshot::channel();
@@ -2972,7 +2934,7 @@ fn a_symbol_doc_polled_before_it_lands_asks_for_the_pass_that_shows_it() {
         .spawn(async move { rx.await.ok().flatten() });
     h.stoat.symbol_finder.as_mut().expect("finder").pending_doc = Some(task);
     assert!(
-        !super::pump_symbol_finder_doc(&mut h.stoat),
+        !stoat::action_handlers::lsp::pump_symbol_finder_doc(&mut h.stoat),
         "the pump finds the hover still running",
     );
 
@@ -2981,7 +2943,7 @@ fn a_symbol_doc_polled_before_it_lands_asks_for_the_pass_that_shows_it() {
         "the hover awaits its reply"
     );
     let asked = h.wakes_when_parked(h.stoat.redraw_notify.clone());
-    super::pump_symbol_finder_doc(&mut h.stoat);
+    stoat::action_handlers::lsp::pump_symbol_finder_doc(&mut h.stoat);
     let finder = h.stoat.symbol_finder.as_ref().expect("finder");
     assert_eq!(
         (asked, finder.doc_markdown.as_deref()),
@@ -3003,7 +2965,7 @@ fn symbol_finder_renders_hover_doc_above_source() {
     );
     h.fake_lsp()
         .set_hover(path.to_str().unwrap(), 0, 3, "TARGETDOC");
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
 
     assert_eq!(
@@ -3036,7 +2998,7 @@ fn symbol_finder_hover_none_leaves_doc_empty() {
     );
     // No set_hover, so the server answers None. The doc stays empty and no
     // error surfaces.
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
 
     assert!(
@@ -3072,7 +3034,7 @@ fn symbol_finder_hover_doc_follows_selection() {
         .set_hover(path.to_str().unwrap(), 0, 3, "AAA DOC");
     h.fake_lsp()
         .set_hover(path.to_str().unwrap(), 1, 3, "BBB DOC");
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
     assert_eq!(
         h.stoat
@@ -3125,7 +3087,7 @@ fn document_symbols_merge_from_two_servers() {
         DocumentSymbolResponse::Flat(vec![flat_symbol("bar", p, 1, 3)]),
     );
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
 
     let finder = h.stoat.symbol_finder.as_ref().expect("finder open");
@@ -3139,7 +3101,7 @@ fn document_symbols_merge_from_two_servers() {
 
 #[test]
 fn document_symbols_convert_each_with_its_servers_encoding() {
-    use crate::{host::OffsetEncoding, symbol_finder::SymbolTarget};
+    use stoat::{host::OffsetEncoding, symbol_finder::SymbolTarget};
     let mut h = TestHarness::with_size(80, 24);
     let (primary, secondary) = install_two_servers(&mut h, document_symbol_caps());
     primary.set_offset_encoding(OffsetEncoding::Utf8);
@@ -3160,7 +3122,7 @@ fn document_symbols_convert_each_with_its_servers_encoding() {
         DocumentSymbolResponse::Flat(vec![flat_symbol("utf16", p, 0, 1)]),
     );
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSymbolPicker);
     h.settle();
 
     let finder = h.stoat.symbol_finder.as_ref().expect("finder open");
@@ -3214,7 +3176,7 @@ fn workspace_symbols_merge_from_two_servers() {
         3,
     );
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     h.type_keys("f");
     h.settle();
@@ -3233,7 +3195,7 @@ fn workspace_symbol_unsupported_capability_is_noop() {
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("main.rs", "fn foo() {}\n")]);
     open_buffer(&mut h, root.join("main.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     assert!(h.stoat.symbol_finder.is_none());
     assert_eq!(h.stoat.focused_mode(), "normal");
@@ -3245,7 +3207,7 @@ fn workspace_symbol_opens_finder_modal() {
     enable_workspace_symbols(&h);
     let root = seed(&mut h, &[("main.rs", "fn foo() {}\n")]);
     open_buffer(&mut h, root.join("main.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     assert!(h.stoat.symbol_finder.is_some());
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -3279,7 +3241,7 @@ fn workspace_symbol_query_populates_finder() {
         0,
         3,
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     h.type_keys("f");
     h.settle();
@@ -3290,12 +3252,12 @@ fn workspace_symbol_query_populates_finder() {
 
 #[test]
 fn workspace_symbol_query_handles_nested_response() {
-    use crate::symbol_finder::SymbolTarget;
     use lsp_types::{
         Location, OneOf, Position as LspPosition, Range as LspRange, SymbolKind, Uri,
         WorkspaceLocation, WorkspaceSymbol, WorkspaceSymbolResponse,
     };
     use std::str::FromStr;
+    use stoat::symbol_finder::SymbolTarget;
     let mut h = TestHarness::with_size(80, 24);
     enable_workspace_symbols(&h);
     let root = seed(
@@ -3329,7 +3291,7 @@ fn workspace_symbol_query_handles_nested_response() {
         },
     ]);
     h.fake_lsp().set_workspace_symbol_response("f", nested);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     h.type_keys("f");
     h.settle();
@@ -3365,7 +3327,7 @@ fn workspace_symbol_coalesces_mid_flight_query_edits() {
     // onto it rather than firing their own requests.
     h.fake_lsp()
         .set_request_delay("workspace/symbol", Duration::from_secs(60));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     h.type_keys("a");
     h.settle();
@@ -3404,14 +3366,14 @@ fn workspace_symbol_pick_opens_target_file() {
         0,
         3,
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     h.type_keys("b a r");
     h.settle();
     h.type_keys("enter");
     let ws = h.stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus());
-    let crate::pane::View::Editor(editor_id) = pane.view else {
+    let stoat::pane::View::Editor(editor_id) = pane.view else {
         panic!("not an editor");
     };
     let buffer_id = ws.editors.get(editor_id).expect("editor").buffer_id;
@@ -3450,7 +3412,7 @@ fn workspace_symbol_navigates_with_arrows_and_picks_with_enter() {
             3,
         );
     }
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     h.type_keys("t");
     h.settle();
@@ -3464,7 +3426,7 @@ fn workspace_symbol_navigates_with_arrows_and_picks_with_enter() {
     h.type_keys("enter");
     let ws = h.stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus());
-    let crate::pane::View::Editor(eid) = pane.view else {
+    let stoat::pane::View::Editor(eid) = pane.view else {
         panic!("not an editor");
     };
     let buffer_id = ws.editors.get(eid).expect("editor").buffer_id;
@@ -3479,7 +3441,7 @@ fn workspace_symbol_cancel_clears_modal() {
     enable_workspace_symbols(&h);
     let root = seed(&mut h, &[("main.rs", "fn foo() {}\n")]);
     open_buffer(&mut h, root.join("main.rs"));
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     assert!(h.stoat.symbol_finder.is_some());
     h.type_keys("escape");
@@ -3515,7 +3477,7 @@ fn snapshot_workspace_symbol_finder() {
         0,
         3,
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceSymbolPicker);
     h.settle();
     h.type_keys("f");
     h.settle();
@@ -3558,7 +3520,7 @@ fn format_unsupported_capability_is_noop() {
         path.to_str().unwrap(),
         vec![format_text_edit(0, 0, 1, 0, "fn foo() {}\n")],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
     h.settle();
     assert_eq!(h.buffer_text_at(&path), "fn  foo (){}\n");
 }
@@ -3570,7 +3532,7 @@ fn format_no_response_is_noop() {
     let root = seed(&mut h, &[("main.rs", "fn  foo (){}\n")]);
     let path = root.join("main.rs");
     open_buffer(&mut h, path.clone());
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
     h.settle();
     assert_eq!(h.buffer_text_at(&path), "fn  foo (){}\n");
 }
@@ -3586,7 +3548,7 @@ fn format_applies_returned_edits() {
         path.to_str().unwrap(),
         vec![format_text_edit(0, 0, 1, 0, "fn foo() {}\n")],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
     h.settle();
     assert_eq!(h.buffer_text_at(&path), "fn foo() {}\n");
 }
@@ -3618,7 +3580,7 @@ fn format_document_applies_returned_edits() {
         path.to_str().unwrap(),
         vec![format_text_edit(0, 0, 1, 0, "fn foo() {}\n")],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
     h.settle();
     assert_eq!(h.buffer_text_at(&path), "fn foo() {}\n");
 }
@@ -3635,7 +3597,7 @@ fn a_format_reply_is_dropped_when_the_buffer_moved_under_it() {
         vec![format_text_edit(0, 0, 1, 0, "fn foo() {}\n")],
     );
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
 
     // The buffer moves while the request is in flight, so every position
     // the server sent back names text one character along from what it
@@ -3682,7 +3644,7 @@ fn formatting_asks_for_the_indentation_the_buffer_uses() {
         let path = root.join(name);
         open_buffer(&mut h, path.clone());
 
-        crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
         h.settle();
 
         let observed = h.fake_lsp().observed_formatting();
@@ -3703,7 +3665,7 @@ fn range_formatting_asks_for_the_indentation_too() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
     h.settle();
 
     let observed = h.fake_lsp().observed_range_formatting();
@@ -3737,7 +3699,7 @@ fn a_format_sends_the_pending_change_first() {
             },
         );
 
-        crate::action_handlers::dispatch(&mut h.stoat, action);
+        stoat::action_handlers::dispatch(&mut h.stoat, action);
         h.settle();
 
         assert_eq!(
@@ -3770,7 +3732,7 @@ fn a_document_request_sends_the_pending_change_first() {
             },
         );
 
-        crate::action_handlers::dispatch(&mut h.stoat, action);
+        stoat::action_handlers::dispatch(&mut h.stoat, action);
         h.settle();
 
         assert_eq!(
@@ -3797,7 +3759,7 @@ fn edit_pending_on_a_full_sync_server(
     let root = seed(h, &[("a.rs", "fn  main (){}\n")]);
     open_buffer(h, root.join("a.rs"));
     h.edit_focused(0..0, "// typed\n");
-    crate::lsp::sync::notify_buffer_changes_pending(&mut h.stoat);
+    stoat::lsp::sync::notify_buffer_changes_pending(&mut h.stoat);
 }
 
 /// The text of every change notification the server received.
@@ -3824,7 +3786,7 @@ fn format_document_unsupported_capability_is_noop() {
         path.to_str().unwrap(),
         vec![format_text_edit(0, 0, 1, 0, "fn foo() {}\n")],
     );
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
     h.settle();
     assert_eq!(h.buffer_text_at(&path), "fn  foo (){}\n");
     assert_eq!(
@@ -3865,7 +3827,7 @@ fn comment_buffer(text: &str, format: bool) -> (TestHarness, PathBuf) {
 /// Run `ReflowComment` with the cursor where `keys` walk it.
 fn run_reflow(h: &mut TestHarness, keys: &str) {
     h.type_keys(keys);
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::ReflowComment);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ReflowComment);
     h.settle();
 }
 
@@ -4006,21 +3968,21 @@ fn type_hint(line: u32, col: u32, label: &str) -> lsp_types::InlayHint {
 }
 
 fn hint_ids_len(h: &mut TestHarness) -> usize {
-    crate::action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::action_handlers::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .hint_inlay_ids
         .len()
 }
 
-fn focused_editor_id(h: &TestHarness) -> crate::editor_state::EditorId {
+fn focused_editor_id(h: &TestHarness) -> stoat::editor_state::EditorId {
     let ws = h.stoat.active_workspace();
     match ws.panes.pane(ws.panes.focus()).view {
-        crate::pane::View::Editor(id) => id,
+        stoat::pane::View::Editor(id) => id,
         _ => panic!("focused pane is not an editor"),
     }
 }
 
-fn editor_hint_ids_len(h: &TestHarness, id: crate::editor_state::EditorId) -> usize {
+fn editor_hint_ids_len(h: &TestHarness, id: stoat::editor_state::EditorId) -> usize {
     h.stoat
         .active_workspace()
         .editors
@@ -4077,7 +4039,7 @@ fn inlay_hints_toggle_off_clears_unfocused_editors() {
     let a_editor = focused_editor_id(&h);
     assert_eq!(editor_hint_ids_len(&h, a_editor), 1);
 
-    crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     open_buffer(&mut h, root.join("b.rs"));
     assert_ne!(
         focused_editor_id(&h),
@@ -4183,15 +4145,15 @@ fn inlay_hints_refresh_after_edit() {
 
 #[test]
 fn an_inlay_request_starts_below_a_deleted_block_on_the_top_row() {
-    use crate::{diff_map::DiffMap, host::OffsetEncoding};
     use std::sync::Arc;
+    use stoat::{diff_map::DiffMap, host::OffsetEncoding};
     use stoat_language::structural_diff;
 
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("a.rs", "a\nb\nc\n")]);
     open_buffer(&mut h, root.join("a.rs"));
 
-    let buffer_id = crate::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .buffer_id;
     let (base, text) = ("a\nd1\nd2\nd3\nb\nc\n", "a\nb\nc\n");
@@ -4208,15 +4170,16 @@ fn an_inlay_request_starts_below_a_deleted_block_on_the_top_row() {
         text,
     ));
 
-    let editor = crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
     editor.set_diff_view(true);
     editor.scroll_row = 1;
     editor.viewport_rows = Some(5);
 
-    let range = super::build_inlay_hint_request(&mut h.stoat, OffsetEncoding::Utf8)
-        .expect("the focused editor builds a request")
-        .params
-        .range;
+    let range =
+        stoat::action_handlers::lsp::build_inlay_hint_request(&mut h.stoat, OffsetEncoding::Utf8)
+            .expect("the focused editor builds a request")
+            .params
+            .range;
     assert_eq!(
         (range.start.line, range.end.line),
         (1, 3),
@@ -4225,7 +4188,7 @@ fn an_inlay_request_starts_below_a_deleted_block_on_the_top_row() {
 }
 
 fn tree_sitter_token_count(h: &mut TestHarness) -> usize {
-    let editor = crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     snapshot
         .semantic_token_highlights()
@@ -4251,7 +4214,7 @@ fn switching_back_keeps_tree_sitter_highlights_on_first_frame() {
     // Switch back to A with no render or parse cycle in between. The parse
     // pipeline skips a version-current buffer, so the fresh editor is styled
     // only if it was seeded from the registry's retained tokens.
-    crate::action_handlers::dispatch(
+    stoat::action_handlers::dispatch(
         &mut h.stoat,
         &OpenFile {
             path: root.join("a.rs"),
@@ -4265,12 +4228,12 @@ fn switching_back_keeps_tree_sitter_highlights_on_first_frame() {
 
 #[test]
 fn a_same_file_jump_glides_while_a_cross_file_jump_snaps() {
-    use crate::editor_state::ScrollGlide;
+    use stoat::editor_state::ScrollGlide;
 
     let mut h = TestHarness::with_size(40, 12);
     let long: String = (0..200).map(|i| format!("line {i:03}\n")).collect();
     let root = seed(&mut h, &[("a.rs", long.as_str()), ("b.rs", long.as_str())]);
-    crate::action_handlers::dispatch(
+    stoat::action_handlers::dispatch(
         &mut h.stoat,
         &OpenFile {
             path: root.join("a.rs"),
@@ -4279,15 +4242,15 @@ fn a_same_file_jump_glides_while_a_cross_file_jump_snaps() {
     h.settle();
     {
         let editor =
-            crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         editor.scroll_glide = ScrollGlide::None;
     }
 
-    super::apply_jump(&mut h.stoat, &root.join("a.rs"), long.len(), None);
+    stoat::action_handlers::lsp::apply_jump(&mut h.stoat, &root.join("a.rs"), long.len(), None);
     {
         let editor =
-            crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
         assert!(
             editor.scroll_row > 20,
             "the view followed the cursor down the file"
@@ -4300,11 +4263,11 @@ fn a_same_file_jump_glides_while_a_cross_file_jump_snaps() {
         editor.scroll_glide = ScrollGlide::None;
     }
 
-    super::apply_jump(&mut h.stoat, &root.join("b.rs"), long.len(), None);
+    stoat::action_handlers::lsp::apply_jump(&mut h.stoat, &root.join("b.rs"), long.len(), None);
     h.settle();
     // A cross-file jump lands at the paint, against the rows the paint measures.
     h.snapshot();
-    let editor = crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert!(
         editor.scroll_row > 20,
         "the cursor is still pulled into view across files"
@@ -4323,7 +4286,7 @@ fn an_lsp_jump_lands_the_cursor_centered_in_either_file() {
     let mut h = TestHarness::with_size(40, 12);
     let long: String = (0..200).map(|i| format!("line {i:03}\n")).collect();
     let root = seed(&mut h, &[("a.rs", long.as_str()), ("b.rs", long.as_str())]);
-    crate::action_handlers::dispatch(
+    stoat::action_handlers::dispatch(
         &mut h.stoat,
         &OpenFile {
             path: root.join("a.rs"),
@@ -4334,14 +4297,14 @@ fn an_lsp_jump_lands_the_cursor_centered_in_either_file() {
     let row_150 = 150 * "line 000\n".len();
     let top_and_center = |h: &mut TestHarness| {
         let editor =
-            crate::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let viewport = editor.viewport_rows.expect("a painted view");
         (editor.scroll_row, 150 - (viewport - 1) / 2)
     };
 
-    super::apply_jump(&mut h.stoat, &root.join("a.rs"), row_150, None);
+    stoat::action_handlers::lsp::apply_jump(&mut h.stoat, &root.join("a.rs"), row_150, None);
     let same = top_and_center(&mut h);
-    super::apply_jump(&mut h.stoat, &root.join("b.rs"), row_150, None);
+    stoat::action_handlers::lsp::apply_jump(&mut h.stoat, &root.join("b.rs"), row_150, None);
     h.settle();
     h.snapshot();
     let other = top_and_center(&mut h);

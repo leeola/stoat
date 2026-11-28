@@ -8,12 +8,12 @@
 //! [`crate::host::LspHost`], rope-walk word source) live in
 //! sibling submodules.
 
-pub(crate) mod accept;
+pub mod accept;
 #[cfg(test)]
 mod e2e;
 pub mod lsp;
 pub mod path;
-pub(crate) mod preview;
+pub mod preview;
 pub mod request;
 pub(crate) mod snippet;
 pub mod word;

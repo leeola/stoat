@@ -1202,7 +1202,7 @@ pub(crate) fn close_other_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffec
 /// The caller answers for unsaved edits. The panes, the session state, and the
 /// servers are treated as [`close_buffer`] documents, and a command parked on
 /// the buffer learns whether it went with unsaved edits.
-pub(crate) fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffect {
+pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffect {
     let outcome = stoat.active_workspace().bridge_outcome(buffer_id);
     let executor = stoat.executor.clone();
     let workspace = stoat.active_workspace;

@@ -70,7 +70,7 @@ pub mod paths;
 #[cfg(feature = "perf")]
 pub mod perf;
 pub mod picker;
-pub(crate) mod project_env;
+pub mod project_env;
 pub mod quit_all_confirm;
 pub mod rebase;
 pub mod register;

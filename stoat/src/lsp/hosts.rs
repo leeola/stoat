@@ -33,7 +33,7 @@ const SHUTDOWN_LSP_TIMEOUT: Duration = Duration::from_millis(750);
 ///
 /// Editor-wide LSP traffic (shutdown, notification pumps) routes through
 /// this. Buffer-specific requests use [`lsp_for`].
-pub(crate) fn lsp_host(stoat: &Stoat) -> Arc<dyn LspHost> {
+pub fn lsp_host(stoat: &Stoat) -> Arc<dyn LspHost> {
     stoat.lsp_registry.sole_or_noop()
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn hosts_for_buffer(stoat: &Stoat, buffer_id: BufferId) -> Vec<Arc<dy
 ///
 /// Falls back to [`lsp_host`] (a noop when nothing supports it), so a
 /// caller's `supports_feature` guard still rejects unavailable features.
-pub(crate) fn lsp_for_feature(
+pub fn lsp_for_feature(
     stoat: &Stoat,
     buffer_id: BufferId,
     feature: LanguageServerFeature,
@@ -109,26 +109,4 @@ pub async fn shutdown_lsp(stoat: &Stoat) {
     let hosts = stoat.lsp_registry.hosts();
     let reaps = future::join_all(hosts.iter().map(|host| host.shutdown()));
     let _ = tokio::time::timeout(SHUTDOWN_LSP_TIMEOUT, reaps).await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shutdown_lsp_reaps_the_server_on_quit() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        rt.block_on(async {
-            let h = Stoat::test();
-            assert!(!h.fake_lsp().was_shut_down());
-            shutdown_lsp(&h.stoat).await;
-            assert!(
-                h.fake_lsp().was_shut_down(),
-                "the quit teardown shuts the language server down",
-            );
-        });
-    }
 }

@@ -40,9 +40,9 @@ use tokio::sync::Notify;
 /// One `workspace/didChangeWatchedFiles` registration of a language server,
 /// with its globs compiled.
 #[derive(Clone)]
-pub(crate) struct WatchedFilesRegistration {
+pub struct WatchedFilesRegistration {
     /// The id the server registered under, which its unregistration names.
-    pub(crate) id: String,
+    pub id: String,
     watchers: Vec<CompiledWatcher>,
 }
 
@@ -58,7 +58,7 @@ struct CompiledWatcher {
 
 impl WatchedFilesRegistration {
     /// Whether the server asked to hear about a `change` to `path`.
-    pub(crate) fn matches(&self, path: &Path, change: FileChangeType) -> bool {
+    pub fn matches(&self, path: &Path, change: FileChangeType) -> bool {
         let wanted = watch_kind(change);
         self.watchers
             .iter()
@@ -85,8 +85,8 @@ impl CompiledWatcher {
 /// that. A directory that leaves the disk takes the recorded files below it,
 /// and that is how they reach the server as deletions.
 #[derive(Default)]
-pub(crate) struct FileWatchers {
-    pub(crate) registrations: Vec<WatchedFilesRegistration>,
+pub struct FileWatchers {
+    pub registrations: Vec<WatchedFilesRegistration>,
     files: WatchedFiles,
 }
 
@@ -264,7 +264,7 @@ struct FileWalk {
 /// that do not decode. A glob that does not compile, or a base that is not a
 /// `file:` URI, is logged and skipped. The other watchers of the registration
 /// stay in force.
-pub(crate) fn compile(registration: &Registration) -> Option<WatchedFilesRegistration> {
+pub fn compile(registration: &Registration) -> Option<WatchedFilesRegistration> {
     if registration.method != DidChangeWatchedFiles::METHOD {
         return None;
     }
@@ -370,98 +370,4 @@ fn list_watched_files(
         );
     }
     files
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_fixture;
-    use lsp_types::{RelativePattern, Uri};
-    use std::str::FromStr;
-
-    /// A string pattern matches the whole absolute path, at any depth.
-    #[test]
-    fn a_string_glob_matches_absolute_paths() {
-        let rust = compiled(GlobPattern::String("**/*.rs".into()), None);
-
-        assert_eq!(
-            hits(
-                &rust,
-                FileChangeType::CREATED,
-                &["/repo/src/a.rs", "/repo/Cargo.toml"]
-            ),
-            [true, false],
-        );
-    }
-
-    /// A relative pattern matches only the paths below its base.
-    #[test]
-    fn a_relative_glob_matches_below_its_base() {
-        let base_uri = OneOf::Right(Uri::from_str("file:///repo/sub").expect("base uri"));
-        let manifests = compiled(
-            GlobPattern::Relative(RelativePattern {
-                base_uri,
-                pattern: "*.toml".into(),
-            }),
-            None,
-        );
-
-        assert_eq!(
-            hits(
-                &manifests,
-                FileChangeType::CHANGED,
-                &["/repo/sub/Cargo.toml", "/repo/Cargo.toml"]
-            ),
-            [true, false],
-        );
-    }
-
-    /// A watcher hears only the change kinds it asked for.
-    #[test]
-    fn a_create_only_watcher_ignores_changes() {
-        let created = compiled(
-            GlobPattern::String("**/*.rs".into()),
-            Some(WatchKind::Create),
-        );
-        let path = Path::new("/repo/src/a.rs");
-
-        assert_eq!(
-            (
-                created.matches(path, FileChangeType::CREATED),
-                created.matches(path, FileChangeType::CHANGED),
-            ),
-            (true, false),
-        );
-    }
-
-    /// The options of every other capability mean something else, so only a
-    /// watched-files registration compiles.
-    #[test]
-    fn another_method_compiles_to_none() {
-        let mut formatting = test_fixture::watched_files_registration(
-            "w",
-            GlobPattern::String("**/*.rs".into()),
-            None,
-        );
-        formatting.method = "textDocument/formatting".into();
-
-        assert!(compile(&formatting).is_none());
-    }
-
-    fn compiled(glob_pattern: GlobPattern, kind: Option<WatchKind>) -> WatchedFilesRegistration {
-        let registration = test_fixture::watched_files_registration("w", glob_pattern, kind);
-        compile(&registration).expect("a watched-files registration compiles")
-    }
-
-    /// Whether `registration` asks for `change` on each of `paths`.
-    fn hits(
-        registration: &WatchedFilesRegistration,
-        change: FileChangeType,
-        paths: &[&str],
-    ) -> Vec<bool> {
-        paths
-            .iter()
-            .map(|path| registration.matches(Path::new(path), change))
-            .collect()
-    }
 }

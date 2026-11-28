@@ -1192,3 +1192,113 @@ pub mod smooth_scroll {
         snapshot.highlighted_endpoints(top_row..top_row + height as u32)
     }
 }
+
+/// The completion items and popups that the tests of `completion::request` in `stoat` and in
+/// `stoat_tests` share.
+pub mod completion_request {
+    use crate::completion::{CompletionItem, CompletionPopup, CompletionSource};
+    use std::sync::Arc;
+
+    /// A buffer-word item, which carries no server fields.
+    pub fn word(label: &str) -> CompletionItem {
+        CompletionItem {
+            label: label.to_string(),
+            source: CompletionSource::Word,
+            kind: None,
+            detail: None,
+            documentation: None,
+            replace_range: crate::completion::unused_replace_range(),
+            insert_text: label.to_string(),
+            is_snippet: false,
+            lsp_item: None,
+            server: None,
+        }
+    }
+
+    /// A server item, optionally carrying the two fields a server uses to steer
+    /// matching and ordering.
+    pub fn served(
+        label: &str,
+        filter_text: Option<&str>,
+        sort_text: Option<&str>,
+    ) -> CompletionItem {
+        CompletionItem {
+            source: CompletionSource::Lsp,
+            lsp_item: Some(Box::new(lsp_types::CompletionItem {
+                label: label.to_string(),
+                filter_text: filter_text.map(str::to_string),
+                sort_text: sort_text.map(str::to_string),
+                ..Default::default()
+            })),
+            server: Some(Arc::from("test")),
+            ..word(label)
+        }
+    }
+
+    /// A popup over `prefix`, anchored at the start of the line.
+    pub fn popup_over(items: Vec<CompletionItem>, prefix: &str) -> CompletionPopup {
+        CompletionPopup {
+            prefix_range: 0..prefix.len(),
+            prefix: prefix.to_string(),
+            ..CompletionPopup::showing(items)
+        }
+    }
+}
+
+/// The tokens and edits that the tests of `lsp::semantic_tokens` in `stoat` and in `stoat_tests`
+/// share.
+pub mod lsp_semantic_tokens {
+    use lsp_types::{SemanticToken, SemanticTokensEdit};
+
+    /// A one-character token identified by `n`, which it carries as its column
+    /// step so a splice's output says which of the originals survived where.
+    /// Every token stays on the first line, so a converted stream lands inside a
+    /// single-line fixture buffer.
+    pub fn tok(n: u32) -> SemanticToken {
+        SemanticToken {
+            delta_line: 0,
+            delta_start: n,
+            length: 1,
+            token_type: 0,
+            token_modifiers_bitset: 0,
+        }
+    }
+
+    pub fn edit(start: u32, delete_count: u32, data: Option<Vec<u32>>) -> SemanticTokensEdit {
+        SemanticTokensEdit {
+            start,
+            delete_count,
+            data: data.map(|ns| ns.into_iter().map(tok).collect()),
+        }
+    }
+}
+
+/// The protocol positions that the tests of `lsp::util` in `stoat` and in `stoat_tests` share.
+pub mod lsp_util {
+    use lsp_types::Position;
+
+    pub fn pos(line: u32, character: u32) -> Position {
+        Position::new(line, character)
+    }
+}
+
+/// The completion item that the tests of `render::completion` in `stoat` and in `stoat_tests` build
+/// on.
+pub mod render_completion {
+    use crate::completion::{CompletionItem, CompletionSource};
+
+    pub fn make_item(label: &str) -> CompletionItem {
+        CompletionItem {
+            label: label.into(),
+            source: CompletionSource::Lsp,
+            kind: None,
+            detail: None,
+            replace_range: crate::completion::unused_replace_range(),
+            insert_text: label.into(),
+            is_snippet: false,
+            documentation: None,
+            lsp_item: None,
+            server: None,
+        }
+    }
+}

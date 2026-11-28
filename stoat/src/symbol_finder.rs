@@ -42,7 +42,7 @@ pub enum SymbolFinderScope {
 /// file. Workspace entries carry the target file and LSP position, resolved
 /// against that file's server encoding when opened.
 #[derive(Debug, Clone)]
-pub(crate) enum SymbolTarget {
+pub enum SymbolTarget {
     Offset(usize),
     /// An offset in one file of a changes view's stack.
     Excerpt {
@@ -67,7 +67,7 @@ pub struct SymbolFinderEntry {
     pub title: String,
     pub(crate) kind: Option<SymbolKind>,
     pub(crate) line: u32,
-    pub(crate) target: SymbolTarget,
+    pub target: SymbolTarget,
 }
 
 /// Centered finder modal over a buffer's document symbols.
@@ -78,14 +78,14 @@ pub struct SymbolFinderEntry {
 /// in document order, since symbol order is meaningful (unlike a path list).
 pub struct SymbolFinder {
     pub input: InputView,
-    pub(crate) scope: SymbolFinderScope,
-    pub(crate) entries: Vec<SymbolFinderEntry>,
+    pub scope: SymbolFinderScope,
+    pub entries: Vec<SymbolFinderEntry>,
     pub filtered: Vec<usize>,
     pub(crate) match_indices: Vec<Vec<u32>>,
     /// The parse behind the current ranking, so a painted row past the indexed
     /// block derives its offsets rather than going unhighlighted.
     last_pattern: Option<fuzzy::Pattern>,
-    pub(crate) selected: usize,
+    pub selected: usize,
     pub(crate) viewport_rows: Option<usize>,
     /// Read-only pane showing the selected symbol's source. Kept in sync by
     /// [`crate::action_handlers::lsp::sync_symbol_finder`].
@@ -100,19 +100,19 @@ pub struct SymbolFinder {
     pub(crate) servers: Vec<String>,
     /// Query a workspace re-issue last fired for, so a changed input triggers a
     /// fresh request. Unused for document scope, which filters locally.
-    pub(crate) last_query: String,
+    pub last_query: String,
     /// A query changed while a workspace request was in flight, so the pump
     /// re-fires with the current text once the in-flight request lands.
-    pub(crate) query_dirty: bool,
+    pub query_dirty: bool,
     /// In-flight `textDocument/hover` for the selected symbol's documentation.
-    pub(crate) pending_doc: Option<Task<Option<String>>>,
+    pub pending_doc: Option<Task<Option<String>>>,
     /// Filtered index the pending or resolved doc corresponds to, so a stale
     /// response landing after the selection moved is discarded. `None` when no
     /// entry is selected.
     pub(crate) doc_for: Option<usize>,
     /// Resolved hover markdown for the selected symbol, rendered above the source
     /// preview. `None` when unresolved, empty, or the request failed.
-    pub(crate) doc_markdown: Option<String>,
+    pub doc_markdown: Option<String>,
     /// [`Self::doc_markdown`] rendered, and the theme epoch it was styled under.
     ///
     /// Rendering it parses every fenced code block and builds a style per byte,
@@ -343,9 +343,9 @@ fn rank_entries(
 /// name as painted in the popup and `symbol` the graph node the entry jumps to
 /// on selection.
 #[derive(Debug, Clone)]
-pub(crate) struct SymbolEntry {
+pub struct SymbolEntry {
     pub(crate) title: String,
-    pub(crate) symbol: SymbolKey,
+    pub symbol: SymbolKey,
 }
 
 /// Cursor-anchored graph-navigation picker. Painted as a numbered
@@ -358,10 +358,10 @@ pub(crate) struct SymbolEntry {
 /// Document symbols use the [`SymbolFinder`] modal
 /// instead. Only code-graph navigation still populates this popup.
 #[derive(Debug, Clone)]
-pub(crate) struct SymbolPicker {
-    pub(crate) entries: Vec<SymbolEntry>,
+pub struct SymbolPicker {
+    pub entries: Vec<SymbolEntry>,
     pub(crate) anchor_offset: usize,
-    pub(crate) selected_idx: usize,
+    pub selected_idx: usize,
 }
 
 /// Sync the finder's preview pane to the selected entry.
@@ -481,7 +481,7 @@ pub(crate) fn symbol_finder_complete(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// Move the symbol finder selection by `delta`, saturating at list bounds.
-pub(crate) fn symbol_finder_move_selection(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
+pub fn symbol_finder_move_selection(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
     match stoat.symbol_finder.as_mut() {
         Some(finder) => {
             finder.move_selection(delta);
@@ -506,7 +506,7 @@ pub(crate) fn symbol_finder_page(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
 ///
 /// Returns `None` when no finder is open so [`crate::action_handlers::lsp::submit_prompt_input`]
 /// falls through to the next probe. An empty list closes without jumping.
-pub(crate) fn symbol_finder_submit(stoat: &mut Stoat) -> Option<UpdateEffect> {
+pub fn symbol_finder_submit(stoat: &mut Stoat) -> Option<UpdateEffect> {
     stoat.symbol_finder.as_ref()?;
     let target = stoat
         .symbol_finder

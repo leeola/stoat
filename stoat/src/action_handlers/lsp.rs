@@ -309,11 +309,11 @@ pub(crate) fn goto_references(stoat: &mut Stoat) -> UpdateEffect {
 
 /// The focused editor's cursor resolved to an LSP request site: the
 /// source file, its rope, and the cursor's byte offset into it.
-struct LspRequestSite {
+pub struct LspRequestSite {
     buffer_id: BufferId,
-    path: PathBuf,
-    rope: Rope,
-    offset: usize,
+    pub path: PathBuf,
+    pub rope: Rope,
+    pub offset: usize,
 }
 
 /// Resolve the focused editor's cursor to an [`LspRequestSite`] for a
@@ -321,7 +321,7 @@ struct LspRequestSite {
 ///
 /// Returns `None` when the focused pane is not an editor or its buffer has
 /// no path.
-fn lsp_request_site(stoat: &mut Stoat) -> Option<LspRequestSite> {
+pub fn lsp_request_site(stoat: &mut Stoat) -> Option<LspRequestSite> {
     let (focused_offset, buffer_id, focused_rope) = {
         let editor = crate::action_handlers::focused_editor_mut(stoat)?;
         let snapshot = editor.display_map.snapshot();
@@ -624,13 +624,13 @@ pub(crate) type InlayHintResponse = (BufferId, Vec<InlayHintItem>);
 /// Everything a viewport inlay-hint request carries. It names the target buffer
 /// and version, the visible display-row window, the rope for offset conversion,
 /// and the built request params.
-struct InlayHintRequest {
+pub struct InlayHintRequest {
     buffer_id: BufferId,
     version: u64,
     scroll_row: u32,
     end_row: u32,
     rope: Rope,
-    params: InlayHintParams,
+    pub params: InlayHintParams,
 }
 
 /// Request inlay hints for the focused editor's viewport when enabled, the
@@ -747,7 +747,7 @@ pub(crate) fn enable_inlay_hints_now(stoat: &mut Stoat) {
     }
 }
 
-fn build_inlay_hint_request(
+pub fn build_inlay_hint_request(
     stoat: &mut Stoat,
     encoding: OffsetEncoding,
 ) -> Option<InlayHintRequest> {
@@ -890,7 +890,7 @@ pub(crate) fn clear_inlay_hints(stoat: &mut Stoat) {
 /// resolved via a follow-up `codeAction/resolve` call, or dispatched
 /// as a `workspace/executeCommand`.
 #[derive(Debug, Clone)]
-pub(crate) enum CodeActionEntry {
+pub enum CodeActionEntry {
     Direct {
         title: String,
         edit: Box<WorkspaceEdit>,
@@ -910,7 +910,7 @@ pub(crate) enum CodeActionEntry {
 }
 
 impl CodeActionEntry {
-    pub(crate) fn title(&self) -> &str {
+    pub fn title(&self) -> &str {
         match self {
             Self::Direct { title, .. }
             | Self::NeedsResolve { title, .. }
@@ -925,10 +925,10 @@ impl CodeActionEntry {
 /// picks visible entries 1..=9 with the corresponding digit keys,
 /// and dismisses with Escape or any other action.
 #[derive(Debug, Clone)]
-pub(crate) struct CodeActionPicker {
-    pub(crate) entries: Vec<CodeActionEntry>,
+pub struct CodeActionPicker {
+    pub entries: Vec<CodeActionEntry>,
     pub(crate) anchor_offset: usize,
-    pub(crate) selected_idx: usize,
+    pub selected_idx: usize,
     /// The routed server that produced these actions, so resolve and execute
     /// route back to it rather than the sole host.
     pub(crate) server: String,
@@ -1177,7 +1177,7 @@ fn apply_code_action_edit(stoat: &mut Stoat, edit: WorkspaceEdit, encoding: Offs
 ///
 /// The pick drops a `Direct` entry when the buffer moved since the request,
 /// and the status bar says so.
-pub(crate) fn pick_code_action(stoat: &mut Stoat, index: usize) -> bool {
+pub fn pick_code_action(stoat: &mut Stoat, index: usize) -> bool {
     let Some(picker) = stoat.pending_code_action_picker.take() else {
         return false;
     };
@@ -1290,7 +1290,7 @@ fn dispatch_execute_command(
 /// (so submit can build a `RenameParams` with the right position) and
 /// the placeholder text seeded into the input modal.
 #[derive(Debug, Clone)]
-pub(crate) struct RenamePrep {
+pub struct RenamePrep {
     pub(crate) source_uri: Uri,
     pub(crate) symbol_position: Position,
     pub(crate) placeholder: String,
@@ -1453,7 +1453,7 @@ pub(crate) fn pump_lsp_prepare_rename(stoat: &mut Stoat) -> bool {
 /// `textDocument/rename`, and tear down the modal. Returns true when
 /// the modal was open (so the caller can short-circuit other submit
 /// branches).
-pub(crate) fn rename_input_submit(stoat: &mut Stoat) -> bool {
+pub fn rename_input_submit(stoat: &mut Stoat) -> bool {
     let Some(rename_state) = stoat.rename_input.take() else {
         return false;
     };
@@ -1509,7 +1509,7 @@ pub(crate) fn rename_input_submit(stoat: &mut Stoat) -> bool {
 
 /// Cancel the rename input modal without firing rename. Disposes the
 /// embedded input.
-pub(crate) fn rename_input_cancel(stoat: &mut Stoat) -> bool {
+pub fn rename_input_cancel(stoat: &mut Stoat) -> bool {
     let Some(rename_state) = stoat.rename_input.take() else {
         return false;
     };
@@ -1937,7 +1937,7 @@ fn spawn_symbol_doc_request(
 
 /// Poll the in-flight symbol-doc hover and install its markdown, discarding a
 /// response whose selection has since moved so the pump's next sync re-fires.
-pub(crate) fn pump_symbol_finder_doc(stoat: &mut Stoat) -> bool {
+pub fn pump_symbol_finder_doc(stoat: &mut Stoat) -> bool {
     let Some(finder) = stoat.symbol_finder.as_mut() else {
         return false;
     };
@@ -1986,7 +1986,7 @@ pub(crate) fn pick_symbol(stoat: &mut Stoat, index: usize) -> bool {
 /// The pump converts these into [`SymbolFinderEntry`] with a
 /// [`SymbolTarget::Workspace`] target.
 #[derive(Debug, Clone)]
-pub(crate) struct WorkspaceSymbolEntry {
+pub struct WorkspaceSymbolEntry {
     pub(crate) title: String,
     pub(crate) kind: Option<SymbolKind>,
     pub(crate) path: PathBuf,
@@ -2194,7 +2194,7 @@ fn workspace_symbol_entries(
 
 /// Open a picked workspace symbol's file in the focused pane and jump the
 /// primary cursor to `position`, resolved against the file's server `encoding`.
-pub(crate) fn open_workspace_symbol_target(
+pub fn open_workspace_symbol_target(
     stoat: &mut Stoat,
     path: &Path,
     position: Position,
@@ -2482,12 +2482,7 @@ pub(crate) fn pump_lsp_jumps(stoat: &mut Stoat) -> bool {
 /// [`super::view::frame_jump_on_block`]. A jump with no block lands per
 /// [`super::view::land_jump`], centered when the cursor leaves the padding
 /// band.
-pub(crate) fn apply_jump(
-    stoat: &mut Stoat,
-    path: &Path,
-    offset: usize,
-    block: Option<ops::Range<usize>>,
-) {
+pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<ops::Range<usize>>) {
     super::jump::push_jump(stoat);
 
     let buffer_before =
@@ -2526,10 +2521,49 @@ pub(crate) fn apply_jump(
 /// `None` for paths that cannot be encoded as a `file://` URI (e.g.
 /// non-UTF-8 paths). Mirrors the production behaviour Helix uses
 /// internally; LSP servers expect `file:` URIs for local files.
-pub(crate) fn path_to_uri(path: &Path) -> Option<Uri> {
+pub fn path_to_uri(path: &Path) -> Option<Uri> {
     let encoded = crate::lsp::util::percent_encode_path(path.to_str()?);
     Uri::from_str(&format!("file://{encoded}")).ok()
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+
+    use ratatui::style::Style;
+
+    /// The layout reads the stored width instead of measuring, so it has to be
+    /// what measuring would have found. The fixture puts the widest line in the
+    /// middle and splits lines across spans, since taking the first, the last,
+    /// or one span per line all give a plausible wrong answer.
+    #[test]
+    fn a_popup_stores_the_width_measuring_its_lines_would_find() {
+        use crate::{
+            editor_state::EditorId,
+            render::{hover, hover::HoverPopup},
+        };
+
+        let span = |text: &str| (text.to_string(), Style::default());
+        let lines = vec![
+            vec![span("short")],
+            vec![span("four"), span("teen chars")],
+            vec![span("middling")],
+        ];
+
+        let popup = HoverPopup::new(lines.clone(), 0, EditorId::default());
+        assert_eq!(popup.max_line_width, 14);
+        assert_eq!(
+            popup.max_line_width,
+            lines
+                .iter()
+                .map(|line| hover::line_width(line))
+                .max()
+                .unwrap_or(0),
+        );
+
+        assert_eq!(
+            HoverPopup::new(Vec::new(), 0, EditorId::default()).max_line_width,
+            0,
+            "an empty body measures zero rather than panicking"
+        );
+    }
+}

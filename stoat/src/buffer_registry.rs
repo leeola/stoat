@@ -856,11 +856,7 @@ impl BufferRegistry {
     /// arrived), `Some(None)` when the index exists but no token covers `offset`,
     /// and `Some(Some(kind))` when one does. A caller shows every option for
     /// `None` and hides the symbol-targeted ones for `Some(None)`.
-    pub(crate) fn lsp_symbol_kind_at(
-        &self,
-        id: BufferId,
-        offset: usize,
-    ) -> Option<Option<LspSymbolKind>> {
+    pub fn lsp_symbol_kind_at(&self, id: BufferId, offset: usize) -> Option<Option<LspSymbolKind>> {
         let entry = self.buffers.get(&id)?;
         let index = entry.lsp_symbol_kinds.as_ref()?;
         let snapshot = entry.buffer.read().ok()?.snapshot.clone();

@@ -41,7 +41,7 @@ impl LspProgressMap {
     /// Filters and dispatches a single notification. Returns `true`
     /// when the call mutated state (a `Progress` notification was
     /// recognised); other variants are no-ops at this layer.
-    pub(crate) fn update(&mut self, server: &str, notification: &LspNotification) -> bool {
+    pub fn update(&mut self, server: &str, notification: &LspNotification) -> bool {
         let LspNotification::Progress { token, value } = notification else {
             return false;
         };

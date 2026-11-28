@@ -7,19 +7,19 @@ pub(crate) mod emoji;
 pub(crate) mod folding;
 pub mod hosts;
 pub(crate) mod hover;
-pub(crate) mod pending;
+pub mod pending;
 pub(crate) mod progress;
-pub(crate) mod pull_diagnostics;
-pub(crate) mod registry;
-pub(crate) mod semantic_tokens;
+pub mod pull_diagnostics;
+pub mod registry;
+pub mod semantic_tokens;
 pub(crate) mod servers;
 pub(crate) mod session;
-pub(crate) mod signature_help;
-pub(crate) mod stamp;
+pub mod signature_help;
+pub mod stamp;
 pub mod stcfg;
-pub(crate) mod sync;
+pub mod sync;
 pub mod util;
-pub(crate) mod watched_files;
+pub mod watched_files;
 
 /// The kind of symbol an LSP semantic token names, retained past highlight
 /// decoding so cursor-aware features can tell a trait from a function.

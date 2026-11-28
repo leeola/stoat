@@ -37,7 +37,7 @@ impl<T> Pending<T> {
     }
 
     /// Drop the in-flight request without waiting for its answer.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.0 = None;
     }
 
@@ -81,7 +81,7 @@ impl<T> Pending<T> {
 /// A reply names offsets in the text the request went out over. Typing between
 /// the request and the reply moves them, so a pump that applies edits keeps the
 /// stamp and drops a reply the buffer has outrun.
-pub(crate) struct StampedPending<T>(Option<(DocumentStamp, Task<T>)>);
+pub struct StampedPending<T>(Option<(DocumentStamp, Task<T>)>);
 
 impl<T> Default for StampedPending<T> {
     fn default() -> Self {
@@ -96,19 +96,19 @@ impl<T> StampedPending<T> {
     /// A `None` stamp empties the slot instead. The buffer the request went out
     /// over is gone, so nothing checks a reply against it, and the request that
     /// was about to be tracked drops with the one before it.
-    pub(crate) fn arm(&mut self, stamp: Option<DocumentStamp>, task: Task<T>) {
+    pub fn arm(&mut self, stamp: Option<DocumentStamp>, task: Task<T>) {
         self.0 = stamp.map(|stamp| (stamp, task));
     }
 
     /// Whether a request is out.
-    pub(crate) fn is_pending(&self) -> bool {
+    pub fn is_pending(&self) -> bool {
         self.0.is_some()
     }
 
     /// Take the request's stamp and value once it resolves, leaving the slot
     /// empty. See [`Pending::poll`] for what `None` covers and what the
     /// running request wakes.
-    pub(crate) fn poll(&mut self, redraw_notify: &Arc<Notify>) -> Option<(DocumentStamp, T)>
+    pub fn poll(&mut self, redraw_notify: &Arc<Notify>) -> Option<(DocumentStamp, T)>
     where
         T: Unpin,
     {
@@ -132,7 +132,7 @@ impl<T> StampedPending<T> {
 /// The status segment names the request a slow server is still answering, so
 /// the label stays readable for as long as the task runs, and comes back with
 /// the value when it lands.
-pub(crate) struct LabeledPending<T> {
+pub struct LabeledPending<T> {
     /// The label of the request last armed. Read only while its task is out
     /// or alongside its value, so a stale label never shows.
     label: &'static str,
@@ -156,7 +156,7 @@ impl<T> LabeledPending<T> {
     }
 
     /// The label of the request that is out, or `None` when none is.
-    pub(crate) fn label(&self) -> Option<&'static str> {
+    pub fn label(&self) -> Option<&'static str> {
         self.task.is_pending().then_some(self.label)
     }
 
@@ -176,7 +176,7 @@ impl<T> LabeledPending<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::{channel::oneshot, FutureExt};
+    use futures::FutureExt;
     use stoat_scheduler::TestScheduler;
 
     #[test]
@@ -245,77 +245,6 @@ mod tests {
             "its landing asks for the next pass",
         );
         assert_eq!(slot.poll(&notify), Some(7), "the next pass collects it");
-    }
-
-    /// A stamp needs a buffer to name, so these go through the harness rather
-    /// than constructing one.
-    fn stamped_harness() -> (crate::test_harness::TestHarness, DocumentStamp) {
-        let mut h = crate::test_harness::TestHarness::with_size(80, 24);
-        crate::test_fixture::open_scratch_file(&mut h, "fn a() {}\n");
-        let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
-        let stamp = DocumentStamp::take(&h.stoat, buffer_id, crate::host::OffsetEncoding::Utf16)
-            .expect("the open buffer stamps");
-        (h, stamp)
-    }
-
-    /// A stamped request still running asks for the pass that collects it when
-    /// it lands, as a plain request does.
-    #[test]
-    fn a_running_stamped_request_asks_for_the_pass_that_collects_it() {
-        let (mut h, stamp) = stamped_harness();
-        let notify = crate::test_notify();
-        let (tx, rx) = oneshot::channel();
-        let mut slot = StampedPending::default();
-        slot.arm(
-            Some(stamp),
-            h.stoat
-                .executor
-                .spawn(async move { rx.await.unwrap_or(0u8) }),
-        );
-        assert_eq!(
-            slot.poll(&notify),
-            None,
-            "a request still running answers nothing"
-        );
-
-        assert_eq!(tx.send(7), Ok(()), "the request awaits its reply");
-        assert!(
-            h.wakes_when_parked(notify.clone()),
-            "its landing asks for the next pass"
-        );
-        assert_eq!(
-            slot.poll(&notify),
-            Some((stamp, 7)),
-            "the next pass collects it"
-        );
-    }
-
-    #[test]
-    fn a_resolved_stamped_request_yields_its_stamp_with_the_value() {
-        let (mut h, stamp) = stamped_harness();
-        let mut slot = StampedPending::default();
-        slot.arm(Some(stamp), h.stoat.executor.spawn(async { 7u8 }));
-        h.settle();
-
-        assert_eq!(
-            slot.poll(&crate::test_notify()),
-            Some((stamp, 7)),
-            "the stamp comes back with the value"
-        );
-        assert!(!slot.is_pending(), "and the slot empties");
-    }
-
-    #[test]
-    fn arming_without_a_stamp_empties_the_slot() {
-        let (h, stamp) = stamped_harness();
-        let mut slot = StampedPending::default();
-        slot.arm(Some(stamp), h.stoat.executor.spawn(async { 7u8 }));
-
-        slot.arm(None, h.stoat.executor.spawn(async { 9u8 }));
-        assert!(
-            !slot.is_pending(),
-            "an unstampable request drops with the one it replaced"
-        );
     }
 
     #[test]

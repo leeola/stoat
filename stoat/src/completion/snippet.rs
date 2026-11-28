@@ -278,9 +278,9 @@ impl Snippet {
 /// copy.
 #[derive(Debug, Clone)]
 pub struct ActiveSnippet {
-    pub(crate) groups: std::collections::VecDeque<Vec<Range<Anchor>>>,
+    pub groups: std::collections::VecDeque<Vec<Range<Anchor>>>,
     /// Where each copy of the snippet ends the expansion, one anchor per copy.
-    pub(crate) exit: Vec<Anchor>,
+    pub exit: Vec<Anchor>,
 }
 
 /// Advance the active snippet to the next tabstop group, or exit

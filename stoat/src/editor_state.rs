@@ -223,7 +223,7 @@ pub struct EditorState {
     /// Ids of the LSP inlay-hint inlays currently spliced into this editor's
     /// display map. Kept so a refresh can remove the prior hints before adding
     /// the new set. Transient render state, not persisted.
-    pub(crate) hint_inlay_ids: Vec<crate::display_map::InlayId>,
+    pub hint_inlay_ids: Vec<crate::display_map::InlayId>,
     /// Cached diagnostic gutter severity map, keyed by the diagnostic-set
     /// version. Transient render state, not persisted.
     pub gutter_severity_cache: Option<crate::render::editor::GutterSeverityCache>,

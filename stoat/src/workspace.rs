@@ -183,7 +183,7 @@ pub struct Workspace {
     /// When `git_root` differs from it, the next input event resolves
     /// `repo_root` again. The `git` keymap predicate reads `repo_root`, so it
     /// follows a root that was assigned without a resolution.
-    pub(crate) repo_root_for: Option<PathBuf>,
+    pub repo_root_for: Option<PathBuf>,
     /// The executor instant of the last resolution of [`Self::repo_root`], or
     /// `None` before the first one.
     ///
@@ -192,7 +192,7 @@ pub struct Workspace {
     /// the git keys.
     pub(crate) repo_root_at: Option<Instant>,
     /// The workspace's resolved project environment, loaded from direnv.
-    pub(crate) env: crate::project_env::WorkspaceEnv,
+    pub env: crate::project_env::WorkspaceEnv,
     /// Whether the background diff-cache warm has run for this workspace's
     /// current root. Set once by [`crate::diff_warm::ensure_diff_warm`], reset
     /// when the cwd changes so the new root warms afresh.
@@ -1780,7 +1780,7 @@ impl Workspace {
 
     /// Whether the repository tally is owed or on the pool, so the per-file
     /// totals are not yet the disk's.
-    pub(crate) fn tally_pending(&self) -> bool {
+    pub fn tally_pending(&self) -> bool {
         self.diff.tally_pending()
     }
 
@@ -1915,7 +1915,7 @@ impl Workspace {
     /// otherwise stay unstyled until the next edit forces a reparse. The LSP
     /// tokens are seeded only while their cached version still matches the
     /// buffer, since a stale set would misplace the highlights.
-    pub(crate) fn seeded_editor(
+    pub fn seeded_editor(
         &self,
         buffer_id: BufferId,
         buffer: SharedBuffer,

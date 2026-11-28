@@ -702,10 +702,10 @@ type PendingLspHost = Arc<std::sync::Mutex<Vec<PendingSpawn>>>;
 /// for, so the registry keys the ready host and installs it into the right
 /// routing list. `result` is the ready host, or the failure string to surface
 /// in the message row when the spawn or handshake failed.
-pub(crate) struct PendingSpawn {
-    pub(crate) server: String,
-    pub(crate) scope: SpawnScope,
-    pub(crate) result: Result<Arc<dyn LspHost>, String>,
+pub struct PendingSpawn {
+    pub server: String,
+    pub scope: SpawnScope,
+    pub result: Result<Arc<dyn LspHost>, String>,
 }
 
 /// Which routing list a spawning server belongs to.
@@ -714,7 +714,7 @@ pub(crate) struct PendingSpawn {
 /// because it serves every buffer. The install has to know which, since the two
 /// land in separate registry lists and reopen different sets of documents.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SpawnScope {
+pub enum SpawnScope {
     Language(String),
     Global,
 }
@@ -1447,7 +1447,7 @@ pub struct Stoat {
     /// A diff-filtered call-graph hop whose working-tree scan runs off the UI
     /// thread, applied by [`crate::code_index::nav::pump_diff_nav_jump`] when it
     /// lands.
-    pub(crate) pending_diff_nav_jump: Option<crate::code_index::nav::PendingDiffNavJump>,
+    pub pending_diff_nav_jump: Option<crate::code_index::nav::PendingDiffNavJump>,
     /// In-flight code-search scan streaming match batches from the blocking pool.
     pub pending_code_search: Option<action_handlers::code_search::PendingCodeSearch>,
     /// Timer that forwards the latest code-search query on
@@ -1557,12 +1557,12 @@ pub struct Stoat {
     pub(crate) pending_blame_parent: Pending<action_handlers::blame::ParentLanding>,
     /// Last diagnostic `result_id` the server returned per buffer, sent as
     /// `previous_result_id` on the next pull so the server may answer Unchanged.
-    pub(crate) pull_diagnostic_result_ids: std::collections::HashMap<BufferId, String>,
+    pub pull_diagnostic_result_ids: std::collections::HashMap<BufferId, String>,
     /// In-flight pull-diagnostic requests per buffer, armed by
     /// [`crate::lsp::pull_diagnostics::pull_diagnostics_trigger`] behind a
     /// debounce and applied by
     /// [`crate::lsp::pull_diagnostics::pump_lsp_pull_diagnostics`].
-    pub(crate) pending_pull_diagnostics: std::collections::HashMap<
+    pub pending_pull_diagnostics: std::collections::HashMap<
         BufferId,
         stoat_scheduler::Task<Option<crate::lsp::pull_diagnostics::PullDiagnosticsOutcome>>,
     >,
@@ -1573,11 +1573,11 @@ pub struct Stoat {
     /// [`crate::lsp::semantic_tokens::semantic_tokens_trigger`] behind a
     /// debounce and applied by
     /// [`crate::lsp::semantic_tokens::pump_lsp_semantic_tokens`].
-    pub(crate) pending_semantic_tokens:
+    pub pending_semantic_tokens:
         Pending<Option<crate::lsp::semantic_tokens::SemanticTokensOutcome>>,
     /// `(buffer, version)` the semantic-token trigger last requested for, so an
     /// unchanged tick does not re-request.
-    pub(crate) last_semantic_tokens_key: Option<(BufferId, u64)>,
+    pub last_semantic_tokens_key: Option<(BufferId, u64)>,
     /// In-flight folding-range request for the focused editor, armed by
     /// [`crate::lsp::folding::folding_ranges_trigger`] behind a debounce and
     /// applied by [`crate::lsp::folding::pump_lsp_folding_ranges`].
@@ -1915,7 +1915,7 @@ pub struct Stoat {
     /// [`debounce::drain_fs_watch_events`] sends it each change they name. A
     /// server holds an entry only while it watches something, so an empty map
     /// lets the drain skip the glob tests.
-    pub(crate) lsp_file_watchers: std::collections::HashMap<String, FileWatchers>,
+    pub lsp_file_watchers: std::collections::HashMap<String, FileWatchers>,
     /// Last buffer version a `did_change` debounce has been
     /// scheduled for. Bumped synchronously on the edit-detection
     /// tick so a buffer is never enqueued twice for the same
@@ -1953,8 +1953,7 @@ pub struct Stoat {
     /// never reach the server, so the prior delivered snapshot
     /// remains the right basis for the next patch. Updated by the
     /// spawned dispatch task on success.
-    pub(crate) lsp_last_delivered_text:
-        Arc<std::sync::Mutex<std::collections::HashMap<BufferId, Rope>>>,
+    pub lsp_last_delivered_text: Arc<std::sync::Mutex<std::collections::HashMap<BufferId, Rope>>>,
     /// Buffer version at the last successful `did_open` /
     /// `did_change` delivery, paired with `lsp_last_delivered_text`.
     /// `Buffer::edits_since(this)` produces the patch the next
@@ -1980,7 +1979,7 @@ pub struct Stoat {
     /// [`crate::host::FakeFsWatcher`]. Drained per-tick by
     /// [`debounce::drain_fs_watch_events`] so an external edit stales the
     /// diffs it affects.
-    pub(crate) fs_watch_host: Arc<dyn FsWatchHost>,
+    pub fs_watch_host: Arc<dyn FsWatchHost>,
     /// The roots whose directories [`Self::fs_watch_host`] watches.
     ///
     /// A workspace entered again, or a second workspace on one root, then
@@ -1991,19 +1990,19 @@ pub struct Stoat {
     ///
     /// The drain takes these ahead of the host's queue, under the same cap per
     /// turn, so a large tree is adopted over several turns and not in one.
-    pub(crate) fs_watch_backlog: std::collections::VecDeque<(PathBuf, FsEventKind)>,
+    pub fs_watch_backlog: std::collections::VecDeque<(PathBuf, FsEventKind)>,
     /// Single-slot debounce for staling every open diff at once. A commit
     /// writes many `.git` files in a burst, and one HEAD move stales them all,
     /// so this collapses the burst into one invalidation. Re-arming replaces
     /// the task, cancelling the prior timer.
-    pub(crate) pending_diff_refresh: Option<stoat_scheduler::Task<()>>,
+    pub pending_diff_refresh: Option<stoat_scheduler::Task<()>>,
     /// Channel the debounce task pushes onto once its timer fires, drained by
     /// [`debounce::drain_pending_diff_refresh`].
     pub(crate) diff_refresh_tx: Sender<()>,
     pub(crate) diff_refresh_rx: Receiver<()>,
     /// Channel the autosave throttle task pushes onto once its window closes,
     /// drained by [`debounce::drain_pending_workspace_autosave`].
-    pub(crate) workspace_autosave_tx: Sender<()>,
+    pub workspace_autosave_tx: Sender<()>,
     pub(crate) workspace_autosave_rx: Receiver<()>,
     /// Large files reading on the blocking pool, awaiting install by
     /// [`crate::buffer_lifecycle::install_pending_opens`] in
@@ -2118,14 +2117,14 @@ pub struct Stoat {
     /// by [`crate::project_env::install_pending`] once the env lands, so
     /// the server starts with the project environment rather than racing
     /// the load.
-    pub(crate) lsp_spawn_deferred: Option<BufferId>,
+    pub lsp_spawn_deferred: Option<BufferId>,
     /// Landing slot for the detached language-server spawn task's outcome.
     /// Drained by [`Self::install_pending_lsp_host`] in [`Self::update`]:
     /// `Ok` swaps the ready host in for the [`NoopLsp`] placeholder, `Err`
     /// carries the failure string to surface in the message row while the
     /// placeholder stays. Shared rather than returned because the spawn runs
     /// detached on [`Self::executor`] and cannot borrow `self`.
-    pub(crate) pending_lsp_host: PendingLspHost,
+    pub pending_lsp_host: PendingLspHost,
     /// Whether workspaces automatically load their direnv environment. Off
     /// by default so the test harness never spawns direnv. The binary
     /// turns it on for a live session via [`Self::set_env_auto_load`].
@@ -2197,7 +2196,7 @@ pub struct Stoat {
     /// old root's load still runs, and both land. Shared rather than returned
     /// because a load runs detached on [`Self::executor`], with no borrow of
     /// `self`.
-    pub(crate) pending_env: Arc<std::sync::Mutex<Vec<crate::project_env::PendingEnvLoad>>>,
+    pub pending_env: Arc<std::sync::Mutex<Vec<crate::project_env::PendingEnvLoad>>>,
     /// The command runs with a shell step out on a worker, which
     /// [`crate::user_command::run::pump`] carries on as each result lands.
     pub(crate) command_runs: Vec<crate::user_command::run::CommandRun>,
@@ -2227,7 +2226,7 @@ pub struct Stoat {
     /// drain saves. `Some` means a save is already scheduled, which is what
     /// [`debounce::arm_workspace_autosave`] reads to leave the window alone
     /// rather than pushing it back.
-    pub(crate) pending_workspace_autosave: Option<stoat_scheduler::Task<()>>,
+    pub pending_workspace_autosave: Option<stoat_scheduler::Task<()>>,
     /// When the last `stoat::session` snapshot line logged, on the scheduler
     /// clock, so a save logs one at most every [`SESSION_SNAPSHOT_MIN_GAP`].
     last_session_snapshot: Option<std::time::Instant>,
@@ -2278,7 +2277,7 @@ pub struct Stoat {
     /// file in the focused pane (when cross-file) and jumps the primary
     /// cursor. A zero-result `Ready` reports "lsp: no {label} found" in
     /// the status bar instead of dropping silently.
-    pub(crate) pending_lsp_jump: LabeledPending<Vec<crate::location_picker::LocationEntry>>,
+    pub pending_lsp_jump: LabeledPending<Vec<crate::location_picker::LocationEntry>>,
 
     /// In-flight `textDocument/hover` request. Replacing the entry
     /// drops the prior task, cancelling its spawned future before the
@@ -2328,7 +2327,7 @@ pub struct Stoat {
 
     /// Signature-help popup content waiting to be painted. Cleared when the
     /// editor leaves insert mode or the completion popup opens.
-    pub(crate) pending_signature_help: Option<crate::lsp::signature_help::SignatureHelpPopup>,
+    pub pending_signature_help: Option<crate::lsp::signature_help::SignatureHelpPopup>,
 
     /// `(buffer, version)` the signature-help trigger last acted on, so a
     /// cursor-only tick does not re-request. Mirrors [`Self::last_completion_signature`].
@@ -2339,23 +2338,23 @@ pub struct Stoat {
     /// Polled by [`action_handlers::lsp::pump_lsp_code_actions`] each
     /// render tick; on `Ready(Some)` populates
     /// [`Self::pending_code_action_picker`].
-    pub(crate) pending_code_action_request: Pending<Option<Vec<lsp_types::CodeActionOrCommand>>>,
+    pub pending_code_action_request: Pending<Option<Vec<lsp_types::CodeActionOrCommand>>>,
 
     /// Selectable code-action picker waiting for the user to choose
     /// (number keys 1-9) or cancel (Escape / any other action).
-    pub(crate) pending_code_action_picker: Option<action_handlers::lsp::CodeActionPicker>,
+    pub pending_code_action_picker: Option<action_handlers::lsp::CodeActionPicker>,
 
     /// In-flight `codeAction/resolve` request triggered after the
     /// user picks an unresolved code action. Polled by
     /// [`action_handlers::lsp::pump_lsp_code_action_resolve`]; on
     /// `Ready(Some(edit))` the edit is applied via
     /// [`crate::lsp::edit_apply::apply_workspace_edit`].
-    pub(crate) pending_code_action_resolve: StampedPending<Option<lsp_types::WorkspaceEdit>>,
+    pub pending_code_action_resolve: StampedPending<Option<lsp_types::WorkspaceEdit>>,
 
     /// In-flight `textDocument/prepareRename` request. On response,
     /// [`action_handlers::lsp::pump_lsp_prepare_rename`] opens
     /// [`Self::rename_input`] seeded with the symbol placeholder.
-    pub(crate) pending_prepare_rename: Pending<Option<action_handlers::lsp::RenamePrep>>,
+    pub pending_prepare_rename: Pending<Option<action_handlers::lsp::RenamePrep>>,
 
     /// One-line input modal for entering a new symbol name. Created
     /// by the prepare-rename pump after a successful prepare response;
@@ -2373,18 +2372,17 @@ pub struct Stoat {
     /// In-flight `textDocument/documentSymbol` request. Polled by
     /// [`action_handlers::lsp::pump_lsp_symbol_picker`], which installs the
     /// entries into [`Self::symbol_finder`] on response.
-    pub(crate) pending_symbol_picker_request: Pending<Vec<crate::symbol_finder::SymbolFinderEntry>>,
+    pub pending_symbol_picker_request: Pending<Vec<crate::symbol_finder::SymbolFinderEntry>>,
 
     /// Selectable code-graph navigation picker waiting for the user to
     /// choose a symbol to jump to (number keys 1-9) or cancel.
-    pub(crate) pending_symbol_picker: Option<crate::symbol_finder::SymbolPicker>,
+    pub pending_symbol_picker: Option<crate::symbol_finder::SymbolPicker>,
 
     /// In-flight `workspace/symbol` request for the [`Self::symbol_finder`]
     /// modal's workspace scope, re-issued as the query changes. Polled by
     /// [`action_handlers::lsp::pump_lsp_workspace_symbol`], which installs the
     /// merged entries into the finder.
-    pub(crate) pending_workspace_symbol_request:
-        Pending<Vec<action_handlers::lsp::WorkspaceSymbolEntry>>,
+    pub pending_workspace_symbol_request: Pending<Vec<action_handlers::lsp::WorkspaceSymbolEntry>>,
 
     /// In-flight `textDocument/rangeFormatting` request triggered by
     /// `FormatSelections`. Polled by
@@ -2443,7 +2441,7 @@ pub struct Stoat {
     ///
     /// Installing is the only site that bumps it, so it always matches the shown
     /// popup and can serve as that popup's pool content version.
-    pub(crate) completion_generation: u64,
+    pub completion_generation: u64,
 
     /// In-flight debounced completion request. Replacing the entry
     /// drops the prior task, cancelling its spawned future before its
@@ -2472,7 +2470,7 @@ pub struct Stoat {
     /// 300ms timeout. Polled by
     /// [`crate::completion::accept::pump_completion_accept`], which
     /// applies the resolved edits to the captured buffer.
-    pub(crate) pending_completion_accept:
+    pub pending_completion_accept:
         StampedPending<Option<crate::completion::accept::AcceptedImports>>,
 
     /// Buffer signature `(BufferId, version)` recorded at the most
@@ -2482,7 +2480,7 @@ pub struct Stoat {
     /// motion) does not re-arm the request that was just dismissed.
     /// Cleared whenever insert mode exits, so re-entering insert
     /// starts from a clean slate.
-    pub(crate) last_completion_signature: Option<(BufferId, u64)>,
+    pub last_completion_signature: Option<(BufferId, u64)>,
 
     /// The cursor context the completion trigger last computed, keyed by the
     /// `(BufferId, version, cursor offset)` it was computed at.
@@ -2651,8 +2649,8 @@ pub struct Stoat {
     /// Computing it locks the focused buffer to read the match prefix and
     /// measures every visible label, and the frame has two consumers, so a test
     /// needs the count to say the frame lays out once rather than once each.
-    #[cfg(test)]
-    pub(crate) completion_layouts: std::cell::Cell<u64>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub completion_layouts: std::cell::Cell<u64>,
     /// The editor chrome resolved from [`Self::theme`], rebuilt by
     /// [`Self::refresh_chrome`] when the theme has been replaced.
     ///
@@ -3215,7 +3213,7 @@ impl Stoat {
             selection_snapshots: std::cell::Cell::new(0),
             #[cfg(any(test, feature = "test-support"))]
             focused_mode_reads: std::cell::Cell::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             completion_layouts: std::cell::Cell::new(0),
             chrome: None,
             minimap_palettes: None,

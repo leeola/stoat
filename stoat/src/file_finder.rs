@@ -184,11 +184,11 @@ impl Browse {
 pub struct FinderPathCache {
     /// The single root the paths were walked under. A finder opening on a
     /// different workspace walks its own tree rather than reading these.
-    pub(crate) root: PathBuf,
-    pub(crate) paths: Arc<Vec<PathBuf>>,
+    pub root: PathBuf,
+    pub paths: Arc<Vec<PathBuf>>,
     /// The [`crate::app::Stoat::finder_path_epoch`] the walk that produced
     /// `paths` began under, which is what the next open compares against.
-    pub(crate) epoch: u64,
+    pub epoch: u64,
     /// The display rows and order derived for a prefix of `paths`, so the
     /// next open lists them rather than deriving a row per path on the loop.
     ///

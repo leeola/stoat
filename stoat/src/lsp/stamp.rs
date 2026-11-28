@@ -21,7 +21,7 @@ use crate::{app::Stoat, buffer::BufferId, host::OffsetEncoding};
 /// Two servers on one buffer can negotiate different encodings, and an edit
 /// routed back to the one that produced it has to be read in that one's units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DocumentStamp {
+pub struct DocumentStamp {
     buffer_id: BufferId,
     version: u64,
     encoding: OffsetEncoding,
@@ -30,11 +30,7 @@ pub(crate) struct DocumentStamp {
 impl DocumentStamp {
     /// Stamp `buffer_id` at the version it holds now. `None` when there is no
     /// such buffer, in which case there is nothing to make a request about.
-    pub(crate) fn take(
-        stoat: &Stoat,
-        buffer_id: BufferId,
-        encoding: OffsetEncoding,
-    ) -> Option<Self> {
+    pub fn take(stoat: &Stoat, buffer_id: BufferId, encoding: OffsetEncoding) -> Option<Self> {
         let version = stoat
             .active_workspace()
             .buffers

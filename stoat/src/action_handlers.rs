@@ -4,7 +4,7 @@ pub(crate) mod blame;
 pub mod code_search;
 mod comment_reflow;
 pub mod commits;
-pub(crate) mod completion;
+pub mod completion;
 pub(crate) mod conflict;
 pub mod conflict_view;
 pub mod diff_changes;

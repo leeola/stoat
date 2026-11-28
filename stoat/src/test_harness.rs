@@ -1152,7 +1152,7 @@ impl TestHarness {
         buf
     }
 
-    pub(crate) fn capture(&mut self, action: &str) {
+    pub fn capture(&mut self, action: &str) {
         // First render spawns any pending parse jobs. Settling the test
         // scheduler runs them to completion. The second render polls the
         // results and installs them so the snapshot reflects them.
