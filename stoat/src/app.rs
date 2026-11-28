@@ -42,6 +42,7 @@ use crate::{
     minimap::emit::{self},
     mouse::{self, mouse_event_kind, MinimapDrag},
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, PaneTree, Placement, View},
+    pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::DisplayCache,
     quit_all_confirm::QuitAllConfirm,
     rebase::RebasePause,
@@ -1668,12 +1669,12 @@ pub struct Stoat {
     /// find on the focused editor and clears this field. The
     /// trailing `u32` is the count captured from `pending_count`
     /// at the time the chord was armed; defaults to 1.
-    pub pending_find: Option<(action_handlers::movement::FindKind, bool, u32)>,
+    pub pending_find: Option<(FindKind, bool, u32)>,
     /// Pending mark chord (`m`/`'`/`` ` ``). When `Some`, the next
     /// printable char keypress in normal mode either stores or jumps
     /// to the named mark per [`action_handlers::marks::execute_mark`]
     /// and clears this field. A non-char keypress also clears it.
-    pub pending_mark: Option<action_handlers::marks::MarkRequest>,
+    pub pending_mark: Option<MarkRequest>,
     /// Buffer-local marks keyed by `(BufferId, char)` -> stable
     /// [`Anchor`]. Anchors resolve to the current byte offset through
     /// the fragment tree, so edits before a mark move it with the
@@ -1715,7 +1716,7 @@ pub struct Stoat {
     /// via [`action_handlers::surround::execute_surround_replace`]
     /// and clears the state. Non-char keypresses also clear the
     /// state.
-    pub pending_surround_replace: action_handlers::surround::SurroundReplaceStage,
+    pub pending_surround_replace: SurroundReplaceStage,
     /// Set after a `SurroundDelete` action arms the chord. While
     /// true, the next printable char keypress in normal/select mode
     /// finds the enclosing surround pair for that char around every
@@ -1742,7 +1743,7 @@ pub struct Stoat {
     ///
     /// The count rides along because dispatching the arming action consumes
     /// the pending count, leaving the type char's keypress nothing to read.
-    pub pending_textobject_select: Option<(action_handlers::textobject::TextobjectMode, usize)>,
+    pub pending_textobject_select: Option<(TextobjectMode, usize)>,
     /// Active search input modal. Some while the user is typing a
     /// `/` (forward) or `?` (reverse) search query; cleared by
     /// [`action_handlers::search::search_submit`] or
@@ -1969,7 +1970,7 @@ pub struct Stoat {
     /// Most recent motion worth stepping through, recorded by the handler that
     /// ran it. `RepeatLastMotion` (Alt-.) replays it without reading another
     /// keypress.
-    pub(crate) last_motion: Option<action_handlers::LastMotion>,
+    pub(crate) last_motion: Option<LastMotion>,
     /// Filesystem the UI layer reads through. Swapped to
     /// [`crate::host::FakeFs`] in tests; all IO outside the host module
     /// itself must route through this field.
@@ -3051,7 +3052,7 @@ impl Stoat {
             pending_goto_word_extend: None,
             pending_replace: false,
             pending_surround_add: false,
-            pending_surround_replace: action_handlers::surround::SurroundReplaceStage::Idle,
+            pending_surround_replace: SurroundReplaceStage::Idle,
             pending_surround_delete: false,
             pending_surround_count: 1,
             pending_textobject_select: None,
@@ -6902,29 +6903,24 @@ impl Stoat {
             return UpdateEffect::Redraw;
         }
 
-        if takes_pending
-            && self.pending_surround_replace
-                != action_handlers::surround::SurroundReplaceStage::Idle
-        {
+        if takes_pending && self.pending_surround_replace != SurroundReplaceStage::Idle {
             if let KeyCode::Char(ch) = key.code {
                 let stage = self.pending_surround_replace;
-                self.pending_surround_replace =
-                    action_handlers::surround::SurroundReplaceStage::Idle;
+                self.pending_surround_replace = SurroundReplaceStage::Idle;
                 match stage {
-                    action_handlers::surround::SurroundReplaceStage::AwaitFrom => {
-                        self.pending_surround_replace =
-                            action_handlers::surround::SurroundReplaceStage::AwaitTo(ch);
+                    SurroundReplaceStage::AwaitFrom => {
+                        self.pending_surround_replace = SurroundReplaceStage::AwaitTo(ch);
                         return UpdateEffect::Redraw;
                     },
-                    action_handlers::surround::SurroundReplaceStage::AwaitTo(from) => {
+                    SurroundReplaceStage::AwaitTo(from) => {
                         return action_handlers::with_action_group(self, |stoat| {
                             action_handlers::surround::execute_surround_replace(stoat, from, ch)
                         });
                     },
-                    action_handlers::surround::SurroundReplaceStage::Idle => unreachable!(),
+                    SurroundReplaceStage::Idle => unreachable!(),
                 }
             }
-            self.pending_surround_replace = action_handlers::surround::SurroundReplaceStage::Idle;
+            self.pending_surround_replace = SurroundReplaceStage::Idle;
             return UpdateEffect::Redraw;
         }
 

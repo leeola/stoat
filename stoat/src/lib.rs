@@ -71,6 +71,7 @@ pub(crate) mod osc_cap;
 pub mod pane;
 pub mod pane_finder;
 pub mod paths;
+pub mod pending_chord;
 #[cfg(feature = "perf")]
 pub mod perf;
 pub mod picker;

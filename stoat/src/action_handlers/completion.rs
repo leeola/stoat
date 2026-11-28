@@ -1,6 +1,7 @@
 use crate::{
-    action_handlers::movement::{self, NodeBound},
+    action_handlers::movement,
     app::{Stoat, UpdateEffect},
+    pending_chord::NodeBound,
 };
 
 /// Arbitrate the Tab key in insert mode.

@@ -4,10 +4,11 @@ use stoat::{
         movement::{PairScan, PAIR_SCAN_WINDOW_BYTES},
         surround::{
             closest_surround_pair, deepest_tree_at, find_surround_pair, shared_pair_scans,
-            SurroundReplaceStage, SURROUND_PAIRS,
+            SURROUND_PAIRS,
         },
     },
     app::focused_editor_mut,
+    pending_chord::SurroundReplaceStage,
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
 };

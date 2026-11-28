@@ -1,7 +1,5 @@
 use std::path::PathBuf;
-use stoat::{
-    action_handlers::marks::MarkRequest, test_fixture::open_scratch_at, test_harness::TestHarness,
-};
+use stoat::{pending_chord::MarkRequest, test_fixture::open_scratch_at, test_harness::TestHarness};
 use stoat_action as action;
 use stoat_action::OpenFile;
 

@@ -14,47 +14,12 @@ use crate::{
     action_handlers::{movement, pane_editor_ids},
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
+    pending_chord::{LastMotion, NavDirection, NavKind},
     workspace::Workspace,
 };
 use std::{cmp::Reverse, collections::HashMap, ops::Range, ptr};
 use stoat_language::{ObjectWindow, SyntaxLayer, Tree};
 use stoat_text::{Bias, Rope, Selection, SelectionGoal};
-
-/// Object kinds the unimpaired menu steps between.
-///
-/// Each names a capture prefix in a language's textobjects query. A language
-/// whose query lacks one answers no matches, so its motion is a no-op there
-/// rather than an error.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum NavKind {
-    Function,
-    Class,
-    Parameter,
-    Comment,
-    Test,
-    Entry,
-    XmlElement,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum NavDirection {
-    Next,
-    Prev,
-}
-
-impl NavKind {
-    fn capture_name(self) -> &'static str {
-        match self {
-            NavKind::Function => "function.around",
-            NavKind::Class => "class.around",
-            NavKind::Parameter => "parameter.around",
-            NavKind::Comment => "comment.around",
-            NavKind::Test => "test.around",
-            NavKind::Entry => "entry.around",
-            NavKind::XmlElement => "xml-element.around",
-        }
-    }
-}
 
 pub(crate) fn goto_textobject(
     stoat: &mut Stoat,
@@ -73,7 +38,7 @@ pub(crate) fn goto_textobject_impl(
     direction: NavDirection,
     count: u32,
 ) -> UpdateEffect {
-    stoat.last_motion = Some(crate::action_handlers::LastMotion::TsObject {
+    stoat.last_motion = Some(LastMotion::TsObject {
         kind,
         dir: direction,
         count,

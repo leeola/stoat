@@ -1,5 +1,6 @@
 use crate::{
     app::STATUS_ROW_PAD,
+    pending_chord::ChordHints,
     render::TypeScale,
     theme::TypeRole,
     toggle::{Toggle, ToggleStates},
@@ -55,16 +56,6 @@ pub(crate) struct HintsFooter {
 pub struct FooterKeys {
     pub hide: Option<String>,
     pub help: Option<String>,
-}
-
-/// The box an armed one-char chord shows while it waits on its char.
-///
-/// `rows` pairs each char the chord takes with the label its row reads, and
-/// chars that share a label fold into one row.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ChordHints {
-    pub(crate) title: &'static str,
-    pub(crate) rows: &'static [(&'static str, &'static str)],
 }
 
 /// One row of the hints box, holding the keys that reach an action, the

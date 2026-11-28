@@ -58,7 +58,7 @@ pub mod workspace_picker;
 
 use self::{review::DiffDials, undercurl::UndercurlBatch};
 use crate::{
-    action_handlers::{marks, movement, search, surround, textobject, yank},
+    action_handlers::search,
     apc_emit,
     app::{
         self, modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat, STATUS_ROW_PAD,
@@ -82,6 +82,10 @@ use crate::{
     lsp::{progress::LspProgressMap, registry::LspRegistry},
     minimap::{diff_view::DiffViewStrip, emit, EdgeClass, MinimapContent},
     pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
+    pending_chord::{
+        ChordHints, FIND_HINTS, MARK_HINTS, REGISTER_HINTS, REPLACE_HINTS, SURROUND_ADD_HINTS,
+        SURROUND_FROM_HINTS, TEXTOBJECT_HINTS,
+    },
     rebase::RebasePause,
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
@@ -3187,59 +3191,55 @@ pub fn hints_cache_key(
 ///
 /// [`Stoat::update`] compares the box before and after each event, and asks
 /// for a frame when it changed.
-pub(crate) fn pending_chord_hints(stoat: &Stoat) -> Option<hints::ChordHints> {
+pub(crate) fn pending_chord_hints(stoat: &Stoat) -> Option<ChordHints> {
     stoat
         .pending_macro_replay
-        .map(|_| hints::ChordHints {
+        .map(|_| ChordHints {
             title: "replay macro",
-            rows: yank::REGISTER_HINTS,
+            rows: REGISTER_HINTS,
         })
         .or_else(|| {
-            stoat.pending_find.map(|(kind, _, _)| hints::ChordHints {
+            stoat.pending_find.map(|(kind, _, _)| ChordHints {
                 title: kind.hint_title(),
-                rows: movement::FIND_HINTS,
+                rows: FIND_HINTS,
             })
         })
         .or_else(|| {
-            stoat.pending_mark.map(|request| hints::ChordHints {
+            stoat.pending_mark.map(|request| ChordHints {
                 title: request.hint_title(),
-                rows: marks::MARK_HINTS,
+                rows: MARK_HINTS,
             })
         })
         .or_else(|| {
-            stoat.pending_replace.then_some(hints::ChordHints {
+            stoat.pending_replace.then_some(ChordHints {
                 title: "replace with char",
-                rows: movement::REPLACE_HINTS,
+                rows: REPLACE_HINTS,
             })
         })
         .or_else(|| {
-            stoat.pending_surround_add.then_some(hints::ChordHints {
+            stoat.pending_surround_add.then_some(ChordHints {
                 title: "surround",
-                rows: surround::SURROUND_ADD_HINTS,
+                rows: SURROUND_ADD_HINTS,
             })
         })
         .or_else(|| {
-            (stoat.pending_register_select || stoat.pending_insert_register).then_some(
-                hints::ChordHints {
-                    title: "register",
-                    rows: yank::REGISTER_HINTS,
-                },
-            )
+            (stoat.pending_register_select || stoat.pending_insert_register).then_some(ChordHints {
+                title: "register",
+                rows: REGISTER_HINTS,
+            })
         })
         .or_else(|| stoat.pending_surround_replace.hints())
         .or_else(|| {
-            stoat.pending_surround_delete.then_some(hints::ChordHints {
+            stoat.pending_surround_delete.then_some(ChordHints {
                 title: "delete pair",
-                rows: surround::SURROUND_FROM_HINTS,
+                rows: SURROUND_FROM_HINTS,
             })
         })
         .or_else(|| {
-            stoat
-                .pending_textobject_select
-                .map(|(mode, _)| hints::ChordHints {
-                    title: mode.hint_title(),
-                    rows: textobject::TEXTOBJECT_HINTS,
-                })
+            stoat.pending_textobject_select.map(|(mode, _)| ChordHints {
+                title: mode.hint_title(),
+                rows: TEXTOBJECT_HINTS,
+            })
         })
 }
 

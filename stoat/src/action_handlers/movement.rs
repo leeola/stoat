@@ -1,4 +1,4 @@
-use super::{split_selection, surround, LastMotion};
+use super::{split_selection, surround};
 pub(crate) use crate::workspace::diff::{ChangeDir, ChangeUnit};
 use crate::{
     action_handlers::{
@@ -19,6 +19,7 @@ use crate::{
     jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
     pane::{FocusTarget, PaneId},
+    pending_chord::{FindKind, LastMotion, NodeBound, ParaDir, SiblingDir},
     selection::{
         anchor_selection, forward_block_cursor, land_block_cursor, merge_overlapping_spans,
         ResolvedRead, SpanLanding,
@@ -1956,18 +1957,6 @@ pub(super) fn open_line(
     UpdateEffect::Redraw
 }
 
-/// The keys an armed `r` chord takes, each with the label its hint row reads.
-///
-/// The rows follow the chord's capture in `handle_key`. A char key puts that
-/// char in place of each selected char. Enter puts a line ending there, and
-/// Tab puts a tab. The Enter row reads `Ret`, the label that the keymap's hint
-/// boxes give that key.
-pub(crate) const REPLACE_HINTS: &[(&str, &str)] = &[
-    ("any", "replace each selected char"),
-    ("Ret", "replace with newline"),
-    ("Tab", "replace with tab"),
-];
-
 pub(super) fn set_pending_replace(stoat: &mut Stoat) -> UpdateEffect {
     stoat.pending_replace = true;
     UpdateEffect::Redraw
@@ -3159,12 +3148,6 @@ fn first_named_child_range(
     (range.start != from || range.end != to).then_some(range)
 }
 
-#[derive(Copy, Clone, Debug)]
-pub(crate) enum SiblingDir {
-    Next,
-    Prev,
-}
-
 /// Select the next or previous named sibling of each selection's node, one
 /// sibling per press.
 ///
@@ -3318,12 +3301,6 @@ fn fan_selections_to_children(stoat: &mut Stoat, walk_to_multichild_parent: bool
     UpdateEffect::Redraw
 }
 
-#[derive(Copy, Clone, Debug)]
-pub(crate) enum NodeBound {
-    Start,
-    End,
-}
-
 /// Move each cursor to the start or end of the syntax node it sits in, one
 /// node per press.
 ///
@@ -3427,37 +3404,6 @@ fn find_parent_start(node: stoat_language::Node<'_>) -> Option<stoat_language::N
         node = node.parent()?;
     }
     Some(node)
-}
-
-/// The keys an armed find or till chord takes, each with the label its hint
-/// row reads.
-///
-/// The rows follow the chord's capture in `handle_key`. A char key finds that
-/// char, Enter finds a line ending, and Tab finds a tab. The keys match
-/// [`REPLACE_HINTS`], but the two chords act differently on those keys, so
-/// each keeps its own table.
-pub(crate) const FIND_HINTS: &[(&str, &str)] =
-    &[("any", "that char"), ("Ret", "line ending"), ("Tab", "tab")];
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
-pub enum FindKind {
-    NextChar,
-    PrevChar,
-    TillNextChar,
-    TillPrevChar,
-}
-
-impl FindKind {
-    /// The title of the hints box an armed chord of this kind shows.
-    pub(crate) fn hint_title(self) -> &'static str {
-        match self {
-            FindKind::NextChar => "find next",
-            FindKind::PrevChar => "find prev",
-            FindKind::TillNextChar => "till next",
-            FindKind::TillPrevChar => "till prev",
-        }
-    }
 }
 
 pub(super) fn set_pending_find(stoat: &mut Stoat, kind: FindKind, extend: bool) -> UpdateEffect {
@@ -4941,12 +4887,6 @@ pub fn land_file_hop(
     if wrapped {
         stoat.set_status("wrapped");
     }
-}
-
-#[derive(Copy, Clone, Debug)]
-pub(crate) enum ParaDir {
-    Next,
-    Prev,
 }
 
 /// Rows read per refill of [`BlankRows`].

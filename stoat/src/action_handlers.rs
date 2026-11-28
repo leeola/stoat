@@ -64,6 +64,10 @@ use crate::{
     keymap_state::{self, ActiveModal, StoatKeymapState},
     merge_view::Side,
     pane::{Axis, Direction, DockSide, FocusTarget},
+    pending_chord::{
+        DiagnosticDirection, FindKind, LastMotion, NavDirection, NavKind, NodeBound, ParaDir,
+        SiblingDir,
+    },
     workspace::diff::WorktreeBase,
 };
 pub use commits::{pump_commits, respawn_commits_panes};
@@ -83,74 +87,6 @@ use stoat_action::{
 };
 use stoat_text::BufferId;
 pub use terminal::respawn_terminal_panes;
-
-/// A motion `RepeatLastMotion` (Alt-.) plays back.
-///
-/// Each variant carries what its handler reads from the keypress, so a replay
-/// repeats the motion the user made. That is the count for the motions that
-/// take one, since the count does not outlive the keypress.
-///
-/// A find and a parent-node step also keep the extend flag they ran with, as
-/// their Helix counterparts do. The other motions that extend in select mode
-/// read the mode when they replay, so a replay in select mode extends where the
-/// first press moved.
-///
-/// Only motions worth stepping through repeatedly are recorded. A motion that
-/// records nothing leaves the previous one in place, which is what makes Alt-.
-/// after an unrecorded key repeat the last motion rather than do nothing.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum LastMotion {
-    Find {
-        kind: movement::FindKind,
-        ch: char,
-        count: u32,
-        extend: bool,
-    },
-    /// The same find aimed at a line ending rather than a character. Nothing
-    /// names the target in advance, since one line ends in LF where the next
-    /// ends in CRLF, so there is no char to carry.
-    FindLineEnding {
-        kind: movement::FindKind,
-        count: u32,
-        extend: bool,
-    },
-    Paragraph {
-        dir: movement::ParaDir,
-        count: u32,
-    },
-    Change {
-        dir: movement::ChangeDir,
-        count: u32,
-        unit: movement::ChangeUnit,
-    },
-    Diagnostic {
-        dir: lsp::DiagnosticDirection,
-    },
-    TsSibling {
-        dir: movement::SiblingDir,
-    },
-    ParentBound {
-        bound: movement::NodeBound,
-        extend: bool,
-    },
-    TsObject {
-        kind: textobject_nav::NavKind,
-        dir: textobject_nav::NavDirection,
-        count: u32,
-    },
-    ExpandSelection,
-    ShrinkSelection,
-    SelectAllSiblings,
-    SelectAllChildren,
-    /// The `mi`/`ma` chord, whose mode and type char come from two keypresses.
-    /// All three ride along so a replay repeats the chord rather than stopping
-    /// to read the char again.
-    TextObject {
-        mode: textobject::TextobjectMode,
-        ch: char,
-        count: usize,
-    },
-}
 
 /// The count typed in front of the key that dispatches now, or one.
 ///
@@ -783,41 +719,29 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::DiffBaseToggle => review::toggle_diff_base(stoat),
         ActionKind::DiffBaseEdit => review::edit_diff_base(stoat),
         ActionKind::DiffPair => review::diff_pair(stoat),
-        ActionKind::GotoNextParagraph => {
-            movement::goto_paragraph(stoat, movement::ParaDir::Next, false)
-        },
-        ActionKind::GotoPrevParagraph => {
-            movement::goto_paragraph(stoat, movement::ParaDir::Prev, false)
-        },
-        ActionKind::ExtendGotoNextParagraph => {
-            movement::goto_paragraph(stoat, movement::ParaDir::Next, true)
-        },
-        ActionKind::ExtendGotoPrevParagraph => {
-            movement::goto_paragraph(stoat, movement::ParaDir::Prev, true)
-        },
+        ActionKind::GotoNextParagraph => movement::goto_paragraph(stoat, ParaDir::Next, false),
+        ActionKind::GotoPrevParagraph => movement::goto_paragraph(stoat, ParaDir::Prev, false),
+        ActionKind::ExtendGotoNextParagraph => movement::goto_paragraph(stoat, ParaDir::Next, true),
+        ActionKind::ExtendGotoPrevParagraph => movement::goto_paragraph(stoat, ParaDir::Prev, true),
         ActionKind::MatchBrackets => movement::match_brackets(stoat, false),
         ActionKind::ExtendMatchBrackets => movement::match_brackets(stoat, true),
         ActionKind::ExpandSelection => movement::expand_selection(stoat),
         ActionKind::ShrinkSelection => movement::shrink_selection(stoat),
-        ActionKind::SelectNextSibling => {
-            movement::select_sibling(stoat, movement::SiblingDir::Next)
-        },
-        ActionKind::SelectPrevSibling => {
-            movement::select_sibling(stoat, movement::SiblingDir::Prev)
-        },
+        ActionKind::SelectNextSibling => movement::select_sibling(stoat, SiblingDir::Next),
+        ActionKind::SelectPrevSibling => movement::select_sibling(stoat, SiblingDir::Prev),
         ActionKind::SelectAllSiblings => movement::select_all_siblings(stoat),
         ActionKind::SelectAllChildren => movement::select_all_children(stoat),
         ActionKind::MoveParentNodeStart => {
-            movement::move_to_parent_bound(stoat, movement::NodeBound::Start, false)
+            movement::move_to_parent_bound(stoat, NodeBound::Start, false)
         },
         ActionKind::MoveParentNodeEnd => {
-            movement::move_to_parent_bound(stoat, movement::NodeBound::End, false)
+            movement::move_to_parent_bound(stoat, NodeBound::End, false)
         },
         ActionKind::ExtendMoveParentNodeStart => {
-            movement::move_to_parent_bound(stoat, movement::NodeBound::Start, true)
+            movement::move_to_parent_bound(stoat, NodeBound::Start, true)
         },
         ActionKind::ExtendMoveParentNodeEnd => {
-            movement::move_to_parent_bound(stoat, movement::NodeBound::End, true)
+            movement::move_to_parent_bound(stoat, NodeBound::End, true)
         },
         ActionKind::SaveSelection => jump::save_selection(stoat),
         ActionKind::JumpBackward => jump::jump_backward(stoat),
@@ -918,29 +842,25 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
             UpdateEffect::Redraw
         },
         ActionKind::CodeSearchModeToggle => code_search::code_search_mode_toggle(stoat),
-        ActionKind::FindNextChar => {
-            movement::set_pending_find(stoat, movement::FindKind::NextChar, false)
-        },
-        ActionKind::FindPrevChar => {
-            movement::set_pending_find(stoat, movement::FindKind::PrevChar, false)
-        },
+        ActionKind::FindNextChar => movement::set_pending_find(stoat, FindKind::NextChar, false),
+        ActionKind::FindPrevChar => movement::set_pending_find(stoat, FindKind::PrevChar, false),
         ActionKind::TillNextChar => {
-            movement::set_pending_find(stoat, movement::FindKind::TillNextChar, false)
+            movement::set_pending_find(stoat, FindKind::TillNextChar, false)
         },
         ActionKind::TillPrevChar => {
-            movement::set_pending_find(stoat, movement::FindKind::TillPrevChar, false)
+            movement::set_pending_find(stoat, FindKind::TillPrevChar, false)
         },
         ActionKind::ExtendFindNextChar => {
-            movement::set_pending_find(stoat, movement::FindKind::NextChar, true)
+            movement::set_pending_find(stoat, FindKind::NextChar, true)
         },
         ActionKind::ExtendFindPrevChar => {
-            movement::set_pending_find(stoat, movement::FindKind::PrevChar, true)
+            movement::set_pending_find(stoat, FindKind::PrevChar, true)
         },
         ActionKind::ExtendTillNextChar => {
-            movement::set_pending_find(stoat, movement::FindKind::TillNextChar, true)
+            movement::set_pending_find(stoat, FindKind::TillNextChar, true)
         },
         ActionKind::ExtendTillPrevChar => {
-            movement::set_pending_find(stoat, movement::FindKind::TillPrevChar, true)
+            movement::set_pending_find(stoat, FindKind::TillPrevChar, true)
         },
         ActionKind::SetMark => marks::set_mark(stoat),
         ActionKind::GotoMark => marks::goto_mark(stoat),
@@ -950,76 +870,48 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::SurroundDelete => surround::surround_delete(stoat),
         ActionKind::SelectTextobjectAround => textobject::select_textobject_around(stoat),
         ActionKind::SelectTextobjectInner => textobject::select_textobject_inner(stoat),
-        ActionKind::GotoNextFunction => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Function,
-            textobject_nav::NavDirection::Next,
-        ),
-        ActionKind::GotoPrevFunction => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Function,
-            textobject_nav::NavDirection::Prev,
-        ),
-        ActionKind::GotoNextClass => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Class,
-            textobject_nav::NavDirection::Next,
-        ),
-        ActionKind::GotoPrevClass => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Class,
-            textobject_nav::NavDirection::Prev,
-        ),
-        ActionKind::GotoNextParameter => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Parameter,
-            textobject_nav::NavDirection::Next,
-        ),
-        ActionKind::GotoPrevParameter => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Parameter,
-            textobject_nav::NavDirection::Prev,
-        ),
-        ActionKind::GotoNextComment => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Comment,
-            textobject_nav::NavDirection::Next,
-        ),
-        ActionKind::GotoPrevComment => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Comment,
-            textobject_nav::NavDirection::Prev,
-        ),
-        ActionKind::GotoNextTest => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Test,
-            textobject_nav::NavDirection::Next,
-        ),
-        ActionKind::GotoPrevTest => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Test,
-            textobject_nav::NavDirection::Prev,
-        ),
-        ActionKind::GotoNextEntry => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Entry,
-            textobject_nav::NavDirection::Next,
-        ),
-        ActionKind::GotoPrevEntry => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::Entry,
-            textobject_nav::NavDirection::Prev,
-        ),
-        ActionKind::GotoNextXmlElement => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::XmlElement,
-            textobject_nav::NavDirection::Next,
-        ),
-        ActionKind::GotoPrevXmlElement => textobject_nav::goto_textobject(
-            stoat,
-            textobject_nav::NavKind::XmlElement,
-            textobject_nav::NavDirection::Prev,
-        ),
+        ActionKind::GotoNextFunction => {
+            textobject_nav::goto_textobject(stoat, NavKind::Function, NavDirection::Next)
+        },
+        ActionKind::GotoPrevFunction => {
+            textobject_nav::goto_textobject(stoat, NavKind::Function, NavDirection::Prev)
+        },
+        ActionKind::GotoNextClass => {
+            textobject_nav::goto_textobject(stoat, NavKind::Class, NavDirection::Next)
+        },
+        ActionKind::GotoPrevClass => {
+            textobject_nav::goto_textobject(stoat, NavKind::Class, NavDirection::Prev)
+        },
+        ActionKind::GotoNextParameter => {
+            textobject_nav::goto_textobject(stoat, NavKind::Parameter, NavDirection::Next)
+        },
+        ActionKind::GotoPrevParameter => {
+            textobject_nav::goto_textobject(stoat, NavKind::Parameter, NavDirection::Prev)
+        },
+        ActionKind::GotoNextComment => {
+            textobject_nav::goto_textobject(stoat, NavKind::Comment, NavDirection::Next)
+        },
+        ActionKind::GotoPrevComment => {
+            textobject_nav::goto_textobject(stoat, NavKind::Comment, NavDirection::Prev)
+        },
+        ActionKind::GotoNextTest => {
+            textobject_nav::goto_textobject(stoat, NavKind::Test, NavDirection::Next)
+        },
+        ActionKind::GotoPrevTest => {
+            textobject_nav::goto_textobject(stoat, NavKind::Test, NavDirection::Prev)
+        },
+        ActionKind::GotoNextEntry => {
+            textobject_nav::goto_textobject(stoat, NavKind::Entry, NavDirection::Next)
+        },
+        ActionKind::GotoPrevEntry => {
+            textobject_nav::goto_textobject(stoat, NavKind::Entry, NavDirection::Prev)
+        },
+        ActionKind::GotoNextXmlElement => {
+            textobject_nav::goto_textobject(stoat, NavKind::XmlElement, NavDirection::Next)
+        },
+        ActionKind::GotoPrevXmlElement => {
+            textobject_nav::goto_textobject(stoat, NavKind::XmlElement, NavDirection::Prev)
+        },
         ActionKind::OpenSearchInput => search::open_search_input(stoat),
         ActionKind::OpenReverseSearchInput => search::open_reverse_search_input(stoat),
         ActionKind::SearchNext => search::search_next(stoat),
@@ -1171,18 +1063,10 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 UpdateEffect::None
             }
         },
-        ActionKind::GotoNextDiagnostic => {
-            lsp::goto_diagnostic(stoat, lsp::DiagnosticDirection::Next)
-        },
-        ActionKind::GotoPrevDiagnostic => {
-            lsp::goto_diagnostic(stoat, lsp::DiagnosticDirection::Prev)
-        },
-        ActionKind::GotoFirstDiagnostic => {
-            lsp::goto_diagnostic(stoat, lsp::DiagnosticDirection::First)
-        },
-        ActionKind::GotoLastDiagnostic => {
-            lsp::goto_diagnostic(stoat, lsp::DiagnosticDirection::Last)
-        },
+        ActionKind::GotoNextDiagnostic => lsp::goto_diagnostic(stoat, DiagnosticDirection::Next),
+        ActionKind::GotoPrevDiagnostic => lsp::goto_diagnostic(stoat, DiagnosticDirection::Prev),
+        ActionKind::GotoFirstDiagnostic => lsp::goto_diagnostic(stoat, DiagnosticDirection::First),
+        ActionKind::GotoLastDiagnostic => lsp::goto_diagnostic(stoat, DiagnosticDirection::Last),
         ActionKind::GotoFirstChange => movement::goto_first_change(stoat),
         ActionKind::GotoLastChange => movement::goto_last_change(stoat),
         ActionKind::GotoDefinition => lsp::goto_definition(stoat),

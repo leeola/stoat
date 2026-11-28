@@ -513,9 +513,9 @@ mod lsp_filter_tests {
     use crossterm::event::{Event, KeyCode};
     use std::{path::Path, sync::Arc};
     use stoat::{
-        action_handlers::{textobject::TextobjectMode, yank},
         app::UpdateEffect,
         lsp::LspSymbolKind,
+        pending_chord::{TextobjectMode, REGISTER_HINTS},
         render::hints::FooterKeys,
         test_harness::{keys, TestHarness},
     };
@@ -1415,7 +1415,7 @@ mod lsp_filter_tests {
         h.type_keys("q");
         let text = box_text(&mut h);
 
-        let labels: Vec<String> = yank::REGISTER_HINTS
+        let labels: Vec<String> = REGISTER_HINTS
             .iter()
             .map(|&(_, label)| label)
             .chain(["cancel"])

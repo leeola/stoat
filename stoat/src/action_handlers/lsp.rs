@@ -21,6 +21,7 @@ use crate::{
     input_view::{InputView, SubmitTarget},
     location_picker::{line_text, location_haystack, LocationEntry, LocationPicker},
     lsp::{stamp::DocumentStamp, util::path_to_uri},
+    pending_chord::{DiagnosticDirection, LastMotion},
     render::editor,
     symbol_finder::{SymbolFinder, SymbolFinderEntry, SymbolFinderScope, SymbolTarget},
 };
@@ -48,19 +49,6 @@ use stoat_scheduler::Task;
 use stoat_text::{Anchor, Bias, LineEnding, Rope, SelectionGoal};
 use tracing::field;
 
-/// Which diagnostic [`goto_diagnostic`] goes to.
-///
-/// `Next` and `Prev` search out from the cursor's byte offset and stop rather
-/// than wrapping when the search exhausts. `First` and `Last` take the ends of
-/// the sorted list and ignore the cursor.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum DiagnosticDirection {
-    Next,
-    Prev,
-    First,
-    Last,
-}
-
 /// Move the focused editor's primary cursor to the next or previous
 /// LSP diagnostic for that buffer. No-op when the focused pane is
 /// not an editor, the buffer has no path, or no diagnostic lies in
@@ -72,7 +60,7 @@ pub(crate) fn goto_diagnostic(stoat: &mut Stoat, direction: DiagnosticDirection)
         direction,
         DiagnosticDirection::Next | DiagnosticDirection::Prev
     ) {
-        stoat.last_motion = Some(crate::action_handlers::LastMotion::Diagnostic { dir: direction });
+        stoat.last_motion = Some(LastMotion::Diagnostic { dir: direction });
     }
     let (cursor_offset, buffer_id, _rope) = {
         let Some(editor) = crate::action_handlers::focused_editor_mut(stoat) else {
