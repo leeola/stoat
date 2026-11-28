@@ -10,7 +10,6 @@
 //! drive it live in [`crate::action_handlers::file`].
 
 use crate::{
-    action_handlers::search::SearchText,
     app::{self, focused_editor_mut, Stoat, UpdateEffect},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
@@ -22,6 +21,7 @@ use crate::{
     jumplist,
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
+    search_state::SearchText,
     view_lifecycle::{
         dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, EditorDisposal,
     },

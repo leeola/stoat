@@ -58,6 +58,10 @@ use crate::{
     },
     review_walk::{ReviewWalk, WalkOrigin},
     run::{CmdId, PtyNotification, RunId},
+    search_state::{
+        FilterSelectionsInputState, SearchInputState, SearchText, ShellInputState,
+        SplitSelectionInputState,
+    },
     selection::{merge_overlapping_spans, SpanLanding},
     session_log::SessionLog,
     ssh,
@@ -1236,12 +1240,11 @@ pub struct Stoat {
     /// Active input modal for typing the regex passed to
     /// [`stoat_action::SplitSelection`]. `Some` while the user
     /// composes the pattern; cleared on submit or cancel.
-    pub split_selection_input: Option<action_handlers::split_selection::SplitSelectionInputState>,
+    pub split_selection_input: Option<SplitSelectionInputState>,
     /// Active input modal for typing the keep- / remove-selections
     /// regex. `Some` while the user composes the pattern; cleared
     /// on submit or cancel.
-    pub filter_selections_input:
-        Option<action_handlers::filter_selections::FilterSelectionsInputState>,
+    pub filter_selections_input: Option<FilterSelectionsInputState>,
     /// Active macro recording. `Some` between two `Q` presses;
     /// every key dispatched in the meantime is appended via
     /// [`action_handlers::macro_recording::capture`].
@@ -1260,7 +1263,7 @@ pub struct Stoat {
     pub pending_macro_replay: Option<u32>,
     /// Active input modal for typing a shell command. `Some` while
     /// the user composes the command; cleared on submit or cancel.
-    pub shell_input: Option<action_handlers::shell::ShellInputState>,
+    pub shell_input: Option<ShellInputState>,
     /// Subprocess executor used by the shell-integration actions.
     /// Tests install [`crate::host::FakeShell`].
     pub(crate) shell_host: Arc<dyn crate::host::ShellHost>,
@@ -1748,11 +1751,11 @@ pub struct Stoat {
     /// `/` (forward) or `?` (reverse) search query; cleared by
     /// [`action_handlers::search::search_submit`] or
     /// [`action_handlers::search::search_cancel`].
-    pub search_input: Option<action_handlers::search::SearchInputState>,
+    pub search_input: Option<SearchInputState>,
     /// The texts of the buffers a search last scanned, held across the
     /// prompt's keystrokes and each `n` and `N`. See
-    /// [`SearchText`](action_handlers::search::SearchText).
-    pub search_text: Vec<action_handlers::search::SearchText>,
+    /// [`SearchText`].
+    pub search_text: Vec<SearchText>,
     /// Buffer accumulating text typed during the current
     /// insert-mode session. `Some` while `mode == "insert"` (or
     /// equivalent), `None` outside.

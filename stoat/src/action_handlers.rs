@@ -68,6 +68,7 @@ use crate::{
         DiagnosticDirection, FindKind, LastMotion, NavDirection, NavKind, NodeBound, ParaDir,
         SiblingDir,
     },
+    search_state::RegexSelectKind,
     workspace::diff::WorktreeBase,
 };
 pub use commits::{pump_commits, respawn_commits_panes};
@@ -496,12 +497,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::SplitSelectionOnNewline => {
             with_focused_editor(stoat, movement::split_selection_on_newline)
         },
-        ActionKind::SplitSelection => {
-            split_selection::open(stoat, split_selection::RegexSelectKind::Split)
-        },
-        ActionKind::SelectRegex => {
-            split_selection::open(stoat, split_selection::RegexSelectKind::Select)
-        },
+        ActionKind::SplitSelection => split_selection::open(stoat, RegexSelectKind::Split),
+        ActionKind::SelectRegex => split_selection::open(stoat, RegexSelectKind::Select),
         ActionKind::KeepSelections => filter_selections::open_keep(stoat),
         ActionKind::RemoveSelections => filter_selections::open_remove(stoat),
         ActionKind::RecordMacro => macro_recording::toggle_record(stoat),

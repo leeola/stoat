@@ -4,6 +4,7 @@ use stoat::{
     action_handlers::{dispatch, search},
     app::UpdateEffect,
     editor_state::ScrollGlide,
+    search_state,
     test_harness::{editor, keys, TestHarness},
     Stoat,
 };
@@ -48,7 +49,7 @@ fn the_select_prompt_shows_the_typed_pattern() {
     dispatch(&mut h.stoat, &action::SelectRegex);
     h.type_text("fo");
 
-    let prompt = search::prompt_display(&mut h.stoat).expect("the prompt is open");
+    let prompt = search_state::prompt_display(&mut h.stoat).expect("the prompt is open");
     h.snapshot();
     assert_eq!(
         (
@@ -69,7 +70,7 @@ fn the_split_prompt_is_labeled_split() {
     dispatch(&mut h.stoat, &action::SplitSelection);
 
     assert_eq!(
-        search::prompt_display(&mut h.stoat).map(|prompt| prompt.label),
+        search_state::prompt_display(&mut h.stoat).map(|prompt| prompt.label),
         Some("split:"),
     );
 }

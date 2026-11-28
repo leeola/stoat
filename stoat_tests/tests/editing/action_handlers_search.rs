@@ -130,13 +130,11 @@ fn prompt_caret_marks_the_insertion_point() {
     h.type_text("abc");
     h.type_keys("left");
 
-    let prompt =
-        stoat::action_handlers::search::prompt_display(&mut h.stoat).expect("prompt opened");
+    let prompt = stoat::search_state::prompt_display(&mut h.stoat).expect("prompt opened");
     assert_eq!((prompt.text.as_str(), prompt.cursor), ("abc", 2));
 
     h.type_text("X");
-    let prompt =
-        stoat::action_handlers::search::prompt_display(&mut h.stoat).expect("prompt opened");
+    let prompt = stoat::search_state::prompt_display(&mut h.stoat).expect("prompt opened");
     assert_eq!(
         (prompt.text.as_str(), prompt.cursor),
         ("abXc", 3),

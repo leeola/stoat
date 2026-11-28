@@ -2,26 +2,10 @@ use crate::{
     app::{Stoat, UpdateEffect},
     editor_state::EditorState,
     input_view::{InputView, SubmitTarget},
+    search_state::{ShellAction, ShellInputState},
 };
 use std::ops::Range;
 use stoat_text::{Anchor, Bias, LineEnding, Selection, SelectionGoal};
-
-/// Which shell-integration operation the input modal will perform on
-/// submit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellAction {
-    Pipe,
-    PipeTo,
-    InsertOutput,
-    AppendOutput,
-    KeepPipe,
-}
-
-/// Active state while the user is typing the shell command.
-pub struct ShellInputState {
-    pub(crate) input: InputView,
-    pub action: ShellAction,
-}
 
 pub(super) fn open_pipe(stoat: &mut Stoat) -> UpdateEffect {
     open_with(stoat, ShellAction::Pipe)

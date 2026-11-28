@@ -5,8 +5,7 @@ use crate::{
     editor_view,
     input_view::{InputView, SubmitTarget},
     jumplist,
-    jumplist::JumpEntry,
-    search_state::{self, CursorRegex},
+    search_state::{self, CursorRegex, RegexSelectKind, ShownPreview, SplitSelectionInputState},
 };
 use std::{collections::VecDeque, sync::Arc};
 use stoat_text::{next_char_boundary, Anchor, Bias, Rope, Selection};
@@ -16,62 +15,6 @@ use stoat_text::{next_char_boundary, Anchor, Bias, Rope, Selection};
 /// Each one holds a selection per match, so a prompt typed through a long
 /// pattern keeps the latest few rather than every one.
 const SHOWN_PREVIEWS: usize = 8;
-
-/// Whether the regex modal splits selections at matches or replaces them with
-/// the matches. The modal, input state, and submit path are shared. Only the
-/// transform differs, which the preview and the submit both apply.
-#[derive(Copy, Clone)]
-pub(crate) enum RegexSelectKind {
-    Split,
-    Select,
-}
-
-/// Active state while the user types the regex pattern into the input modal,
-/// for either splitting on or selecting matches. Disposed by [`submit`] /
-/// [`cancel`].
-pub struct SplitSelectionInputState {
-    pub(crate) input: InputView,
-    pub(crate) kind: RegexSelectKind,
-    /// The pane editor's selection set when the prompt opened.
-    ///
-    /// Each preview starts from this rather than from wherever the last one
-    /// landed, so backspace walks a pattern back. The preview for `fo` is the
-    /// same whether the user typed up to it or deleted down to it.
-    origin_selections: Arc<[Selection<Anchor>]>,
-    /// The pane editor's scroll position when the prompt opened, as
-    /// `(scroll_row, scroll_offset)`. Restored when the pattern is empty or
-    /// does not compile, when a select finds no match, and on cancel. Any other
-    /// pattern leaves the view to follow its landing from where it stands.
-    origin_view: (u32, f32),
-    /// The jumplist entry for the origin, captured before the prompt took
-    /// focus. `None` when no editor was focused.
-    ///
-    /// [`submit`] pushes this once the pattern compiles, whether or not it
-    /// matches, as the Helix regex prompt does.
-    origin_jump: Option<JumpEntry>,
-    /// The pattern the live preview last ran for.
-    ///
-    /// The preview syncs once per frame, so without this every idle frame
-    /// redoes the restore and the transform for a pattern that has not changed.
-    previewed: Option<String>,
-    /// The previews shown since the prompt opened, newest first.
-    ///
-    /// A Backspace back to an earlier pattern installs the set that pattern
-    /// showed rather than scanning the selections again.
-    shown: VecDeque<ShownPreview>,
-}
-
-/// The set that one pattern's preview installed, kept for a return to the
-/// pattern.
-struct ShownPreview {
-    pattern: String,
-    /// The version of the buffer the preview ran over. An edit while the prompt
-    /// is open changes what the pattern matches.
-    version: u64,
-    /// `None` when the pattern selected nothing and the preview showed the
-    /// origin.
-    selections: Option<Arc<[Selection<Anchor>]>>,
-}
 
 pub(super) fn open(stoat: &mut Stoat, kind: RegexSelectKind) -> UpdateEffect {
     if stoat.split_selection_input.is_some() {

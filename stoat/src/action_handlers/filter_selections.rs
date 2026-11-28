@@ -2,23 +2,9 @@ use crate::{
     app::{Stoat, UpdateEffect},
     input_view::{InputView, SubmitTarget},
     jumplist,
-    jumplist::JumpEntry,
+    search_state::FilterSelectionsInputState,
 };
 use stoat_text::{Anchor, Selection};
-
-/// Active state while the user is typing the keep- or remove-
-/// selections regex into the input modal. The `remove` flag picks
-/// between the two operations at submit time.
-pub struct FilterSelectionsInputState {
-    pub(crate) input: InputView,
-    pub(crate) remove: bool,
-    /// The jumplist entry for the origin, captured before the prompt took
-    /// focus. `None` when no editor was focused.
-    ///
-    /// [`submit`] pushes this once the pattern compiles, whether or not any
-    /// selection survives, as the Helix regex prompt does.
-    origin_jump: Option<JumpEntry>,
-}
 
 pub(super) fn open_keep(stoat: &mut Stoat) -> UpdateEffect {
     open_with(stoat, false)

@@ -1,6 +1,6 @@
 pub(crate) use crate::search_state::SearchDirection;
 use crate::{
-    action_handlers::{pane_editor_ids, split_selection::RegexSelectKind},
+    action_handlers::pane_editor_ids,
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     diff_changes,
@@ -9,146 +9,16 @@ use crate::{
     input_history::InputHistory,
     input_view::{InputView, SubmitTarget},
     jumplist,
-    jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
-    search_state::{compile_cursor_regex, smart_case, CursorRegex, LastSearch, StatusPrompt},
+    search_state::{
+        compile_cursor_regex, smart_case, CursorRegex, Displaced, LastSearch, SearchInputState,
+        SearchText,
+    },
     workspace::Workspace,
 };
 use regex_cursor::Input;
 use std::{collections::HashSet, ops::Range, sync::Arc};
 use stoat_text::{char_is_word, Anchor, Rope, Selection};
-
-/// The selections of an excerpt editor that a search landing replaced, which
-/// the prompt puts back when its preview leaves that excerpt.
-type Displaced = (EditorId, Arc<[Selection<Anchor>]>);
-
-/// The whole text of a buffer that a search last scanned, held so that each
-/// scan runs over one byte slice.
-///
-/// The rope's leaves hold 128 bytes. A scan across them steps a tree cursor
-/// per leaf and defeats the regex engine's prefilters, so on a large file a
-/// scan that finds nothing costs several times a scan of one slice. Each
-/// keystroke of a search prompt, and each `n` and `N`, scans the same buffers,
-/// so one copy serves them all until a buffer's text moves.
-///
-/// The held texts belong to the buffers that the last scan covers. That is the
-/// buffer of each excerpt for a search over a changes view, and one buffer for
-/// any other scan. Each copy costs the memory of its buffer's text beside the
-/// rope.
-pub struct SearchText {
-    pub buffer: BufferId,
-    version: u64,
-    pub text: Arc<String>,
-}
-
-impl SearchText {
-    /// Drop the text of `buffer` from `held`, so a closed buffer's text does
-    /// not outlive it.
-    pub(crate) fn forget(held: &mut Vec<SearchText>, buffer: BufferId) {
-        held.retain(|text| text.buffer != buffer);
-    }
-}
-
-/// Active state while the user is typing a search query into the
-/// input modal. Disposed by [`search_submit`] / [`search_cancel`].
-///
-/// Everything past [`Self::input`] is the origin the preview computes from:
-/// where the editor stood when the prompt opened. Each keystroke restores the
-/// origin selections and jumps again from them, so a preview never builds on
-/// the previous preview's landing. The view follows each landing from where it
-/// stands.
-pub struct SearchInputState {
-    pub input: InputView,
-    pub direction: SearchDirection,
-    /// Whether the submitted match joins the selection set rather than
-    /// replacing the primary, decided by the mode the prompt opened in.
-    ///
-    /// Recorded at open rather than read at submit, so the same keystrokes
-    /// behave the same way whether or not the user left select mode while
-    /// typing the pattern.
-    pub extend: bool,
-    /// The pane editor's selection set when the prompt opened.
-    ///
-    /// Recomputing every preview from this, rather than from wherever the last
-    /// one landed, is what lets backspace walk a query back: the preview for
-    /// `fo` is the same whether the user typed up to it or deleted down to it.
-    /// It also bounds an extend-mode preview to origin-plus-one range, where
-    /// chaining collects a range per keystroke.
-    origin_selections: Arc<[Selection<Anchor>]>,
-    /// The pane editor's scroll position when the prompt opened, as
-    /// `(scroll_row, scroll_offset)`. Restored only when the query stops naming
-    /// a match and on cancel, so an emptied prompt glides back to where the
-    /// search started.
-    origin_view: (u32, f32),
-    /// The jumplist entry for the origin, captured before the prompt took
-    /// focus. `None` when no editor was focused.
-    ///
-    /// [`search_submit`] pushes this once the query compiles, hit or miss, as
-    /// the Helix regex prompt does. It pushes this rather than reading the
-    /// position at submit time, which by then is the preview's landing rather
-    /// than the origin `C-o` must return to.
-    origin_jump: Option<JumpEntry>,
-    /// The query the live preview last ran for.
-    ///
-    /// The preview syncs once per frame, so without this every idle frame
-    /// redoes the restore-and-jump for a query that has not changed.
-    previewed: Option<String>,
-    /// The pane editor's buffer when the prompt opened. Over a changes view,
-    /// that is the buffer of the focused excerpt.
-    ///
-    /// A preview that lands in another excerpt moves the focus there, and the
-    /// origin selections belong to this buffer's excerpt. So each restore gives
-    /// this excerpt the focus first.
-    origin_buffer: Option<BufferId>,
-    /// The selections of another excerpt that the last preview replaced.
-    ///
-    /// The next keystroke, Escape, and Enter give them back before the jump
-    /// runs again from the origin, so a preview leaves no trace in a file it
-    /// moves away from.
-    displaced: Option<Displaced>,
-}
-
-/// The open search or regex prompt, or `None` when neither input is open.
-///
-/// Takes `&mut Stoat` because resolving the caret snapshots the input editor's
-/// display map, so the frame must call it before it borrows the workspace.
-pub fn prompt_display(stoat: &mut Stoat) -> Option<StatusPrompt> {
-    let (label, editor_id, text) = {
-        let (label, input) = match &stoat.search_input {
-            Some(state) => {
-                let label = match state.direction {
-                    SearchDirection::Forward => "/",
-                    SearchDirection::Reverse => "?",
-                };
-                (label, &state.input)
-            },
-            None => {
-                let state = stoat.split_selection_input.as_ref()?;
-                let label = match state.kind {
-                    RegexSelectKind::Select => "select:",
-                    RegexSelectKind::Split => "split:",
-                };
-                (label, &state.input)
-            },
-        };
-        (label, input.editor_id, input.text(stoat.active_workspace()))
-    };
-
-    // The caret marks where the next key lands. A mid-text insert cursor is a
-    // one-wide range, and its head is one cluster past that point.
-    let offset = stoat.newest_cursor_offset(editor_id).unwrap_or(text.len());
-
-    let cursor = (0..=offset.min(text.len()))
-        .rev()
-        .find(|&at| text.is_char_boundary(at))
-        .unwrap_or(0);
-
-    Some(StatusPrompt {
-        label,
-        text,
-        cursor,
-    })
-}
 
 pub(super) fn open_search_input(stoat: &mut Stoat) -> UpdateEffect {
     open_input(stoat, SearchDirection::Forward)

@@ -58,7 +58,6 @@ pub mod workspace_picker;
 
 use self::{review::DiffDials, undercurl::UndercurlBatch};
 use crate::{
-    action_handlers::search,
     apc_emit,
     app::{
         self, modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat, STATUS_ROW_PAD,
@@ -88,7 +87,7 @@ use crate::{
     },
     rebase::RebasePause,
     run::{Cmd, CmdId, RunId, RunState},
-    search_state::StatusPrompt,
+    search_state::{self, StatusPrompt},
     term_session::{TermId, TermSession},
     toggle::{self, Toggle, ToggleStates},
     workspace::{
@@ -1430,7 +1429,7 @@ pub(crate) fn frame(
     // Resolved before the field borrows below, because snapshotting the prompt
     // editor's display map takes the whole app mutably. Nothing between here
     // and the status bars opens or closes the prompt.
-    let status_prompt = search::prompt_display(stoat);
+    let status_prompt = search_state::prompt_display(stoat);
 
     // The last whole-app borrows are behind us, so what the frame reads from
     // here on is field by field and can live alongside the workspace below.
