@@ -1097,7 +1097,7 @@ fn a_stepped_to_file_shows_the_labels_the_open_read() {
     dispatch_conflict(&mut h);
     pick(&mut h, &ConflictNextFile);
 
-    let labels = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let labels = stoat::app::focused_editor_mut(&mut h.stoat)
         .and_then(|editor| editor.conflict_view.as_ref())
         .map(|state| (state.labels.ours_label(), state.labels.theirs_label()));
     assert_eq!(

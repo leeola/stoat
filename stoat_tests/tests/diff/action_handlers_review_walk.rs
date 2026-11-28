@@ -1326,7 +1326,7 @@ fn cursor_cell(h: &mut TestHarness) -> (u32, u32) {
 fn a_step_reads_its_file_from_the_first_change() {
     let mut h = harness();
     start_walk(&mut h);
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("an editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("an editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 1);
     h.type_keys("l l l");
     let before = cursor_cell(&mut h);

@@ -15,7 +15,7 @@
 //! collects the reply, both of them background work the user never asks for.
 
 use crate::{
-    action_handlers,
+    app,
     app::Stoat,
     buffer::{BufferId, TextBufferSnapshot},
     buffer_registry::{LspSymbolKindIndex, RetainedLspTokens},
@@ -105,7 +105,7 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
     let Some((_, buffer_id)) = stoat.focused_editor_ids() else {
         return;
     };
-    let Some(version) = action_handlers::focused_editor_mut(stoat).map(lsp::buffer_version) else {
+    let Some(version) = app::focused_editor_mut(stoat).map(lsp::buffer_version) else {
         return;
     };
     if stoat.last_semantic_tokens_key == Some((buffer_id, version)) {
@@ -132,7 +132,7 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
     if let Some(retained) = stoat.active_workspace().buffers.lsp_tokens_for(buffer_id)
         && retained.version == version
     {
-        if let Some(editor) = action_handlers::focused_editor_mut(stoat) {
+        if let Some(editor) = app::focused_editor_mut(stoat) {
             editor
                 .display_map
                 .set_lsp_token_channel(buffer_id, retained.channel);
@@ -344,7 +344,7 @@ async fn pull_token_delta(
 fn build_semantic_tokens_request(
     stoat: &mut Stoat,
 ) -> Option<(BufferId, u64, TextBufferSnapshot, SemanticTokensParams)> {
-    let buffer_id = action_handlers::focused_editor_mut(stoat)?.buffer_id;
+    let buffer_id = app::focused_editor_mut(stoat)?.buffer_id;
 
     // The registry's own snapshot rather than the focused editor's, because it
     // is the tree the reply is anchored against, and its rope is the text the

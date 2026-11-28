@@ -435,8 +435,7 @@ fn a_landed_stop_shows_its_whole_focus() {
     stoat::action_handlers::walkthrough::next(&mut h.stoat, 2);
     let short_rings = rings(&mut h);
     let (scroll_row, viewport) = {
-        let editor =
-            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         (editor.scroll_row, editor.viewport_rows.expect("rendered"))
     };
 

@@ -5,7 +5,8 @@ use ratatui::{
 };
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
-    action_handlers::{conflict_view, dispatch, focused_editor_mut},
+    action_handlers::{conflict_view, dispatch},
+    app::focused_editor_mut,
     merge_view::Side,
     render::{
         conflict_view::{

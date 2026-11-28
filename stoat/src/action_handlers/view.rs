@@ -13,9 +13,10 @@
 //! moves the view past a stationary cursor, [`clamp_cursor_to_view`] moves the
 //! cursor to it.
 
-use super::{focused_editor_mut, movement};
+use super::focused_editor_mut;
 use crate::{
     app::{Stoat, UpdateEffect},
+    cursor_motion,
     display_map::DisplayPoint,
     editor_state::{EditorState, ScrollGlide, ViewHold},
     mouse,
@@ -116,7 +117,7 @@ pub fn page_motion(stoat: &mut Stoat, dir: PageDir, half: bool) -> UpdateEffect 
                 PageDir::Up => Bias::Left,
                 PageDir::Down => Bias::Right,
             };
-            movement::clip_to_goal(&display_snapshot, target_row, current.column, travel)
+            cursor_motion::clip_to_goal(&display_snapshot, target_row, current.column, travel)
         },
     };
     // A full page scrolls even where the cursor keeps its row, so the view
@@ -134,7 +135,7 @@ pub fn page_motion(stoat: &mut Stoat, dir: PageDir, half: bool) -> UpdateEffect 
     editor.scroll_frac = 0.0;
     // In select mode the page motion grows the selection by holding the anchor
     // and moving the head to the target row like Helix.
-    movement::move_cursors(&mut editor.selections, buffer_snapshot, extend, |_| {
+    cursor_motion::move_cursors(&mut editor.selections, buffer_snapshot, extend, |_| {
         Some((target_offset, SelectionGoal::None))
     });
 
@@ -931,7 +932,7 @@ pub fn clamp_cursor_to_view(editor: &mut EditorState, scrolloff: u32) -> bool {
     let row_delta = target_row as i64 - cursor_row as i64;
 
     let extend = editor.mode == "select";
-    movement::move_cursors(&mut editor.selections, buffer_snapshot, extend, |read| {
+    cursor_motion::move_cursors(&mut editor.selections, buffer_snapshot, extend, |read| {
         let sel_cursor = cursor_offset(rope, read.tail, read.head);
         let cursor_pt = rope.offset_to_point(sel_cursor);
         let cursor_display = snapshot.buffer_to_display(cursor_pt);
@@ -947,7 +948,7 @@ pub fn clamp_cursor_to_view(editor: &mut EditorState, scrolloff: u32) -> bool {
         if new_row == cursor_display.row {
             return None;
         }
-        let clipped = movement::clip_to_goal(&snapshot, new_row, goal_col, travel);
+        let clipped = cursor_motion::clip_to_goal(&snapshot, new_row, goal_col, travel);
         let buffer_pt = snapshot.display_to_buffer(clipped)?;
         Some((
             rope.point_to_offset(buffer_pt),
@@ -1004,7 +1005,7 @@ pub fn goto_window(stoat: &mut Stoat, align: WindowAlign, extend: bool) -> Updat
         return UpdateEffect::None;
     };
     let target_offset = rope.point_to_offset(target_buffer_pt);
-    movement::move_cursors(&mut editor.selections, buffer_snapshot, extend, |_| {
+    cursor_motion::move_cursors(&mut editor.selections, buffer_snapshot, extend, |_| {
         Some((target_offset, SelectionGoal::None))
     });
     UpdateEffect::Redraw

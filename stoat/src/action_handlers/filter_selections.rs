@@ -1,6 +1,7 @@
 use crate::{
     app::{Stoat, UpdateEffect},
     input_view::{InputView, SubmitTarget},
+    jumplist,
     jumplist::JumpEntry,
 };
 use stoat_text::{Anchor, Selection};
@@ -33,7 +34,7 @@ fn open_with(stoat: &mut Stoat, remove: bool) -> UpdateEffect {
     }
     // Captured before InputView::create moves focus onto the prompt's own
     // editor.
-    let origin_jump = super::focused_editor_mut(stoat).map(super::jump::live_entry);
+    let origin_jump = super::focused_editor_mut(stoat).map(jumplist::live_entry);
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let input = InputView::create(
@@ -76,7 +77,7 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
         return true;
     };
     if let Some(entry) = state.origin_jump {
-        super::jump::push_entry(stoat, entry);
+        jumplist::push_entry(stoat, entry);
     }
     let Some(editor) = super::focused_editor_mut(stoat) else {
         return true;

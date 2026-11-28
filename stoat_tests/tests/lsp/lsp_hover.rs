@@ -3,7 +3,7 @@ use futures::FutureExt;
 use ratatui::{buffer::Buffer, style::Style};
 use std::{path::PathBuf, time::Duration};
 use stoat::{
-    action_handlers,
+    action_handlers, app, cursor_motion,
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
     theme::scope,
@@ -95,7 +95,7 @@ fn hover_position_encodes_with_the_routed_host() {
     let root = seed(&mut h, &[("a.rs", "\u{e9}x\n")]);
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
-    action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
+    cursor_motion::jump_to_offset(&mut h.stoat, 2);
     secondary.set_hover(path.to_str().unwrap(), 0, 2, "utf8 routed");
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Hover);
@@ -631,7 +631,7 @@ fn snapshot_hover_below_when_tall() {
     open_buffer(&mut h, path.clone());
 
     // Cursor on buffer line 5, leaving room below for the tall body.
-    if let Some(editor) = action_handlers::focused_editor_mut(&mut h.stoat) {
+    if let Some(editor) = app::focused_editor_mut(&mut h.stoat) {
         action_handlers::movement::set_cursor_row(editor, 5);
     }
 

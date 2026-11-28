@@ -178,7 +178,7 @@ fn typing_filters_by_key_label() {
 #[test]
 fn a_diff_chord_is_found_by_its_key_label() {
     let mut h = stoat::Stoat::test();
-    stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);

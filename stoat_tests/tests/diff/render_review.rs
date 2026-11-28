@@ -78,7 +78,7 @@ fn a_view_scrolled_past_a_fold_row_in_a_hunk_paints_as_from_the_top() {
 
 #[test]
 fn typing_in_diff_view_edits_the_real_buffer() {
-    use stoat::{action_handlers::focused_editor_mut, test_harness::TestHarness};
+    use stoat::{app::focused_editor_mut, test_harness::TestHarness};
 
     let mut h = TestHarness::with_size(40, 8);
     let path = h.write_file("a.txt", "abc\n");
@@ -105,7 +105,7 @@ fn typing_in_diff_view_edits_the_real_buffer() {
 
 #[test]
 fn diff_view_right_column_carries_syntax_colors() {
-    use stoat::{action_handlers::focused_editor_mut, test_harness::TestHarness};
+    use stoat::{app::focused_editor_mut, test_harness::TestHarness};
 
     let mut h = TestHarness::with_size(120, 10);
     let path = h.write_file("a.rs", "fn main() {}\n");
@@ -135,7 +135,7 @@ fn diff_view_right_column_carries_syntax_colors() {
 
 #[test]
 fn diff_view_left_column_carries_base_token_colors() {
-    use stoat::{action_handlers::focused_editor_mut, test_harness::TestHarness};
+    use stoat::{app::focused_editor_mut, test_harness::TestHarness};
 
     let mut h = TestHarness::with_size(120, 10);
     // The base carries rust keywords. The buffer differs, so the base line
@@ -237,7 +237,7 @@ fn untinted_diff_harness(base: &str, buffer: &str) -> stoat::test_harness::TestH
 /// [`diff_harness`] at `width` columns. Below [`DIFF_TWO_COLUMN_MIN`] both
 /// sides share one column.
 fn diff_harness_sized(width: u16, base: &str, buffer: &str) -> stoat::test_harness::TestHarness {
-    use stoat::{action_handlers::focused_editor_mut, test_harness::TestHarness};
+    use stoat::{app::focused_editor_mut, test_harness::TestHarness};
 
     let mut h = TestHarness::with_size(width, 10);
     // The wash scans below address fixed side-by-side columns, so the pane must
@@ -338,7 +338,7 @@ fn the_status_halves_meet_at_the_divider_beside_the_strip() {
     h.stoat.minimap_override = None;
     h.stoat.settings.editor_minimap = Some(stoat_config::MinimapMode::PerPane);
     h.snapshot();
-    let strip = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let strip = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .minimap_rect;
     let divider = (56 * 16 + DIVIDER_RULE_X) as i16;
@@ -400,7 +400,7 @@ fn a_unified_diff_reads_its_metrics_in_one_bar_on_the_ground() {
 #[test]
 fn a_plain_pane_names_no_diff_sides() {
     let mut h = diff_harness("a\nb\nc\nold\n", "a\nb\nc\nnew\n");
-    stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
     h.type_keys("j");
@@ -1378,7 +1378,7 @@ fn renamed_row_cells_with(dials: DiffDials, modifier: Modifier) -> (String, Stri
     let theme = Arc::clone(&h.stoat.theme);
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let area = Rect::new(0, 0, 120, 4);
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let mut buf = Buffer::empty(area);
     render_diff_view(
         editor,

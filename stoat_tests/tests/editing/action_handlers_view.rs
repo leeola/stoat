@@ -2,7 +2,7 @@ use crossterm::event::Event;
 use std::sync::Arc;
 use stoat::{
     action_handlers::{
-        dispatch, focused_editor_mut, movement,
+        dispatch, movement,
         view::{
             align_view, center_jump_on_cursor, center_jump_on_span, clamp_cursor_to_view,
             cursor_display_row, ensure_cursor_in_view, follow_jump, frame_jump_on_block,
@@ -10,7 +10,7 @@ use stoat::{
             wheel_scroll, wheel_scroll_by, PageDir, ViewAlign, WindowAlign,
         },
     },
-    app::{Stoat, UpdateEffect},
+    app::{focused_editor_mut, Stoat, UpdateEffect},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap},
     display_map::DisplayPoint,
     editor_state::{EditorState, ScrollGlide},

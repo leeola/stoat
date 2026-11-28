@@ -1,10 +1,11 @@
 use codegraph::SymbolKey;
 use std::iter;
 use stoat::{
-    action_handlers,
+    action_handlers, app,
     app::Stoat,
     buffer::BufferId,
     code_index::nav,
+    cursor_motion,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, StagedMark},
     host::CommitInfo,
     keymap::{KeymapState, StateValue},
@@ -184,7 +185,7 @@ fn blame_reads_the_focused_pane_over_a_plain_editor() {
     }
     let on = blame(&h);
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);
     assert_eq!(
@@ -474,7 +475,7 @@ fn from_stoat_token_known_but_absent_on_plain_text() {
     let mut h = Stoat::test();
     let id = open_foo_bar(&mut h);
     seed_foo_bar_kinds(&mut h, id);
-    action_handlers::movement::jump_to_offset(&mut h.stoat, 3);
+    cursor_motion::jump_to_offset(&mut h.stoat, 3);
     let state = StoatKeymapState::from_stoat(&h.stoat);
     assert_eq!(state.get("token_known"), Some(&StateValue::Bool(true)));
     assert_eq!(
@@ -509,7 +510,7 @@ fn from_stoat_token_is_the_kind_under_the_cursor() {
     let mut h = Stoat::test();
     let id = open_foo_bar(&mut h);
     seed_foo_bar_kinds(&mut h, id);
-    action_handlers::movement::jump_to_offset(&mut h.stoat, 4);
+    cursor_motion::jump_to_offset(&mut h.stoat, 4);
     let state = StoatKeymapState::from_stoat(&h.stoat);
     assert_eq!(state.get("token_known"), Some(&StateValue::Bool(true)));
     assert_eq!(field(&state, "token"), Some("function".to_string()));

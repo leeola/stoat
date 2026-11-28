@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 use stoat::{
     action_handlers::{
-        focused_editor_mut,
         movement::{PairScan, PAIR_SCAN_WINDOW_BYTES},
         surround::{
             closest_surround_pair, deepest_tree_at, find_surround_pair, shared_pair_scans,
             SurroundReplaceStage, SURROUND_PAIRS,
         },
     },
+    app::focused_editor_mut,
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
 };
@@ -672,7 +672,7 @@ fn surround_delete_counts_a_balanced_pair_inside_a_string() {
     let src = "let _ = (\"outer (inner)\");\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find("outer").expect("cursor target");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m d (");
     assert_eq!(h.buffer_text_at(&path), "let _ = \"outer (inner)\";\n");
 }
@@ -686,7 +686,7 @@ fn surround_delete_reaches_a_bracket_inside_a_string() {
     let src = "let s = \"a (inner) b\";\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find("inner").expect("cursor target");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
 
     h.type_keys("m d (");
     assert_eq!(h.buffer_text_at(&path), "let s = \"a inner b\";\n");
@@ -698,7 +698,7 @@ fn surround_replace_counts_a_balanced_pair_inside_a_comment() {
     let src = "fn f() { /* (foo) */ let x = (bar); }\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find("bar").expect("cursor target");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m r ( [");
     assert_eq!(
         h.buffer_text_at(&path),
@@ -712,7 +712,7 @@ fn surround_delete_quote_on_open_with_tree() {
     let src = "let s = \"abc\";\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find('"').expect("opening quote present");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m d \"");
     assert_eq!(h.buffer_text_at(&path), "let s = abc;\n");
 }
@@ -723,7 +723,7 @@ fn surround_delete_quote_on_close_with_tree() {
     let src = "let s = \"abc\";\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.rfind('"').expect("closing quote present");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m d \"");
     assert_eq!(h.buffer_text_at(&path), "let s = abc;\n");
 }
@@ -734,7 +734,7 @@ fn surround_replace_quote_on_quote_with_tree() {
     let src = "let s = \"abc\";\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find('"').expect("opening quote present");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m r \" '");
     assert_eq!(h.buffer_text_at(&path), "let s = 'abc';\n");
 }
@@ -751,7 +751,7 @@ fn surround_delete_quote_on_a_char_literal() {
     let src = "let c = 'x';\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find('\'').expect("opening quote present");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m d '");
     assert_eq!(h.buffer_text_at(&path), "let c = x;\n");
 }
@@ -768,7 +768,7 @@ fn surround_delete_quote_in_a_comment_finds_no_pair() {
     let src = "// it's fine\nlet x = 1;\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find('\'').expect("apostrophe present");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m d '");
     assert_eq!(h.buffer_text_at(&path), src, "nothing is deleted");
 }
@@ -781,7 +781,7 @@ fn surround_delete_quote_on_a_raw_string() {
     let src = "let s = r\"abc\";\n";
     let path = seed_rs(&mut h, src);
     let cursor = src.find('"').expect("opening quote present");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m d \"");
     assert_eq!(h.buffer_text_at(&path), "let s = rabc;\n");
 }
@@ -845,7 +845,7 @@ fn surround_add_exits_select_mode() {
 fn cursor_offset_after_surround_replace_in_paren() {
     let mut h = TestHarness::with_size(40, 10);
     let path = seed(&mut h, "(abc)\n");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 2);
     h.type_keys("m r ( [");
     assert_eq!(h.buffer_text_at(&path), "[abc]\n");
     assert_eq!(h.primary_head_offset(), 2);
@@ -855,7 +855,7 @@ fn cursor_offset_after_surround_replace_in_paren() {
 fn cursor_offset_after_surround_delete_paren() {
     let mut h = TestHarness::with_size(40, 10);
     let path = seed(&mut h, "(abc)\n");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 2);
     h.type_keys("m d (");
     assert_eq!(h.buffer_text_at(&path), "abc\n");
     assert_eq!(h.primary_head_offset(), 1);
@@ -865,7 +865,7 @@ fn cursor_offset_after_surround_delete_paren() {
 fn cursor_offset_after_surround_replace_quote() {
     let mut h = TestHarness::with_size(40, 10);
     let path = seed(&mut h, "\"abc\"\n");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 2);
     h.type_keys("m r \" '");
     assert_eq!(h.buffer_text_at(&path), "'abc'\n");
     assert_eq!(h.primary_head_offset(), 2);
@@ -875,7 +875,7 @@ fn cursor_offset_after_surround_replace_quote() {
 fn surround_delete_closest_removes_pair() {
     let mut h = TestHarness::with_size(40, 10);
     let path = seed(&mut h, "(abc)\n");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 2);
     h.type_keys("m d m");
     assert_eq!(h.buffer_text_at(&path), "abc\n");
 }
@@ -886,7 +886,7 @@ fn surround_replace_closest_rewrites_innermost() {
     let src = "[(x)]\n";
     let path = seed(&mut h, src);
     let cursor = src.find('x').expect("target present");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, cursor);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, cursor);
     h.type_keys("m r m ]");
     assert_eq!(h.buffer_text_at(&path), "[[x]]\n");
 }

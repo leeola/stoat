@@ -432,12 +432,9 @@ pub(crate) fn sync_symbol_finder_preview(stoat: &mut Stoat) {
         let buffer_snapshot = display_snapshot.buffer_snapshot();
         let rope = buffer_snapshot.rope();
         let clamped = offset.min(rope.len());
-        crate::action_handlers::movement::move_cursors(
-            &mut editor.selections,
-            buffer_snapshot,
-            false,
-            |_| Some((clamped, stoat_text::SelectionGoal::None)),
-        );
+        crate::cursor_motion::move_cursors(&mut editor.selections, buffer_snapshot, false, |_| {
+            Some((clamped, stoat_text::SelectionGoal::None))
+        });
     }
 }
 
@@ -516,7 +513,7 @@ pub fn symbol_finder_submit(stoat: &mut Stoat) -> Option<UpdateEffect> {
     close_symbol_finder(stoat);
     match target {
         Some(SymbolTarget::Offset(offset)) => {
-            crate::action_handlers::movement::jump_to_offset(stoat, offset);
+            crate::cursor_motion::jump_to_offset(stoat, offset);
         },
         Some(SymbolTarget::Excerpt {
             buffer,
@@ -528,13 +525,36 @@ pub fn symbol_finder_submit(stoat: &mut Stoat) -> Option<UpdateEffect> {
             position,
             encoding,
         }) => {
-            crate::action_handlers::lsp::open_workspace_symbol_target(
-                stoat, &path, position, encoding,
-            );
+            open_workspace_symbol_target(stoat, &path, position, encoding);
         },
         None => {},
     }
     Some(UpdateEffect::Redraw)
+}
+
+/// Open a picked workspace symbol's file in the focused pane and jump the
+/// primary cursor to `position`, resolved against the file's server `encoding`.
+pub fn open_workspace_symbol_target(
+    stoat: &mut Stoat,
+    path: &Path,
+    position: Position,
+    encoding: OffsetEncoding,
+) {
+    let focused = stoat.active_workspace().panes.focus();
+    if crate::buffer_lifecycle::open_file_in_pane_now(stoat, focused, path, OpenOrigin::Visited)
+        .is_none()
+    {
+        return;
+    }
+
+    let Some(editor) = crate::app::focused_editor_mut(stoat) else {
+        return;
+    };
+    let snapshot = editor.display_map.snapshot();
+    let buf_snap = snapshot.buffer_snapshot();
+    let rope = buf_snap.rope().clone();
+    let offset = crate::lsp::util::lsp_pos_to_byte_offset(&rope, position, encoding);
+    crate::cursor_motion::jump_to_offset(stoat, offset);
 }
 
 /// Land a pick from a changes view's symbol list on its file's excerpt.
@@ -551,7 +571,7 @@ fn open_excerpt_symbol_target(stoat: &mut Stoat, buffer: BufferId, path: &Path, 
             return;
         }
     }
-    crate::action_handlers::movement::jump_to_offset(stoat, offset);
+    crate::cursor_motion::jump_to_offset(stoat, offset);
 }
 
 /// Close the symbol finder on Escape.

@@ -486,7 +486,7 @@ fn a_held_open_in_term_is_labelled_for_the_foreground_process() {
         let (_, token) = terminal_in_focused_pane(&mut h);
 
         let _parked = open_in_term_held(&mut h, token, vec![root.join("a.rs")]);
-        let opened = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+        let opened = stoat::app::focused_editor_mut(&mut h.stoat)
             .expect("the open covers the terminal's pane")
             .buffer_id;
 
@@ -512,7 +512,7 @@ fn a_held_open_in_term_waits_for_a_file_read_on_the_pool() {
 
     h.settle();
     stoat::buffer_lifecycle::install_pending_opens(&mut h.stoat);
-    let buffer = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("the read lands in the terminal's pane")
         .buffer_id;
     let labels = h.stoat.active_workspace().held_buffer_labels();

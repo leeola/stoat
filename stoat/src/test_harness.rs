@@ -742,7 +742,7 @@ impl TestHarness {
     /// In a changes view the focused buffer is the focused excerpt's file.
     pub fn edit_focused(&mut self, range: std::ops::Range<usize>, text: &str) {
         let ws = self.stoat.active_workspace_mut();
-        let (_, buffer_id) = crate::action_handlers::pane_editor_ids(ws)
+        let (_, buffer_id) = crate::app::pane_editor_ids(ws)
             .expect("edit_focused: the focused pane shows no editor");
         let buffer = ws.buffers.get(buffer_id).expect("buffer exists");
         {

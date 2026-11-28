@@ -9,6 +9,7 @@
 use super::{lsp, movement};
 use crate::{
     app::{Stoat, UpdateEffect},
+    cursor_motion,
     host::LanguageServerFeature,
     lsp::{hosts, session},
 };
@@ -117,7 +118,8 @@ fn comment_row(
 ) -> Option<(&'static str, CommentRow)> {
     let line_start = rope.point_to_offset(Point::new(row, 0));
     let content_end = movement::line_content_end(rope, row);
-    let (first, token) = movement::line_comment_continues(rope, line_start, content_end, tokens)?;
+    let (first, token) =
+        cursor_motion::line_comment_continues(rope, line_start, content_end, tokens)?;
 
     let body_start = first + token.len();
     let body = rope.chunks_in_range(body_start..content_end).collect();

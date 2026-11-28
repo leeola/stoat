@@ -244,7 +244,7 @@ pub fn apply_text_edits_to_buffer(
 
     // Read before the buffer is borrowed below. Empty for a buffer the reader is
     // not looking at, which is what a cross-file edit's other documents are.
-    let selections = crate::action_handlers::focused_selection_snapshot(stoat, buffer_id);
+    let selections = crate::app::focused_selection_snapshot(stoat, buffer_id);
 
     let buffer = stoat
         .active_workspace()

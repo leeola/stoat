@@ -8,6 +8,7 @@
 
 use crate::{
     action_handlers::{self, commits::CommitStep, diff_changes::StackPress, rebase::RebaseMove},
+    app,
     app::{
         modal_split_share, modal_zoom_steps, ModalKind, PanelHit, SeparatorAxis, SplitSeparator,
         Stoat, UpdateEffect, MIN_PREVIEW_ROWS, MODAL_ZOOM_MAX, MODAL_ZOOM_MIN, PREVIEW_WHEEL_ROWS,
@@ -1533,7 +1534,7 @@ fn handle_conflict_press(stoat: &mut Stoat, mouse: MouseEvent) -> ConflictPress 
         .conflict
         .as_ref()
         .and_then(|session| session.chip_menu);
-    let target = action_handlers::focused_editor_mut(stoat).and_then(|editor| {
+    let target = app::focused_editor_mut(stoat).and_then(|editor| {
         crate::render::conflict_view::conflict_target(editor, mouse.column, mouse.row)
     });
 
@@ -2794,7 +2795,7 @@ fn conflict_hover_at(
     row: u16,
     modifiers: KeyModifiers,
 ) -> Option<ConflictHover> {
-    let editor = action_handlers::focused_editor_mut(stoat)?;
+    let editor = app::focused_editor_mut(stoat)?;
     let Some(ConflictTarget::Side {
         chunk,
         side,

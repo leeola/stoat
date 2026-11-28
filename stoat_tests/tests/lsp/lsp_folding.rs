@@ -1,7 +1,7 @@
 use lsp_types::FoldingRange;
 use std::time::Duration;
 use stoat::{
-    action_handlers,
+    app,
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
 };
@@ -16,7 +16,7 @@ fn enable_folding_range(h: &TestHarness) {
 }
 
 fn crease_point_ranges(h: &mut TestHarness) -> Vec<std::ops::Range<Point>> {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     let resolve = |a: &Anchor| buf_snap.rope().offset_to_point(buf_snap.resolve_anchor(a));
@@ -79,7 +79,7 @@ fn folding_ranges_stay_on_the_text_the_request_measured() {
     // Arm the request, then edit the registry directly. That leaves the
     // in-flight task alone. An edit by key replaces it with a new request.
     h.type_keys("escape");
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     {

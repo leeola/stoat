@@ -16,10 +16,10 @@ use crate::{
     },
     command_palette::CommandPalette,
     commit_preview::{self, CommitPreview},
-    debounce,
+    cursor_motion, debounce,
     diff_changes::{REVEAL_FADE, REVEAL_HOLD},
     display_map::syntax_theme::{self, SyntaxStyles},
-    editor_state::{EditorId, ScrollGlide},
+    editor_state::{EditorId, EditorState, ScrollGlide},
     emoji_expand,
     file_finder::{FileFinder, FinderPathCache},
     git_jobs::{self, GitJobs},
@@ -4056,7 +4056,7 @@ impl Stoat {
             WrapMode::None => WrapMode::EditorWidth,
             _ => WrapMode::None,
         };
-        if let Some(editor) = action_handlers::focused_editor_mut(self) {
+        if let Some(editor) = focused_editor_mut(self) {
             editor.wrap_override = match editor.wrap_override {
                 Some(_) => None,
                 None => Some(flipped),
@@ -6168,7 +6168,7 @@ impl Stoat {
                 // into the landing scrolloff band, so the deferred follow cannot
                 // strand it off-screen and `ensure_cursor_in_view` cannot snap
                 // the view backward to where the cursor used to be.
-                if let Some(editor) = action_handlers::focused_editor_mut(self)
+                if let Some(editor) = focused_editor_mut(self)
                     && editor.scroll_glide == ScrollGlide::Wheel
                 {
                     action_handlers::view::clamp_cursor_to_view(editor, scrolloff);
@@ -6202,7 +6202,7 @@ impl Stoat {
                         cursor_moved && crate::diff_changes::follow_cursor(self, scrolloff);
                     revealed || scrolled
                 } else {
-                    match action_handlers::focused_editor_mut(self) {
+                    match focused_editor_mut(self) {
                         Some(editor) => {
                             cursor_moved && action_handlers::view::follow_jump(editor, scrolloff)
                         },
@@ -7353,7 +7353,7 @@ impl Stoat {
     /// Sampled before and after a key so the post-key view-follow can tell when
     /// the key moved the cursor and the view must follow it.
     pub fn focused_cursor_pos(&mut self) -> Option<(BufferId, usize)> {
-        let editor = action_handlers::focused_editor_mut(self)?;
+        let editor = focused_editor_mut(self)?;
         let snapshot = editor.display_map.snapshot();
         let buffer_snapshot = snapshot.buffer_snapshot();
         let sel = editor.selections.newest_anchor();
@@ -8161,7 +8161,7 @@ impl Stoat {
     /// would land it on the previous line. This covers the buffer start and an
     /// empty line whose auto-indent was stripped on the same transition.
     fn restore_cursor_after_append(&mut self) {
-        let Some(editor) = action_handlers::focused_editor_mut(self) else {
+        let Some(editor) = focused_editor_mut(self) else {
             return;
         };
         let snapshot = editor.display_map.snapshot();
@@ -8271,7 +8271,7 @@ impl Stoat {
 
         let new_display = editor.display_map.snapshot();
         let new_buf = new_display.buffer_snapshot();
-        action_handlers::movement::move_cursors(&mut editor.selections, new_buf, false, |read| {
+        cursor_motion::move_cursors(&mut editor.selections, new_buf, false, |read| {
             let cursor = stoat_text::cursor_offset(new_buf.rope(), read.tail, read.head);
             Some((cursor, SelectionGoal::None))
         });
@@ -8913,7 +8913,7 @@ impl Stoat {
         let line_start = rope.point_to_offset(stoat_text::Point::new(row, 0));
         let line_end = rope.point_to_offset(stoat_text::Point::new(row, rope.line_len(row)));
 
-        action_handlers::movement::line_comment_continues(rope, line_start, line_end, tokens)
+        cursor_motion::line_comment_continues(rope, line_start, line_end, tokens)
             .filter(|&(start, _)| start < cursor_offset)
             .map(|(_, token)| format!("{}{token} ", language::line_leading_whitespace(rope, row)))
     }
@@ -10416,7 +10416,7 @@ impl Stoat {
     ) -> Option<usize> {
         let ws = self.active_workspace_mut();
         let editor_id = match ws.focus {
-            FocusTarget::SplitPane => action_handlers::pane_editor_ids(ws)?.0,
+            FocusTarget::SplitPane => pane_editor_ids(ws)?.0,
             FocusTarget::Dock(_) => return None,
         };
         let editor = ws.editors.get_mut(editor_id)?;
@@ -10438,7 +10438,7 @@ impl Stoat {
     pub fn collapse_focused_cursor_to(&mut self, offset: usize) {
         let ws = self.active_workspace_mut();
         let editor_id = match ws.focus {
-            FocusTarget::SplitPane => match action_handlers::pane_editor_ids(ws) {
+            FocusTarget::SplitPane => match pane_editor_ids(ws) {
                 Some((id, _)) => id,
                 None => return,
             },
@@ -10459,6 +10459,119 @@ impl Stoat {
                 buf_snap,
             )
         });
+    }
+}
+
+/// Selections of `editor_id` as a shared handle, empty when it is gone.
+pub(crate) fn editor_selection_snapshot(
+    stoat: &Stoat,
+    editor_id: EditorId,
+) -> Arc<[Selection<Anchor>]> {
+    #[cfg(any(test, feature = "test-support"))]
+    stoat
+        .selection_snapshots
+        .set(stoat.selection_snapshots.get() + 1);
+
+    stoat
+        .active_workspace()
+        .editors
+        .get(editor_id)
+        .map(|editor| editor.selections.shared_anchors())
+        .unwrap_or_else(|| Arc::from([]))
+}
+
+/// Selections of the focused editor when it still shows `buffer_id`, else empty.
+/// An action that changed focus away from the grouped buffer seals with no
+/// post-selections, so redo revalidates rather than restoring a foreign set.
+pub(crate) fn focused_selection_snapshot(
+    stoat: &Stoat,
+    buffer_id: BufferId,
+) -> Arc<[Selection<Anchor>]> {
+    match stoat.focused_editor_ids() {
+        Some((editor_id, focused_buffer)) if focused_buffer == buffer_id => {
+            editor_selection_snapshot(stoat, editor_id)
+        },
+        _ => Arc::from([]),
+    }
+}
+
+/// Return a mutable reference to the effective focused editor, respecting
+/// the reword-pause override. Shared by every movement handler plus the
+/// move-navigation summary lookup.
+pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
+    use crate::rebase::RebasePause;
+    let ws = stoat.active_workspace_mut();
+
+    // While a reword pause is active, the "focused" editor for motion
+    // and insertion purposes is the reword scratch editor, regardless
+    // of which pane had focus when rebase started.
+    if let Some(editor_id) = ws
+        .rebase_active
+        .as_ref()
+        .and_then(|a| a.pause.as_ref())
+        .and_then(|p| match p {
+            RebasePause::Reword { input, .. } => Some(input.editor_id),
+            _ => None,
+        })
+    {
+        return ws.editors.get_mut(editor_id);
+    }
+
+    let view = match ws.focus {
+        FocusTarget::SplitPane => {
+            let focused = ws.panes.focus();
+            ws.panes.pane(focused).view.clone()
+        },
+        FocusTarget::Dock(dock_id) => {
+            let dock = ws.docks.get(dock_id)?;
+            dock.view.clone()
+        },
+    };
+    match view {
+        View::Editor(id) => ws.editors.get_mut(id),
+        View::DiffChanges(id) => {
+            let editor_id = ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id;
+            ws.editors.get_mut(editor_id)
+        },
+        _ => None,
+    }
+}
+
+/// The editor that the focused split pane's editing keys act on, and the buffer
+/// it shows.
+///
+/// A plain editor pane answers its editor. A changes view answers its focused
+/// excerpt's editor, folded or not, so an edit there changes the excerpt's
+/// file. A run pane's input editor and a dock take no editing key from the
+/// handlers that read this, so they answer `None`, as every other view does.
+///
+/// See also:
+/// - [`focused_editor_mut`] for the editor that motions move, which also answers for a paused
+///   reword and a focused dock.
+pub(crate) fn pane_editor_ids(ws: &Workspace) -> Option<(EditorId, BufferId)> {
+    match ws.panes.pane(ws.panes.focus()).view {
+        View::Editor(id) => Some((id, ws.editors.get(id)?.buffer_id)),
+        View::DiffChanges(id) => {
+            let excerpt = ws.diff_changes_views.get(id)?.focused_excerpt()?;
+            Some((excerpt.editor_id, excerpt.buffer_id))
+        },
+        _ => None,
+    }
+}
+
+/// Run `f` on the focused editor, or answer [`UpdateEffect::None`] when no
+/// editor has focus.
+///
+/// A handler that reads only the focused editor takes it as its argument and
+/// is wired through here, so a unit test drives it on an [`EditorState`]
+/// without a [`Stoat`].
+pub(crate) fn with_focused_editor(
+    stoat: &mut Stoat,
+    f: impl FnOnce(&mut EditorState) -> UpdateEffect,
+) -> UpdateEffect {
+    match focused_editor_mut(stoat) {
+        Some(editor) => f(editor),
+        None => UpdateEffect::None,
     }
 }
 

@@ -10,7 +10,7 @@
 //! collects the reply, both of them background work the user never asks for.
 
 use crate::{
-    action_handlers,
+    app,
     app::Stoat,
     buffer::BufferId,
     display_map::{syntax_theme, HighlightKey, HighlightLayer, HighlightStyle},
@@ -59,7 +59,7 @@ fn document_highlight_key(editor: &mut EditorState) -> (BufferId, u64, usize) {
 pub(crate) fn document_highlight_trigger(stoat: &mut Stoat) {
     if stoat.focused_mode() != "normal" {
         if stoat.last_document_highlight_key.is_some() {
-            if let Some(editor) = action_handlers::focused_editor_mut(stoat) {
+            if let Some(editor) = app::focused_editor_mut(stoat) {
                 clear_document_highlights(editor);
             }
             stoat.last_document_highlight_key = None;
@@ -71,7 +71,7 @@ pub(crate) fn document_highlight_trigger(stoat: &mut Stoat) {
     let Some((_, buffer_id)) = stoat.focused_editor_ids() else {
         return;
     };
-    let Some(key) = action_handlers::focused_editor_mut(stoat).map(document_highlight_key) else {
+    let Some(key) = app::focused_editor_mut(stoat).map(document_highlight_key) else {
         return;
     };
     if stoat.last_document_highlight_key == Some(key) {
@@ -95,7 +95,7 @@ pub(crate) fn document_highlight_trigger(stoat: &mut Stoat) {
     };
 
     stoat.last_document_highlight_key = Some((buffer_id, version, offset));
-    if let Some(editor) = action_handlers::focused_editor_mut(stoat) {
+    if let Some(editor) = app::focused_editor_mut(stoat) {
         clear_document_highlights(editor);
     }
 
@@ -122,7 +122,7 @@ fn build_document_highlight_request(
     encoding: OffsetEncoding,
 ) -> Option<(BufferId, u64, usize, Rope, DocumentHighlightParams)> {
     let (buffer_id, version, offset, rope) = {
-        let editor = action_handlers::focused_editor_mut(stoat)?;
+        let editor = app::focused_editor_mut(stoat)?;
         let buf_snap = editor.display_map.buffer_snapshot();
         let sel = editor.selections.newest_anchor();
         let tail_off = buf_snap.resolve_anchor(&sel.tail());
@@ -201,7 +201,7 @@ fn apply_document_highlights(
     let read_style = document_highlight_style(stoat, scope::UI_HIGHLIGHT_READ);
     let write_style = document_highlight_style(stoat, scope::UI_HIGHLIGHT_WRITE);
 
-    let Some(editor) = action_handlers::focused_editor_mut(stoat) else {
+    let Some(editor) = app::focused_editor_mut(stoat) else {
         return;
     };
     if editor.buffer_id != buffer_id {

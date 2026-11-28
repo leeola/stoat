@@ -1,7 +1,8 @@
 use crate::{
-    action_handlers::{focused_editor_mut, movement},
+    action_handlers::focused_editor_mut,
     app::{Stoat, UpdateEffect},
     buffer_registry::OpenOrigin,
+    cursor_motion,
 };
 use std::path::PathBuf;
 use stoat_text::{cursor_offset, Bias, Point};
@@ -116,7 +117,7 @@ fn goto_stored_mark(stoat: &mut Stoat, request: MarkRequest, ch: char) -> Update
     let stored_offset = buf_snap.resolve_anchor(&stored_anchor);
     let target = resolve_target(rope, stored_offset, request);
     super::jump::push_jump(stoat);
-    movement::jump_to_offset(stoat, target)
+    cursor_motion::jump_to_offset(stoat, target)
 }
 
 fn goto_global(
@@ -167,7 +168,7 @@ fn goto_global(
         .unwrap_or(stored_offset);
 
     let target = resolve_target(rope, offset, request);
-    movement::jump_to_offset(stoat, target)
+    cursor_motion::jump_to_offset(stoat, target)
 }
 
 fn resolve_target(rope: &stoat_text::Rope, stored_offset: usize, request: MarkRequest) -> usize {

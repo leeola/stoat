@@ -78,7 +78,7 @@ fn walking_history(commits: &[CommitSpec<'_>], tip_sha: &str, tip_text: &str) ->
 }
 
 fn cursor_to(h: &mut TestHarness, row: u32) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, row);
 }
 

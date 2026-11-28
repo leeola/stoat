@@ -1,7 +1,7 @@
 use lsp_types::SemanticTokensFullDeltaResult;
 use std::{path::Path, time::Duration};
 use stoat::{
-    action_handlers,
+    action_handlers, app, cursor_motion,
     display_map::highlights::BufferSemanticTokens,
     keymap::{KeymapState, StateValue},
     keymap_state::StoatKeymapState,
@@ -178,7 +178,7 @@ fn a_delta_that_does_not_fit_pulls_the_whole_set() {
 }
 
 fn lsp_token_count(h: &mut TestHarness) -> usize {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     snapshot
         .lsp_token_highlights()
@@ -304,9 +304,9 @@ fn a_const_token_binds_the_token_guard() {
     );
     h.type_keys("escape");
     h.advance_clock(Duration::from_millis(550));
-    action_handlers::movement::jump_to_offset(&mut h.stoat, 6);
+    cursor_motion::jump_to_offset(&mut h.stoat, 6);
 
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     assert_eq!(
@@ -328,7 +328,7 @@ fn a_const_token_binds_the_token_guard() {
 #[test]
 fn a_reply_installs_one_channel_into_every_editor() {
     let mut h = TestHarness::default();
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let (version, snapshot) = {
@@ -400,7 +400,7 @@ fn a_reply_anchors_its_styles_and_kinds_onto_their_own_spans() {
     let path = root.join("main.rs");
     open_buffer(&mut h, path);
 
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let version = h
@@ -541,7 +541,7 @@ fn a_semantic_token_reply_is_dropped_when_the_buffer_moved_under_it() {
     // Editing the registry directly leaves the in-flight task alone, which
     // is the window a background pump's edit lands in.
     h.type_keys("escape");
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     h.stoat
@@ -666,7 +666,7 @@ fn a_cached_reinstall_after_a_theme_switch_uses_the_new_theme() {
             .syntax_styles
             .id_for_highlight(function)
             .expect("function resolves");
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let snapshot = editor.display_map.snapshot();
         snapshot
             .lsp_token_highlights()
@@ -755,7 +755,7 @@ fn lsp_tokens_carry_the_shared_theme_table_id() {
         )
         .expect("keyword resolves through the shared table");
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     let ids: Vec<_> = snapshot
         .lsp_token_highlights()

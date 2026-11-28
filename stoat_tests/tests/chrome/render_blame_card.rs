@@ -1,7 +1,7 @@
 use ratatui::layout::Rect;
 use std::path::{Path, PathBuf};
 use stoat::{
-    action_handlers, commit_picker,
+    app, commit_picker,
     render::{blame_card::CARD_EDGES, OVERLAY_LANE},
     test_harness::{CommitSpec, TestHarness},
     theme::PanelRole,
@@ -107,7 +107,7 @@ fn a_card_near_the_pane_bottom_opens_over_the_line() {
     h.stoat.render();
 
     let (area, line) = {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let area = editor.text_rect.expect("the text painted");
         (area, area.y + (39 - editor.scroll_row) as u16)
     };
@@ -177,6 +177,6 @@ fn blamed_pane(history: &[CommitSpec<'_>], text: &str) -> TestHarness {
 
 /// The focused editor's text rect as the last paint left it.
 fn text_rect(h: &mut TestHarness) -> Rect {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     editor.text_rect.expect("the text painted")
 }

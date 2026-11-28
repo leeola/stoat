@@ -37,8 +37,8 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
-        action_handlers,
         action_handlers::dispatch,
+        app,
         render::{
             editor::{render_editor_with_overlay, RowSeverity},
             serialize_buffer,
@@ -66,7 +66,7 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
     };
     let fallback = theme.get(scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
 
     // With line numbers on in fallback mode, the page's degraded cell gutter
     // must match the live render's so the settle handoff shows no shift.
@@ -388,7 +388,7 @@ fn a_blamed_page_draws_the_column_the_live_paint_draws() {
     use ratatui::layout::Rect;
     use std::path::Path;
     use stoat::{
-        action_handlers,
+        app,
         render::{
             blame::{BlameLines, BlamePaint},
             editor::{render_editor_with_overlay, ResolvedChrome, RowSeverity},
@@ -449,7 +449,7 @@ fn a_blamed_page_draws_the_column_the_live_paint_draws() {
         now_epoch,
         selected,
     }));
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
 
     for top_row in [0, 4] {
         let area = Rect::new(0, 0, 60, 4);
@@ -590,8 +590,8 @@ fn live_and_page_bytes(
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
-        action_handlers,
         action_handlers::dispatch,
+        app,
         render::{
             editor::{render_editor_with_overlay, ResolvedChrome},
             serialize_buffer, undercurl,
@@ -617,7 +617,7 @@ fn live_and_page_bytes(
     let fallback = theme.get(scope::UI_TEXT);
     let chrome = ResolvedChrome::resolve(&theme);
     let set = h.stoat.diagnostics.clone();
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
 
     top_rows
         .iter()
@@ -713,8 +713,8 @@ fn pooled_page_places_wide_chars_like_the_live_grid() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
-        action_handlers,
         action_handlers::dispatch,
+        app,
         render::{
             editor::{render_editor_with_overlay, RowSeverity},
             serialize_buffer,
@@ -738,7 +738,7 @@ fn pooled_page_places_wide_chars_like_the_live_grid() {
     let theme = Theme::empty();
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
     let fallback = theme.get(scope::UI_TEXT);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let gutter = PageGutter::new(
         true,
         Arc::new(RowSeverity::default()),
@@ -809,8 +809,8 @@ fn a_pooled_page_clips_an_over_wide_line_like_the_live_grid() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
-        action_handlers,
         action_handlers::dispatch,
+        app,
         render::{
             editor::{render_editor_with_overlay, RowSeverity},
             serialize_buffer,
@@ -840,7 +840,7 @@ fn a_pooled_page_clips_an_over_wide_line_like_the_live_grid() {
     let theme = Theme::empty();
     let fallback = theme.get(scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let gutter = PageGutter::new(
         true,
         Arc::new(RowSeverity::default()),
@@ -915,8 +915,8 @@ fn a_dimmed_page_is_the_undimmed_page_with_the_cell_blend() {
     };
     use std::path::PathBuf;
     use stoat::{
-        action_handlers,
         action_handlers::dispatch,
+        app,
         render::{editor::RowSeverity, paint::style_rgb, pane::dim_pane_content},
         smooth_scroll::{dim_page, render_page_from_snapshot, PageGutter},
         theme::scope,
@@ -944,7 +944,7 @@ fn a_dimmed_page_is_the_undimmed_page_with_the_cell_blend() {
         None,
         None,
     );
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
 
     let undimmed = render_page_from_snapshot(
@@ -999,8 +999,8 @@ fn a_lit_page_is_the_dimmed_page_with_the_annotation_recolored() {
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
     use std::path::PathBuf;
     use stoat::{
-        action_handlers,
         action_handlers::dispatch,
+        app,
         render::{editor::RowSeverity, walkthrough::Spotlight},
         smooth_scroll::{light_page_range, render_page_from_snapshot, PageGutter},
         theme::scope,
@@ -1020,7 +1020,7 @@ fn a_lit_page_is_the_dimmed_page_with_the_annotation_recolored() {
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(scope::UI_TEXT);
     let gutter = PageGutter::new(true, Arc::new(RowSeverity::default()), theme, None, None);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     // "bravo" is the second line, offsets 6 through 10.
     let spotlight = |dim: f32| Spotlight {
@@ -1107,8 +1107,7 @@ fn conflict_view_page_paints_the_three_column_body() {
     let theme = Arc::new(h.stoat.theme.clone());
     let fallback = theme.get(scope::UI_TEXT);
     let (snapshot, mut state) = {
-        let editor =
-            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("center editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("center editor");
         (
             editor.display_map.snapshot(),
             editor.conflict_view.clone().expect("conflict view state"),
@@ -1162,8 +1161,8 @@ fn pooled_page_paints_relative_numbers() {
     use ratatui::{buffer::Buffer, layout::Rect};
     use std::path::PathBuf;
     use stoat::{
-        action_handlers,
         action_handlers::dispatch,
+        app,
         render::editor::RowSeverity,
         smooth_scroll::{paint_page_gutter, PageGutter},
         theme::Theme,
@@ -1181,7 +1180,7 @@ fn pooled_page_paints_relative_numbers() {
     h.settle();
 
     let theme = Theme::empty();
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
 
     // current_line 3 numbers every line by its distance from line 3, which
@@ -1252,7 +1251,8 @@ fn a_shared_endpoint_set_paints_each_page_as_its_own_would() {
     use ratatui::style::Color;
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::{self, dispatch},
+        action_handlers::dispatch,
+        app,
         buffer::BufferId,
         display_map::highlights::{HighlightStyle, HighlightStyleInterner, SemanticTokenHighlight},
         render::editor::RowSeverity,
@@ -1283,7 +1283,7 @@ fn a_shared_endpoint_set_paints_each_page_as_its_own_would() {
         None,
     );
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
 
     // A colored token on each row, so the shared set spans rows the page
     // being painted does not and there is something for a wrong span to
@@ -1352,7 +1352,8 @@ fn a_shared_endpoint_set_paints_each_page_as_its_own_would() {
 fn render_page_fill_wraps_the_page_in_fill_frames() {
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::{self, dispatch},
+        action_handlers::dispatch,
+        app,
         render::editor::RowSeverity,
         smooth_scroll::{render_page_fill, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
@@ -1371,7 +1372,7 @@ fn render_page_fill_wraps_the_page_in_fill_frames() {
     h.settle();
 
     let fallback = Theme::empty().get(scope::UI_TEXT);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     let gutter = PageGutter::new(
         false,
@@ -1485,7 +1486,8 @@ fn a_rich_page_gutter_writes_no_cell() {
 fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::{self, dispatch},
+        action_handlers::dispatch,
+        app,
         render::editor::{resolve_rich_gutter, RowSeverity},
         theme::scope,
         Stoat,
@@ -1513,7 +1515,7 @@ fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
         None,
     );
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     (editor.display_map.snapshot(), gutter, fallback)
 }
 
@@ -1524,7 +1526,8 @@ fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
 fn a_decorations_batch_carries_the_components_a_whole_fill_lays_over_its_cells() {
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::{self, dispatch},
+        action_handlers::dispatch,
+        app,
         render::editor::{resolve_rich_gutter, RowSeverity},
         smooth_scroll::{render_page_decorations, render_page_fill, PageGutter},
         theme::scope,
@@ -1553,7 +1556,7 @@ fn a_decorations_batch_carries_the_components_a_whole_fill_lays_over_its_cells()
         Some(rich),
         Some(6),
     );
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
 
     let fill = render_page_fill(
@@ -1606,7 +1609,8 @@ fn a_decorations_batch_carries_the_components_a_whole_fill_lays_over_its_cells()
 fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::{self, dispatch},
+        action_handlers::dispatch,
+        app,
         diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
         minimap::color_to_rgb,
         render::editor::{resolve_rich_gutter, RowSeverity},
@@ -1650,7 +1654,7 @@ fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
         relocated_rows: Vec::new(),
         ..reached.clone()
     };
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .buffer_id;
     h.stoat
@@ -1676,7 +1680,7 @@ fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
         Some(rich),
         None,
     );
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let decorations = render_page_decorations(
         &editor.display_map.snapshot(),
         3,
@@ -1728,7 +1732,8 @@ fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
 fn a_page_draws_its_cursor_line_as_one_bar() {
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::{self, dispatch},
+        action_handlers::dispatch,
+        app,
         render::editor::{resolve_rich_gutter, RowSeverity},
         smooth_scroll::{render_page_decorations, PageGutter},
         theme::scope,
@@ -1749,7 +1754,7 @@ fn a_page_draws_its_cursor_line_as_one_bar() {
     let fallback = theme.get(scope::UI_TEXT);
     let rich = resolve_rich_gutter(&theme, fallback)
         .expect("the shipped theme resolves the rich gutter colors");
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     // Line 2 breaks into two rows at width 8.
     editor.display_map.set_wrap_width(Some(8));
     let snapshot = editor.display_map.snapshot();
@@ -1800,7 +1805,8 @@ fn a_pooled_page_marks_a_diagnostic_with_an_icon_or_a_dot() {
     use lsp_types::DiagnosticSeverity;
     use std::path::PathBuf;
     use stoat::{
-        action_handlers::{self, dispatch},
+        action_handlers::dispatch,
+        app,
         render::editor::{resolve_rich_gutter, RowSeverity},
         smooth_scroll::render_page_decorations,
         theme::scope,
@@ -1828,7 +1834,7 @@ fn a_pooled_page_marks_a_diagnostic_with_an_icon_or_a_dot() {
         Some(rich),
         None,
     );
-    let snapshot = action_handlers::focused_editor_mut(&mut h.stoat)
+    let snapshot = app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .display_map
         .snapshot();

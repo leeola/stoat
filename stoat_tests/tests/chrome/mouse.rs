@@ -711,7 +711,7 @@ fn a_press_on_a_settled_chunk_s_side_moves_the_cursor() {
 #[test]
 fn a_press_in_the_merged_column_places_the_cursor() {
     let (mut h, layout) = conflict_press_harness(ONE_CHUNK);
-    let text_x = action_handlers::focused_editor_mut(&mut h.stoat)
+    let text_x = stoat::app::focused_editor_mut(&mut h.stoat)
         .and_then(|editor| editor.text_rect)
         .expect("the paint records the merged text")
         .x;
@@ -747,7 +747,7 @@ fn an_alt_press_past_a_side_s_lines_places_the_cursor() {
 #[test]
 fn a_press_at_an_unaligned_rest_reads_the_row_drawn_there() {
     let (mut h, layout) = conflict_press_harness(ONE_CHUNK);
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("the conflict editor")
         .scroll_frac = 0.75;
     conflict_press(&mut h, layout.ours.start + 2, layout.body.y, false);
@@ -880,7 +880,7 @@ fn a_key_closes_the_chip_s_buttons() {
     h.type_keys("j");
     h.stoat.render();
 
-    let view_menu = action_handlers::focused_editor_mut(&mut h.stoat)
+    let view_menu = stoat::app::focused_editor_mut(&mut h.stoat)
         .and_then(|editor| editor.conflict_view.as_ref())
         .and_then(|view| view.chip_menu);
     assert_eq!(
@@ -1044,7 +1044,7 @@ fn chip_menu(h: &stoat::test_harness::TestHarness) -> Option<usize> {
 /// The columns, chips, and buttons the conflict editor's last paint
 /// recorded.
 fn painted_layout(h: &mut stoat::test_harness::TestHarness) -> ConflictLayout {
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .and_then(|editor| editor.conflict_layout.clone())
         .expect("the paint records the grid's columns")
 }

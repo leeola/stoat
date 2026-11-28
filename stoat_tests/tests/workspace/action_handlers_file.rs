@@ -38,7 +38,7 @@ fn open_edited(h: &mut TestHarness, root: &Path, name: &str, seed: &[u8]) -> Pat
 
 /// Insert `text` at the start of the focused buffer.
 fn edit_focused(h: &mut TestHarness, text: &str) {
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let buffer = h
@@ -63,7 +63,7 @@ fn open_config_seeds_a_layering_stub_when_missing() {
         .expect("the missing config was seeded");
     assert_eq!(bytes, stoat::app::USER_CONFIG_SEED.as_bytes());
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     assert_eq!(h.buffer_text(buffer_id), stoat::app::USER_CONFIG_SEED);
@@ -88,7 +88,7 @@ fn open_config_opens_an_existing_config_unmodified() {
         "an existing config is opened without being overwritten"
     );
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     assert_eq!(h.buffer_text(buffer_id), custom);
@@ -111,7 +111,7 @@ fn open_config_seeds_a_stoatty_layering_stub_when_missing() {
         .expect("the missing stoatty config was seeded");
     assert_eq!(bytes, stoat::app::STOATTY_CONFIG_SEED.as_bytes());
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     assert_eq!(h.buffer_text(buffer_id), stoat::app::STOATTY_CONFIG_SEED);
@@ -396,7 +396,7 @@ fn save_buffer_writes_rope_to_path() {
     dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
     h.settle();
 
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let buffer_id = editor.buffer_id;
     let buffer = h
         .stoat
@@ -620,7 +620,7 @@ fn format_on_save_discards_edits_computed_before_a_keystroke() {
     h.edit_focused(0..0, "// typed\n");
     h.advance_clock(Duration::from_millis(200));
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     assert_eq!(
@@ -731,7 +731,7 @@ fn save_buffer_failed_write_keeps_file_and_dirty() {
     dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
     h.settle();
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let buffer = h
@@ -780,7 +780,7 @@ fn snapshot_save_failure_shows_status_message() {
     dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
     h.settle();
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let buffer = h
@@ -839,7 +839,7 @@ fn save_buffer_refuses_when_disk_changed() {
 
 /// The focused buffer's id.
 fn focused_id(h: &mut TestHarness) -> BufferId {
-    stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id
 }
@@ -966,7 +966,7 @@ fn a_save_leaves_a_buffer_typed_into_mid_write_dirty() {
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
 
     dispatch(&mut h.stoat, &SaveBuffer);
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     h.stoat
@@ -1102,7 +1102,7 @@ fn a_crlf_buffer_holds_no_carriage_returns() {
     let root = PathBuf::from("/crlf-buffer");
     open_rs(&mut h, &root, "a.rs", b"one\r\ntwo\r\n");
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let text = h
@@ -1124,7 +1124,7 @@ fn an_edited_crlf_file_saves_uniformly_crlf() {
     let root = PathBuf::from("/crlf-edit");
     let path = open_rs(&mut h, &root, "a.rs", b"one\r\ntwo\r\n");
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     h.stoat
@@ -1688,7 +1688,7 @@ fn save_refreshes_disk_mtime_so_next_save_succeeds() {
     h.settle();
     assert!(!editor::focused_dirty(&h.stoat));
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let buffer = h
@@ -1724,7 +1724,7 @@ fn save_buffer_clears_dirty_flag() {
     );
     h.settle();
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let buffer = h

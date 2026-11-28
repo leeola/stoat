@@ -5,9 +5,9 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    action_handlers::{dispatch, focused_editor_mut, view},
+    action_handlers::{dispatch, view},
     app,
-    app::UpdateEffect,
+    app::{focused_editor_mut, UpdateEffect},
     auto_reload::{
         collapse_to_offset, drain_followed_change, editor_cursor_row, ensure_auto_reload_poll,
         follow_change_now, open_log_buffer, open_logs, pump_auto_reload, pump_auto_reload_install,
@@ -427,7 +427,7 @@ fn anchor_row_3(h: &mut TestHarness, id: BufferId) {
             .anchor_at(offset, stoat_text::Bias::Right)
     };
     h.stoat.marks.insert((id, 'a'), anchor);
-    stoat::action_handlers::jump::push_jump(&mut h.stoat);
+    stoat::jumplist::push_jump(&mut h.stoat);
 }
 
 /// The rows the cursor, the mark, and the jumplist entry parked by

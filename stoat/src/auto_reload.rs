@@ -20,10 +20,10 @@
 use crate::{
     action_handlers::{
         file::open_file,
-        focused_editor_mut, jump, movement, review,
+        movement, review,
         view::{self, ensure_cursor_in_view},
     },
-    app::{Stoat, UpdateEffect},
+    app::{focused_editor_mut, Stoat, UpdateEffect},
     buffer::{BufferId, SharedBuffer},
     buffer_lifecycle,
     buffer_registry::{AutoReloadMode, OpenOrigin},
@@ -32,7 +32,7 @@ use crate::{
     display_map::DisplayPoint,
     editor_state::{EditorId, EditorState, ViewHold},
     file_content::read_text_via_host,
-    keymap_state,
+    jumplist, keymap_state,
     lsp::sync,
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
@@ -606,7 +606,7 @@ fn show_followed_buffer(
         FollowTarget::Pane(pane) => {
             let workspace = stoat.active_workspace;
             let executor = stoat.executor.clone();
-            jump::record_pane_switch(stoat, workspace, pane, id);
+            jumplist::record_pane_switch(stoat, workspace, pane, id);
             buffer_lifecycle::show_buffer_in_pane(stoat, workspace, pane, id, buffer, executor);
             review::enter_diff_view(stoat);
         },

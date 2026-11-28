@@ -9,7 +9,7 @@
 //! collects the reply, both of them background work the user never asks for.
 
 use crate::{
-    action_handlers,
+    app,
     app::Stoat,
     buffer::BufferId,
     display_map::FoldingRanges,
@@ -40,7 +40,7 @@ pub(crate) fn folding_ranges_trigger(stoat: &mut Stoat) {
     let Some((_, buffer_id)) = stoat.focused_editor_ids() else {
         return;
     };
-    let Some(version) = action_handlers::focused_editor_mut(stoat).map(lsp::buffer_version) else {
+    let Some(version) = app::focused_editor_mut(stoat).map(lsp::buffer_version) else {
         return;
     };
     if stoat.last_folding_range_key == Some((buffer_id, version)) {
@@ -86,7 +86,7 @@ fn build_folding_range_request(
     stoat: &mut Stoat,
 ) -> Option<(BufferId, u64, MultiBufferSnapshot, FoldingRangeParams)> {
     let (buffer_id, snapshot) = {
-        let editor = action_handlers::focused_editor_mut(stoat)?;
+        let editor = app::focused_editor_mut(stoat)?;
         let snapshot = editor.display_map.snapshot();
         (editor.buffer_id, snapshot.buffer_snapshot().clone())
     };
@@ -155,7 +155,7 @@ pub(crate) fn pump_lsp_folding_ranges(stoat: &mut Stoat) -> bool {
         return false;
     };
     if let Some((buffer_id, ranges)) = outcome
-        && let Some(editor) = action_handlers::focused_editor_mut(stoat)
+        && let Some(editor) = app::focused_editor_mut(stoat)
     {
         apply_folding_ranges(editor, buffer_id, ranges);
     }

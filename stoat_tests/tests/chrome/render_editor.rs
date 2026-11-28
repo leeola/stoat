@@ -53,7 +53,7 @@ fn a_diagnostic_row_follows_an_edit_above_it_without_a_republish() {
 
     let severity_rows = |h: &mut stoat::test_harness::TestHarness| -> Vec<u32> {
         let _ = h.stoat.render();
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         editor
             .gutter_severity_cache
             .as_ref()
@@ -68,7 +68,7 @@ fn a_diagnostic_row_follows_an_edit_above_it_without_a_republish() {
         "the row it was published on"
     );
 
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     h.stoat
@@ -103,11 +103,11 @@ fn the_severity_map_covers_the_whole_buffer() {
     let _ = h.stoat.render();
 
     let severity_rows_from = |h: &mut stoat::test_harness::TestHarness, scroll_row: u32| {
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        stoat::app::focused_editor_mut(&mut h.stoat)
             .expect("editor")
             .scroll_row = scroll_row;
         let _ = h.stoat.render();
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        stoat::app::focused_editor_mut(&mut h.stoat)
             .expect("editor")
             .gutter_severity_cache
             .as_ref()
@@ -115,7 +115,7 @@ fn the_severity_map_covers_the_whole_buffer() {
             .map
             .rows_in(0..u32::MAX)
     };
-    let below_the_wrap = action_handlers::focused_editor_mut(&mut h.stoat)
+    let below_the_wrap = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .display_map
         .snapshot()
@@ -150,7 +150,7 @@ fn the_diagnostic_rows_are_reused_until_an_input_moves() {
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let severity = RowSeverity::for_rows([(2, DiagnosticSeverity::ERROR)]);
     let area = Rect::new(0, 0, 4, 12);
@@ -214,7 +214,7 @@ fn the_glyph_severity_gutter_marks_the_diagnostics_own_display_row() {
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     editor.display_map.set_wrap_width(Some(8));
     let snapshot = editor.display_map.snapshot();
 
@@ -271,7 +271,7 @@ fn inlay_hints_paint_in_the_virtual_style() {
         .bg
         .expect("the default theme sets an inlay bg");
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let inserts = {
         let snapshot = editor.display_map.snapshot();
         let buf_snap = snapshot.buffer_snapshot();
@@ -343,7 +343,7 @@ fn selection_off_an_inlay_row_paints_the_same_as_without_inlays() {
         let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
 
         if with_inlay {
-            let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+            let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
             let inserts = {
                 let snapshot = editor.display_map.snapshot();
                 let buf_snap = snapshot.buffer_snapshot();
@@ -362,7 +362,7 @@ fn selection_off_an_inlay_row_paints_the_same_as_without_inlays() {
         dispatch(&mut h.stoat, &MoveDown);
         dispatch(&mut h.stoat, &ExtendToLineEnd);
 
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let area = Rect::new(0, 0, 40, 4);
         let mut buf = Buffer::empty(area);
         stoat::render::editor::render_editor_with_overlay(
@@ -437,7 +437,7 @@ fn cursors_outside_the_viewport_paint_nothing() {
         let fallback = theme.get(stoat::theme::scope::UI_TEXT);
         let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
 
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.scroll_row = SCROLL;
 
         // A cursor on the third drawn row, plus whatever else is asked for.
@@ -461,7 +461,7 @@ fn cursors_outside_the_viewport_paint_nothing() {
                 .replace_sorted_from_offsets(&spans, Bias::Right, buf_snap);
         }
 
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let area = Rect::new(0, 0, 40, ROWS);
         let mut buf = Buffer::empty(area);
         stoat::render::editor::render_editor_with_overlay(
@@ -517,7 +517,7 @@ fn measure_gutter_width_matches_the_painted_fallback_gutter() {
 
     rendered_gutter(&mut h.stoat, true, false, LineNumbers::Absolute, 6);
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     assert_eq!(
         stoat::render::editor::gutter_width_digits(&snapshot),
@@ -550,7 +550,7 @@ fn the_gutter_widens_on_the_frame_an_edit_adds_a_digit() {
     h.settle();
 
     rendered_gutter(&mut h.stoat, true, false, LineNumbers::Absolute, 6);
-    let narrow = action_handlers::focused_editor_mut(&mut h.stoat)
+    let narrow = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .gutter_width;
 
@@ -570,7 +570,7 @@ fn the_gutter_widens_on_the_frame_an_edit_adds_a_digit() {
     }
 
     rendered_gutter(&mut h.stoat, true, false, LineNumbers::Absolute, 6);
-    let wide = action_handlers::focused_editor_mut(&mut h.stoat)
+    let wide = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .gutter_width;
     assert_eq!(
@@ -597,7 +597,7 @@ fn wide_glyphs_advance_by_display_width() {
 
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 20, 2);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor(editor, area, fallback, &theme, None, &mut buf, true);
@@ -635,7 +635,7 @@ fn painted_row(h: &mut stoat::test_harness::TestHarness, root: &str, content: &s
 
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 20, 2);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor(editor, area, fallback, &theme, None, &mut buf, true);
@@ -711,7 +711,7 @@ fn selected_first_row(
 
     dispatch(&mut h.stoat, &ExtendToLineEnd);
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 40, 4);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -820,7 +820,7 @@ fn a_selected_wide_glyph_on_an_inlay_row_is_washed_across_both_cells() {
     let sel_bg = theme.get(stoat::theme::scope::UI_SELECTION_EDITOR).bg;
 
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let inserts = {
             let snapshot = editor.display_map.snapshot();
             let buf_snap = snapshot.buffer_snapshot();
@@ -834,7 +834,7 @@ fn a_selected_wide_glyph_on_an_inlay_row_is_washed_across_both_cells() {
     }
     dispatch(&mut h.stoat, &ExtendToLineEnd);
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 40, 4);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -879,7 +879,7 @@ fn a_cursor_on_a_wide_glyph_covers_both_its_cells() {
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
     let cursor_modifier = theme.cursor_style().add_modifier;
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 40, 4);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -935,7 +935,7 @@ fn the_cursor_lands_on_the_glyph_after_wide_chars() {
 
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 20, 2);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor(editor, area, fallback, &theme, None, &mut buf, true);
@@ -983,7 +983,7 @@ fn an_over_wide_line_paints_its_visible_prefix_and_the_next_row() {
 
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 20, 3);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor(editor, area, fallback, &theme, None, &mut buf, true);
@@ -1022,7 +1022,7 @@ fn wrap_after_render(
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
         editor,
@@ -1085,7 +1085,7 @@ fn wrap_override_forces_wrap_off_then_restores() {
     open_long_line(&mut h);
     let area = Rect::new(0, 0, 40, 10);
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .wrap_override = Some(WrapMode::None);
     let (off_width, off_rows, buffer_rows) =
@@ -1100,7 +1100,7 @@ fn wrap_override_forces_wrap_off_then_restores() {
         "the long line stays on its single row"
     );
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .wrap_override = None;
     let (on_width, on_rows, _) = wrap_after_render(&mut h.stoat, area, WrapMode::EditorWidth, 80);
@@ -1177,7 +1177,7 @@ fn bounded_wrap_caps_at_the_wrap_column() {
 fn an_unrendered_editor_has_no_wrap_width() {
     let mut h = Stoat::test();
     open_long_line(&mut h);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert_eq!(
         editor.display_map.wrap_width(),
         None,
@@ -1202,7 +1202,7 @@ fn a_wrapped_continuation_row_paints_its_indent() {
     let area = Rect::new(0, 0, 40, 10);
     let mut buf = Buffer::empty(area);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         stoat::render::editor::render_editor_with_overlay(
             editor,
             area,
@@ -1320,7 +1320,7 @@ fn the_cursor_line_number_composites_over_the_fill() {
     let area = Rect::new(0, 0, 40, 4);
     let mut buf = Buffer::filled(area, stoat::render::surface_blank(&theme));
     let mut scene = stoat_widgets::ApcScene::new();
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     stoat::render::editor::render_editor_with_overlay(
         editor,
         area,
@@ -1397,7 +1397,7 @@ fn cursor_line_rows(theme: &stoat::theme::Theme, focused: bool) -> (Vec<String>,
     let area = Rect::new(0, 0, 40, 4);
     let base = stoat::render::surface_blank(theme);
     let mut buf = Buffer::filled(area, base.clone());
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     stoat::render::editor::render_editor_with_overlay(
         editor,
         area,
@@ -1448,7 +1448,7 @@ fn paint_gutter_key(stoat: &mut Stoat, rows: u16, wrap: WrapMode) -> u64 {
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, rows);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -1493,7 +1493,7 @@ fn paint_gutter_key(stoat: &mut Stoat, rows: u16, wrap: WrapMode) -> u64 {
 /// them. Their address is the same sentinel without the mutation, since a
 /// rebuild allocates its replacement while the old vec is still cached.
 fn cached_folded(stoat: &mut Stoat) -> &mut Vec<(u32, u16)> {
-    &mut action_handlers::focused_editor_mut(stoat)
+    &mut stoat::app::focused_editor_mut(stoat)
         .expect("focused editor")
         .gutter_geometry_cache
         .as_mut()
@@ -1525,7 +1525,7 @@ fn gutter_geometry_cache_reuses_until_an_input_changes() {
         "an identical paint reuses the cached geometry instead of rebuilding it"
     );
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .unwrap()
         .scroll_row = 1;
 
@@ -1576,7 +1576,7 @@ fn a_settled_background_rewrap_rebuilds_the_gutter_geometry() {
     /// The display rows the focused editor's mapping currently spans, which
     /// grows once the real wrapping replaces the interpolated pass-through.
     fn display_rows(stoat: &mut Stoat) -> u32 {
-        action_handlers::focused_editor_mut(stoat)
+        stoat::app::focused_editor_mut(stoat)
             .unwrap()
             .display_map
             .snapshot()
@@ -1615,7 +1615,7 @@ fn rich_gutter_numbers(stoat: &mut Stoat, rows: u16) -> Vec<u32> {
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
     let mut scene = stoat_widgets::ApcScene::new();
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, rows);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -1702,7 +1702,7 @@ fn gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
     let mut scene = stoat_widgets::ApcScene::new();
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
         editor,
@@ -1738,7 +1738,7 @@ fn gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
 /// The same paint from an empty cache, which is the frame a full encode
 /// writes with nothing to splice.
 fn cold_gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
-    action_handlers::focused_editor_mut(stoat)
+    stoat::app::focused_editor_mut(stoat)
         .expect("focused editor")
         .gutter_geometry_cache = None;
     gutter_scene_frame(stoat, area)
@@ -1808,7 +1808,7 @@ fn rendered_gutter(
 ) -> Vec<String> {
     let area = Rect::new(0, 0, 12, rows);
     let buf = render_without_scene(stoat, area, is_focused, insert_mode, line_numbers);
-    let gutter_w = action_handlers::focused_editor_mut(stoat)
+    let gutter_w = stoat::app::focused_editor_mut(stoat)
         .expect("focused editor")
         .gutter_width;
     (0..rows)
@@ -1833,7 +1833,7 @@ fn rendered_diff_numbers(
     let area = Rect::new(0, 0, 120, rows);
     let buf = render_without_scene(stoat, area, is_focused, insert_mode, LineNumbers::Relative);
     let digits = review::diff_gutter_digits(
-        &action_handlers::focused_editor_mut(stoat)
+        &stoat::app::focused_editor_mut(stoat)
             .expect("focused editor")
             .display_map
             .snapshot(),
@@ -1861,7 +1861,7 @@ fn render_without_scene(
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
         editor,
@@ -1906,7 +1906,7 @@ fn render_minimap(
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, width, rows);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -1989,12 +1989,12 @@ fn diff_view_reserves_the_minimap_strip() {
     h.stoat.active_workspace_mut().git_root = root;
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .set_diff_view(true);
 
     let (rect, strip) = render_minimap(&mut h.stoat, true, 120, 3);
-    let text_end = action_handlers::focused_editor_mut(&mut h.stoat)
+    let text_end = stoat::app::focused_editor_mut(&mut h.stoat)
         .and_then(|editor| editor.text_rect)
         .map(|text| text.x + text.width);
     assert_eq!(
@@ -2099,7 +2099,7 @@ fn gutter_mark_cells(stoat: &mut Stoat, rows: u16) -> Vec<(String, Color)> {
     let theme = stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, rows);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -2198,7 +2198,7 @@ fn open_outside_a_repo(text: &str) -> stoat::test_harness::TestHarness {
 
 /// Install `dm` as the focused buffer's diff map.
 fn install_diff_map(stoat: &mut Stoat, dm: DiffMap) {
-    let buffer_id = action_handlers::focused_editor_mut(stoat)
+    let buffer_id = stoat::app::focused_editor_mut(stoat)
         .expect("focused editor")
         .buffer_id;
     stoat
@@ -2475,7 +2475,7 @@ fn the_diff_view_counts_from_the_cursor_only_when_focused_outside_insert() {
     h.stoat.active_workspace_mut().git_root = root;
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .set_diff_view(true);
     dispatch(&mut h.stoat, &MoveDown);
@@ -2516,7 +2516,7 @@ fn a_cursor_on_the_buffer_end_draws_a_block_there() {
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, 4);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -2582,7 +2582,7 @@ fn a_cursor_after_a_full_width_line_draws_a_block() {
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::ResolvedChrome::resolve(&theme);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let area = Rect::new(0, 0, 12, 4);
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -2663,7 +2663,7 @@ fn a_trailing_newline_widens_the_gutter_at_a_digit_boundary() {
         dispatch(&mut h.stoat, &OpenFile { path });
         h.settle();
         rendered_gutter(&mut h.stoat, true, false, LineNumbers::Absolute, 5);
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        stoat::app::focused_editor_mut(&mut h.stoat)
             .expect("focused editor")
             .gutter_width
     };
@@ -2852,7 +2852,7 @@ fn a_span_reaching_into_a_scrolled_viewport_still_paints() {
     });
     h.seed_diagnostics(path, diags);
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .unwrap()
         .scroll_row = 40;
     let _ = h.stoat.render();
@@ -3545,7 +3545,7 @@ fn tail_after(buf: &Buffer, y: u16, text: &str) -> Option<String> {
 }
 
 fn add_cursor_at(stoat: &mut Stoat, offset: usize) {
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     let buffer_snapshot = snapshot.buffer_snapshot();
     let anchor = buffer_snapshot.anchor_at(offset, Bias::Left);
@@ -3671,7 +3671,7 @@ fn snapshot_selection_spanning_fold() {
     h.open_file(&path);
     h.settle();
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         editor
             .display_map
             .fold(vec![Point::new(0, 2)..Point::new(0, 6)]);
@@ -3771,7 +3771,7 @@ fn a_press_past_the_blame_column_lands_on_the_text_under_it() {
 fn a_blamed_pane_wraps_at_its_text_width() {
     let mut h = blame_column_harness(120);
     blame_on(&mut h);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let text = editor.text_rect.expect("the text painted");
     assert_eq!(
         editor.display_map.wrap_width(),
@@ -3819,7 +3819,7 @@ fn the_severity_column_and_its_popover_move_past_the_blame_column() {
     let cursor_popovers = popover_lefts(&h);
 
     let text = {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.text_rect.expect("the text painted")
     };
     h.stoat.hover_cell = Some((text.x, text.y));
@@ -4005,7 +4005,7 @@ fn text_start(h: &mut stoat::test_harness::TestHarness) -> (Rect, u16, u16) {
         let ws = h.stoat.active_workspace();
         ws.panes.pane(ws.panes.focus()).area
     };
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let text = editor.text_rect.expect("the text painted");
     (area, editor.gutter_width, text.x)
 }

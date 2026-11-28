@@ -1,4 +1,5 @@
 use crate::{
+    app::Stoat,
     buffer::{BufferId, SharedBuffer},
     conflict_session::{ConflictFrame, ConflictViewState},
     diff_changes::RevealFlash,
@@ -430,4 +431,25 @@ impl EditorState {
         state.move_source_cursor = snap.move_source_cursor;
         state
     }
+}
+
+/// The text of the primary selection of `editor`, or `None` for a collapsed
+/// selection or an editor that the workspace does not hold.
+pub(crate) fn selection_text(stoat: &mut Stoat, editor: EditorId) -> Option<String> {
+    let ws = stoat.active_workspace_mut();
+    let editor = ws.editors.get_mut(editor)?;
+    let snapshot = editor.display_map.snapshot();
+    let buf_snap = snapshot.buffer_snapshot();
+    let primary = editor.selections.newest_anchor();
+    let start = buf_snap.resolve_anchor(&primary.start);
+    let end = buf_snap.resolve_anchor(&primary.end);
+    let (lo, hi) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    if lo == hi {
+        return None;
+    }
+    Some(buf_snap.rope().slice(lo..hi).to_string())
 }

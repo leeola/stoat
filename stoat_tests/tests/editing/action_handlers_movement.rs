@@ -5,14 +5,15 @@ use std::{
 };
 use stoat::{
     action_handlers::{
-        dispatch, focused_editor_mut,
+        dispatch,
         movement::{
-            goto_change, goto_first_change, jump_to_offset, land_file_hop, move_vertical,
-            move_vertical_by_line, set_cursor_row, ChangeDir, ChangeUnit,
+            goto_change, goto_first_change, land_file_hop, move_vertical, move_vertical_by_line,
+            set_cursor_row, ChangeDir, ChangeUnit,
         },
         review,
     },
-    app::{Stoat, UpdateEffect},
+    app::{focused_editor_mut, Stoat, UpdateEffect},
+    cursor_motion::jump_to_offset,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     keymap::{ResolvedAction, ResolvedArg},
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},

@@ -6,6 +6,7 @@ use crate::{
     editor_state::{EditorId, EditorState, ScrollGlide},
     input_history::InputHistory,
     input_view::{InputView, SubmitTarget},
+    jumplist,
     jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
     workspace::Workspace,
@@ -251,7 +252,7 @@ fn open_input(stoat: &mut Stoat, direction: SearchDirection) -> UpdateEffect {
     // Captured before InputView::create, which moves focus onto the prompt's
     // own editor. After it, both of these answer for that editor rather than
     // the pane's.
-    let origin_jump = super::focused_editor_mut(stoat).map(super::jump::live_entry);
+    let origin_jump = super::focused_editor_mut(stoat).map(jumplist::live_entry);
     let origin = pane_editor(stoat).map(|editor| {
         (
             editor.selections.shared_anchors(),
@@ -463,7 +464,7 @@ pub(crate) fn search_submit(stoat: &mut Stoat) -> bool {
     if last.regex.is_some()
         && let Some(entry) = state.origin_jump
     {
-        super::jump::push_entry(stoat, entry);
+        jumplist::push_entry(stoat, entry);
     }
     if last.regex.is_none() {
         stoat.set_status(format!("invalid regex: {}", last.query));

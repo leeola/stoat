@@ -5,12 +5,14 @@
 //! definition.
 
 use crate::{
-    action_handlers,
+    app,
     app::{Stoat, UpdateEffect},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     buffer_registry::OpenOrigin,
     code_index::build,
+    cursor_motion,
     editor_state::EditorState,
+    jumplist,
     nav_list::NavList,
     symbol_finder::{SymbolEntry, SymbolPicker},
     workspace::{
@@ -427,7 +429,7 @@ fn trail_step(stoat: &mut Stoat, delta: isize) -> UpdateEffect {
 /// editor is focused.
 fn focused_anchor(stoat: &mut Stoat) -> Option<(BufferId, Anchor)> {
     let (buffer_id, offset) = {
-        let editor = action_handlers::focused_editor_mut(stoat)?;
+        let editor = app::focused_editor_mut(stoat)?;
         (editor.buffer_id, focused_offset(editor))
     };
     let shared = stoat.active_workspace().buffers.get(buffer_id)?;
@@ -457,7 +459,7 @@ fn resolve_to_symbol(
 /// workspace root, or the cursor lies outside every indexed definition.
 pub fn symbol_at_cursor(stoat: &mut Stoat) -> Option<SymbolKey> {
     let (buffer_id, offset) = {
-        let editor = action_handlers::focused_editor_mut(stoat)?;
+        let editor = app::focused_editor_mut(stoat)?;
         (editor.buffer_id, focused_offset(editor))
     };
     let ws = stoat.active_workspace();
@@ -482,14 +484,14 @@ pub fn jump_to_symbol(stoat: &mut Stoat, key: SymbolKey) -> UpdateEffect {
         (symbol.def_range.start, path)
     };
 
-    action_handlers::jump::push_jump(stoat);
+    jumplist::push_jump(stoat);
     let target = stoat.active_workspace().panes.focus();
     if crate::buffer_lifecycle::open_file_in_pane_now(stoat, target, &path, OpenOrigin::Visited)
         .is_none()
     {
         return UpdateEffect::None;
     }
-    action_handlers::movement::jump_to_offset(stoat, def_start)
+    cursor_motion::jump_to_offset(stoat, def_start)
 }
 
 /// Navigate to `candidates`, jumping straight to a lone candidate or opening
@@ -507,7 +509,7 @@ pub fn present_or_pick(stoat: &mut Stoat, candidates: Vec<SymbolKey>) -> UpdateE
 
 /// Populate the symbol picker with `candidates` so the user can choose one.
 fn open_symbol_pick(stoat: &mut Stoat, candidates: Vec<SymbolKey>) -> UpdateEffect {
-    let anchor_offset = match action_handlers::focused_editor_mut(stoat) {
+    let anchor_offset = match app::focused_editor_mut(stoat) {
         Some(editor) => focused_offset(editor),
         None => return UpdateEffect::None,
     };

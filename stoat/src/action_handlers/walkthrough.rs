@@ -6,6 +6,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer_registry::OpenOrigin,
     code_index::{build, nav},
+    cursor_motion,
     editor_state::EditorState,
     file_content::read_string_via_host,
     host::CommitInfo,
@@ -735,7 +736,7 @@ fn jump_to_range(
 
     let offset =
         action_handlers::focused_editor_mut(stoat).map(|editor| offset_of(editor, range.start))?;
-    let effect = action_handlers::movement::jump_to_offset(stoat, offset);
+    let effect = cursor_motion::jump_to_offset(stoat, offset);
     // Landing in another file shows an editor with no earlier view to glide
     // from, so it snaps.
     let same_buffer =

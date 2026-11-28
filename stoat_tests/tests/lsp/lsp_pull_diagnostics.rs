@@ -2,7 +2,7 @@ use futures::channel::oneshot;
 use lsp_types::{Diagnostic, DocumentDiagnosticReport, DocumentDiagnosticReportResult};
 use std::time::Duration;
 use stoat::{
-    action_handlers,
+    action_handlers, app,
     lsp::pull_diagnostics::{
         apply_pull_diagnostics, pump_lsp_pull_diagnostics, PullDiagnosticsOutcome,
     },
@@ -126,7 +126,7 @@ fn a_pull_answer_for_a_closed_buffer_lands_nowhere() {
     let root = seed(&mut h, &[("main.rs", "let x = 1\n")]);
     let path = root.join("main.rs");
     open_buffer(&mut h, path.clone());
-    let id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let id = app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
 

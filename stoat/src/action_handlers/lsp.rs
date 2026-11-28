@@ -13,6 +13,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_registry::OpenOrigin,
+    cursor_motion,
     display_map::InlayKind,
     editor_state::{EditorState, ScrollGlide},
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},
@@ -2180,31 +2181,6 @@ fn workspace_symbol_entries(
     entries
 }
 
-/// Open a picked workspace symbol's file in the focused pane and jump the
-/// primary cursor to `position`, resolved against the file's server `encoding`.
-pub fn open_workspace_symbol_target(
-    stoat: &mut Stoat,
-    path: &Path,
-    position: Position,
-    encoding: OffsetEncoding,
-) {
-    let focused = stoat.active_workspace().panes.focus();
-    if crate::buffer_lifecycle::open_file_in_pane_now(stoat, focused, path, OpenOrigin::Visited)
-        .is_none()
-    {
-        return;
-    }
-
-    let Some(editor) = crate::action_handlers::focused_editor_mut(stoat) else {
-        return;
-    };
-    let snapshot = editor.display_map.snapshot();
-    let buf_snap = snapshot.buffer_snapshot();
-    let rope = buf_snap.rope().clone();
-    let offset = crate::lsp::util::lsp_pos_to_byte_offset(&rope, position, encoding);
-    crate::action_handlers::movement::jump_to_offset(stoat, offset);
-}
-
 /// Format response carried from the spawned task to
 /// [`pump_lsp_format`]. Pairs the target document URI with the
 /// returned text edits so the pump can build a single-document
@@ -2482,7 +2458,7 @@ pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<o
     {
         return;
     }
-    super::movement::jump_to_offset(stoat, offset);
+    cursor_motion::jump_to_offset(stoat, offset);
 
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let Some(editor) = crate::action_handlers::focused_editor_mut(stoat) else {

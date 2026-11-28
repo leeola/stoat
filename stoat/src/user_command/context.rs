@@ -1,7 +1,5 @@
 use super::{ContextValue, TextDefault};
-use crate::{
-    action_handlers::yank, app::Stoat, command_palette, editor_state::EditorId, pane::View,
-};
+use crate::{app::Stoat, command_palette, editor_state, editor_state::EditorId, pane::View};
 
 /// The text that `default` gives an empty argument.
 ///
@@ -25,7 +23,7 @@ pub(crate) fn resolve(stoat: &mut Stoat, value: ContextValue) -> String {
     let text = match value {
         ContextValue::GitLastSubject => last_subject(stoat),
         ContextValue::Selection => {
-            pane_editor(stoat).and_then(|editor| yank::selection_text(stoat, editor))
+            pane_editor(stoat).and_then(|editor| editor_state::selection_text(stoat, editor))
         },
         ContextValue::File => pane_editor(stoat).and_then(|editor| pane_file(stoat, editor)),
         ContextValue::Line => pane_editor(stoat).and_then(|editor| cursor_line(stoat, editor)),

@@ -2,8 +2,9 @@ use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::layout::Rect;
 use std::{path::Path, sync::Arc, time::Duration};
 use stoat::{
-    action_handlers::{dispatch, focused_editor_mut, review::enter_diff_view},
+    action_handlers::{dispatch, review::enter_diff_view},
     apc_emit,
+    app::focused_editor_mut,
     buffer_registry::RetainedLspTokens,
     display_map::highlights::BufferSemanticTokens,
     editor_state::EditorId,

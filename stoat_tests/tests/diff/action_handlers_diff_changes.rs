@@ -11,10 +11,10 @@ use stoat::{
             diff_changes_jump, diff_changes_scroll, diff_changes_step, respawn_diff_changes_panes,
             viewport_rows,
         },
-        dispatch, focused_editor_mut, jump, pane, view,
+        dispatch, pane, view,
     },
     apc_emit,
-    app::UpdateEffect,
+    app::{focused_editor_mut, UpdateEffect},
     buffer::BufferId,
     buffer_lifecycle, diff_changes,
     diff_changes::{DiffChangesId, DiffChangesState, RevealFlash, StackStamp},
@@ -22,6 +22,7 @@ use stoat::{
     display_map::{DisplayPoint, InlayPoint},
     editor_state::EditorId,
     host::NoopLsp,
+    jumplist,
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     run::pty::PtyNotification,
     term_session::TermId,
@@ -430,7 +431,7 @@ fn a_jump_back_lands_on_the_excerpt_it_left() {
     let mut h = two_files();
     h.cover_with_diff_changes(false);
     h.settle();
-    jump::push_jump(&mut h.stoat);
+    jumplist::push_jump(&mut h.stoat);
     h.type_keys("j j");
     let crossed = place(&mut h);
 
@@ -448,7 +449,7 @@ fn a_jump_back_into_a_folded_file_opens_it() {
     let mut h = two_files();
     h.cover_with_diff_changes(false);
     h.settle();
-    jump::push_jump(&mut h.stoat);
+    jumplist::push_jump(&mut h.stoat);
     h.type_keys("j j");
     let crossed = place(&mut h);
     let first_folded = |h: &mut TestHarness| {
@@ -482,7 +483,7 @@ fn a_jump_back_to_a_file_outside_the_stack_closes_the_view() {
     let mut h = TestHarness::with_size(100, 24);
     h.fake_fs().insert_file(Path::new("/notes.txt"), b"notes\n");
     h.open_file(Path::new("/notes.txt"));
-    jump::push_jump(&mut h.stoat);
+    jumplist::push_jump(&mut h.stoat);
     h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n"), ("b.txt", "b\n", "B\n")]);
     h.cover_with_diff_changes(false);
     h.settle();

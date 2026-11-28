@@ -24,6 +24,7 @@ use stoat::{
     apc_emit::{
         display_map_stamp, editor_page_content_version, osc_default_colors, window_content_version,
     },
+    app,
     app::{
         modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat, UpdateEffect,
         WindowIpc, DEFAULT_KEYMAP, INDEX_DRAIN_CAP, MODAL_ZOOM_MAX, MODAL_ZOOM_MIN,
@@ -35,7 +36,7 @@ use stoat::{
     buffer_registry::OpenOrigin,
     code_index::build::IndexUpdate,
     commit_list::CommitListState,
-    debounce,
+    cursor_motion, debounce,
     debounce::{FS_WATCH_DEBOUNCE, INDEX_EDIT_DEBOUNCE},
     diff_changes::{DiffChangesState, Excerpt, RevealFlash},
     display_map::DisplayPoint,
@@ -143,7 +144,7 @@ fn window_ipc_wheel_moves_the_editor_target_by_its_fraction() {
     h.open_file(&path);
 
     let target = |h: &mut stoat::test_harness::TestHarness| {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
         editor.scroll_row as f32 + editor.scroll_frac
     };
 
@@ -267,7 +268,7 @@ fn window_ipc_wheel_lands_where_the_same_notches_land() {
                 },
             }
         }
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
         (editor.scroll_row, editor.scroll_frac)
     };
 
@@ -605,7 +606,7 @@ fn diff_syntax_harness() -> stoat::test_harness::TestHarness {
     h.stoat.set_diff_warm_auto(true);
     h.open_file(Path::new("/repo/a.rs"));
     h.settle_diff_jobs();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);
     h.snapshot();
@@ -739,7 +740,7 @@ fn a_zoom_step_in_the_diff_view_tunes_the_soften_and_leaves_the_panes_alone() {
     };
     let before = widths(&h);
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);
     h.stoat.handle_window_ipc(zoom(1));
@@ -766,7 +767,7 @@ fn a_zoom_step_in_the_diff_view_tunes_the_soften_and_leaves_the_panes_alone() {
         "and stops where the receding stops"
     );
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
     let level = h.stoat.diff_soften;
@@ -881,7 +882,7 @@ fn the_nine_and_zero_chords_step_the_tint_dial() {
     );
 
     h.stoat.diff_tint = 2;
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
     assert_eq!(
@@ -943,7 +944,7 @@ fn the_in_band_super_digits_step_the_tint_dial() {
     assert!(h.stoat.diff_underline, "super-6 flips the underline");
 
     h.stoat.diff_tint = 2;
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
     h.stoat.update(inband_chord('0'));
@@ -975,7 +976,7 @@ fn inband_chord(ch: char) -> Event {
 #[test]
 fn the_syntax_chord_outside_the_diff_view_changes_nothing() {
     let mut h = diff_syntax_harness();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
 
@@ -1030,7 +1031,7 @@ fn the_seven_chord_bolds_every_change_span() {
 #[test]
 fn the_bold_chord_outside_the_diff_view_changes_nothing() {
     let mut h = diff_syntax_harness();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
 
@@ -1085,7 +1086,7 @@ fn the_six_chord_underlines_every_change_span() {
 #[test]
 fn the_underline_chord_outside_the_diff_view_changes_nothing() {
     let mut h = diff_syntax_harness();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
 
@@ -1108,7 +1109,7 @@ fn a_plain_pane_keeps_its_color_while_the_diff_toggle_is_off() {
     h.snapshot();
     assert!(!h.stoat.diff_syntax, "the toggle is off");
 
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
     h.snapshot();
@@ -1616,9 +1617,9 @@ fn a_side_button_jump_glides_the_view_back_to_the_entry() {
 
     // Strand the view far down the file, then clear the glide that put it
     // there so the assertions can only see what the jump itself arms.
-    action_handlers::movement::jump_to_offset(&mut h.stoat, body.len());
+    cursor_motion::jump_to_offset(&mut h.stoat, body.len());
     let away = {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         action_handlers::view::ensure_cursor_in_view(editor, 3);
         editor.scroll_glide = ScrollGlide::None;
@@ -1635,7 +1636,7 @@ fn a_side_button_jump_glides_the_view_back_to_the_entry() {
             mods: 0,
         }));
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert_eq!(
         editor.scroll_row, 0,
         "back pulls the view to the recorded entry"
@@ -1661,7 +1662,7 @@ fn scroll_anim_tick_eases_offset_then_settles() {
     h.open_file(&path);
 
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         action_handlers::view::wheel_scroll(editor, true);
     }
@@ -1672,7 +1673,7 @@ fn scroll_anim_tick_eases_offset_then_settles() {
 
     h.stoat.tick_scroll_anim(0.016);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         assert!(
             editor.scroll_offset > 0.0 && editor.scroll_offset < editor.scroll_row as f32,
             "the tick eases the offset up toward the fixed target"
@@ -1687,7 +1688,7 @@ fn scroll_anim_tick_eases_offset_then_settles() {
     }
     assert!(!h.stoat.is_animating(), "repeated ticks settle to rest");
     assert_eq!(
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        app::focused_editor_mut(&mut h.stoat)
             .expect("focused editor")
             .scroll_offset,
         3.0,
@@ -1707,7 +1708,7 @@ fn wheel_coast_drags_cursor_into_view_no_key_snapback() {
     // The cursor starts at the top. Wheel-flick the view downward and let
     // it settle.
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..4 {
             action_handlers::view::wheel_scroll(editor, true);
@@ -1721,7 +1722,7 @@ fn wheel_coast_drags_cursor_into_view_no_key_snapback() {
     }
 
     let (coasted, row) = {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let snapshot = editor.display_map.snapshot();
         let buffer_snapshot = snapshot.buffer_snapshot();
         let head = editor.selections.newest_anchor().head();
@@ -1739,7 +1740,7 @@ fn wheel_coast_drags_cursor_into_view_no_key_snapback() {
     // A later cursor motion follows normally. The view does not snap back to
     // where the cursor used to be.
     h.type_keys("k");
-    let after = action_handlers::focused_editor_mut(&mut h.stoat)
+    let after = app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .scroll_row;
     assert!(
@@ -1759,7 +1760,7 @@ fn wheel_glide_keeps_cursor_planted_then_a_mid_glide_key_clamps_it() {
     h.open_file(&path);
 
     let head_row = |h: &mut TestHarness| -> u32 {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let snapshot = editor.display_map.snapshot();
         let buffer_snapshot = snapshot.buffer_snapshot();
         let head = editor.selections.newest_anchor().head();
@@ -1769,7 +1770,7 @@ fn wheel_glide_keeps_cursor_planted_then_a_mid_glide_key_clamps_it() {
 
     let cursor_before = head_row(&mut h);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..4 {
             action_handlers::view::wheel_scroll(editor, true);
@@ -1786,11 +1787,11 @@ fn wheel_glide_keeps_cursor_planted_then_a_mid_glide_key_clamps_it() {
 
     // A key pressed mid-glide clamps the cursor into the landing band without
     // snapping the view back up to the stranded cursor.
-    let scroll_before = action_handlers::focused_editor_mut(&mut h.stoat)
+    let scroll_before = app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .scroll_row;
     h.type_keys("k");
-    let scroll_after = action_handlers::focused_editor_mut(&mut h.stoat)
+    let scroll_after = app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .scroll_row;
     assert!(
@@ -1814,7 +1815,7 @@ fn wheel_glide_rehomes_the_cursor_when_velocity_drops() {
     h.open_file(&path);
 
     let head_row = |h: &mut TestHarness| -> u32 {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let snapshot = editor.display_map.snapshot();
         let buffer_snapshot = snapshot.buffer_snapshot();
         let head = editor.selections.newest_anchor().head();
@@ -1824,7 +1825,7 @@ fn wheel_glide_rehomes_the_cursor_when_velocity_drops() {
 
     let origin = head_row(&mut h);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..4 {
             action_handlers::view::wheel_scroll(editor, true);
@@ -1853,7 +1854,7 @@ fn wheel_glide_rehomes_the_cursor_when_velocity_drops() {
         "the re-home beat the settle, so the glide is still gliding"
     );
     let landed = head_row(&mut h);
-    let band_top = action_handlers::focused_editor_mut(&mut h.stoat)
+    let band_top = app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .scroll_row;
     assert!(
@@ -1865,7 +1866,7 @@ fn wheel_glide_rehomes_the_cursor_when_velocity_drops() {
     // A further notch drifts the viewport on, so the cursor re-homes a second
     // time mid-glide rather than freezing until the settle.
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         action_handlers::view::wheel_scroll(editor, true);
     }
     let mut ticks = 0;
@@ -1888,7 +1889,7 @@ fn wheel_glide_rehomes_the_cursor_when_velocity_drops() {
 }
 
 fn pane_scroll_state(h: &mut stoat::test_harness::TestHarness) -> (u32, f32) {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     (editor.scroll_row, editor.scroll_offset)
 }
 
@@ -2567,7 +2568,7 @@ fn glide_tick_eases_offset_to_target_and_clears_glide() {
     let path = h.write_file("glide.rs", &body);
     h.open_file(&path);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         editor.scroll_row = 10;
         editor.scroll_offset = 0.0;
@@ -2577,7 +2578,7 @@ fn glide_tick_eases_offset_to_target_and_clears_glide() {
 
     h.stoat.tick_scroll_anim(0.016);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         assert!(
             editor.scroll_offset > 0.0 && editor.scroll_offset < 10.0,
             "tick eases the offset toward the target"
@@ -2591,7 +2592,7 @@ fn glide_tick_eases_offset_to_target_and_clears_glide() {
         }
         h.stoat.tick_scroll_anim(0.016);
     }
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert_eq!(
         editor.scroll_glide,
         ScrollGlide::None,
@@ -2614,7 +2615,7 @@ fn glide_tick_settles_on_a_fractional_target() {
     let path = h.write_file("glide.rs", &body);
     h.open_file(&path);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         editor.scroll_row = 10;
         editor.scroll_frac = 0.5;
@@ -2629,7 +2630,7 @@ fn glide_tick_settles_on_a_fractional_target() {
         h.stoat.tick_scroll_anim(0.016);
     }
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert_eq!(
         (editor.scroll_offset, editor.scroll_glide),
         (10.5, ScrollGlide::None),
@@ -2647,7 +2648,7 @@ fn glide_tick_snaps_a_gap_wider_than_three_viewports() {
     let path = h.write_file("glide.rs", &body);
     h.open_file(&path);
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         editor.scroll_row = 100;
         editor.scroll_offset = 0.0;
@@ -2656,7 +2657,7 @@ fn glide_tick_snaps_a_gap_wider_than_three_viewports() {
 
     h.stoat.tick_scroll_anim(0.016);
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert_eq!(
         editor.scroll_offset, 100.0,
         "a gap wider than three viewports snaps straight to the target"
@@ -4900,7 +4901,7 @@ fn a_reload_flash_repaints_each_tick_until_it_clears() {
 #[test]
 fn a_reveal_flash_repaints_each_tick_until_its_mark_clears() {
     let mut h = Stoat::test();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("a focused editor")
         .reveal_flashes
         .push(RevealFlash {
@@ -4943,7 +4944,7 @@ fn wheel_glide_tick(stoatty: bool) -> (UpdateEffect, bool) {
     h.open_file(&path);
     h.stoat.stoatty = stoatty;
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     editor.viewport_rows = Some(10);
     for _ in 0..4 {
         action_handlers::view::wheel_scroll(editor, true);
@@ -6090,7 +6091,7 @@ fn a_paste_after_a_click_ended_the_chord_selects_the_pasted_text() {
         "the click away ended the chord"
     );
 
-    action_handlers::movement::jump_to_offset(&mut h.stoat, 0);
+    cursor_motion::jump_to_offset(&mut h.stoat, 0);
     h.type_keys("p");
     assert_eq!(h.selection_spans(), vec![(1, 4, false)]);
 }
@@ -7614,16 +7615,16 @@ fn a_held_screen_row_leaves_no_capture_under_the_scroll_it_moved() {
     let _ = h.stoat.render();
     let _ = h.stoat.render();
     let scroll = |h: &mut stoat::test_harness::TestHarness| {
-        action_handlers::focused_editor_mut(&mut h.stoat).map_or(0, |editor| editor.scroll_row)
+        app::focused_editor_mut(&mut h.stoat).map_or(0, |editor| editor.scroll_row)
     };
     let before = scroll(&mut h);
 
-    if let Some(editor) = action_handlers::focused_editor_mut(&mut h.stoat) {
+    if let Some(editor) = app::focused_editor_mut(&mut h.stoat) {
         editor.held_screen_row = Some(0);
     }
     let _ = h.stoat.render();
     let held = scroll(&mut h);
-    if let Some(editor) = action_handlers::focused_editor_mut(&mut h.stoat) {
+    if let Some(editor) = app::focused_editor_mut(&mut h.stoat) {
         editor.scroll_row = before;
     }
     let replayed = frame_output(&mut h);
@@ -8587,7 +8588,7 @@ fn finish_parse(h: &mut stoat::test_harness::TestHarness) {
 /// The address of the endpoint list the focused editor's highlight cache
 /// holds.
 fn cached_endpoints(h: &mut stoat::test_harness::TestHarness) -> Option<usize> {
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .and_then(|editor| editor.highlight_endpoint_cache.as_ref())
         .map(|cache| cache.endpoints().as_ptr() as usize)
 }
@@ -8610,7 +8611,7 @@ fn a_parse_landing_earns_a_frame_only_when_it_restyles_what_shows() {
     .map(|(keys, minimap, scrolled)| {
         let mut h = typed_into_comment(keys, minimap);
         if scrolled {
-            action_handlers::focused_editor_mut(&mut h.stoat)
+            app::focused_editor_mut(&mut h.stoat)
                 .expect("an editor")
                 .scroll_row = 30;
             let _ = h.stoat.render();
@@ -10410,7 +10411,7 @@ fn a_wheel_glide_requests_inlay_hints_once_at_the_settle() {
         .expect("enabling hints requested the resting viewport");
 
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..5 {
             action_handlers::view::wheel_scroll(editor, true);
@@ -10441,7 +10442,7 @@ fn a_wheel_glide_requests_inlay_hints_once_at_the_settle() {
     assert_ne!(landed, resting, "the landed viewport is what finally asks",);
     assert_eq!(
         landed.2,
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        app::focused_editor_mut(&mut h.stoat)
             .expect("focused editor")
             .scroll_row,
         "and it asks about the row the glide landed on",
@@ -12108,7 +12109,7 @@ fn focused_cursor_row(stoat: &mut Stoat) -> u32 {
 }
 
 fn set_focused_cursor_row(stoat: &mut Stoat, row: u32) {
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(stoat).expect("focused editor");
     action_handlers::movement::set_cursor_row(editor, row);
 }
 
@@ -12317,14 +12318,14 @@ fn opening_diff_view_scrolls_a_far_first_hunk_into_the_viewport() {
 
     // A ten-row viewport with the first hunk (buffer row 20) far below it.
     {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
         editor.viewport_rows = Some(10);
         editor.scroll_row = 0;
     }
 
     h.stoat.toggle_diff_view();
 
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
     let scroll_row = editor.scroll_row;
     let cursor_row = action_handlers::view::cursor_display_row(editor);
     assert!(
@@ -12361,7 +12362,7 @@ fn stoat_review_opens_the_first_changed_file_on_its_first_hunk() {
         "opened the first changed file",
     );
     assert!(
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        app::focused_editor_mut(&mut h.stoat)
             .expect("editor")
             .diff_view,
         "the diff view is on for the opened file",
@@ -12414,7 +12415,7 @@ fn diff_from_an_unchanged_file_crosses_into_the_first_changed_file() {
         "diff from an unchanged file crosses into the first changed file",
     );
     assert!(
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        app::focused_editor_mut(&mut h.stoat)
             .expect("editor")
             .diff_view,
         "the diff view is on for the crossed-into file",
@@ -13571,7 +13572,7 @@ fn osc52_emit_skipped_locally() {
 }
 
 fn select_forward(h: &mut stoat::test_harness::TestHarness, start: usize, end: usize) {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
     let (start, end) = {
         let snapshot = editor.display_map.snapshot();
         let buf = snapshot.buffer_snapshot();
@@ -13588,7 +13589,7 @@ fn select_forward(h: &mut stoat::test_harness::TestHarness, start: usize, end: u
 /// Add a second 1-wide block cursor at `offset` in the focused editor,
 /// for building same-line multi-cursor states no keybinding produces.
 fn insert_cursor_at(h: &mut stoat::test_harness::TestHarness, offset: usize) {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf = snapshot.buffer_snapshot();
     let head = buf.anchor_at(offset, Bias::Right);
@@ -15928,7 +15929,7 @@ fn ctrl_c_closes_the_completion_popup_rather_than_quitting() {
     };
     let mut h = Stoat::test();
     let path = open_scratch_file(&mut h, "foobar\n");
-    action_handlers::movement::jump_to_offset(&mut h.stoat, "foobar\n".len());
+    cursor_motion::jump_to_offset(&mut h.stoat, "foobar\n".len());
     h.type_keys("i f o");
     assert!(
         h.stoat.pending_completion_request.is_pending(),
@@ -18009,7 +18010,7 @@ fn open_agent_editor_from(
     h.settle();
 
     assert_eq!(effect, UpdateEffect::Redraw);
-    let buffer_id = action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     (buffer_id, done_rx)

@@ -10,6 +10,7 @@ use stoat::{
         backward, done, forward, next, next_annotation, open, prev, prev_annotation,
         show_description, show_narration_again, CARD_MAX_WIDTH, CARD_MIN_WIDTH,
     },
+    app,
     app::Stoat,
     badge::BadgeSource,
     code_index::{build, nav},
@@ -125,7 +126,7 @@ fn stoat_with_tour(first: &str) -> Stoat {
 /// Where the cursor sits, as `(file, offset)`.
 fn cursor(stoat: &mut Stoat) -> (String, usize) {
     let (buffer_id, offset) = {
-        let editor = action_handlers::focused_editor_mut(stoat).expect("a focused editor");
+        let editor = app::focused_editor_mut(stoat).expect("a focused editor");
         let snapshot = editor.display_map.snapshot();
         let buffer = snapshot.buffer_snapshot();
 

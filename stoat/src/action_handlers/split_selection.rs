@@ -6,6 +6,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     editor_state::EditorState,
     input_view::{InputView, SubmitTarget},
+    jumplist,
     jumplist::JumpEntry,
 };
 use std::{collections::VecDeque, sync::Arc};
@@ -87,7 +88,7 @@ pub(super) fn open(stoat: &mut Stoat, kind: RegexSelectKind) -> UpdateEffect {
         .unwrap_or((Arc::from([]), (0, 0.0)));
     // Captured before InputView::create moves focus onto the prompt's own
     // editor.
-    let origin_jump = super::focused_editor_mut(stoat).map(super::jump::live_entry);
+    let origin_jump = super::focused_editor_mut(stoat).map(jumplist::live_entry);
 
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
@@ -243,7 +244,7 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
         return true;
     };
     if let Some(entry) = state.origin_jump {
-        super::jump::push_entry(stoat, entry);
+        jumplist::push_entry(stoat, entry);
     }
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     if let Some(editor) = search::pane_editor(stoat)

@@ -552,7 +552,7 @@ fn a_word_item_replaces_the_prefix_typed_after_it_was_fetched() {
     let path = open_scratch(&mut h, contents);
     // Typed past the word, so the scan finds it as a token of its own
     // rather than as part of the prefix.
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, contents.len());
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, contents.len());
     h.type_keys("i");
     h.type_text("fo");
     h.advance_clock(stoat::completion::request::COMPLETION_DEBOUNCE);
@@ -579,7 +579,7 @@ fn a_word_item_replaces_the_prefix_typed_after_it_was_fetched() {
 fn accept_completes_the_prefix_at_every_cursor() {
     let mut h = TestHarness::default();
     let path = open_scratch(&mut h, "foobar\n\n\n");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 7);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 7);
     h.type_keys("C");
     h.type_keys("i");
     h.type_text("foo");
@@ -667,7 +667,7 @@ fn accept_expands_a_snippet_at_every_cursor() {
 
 /// The start and end of every selection, in document order.
 fn selection_spans(h: &mut TestHarness) -> Vec<(usize, usize)> {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf = snapshot.buffer_snapshot();
     let mut spans: Vec<(usize, usize)> = editor
@@ -683,7 +683,7 @@ fn selection_spans(h: &mut TestHarness) -> Vec<(usize, usize)> {
 /// Put a collapsed cursor at each of `offsets`, the last one newest.
 fn set_cursors(h: &mut TestHarness, offsets: &[usize]) {
     let (&first, rest) = offsets.split_first().expect("at least one cursor");
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf = snapshot.buffer_snapshot();
     let cursor = |id, at| Selection {
@@ -702,7 +702,7 @@ fn set_cursors(h: &mut TestHarness, offsets: &[usize]) {
 
 /// The insertion offset of every cursor, in document order.
 fn cursor_offsets(h: &mut TestHarness) -> Vec<usize> {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf = snapshot.buffer_snapshot();
     let mut offsets: Vec<usize> = editor

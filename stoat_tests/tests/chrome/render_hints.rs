@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyModifiers};
-use stoat::{action_handlers, keymap::CompiledKey, test_harness::TestHarness};
+use stoat::{app, keymap::CompiledKey, test_harness::TestHarness};
 
 /// A dial binding names a view, so the box lists the five chords beside
 /// the other context keys of a diff surface, and none of them on a plain
@@ -16,7 +16,7 @@ fn the_hints_box_lists_the_diff_chords_on_a_diff_surface() {
     let mut h = TestHarness::default();
     h.stoat.key_hints_visible = true;
     let mut dial_rows = |diff_view: bool| {
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        app::focused_editor_mut(&mut h.stoat)
             .expect("editor")
             .set_diff_view(diff_view);
         h.snapshot();

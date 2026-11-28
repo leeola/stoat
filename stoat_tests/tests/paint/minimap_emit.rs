@@ -1,7 +1,7 @@
 use ratatui::layout::Rect;
 use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use stoat::{
-    action_handlers, apc_emit,
+    action_handlers, apc_emit, app,
     app::Stoat,
     buffer::BufferId,
     display_map::{
@@ -2067,7 +2067,7 @@ fn a_strip_declares_the_palette_for_its_focus() {
         h.type_action("SplitRight()");
         h.open_file(&b);
         h.type_action("FocusNext()");
-        action_handlers::focused_editor_mut(&mut h.stoat)
+        app::focused_editor_mut(&mut h.stoat)
             .expect("editor")
             .set_diff_view(true);
         let diff_pane = focused_pane(&h);

@@ -1,5 +1,5 @@
 use crate::{
-    action_handlers,
+    app,
     app::Stoat,
     buffer::BufferId,
     editor_state::{EditorId, EditorState},
@@ -45,7 +45,7 @@ pub fn seed_focused_buffer(stoat: &mut Stoat, text: &str) {
 pub fn seed_current_diff_map(stoat: &mut Stoat, base: &str) {
     let buffer_id = stoat.focused_editor_ids().expect("focused editor").1;
     let text = {
-        let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+        let editor = app::focused_editor_mut(stoat).expect("focused editor");
         editor
             .display_map
             .snapshot()
@@ -172,7 +172,7 @@ pub fn buffer_text_at(stoat: &Stoat, path: &Path) -> String {
 /// Text of the focused editor's buffer, read through its display map. Panics
 /// if focus is not on an editor.
 pub fn focused_buffer_text(stoat: &mut Stoat) -> String {
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(stoat).expect("focused editor");
     editor
         .display_map
         .snapshot()
@@ -319,7 +319,7 @@ pub fn focused_buffer_path(stoat: &Stoat) -> PathBuf {
 /// The raw head rather than the block-cursor cell, for tests asserting which
 /// line a jump or a scroll landed the selection on.
 pub fn focused_head_row(stoat: &mut Stoat) -> u32 {
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     let buffer_snapshot = snapshot.buffer_snapshot();
     let head = editor.selections.newest_anchor().head();
@@ -332,7 +332,7 @@ pub fn focused_head_row(stoat: &mut Stoat) -> u32 {
 /// The single-cursor counterpart to [`cursor_buffer_positions`], for the common
 /// case of asserting where one cursor landed.
 pub fn focused_cursor_point(stoat: &mut Stoat) -> Point {
-    let editor = action_handlers::focused_editor_mut(stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     let buffer_snapshot = snapshot.buffer_snapshot();
     let sel = editor.selections.newest_anchor();

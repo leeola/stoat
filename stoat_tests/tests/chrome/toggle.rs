@@ -1,5 +1,6 @@
 use stoat::{
-    action_handlers::{dispatch, focused_editor_mut},
+    action_handlers::dispatch,
+    app::focused_editor_mut,
     test_fixture::action,
     toggle::{binding_toggle, Toggle, ToggleStates},
     Stoat,

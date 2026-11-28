@@ -5,16 +5,21 @@ use crate::{
     },
     app::{Stoat, UpdateEffect},
     buffer_registry::OpenOrigin,
+    cursor_motion::{
+        block_cursor_landings, clip_to_goal, extend_head_to_cursor, first_nonwhitespace,
+        line_comment_continues, longest_token_at, move_cursors, span_landings,
+    },
     diff_map,
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
     host::{FsHost, GitHost, GitRepo},
+    jumplist,
     jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
     pane::{FocusTarget, PaneId},
     selection::{
         anchor_selection, forward_block_cursor, land_block_cursor, merge_overlapping_spans,
-        ResolvedRead, SelectionsCollection, SpanLanding,
+        ResolvedRead, SpanLanding,
     },
     workspace::{
         diff::{self, DiffBase, DiffLanding},
@@ -385,32 +390,6 @@ fn move_vertical_by(
     UpdateEffect::Redraw
 }
 
-/// Where a motion carrying the cell column `goal` lands on display `row`.
-///
-/// A tab or a wide glyph covers several cells, so a goal inside one names no
-/// position of its own. Both directions answer with the glyph the goal sits in,
-/// which is the cell under the column the user aimed at. Resolving forward
-/// instead hands back the character after it, so the same column reads as two
-/// different cells depending on which way the cursor arrived.
-///
-/// `travel` decides only which row to leave for. A row holding no text at all,
-/// a fold placeholder or a diff block row, has no position on it to answer
-/// with, and clipping left there walks back the way the motion came. The second
-/// clip covers that case and only that case.
-pub(super) fn clip_to_goal(
-    display: &DisplaySnapshot,
-    row: u32,
-    goal: u32,
-    travel: Bias,
-) -> DisplayPoint {
-    let point = DisplayPoint::new(row, goal);
-    let clipped = display.clip_point(point, Bias::Left);
-    if clipped.row == row {
-        return clipped;
-    }
-    display.clip_point(point, travel)
-}
-
 pub(super) fn move_word(stoat: &mut Stoat, target: WordTarget, extend: bool) -> UpdateEffect {
     let count = stoat.take_pending_count().unwrap_or(1);
     let Some(editor) = focused_editor_mut(stoat) else {
@@ -526,147 +505,6 @@ fn word_range_step(rope: &Rope, target: WordTarget, anchor: usize, head: usize) 
         WordTarget::PrevLongStart => prev_long_word_start_range(rope, anchor, head),
         WordTarget::PrevLongEnd => prev_long_word_end_range(rope, anchor, head),
     }
-}
-
-/// Extend `sel` so its block cursor lands on the cell at `target_cursor`.
-///
-/// A forward result stores the head one cell past `target_cursor`, so the
-/// paint-site [`cursor_offset`] recovers the cell. A reversed result keeps the
-/// head on `target_cursor`, where `cursor_offset` is identity. Forward on-cell
-/// motions re-base their step on [`cursor_offset`] and route the landing cell
-/// through this, so the block cursor renders on the cell moved to rather than
-/// one short of it.
-///
-/// Crossing the tail steps it one cluster, so the anchor's cell stays covered
-/// and the result is never zero-width. Both rules live in
-/// [`Selection::put_cursor`], which this defers to rather than restating.
-///
-/// `head_offset` and `tail_offset` must be where `sel.head()` and `sel.tail()`
-/// resolve. They are parameters because a motion driven by
-/// [`Selections::transform_resolved`] already holds them, and resolving them
-/// here would descend the fragment tree again for every selection.
-fn extend_head_to_cursor(
-    id: usize,
-    reversed: bool,
-    target_cursor: usize,
-    head_offset: usize,
-    tail_offset: usize,
-    goal: SelectionGoal,
-    rope: &Rope,
-) -> SpanLanding {
-    let (start, end) = match reversed {
-        true => (head_offset, tail_offset),
-        false => (tail_offset, head_offset),
-    };
-    let resolved = Selection {
-        id,
-        start,
-        end,
-        reversed,
-        goal,
-    };
-
-    // put_cursor clears the goal as a horizontal move, but the vertical callers
-    // carry a column across rows, so the caller's goal is restored over it.
-    let landed = resolved.put_cursor(rope, target_cursor, true);
-
-    SpanLanding {
-        id,
-        start: landed.start,
-        end: landed.end,
-        reversed: landed.reversed,
-        goal,
-    }
-}
-
-/// Move every selection's block cursor to the cell `target_for` names for it,
-/// extending the selection or landing a bare cursor there.
-///
-/// The shape nearly every motion has. `target_for` answers with the offset to
-/// move to and the goal to carry, or [`None`] for a selection this motion
-/// leaves where it is.
-///
-/// Both arms land in one batch, so a motion over N cursors mints anchors in two
-/// walks rather than two root descents each.
-pub(crate) fn move_cursors<F>(
-    selections: &mut SelectionsCollection,
-    buffer: &MultiBufferSnapshot,
-    extend: bool,
-    target_for: F,
-) where
-    F: Fn(&ResolvedRead) -> Option<(usize, SelectionGoal)>,
-{
-    if !extend {
-        let landings = block_cursor_landings(selections, buffer, target_for);
-        selections.land_block_cursors(&landings, buffer);
-        return;
-    }
-
-    let rope = buffer.rope();
-    let landings = span_landings(selections, buffer, |read| {
-        let (target, goal) = target_for(read)?;
-        Some(extend_head_to_cursor(
-            read.id,
-            read.reversed,
-            target,
-            read.head,
-            read.tail,
-            goal,
-            rope,
-        ))
-    });
-    selections.replace_from_offsets(&landings, buffer);
-}
-
-/// Work out where each selection's span lands, in the shape
-/// [`SelectionsCollection::replace_from_offsets`] takes.
-///
-/// The span counterpart to [`block_cursor_landings`]. `landing_for` answers
-/// with the span a selection lands on, or [`None`] for one this motion leaves
-/// where it is.
-///
-/// Sorted by id, which is what the landing lookup binary-searches.
-fn span_landings<F>(
-    selections: &SelectionsCollection,
-    buffer: &MultiBufferSnapshot,
-    landing_for: F,
-) -> Vec<SpanLanding>
-where
-    F: Fn(&ResolvedRead) -> Option<SpanLanding>,
-{
-    let mut landings: Vec<SpanLanding> = selections
-        .resolved_reads(buffer)
-        .iter()
-        .filter_map(landing_for)
-        .collect();
-    landings.sort_unstable_by_key(|landing| landing.id);
-    landings
-}
-
-/// Work out where each selection's block cursor lands, in the shape
-/// [`SelectionsCollection::land_block_cursors`] takes.
-///
-/// `target_for` answers with the offset the cursor lands on and the goal to
-/// keep, or [`None`] for a selection this motion leaves where it is. An unnamed
-/// selection keeps its span, so returning `None` is how a motion declines to
-/// move one.
-///
-/// Sorted by id, which is what the landing lookup binary-searches.
-fn block_cursor_landings<F>(
-    selections: &SelectionsCollection,
-    buffer: &MultiBufferSnapshot,
-    target_for: F,
-) -> Vec<(usize, usize, SelectionGoal)>
-where
-    F: Fn(&ResolvedRead) -> Option<(usize, SelectionGoal)>,
-{
-    let mut landings: Vec<(usize, usize, SelectionGoal)> = selections
-        .resolved_reads(buffer)
-        .iter()
-        .filter_map(|read| target_for(read).map(|(target, goal)| (read.id, target, goal)))
-        .collect();
-    landings.sort_unstable_by_key(|(id, _, _)| *id);
-    landings
 }
 
 /// Reorient each selection so its head sits at its start, keeping the span,
@@ -1060,62 +898,6 @@ pub(super) fn goto_first_nonwhitespace(editor: &mut EditorState, extend: bool) -
     UpdateEffect::Redraw
 }
 
-/// Offset of the first non-whitespace character in `[line_start, line_end)`, or
-/// `None` when the range is empty or all whitespace.
-fn first_nonwhitespace(rope: &Rope, line_start: usize, line_end: usize) -> Option<usize> {
-    let mut cursor = line_start;
-    for ch in rope.chars_at(line_start) {
-        if cursor >= line_end {
-            break;
-        }
-        if !ch.is_whitespace() {
-            return Some(cursor);
-        }
-        cursor += ch.len_utf8();
-    }
-    None
-}
-
-/// The comment token opening the line, paired with the offset it starts at, or
-/// `None` when the line's first non-whitespace run is not one of `tokens`.
-///
-/// The longest matching token wins, because a language lists tokens that prefix
-/// one another. Rust's `///` also matches `//`, and the shorter one drops a
-/// slash off a doc comment when the line continues with it.
-///
-/// The offset is the caller's means of telling how much of the line precedes the
-/// token, which is what separates a cursor sitting inside the leading whitespace
-/// from one sitting in the comment body.
-pub(crate) fn line_comment_continues(
-    rope: &Rope,
-    line_start: usize,
-    line_end: usize,
-    tokens: &[&'static str],
-) -> Option<(usize, &'static str)> {
-    let first = first_nonwhitespace(rope, line_start, line_end)?;
-    let token = longest_token_at(rope, first, line_end, tokens)?;
-    Some((first, token))
-}
-
-/// The longest of `tokens` the rope spells at `offset`, within `limit`.
-///
-/// Callers reach the offset by different routes, which is why the match is its
-/// own step. A comment's own line finds it past every whitespace character,
-/// while a join walk stops at the first character that is neither a space nor a
-/// tab.
-fn longest_token_at(
-    rope: &Rope,
-    offset: usize,
-    limit: usize,
-    tokens: &[&'static str],
-) -> Option<&'static str> {
-    tokens
-        .iter()
-        .copied()
-        .filter(|token| rope_matches_at(rope, offset, limit, token))
-        .max_by_key(|token| token.len())
-}
-
 /// Land on the file's first character, or on the line a count names.
 ///
 /// A count turns this into the same numbered-line jump `G` makes, which is
@@ -1458,16 +1240,6 @@ fn skip_spaces_tabs(rope: &Rope, offset: usize, limit: usize) -> usize {
         cursor += ch.len_utf8();
     }
     cursor
-}
-
-/// Whether `token` occurs at `offset` within `[offset, limit)`.
-fn rope_matches_at(rope: &Rope, offset: usize, limit: usize, token: &str) -> bool {
-    if offset + token.len() > limit {
-        return false;
-    }
-    rope.chars_at(offset)
-        .zip(token.chars())
-        .all(|(actual, expected)| actual == expected)
 }
 
 pub(super) fn align_selections(stoat: &mut Stoat) -> UpdateEffect {
@@ -4089,7 +3861,7 @@ pub fn goto_change_impl(
     let count = count as usize;
     let extend = stoat.in_select_mode();
     let center_off = stoat.settings.jump_scrolloff.unwrap_or(0);
-    let origin = focused_editor_mut(stoat).map(super::jump::live_entry);
+    let origin = focused_editor_mut(stoat).map(jumplist::live_entry);
     let current_path = stoat.focused_editor_ids().and_then(|(_, buffer_id)| {
         stoat
             .active_workspace()
@@ -4239,9 +4011,9 @@ pub fn goto_change_impl(
             }
         });
     if let Some(entry) = origin {
-        super::jump::push_entry(stoat, entry);
+        jumplist::push_entry(stoat, entry);
     }
-    super::jump::record_change_landing(stoat);
+    jumplist::record_change_landing(stoat);
     // The landing goes to the middle of the screen rather than the edge the
     // walk arrived at. The key epilogue's follow then finds the cursor deep
     // inside its margin and leaves both the view and this glide alone.
@@ -5177,9 +4949,9 @@ pub fn land_file_hop(
     }
 
     if let Some(entry) = origin {
-        super::jump::push_entry(stoat, entry);
+        jumplist::push_entry(stoat, entry);
     }
-    super::jump::record_change_landing(stoat);
+    jumplist::record_change_landing(stoat);
     if wrapped {
         stoat.set_status("wrapped");
     }
@@ -5813,27 +5585,6 @@ pub(super) fn goto_last_line(stoat: &mut Stoat, extend: bool) -> UpdateEffect {
     let target_offset = rope.point_to_offset(Point::new(last_addressable_row(rope), 0));
     move_cursors(&mut editor.selections, buffer_snapshot, extend, |_| {
         Some((target_offset, SelectionGoal::None))
-    });
-    UpdateEffect::Redraw
-}
-
-/// Land every selection of the focused editor as a 1-wide block cursor on
-/// `offset`, for a caller that holds no editor.
-///
-/// Returns [`UpdateEffect::None`] when no editor has focus.
-pub fn jump_to_offset(stoat: &mut Stoat, offset: usize) -> UpdateEffect {
-    with_focused_editor(stoat, |editor| jump_editor_to_offset(editor, offset))
-}
-
-/// Land every selection of `editor` as a 1-wide block cursor on `offset`,
-/// clamped to the end of the buffer.
-fn jump_editor_to_offset(editor: &mut EditorState, offset: usize) -> UpdateEffect {
-    let display_snapshot = editor.display_map.snapshot();
-    let buffer_snapshot = display_snapshot.buffer_snapshot();
-    let rope = buffer_snapshot.rope();
-    let clamped = offset.min(rope.len());
-    editor.selections.transform(buffer_snapshot, |sel| {
-        land_block_cursor(sel.id, clamped, SelectionGoal::None, rope, buffer_snapshot)
     });
     UpdateEffect::Redraw
 }

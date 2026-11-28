@@ -1,6 +1,6 @@
 use ratatui::layout::Rect;
 use stoat::{
-    action_handlers,
+    app,
     editor_state::EditorState,
     render::{
         review,
@@ -13,7 +13,7 @@ use stoat::{
 use stoat_config::LineNumbers;
 
 fn focused(h: &mut TestHarness) -> &mut EditorState {
-    action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor")
+    app::focused_editor_mut(&mut h.stoat).expect("focused editor")
 }
 
 /// The focused pane's content area, gutter included.
@@ -77,7 +77,7 @@ fn a_visible_span_cuts_a_range_at_the_view_edges() {
 fn no_render_answers_no_cell() {
     let mut stoat = test_harness::stoat();
     test_harness::editor::seed_focused_buffer(&mut stoat, "alpha\n");
-    let editor = action_handlers::focused_editor_mut(&mut stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut stoat).expect("focused editor");
     assert_eq!(cell(editor, 0), None);
 }
 

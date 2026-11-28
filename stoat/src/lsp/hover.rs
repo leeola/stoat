@@ -10,7 +10,7 @@
 //! at all, so the common case reads as one server's answer.
 
 use crate::{
-    action_handlers,
+    app,
     app::{Stoat, UpdateEffect},
     editor_state::EditorId,
     host::LanguageServerFeature,
@@ -75,7 +75,7 @@ pub(crate) fn hover(stoat: &mut Stoat) -> UpdateEffect {
     };
 
     let (anchor_offset, buffer_id, focused_rope) = {
-        let Some(editor) = action_handlers::focused_editor_mut(stoat) else {
+        let Some(editor) = app::focused_editor_mut(stoat) else {
             return UpdateEffect::None;
         };
         let snapshot = editor.display_map.snapshot();

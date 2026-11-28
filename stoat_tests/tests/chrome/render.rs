@@ -1133,7 +1133,7 @@ mod lsp_filter_tests {
         h.stoat.set_diff_warm_auto(true);
         h.open_file(Path::new("/repo/a.rs"));
         h.settle_diff_jobs();
-        stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+        stoat::app::focused_editor_mut(&mut h.stoat)
             .expect("focused editor")
             .set_diff_view(true);
         let above = box_edges(&mut h, "diff");
@@ -1221,7 +1221,7 @@ mod lsp_filter_tests {
         h.stoat.set_diff_warm_auto(true);
         h.open_file(Path::new("/repo/a.rs"));
         h.settle_diff_jobs();
-        stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+        stoat::app::focused_editor_mut(&mut h.stoat)
             .expect("focused editor")
             .set_diff_view(true);
         let split = box_rows(&mut h);

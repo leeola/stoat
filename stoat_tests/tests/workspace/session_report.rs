@@ -5,7 +5,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 use stoat::{
-    action_handlers,
+    action_handlers, app,
     pane::Axis,
     session_report::{buffers, focus, layout, selection, session_info},
     test_fixture::{open_buffer, seed},
@@ -310,8 +310,7 @@ fn a_multibyte_column_counts_bytes() {
 fn a_zero_width_selection_reports_empty() {
     let (mut h, uid) = open_text("abc\ndef\n");
     {
-        let editor =
-            action_handlers::focused_editor_mut(&mut h.stoat).expect("an editor has focus");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor has focus");
         let anchor = editor
             .display_map
             .buffer_snapshot()

@@ -6,8 +6,8 @@ use std::{
     time::Duration,
 };
 use stoat::{
-    action_handlers,
     action_handlers::{blame::BLAME_CARD_REST, dispatch},
+    app,
     app::Stoat,
     badge::BadgeSource,
     blame::LineBlame,
@@ -819,8 +819,7 @@ fn y_in_the_preview_copies_the_previewed_commit() {
 fn enter_on_an_edited_line_opens_the_working_tree_diff() {
     let mut h = blamed_repo("one\nTWO\n");
     h.type_keys("j enter");
-    let diff_view =
-        action_handlers::focused_editor_mut(&mut h.stoat).map(|editor| editor.diff_view);
+    let diff_view = app::focused_editor_mut(&mut h.stoat).map(|editor| editor.diff_view);
     assert_eq!(
         (diff_view, h.stoat.commit_preview.is_some()),
         (Some(true), false),

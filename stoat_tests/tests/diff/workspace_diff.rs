@@ -8,6 +8,7 @@ use std::{
 use stoat::{
     action_handlers,
     action_handlers::movement,
+    app,
     buffer::BufferId,
     diff_map::{
         DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkState, ProseChange,
@@ -254,7 +255,7 @@ fn a_landing_on_a_trailing_removal_has_a_position() {
     h.settle_diff_jobs();
 
     let buffer_id = {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
         editor.set_diff_view(true);
         editor.buffer_id
     };
@@ -292,7 +293,7 @@ fn two_edits_around_a_blank_line_count_as_one_change() {
     h.settle_diff_jobs();
 
     let buffer_id = {
-        let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
         editor.set_diff_view(true);
         editor.buffer_id
     };
@@ -328,7 +329,7 @@ fn the_hunk_position_under_the_index_base_leaves_staged_changes_out() {
         .active_workspace_mut()
         .set_worktree_base(WorktreeBase::Index);
     h.settle_diff_jobs();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);
 
@@ -372,7 +373,7 @@ fn the_file_place_counts_only_files_with_hunks() {
     h.stoat.set_diff_warm_auto(true);
     h.open_file(&workdir.join("b.rs"));
     h.settle_diff_jobs();
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);
 
@@ -1390,10 +1391,7 @@ fn a_landed_stage_starts_its_diff_in_the_same_frame() {
         "the change starts unstaged"
     );
 
-    movement::set_cursor_row(
-        action_handlers::focused_editor_mut(&mut h.stoat).expect("editor"),
-        1,
-    );
+    movement::set_cursor_row(app::focused_editor_mut(&mut h.stoat).expect("editor"), 1);
     action_handlers::dispatch(&mut h.stoat, &ToggleStageHunk);
     // The fake's patch apply records the patch and writes no index blob, so
     // the test writes the blob a real stage leaves.
@@ -1430,10 +1428,7 @@ fn only_a_diff_job_after_a_write_reads_its_base_as_moved() {
             .collect()
     };
 
-    movement::set_cursor_row(
-        action_handlers::focused_editor_mut(&mut h.stoat).expect("editor"),
-        1,
-    );
+    movement::set_cursor_row(app::focused_editor_mut(&mut h.stoat).expect("editor"), 1);
     action_handlers::dispatch(&mut h.stoat, &ToggleStageHunk);
     h.fake_git().add_repo("/repo").index_file("a.txt", "a\nc\n");
     h.stoat.drive_background();
@@ -1993,7 +1988,7 @@ fn latched_harness() -> TestHarness {
 }
 
 fn diff_view_on(h: &mut TestHarness) -> bool {
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .diff_view
 }

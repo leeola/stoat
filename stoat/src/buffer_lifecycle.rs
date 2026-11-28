@@ -11,10 +11,10 @@
 
 use crate::{
     action_handlers::{
-        dispose_view, focused_editor_mut, gc_editor_if_unreferenced, jump,
-        restore_covered_terminal, search::SearchText, EditorDisposal,
+        dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, search::SearchText,
+        EditorDisposal,
     },
-    app::{self, Stoat, UpdateEffect},
+    app::{self, focused_editor_mut, Stoat, UpdateEffect},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
     buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
@@ -22,6 +22,7 @@ use crate::{
     editor_state::{EditorId, EditorState},
     file_content::{read_open_content, OpenContent},
     host::FsMetadata,
+    jumplist,
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
     workspace::{diff::DiffLanding, BridgeWaiter, Workspace, WorkspaceId},
@@ -650,7 +651,7 @@ fn finish_open(
         origin,
     )?;
 
-    jump::record_pane_switch(stoat, workspace, target, buffer_id);
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
     show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor)
 }
 
@@ -784,7 +785,7 @@ pub fn show_revision(stoat: &mut Stoat, path: &Path, sha: &str, text: &str) -> B
 
     let target = ws.panes.focus();
     let executor = stoat.executor.clone();
-    jump::record_pane_switch(stoat, workspace, target, buffer_id);
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
     show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
     buffer_id
 }
@@ -802,7 +803,7 @@ pub(crate) fn show_new_scratch(stoat: &mut Stoat) -> BufferId {
     let target = ws.panes.focus();
     let executor = stoat.executor.clone();
 
-    jump::record_pane_switch(stoat, workspace, target, buffer_id);
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
     show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
     buffer_id
 }
@@ -821,7 +822,7 @@ pub(crate) fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId 
     let target = ws.panes.focus();
     let executor = stoat.executor.clone();
 
-    jump::record_pane_switch(stoat, workspace, target, buffer_id);
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
     show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
     buffer_id
 }
@@ -1034,7 +1035,7 @@ pub(crate) fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
     };
 
     let executor = stoat.executor.clone();
-    jump::record_pane_switch(stoat, workspace, target, buffer_id);
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
     show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
     UpdateEffect::Redraw
 }
@@ -1190,7 +1191,7 @@ pub(crate) fn close_other_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffec
     };
     if let Some((target, buffer)) = switch {
         let executor = stoat.executor.clone();
-        jump::record_pane_switch(stoat, workspace, target, first);
+        jumplist::record_pane_switch(stoat, workspace, target, first);
         show_buffer_in_pane(stoat, workspace, target, first, buffer, executor);
     }
     let status = unsaved_remaining_status(unsaved.iter().map(|summary| summary.path.as_deref()));

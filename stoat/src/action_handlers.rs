@@ -46,10 +46,13 @@ pub mod walkthrough;
 pub mod workspace;
 pub mod yank;
 
+pub(crate) use crate::app::{
+    editor_selection_snapshot, focused_editor_mut, pane_editor_ids, with_focused_editor,
+};
 use crate::{
     agent_ipc::BridgeOutcome,
     apc_emit,
-    app::{MessageKind, Stoat, UpdateEffect},
+    app::{focused_selection_snapshot, MessageKind, Stoat, UpdateEffect},
     auto_reload,
     buffer_registry::OpenOrigin,
     checkout_confirm,
@@ -61,7 +64,7 @@ use crate::{
     jumplist::JumpList,
     keymap_state::{self, ActiveModal, StoatKeymapState},
     merge_view::Side,
-    pane::{Axis, Direction, DockSide, FocusTarget, View},
+    pane::{Axis, Direction, DockSide, FocusTarget},
     workspace::diff::WorktreeBase,
 };
 pub use commits::{pump_commits, respawn_commits_panes};
@@ -82,7 +85,7 @@ use stoat_action::{
     OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab, RenameWorkspace, Review, Run,
     SetCwd, SetTheme, Ssh, WalkthroughOpen,
 };
-use stoat_text::{Anchor, BufferId, Selection};
+use stoat_text::BufferId;
 pub use terminal::respawn_terminal_panes;
 
 /// A motion `RepeatLastMotion` (Alt-.) plays back.
@@ -1596,36 +1599,6 @@ fn end_action_group(stoat: &mut Stoat, buffer_id: Option<BufferId>) {
     buffer.seal_group(after);
 }
 
-/// Selections of `editor_id` as a shared handle, empty when it is gone.
-fn editor_selection_snapshot(stoat: &Stoat, editor_id: EditorId) -> Arc<[Selection<Anchor>]> {
-    #[cfg(any(test, feature = "test-support"))]
-    stoat
-        .selection_snapshots
-        .set(stoat.selection_snapshots.get() + 1);
-
-    stoat
-        .active_workspace()
-        .editors
-        .get(editor_id)
-        .map(|editor| editor.selections.shared_anchors())
-        .unwrap_or_else(|| Arc::from([]))
-}
-
-/// Selections of the focused editor when it still shows `buffer_id`, else empty.
-/// An action that changed focus away from the grouped buffer seals with no
-/// post-selections, so redo revalidates rather than restoring a foreign set.
-pub(crate) fn focused_selection_snapshot(
-    stoat: &Stoat,
-    buffer_id: BufferId,
-) -> Arc<[Selection<Anchor>]> {
-    match stoat.focused_editor_ids() {
-        Some((editor_id, focused_buffer)) if focused_buffer == buffer_id => {
-            editor_selection_snapshot(stoat, editor_id)
-        },
-        _ => Arc::from([]),
-    }
-}
-
 /// Action kinds whose handlers open a top-level picker modal.
 /// Used by the `dispatch` post-hook that records the most
 /// recently opened picker for [`OpenLastPicker`] recall.
@@ -1727,70 +1700,6 @@ fn set_theme(stoat: &mut Stoat, name: &str) -> UpdateEffect {
     }
 }
 
-/// Return a mutable reference to the effective focused editor, respecting
-/// the reword-pause override. Shared by every movement handler plus the
-/// move-navigation summary lookup.
-pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
-    use crate::rebase::RebasePause;
-    let ws = stoat.active_workspace_mut();
-
-    // While a reword pause is active, the "focused" editor for motion
-    // and insertion purposes is the reword scratch editor, regardless
-    // of which pane had focus when rebase started.
-    if let Some(editor_id) = ws
-        .rebase_active
-        .as_ref()
-        .and_then(|a| a.pause.as_ref())
-        .and_then(|p| match p {
-            RebasePause::Reword { input, .. } => Some(input.editor_id),
-            _ => None,
-        })
-    {
-        return ws.editors.get_mut(editor_id);
-    }
-
-    let view = match ws.focus {
-        FocusTarget::SplitPane => {
-            let focused = ws.panes.focus();
-            ws.panes.pane(focused).view.clone()
-        },
-        FocusTarget::Dock(dock_id) => {
-            let dock = ws.docks.get(dock_id)?;
-            dock.view.clone()
-        },
-    };
-    match view {
-        View::Editor(id) => ws.editors.get_mut(id),
-        View::DiffChanges(id) => {
-            let editor_id = ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id;
-            ws.editors.get_mut(editor_id)
-        },
-        _ => None,
-    }
-}
-
-/// The editor that the focused split pane's editing keys act on, and the buffer
-/// it shows.
-///
-/// A plain editor pane answers its editor. A changes view answers its focused
-/// excerpt's editor, folded or not, so an edit there changes the excerpt's
-/// file. A run pane's input editor and a dock take no editing key from the
-/// handlers that read this, so they answer `None`, as every other view does.
-///
-/// See also:
-/// - [`focused_editor_mut`] for the editor that motions move, which also answers for a paused
-///   reword and a focused dock.
-pub(crate) fn pane_editor_ids(ws: &crate::workspace::Workspace) -> Option<(EditorId, BufferId)> {
-    match ws.panes.pane(ws.panes.focus()).view {
-        View::Editor(id) => Some((id, ws.editors.get(id)?.buffer_id)),
-        View::DiffChanges(id) => {
-            let excerpt = ws.diff_changes_views.get(id)?.focused_excerpt()?;
-            Some((excerpt.editor_id, excerpt.buffer_id))
-        },
-        _ => None,
-    }
-}
-
 /// Align the focused view on its cursor's row.
 ///
 /// A changes view scrolls its stack, because the stack's paint sets each
@@ -1801,22 +1710,6 @@ fn align_focused_view(stoat: &mut Stoat, align: view::ViewAlign) -> UpdateEffect
         return diff_changes::align_stack(stoat, align);
     }
     with_focused_editor(stoat, |editor| view::align_view(editor, align))
-}
-
-/// Run `f` on the focused editor, or answer [`UpdateEffect::None`] when no
-/// editor has focus.
-///
-/// A handler that reads only the focused editor takes it as its argument and
-/// is wired through here, so a unit test drives it on an [`EditorState`]
-/// without a [`Stoat`].
-pub(crate) fn with_focused_editor(
-    stoat: &mut Stoat,
-    f: impl FnOnce(&mut EditorState) -> UpdateEffect,
-) -> UpdateEffect {
-    match focused_editor_mut(stoat) {
-        Some(editor) => f(editor),
-        None => UpdateEffect::None,
-    }
 }
 
 /// The editor a cursor key moves in, which is the editor typing reaches.

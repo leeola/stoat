@@ -1,7 +1,7 @@
 use std::path::Path;
 use stoat::{
-    action_handlers::{dispatch, focused_editor_mut, movement},
-    app::Stoat,
+    action_handlers::{dispatch, movement},
+    app::{focused_editor_mut, Stoat},
     badge::BadgeSource,
     git_jobs,
     git_jobs::GitJobKey,

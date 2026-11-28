@@ -64,7 +64,7 @@ fn snapshot_completion_word_buffer() {
     let mut h = TestHarness::with_size(60, 16);
     open_scratch(&mut h, "alpha beta alphanumeric alphabet\n\n");
     let end_offset = focused_buffer_len(&mut h);
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, end_offset);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, end_offset);
     h.type_keys("i");
     h.type_text("al");
     h.advance_clock(COMPLETION_DEBOUNCE);

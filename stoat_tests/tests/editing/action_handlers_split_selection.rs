@@ -11,7 +11,7 @@ use stoat_action as action;
 use stoat_action::Action;
 
 fn select_range(h: &mut TestHarness, start: usize, end: usize) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     let start_anchor = buf_snap.anchor_at(start, stoat_text::Bias::Right);
@@ -503,7 +503,7 @@ fn selecting_drops_the_selections_that_matched_nothing() {
 
 /// Add a further selection, which mints its own id.
 fn add_range(h: &mut TestHarness, start: usize, end: usize) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     editor.selections.extend_with_fresh_ids(
@@ -644,7 +644,7 @@ fn splitting_keeps_a_zero_width_selection_as_it_was() {
     h.seed_focused_buffer("a,b");
     select_range(&mut h, 0, 2);
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         let snapshot = editor.display_map.snapshot();
         let buf_snap = snapshot.buffer_snapshot();
         let at_end = buf_snap.anchor_at(3, stoat_text::Bias::Right);
@@ -663,14 +663,13 @@ fn splitting_keeps_a_zero_width_selection_as_it_was() {
     h.type_text(",");
     h.stoat.update(Event::Key(keys::key(KeyCode::Enter)));
 
-    let goals: Vec<stoat_text::SelectionGoal> =
-        stoat::action_handlers::focused_editor_mut(&mut h.stoat)
-            .expect("editor")
-            .selections
-            .all_anchors()
-            .iter()
-            .map(|sel| sel.goal)
-            .collect();
+    let goals: Vec<stoat_text::SelectionGoal> = stoat::app::focused_editor_mut(&mut h.stoat)
+        .expect("editor")
+        .selections
+        .all_anchors()
+        .iter()
+        .map(|sel| sel.goal)
+        .collect();
     assert_eq!(
         (editor::selection_spans(&mut h.stoat), goals),
         (

@@ -13,7 +13,7 @@ fn install_fake(h: &TestHarness) -> Arc<FakeShell> {
 }
 
 fn select_range(h: &mut TestHarness, start: usize, end: usize) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     let start_anchor = buf_snap.anchor_at(start, stoat_text::Bias::Right);
@@ -32,7 +32,7 @@ fn select_range(h: &mut TestHarness, start: usize, end: usize) {
 /// [`select_range`] facing backward, so its head sits at `start`.
 fn select_range_reversed(h: &mut TestHarness, start: usize, end: usize) {
     select_range(h, start, end);
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     editor
@@ -85,7 +85,7 @@ fn piped_pieces_survive_removing_the_primary_selection() {
 
 /// Add a second and further selection, which mints its own id.
 fn add_range(h: &mut TestHarness, start: usize, end: usize) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     editor.selections.extend_with_fresh_ids(
@@ -101,7 +101,7 @@ fn add_range(h: &mut TestHarness, start: usize, end: usize) {
 }
 
 fn selection_count(h: &mut TestHarness) -> usize {
-    stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .selections
         .all_anchors()
@@ -352,7 +352,7 @@ fn pipe_keeps_the_primary_on_its_own_piece() {
 
     assert_eq!(h.focused_buffer_text(), "T T");
     let primary_start = {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         let snapshot = editor.display_map.snapshot();
         let buf = snapshot.buffer_snapshot();
         buf.resolve_anchor(&editor.selections.newest_anchor().start)
@@ -634,7 +634,7 @@ fn keep_pipe_promotes_the_survivor_after_the_primary() {
         "the primary selection went",
     );
     let primary_start = {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         let snapshot = editor.display_map.snapshot();
         let buf = snapshot.buffer_snapshot();
         buf.resolve_anchor(&editor.selections.newest_anchor().start)

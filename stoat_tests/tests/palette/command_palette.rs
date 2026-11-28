@@ -3605,7 +3605,7 @@ fn palette_w_bang_routes_to_force_save_buffer() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFile { path: path.clone() });
     h.settle();
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let buffer = h
@@ -3644,7 +3644,7 @@ fn palette_reload_bang_routes_to_force_reload_buffer() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFile { path: path.clone() });
     h.settle();
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .buffer_id;
     let buffer = h
@@ -5440,7 +5440,7 @@ fn arg_submit_dispatches_selected_value() {
     h.snapshot();
     h.type_keys("enter");
     h.snapshot();
-    let buffer = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor focused")
         .buffer_id;
 

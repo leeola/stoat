@@ -9,7 +9,7 @@
 //! collects the reply, both of them background work the user never asks for.
 
 use crate::{
-    action_handlers, app::Stoat, buffer::BufferId, completion, editor_state::EditorState,
+    app, app::Stoat, buffer::BufferId, completion, editor_state::EditorState,
     host::LanguageServerFeature, lsp::util, pane::View,
 };
 use lsp_types::{
@@ -63,7 +63,7 @@ pub(crate) fn signature_help_trigger(stoat: &mut Stoat) {
     }
 
     let Some((buffer_id, version, rope, cursor_offset)) =
-        action_handlers::focused_editor_mut(stoat).map(edit_snapshot)
+        app::focused_editor_mut(stoat).map(edit_snapshot)
     else {
         return;
     };
@@ -147,7 +147,7 @@ fn edit_snapshot(editor: &mut EditorState) -> (BufferId, u64, Rope, usize) {
 /// has no path, or the server does not advertise the capability.
 pub(crate) fn request_signature_help(stoat: &mut Stoat) {
     let (anchor_offset, buffer_id, focused_rope) = {
-        let Some(editor) = action_handlers::focused_editor_mut(stoat) else {
+        let Some(editor) = app::focused_editor_mut(stoat) else {
             return;
         };
         let buf_snap = editor.display_map.buffer_snapshot();

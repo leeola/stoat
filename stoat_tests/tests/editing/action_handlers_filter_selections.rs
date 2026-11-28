@@ -12,7 +12,7 @@ fn select_two_ranges(h: &mut TestHarness, a: (usize, usize), b: (usize, usize)) 
 }
 
 fn select_ranges(h: &mut TestHarness, ranges: &[(usize, usize)]) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     let pieces = ranges.to_vec();

@@ -13,6 +13,7 @@ use crate::{
     editor_state::EditorId,
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::GitRepo,
+    jumplist,
     jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
     pane::{FocusTarget, PaneId, View},
@@ -612,7 +613,7 @@ pub(super) fn toggle_diff_view(stoat: &mut Stoat) {
         return;
     }
 
-    let origin = super::focused_editor_mut(stoat).map(super::jump::live_entry);
+    let origin = super::focused_editor_mut(stoat).map(jumplist::live_entry);
     if super::focused_editor_mut(stoat).is_none() {
         return;
     }
@@ -707,7 +708,7 @@ pub(super) fn land_toggle_jump(stoat: &mut Stoat, origin: Option<JumpEntry>) {
     }
 
     if jumped && let Some(entry) = origin {
-        super::jump::push_entry(stoat, entry);
+        jumplist::push_entry(stoat, entry);
     }
 
     // A buffer with no changes of its own has no hunk to land on, so cross into

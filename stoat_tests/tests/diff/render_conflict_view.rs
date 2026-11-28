@@ -45,7 +45,7 @@ fn the_merge_grid_hatches_each_side_with_no_line() {
             .expect("the theme loads")
     };
     let inner = Rect::new(0, 0, 150, 20);
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("center editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("center editor");
     let mut buf = Buffer::empty(inner);
     let mut scene = ApcScene::new();
     stoat::render::conflict_view::render_conflict_view(
@@ -112,7 +112,7 @@ fn a_cursor_past_the_center_column_paints_nothing() {
     let inner = Rect::new(0, 0, 90, 20);
     let cols = ConflictColumns::compute(inner);
     let center_width = usize::from(cols.sep2_x - cols.center_text_x);
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("center editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("center editor");
     let mut buf = Buffer::empty(inner);
     editor.cursor_screen_cell = None;
     stoat::render::conflict_view::render_conflict_view(
@@ -174,7 +174,7 @@ fn view_and_snapshot(
     stoat::conflict_session::ConflictViewState,
     stoat::display_map::DisplaySnapshot,
 ) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("center editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("center editor");
     let view = editor.conflict_view.clone().expect("conflict view");
     (
         Arc::try_unwrap(view).unwrap_or_else(|shared| (*shared).clone()),
@@ -284,7 +284,7 @@ fn side_columns_stay_aligned_while_scrolled() {
     let mut h = conflict_harness(150, &base, &stage("OURS EDIT"), &stage("THEIRS EDIT"));
     // Park the marker band one row below the top so it renders clear of the
     // conflict hint box, which the view always overlays bottom-right.
-    stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .scroll_row = 119;
 

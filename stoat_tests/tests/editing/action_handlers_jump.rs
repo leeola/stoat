@@ -1,14 +1,14 @@
-use stoat::{action_handlers, test_harness::TestHarness};
+use stoat::{action_handlers, app, test_harness::TestHarness};
 use stoat_text::BufferId;
 
 fn focused_buffer(h: &mut TestHarness) -> BufferId {
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .buffer_id
 }
 
 fn selection_count(h: &mut TestHarness) -> usize {
-    action_handlers::focused_editor_mut(&mut h.stoat)
+    app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .selections
         .all_anchors()
@@ -21,13 +21,13 @@ fn far_cursor_in_a(h: &mut TestHarness) {
     let body: String = (0..200).map(|i| format!("line {i:03}\n")).collect();
     let a = h.write_file("a.rs", &body);
     h.open_file(&a);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     action_handlers::movement::set_cursor_row(editor, 150);
 }
 
 /// The focused view's top row, and the top row that centers row 150 in it.
 fn top_and_center(h: &mut TestHarness) -> (u32, u32) {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let viewport = editor.viewport_rows.expect("a painted view");
     (editor.scroll_row, 150 - (viewport - 1) / 2)
 }
@@ -37,7 +37,7 @@ fn a_walk_back_in_one_buffer_lands_the_entry_centered() {
     let mut h = TestHarness::with_size(40, 12);
     far_cursor_in_a(&mut h);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SaveSelection);
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     action_handlers::movement::set_cursor_row(editor, 0);
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);

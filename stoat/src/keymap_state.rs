@@ -2,6 +2,7 @@ use crate::{
     action_handlers,
     app::{ModalKind, Stoat},
     buffer::{BufferId, TextBufferSnapshot},
+    cursor_motion,
     diagnostics::DiagnosticSet,
     editor_state::EditorState,
     keymap::{self, KeymapState, ResolvedAction, ResolvedArg, StateValue},
@@ -615,7 +616,7 @@ fn cursor_row_opens_comment(
         snapshot.resolve_anchor(&sel.head()),
     );
     let row = rope.row_byte_range(rope.offset_to_point(cursor).row);
-    action_handlers::movement::line_comment_continues(rope, row.start, row.end, tokens).is_some()
+    cursor_motion::line_comment_continues(rope, row.start, row.end, tokens).is_some()
 }
 
 /// The `View` of the active workspace's focused pane or dock.

@@ -146,7 +146,7 @@ fn latched_pair() -> TestHarness {
 /// focused editor, hunks on the pool, hunks-only map in, whole map
 /// current, hunk count)`.
 fn want_state(h: &mut TestHarness, path: &str) -> (bool, bool, bool, bool, usize) {
-    let diff_view = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let diff_view = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .diff_view;
     let ws = h.stoat.active_workspace();
@@ -286,7 +286,7 @@ fn a_diff_toggle_lands_a_deletion_on_the_row_above_its_seam() {
         );
         h.open_file(Path::new("/repo/a.rs"));
         {
-            let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+            let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
             stoat::action_handlers::movement::set_cursor_row(editor, row);
         }
         let jumps_before = jump_count(&h);
@@ -434,7 +434,7 @@ fn a_proposed_new_file_opens_against_an_empty_base() {
 /// The 1-based new-side line and 0-based buffer row of the review
 /// editor's text cursor.
 fn review_cursor_row(h: &mut TestHarness) -> u32 {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let bs = snapshot.buffer_snapshot();
     let head = editor.selections.newest_anchor().head();
@@ -540,7 +540,7 @@ fn half_staged_harness() -> TestHarness {
 /// Whether the base is HEAD, and whether the focused editor shows the diff.
 fn head_base_and_view(h: &mut TestHarness) -> (bool, bool) {
     let head = matches!(h.stoat.active_workspace().diff_base(), Some(DiffBase::Head));
-    let view = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let view = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .diff_view;
     (head, view)
@@ -1280,8 +1280,8 @@ fn pair_base(h: &TestHarness, path: &str) -> Option<(String, String)> {
 /// The focused editor's diff flag, whether the focused pane is widened, and
 /// the focused buffer's path.
 fn pair_view(h: &mut TestHarness) -> (bool, bool, Option<PathBuf>) {
-    let diff_view = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
-        .is_some_and(|editor| editor.diff_view);
+    let diff_view =
+        stoat::app::focused_editor_mut(&mut h.stoat).is_some_and(|editor| editor.diff_view);
     let ws = h.stoat.active_workspace();
     let widened = ws.panes.widened() == Some(ws.panes.focus());
     let path = h
@@ -1429,7 +1429,7 @@ fn open_git_file_at_cursor(h: &mut TestHarness, row: u32) -> PathBuf {
     let workdir = PathBuf::from("/work");
     h.stage_review_scenario(&workdir, &[("a.rs", "a\nb\nc\nd\n", "a\nb\nX\nd\n")]);
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, row);
     workdir
 }
@@ -1448,7 +1448,7 @@ fn open_two_hunk_file_at(h: &mut TestHarness, row: u32) -> PathBuf {
         )],
     );
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, row);
     workdir
 }
@@ -1495,7 +1495,7 @@ fn context_stops_at_a_hunk_closer_than_the_context_width() {
     h.stage_review_scenario(&workdir, &[("a.rs", "a\nb\nc\nd\ne\n", "a\nZ\nc\nd\nY\n")]);
     h.open_file(&workdir.join("a.rs"));
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 1);
     }
 
@@ -1570,7 +1570,7 @@ fn open_settled_at(h: &mut TestHarness, file: &str, base: &str, buffer: &str, ro
     h.stoat.set_diff_warm_auto(true);
     h.open_file(&workdir.join(file));
     h.settle_diff_jobs();
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, row);
     workdir
 }
@@ -1669,7 +1669,7 @@ fn unstaging_a_narrowed_hunk_moves_the_stop_under_the_cursor() {
     run(&mut h, &stoat_action::DiffAgainstHead);
     h.settle_diff_jobs();
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 1);
     }
 
@@ -1712,7 +1712,7 @@ fn a_stale_staged_mark_leaves_a_press_the_stop_under_it() {
     h.settle_diff_jobs();
     h.edit_focused(0.."// top\n".len(), "");
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 1);
     }
 
@@ -1762,7 +1762,7 @@ const SECOND_HUNK_UNSTAGE: &str =
 /// holds `index`, and return the one patch the press applied.
 fn press_on_the_second_hunk(index: &str, action: &dyn Action) -> String {
     press_with_cursor(index, action, |h| {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 7);
     })
 }
@@ -1828,7 +1828,7 @@ fn a_hunk_below_a_staged_hunk_stages_at_its_index_row() {
 #[test]
 fn a_cursor_on_a_lines_last_cell_stages_that_line() {
     let patch = press_with_cursor(SHIFT_HEAD, &stoat_action::ToggleStageHunk, |h| {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         let snapshot = editor.display_map.snapshot();
         let bs = snapshot.buffer_snapshot();
         let offset = bs.rope().point_to_offset(Point::new(7, 1));
@@ -1842,7 +1842,7 @@ fn a_cursor_on_a_lines_last_cell_stages_that_line() {
 #[test]
 fn a_line_selection_stages_the_selected_line() {
     let patch = press_with_cursor(SHIFT_HEAD, &stoat_action::ToggleStageLine, |h| {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 7);
         h.type_keys("x");
     });
@@ -1898,7 +1898,7 @@ fn a_mid_file_addition_anchors_its_header_at_the_derived_base_line() {
     h.stage_review_scenario(&workdir, &[("a.rs", "a\nb\nc\nd\n", "a\nb\nNEW\nc\nd\n")]);
     h.open_file(&workdir.join("a.rs"));
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 2);
     }
 
@@ -1923,7 +1923,7 @@ fn a_deletion_stages_from_its_anchor_row() {
     h.stage_review_scenario(&workdir, &[("a.rs", "a\nb\nGONE\nc\nd\n", "a\nb\nc\nd\n")]);
     h.open_file(&workdir.join("a.rs"));
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 2);
     }
 
@@ -1952,7 +1952,7 @@ fn walking_to_a_deletion_then_staging_removes_it() {
     h.open_file(&workdir.join("a.rs"));
     h.settle_diff_jobs();
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 0);
     }
 
@@ -1992,7 +1992,7 @@ fn a_diff_view_press_on_the_row_above_a_deletion_stages_it() {
             h.settle_diff_jobs();
         }
         {
-            let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+            let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
             stoat::action_handlers::movement::set_cursor_row(editor, row);
         }
 
@@ -2063,7 +2063,7 @@ fn a_press_moves_onto_a_seam_only_from_a_row_no_hunk_covers() {
         guard.diff_map = Some(map);
     }
 
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let pressed = |diff_walk| {
         (0..6)
@@ -2132,7 +2132,7 @@ fn a_partly_staged_change_stages_its_rest() {
         let mut h = TestHarness::with_size(80, 14);
         h.stage_index_scenario("/repo", &[("a.rs", "a\nb\nc\n", "a\nB\nc\n", "a\nBB\nc\n")]);
         h.open_file(Path::new("/repo/a.rs"));
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 1);
         stoat::action_handlers::dispatch(&mut h.stoat, action);
         h.fake_git().applied_patches(Path::new("/repo"))
@@ -2265,7 +2265,7 @@ fn unstage_hunk_reverts_the_staged_hunk_to_head() {
         &[("a.rs", "a\nb\nc\nd\n", "a\nb\nX\nd\n", "a\nb\nX\nd\n")],
     );
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 2);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageHunk);
@@ -2282,7 +2282,7 @@ fn unstage_hunk_reverts_the_staged_hunk_to_head() {
 fn press_in(h: &mut TestHarness, rel: &str, row: u32, action: &dyn Action) -> Vec<String> {
     let workdir = PathBuf::from("/work");
     h.open_file(&workdir.join(rel));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, row);
 
     stoat::action_handlers::dispatch(&mut h.stoat, action);
@@ -2414,7 +2414,7 @@ fn stage_line_stages_only_the_cursor_line() {
     let workdir = PathBuf::from("/work");
     h.stage_review_scenario(&workdir, &[("a.rs", "a\nb\nc\nd\n", "a\nB\nC\nd\n")]);
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 1);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2447,7 +2447,7 @@ fn stage_hunk_stales_the_diff_map() {
     h.seed_current_diff_map("a\nb\nc\nd\n");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 1);
     }
     assert!(
@@ -2475,7 +2475,7 @@ fn stage_line_stales_the_diff_map() {
     h.seed_current_diff_map("a\nb\nc\nd\n");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 1);
     }
     assert!(
@@ -2552,7 +2552,7 @@ fn reviewing_a_commit(working: &str) -> TestHarness {
         ws.rebase_active = Some(paused_rebase(&workdir));
     }
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 1);
     h
 }
@@ -2580,7 +2580,7 @@ fn reviewing_a_range(working: &str, row: u32) -> TestHarness {
     h.stoat.set_diff_warm_auto(true);
     h.open_file(&workdir.join("a.txt"));
     h.settle_diff_jobs();
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, row);
     h
 }
@@ -2723,7 +2723,7 @@ fn stage_line_reports_the_transport_refusal_below_the_tip() {
         .active_workspace_mut()
         .set_diff_base(Some(DiffBase::parent_of("c2", Some("c1".to_string()))));
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 1);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2774,7 +2774,7 @@ fn stage_line_ignores_a_hunk_the_old_chunking_would_have_merged() {
     );
     h.open_file(&workdir.join("a.rs"));
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         stoat::action_handlers::movement::set_cursor_row(editor, 1);
     }
 
@@ -2804,7 +2804,7 @@ fn unstage_line_reverts_the_staged_line_to_head() {
     let workdir = PathBuf::from("/work");
     h.stage_index_scenario(&workdir, &[("a.rs", "a\nb\nc\n", "a\nB\nc\n", "a\nB\nc\n")]);
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 1);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2827,7 +2827,7 @@ fn unstage_line_below_an_added_blank_line_reverts_its_own_row() {
         &[("a.rs", "a\nb\nc\nd\n", "a\nb\nc\nD\n", "a\n\nb\nc\nD\n")],
     );
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 4);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2844,7 +2844,7 @@ fn toggle_stage_line_stages_an_unstaged_line() {
     let workdir = PathBuf::from("/work");
     h.stage_review_scenario(&workdir, &[("a.rs", "a\nb\nc\n", "a\nB\nc\n")]);
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 1);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2864,7 +2864,7 @@ fn toggle_stage_line_unstages_a_staged_line() {
     let workdir = PathBuf::from("/work");
     h.stage_index_scenario(&workdir, &[("a.rs", "a\nb\nc\n", "a\nB\nc\n", "a\nB\nc\n")]);
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 1);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2890,7 +2890,7 @@ fn stage_line_composes_against_the_updated_index() {
         &[("a.rs", "a\nb\nc\nd\n", "a\nB\nc\nd\n", "a\nB\nC\nd\n")],
     );
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 2);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2917,7 +2917,7 @@ fn unstage_line_maps_the_cursor_past_an_unstaged_insertion() {
     let workdir = PathBuf::from("/work");
     h.stage_index_scenario(&workdir, &[("a.rs", "a\nb\n", "a\nB\n", "NEW\na\nB\n")]);
     h.open_file(&workdir.join("a.rs"));
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 2);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageLine);
@@ -2985,7 +2985,7 @@ fn chord_on_the_second_hunk(index: &str, keys: &str) -> Vec<String> {
     h.open_file(&workdir.join("a.rs"));
     let buffer_id = h.stoat.focused_editor_ids().expect("focused editor").1;
     h.settle_diff_map(buffer_id);
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     stoat::action_handlers::movement::set_cursor_row(editor, 7);
     h.type_keys(keys);
     h.fake_git().applied_patches(&workdir)

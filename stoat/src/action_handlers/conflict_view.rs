@@ -12,6 +12,7 @@ use crate::{
         git::{GitHost, GitRepo},
         ConflictedFile,
     },
+    jumplist,
     jumplist::JumpEntry,
     merge_view::{ChunkState, ConflictChunk, MergeDoc, MergeRow, RowPick, Side},
     pane::View,
@@ -77,7 +78,7 @@ pub(super) fn open_conflict(stoat: &mut Stoat) {
             .path_for(buffer_id)
             .map(Path::to_path_buf)
     });
-    let origin = focused_editor_mut(stoat).map(super::jump::live_entry);
+    let origin = focused_editor_mut(stoat).map(jumplist::live_entry);
     let git_root = stoat.active_workspace().git_root.clone();
 
     let source = ConflictSource {
@@ -1358,7 +1359,7 @@ fn land_first_chunk(stoat: &mut Stoat, offset: Option<usize>, origin: Option<Jum
             super::view::ensure_cursor_in_view(editor, scrolloff);
         }
         if let Some(entry) = origin {
-            super::jump::push_entry(stoat, entry);
+            jumplist::push_entry(stoat, entry);
         }
     }
 }

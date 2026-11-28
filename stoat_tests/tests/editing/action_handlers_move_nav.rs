@@ -1,6 +1,7 @@
 use std::{ops::Range, path::Path, sync::Arc};
 use stoat::{
-    action_handlers::{focused_editor_mut, movement},
+    action_handlers::movement,
+    app::focused_editor_mut,
     diff_map::{
         ChangeKind as DmChangeKind, ChangeSpan, DiffHunk, DiffHunkStatus, DiffMap, ProseChange,
         TokenDetail,

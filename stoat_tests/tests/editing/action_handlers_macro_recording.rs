@@ -1,6 +1,7 @@
 use crossterm::event::{Event, KeyCode};
 use stoat::{
-    action_handlers::{dispatch, focused_editor_mut},
+    action_handlers::dispatch,
+    app::focused_editor_mut,
     test_harness::{editor, keys},
     Stoat,
 };

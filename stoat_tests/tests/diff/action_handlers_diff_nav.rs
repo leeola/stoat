@@ -1,10 +1,11 @@
 use stoat::{
     action_handlers::{
         diff_nav::{back, forward},
-        focused_editor_mut, jump, movement,
+        movement,
         movement::{ChangeDir, ChangeUnit},
     },
-    app::{Stoat, UpdateEffect},
+    app::{focused_editor_mut, Stoat, UpdateEffect},
+    cursor_motion, jumplist,
     test_fixture::open_scratch_file,
     test_harness::TestHarness,
 };
@@ -51,9 +52,9 @@ fn row_offset(h: &mut TestHarness, row: u32) -> usize {
 /// Jump to the start of `row` the way a definition lookup does, recording
 /// the position it leaves.
 fn jump_to_row(h: &mut TestHarness, row: u32) {
-    jump::push_jump(&mut h.stoat);
+    jumplist::push_jump(&mut h.stoat);
     let offset = row_offset(h, row);
-    movement::jump_to_offset(&mut h.stoat, offset);
+    cursor_motion::jump_to_offset(&mut h.stoat, offset);
 }
 
 /// The cursor row after each of `presses`, in order.
@@ -119,6 +120,6 @@ fn forward_at_the_landing_with_no_jump_walks_to_the_previous_change() {
 fn a_hand_moved_cursor_off_the_landing_still_walks_the_changes() {
     let mut h = harness(true);
     let offset = row_offset(&mut h, 20);
-    movement::jump_to_offset(&mut h.stoat, offset);
+    cursor_motion::jump_to_offset(&mut h.stoat, offset);
     assert_eq!(rows_after(&mut h, &[back]), [30]);
 }

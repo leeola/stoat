@@ -427,7 +427,7 @@ fn goto_next_diagnostic_no_op_after_last() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(0, 0, "only")]);
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 11);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 11);
 }
@@ -439,7 +439,7 @@ fn goto_prev_diagnostic_jumps_backward() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(0, 0, "first"), diag(2, 0, "third")]);
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 11);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
     assert_eq!(h.primary_head_offset(), 8);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
@@ -643,7 +643,7 @@ fn goto_prev_diagnostic_selects_reversed() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![wide_diag(1, 1, 3), wide_diag(2, 2, 3)]);
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 20);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 20);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoPrevDiagnostic);
     assert_eq!(h.selection_spans(), vec![(16, 19, true)]);
@@ -658,7 +658,7 @@ fn goto_next_diagnostic_pushes_a_jump() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![wide_diag(1, 1, 3)]);
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 2);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 2);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoNextDiagnostic);
     assert_eq!(h.primary_head_offset(), 10, "the span's last cell");
@@ -696,7 +696,7 @@ fn space_l_shift_w_jumps_to_prev_diagnostic() {
     let path = root.join("a.rs");
     open_buffer(&mut h, path.clone());
     h.seed_diagnostics(path, vec![diag(0, 0, "first"), diag(2, 0, "third")]);
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 11);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 11);
     h.type_keys("space l shift-w");
     assert_eq!(h.primary_head_offset(), 8);
     assert_eq!(h.stoat.focused_mode(), "normal");
@@ -749,7 +749,7 @@ fn a_request_from_a_changes_view_names_the_excerpts_file_and_cursor() {
     h.stage_review_scenario("/repo", &[("main.rs", "abc\ndef\n", "abc\nDEF\n")]);
     h.cover_with_diff_changes(false);
     h.settle();
-    if let Some(editor) = stoat::action_handlers::focused_editor_mut(&mut h.stoat) {
+    if let Some(editor) = stoat::app::focused_editor_mut(&mut h.stoat) {
         stoat::diff_changes::place_cursor(editor, Point::new(1, 2));
     }
 
@@ -935,7 +935,7 @@ fn goto_definition_centers_a_small_block() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
     h.settle();
 
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let viewport = editor.viewport_rows.expect("the render measured the pane");
     assert_eq!(
         (
@@ -1208,7 +1208,7 @@ fn a_workspace_symbol_in_a_large_file_lands_on_the_target() {
     let root = seed(&mut h, &[("main.rs", "abc\n"), ("big.rs", big.as_str())]);
     open_buffer(&mut h, root.join("main.rs"));
 
-    stoat::action_handlers::lsp::open_workspace_symbol_target(
+    stoat::symbol_finder::open_workspace_symbol_target(
         &mut h.stoat,
         &root.join("big.rs"),
         Position::new(0, 3),
@@ -2701,7 +2701,7 @@ fn a_symbol_pick_after_the_view_closes_opens_the_file() {
     stoat::symbol_finder::symbol_finder_move_selection(&mut h.stoat, 1);
     stoat::symbol_finder::symbol_finder_submit(&mut h.stoat);
 
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("an editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("an editor");
     let (buffer_id, cursor) = (editor.buffer_id, stoat::diff_changes::cursor_point(editor));
     let path = h
         .stoat
@@ -3968,7 +3968,7 @@ fn type_hint(line: u32, col: u32, label: &str) -> lsp_types::InlayHint {
 }
 
 fn hint_ids_len(h: &mut TestHarness) -> usize {
-    stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .hint_inlay_ids
         .len()
@@ -4153,7 +4153,7 @@ fn an_inlay_request_starts_below_a_deleted_block_on_the_top_row() {
     let root = seed(&mut h, &[("a.rs", "a\nb\nc\n")]);
     open_buffer(&mut h, root.join("a.rs"));
 
-    let buffer_id = stoat::action_handlers::focused_editor_mut(&mut h.stoat)
+    let buffer_id = stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
         .buffer_id;
     let (base, text) = ("a\nd1\nd2\nd3\nb\nc\n", "a\nb\nc\n");
@@ -4170,7 +4170,7 @@ fn an_inlay_request_starts_below_a_deleted_block_on_the_top_row() {
         text,
     ));
 
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     editor.set_diff_view(true);
     editor.scroll_row = 1;
     editor.viewport_rows = Some(5);
@@ -4188,7 +4188,7 @@ fn an_inlay_request_starts_below_a_deleted_block_on_the_top_row() {
 }
 
 fn tree_sitter_token_count(h: &mut TestHarness) -> usize {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     snapshot
         .semantic_token_highlights()
@@ -4241,16 +4241,14 @@ fn a_same_file_jump_glides_while_a_cross_file_jump_snaps() {
     );
     h.settle();
     {
-        let editor =
-            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         editor.scroll_glide = ScrollGlide::None;
     }
 
     stoat::action_handlers::lsp::apply_jump(&mut h.stoat, &root.join("a.rs"), long.len(), None);
     {
-        let editor =
-            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         assert!(
             editor.scroll_row > 20,
             "the view followed the cursor down the file"
@@ -4267,7 +4265,7 @@ fn a_same_file_jump_glides_while_a_cross_file_jump_snaps() {
     h.settle();
     // A cross-file jump lands at the paint, against the rows the paint measures.
     h.snapshot();
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert!(
         editor.scroll_row > 20,
         "the cursor is still pulled into view across files"
@@ -4296,8 +4294,7 @@ fn an_lsp_jump_lands_the_cursor_centered_in_either_file() {
     h.snapshot();
     let row_150 = 150 * "line 000\n".len();
     let top_and_center = |h: &mut TestHarness| {
-        let editor =
-            stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let viewport = editor.viewport_rows.expect("a painted view");
         (editor.scroll_row, 150 - (viewport - 1) / 2)
     };

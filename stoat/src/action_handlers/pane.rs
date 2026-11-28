@@ -2,6 +2,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer_lifecycle,
     editor_state::{EditorId, EditorState},
+    jumplist,
     pane::{Axis, Direction, DockSide, DockVisibility, FocusTarget, PaneId, Placement, View},
     workspace::Workspace,
 };
@@ -366,7 +367,7 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
     };
 
     let executor = stoat.executor.clone();
-    super::jump::record_pane_switch(stoat, workspace, id, buffer_id);
+    jumplist::record_pane_switch(stoat, workspace, id, buffer_id);
     buffer_lifecycle::show_buffer_in_pane(stoat, workspace, id, buffer_id, buffer, executor);
 }
 

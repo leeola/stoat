@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use stoat::{
-    action_handlers::{commits, dispatch, focused_editor_mut},
-    app::{Stoat, UpdateEffect},
+    action_handlers::{commits, dispatch},
+    app::{focused_editor_mut, Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_lifecycle::{
         defer_excerpt_open, install_pending_opens, open_buffer_unshown, open_file_in_pane,

@@ -410,7 +410,7 @@ fn stored_pattern(h: &TestHarness) -> Option<&str> {
 }
 
 fn select_ranges(h: &mut TestHarness, ranges: &[(usize, usize)]) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     let pieces = ranges.to_vec();
@@ -525,7 +525,7 @@ fn search_next_repeats_forward_search() {
 /// The text the primary selection covers, which says whether a jump landed
 /// on a match rather than where a match used to be.
 fn selected_text(h: &mut TestHarness) -> String {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     let sel = editor.selections.newest_anchor();

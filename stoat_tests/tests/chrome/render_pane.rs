@@ -6,9 +6,9 @@ use std::{
     time::Duration,
 };
 use stoat::{
-    action_handlers::{dispatch, focused_editor_mut},
+    action_handlers::dispatch,
     agent_ipc::AgentControl,
-    app::MessageKind,
+    app::{focused_editor_mut, MessageKind},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     blame, buffer_lifecycle, commit_picker,
     diff_map::{DiffMap, MarkKind},

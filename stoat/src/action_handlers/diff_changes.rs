@@ -5,7 +5,7 @@
 //! excerpts, and respawn a pane whose state did not survive a restore.
 
 use super::{
-    conflict_view, jump,
+    conflict_view,
     movement::{self, ChangeDir, ChangeUnit},
     pane, review,
     view::{self, PageDir, ViewAlign},
@@ -14,9 +14,11 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer_lifecycle,
     buffer_registry::{BufferRegistry, OpenOrigin},
+    cursor_motion,
     diff_changes::{self, DiffChangesState, ExpandDir, Landing, ScopeParse},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
+    jumplist,
     pane::{PaneId, View},
     workspace::{diff::DiffLanding, Workspace},
 };
@@ -144,7 +146,7 @@ fn land_on_excerpt(
         let Some(buffer) = ws.buffers.get(buffer_id) else {
             return;
         };
-        jump::record_pane_switch(stoat, workspace, focus, buffer_id);
+        jumplist::record_pane_switch(stoat, workspace, focus, buffer_id);
         let executor = stoat.executor.clone();
         buffer_lifecycle::show_buffer_in_pane(stoat, workspace, focus, buffer_id, buffer, executor);
     }
@@ -305,7 +307,7 @@ pub(super) fn diff_changes_open(stoat: &mut Stoat) -> UpdateEffect {
         rope.point_to_offset(Point::new(row, point.column.min(rope.line_len(row))))
     });
     if let Some(offset) = offset {
-        movement::jump_to_offset(stoat, offset);
+        cursor_motion::jump_to_offset(stoat, offset);
     }
     review::enter_diff_view(stoat);
     if let Some(row) = screen_row {
@@ -438,7 +440,7 @@ pub fn diff_changes_jump(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
 /// is passed over. At either end of the stack the cursor stays, and the status
 /// row says that no more changes lie that way.
 pub(super) fn hop_excerpt(stoat: &mut Stoat, dir: ChangeDir, unit: ChangeUnit) -> UpdateEffect {
-    let origin = super::focused_editor_mut(stoat).map(jump::live_entry);
+    let origin = super::focused_editor_mut(stoat).map(jumplist::live_entry);
     let ws = stoat.active_workspace_mut();
     let Some(id) = ws.focused_diff_changes_id() else {
         return UpdateEffect::None;
@@ -1128,7 +1130,7 @@ fn walk_cursors(editor: &mut EditorState, steps: u32, down: bool) {
     let snapshot = editor.display_map.snapshot();
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
-    movement::move_cursors(&mut editor.selections, buffer, false, |read| {
+    cursor_motion::move_cursors(&mut editor.selections, buffer, false, |read| {
         let cursor = cursor_offset(rope, read.tail, read.head);
         let at = snapshot.buffer_to_display(rope.offset_to_point(cursor));
         let goal = match read.goal {
@@ -1187,7 +1189,7 @@ fn cross_rows(
 /// Where `steps` steps of the row walk toward `down` leave a cursor at display
 /// row `row` with goal column `goal`, or `None` where no step moves it.
 ///
-/// A step lands with the column [`movement::clip_to_goal`] gives on the row it
+/// A step lands with the column [`cursor_motion::clip_to_goal`] gives on the row it
 /// aimed at, so a step over a removed base row lands at the near edge of the
 /// row past it. A step at the excerpt's edge aims past it, clamped to the
 /// excerpt, and leaves the cursor where that clip puts it, or where the last
@@ -1203,8 +1205,9 @@ fn walk_landing(
         true => Bias::Right,
         false => Bias::Left,
     };
-    let land =
-        |target| snapshot.display_to_buffer(movement::clip_to_goal(snapshot, target, goal, travel));
+    let land = |target| {
+        snapshot.display_to_buffer(cursor_motion::clip_to_goal(snapshot, target, goal, travel))
+    };
     let (taken, at, aimed) = walk_rows(snapshot, row, steps, down);
     let moved = aimed.and_then(land);
     if taken == steps {
@@ -1223,7 +1226,7 @@ fn walk_landing(
 ///
 /// A step reaches the next row toward `down` that maps to a buffer position,
 /// as a text row and the top fold's placeholder do. It aims at the row beside
-/// its start, and [`movement::clip_to_goal`] carries an aim at a removed base
+/// its start, and [`cursor_motion::clip_to_goal`] carries an aim at a removed base
 /// row, which maps to none, on to that next row. The steps fall short at the
 /// excerpt's edge.
 fn walk_rows(

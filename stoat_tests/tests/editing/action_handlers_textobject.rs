@@ -1,7 +1,5 @@
 use std::path::PathBuf;
-use stoat::{
-    action_handlers::focused_editor_mut, test_fixture::open_scratch_at, test_harness::TestHarness,
-};
+use stoat::{app::focused_editor_mut, test_fixture::open_scratch_at, test_harness::TestHarness};
 use stoat_action as action;
 
 fn seed(h: &mut TestHarness, name: &str, contents: &str) -> PathBuf {
@@ -19,7 +17,7 @@ fn primary_range(h: &mut TestHarness) -> (usize, usize) {
 }
 
 fn jump(h: &mut TestHarness, offset: usize) {
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, offset);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, offset);
 }
 
 #[test]

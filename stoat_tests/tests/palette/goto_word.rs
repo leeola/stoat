@@ -26,7 +26,7 @@ fn g_w_labels_the_window_below_a_wrapped_line() {
     let path = h.write_file("wrap.txt", &text);
     h.open_file(&path);
     {
-        let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
         editor.viewport_rows = Some(2);
         editor.display_map.set_wrap_width(Some(10));
         stoat::action_handlers::movement::set_cursor_row(editor, 1);

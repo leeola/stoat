@@ -1,7 +1,7 @@
 use lsp_types::DocumentHighlightKind;
 use std::time::Duration;
 use stoat::{
-    action_handlers,
+    app,
     display_map::{HighlightKey, HighlightLayer},
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
@@ -16,7 +16,7 @@ fn enable_document_highlight(h: &TestHarness) {
 }
 
 fn doc_highlight_count(h: &mut TestHarness, layer: HighlightLayer) -> usize {
-    let editor = action_handlers::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
     snapshot
         .text_highlights()

@@ -15,7 +15,7 @@ fn seed(h: &mut TestHarness, contents: &str) -> PathBuf {
 /// Install `ranges` as the whole selection set, each `(start, end,
 /// reversed)`.
 fn set_selections(h: &mut TestHarness, ranges: &[(usize, usize, bool)]) {
-    let editor = stoat::action_handlers::focused_editor_mut(&mut h.stoat).expect("editor");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
     let snapshot = editor.display_map.snapshot();
     let buf = snapshot.buffer_snapshot();
     let built: Vec<Selection<Anchor>> = ranges
@@ -290,7 +290,7 @@ fn paste_after_from_select_mode_returns_to_normal() {
     let path = seed(&mut h, "abcdef\n");
     h.type_keys("v l l");
     h.type_keys("y");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 0);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 0);
 
     h.type_keys("v l l");
     assert_eq!(h.selection_spans(), vec![(0, 3, false)], "abc selected");
@@ -360,7 +360,7 @@ fn select_mode_paste(key: &str) -> (String, Vec<(usize, usize, bool)>, String) {
         .set(ClipboardKind::System, "abc")
         .expect("the fake clipboard takes the text");
     h.type_keys("v l l y");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 0);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 0);
     h.type_keys("v l l");
     h.type_keys(key);
     (
@@ -396,7 +396,7 @@ fn paste_before_an_empty_selection_from_select_mode_keeps_it_empty() {
     let mut h = TestHarness::with_size(40, 10);
     let path = seed(&mut h, "abc\n");
     h.type_keys("v l l y");
-    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, 4);
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, 4);
     h.type_keys("v");
     assert_eq!(
         h.selection_spans(),
