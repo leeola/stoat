@@ -270,7 +270,7 @@ fn a_close_from_outside_disposes_the_list() {
     let mut h = Stoat::test();
     action_handlers::dispatch(&mut h.stoat, &Jobs);
     let editor = h.stoat.job_list.as_ref().map(|list| list.input.editor_id);
-    keymap_state::close_topmost_modal(&mut h.stoat);
+    action_handlers::close_topmost_modal(&mut h.stoat);
 
     let ws = h.stoat.active_workspace();
     assert_eq!(

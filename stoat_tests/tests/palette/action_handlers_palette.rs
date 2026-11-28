@@ -308,7 +308,7 @@ fn a_palette_closed_from_outside_keeps_its_running_cmd_as_a_job() {
     let mut h = loaded(HELLO);
     let session = entered(&mut h, "hello");
     let cmd = block_cmd(&h);
-    keymap_state::close_topmost_modal(&mut h.stoat);
+    action_handlers::close_topmost_modal(&mut h.stoat);
 
     assert_eq!(
         (

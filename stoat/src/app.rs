@@ -6523,7 +6523,7 @@ impl Stoat {
             if !matches!(
                 active_modal(self),
                 Some(ActiveModal::JobGlance | ActiveModal::JobList)
-            ) && keymap_state::close_topmost_modal(self)
+            ) && action_handlers::close_topmost_modal(self)
             {
                 return UpdateEffect::Redraw;
             }
@@ -9647,7 +9647,7 @@ impl Stoat {
         }
 
         while active_modal(self).is_some() {
-            keymap_state::close_topmost_modal(self);
+            action_handlers::close_topmost_modal(self);
         }
         self.pending_hover = None;
         self.pending_hover_request.clear();

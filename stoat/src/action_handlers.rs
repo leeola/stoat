@@ -406,7 +406,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
             // `Ctrl-:` and `Ctrl-;` bind at the keymap's root, past every
             // `!modal` guard, so the modal they fire over closes and the
             // palette owns the keys alone.
-            keymap_state::close_topmost_modal(stoat);
+            close_topmost_modal(stoat);
             let executor = stoat.executor.clone();
             let availability = crate::command_palette::Availability::from_stoat(stoat);
             let keys = stoat
@@ -1352,6 +1352,92 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
     }
     log_picker_open(stoat, action, modal_before);
     effect
+}
+
+/// Dismiss the modal that currently owns key input, reporting whether one was
+/// open.
+///
+/// Matching on [`keymap_state::active_modal`] is what keeps the close order and the key
+/// order from drifting apart, so the modal dismissed is always the one the
+/// user is typing into. A modal owning a scratch editor is disposed rather
+/// than dropped, or its input stays in the workspace for the rest of the
+/// session.
+pub fn close_topmost_modal(stoat: &mut Stoat) -> bool {
+    let Some(modal) = keymap_state::active_modal(stoat) else {
+        return false;
+    };
+
+    match modal {
+        ActiveModal::QuitConfirm => stoat.quit_all_confirm = None,
+        // The preview behind the confirm closes with it. A caller that opens
+        // another modal next closes one modal and expects none to stay.
+        ActiveModal::CheckoutConfirm => stoat.checkout_confirm = None,
+        ActiveModal::CommitPreview => stoat.commit_preview = None,
+        ActiveModal::GitStatus => stoat.git_status = None,
+        ActiveModal::JobGlance => stoat.job_glance = None,
+        ActiveModal::JobList => {
+            if let Some(list) = stoat.job_list.take() {
+                list.dispose(stoat.active_workspace_mut());
+            }
+        },
+        ActiveModal::WorkspacePicker => {
+            if let Some(picker) = stoat.workspace_picker.take() {
+                picker.dispose(stoat.active_workspace_mut());
+            }
+        },
+        ActiveModal::Jumplist => {
+            if let Some(picker) = stoat.jumplist_picker.take() {
+                picker.dispose(stoat.active_workspace_mut());
+            }
+        },
+        ActiveModal::WalkthroughPicker => {
+            if let Some(picker) = stoat.walkthrough_picker.take() {
+                picker.dispose(stoat.active_workspace_mut());
+            }
+        },
+        ActiveModal::PaneFinder => {
+            if let Some(finder) = stoat.pane_finder.take() {
+                finder.dispose(stoat.active_workspace_mut());
+            }
+        },
+        ActiveModal::Diagnostics => {
+            if let Some(picker) = stoat.diagnostics_picker.take() {
+                picker.dispose(stoat.active_workspace_mut());
+            }
+        },
+        ActiveModal::CommitPicker => {
+            review_walk::commit_picker_close(stoat);
+        },
+        ActiveModal::Location => {
+            stoat.location_picker = None;
+        },
+        ActiveModal::FileFinder => close_file_finder(stoat),
+        ActiveModal::SymbolFinder => crate::symbol_finder::close_symbol_finder(stoat),
+        ActiveModal::CodeSearch => {
+            code_search::close_code_search(stoat);
+        },
+        ActiveModal::Palette | ActiveModal::RunBlock => {
+            close_palette(stoat);
+        },
+        ActiveModal::Help => help::close_help(stoat),
+        ActiveModal::Rename => {
+            lsp::rename_input_cancel(stoat);
+        },
+        ActiveModal::Search => {
+            search::search_cancel(stoat);
+        },
+        ActiveModal::SplitSelection => {
+            split_selection::cancel(stoat);
+        },
+        ActiveModal::FilterSelections => {
+            filter_selections::cancel(stoat);
+        },
+        ActiveModal::ShellInput => {
+            shell::cancel(stoat);
+        },
+    }
+
+    true
 }
 
 /// Log one `debug` line on `stoat::picker` when `action` opened a picker.

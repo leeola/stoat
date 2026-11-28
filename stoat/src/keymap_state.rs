@@ -1,5 +1,4 @@
 use crate::{
-    action_handlers,
     app::{ModalKind, Stoat},
     buffer::{BufferId, TextBufferSnapshot},
     cursor_motion,
@@ -928,92 +927,6 @@ impl ActiveModal {
 ///
 /// This resolver stays pure so a caller can ask what the canonical pick would be
 /// over any state, including one with two modals open.
-/// Dismiss the modal that currently owns key input, reporting whether one was
-/// open.
-///
-/// Matching on [`active_modal`] is what keeps the close order and the key
-/// order from drifting apart, so the modal dismissed is always the one the
-/// user is typing into. A modal owning a scratch editor is disposed rather
-/// than dropped, or its input stays in the workspace for the rest of the
-/// session.
-pub fn close_topmost_modal(stoat: &mut Stoat) -> bool {
-    let Some(modal) = active_modal(stoat) else {
-        return false;
-    };
-
-    match modal {
-        ActiveModal::QuitConfirm => stoat.quit_all_confirm = None,
-        // The preview behind the confirm closes with it. A caller that opens
-        // another modal next closes one modal and expects none to stay.
-        ActiveModal::CheckoutConfirm => stoat.checkout_confirm = None,
-        ActiveModal::CommitPreview => stoat.commit_preview = None,
-        ActiveModal::GitStatus => stoat.git_status = None,
-        ActiveModal::JobGlance => stoat.job_glance = None,
-        ActiveModal::JobList => {
-            if let Some(list) = stoat.job_list.take() {
-                list.dispose(stoat.active_workspace_mut());
-            }
-        },
-        ActiveModal::WorkspacePicker => {
-            if let Some(picker) = stoat.workspace_picker.take() {
-                picker.dispose(stoat.active_workspace_mut());
-            }
-        },
-        ActiveModal::Jumplist => {
-            if let Some(picker) = stoat.jumplist_picker.take() {
-                picker.dispose(stoat.active_workspace_mut());
-            }
-        },
-        ActiveModal::WalkthroughPicker => {
-            if let Some(picker) = stoat.walkthrough_picker.take() {
-                picker.dispose(stoat.active_workspace_mut());
-            }
-        },
-        ActiveModal::PaneFinder => {
-            if let Some(finder) = stoat.pane_finder.take() {
-                finder.dispose(stoat.active_workspace_mut());
-            }
-        },
-        ActiveModal::Diagnostics => {
-            if let Some(picker) = stoat.diagnostics_picker.take() {
-                picker.dispose(stoat.active_workspace_mut());
-            }
-        },
-        ActiveModal::CommitPicker => {
-            action_handlers::review_walk::commit_picker_close(stoat);
-        },
-        ActiveModal::Location => {
-            stoat.location_picker = None;
-        },
-        ActiveModal::FileFinder => action_handlers::close_file_finder(stoat),
-        ActiveModal::SymbolFinder => crate::symbol_finder::close_symbol_finder(stoat),
-        ActiveModal::CodeSearch => {
-            action_handlers::code_search::close_code_search(stoat);
-        },
-        ActiveModal::Palette | ActiveModal::RunBlock => {
-            action_handlers::close_palette(stoat);
-        },
-        ActiveModal::Help => action_handlers::help::close_help(stoat),
-        ActiveModal::Rename => {
-            action_handlers::lsp::rename_input_cancel(stoat);
-        },
-        ActiveModal::Search => {
-            action_handlers::search::search_cancel(stoat);
-        },
-        ActiveModal::SplitSelection => {
-            action_handlers::split_selection::cancel(stoat);
-        },
-        ActiveModal::FilterSelections => {
-            action_handlers::filter_selections::cancel(stoat);
-        },
-        ActiveModal::ShellInput => {
-            action_handlers::shell::cancel(stoat);
-        },
-    }
-
-    true
-}
-
 pub fn active_modal(stoat: &Stoat) -> Option<ActiveModal> {
     if stoat.quit_all_confirm.is_some() {
         Some(ActiveModal::QuitConfirm)
