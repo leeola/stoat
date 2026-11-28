@@ -93,7 +93,7 @@ use crate::{
         Workspace, WorkspaceId,
     },
 };
-pub(crate) use crate::{cell_text as text, undercurl};
+pub(crate) use crate::{cell_text as text, theme_colors::ground_surface, undercurl};
 use crossterm::{
     queue,
     style::{Attribute, Color as CrosstermColor, Colored, SetAttribute},
@@ -1131,21 +1131,6 @@ pub(crate) fn themed_fg(theme: &crate::theme::Theme) -> Color {
         .try_get(crate::theme::scope::UI_TEXT)
         .and_then(|s| s.fg)
         .unwrap_or(Color::Reset)
-}
-
-/// The background the theme gives the window ground, or `None` for a theme
-/// that sets no ground apart from the panes.
-///
-/// The ground is `ui.surface.ground`. A theme that sets only
-/// `ui.surface.chrome` grounds the window on the chrome, so one color serves
-/// as both its ground and the ink of its chips.
-pub fn ground_surface(theme: &crate::theme::Theme) -> Option<Color> {
-    [
-        crate::theme::scope::UI_SURFACE_GROUND,
-        crate::theme::scope::UI_SURFACE_CHROME,
-    ]
-    .into_iter()
-    .find_map(|scope| theme.try_get(scope).and_then(|s| s.bg))
 }
 
 /// The background of the window ground, for a caller that has nothing more

@@ -791,7 +791,7 @@ fn wash_theme(text: &str) -> stoat::theme::Theme {
 /// extend leaves the cursor on the `c`, so the wash covers the `a` and the
 /// `b`.
 ///
-/// [`FAINT_CONTRAST_FLOOR`]: stoat::render::paint::FAINT_CONTRAST_FLOOR
+/// [`FAINT_CONTRAST_FLOOR`]: stoat::theme_colors::FAINT_CONTRAST_FLOOR
 #[test]
 fn a_selected_foreground_in_the_wash_color_lifts_to_the_floor() {
     let mut h = stoat::test_harness::TestHarness::default();
@@ -2432,7 +2432,7 @@ fn mark_colors_dim_with_an_unfocused_pane() {
         ],
         [
             scopes.map(rgb),
-            scopes.map(|scope| stoat::render::paint::dim_rgb(rgb(scope), [0, 0, 0], 0.5)),
+            scopes.map(|scope| stoat::theme_colors::dim_rgb(rgb(scope), [0, 0, 0], 0.5)),
         ],
     );
 }
@@ -2763,7 +2763,7 @@ fn collected_undercurls(
 }
 
 fn shipped_rgb(h: &stoat::test_harness::TestHarness, scope: &str) -> [u8; 3] {
-    stoat::render::paint::style_rgb(h.stoat.theme.get(scope).fg)
+    stoat::theme_colors::style_rgb(h.stoat.theme.get(scope).fg)
         .expect("the shipped theme colors it")
 }
 
@@ -2802,7 +2802,7 @@ fn unused_code_collects_a_dotted_undercurl_in_the_muted_hint_color() {
     for severity in [DiagnosticSeverity::INFORMATION, DiagnosticSeverity::WARNING] {
         let (h, spans) = collected_undercurls(tagged_overlap_diag(0, 0, 5, severity));
         let theme = &h.stoat.theme;
-        let bg = stoat::render::paint::style_rgb(
+        let bg = stoat::theme_colors::style_rgb(
             theme.get(s::UI_TEXT).bg.or(theme.get(s::UI_BACKGROUND).bg),
         )
         .expect("a themed pane background");
@@ -2869,7 +2869,7 @@ fn a_span_reaching_into_a_scrolled_viewport_still_paints() {
         .iter()
         .map(|u| u.color)
         .collect();
-    let warning = stoat::render::paint::style_rgb(h.stoat.theme.get(s::UI_DIAGNOSTIC_WARNING).fg)
+    let warning = stoat::theme_colors::style_rgb(h.stoat.theme.get(s::UI_DIAGNOSTIC_WARNING).fg)
         .expect("the shipped warning color");
     assert!(
         !colors.is_empty() && colors.iter().all(|c| *c == warning),

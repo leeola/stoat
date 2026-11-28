@@ -9,7 +9,6 @@ use stoat::{
     picker::{PreviewSource, ScaledPreview},
     render::{
         editor::ResolvedChrome,
-        paint::style_rgb,
         picker::{
             filter_header, paint_preview_numbers, render_picker_preview, test_support,
             FilterHeader, FILTER_PROMPT,
@@ -22,6 +21,7 @@ use stoat::{
         PLATE_LABEL, PLATE_MUTED, PLATE_TEXT,
     },
     theme::{scope, Theme},
+    theme_colors::style_rgb,
 };
 use stoat_widgets::text_run;
 use stoatty_protocol::command::{decode_stream, Command};

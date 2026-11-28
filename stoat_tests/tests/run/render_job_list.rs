@@ -7,12 +7,12 @@ use stoat::{
         chrome::{ISLAND_SIDE, ISLAND_TOP, PLATE_EDGES},
         editor::ResolvedChrome,
         job_list::{job_list_layout, job_list_rows, render_job_list, Columns, STATE_COLS},
-        paint::style_rgb,
         pixel_rows::RowMetrics,
     },
     test_fixture::render_job_list::{M1, M2},
     test_harness::TestHarness,
     theme::{scope, Theme},
+    theme_colors::style_rgb,
 };
 use stoat_widgets::ApcScene;
 use stoatty_protocol::{

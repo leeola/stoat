@@ -3,10 +3,10 @@ use stoat::{
     commit_list::{CommitListId, CommitListSnap, Preview, SavedSelection},
     host::GitHost,
     pane::View,
-    render::paint::style_rgb,
     term_session::TermId,
     test_harness::{CommitSpec, TestHarness, COMMITS_NOW_EPOCH},
     theme::scope,
+    theme_colors::style_rgb,
 };
 use stoatty_protocol::{command, command::Command};
 

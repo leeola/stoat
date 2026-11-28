@@ -5,10 +5,11 @@ use stoat::{
     render::{
         chrome,
         chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
-        paint, OVERLAY_LANE,
+        OVERLAY_LANE,
     },
     test_harness::{CommitSpec, TestHarness},
     theme::{scope, PanelRole},
+    theme_colors,
 };
 use stoat_action::BlamePreview;
 use stoat_config::TabBarMode;
@@ -89,7 +90,8 @@ fn the_live_box_draws_a_plate_with_one_island() {
 
     let theme = &h.stoat.theme;
     let plate = chrome::plate_colors(theme, &h.stoat.apc_scene).expect("the plate look");
-    let chip_fill = paint::style_rgb(theme.get(scope::UI_PREVIEW_CHIP).bg).expect("an RGB chip");
+    let chip_fill =
+        theme_colors::style_rgb(theme.get(scope::UI_PREVIEW_CHIP).bg).expect("an RGB chip");
     let chip_bars: Vec<(i16, i16, u16, u16, u8)> =
         decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
             .into_iter()

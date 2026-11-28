@@ -26,8 +26,9 @@ use crate::{
         BuildWindow, EdgeSource, RowMark, LINES_PER_CELL,
     },
     pane::View,
-    render::{paint, SINGLE_MINIMAP_STRIP_ID},
+    render::SINGLE_MINIMAP_STRIP_ID,
     theme::Theme,
+    theme_colors,
     workspace::WorkspaceId,
 };
 use ratatui::layout::Rect;
@@ -135,7 +136,7 @@ impl MinimapPalettes {
     pub(crate) fn new(table: &crate::minimap::ClassTable, theme: &Arc<Theme>, dim: f32) -> Self {
         let dim_bg = (dim > 0.0)
             .then(|| {
-                paint::style_rgb(
+                theme_colors::style_rgb(
                     theme
                         .try_get(crate::theme::scope::UI_BACKGROUND)
                         .and_then(|s| s.bg),
@@ -146,7 +147,7 @@ impl MinimapPalettes {
             dim_bg.map(|bg| {
                 palette
                     .iter()
-                    .map(|&c| paint::dim_rgb(c, bg, dim))
+                    .map(|&c| theme_colors::dim_rgb(c, bg, dim))
                     .collect()
             })
         };

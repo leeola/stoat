@@ -91,7 +91,7 @@ fn a_diff_screen_declares_a_seven_cell_syntax_strip() {
                 .collect();
 
             let theme = &h.stoat.theme;
-            let thumb = stoat::render::paint::style_rgb(
+            let thumb = stoat::theme_colors::style_rgb(
                 theme.get(stoat::theme::scope::UI_BORDER_FOCUSED).fg,
             )
             .expect("an rgb thumb");
@@ -1077,7 +1077,7 @@ fn each_diff_s_status_row_names_its_own_base() {
 /// name.
 #[test]
 fn a_diff_s_status_row_tags_its_file_s_kind() {
-    use stoat::{render::paint::style_rgb, test_harness::TestHarness};
+    use stoat::{test_harness::TestHarness, theme_colors::style_rgb};
     use stoatty_protocol::command::{decode_stream, Command, Edge};
 
     // The row from the lead on, as long as the metrics, and the row's text
@@ -2818,7 +2818,7 @@ fn diff_view_tab_toggles() {
 /// `files` chip the seven before those.
 #[test]
 fn the_live_tab_bar_boxes_the_focused_layout_s_chip() {
-    use stoat::render::paint::style_rgb;
+    use stoat::theme_colors::style_rgb;
     use stoatty_protocol::command::{Command, Edge};
 
     let mut h = toggles_harness();
@@ -2883,7 +2883,7 @@ fn the_layout_chips_end_left_of_the_tray() {
         .expect("editor")
         .set_diff_view(true);
     let fills = [
-        stoat::render::paint::style_rgb(
+        stoat::theme_colors::style_rgb(
             h.stoat
                 .theme
                 .get(stoat::theme::scope::UI_TABBAR_TOGGLE_ACTIVE)
@@ -2940,7 +2940,7 @@ fn toggles_harness() -> stoat::test_harness::TestHarness {
 #[test]
 fn the_tab_bar_leads_with_the_workspace_and_tags_each_file() {
     use ratatui::style::Color;
-    use stoat::render::paint::style_rgb;
+    use stoat::theme_colors::style_rgb;
 
     let mut h = tagged_tabs_harness();
     h.stoat.stoatty = false;
@@ -2987,7 +2987,7 @@ fn the_tab_bar_leads_with_the_workspace_and_tags_each_file() {
 #[test]
 fn the_live_tab_bar_divides_the_name_boxes_the_active_tab_and_colors_each_suffix() {
     use ratatui::style::Color;
-    use stoat::{render::paint::style_rgb, theme::TypeRole};
+    use stoat::{theme::TypeRole, theme_colors::style_rgb};
     use stoatty_protocol::command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow};
 
     let mut h = tagged_tabs_harness();

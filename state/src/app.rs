@@ -52,8 +52,8 @@ use crate::{
     register,
     register::MacroRecording,
     render::{
-        conflict_view::ConflictHover, paint, pane_cache::PaneCacheEntry, pixel_rows::RowMetrics,
-        Hold, PRIMARY_MODES,
+        conflict_view::ConflictHover, pane_cache::PaneCacheEntry, pixel_rows::RowMetrics, Hold,
+        PRIMARY_MODES,
     },
     review_walk::{ReviewWalk, WalkOrigin},
     run::{CmdId, PtyNotification, RunId},
@@ -68,6 +68,7 @@ use crate::{
     symbol_finder::SymbolFinder,
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
+    theme_colors,
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatchesHold, StoattyPeer},
     undercurl::UndercurlBatch,
@@ -3983,7 +3984,7 @@ impl Stoat {
     pub(crate) fn islands_on(&self) -> bool {
         self.stoatty
             && self.stoatty_protocol >= BACKDROP_PANEL_PROTOCOL
-            && paint::style_rgb(crate::render::ground_surface(&self.theme)).is_some()
+            && theme_colors::style_rgb(theme_colors::ground_surface(&self.theme)).is_some()
     }
 
     /// Whether the chrome rows draw as bands at the boards' heights.
@@ -4155,7 +4156,8 @@ impl Stoat {
         }
 
         let alpha = self.settings.ui_modal_scrim.filter(|alpha| *alpha > 0.0)?;
-        let color = paint::style_rgb(self.theme.try_get(crate::theme::scope::UI_MODAL_SCRIM)?.bg)?;
+        let color =
+            theme_colors::style_rgb(self.theme.try_get(crate::theme::scope::UI_MODAL_SCRIM)?.bg)?;
         Some((color, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8))
     }
 

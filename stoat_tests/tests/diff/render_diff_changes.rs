@@ -27,13 +27,14 @@ use stoat::{
             header_counts, header_left, header_path, paint_header, paint_stack_page,
             paint_stack_rows, PagePaint,
         },
-        paint, review,
+        review,
         review::{DiffColumns, DiffDials, DiffLayout},
         surface_blank, FrameCtx, TypeScale, SINGLE_MINIMAP_STRIP_ID,
     },
     test_fixture::drain_apc,
     test_harness::TestHarness,
     theme::{scope, TypeRole},
+    theme_colors,
     undercurl::UndercurlBatch,
     workspace::{diff::WorktreeBase, Workspace},
     EventLoop,
@@ -236,19 +237,19 @@ fn the_deepest_soften_keeps_an_excerpt_s_changed_base_word_readable() {
     };
     let cols = excerpt_columns(&h, inner, 2);
 
-    let bg = paint::style_rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg)
+    let bg = theme_colors::style_rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg)
         .expect("the test theme has an rgb background");
     let row = (inner.y..inner.y + inner.height)
         .find(|&y| cells(&buf, cols.left_text_x, 7, y) == "fn main")
         .expect("the changed line's base row paints in the left column");
     let distance = |x: u16| {
-        let fg = paint::style_rgb(buf[(x, row)].style().fg).expect("an rgb foreground");
-        (paint::luma(fg) - paint::luma(bg)).abs()
+        let fg = theme_colors::style_rgb(buf[(x, row)].style().fg).expect("an rgb foreground");
+        (theme_colors::luma(fg) - theme_colors::luma(bg)).abs()
     };
     let (unchanged, changed) = (distance(cols.left_text_x), distance(cols.left_text_x + 3));
 
     assert!(
-        changed >= paint::FAINT_CONTRAST_FLOOR,
+        changed >= theme_colors::FAINT_CONTRAST_FLOOR,
         "the changed `m` stands {changed} from the background, under the floor",
     );
     assert!(
@@ -774,7 +775,7 @@ fn a_live_header_draws_its_tag_as_a_rounded_bar() {
                 1,
                 tag_width,
                 14,
-                paint::style_rgb(tag.bg).expect("an RGB tag box"),
+                theme_colors::style_rgb(tag.bg).expect("an RGB tag box"),
                 4
             )],
             Some((start as i16 + 10, "modified".to_string(), small)),
@@ -993,7 +994,7 @@ fn a_live_folded_header_ends_its_hidden_count_a_pad_before_its_edge() {
         })
         .collect();
     runs.sort();
-    let color = |name: &str| paint::style_rgb(theme.get(name).fg).expect("an RGB color");
+    let color = |name: &str| theme_colors::style_rgb(theme.get(name).fg).expect("an RGB color");
     assert_eq!(
         runs,
         vec![
@@ -1206,7 +1207,7 @@ fn a_live_stack_draws_no_base_as_a_centered_run() {
         (
             runs,
             frame.theme.type_scale(TypeRole::Caption),
-            paint::style_rgb(frame.theme.get(scope::UI_TEXT_MUTED).fg),
+            theme_colors::style_rgb(frame.theme.get(scope::UI_TEXT_MUTED).fg),
         )
     });
 
@@ -1840,7 +1841,8 @@ fn a_pinned_scope_draws_its_scope_past_the_divide() {
     let first = runs.first().map(|run| run.0);
     let text: String = runs.into_iter().map(|(_, text)| text).collect();
     let row_cells = cells(&h.render_composited(), 0, 120, 1);
-    let fold = paint::style_rgb(h.stoat.theme.get(scope::DIFF_FOLD).bg).expect("an RGB fold");
+    let fold =
+        theme_colors::style_rgb(h.stoat.theme.get(scope::DIFF_FOLD).bg).expect("an RGB fold");
 
     let divide = 59 * 16 + 8;
     // The composite draws the hatched surface as rules across the row's
@@ -2511,14 +2513,14 @@ fn paint_strips(
 /// The workspace's changes view strip as `strip_id` declares it, in the
 /// class table's palette blended toward the background by `dim`.
 fn diff_changes_strip(h: &TestHarness, strip_id: u32, dim: f32) -> Declared {
-    let bg = paint::style_rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg)
+    let bg = theme_colors::style_rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg)
         .expect("the test theme has an rgb background");
     let palette: Vec<_> = h
         .stoat
         .minimap_class_table
         .palette()
         .iter()
-        .map(|&color| paint::dim_rgb(color, bg, dim))
+        .map(|&color| theme_colors::dim_rgb(color, bg, dim))
         .collect();
     let content_id = h.stoat.diff_changes_strips[&h.stoat.active_workspace].content_id();
     (strip_id, content_id, palette)

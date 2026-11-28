@@ -6,19 +6,17 @@ use ratatui::{
 use std::sync::Arc;
 use stoat::{
     display_map::DisplayPoint,
-    render::{
-        paint::{dim_rgb, luma, style_rgb, FAINT_CONTRAST_FLOOR},
-        review::{
-            diff_rich_gutter_scale, diff_soften_scale, render_diff_view, BufferNumbering,
-            DiffColumns, DiffDials, DiffLayout, BASE_SIDE_SOFTEN, CONTEXT_SOFTEN, DIFF_SOFTEN_MAX,
-            DIFF_SOFTEN_MIN, DIFF_TWO_COLUMN_MIN, DIVIDER_RULE_X, MODIFIED_ROW_SOFTEN, SOFTEN_CAP,
-        },
+    render::review::{
+        diff_rich_gutter_scale, diff_soften_scale, render_diff_view, BufferNumbering, DiffColumns,
+        DiffDials, DiffLayout, BASE_SIDE_SOFTEN, CONTEXT_SOFTEN, DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN,
+        DIFF_TWO_COLUMN_MIN, DIVIDER_RULE_X, MODIFIED_ROW_SOFTEN, SOFTEN_CAP,
     },
     test_fixture::render_review::{
         buffer_text, continued, diff_editor, hunk_fold_row_editor, left_num, left_text, line_text,
         long_line, number_cells, paint_cells, right_text, row_holding, wide_columns,
     },
     theme::{scope as s, scope::UI_SELECTION_EDITOR, Theme},
+    theme_colors::{dim_rgb, luma, style_rgb, FAINT_CONTRAST_FLOOR},
     workspace::diff::WorktreeBase,
     EventLoop,
 };

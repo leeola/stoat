@@ -437,7 +437,7 @@ mod tests {
     fn the_which_key_box_draws_as_the_docked_card() {
         let mut h = frame_after("space");
         h.stoat.render();
-        let fill = crate::render::paint::style_rgb(
+        let fill = crate::theme_colors::style_rgb(
             h.stoat
                 .theme
                 .get(crate::theme::scope::UI_MODAL_HINTS_CARD)
@@ -448,7 +448,7 @@ mod tests {
             &h.stoat.theme,
             &std::collections::BTreeMap::new(),
         );
-        let chip = crate::render::paint::style_rgb(Some(mode));
+        let chip = crate::theme_colors::style_rgb(Some(mode));
         let filled: Vec<_> =
             stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes())
                 .into_iter()

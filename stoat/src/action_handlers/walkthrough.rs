@@ -913,8 +913,8 @@ fn card_frame(stoat: &Stoat, id: u32) -> HoverFrame {
     let card = stoat.theme.get(crate::theme::scope::UI_WALKTHROUGH_CARD);
     HoverFrame::Sketch {
         id,
-        stroke: crate::render::paint::style_rgb(card.fg).unwrap_or([255, 255, 255]),
-        fill: crate::render::paint::style_rgb(card.bg).unwrap_or([0, 0, 0]),
+        stroke: crate::theme_colors::style_rgb(card.fg).unwrap_or([255, 255, 255]),
+        fill: crate::theme_colors::style_rgb(card.bg).unwrap_or([0, 0, 0]),
     }
 }
 

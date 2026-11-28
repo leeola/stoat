@@ -8,12 +8,9 @@ use stoat::{
     action_handlers::{conflict_view, dispatch},
     app::focused_editor_mut,
     merge_view::Side,
-    render::{
-        conflict_view::{
-            grid::{number_scale, GridColumns, HEADER_ROWS},
-            render_conflict_view, ConflictHover,
-        },
-        paint::{dim_rgb, style_rgb},
+    render::conflict_view::{
+        grid::{number_scale, GridColumns, HEADER_ROWS},
+        render_conflict_view, ConflictHover,
     },
     test_fixture::render_conflict_view_grid::{
         rgb, AREA, CHIP_CONFLICT, CHIP_OURS, CHIP_THEIRS, DANGER, DIVIDER, MUTED, SPECIAL, SUCCESS,
@@ -21,6 +18,7 @@ use stoat::{
     },
     test_harness::TestHarness,
     theme::{scope, Theme},
+    theme_colors::{dim_rgb, style_rgb},
 };
 use stoat_action::{Action, Conflict, ConflictPickOurs};
 use stoat_widgets::ApcScene;

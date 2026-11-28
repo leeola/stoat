@@ -12,7 +12,7 @@ use stoat::{
     input_history::InputHistory,
     keymap_state,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
-    render::{paint::style_rgb, run_pane::RECALL_NOTE},
+    render::run_pane::RECALL_NOTE,
     run::{
         cargo::{ERROR_AND_WARNING, ONE_FAILURE, THREE_BINARIES},
         kind::RunKind,
@@ -22,6 +22,7 @@ use stoat::{
     term_session::TermId,
     test_harness::{editor, CmdHandle, TestHarness},
     theme::scope,
+    theme_colors::style_rgb,
     workspace::Workspace,
     EventLoop,
 };

@@ -31,8 +31,9 @@ mod themed_blank_tests {
 mod pane_badge_tests {
     use ratatui::{layout::Rect, style::Color};
     use stoat::{
-        render::{paint, pane_badge_colors, pane_badges, BADGE_CHROME},
+        render::{pane_badge_colors, pane_badges, BADGE_CHROME},
         test_harness::TestHarness,
+        theme_colors,
     };
     use stoatty_protocol::{
         command,
@@ -121,7 +122,7 @@ mod pane_badge_tests {
             (
                 false,
                 vec![(
-                    paint::style_rgb(accent).expect("an RGB accent"),
+                    theme_colors::style_rgb(accent).expect("an RGB accent"),
                     BADGE_CHROME,
                     true,
                     6
@@ -224,7 +225,7 @@ mod pane_badge_tests {
 }
 
 mod minimap_chrome_tests {
-    use stoat::{render::paint::style_rgb, test_harness::TestHarness, theme::scope};
+    use stoat::{test_harness::TestHarness, theme::scope, theme_colors::style_rgb};
     use stoatty_protocol::{command, command::Command};
 
     /// A pane's minimap strip is seven cells wide at six lines a cell, and its
@@ -260,10 +261,10 @@ mod minimap_chrome_tests {
 mod modal_dim_tests {
     use ratatui::style::Color;
     use stoat::{
-        render::paint::{dim_rgb, style_rgb},
         test_fixture::open_scratch_file,
         test_harness::TestHarness,
         theme::scope,
+        theme_colors::{dim_rgb, style_rgb},
     };
     use stoat_config::MinimapMode;
     use stoatty_protocol::{command, command::Command};

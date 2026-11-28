@@ -7,7 +7,6 @@ use std::{ops::Range, path::PathBuf, time::Duration};
 use stoat::{
     pane::{PaneId, View},
     render::{
-        paint::style_rgb,
         pixel_rows::RowMetrics,
         run_pane::{render_run_pane, status_parts},
     },
@@ -15,6 +14,7 @@ use stoat::{
     test_fixture::render_run_pane::{finished, status, status_theme},
     test_harness::TestHarness,
     theme::{scope, Theme, FULL_CELL_SCALE},
+    theme_colors::style_rgb,
     workspace::Workspace,
 };
 use stoat_widgets::{text_run, ApcScene};

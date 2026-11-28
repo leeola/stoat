@@ -11,7 +11,6 @@ use stoat::{
             PIXEL_DOC_EDGE, PIXEL_LIST_EDGE,
         },
         editor::ResolvedChrome,
-        paint::style_rgb,
     },
     run::Cmd,
     test_fixture::{
@@ -21,6 +20,7 @@ use stoat::{
     },
     test_harness::TestHarness,
     theme::Theme,
+    theme_colors::style_rgb,
 };
 use stoatty_protocol::command::{decode_stream, Command, Edge};
 
@@ -364,7 +364,7 @@ fn run_block_over(line: &str, output: &[u8], finished: bool) -> TestHarness {
 /// The cells and the edges of the plate that `commands` declare, the
 /// backdrop panel in the ground of `theme`.
 fn plate_panel(commands: &[Command], theme: &Theme) -> Option<(Rect, [Edge; 4])> {
-    let ground = style_rgb(stoat::render::ground_surface(theme))?;
+    let ground = style_rgb(stoat::theme_colors::ground_surface(theme))?;
     commands.iter().find_map(|command| match command {
         Command::Panel(panel) if panel.backdrop && panel.fill == Some(ground) => {
             let cells = Rect::new(panel.left, panel.top, panel.width, panel.height);

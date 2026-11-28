@@ -190,13 +190,11 @@ fn a_numberless_page_keeps_the_severity_column() {
 #[test]
 fn a_numberless_page_bars_its_diagnostic_rows() {
     use stoat::{
-        render::{
-            editor::{ResolvedChrome, RowSeverity},
-            paint::style_rgb,
-        },
+        render::editor::{ResolvedChrome, RowSeverity},
         smooth_scroll::{render_page_from_snapshot, PageDiagnostics},
         term_screen::TermScreen,
         theme::scope,
+        theme_colors::style_rgb,
     };
     use stoatty_protocol::command::{decode_stream, BarCommand};
 
@@ -918,9 +916,10 @@ fn a_dimmed_page_is_the_undimmed_page_with_the_cell_blend() {
     use stoat::{
         action_handlers::dispatch,
         app,
-        render::{editor::RowSeverity, paint::style_rgb, pane::dim_pane_content},
+        render::{editor::RowSeverity, pane::dim_pane_content},
         smooth_scroll::{dim_page, render_page_from_snapshot, PageGutter},
         theme::scope,
+        theme_colors::style_rgb,
     };
     use stoat_action::OpenFile;
 

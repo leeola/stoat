@@ -16,11 +16,12 @@ use stoat::{
     lsp::hover::{HoverOutcome, HoverResponse},
     pane::View,
     register::Register,
-    render::{commit_patch::PatchRow, paint, OVERLAY_LANE, STATUS_LANE},
+    render::{commit_patch::PatchRow, OVERLAY_LANE, STATUS_LANE},
     review_walk::{ReturnRef, WalkStash},
     test_fixture, test_harness,
     test_harness::{CommitSpec, TestHarness},
     theme::scope,
+    theme_colors,
     workspace::{diff::DiffBase, Workspace},
     EventLoop,
 };
@@ -681,8 +682,8 @@ fn the_preview_opens_at_the_blamed_line_ringed_and_labeled() {
     h.stoat.render();
 
     let theme = &h.stoat.theme;
-    let accent = paint::style_rgb(theme.get(scope::UI_BORDER_FOCUSED).fg);
-    let tint = paint::style_rgb(theme.get(scope::VCS_COMMIT_ROW_ADDED).bg);
+    let accent = theme_colors::style_rgb(theme.get(scope::UI_BORDER_FOCUSED).fg);
+    let tint = theme_colors::style_rgb(theme.get(scope::VCS_COMMIT_ROW_ADDED).bg);
     let commands = decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE));
     let rings: Vec<(usize, Rect)> = commands
         .iter()

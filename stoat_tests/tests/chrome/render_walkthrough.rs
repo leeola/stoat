@@ -4,13 +4,11 @@ use stoat::{
     action_handlers::walkthrough::open,
     apc_emit, app,
     app::Stoat,
-    render::{
-        paint,
-        walkthrough::{Spotlight, EXIT_MS, SPOTLIGHT_DIM},
-    },
+    render::walkthrough::{Spotlight, EXIT_MS, SPOTLIGHT_DIM},
     test_fixture::drain_apc,
     test_harness::TestHarness,
     theme::scope,
+    theme_colors,
     walkthrough::{
         run::{part, ID_SPACE, STOP_ID_STRIDE},
         slide, Location, Point, Range, Walkthrough,
@@ -466,7 +464,7 @@ fn adjacent_annotations_take_different_marker_colors() {
     let expected: Vec<[u8; 3]> = (0..2)
         .map(|at| {
             let style = h.stoat.theme.get(scope::UI_WALKTHROUGH_MARKERS[at]);
-            paint::style_rgb(style.fg).expect("the theme names a color")
+            theme_colors::style_rgb(style.fg).expect("the theme names a color")
         })
         .collect();
     assert_ne!(expected[0], expected[1], "the theme gives them apart");
@@ -776,10 +774,10 @@ fn assert_spotlit(protocol: u32) {
         .annotations[0]
         .range
         .clone();
-    let rgb = |color| paint::style_rgb(color).expect("the theme names an RGB color");
+    let rgb = |color| theme_colors::style_rgb(color).expect("the theme names an RGB color");
     let marker = rgb(h.stoat.theme.get(scope::UI_WALKTHROUGH_MARKERS[0]).fg);
     let background = rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg);
-    let dimmed = paint::dim_rgb([r, g, b], background, SPOTLIGHT_DIM);
+    let dimmed = theme_colors::dim_rgb([r, g, b], background, SPOTLIGHT_DIM);
 
     let fg = |cell: (u16, u16)| h.rendered_buffer()[cell].fg;
     assert_eq!(
@@ -827,7 +825,7 @@ fn the_pooled_spotlight_is_the_one_the_grid_paints() {
     h.stoat.render();
 
     let (editor_id, _) = h.stoat.focused_editor_ids().expect("an editor has focus");
-    let marker = paint::style_rgb(h.stoat.theme.get(scope::UI_WALKTHROUGH_MARKERS[0]).fg)
+    let marker = theme_colors::style_rgb(h.stoat.theme.get(scope::UI_WALKTHROUGH_MARKERS[0]).fg)
         .expect("the theme names an RGB color");
     assert_eq!(
         stoat::render::walkthrough::spotlight_of(&mut h.stoat),
@@ -1095,8 +1093,8 @@ fn the_cards_body_sits_on_the_cards_fill() {
     open(&mut h.stoat, "tour");
     let card = part_id(&h, part::CARD);
 
-    let fill = paint::style_rgb(h.stoat.theme.get(scope::UI_WALKTHROUGH_CARD).bg);
-    let background = paint::style_rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg);
+    let fill = theme_colors::style_rgb(h.stoat.theme.get(scope::UI_WALKTHROUGH_CARD).bg);
+    let background = theme_colors::style_rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg);
     assert_ne!(fill, background, "the theme sets the card apart");
 
     let backings: Vec<Option<[u8; 3]>> = frame(&mut h)

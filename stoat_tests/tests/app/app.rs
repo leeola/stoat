@@ -5051,7 +5051,7 @@ fn hints_cache_reuses_rows_across_unchanged_frames() {
 
 #[test]
 fn the_git_chord_marks_its_toggles() {
-    use stoat::{render::paint::style_rgb, theme::scope};
+    use stoat::{theme::scope, theme_colors::style_rgb};
     use stoatty_protocol::command::{decode_stream, Command};
 
     // The harness paints a stoatty frame, where the mark is a text run the
@@ -16950,7 +16950,7 @@ fn first_row_boxes(
     h: &mut stoat::test_harness::TestHarness,
     rows: Rect,
 ) -> (Vec<RowBox>, Vec<RowBox>) {
-    use stoat::{render::paint::style_rgb, theme::scope};
+    use stoat::{theme::scope, theme_colors::style_rgb};
 
     let select =
         style_rgb(h.stoat.theme.list_selected(scope::UI_SELECTION).bg).expect("an RGB select fill");

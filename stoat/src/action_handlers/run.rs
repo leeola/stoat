@@ -12,7 +12,7 @@ use crate::{
     input_history::InputHistory,
     jobs,
     pane::{FocusTarget, PaneId, View},
-    render::{self, paint::style_rgb},
+    render,
     run::{
         append_to_run_pane,
         cargo::CmdReport,
@@ -25,6 +25,7 @@ use crate::{
     },
     term_session::{TermId, ViewLocation},
     theme::scope,
+    theme_colors::style_rgb,
     user_command::{run::PlannedStep, CommandSet},
     workspace::{Workspace, WorkspaceId},
 };

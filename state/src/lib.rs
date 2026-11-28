@@ -92,6 +92,7 @@ pub mod symbol_finder;
 pub mod term_keys;
 pub mod term_screen;
 pub mod term_session;
+pub mod theme_colors;
 pub mod toggle;
 pub mod tty;
 pub mod ui;

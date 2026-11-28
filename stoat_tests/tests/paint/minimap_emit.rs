@@ -18,9 +18,9 @@ use stoat::{
         BuildWindow, RowMark, SYNC_SLICE,
     },
     pane::View,
-    render::{paint, SINGLE_MINIMAP_STRIP_ID},
+    render::SINGLE_MINIMAP_STRIP_ID,
     test_fixture::{drain_apc, focused_editor_pane_area, mouse_event},
-    EventLoop,
+    theme_colors, EventLoop,
 };
 use stoat_action::OpenFile;
 use stoat_config::MinimapMode;
@@ -785,7 +785,7 @@ fn expected_window(
 
 #[test]
 fn unfocused_pane_dims_its_minimap_declaration() {
-    use stoat::render::paint::{dim_rgb, style_rgb};
+    use stoat::theme_colors::{dim_rgb, style_rgb};
     use stoatty_protocol::command::{Command, MinimapCommand};
 
     let mut h = stoat::test_harness::TestHarness::default();
@@ -2081,7 +2081,7 @@ fn a_strip_declares_the_palette_for_its_focus() {
         let diff_unfocused = declared(&mut h);
 
         let table = &h.stoat.minimap_class_table;
-        let bg = paint::style_rgb(
+        let bg = theme_colors::style_rgb(
             h.stoat
                 .theme
                 .try_get(stoat::theme::scope::UI_BACKGROUND)
@@ -2092,7 +2092,7 @@ fn a_strip_declares_the_palette_for_its_focus() {
         let dimmed = |palette: &[[u8; 3]]| -> Vec<[u8; 3]> {
             palette
                 .iter()
-                .map(|&c| paint::dim_rgb(c, bg, dim))
+                .map(|&c| theme_colors::dim_rgb(c, bg, dim))
                 .collect()
         };
         let plain = table.palette().to_vec();

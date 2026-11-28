@@ -9,10 +9,10 @@ use stoat::{
             commits_detail_rect, commits_header_rect, legend_tips, RING_PERCENT, RULE_STROKE,
             STAT_BAR_CELLS, STAT_BAR_HEIGHT, SWATCH_HEIGHT, SWATCH_WIDTH, TEXT_INSET,
         },
-        paint::{blend, style_rgb},
     },
     test_harness::TestHarness,
     theme::scope,
+    theme_colors::{blend, style_rgb},
 };
 use stoatty_protocol::{
     command,

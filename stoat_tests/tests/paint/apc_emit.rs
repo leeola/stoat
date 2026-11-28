@@ -1668,7 +1668,7 @@ fn warning_popover(
 /// the `ui.popover` box.
 #[test]
 fn the_diagnostic_popover_heads_its_message_with_its_name_and_severity() {
-    use stoat::{render::paint::style_rgb as rgb, theme::scope as s};
+    use stoat::{theme::scope as s, theme_colors::style_rgb as rgb};
     use stoatty_protocol::command::PopoverSpan;
 
     let (popover, theme) = warning_popover(
@@ -4115,7 +4115,7 @@ fn a_terminal_page_draws_its_pane_as_the_live_grid_does_and_the_region_carries_i
             // stoatty composites the page faded by the region's dim.
             let area = Rect::new(0, 0, region.width, region.height);
             if region.dim > 0 {
-                let bg = stoat::render::paint::style_rgb(
+                let bg = stoat::theme_colors::style_rgb(
                     h.stoat
                         .theme
                         .try_get(stoat::theme::scope::UI_BACKGROUND)
@@ -5399,7 +5399,7 @@ fn faded(rows: &CellRows, theme: &stoat::theme::Theme, dim: f32) -> CellRows {
                 .set_bg(bg.unwrap_or(Color::Reset));
         }
     }
-    let bg = stoat::render::paint::style_rgb(
+    let bg = stoat::theme_colors::style_rgb(
         theme
             .try_get(stoat::theme::scope::UI_BACKGROUND)
             .and_then(|style| style.bg),
@@ -7365,7 +7365,7 @@ fn the_finder_rounds_its_live_selected_row_and_keeps_the_bar_on_its_page() {
     };
 
     let select =
-        stoat::render::paint::style_rgb(h.stoat.theme.list_selected(scope::UI_SELECTION).bg)
+        stoat::theme_colors::style_rgb(h.stoat.theme.list_selected(scope::UI_SELECTION).bg)
             .expect("an RGB select fill");
 
     h.stoat.render();
