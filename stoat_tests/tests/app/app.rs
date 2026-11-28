@@ -67,7 +67,7 @@ use stoat::{
     },
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin},
     run::{vterm::Handoff, CmdId, GridSelection, PtyNotification, RunId},
-    ssh,
+    ssh, ssh_session,
     symbol_finder::SymbolFinder,
     term_session::TermId,
     test_fixture::{
@@ -6690,7 +6690,7 @@ fn a_replaced_terminal_drops_the_reported_pool_grids() {
     let (_, index, _) = pooled_terminal(&mut h);
     h.stoat.handle_window_ipc(pool_sized(index, 30, 6));
 
-    ssh::retire_terminal_state(&mut h.stoat);
+    ssh_session::retire_terminal_state(&mut h.stoat);
 
     assert_eq!(
         h.stoat.active_workspace().term_pool_grids,
@@ -18726,7 +18726,7 @@ fn connect_retires_the_terminal_state_and_arms_the_slot() {
     while rx.try_recv().is_ok() {}
 
     assert_eq!(
-        ssh::connect(&mut h.stoat, ssh::Transport::Ssh, Some("somewhere"), &[]),
+        ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("somewhere"), &[]),
         UpdateEffect::None,
     );
 
@@ -18764,7 +18764,7 @@ fn connect_refuses_while_a_pane_is_detached() {
     h.stoat.aux_windows.insert(1, (80, 24));
 
     assert_eq!(
-        ssh::connect(&mut h.stoat, ssh::Transport::Ssh, Some("somewhere"), &[]),
+        ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("somewhere"), &[]),
         UpdateEffect::Redraw,
     );
     assert!(h.stoat.passthrough.is_none(), "nothing was handed over");
@@ -18785,7 +18785,7 @@ fn a_remote_session_spawns_pipes_its_output_and_reports_its_exit() {
     let (slot, mut ui_rx) = install_passthrough(&mut h.stoat);
     h.stoat.settings.ssh_program = Some("/opt/stoat".to_owned());
 
-    ssh::connect(
+    ssh_session::connect(
         &mut h.stoat,
         ssh::Transport::Ssh,
         Some("box"),
@@ -18804,7 +18804,7 @@ fn a_remote_session_spawns_pipes_its_output_and_reports_its_exit() {
         matches!(ui_rx.try_recv(), Ok(ssh::UiControl::HandOver)),
         "the keyboard flags come off before the remote starts",
     );
-    assert_eq!(ssh::spawn_armed(&mut h.stoat), UpdateEffect::None);
+    assert_eq!(ssh_session::spawn_armed(&mut h.stoat), UpdateEffect::None);
 
     let spawns = host.spawns();
     assert_eq!(spawns.len(), 1, "one ssh process");
@@ -18891,8 +18891,8 @@ fn a_failed_spawn_gives_the_screen_back() {
     h.fake_terminal_host()
         .fail_next_spawn(io::ErrorKind::NotFound);
 
-    ssh::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
-    assert_eq!(ssh::spawn_armed(&mut h.stoat), UpdateEffect::Redraw);
+    ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
+    assert_eq!(ssh_session::spawn_armed(&mut h.stoat), UpdateEffect::Redraw);
 
     assert!(h.stoat.passthrough.is_none(), "no session runs");
     assert!(
@@ -18924,8 +18924,8 @@ fn a_clean_remote_exit_clears_the_workspace_target() {
     h.allow_host_swap();
     install_passthrough(&mut h.stoat);
 
-    ssh::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
-    ssh::spawn_armed(&mut h.stoat);
+    ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
+    ssh_session::spawn_armed(&mut h.stoat);
     assert!(h.stoat.active_workspace().remote.is_some());
 
     h.stoat.handle_pty_notification(PtyNotification::SshExited {
@@ -18948,13 +18948,13 @@ fn a_mosh_session_spawns_with_the_server_flag_and_the_escape_key_off() {
     h.stoat.settings.ssh_program = Some("/opt/stoat".to_owned());
     h.stoat.settings.mosh_server = Some("/opt/mosh-server".to_owned());
 
-    ssh::connect(
+    ssh_session::connect(
         &mut h.stoat,
         ssh::Transport::Mosh,
         Some("box"),
         &["~/proj".to_owned()],
     );
-    assert_eq!(ssh::spawn_armed(&mut h.stoat), UpdateEffect::None);
+    assert_eq!(ssh_session::spawn_armed(&mut h.stoat), UpdateEffect::None);
 
     let spawns = host.spawns();
     assert_eq!(spawns.len(), 1, "one mosh process");
@@ -19018,7 +19018,10 @@ fn an_attach_retires_the_terminal_and_asks_who_it_is() {
     );
     while rx.try_recv().is_ok() {}
 
-    assert_eq!(ssh::terminal_replaced(&mut h.stoat), UpdateEffect::None);
+    assert_eq!(
+        ssh_session::terminal_replaced(&mut h.stoat),
+        UpdateEffect::None
+    );
 
     let sent = stoat::test_fixture::drain_apc(&mut rx);
     assert!(
@@ -19050,10 +19053,13 @@ fn an_attach_retires_the_terminal_and_asks_who_it_is() {
 fn an_attach_while_a_remote_runs_leaves_the_passthrough_alone() {
     let mut h = stoat::test_harness::TestHarness::default();
     let (slot, mut ui_rx) = install_passthrough(&mut h.stoat);
-    ssh::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
+    ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
     assert!(matches!(ui_rx.try_recv(), Ok(ssh::UiControl::HandOver)));
 
-    assert_eq!(ssh::terminal_replaced(&mut h.stoat), UpdateEffect::None);
+    assert_eq!(
+        ssh_session::terminal_replaced(&mut h.stoat),
+        UpdateEffect::None
+    );
 
     assert!(
         matches!(h.stoat.passthrough, Some(ssh::Passthrough::Pending { .. })),
@@ -19079,7 +19085,7 @@ fn a_bare_command_reconnects_to_the_stored_target() {
         args: vec!["~/proj".to_owned()],
     });
 
-    ssh::connect(&mut h.stoat, ssh::Transport::Mosh, None, &[]);
+    ssh_session::connect(&mut h.stoat, ssh::Transport::Mosh, None, &[]);
 
     assert!(
         matches!(
@@ -19110,7 +19116,7 @@ fn a_bare_command_with_nothing_stored_says_so() {
     install_passthrough(&mut h.stoat);
 
     assert_eq!(
-        ssh::connect(&mut h.stoat, ssh::Transport::Ssh, None, &[]),
+        ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, None, &[]),
         UpdateEffect::Redraw,
     );
     assert!(h.stoat.passthrough.is_none(), "nothing was handed over");
@@ -19134,7 +19140,10 @@ fn a_stored_target_reconnects_only_after_the_terminal_reports() {
     });
     h.stoat.remote_pending = true;
 
-    assert_eq!(ssh::reconnect_when_ready(&mut h.stoat), UpdateEffect::None);
+    assert_eq!(
+        ssh_session::reconnect_when_ready(&mut h.stoat),
+        UpdateEffect::None
+    );
     assert!(
         h.stoat.passthrough.is_none(),
         "nothing is handed over before the terminal answers",
@@ -19142,7 +19151,7 @@ fn a_stored_target_reconnects_only_after_the_terminal_reports() {
     assert!(h.stoat.remote_pending, "and the workspace stays armed");
 
     h.stoat.terminal_reported = true;
-    ssh::reconnect_when_ready(&mut h.stoat);
+    ssh_session::reconnect_when_ready(&mut h.stoat);
     assert!(
         matches!(
             h.stoat.passthrough,

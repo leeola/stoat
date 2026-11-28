@@ -36,7 +36,7 @@ use crate::{
     pending_chord::SurroundReplaceStage,
     render::BlankedBuffer,
     run::PtyNotification,
-    ssh, term_keys,
+    ssh_session, term_keys,
     term_session::TermId,
     ui::{FrameBatches, RenderFrame, StoattyPeer},
     undercurl, view_lifecycle,
@@ -646,8 +646,8 @@ impl EventLoop for Stoat {
                 // The spawn waits for the input thread to confirm it stopped
                 // parsing fd 0, so a fast remote's ident never reaches
                 // crossterm and arrives as garbage keys.
-                Some(()) = ssh::ack_recv(&mut self.passthrough_link) => {
-                    ssh::spawn_armed(self)
+                Some(()) = ssh_session::ack_recv(&mut self.passthrough_link) => {
+                    ssh_session::spawn_armed(self)
                 }
                 ev = self.agent_event_rx.recv() => {
                     let Some(ev) = ev else { continue };
@@ -666,11 +666,11 @@ impl EventLoop for Stoat {
                 // neighbours use would wake the loop on every poll.
                 Some(present) = self.stoatty_rx.recv() => {
                     self.handle_stoatty_present(present)
-                        .merge(ssh::reconnect_when_ready(self))
+                        .merge(ssh_session::reconnect_when_ready(self))
                 }
                 // Parks the same way once the server drops its sender, and for
                 // the same reason as the arm above.
-                Some(()) = self.attached_rx.recv() => ssh::terminal_replaced(self),
+                Some(()) = self.attached_rx.recv() => ssh_session::terminal_replaced(self),
                 // A poll tick is a reason to re-stat the followed files, not a
                 // reason to paint. Only the pump finding one of them advanced
                 // asks for a frame.
@@ -963,7 +963,7 @@ impl EventLoop for Stoat {
         }
         // A report drained here rather than through the select arm still has to
         // release a workspace waiting on it.
-        effect = effect.merge(ssh::reconnect_when_ready(self));
+        effect = effect.merge(ssh_session::reconnect_when_ready(self));
         // The last report wins: an intermediate size from a drag that is already
         // over describes a window that no longer exists.
         let before = self.cell_pixels;
@@ -977,7 +977,7 @@ impl EventLoop for Stoat {
             && before != after
             && self.stoatty
         {
-            ssh::reidentify_terminal(self);
+            ssh_session::reidentify_terminal(self);
         }
         self.drain_index_updates();
 
@@ -2105,8 +2105,8 @@ impl EventLoop for Stoat {
 
     fn handle_pty_notification(&mut self, notif: PtyNotification) -> UpdateEffect {
         match notif {
-            PtyNotification::SshOutput { data } => ssh::forward_output(self, data),
-            PtyNotification::SshExited { exit_status } => ssh::finish(self, exit_status),
+            PtyNotification::SshOutput { data } => ssh_session::forward_output(self, data),
+            PtyNotification::SshExited { exit_status } => ssh_session::finish(self, exit_status),
             PtyNotification::CmdOutput { workspace, .. }
             | PtyNotification::CmdExited { workspace, .. }
             | PtyNotification::TermOutput { workspace, .. }
@@ -2645,7 +2645,7 @@ fn install_pending_workspace_restore(stoat: &mut Stoat) {
     action_handlers::diff_changes::respawn_diff_changes_panes(stoat);
     if stoat.active_workspace().remote.is_some() {
         stoat.remote_pending = true;
-        ssh::reconnect_when_ready(stoat);
+        ssh_session::reconnect_when_ready(stoat);
     }
 }
 

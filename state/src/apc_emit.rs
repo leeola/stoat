@@ -247,7 +247,7 @@ pub fn emit_config_reload(stoat: &Stoat) {
 /// A no-op until [`Stoat::stoatty`] confirms a listener, since under any
 /// other terminal the combo never reaches stoat at all and that terminal
 /// keeps its own font zoom.
-pub(crate) fn emit_zoom_capture(stoat: &Stoat, on: bool) {
+pub fn emit_zoom_capture(stoat: &Stoat, on: bool) {
     let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
         return;
     };

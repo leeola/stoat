@@ -4982,7 +4982,7 @@ fn a_pane_that_swaps_its_changes_view_starts_its_pool_over() {
 fn a_returned_terminal_takes_the_stack_anchor_again() {
     let (mut h, mut rx, pool) = resident_stack(TWO_FILES, MinimapMode::Off);
     let first = emit_raw(&mut h, &mut rx);
-    stoat::ssh::retire_terminal_state(&mut h.stoat);
+    stoat::ssh_session::retire_terminal_state(&mut h.stoat);
     let again = emit_raw(&mut h, &mut rx);
     assert_eq!(
         (pool_cursors(&again, pool), pool_cursors(&first, pool).len()),
@@ -5498,7 +5498,7 @@ fn a_stack_the_terminal_lets_go_paints_its_runs_again() {
     h.stoat.render();
     let held = content_lane_bytes(&h, pool);
 
-    stoat::ssh::retire_terminal_state(&mut h.stoat);
+    stoat::ssh_session::retire_terminal_state(&mut h.stoat);
     h.stoat.render();
     assert_eq!(
         (first.is_empty(), held, content_lane_bytes(&h, pool)),

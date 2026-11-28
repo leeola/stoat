@@ -1317,7 +1317,7 @@ pub struct Stoat {
     pub terminal_reported: bool,
     /// Whether an active workspace carries a remote target that has not been
     /// reconnected to yet. Set when a restore or a switch makes such a
-    /// workspace active, cleared by [`crate::ssh::reconnect_when_ready`] once
+    /// workspace active, cleared by the ssh session's `reconnect_when_ready` once
     /// the terminal report lets the handoff run.
     pub remote_pending: bool,
     /// Pixels per cell as the tty reports them, or `None` while it has not.
@@ -1367,7 +1367,7 @@ pub struct Stoat {
     /// composites, and a resident pool composites at rest too. So
     /// [`apc_emit::emit_smooth_scroll`] ships every move of the anchor, and an
     /// idle frame ships nothing. `None` when no changes view holds one.
-    pub(crate) stack_cursor: Option<(u32, u64, u16)>,
+    pub stack_cursor: Option<(u32, u64, u16)>,
     /// The surface each pane pool held on the last pass of
     /// [`apc_emit::emit_smooth_scroll`], by pool id.
     ///
@@ -1382,7 +1382,7 @@ pub struct Stoat {
     /// The content page each detached non-editor pane last sent to its aux
     /// window, by pane index. [`apc_emit::emit_smooth_scroll`] compares a new
     /// render against it so that only the changed rows go out.
-    pub(crate) window_pages: std::collections::HashMap<u32, WindowPage>,
+    pub window_pages: std::collections::HashMap<u32, WindowPage>,
     /// Each page that a changes view's pool filled, by pool id and page index,
     /// which [`apc_emit::emit_smooth_scroll`] compares a page painted after a
     /// selection change against, so that only the changed rows go out.
@@ -2510,7 +2510,7 @@ pub struct Stoat {
     /// `fill` page content must not be coalesced or dropped. `None` until
     /// [`Self::set_apc_tx`] installs it, which startup does after construction
     /// and a test need not do at all.
-    pub(crate) apc_tx: Option<UnboundedSender<Vec<u8>>>,
+    pub apc_tx: Option<UnboundedSender<Vec<u8>>>,
     /// The hold on the APC batches of the frame that [`Self::run`] publishes,
     /// from the publish until the frame's emits end.
     ///

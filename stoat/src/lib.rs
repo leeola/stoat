@@ -6,6 +6,7 @@ pub mod event_loop;
 #[allow(clippy::disallowed_methods)]
 pub mod fixture;
 pub mod mouse;
+pub mod ssh_session;
 
 pub use event_loop::EventLoop;
 #[cfg(feature = "perf")]

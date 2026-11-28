@@ -47,7 +47,7 @@ pub struct TerminalPage {
 /// The page depends on the pane's view, focus, dim, theme, and selection. The
 /// rendered cells are exact for all of them, so a row compare against the held
 /// page finds every change.
-pub(crate) struct WindowPage {
+pub struct WindowPage {
     /// The view the held page shows. A pane that changes view sends a whole
     /// page, whatever its cells.
     pub(crate) view: View,

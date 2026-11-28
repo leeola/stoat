@@ -1304,7 +1304,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<Ssh>()
                 .expect("Ssh action downcast");
-            crate::ssh::connect(
+            crate::ssh_session::connect(
                 stoat,
                 crate::ssh::Transport::Ssh,
                 action.host.as_deref(),
@@ -1316,7 +1316,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<Mosh>()
                 .expect("Mosh action downcast");
-            crate::ssh::connect(
+            crate::ssh_session::connect(
                 stoat,
                 crate::ssh::Transport::Mosh,
                 action.host.as_deref(),

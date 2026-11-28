@@ -150,7 +150,7 @@ pub fn switch_active_workspace(stoat: &mut Stoat, next: WorkspaceId) {
 
     if stoat.active_workspace().remote.is_some() {
         stoat.remote_pending = true;
-        crate::ssh::reconnect_when_ready(stoat);
+        crate::ssh_session::reconnect_when_ready(stoat);
     }
     crate::lsp::session::mirror_workspace(stoat, next);
 }

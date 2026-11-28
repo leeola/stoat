@@ -92,7 +92,7 @@ impl ImageRuntime {
     /// In-flight reads keep going. Their pixels have not reached the terminal
     /// yet, so they transmit against the fresh state like any first display. A
     /// file whose read failed is read once more, the same way.
-    pub(crate) fn forget(&mut self) {
+    pub fn forget(&mut self) {
         self.sent.clear();
         self.placed.clear();
         self.failed.clear();
