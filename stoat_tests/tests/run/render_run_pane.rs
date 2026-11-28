@@ -5,7 +5,6 @@ use ratatui::{
 };
 use std::{ops::Range, path::PathBuf, time::Duration};
 use stoat::{
-    app::Stoat,
     pane::{PaneId, View},
     render::{
         paint::style_rgb,
@@ -370,7 +369,7 @@ fn a_theme_without_the_run_scopes_draws_the_divider_hairline_alone() {
 /// the key that brings it back.
 #[test]
 fn a_block_in_jobs_reads_as_a_stub() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.inject_cmd_output(job.cmd, b"hello\n");
     h.advance_clock(Duration::from_secs(41));
@@ -411,7 +410,7 @@ fn a_block_in_jobs_reads_as_a_stub() {
 /// row and its hint row.
 #[test]
 fn the_rows_of_a_stub_carry_a_two_pixel_bar() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
 
     assert_eq!(stub_bars(&mut h), [(16, 9 * 16, 4, 32, SPECIAL)]);
@@ -421,7 +420,7 @@ fn the_rows_of_a_stub_carry_a_two_pixel_bar() {
 /// and its bar in the failed color.
 #[test]
 fn the_stub_of_a_failed_job_shows_the_result() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.inject_cmd_done(job.cmd, 101);
 
@@ -443,7 +442,7 @@ fn the_stub_of_a_failed_job_shows_the_result() {
 /// newer block has none, and its bar runs beside its one row.
 #[test]
 fn a_stub_under_a_newer_block_has_no_hint_row() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.submit_run("echo a");
 
@@ -463,7 +462,7 @@ fn a_stub_under_a_newer_block_has_no_hint_row() {
 /// Stub in place of its time, and its Stub draws no progress bar.
 #[test]
 fn a_stub_with_a_progress_reads_its_counts() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("cargo test");
     h.inject_cmd_output(
         job.cmd,
@@ -491,7 +490,7 @@ fn a_stub_with_a_progress_reads_its_counts() {
 /// its report would take both.
 #[test]
 fn the_keys_of_the_pane_pass_a_block_in_jobs() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let other = h.submit_run("sleep 31");
     let job = h.push_job("cargo test");

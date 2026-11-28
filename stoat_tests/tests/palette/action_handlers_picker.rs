@@ -2,7 +2,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::path::Path;
 use stoat::{
     action_handlers::{dispatch, picker::picker_step},
-    app::{Stoat, UpdateEffect},
+    app::UpdateEffect,
     diagnostics_picker::PickerScope,
     diff_changes::DiffChangesState,
     pane::View,
@@ -153,7 +153,7 @@ fn open_jumplist_picker_opens_modal_when_jumplist_has_entries() {
 
 #[test]
 fn jumplist_picker_enter_jumps_focused_cursor() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("alpha\nbeta\ngamma\n");
     dispatch(&mut h.stoat, &SaveSelection);
     dispatch(&mut h.stoat, &MoveDown);
@@ -171,7 +171,7 @@ fn jumplist_picker_enter_jumps_focused_cursor() {
 
 #[test]
 fn jumplist_picker_esc_closes_without_jumping() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("alpha\nbeta\n");
     dispatch(&mut h.stoat, &MoveDown);
     let before = editor::head_offsets(&mut h.stoat);
@@ -187,7 +187,7 @@ fn jumplist_picker_esc_closes_without_jumping() {
 
 #[test]
 fn jumplist_picker_ctrl_c_closes_without_jumping() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("alpha\nbeta\n");
     dispatch(&mut h.stoat, &SaveSelection);
     dispatch(&mut h.stoat, &stoat_action::OpenJumplistPicker);
@@ -198,7 +198,7 @@ fn jumplist_picker_ctrl_c_closes_without_jumping() {
 
 /// A harness over [`store_two_tours`] with the walkthrough picker open.
 fn walkthrough_picker_over_two_tours() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     store_two_tours(&mut h);
     dispatch(&mut h.stoat, &stoat_action::OpenWalkthroughPicker);
     h
@@ -246,7 +246,7 @@ fn open_walkthrough_picker_lists_the_tours_in_slug_order() {
 
 #[test]
 fn open_walkthrough_picker_with_no_tours_reports_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h.stoat, &stoat_action::OpenWalkthroughPicker);
     assert_eq!(
         (
@@ -277,7 +277,7 @@ fn enter_plays_the_picked_tour_in_walkthrough_mode() {
 #[test]
 fn the_selection_starts_after_the_playing_tour() {
     let selected_with = |slug: &str| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         store_two_tours(&mut h);
         dispatch(
             &mut h.stoat,
@@ -319,7 +319,7 @@ fn focused_view(h: &TestHarness) -> View {
 
 #[test]
 fn open_pane_finder_with_nothing_to_list_reports_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h.stoat, &stoat_action::OpenPaneFinder);
     assert_eq!(
         (
@@ -335,7 +335,7 @@ fn open_pane_finder_with_nothing_to_list_reports_it() {
 #[test]
 fn enter_on_a_run_or_terminal_row_switches_to_the_tab_that_shows_it() {
     let lands_on_its_tab = |open: &dyn Action, query: &str| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         dispatch(&mut h.stoat, open);
         let shown = focused_view(&h);
         dispatch(&mut h.stoat, &stoat_action::NewTab);
@@ -364,7 +364,7 @@ fn enter_on_a_run_or_terminal_row_switches_to_the_tab_that_shows_it() {
 #[test]
 fn enter_on_a_detached_row_focuses_and_raises_its_pane() {
     let lands_on_the_detached_pane = |open: &dyn Action, query: &str| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
         h.stoat.window_ipc_connected = true;
@@ -402,7 +402,7 @@ fn enter_on_a_detached_row_focuses_and_raises_its_pane() {
 /// A detached pane of a parked tab takes focus once its tab is back.
 #[test]
 fn enter_on_a_detached_row_of_a_parked_tab_switches_to_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.window_ipc_connected = true;
     h.resize(80, 24);
     dispatch(&mut h.stoat, &stoat_action::SplitRight);
@@ -423,7 +423,7 @@ fn enter_on_a_detached_row_of_a_parked_tab_switches_to_it() {
 /// one, rather than moving focus to a pane that shows it.
 #[test]
 fn enter_on_a_buffer_row_opens_it_in_the_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     dispatch(&mut h.stoat, &stoat_action::SplitNewRight);
     let split = h.stoat.active_workspace().panes.focus();
@@ -447,7 +447,7 @@ fn enter_on_a_buffer_row_opens_it_in_the_focused_pane() {
 /// has no language to highlight it with.
 #[test]
 fn a_terminal_row_previews_the_screen() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h.stoat, &stoat_action::Terminal);
     let View::Terminal(term_id) = focused_view(&h) else {
         panic!("the terminal action shows a shell");
@@ -466,7 +466,7 @@ fn a_terminal_row_previews_the_screen() {
 /// the run pane shows, with a blank line between blocks and no language.
 #[test]
 fn a_run_row_previews_its_blocks() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run_id = h.open_run();
     let ws = h.stoat.active_workspace_mut();
     let run = &mut ws.runs[run_id];

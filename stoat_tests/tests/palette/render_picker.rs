@@ -45,7 +45,7 @@ const PLATE_DELETED: [u8; 3] = [8, 8, 8];
 /// Every cell of the 64 by 6 buffer holds `x` before the paint.
 fn painted_header(header: &FilterHeader<'_>, nudges: bool) -> (Buffer, stoat_widgets::ApcScene) {
     let theme = plate_header_theme();
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let input = InputView::create(ws, executor, SubmitTarget::FileFinder, "ab", "insert");

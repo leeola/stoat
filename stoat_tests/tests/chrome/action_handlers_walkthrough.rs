@@ -804,7 +804,7 @@ fn a_drifted_stop_still_jumps() {
 /// calling the handler. Both stops narrate here, because the popup is what
 /// these tests watch.
 fn harness_with_tour() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
 
     let mut walkthrough = Walkthrough::new("tour".to_owned(), "Tour".to_owned(), None);
@@ -1067,7 +1067,7 @@ fn the_walkthrough_mode_holds_until_escape() {
 /// The fake host moves HEAD on a checkout without writing the tree, so the
 /// tree is seeded once at the tip, where every stop reads what it captured.
 fn commit_tour_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -1135,7 +1135,7 @@ fn store_tour(h: &TestHarness, slug: &str, stops: &[(&str, Option<&str>, Locatio
 /// whose `s1` is a diff stop over the renamed line and whose `s2` is a plain
 /// stop in `b.rs`, which the edit leaves alone.
 fn diff_tour_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stage_review_scenario("/repo", &[("a.rs", FIRST, RENAMED)]);
     h.fake_fs().insert_file("/repo/b.rs", SECOND);
 
@@ -1324,7 +1324,7 @@ fn a_step_onto_another_commit_lands_after_its_checkout() {
 #[test]
 fn a_landing_scrolls_a_distant_stop_into_view() {
     let long: String = (1..=80).map(|n| format!("fn f{n}() {{}}\n")).collect();
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[

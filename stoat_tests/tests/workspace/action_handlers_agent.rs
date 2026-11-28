@@ -1,4 +1,4 @@
-use stoat::{app::Stoat, pane::View};
+use stoat::{pane::View, test_harness::TestHarness};
 
 /// The `EDITOR` value the agent is handed, read back from `spawns`.
 ///
@@ -15,7 +15,7 @@ fn editor_command(env: &[(String, String)]) -> String {
 #[test]
 fn an_agent_ends_the_shell_it_replaces_unless_another_pane_shows_it() {
     let lives = |split: bool| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.stoat.set_agent_socket_dir("/state".into());
         stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
         let ws = h.stoat.active_workspace();
@@ -40,7 +40,7 @@ fn an_agent_ends_the_shell_it_replaces_unless_another_pane_shows_it() {
 
 #[test]
 fn agent_spawn_carries_the_session_pair() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.set_agent_socket_dir("/state".into());
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
@@ -77,7 +77,7 @@ fn agent_spawn_carries_the_session_pair() {
 // reactor. The directory is a path nothing binds.
 #[test]
 fn an_agent_spawn_serves_its_workspaces_socket() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat
         .set_agent_socket_dir("/stoat-test-never-served".into());
     h.stoat.set_serve_agent_sockets(true);
@@ -94,7 +94,7 @@ fn an_agent_spawn_serves_its_workspaces_socket() {
 
 #[test]
 fn agent_spawn_omits_the_session_pair_without_a_socket_dir() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
 
@@ -114,7 +114,7 @@ fn agent_spawn_omits_the_session_pair_without_a_socket_dir() {
 /// The agent action runs `claude` itself, with no argument.
 #[test]
 fn the_agent_action_runs_claude_with_no_argument() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
 

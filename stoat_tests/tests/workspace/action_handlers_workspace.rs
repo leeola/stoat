@@ -84,7 +84,7 @@ fn saved_session(uid: WorkspaceUid, name: &str) -> RegistryEntry {
 
 #[test]
 fn selecting_inactive_row_activates_it_with_the_metas_uid_and_spawns_a_restore() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
 
     let uid = WorkspaceUid(424242);
@@ -146,7 +146,7 @@ fn selecting_inactive_row_activates_it_with_the_metas_uid_and_spawns_a_restore()
 
 #[test]
 fn entering_a_saved_session_watches_its_root() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.fake_git().add_repo("/proj");
     harness.fake_fs().insert_file("/proj/src/a.rs", "");
     let input = picker_input(&mut harness.stoat);
@@ -171,7 +171,7 @@ fn entering_a_saved_session_watches_its_root() {
 
 #[test]
 fn cd_watches_the_new_root_once() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.fake_git().add_repo("/other");
     harness.fake_fs().insert_file("/other/lib/b.rs", "");
 
@@ -197,7 +197,7 @@ fn cd_watches_the_new_root_once() {
 #[test]
 fn cd_carries_the_saved_session_to_the_new_root() {
     let cd = |fail_new_write: bool| {
-        let mut harness = Stoat::test();
+        let mut harness = TestHarness::default();
         harness.stoat.persistence_disabled = false;
         harness.fake_fs().insert_file("/proj/a.txt", "");
         harness.fake_fs().insert_file("/other/b.txt", "");
@@ -248,7 +248,7 @@ fn cd_carries_the_saved_session_to_the_new_root() {
 /// `:cd`, since a picker restore into it reads that file until it lands.
 #[test]
 fn cd_in_a_fresh_workspace_leaves_the_session_file() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.persistence_disabled = false;
     harness.fake_fs().insert_file("/other/b.txt", "");
     harness.stoat.active_workspace_mut().git_root = PathBuf::from("/proj");
@@ -272,7 +272,7 @@ fn watch_counts(harness: &TestHarness, dirs: [&str; 2]) -> [usize; 2] {
 /// against the real state directory.
 #[test]
 fn deleting_an_inactive_row_removes_its_state_and_meta_files() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let state_path = PathBuf::from("/state/hash/1.ron");
     let meta_path = registry::meta_path_for(&state_path);
@@ -329,7 +329,7 @@ fn deleting_an_inactive_row_removes_its_state_and_meta_files() {
 /// stay.
 #[test]
 fn deleting_a_parent_deletes_its_saved_sub_sessions() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let sessions: Vec<RegistryEntry> = [
         (1, "proj", None),
@@ -378,7 +378,7 @@ fn deleting_a_parent_deletes_its_saved_sub_sessions() {
 
 #[test]
 fn deleting_a_parent_whose_sub_session_is_active_is_refused() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     harness.stoat.active_workspace_mut().parent = Some(WorkspaceUid(424242));
     let state_path = PathBuf::from("/state/hash/1.ron");
@@ -412,7 +412,7 @@ fn deleting_a_parent_whose_sub_session_is_active_is_refused() {
 
 #[test]
 fn deleting_the_active_row_is_refused() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let stoat = &mut harness.stoat;
 
@@ -438,7 +438,7 @@ fn deleting_the_active_row_is_refused() {
 
 #[test]
 fn deleting_an_open_background_row_removes_the_workspace() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let stoat = &mut harness.stoat;
 
@@ -515,7 +515,7 @@ fn selected_row(stoat: &Stoat) -> (Option<WorkspaceId>, WorkspaceStatus, Option<
 
 #[test]
 fn closing_an_open_background_row_saves_it_and_lists_it_inactive() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let (launch, path) = picker_over_an_edited_launch(&mut harness);
     let files = [registry::meta_path_for(&path), path.clone()];
     // The switch to the new workspace saved the launch one. Without its
@@ -554,7 +554,7 @@ fn closing_an_open_background_row_saves_it_and_lists_it_inactive() {
 
 #[test]
 fn closing_a_row_whose_save_fails_keeps_its_session_open() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let (launch, path) = picker_over_an_edited_launch(&mut harness);
     harness
         .fake_fs()
@@ -580,7 +580,7 @@ fn closing_a_row_whose_save_fails_keeps_its_session_open() {
 
 #[test]
 fn closing_a_background_row_with_no_save_path_drops_its_row() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let stoat = &mut harness.stoat;
     let second = {
@@ -617,7 +617,7 @@ fn closing_a_background_row_with_no_save_path_drops_its_row() {
 
 #[test]
 fn closing_the_active_row_is_refused() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let stoat = &mut harness.stoat;
     let input = picker_input(stoat);
@@ -643,7 +643,7 @@ fn closing_the_active_row_is_refused() {
 
 #[test]
 fn closing_a_saved_row_is_refused() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
     open_workspace_picker_over(stoat, vec![saved_session(WorkspaceUid(424242), "proj")]);
 
@@ -670,7 +670,7 @@ fn closing_a_saved_row_is_refused() {
 
 #[test]
 fn renaming_an_open_background_row_sets_its_name() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let stoat = &mut harness.stoat;
     let second = {
@@ -720,7 +720,7 @@ fn renaming_an_open_background_row_sets_its_name() {
 /// not enough. The rewrite keeps the session in its family.
 #[test]
 fn renaming_a_saved_row_rewrites_its_state_and_meta() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let state_path = PathBuf::from("/state/hash/1.ron");
     {
         let stoat = &harness.stoat;
@@ -778,7 +778,7 @@ fn renaming_a_saved_row_rewrites_its_state_and_meta() {
 
 #[test]
 fn enter_on_an_empty_rename_keeps_the_name() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
     let input = picker_input(stoat);
     stoat.workspace_picker = Some(WorkspacePicker::new(
@@ -806,7 +806,7 @@ fn enter_on_an_empty_rename_keeps_the_name() {
 
 #[test]
 fn escape_during_a_rename_restores_the_query() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
     let input = picker_input(stoat);
     stoat.workspace_picker = Some(WorkspacePicker::new(
@@ -838,7 +838,7 @@ fn escape_during_a_rename_restores_the_query() {
 #[test]
 fn closing_or_deleting_an_open_workspace_retires_its_saves() {
     let writes_after = |delete: bool| {
-        let mut harness = Stoat::test();
+        let mut harness = TestHarness::default();
         let stoat = &mut harness.stoat;
         let first = stoat.active_workspace;
         let second = {
@@ -893,7 +893,7 @@ fn gate_lands_a_write(gate: &SaveGate, stoat: &Stoat) -> bool {
 #[test]
 fn closing_or_deleting_an_open_workspace_removes_its_session_files() {
     let files_left = |delete: bool| {
-        let mut harness = Stoat::test();
+        let mut harness = TestHarness::default();
         harness.stoat.persistence_disabled = false;
         let stoat = &mut harness.stoat;
         let first = stoat.active_workspace;
@@ -954,7 +954,7 @@ fn closing_or_deleting_an_open_workspace_ends_its_sessions() {
     }
 
     let released_after = |remove: fn(&mut Stoat) -> UpdateEffect| {
-        let mut harness = Stoat::test();
+        let mut harness = TestHarness::default();
         harness.allow_host_swap();
         harness
             .stoat
@@ -1012,7 +1012,7 @@ fn install_fake_session(harness: &mut TestHarness) -> Arc<FakeTerminalSession> {
 /// server. A shell that exited leaves the workspace untouched but served.
 #[test]
 fn dropping_an_untouched_launch_workspace_stops_its_hook_server() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
     stoat.set_agent_socket_dir("/stoat-test-never-served".into());
     stoat.set_serve_agent_sockets(true);
@@ -1034,7 +1034,7 @@ fn dropping_an_untouched_launch_workspace_stops_its_hook_server() {
 /// when told, so it advances before each step.
 #[test]
 fn a_session_entered_again_ranks_by_that_entry() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let first = harness.stoat.active_workspace;
     for _ in 0..2 {
         harness.advance_clock(Duration::from_secs(1));
@@ -1066,7 +1066,7 @@ fn a_session_entered_again_ranks_by_that_entry() {
 /// own uid.
 #[test]
 fn a_workspace_created_in_a_session_joins_its_family() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let root = harness.stoat.active_workspace().uid;
 
     let mut parents = Vec::new();
@@ -1083,7 +1083,7 @@ fn a_workspace_created_in_a_session_joins_its_family() {
 /// saved one.
 #[test]
 fn shift_tab_in_the_picker_narrows_to_the_family() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "root".to_string();
     harness.advance_clock(Duration::from_secs(1));
     harness.type_action("NewWorkspace()");
@@ -1121,7 +1121,7 @@ fn shift_tab_in_the_picker_narrows_to_the_family() {
 
 #[test]
 fn a_fresh_active_workspace_gets_no_row() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let stoat = &mut harness.stoat;
 
@@ -1145,7 +1145,7 @@ fn a_fresh_active_workspace_gets_no_row() {
 
 #[test]
 fn a_touched_active_workspace_keeps_its_row() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     harness.edit_focused(0..0, "x");
     let stoat = &mut harness.stoat;
@@ -1163,7 +1163,7 @@ fn a_touched_active_workspace_keeps_its_row() {
 /// lone-row guard keeps the active row and the uid check goes untested.
 #[test]
 fn a_fresh_workspace_under_a_saved_uid_keeps_its_row() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     let stoat = &mut harness.stoat;
     let uid = stoat.active_workspace().uid;
@@ -1185,7 +1185,7 @@ fn a_fresh_workspace_under_a_saved_uid_keeps_its_row() {
 
 #[test]
 fn entering_a_session_from_a_fresh_launch_drops_the_launch_workspace() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
 
     open_workspace_picker_over(stoat, vec![saved_session(WorkspaceUid(424242), "proj")]);
@@ -1205,7 +1205,7 @@ fn entering_a_session_from_a_fresh_launch_drops_the_launch_workspace() {
 
 #[test]
 fn entering_a_session_from_a_touched_launch_keeps_the_launch_workspace() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.edit_focused(0..0, "x");
     let stoat = &mut harness.stoat;
 
@@ -1228,7 +1228,7 @@ fn entering_a_session_from_a_touched_launch_keeps_the_launch_workspace() {
 /// content it took while the picker was up makes it worth keeping.
 #[test]
 fn entering_a_session_keeps_a_launch_workspace_edited_behind_the_picker() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     open_workspace_picker_over(
         &mut harness.stoat,
         vec![saved_session(WorkspaceUid(424242), "proj")],
@@ -1248,7 +1248,7 @@ fn entering_a_session_keeps_a_launch_workspace_edited_behind_the_picker() {
 
 #[test]
 fn entering_a_session_keeps_a_fresh_workspace_whose_restore_is_in_flight() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
     let uid = stoat.active_workspace().uid;
 
@@ -1275,7 +1275,7 @@ fn entering_a_session_keeps_a_fresh_workspace_whose_restore_is_in_flight() {
 
 #[test]
 fn switching_from_a_fresh_launch_to_an_open_workspace_drops_the_launch_workspace() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let other = harness.create_workspace();
     let stoat = &mut harness.stoat;
 
@@ -1291,7 +1291,7 @@ fn switching_from_a_fresh_launch_to_an_open_workspace_drops_the_launch_workspace
 
 #[test]
 fn enter_on_a_query_with_no_row_creates_a_session_named_by_it() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     harness.stoat.active_workspace_mut().git_root = PathBuf::from("/proj");
     let before = harness.stoat.workspaces.len();
@@ -1327,7 +1327,7 @@ fn enter_on_a_query_with_no_row_creates_a_session_named_by_it() {
 /// from reading as a fresh launch, which leaves with the create.
 #[test]
 fn alt_enter_on_a_query_creates_a_sub_session_of_the_family() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().name = "alpha".to_string();
     harness.edit_focused(0..0, "x");
     let root = harness.stoat.active_workspace().uid;
@@ -1360,7 +1360,7 @@ fn alt_enter_on_a_query_creates_a_sub_session_of_the_family() {
 /// An empty query gives Alt-Enter no name, so the picker stays open.
 #[test]
 fn alt_enter_on_an_empty_query_keeps_the_picker_open() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let before = harness.stoat.workspaces.len();
 
     harness.type_action("SwitchWorkspace()");
@@ -1380,7 +1380,7 @@ fn alt_enter_on_an_empty_query_keeps_the_picker_open() {
 /// alone and the rename goes on.
 #[test]
 fn alt_enter_during_a_rename_creates_nothing() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
     let input = picker_input(stoat);
     stoat.workspace_picker = Some(WorkspacePicker::new(
@@ -1413,7 +1413,7 @@ fn alt_enter_during_a_rename_creates_nothing() {
 /// names a parent that no row shows. So the create makes a root session.
 #[test]
 fn alt_enter_from_a_fresh_launch_creates_a_root_session() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let launch = harness.stoat.active_workspace;
     open_workspace_picker_over(
         &mut harness.stoat,
@@ -1440,7 +1440,7 @@ fn alt_enter_from_a_fresh_launch_creates_a_root_session() {
 /// and the bare Enter has nothing to create from.
 #[test]
 fn enter_on_an_empty_query_with_no_row_only_closes() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.type_action("NewWorkspace()");
     harness.type_action("SwitchWorkspace()");
     harness.type_keys("delete");
@@ -1475,7 +1475,7 @@ fn enter_on_an_empty_query_with_no_row_only_closes() {
 
 #[test]
 fn creating_a_session_from_a_fresh_launch_drops_the_launch_workspace() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let launch = harness.stoat.active_workspace;
     open_workspace_picker_over(
         &mut harness.stoat,
@@ -1500,7 +1500,7 @@ fn creating_a_session_from_a_fresh_launch_drops_the_launch_workspace() {
 /// whose row the picker omitted is still the one that leaves.
 #[test]
 fn entering_a_session_drops_the_omitted_workspace_and_not_the_one_active_at_select() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     let launch = harness.stoat.active_workspace;
     let other = harness.create_workspace();
 
@@ -1533,7 +1533,7 @@ fn entering_a_session_drops_the_omitted_workspace_and_not_the_one_active_at_sele
 /// call below is the tree walk, and the bundle it wrote extracts whole.
 #[test]
 fn a_dump_reads_the_tree_on_the_blocking_pool() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().git_root = PathBuf::from("/ws");
     harness.fake_fs().insert_file("/ws/a.rs", "alpha");
     let before = harness.blocking_calls();

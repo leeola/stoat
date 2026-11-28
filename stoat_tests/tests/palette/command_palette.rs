@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 use stoat::{
-    app::{Stoat, UpdateEffect},
+    app::UpdateEffect,
     badge::BadgeSource,
     buffer_registry::AutoReloadMode,
     cli_spec::{CARGO_HELP, RG_HELP},
@@ -46,7 +46,7 @@ fn seed_palette_workspace(h: &mut TestHarness, files: &[(&str, &str)]) -> PathBu
 /// A harness rooted in an empty fake repository at `/repo`, so the
 /// palette's Active scope offers the git commands.
 fn repo_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_git().add_repo("/repo");
     h.stoat.active_workspace_mut().git_root = "/repo".into();
     h
@@ -55,7 +55,7 @@ fn repo_harness() -> TestHarness {
 /// A harness rooted in `/repo`, with HEAD on `main` at the second of two
 /// commits and `feature` at the first.
 fn branch_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -104,7 +104,7 @@ fn arg_picker(h: &TestHarness) -> &ArgPicker {
 /// A harness over `a.rs` and `b.rs` in a fake repository in which `b.rs`
 /// is modified.
 fn modified_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("a.rs", "v1\n"), ("b.rs", "v1\n")]);
     h.fake_git()
         .add_repo(&root)
@@ -151,7 +151,7 @@ fn arg_header(h: &mut TestHarness) -> String {
 /// row names the palette.
 #[test]
 fn the_palette_header_reads_the_cwd_the_prompt_glyph_and_the_count() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.home = Some(PathBuf::from("/home/u"));
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/home/u/code/stoat");
     h.type_text(":");
@@ -184,7 +184,7 @@ fn the_palette_header_reads_the_cwd_the_prompt_glyph_and_the_count() {
 /// list of the internal actions.
 #[test]
 fn enter_on_the_action_row_opens_the_action_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":action");
     h.type_keys("enter");
 
@@ -201,7 +201,7 @@ fn enter_on_the_action_row_opens_the_action_list() {
 #[test]
 fn tab_completes_an_internal_action_under_the_action_token() {
     let completed = |text: &str| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.type_text(text);
         let _ = h.snapshot();
         h.type_keys("tab");
@@ -217,7 +217,7 @@ fn tab_completes_an_internal_action_under_the_action_token() {
 /// recalled line runs again at the root.
 #[test]
 fn a_command_records_its_alias_or_its_command_name() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":pwd");
     h.type_keys("enter");
 
@@ -242,7 +242,7 @@ fn a_command_records_its_alias_or_its_command_name() {
 /// the entry of that argument.
 #[test]
 fn a_typed_user_command_name_enters_argument_entry() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(GREET);
     h.type_text(":greet");
     h.type_keys("enter");
@@ -454,7 +454,7 @@ fn the_scope_hint_names_config_while_the_set_holds_a_command() {
 /// where a typed bare name opens the entry of its tail.
 #[test]
 fn enter_in_history_runs_a_recalled_bare_wrap_command() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat
         .reload_user_config(r#"command st = cli("git status");"#);
     h.stoat.active_workspace_mut().palette_history =
@@ -477,7 +477,7 @@ const RG: &str = r#"command rg = cli("rg");"#;
 /// palette loads it no more.
 #[test]
 fn the_spec_loads_when_argument_entry_opens_and_once() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(RG);
     type_settled(&mut h, ":");
     let at_root = shell_lines(&h);
@@ -495,7 +495,7 @@ fn the_spec_loads_when_argument_entry_opens_and_once() {
 
 #[test]
 fn a_config_reload_drops_the_loaded_specs() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(RG);
     type_settled(&mut h, ":rg ");
     let loaded = matches!(h.stoat.cli_specs.get("rg"), Some(CliSpecState::Ready(_)));
@@ -734,7 +734,7 @@ const SHOW: &str =
 /// A harness over `src/main.rs` and `README.md` in the palette workspace,
 /// with the user config `source` loaded.
 fn file_harness(source: &str) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("src/main.rs", ""), ("README.md", "")]);
     h.stoat.reload_user_config(source);
     h
@@ -874,7 +874,7 @@ fn tab_completes_the_selected_file_into_the_argument() {
 /// text yet, after the argument typed before it.
 #[test]
 fn enter_on_an_empty_file_argument_takes_the_selected_row() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("src/main.rs", "")]);
     h.stoat.reload_user_config(NOTE);
     type_settled(&mut h, ":note urgent ");
@@ -898,7 +898,7 @@ fn arg_ghost(h: &mut TestHarness) -> Option<String> {
 /// from the palette's cache.
 #[test]
 fn the_ghost_text_shows_the_default_of_an_empty_argument() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[("a1b2c3d4", "fix the parser", &[("a.rs", "1\n")])],
@@ -944,7 +944,7 @@ fn the_ghost_text_shows_the_default_of_an_empty_argument() {
 /// not the palette's own input, which takes the keys.
 #[test]
 fn a_file_ghost_reads_the_pane_under_the_palette() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = "/repo".into();
     h.fake_fs().insert_file("/repo/src/a.rs", "one\n");
     h.open_file(Path::new("/repo/src/a.rs"));
@@ -1671,7 +1671,7 @@ fn the_key_line_names_run_for_an_action_step() {
 /// the palette's History names the line's age.
 #[test]
 fn a_submitted_line_records_the_clock() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":pwd");
     h.type_keys("enter");
 
@@ -1687,7 +1687,7 @@ fn a_submitted_line_records_the_clock() {
 /// on show out of those the scope offers.
 #[test]
 fn the_header_counts_the_commands_and_the_actions() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let mut header = |text: &str| {
         h.type_text(text);
         let _ = h.snapshot();
@@ -1724,7 +1724,7 @@ fn the_header_counts_the_commands_and_the_actions() {
 /// the count of the rows for the layouts of the body.
 #[test]
 fn a_long_palette_line_wraps_the_header() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(&format!(":run {} {}", "x".repeat(30), "y".repeat(50)));
     let _ = h.snapshot();
 
@@ -1784,7 +1784,7 @@ fn pasted_frames(h: &mut TestHarness, text: &str) -> (u16, Buffer, Buffer) {
 /// next one does.
 #[test]
 fn a_pasted_argument_lays_its_list_under_the_wrap_at_once() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("a.rs", "x\n"), ("ab.rs", "x\n")]);
     h.type_text(":o a");
     h.settle();
@@ -1798,7 +1798,7 @@ fn a_pasted_argument_lays_its_list_under_the_wrap_at_once() {
 /// next one does.
 #[test]
 fn a_pasted_query_lays_its_list_under_the_wrap_at_once() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":");
     h.settle();
 
@@ -1811,7 +1811,7 @@ fn a_pasted_query_lays_its_list_under_the_wrap_at_once() {
 /// user typed.
 #[test]
 fn an_alias_draws_bold_with_its_ghost_and_leaves_the_buffer_alone() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":o");
     let _ = h.snapshot();
 
@@ -1845,7 +1845,7 @@ fn an_alias_draws_bold_with_its_ghost_and_leaves_the_buffer_alone() {
 /// held.
 #[test]
 fn tab_completes_the_command_past_its_ghost() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":o");
     let _ = h.snapshot();
     h.type_keys("tab");
@@ -1857,7 +1857,7 @@ fn tab_completes_the_command_past_its_ghost() {
 /// every command in the registry ships with stoat.
 #[test]
 fn the_root_list_tags_each_command_built_in() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":");
     let _ = h.snapshot();
 
@@ -1974,7 +1974,7 @@ fn the_git_group_lists_its_commands_only_inside_a_repository() {
 
     assert_eq!(
         [
-            listed(Stoat::test()),
+            listed(TestHarness::default()),
             listed(repo_harness()),
             listed(merging)
         ],
@@ -1988,7 +1988,7 @@ fn the_git_group_lists_its_commands_only_inside_a_repository() {
 
 #[test]
 fn palette_refilter_skips_when_key_unchanged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":quit");
     h.snapshot();
 
@@ -2016,7 +2016,7 @@ fn palette_refilter_skips_when_key_unchanged() {
 
 #[test]
 fn a_focused_changes_view_reads_as_open() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let before = Availability::from_stoat(&h.stoat).diff_changes_open;
     h.cover_with_diff_changes(false);
     assert_eq!(
@@ -2027,7 +2027,7 @@ fn a_focused_changes_view_reads_as_open() {
 
 #[test]
 fn command_palette_opens_file_end_to_end() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = h.write_file("palette_target.txt", "loaded via palette");
     let path_str = path.to_str().expect("utf8 path");
 
@@ -2044,7 +2044,7 @@ fn command_palette_opens_file_end_to_end() {
 
 #[test]
 fn palette_generation_gates_on_filter_change() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":");
     h.snapshot();
     let g1 = h
@@ -2078,7 +2078,7 @@ fn palette_generation_gates_on_filter_change() {
 
 #[test]
 fn command_palette_escape_cancels() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":Open");
     h.type_keys("escape");
     let frame = h.snapshot();
@@ -2087,7 +2087,7 @@ fn command_palette_escape_cancels() {
 
 #[test]
 fn command_palette_filter_narrows_on_typing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":quit");
     h.type_keys("enter");
     let frame = h.snapshot();
@@ -2096,7 +2096,7 @@ fn command_palette_filter_narrows_on_typing() {
 
 #[test]
 fn command_palette_ctrl_n_then_enter_dispatches_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":action focus");
     h.type_keys("ctrl-n enter");
     assert!(h.stoat.command_palette.is_none());
@@ -2104,7 +2104,7 @@ fn command_palette_ctrl_n_then_enter_dispatches_selection() {
 
 #[test]
 fn palette_ctrl_up_recalls_and_reexecutes_a_recorded_command() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/hist");
     let sub = root.join("sub");
     h.fake_fs().insert_dir(&sub);
@@ -2126,7 +2126,7 @@ fn palette_ctrl_up_recalls_and_reexecutes_a_recorded_command() {
 
 #[test]
 fn palette_needle_recalls_the_matching_history_entry() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/hist");
     let sub = root.join("sub");
     h.fake_fs().insert_dir(&sub);
@@ -2145,7 +2145,7 @@ fn palette_needle_recalls_the_matching_history_entry() {
 
 #[test]
 fn typing_after_a_recall_recaptures_the_needle() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["cd /alpha".to_string(), "cd /beta".to_string()]);
 
@@ -2169,7 +2169,7 @@ fn typing_after_a_recall_recaptures_the_needle() {
 
 #[test]
 fn palette_ctrl_keys_move_the_list_not_history() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["w".to_string()]);
 
@@ -2197,7 +2197,7 @@ fn palette_ctrl_keys_move_the_list_not_history() {
 
 #[test]
 fn palette_arrows_move_the_list_and_up_on_the_first_row_recalls_history() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["w".to_string()]);
 
@@ -2224,7 +2224,7 @@ fn palette_arrows_move_the_list_and_up_on_the_first_row_recalls_history() {
 
 #[test]
 fn palette_ctrl_arrows_recall_history_not_the_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["w".to_string()]);
 
@@ -2245,7 +2245,7 @@ fn palette_ctrl_arrows_recall_history_not_the_list() {
 
 #[test]
 fn a_fuzzy_list_submit_records_the_entry_head() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":action focus");
     h.type_keys("ctrl-n enter");
 
@@ -2271,7 +2271,7 @@ fn a_fuzzy_list_submit_records_the_entry_head() {
 
 #[test]
 fn palette_cd_sets_git_root() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/cd-test");
     let sub = root.join("sub");
     h.fake_fs().insert_dir(&sub);
@@ -2296,7 +2296,7 @@ fn palette_cd_sets_git_root() {
 
 #[test]
 fn palette_cd_nonexistent_leaves_root() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/cd-test");
     h.fake_fs().insert_dir(&root);
     h.stoat.active_workspace_mut().git_root = root.clone();
@@ -2320,7 +2320,7 @@ fn palette_cd_nonexistent_leaves_root() {
 
 #[test]
 fn palette_cd_expands_tilde() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_env().set("HOME", "/home/tester");
     h.fake_fs().insert_dir("/home/tester/proj");
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/elsewhere");
@@ -2355,7 +2355,7 @@ fn browse_dir_rows(h: &TestHarness) -> Vec<String> {
 
 #[test]
 fn dir_arg_browses_home() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs().insert_files([
@@ -2381,7 +2381,7 @@ fn dir_arg_browses_home() {
 
 #[test]
 fn dir_arg_relative_slash_browses_workspace_child() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(
         &mut h,
         &[("wsdir/sub/f.rs", ""), ("wsdir/deep/nested/f.rs", "")],
@@ -2407,7 +2407,7 @@ fn dir_arg_relative_slash_browses_workspace_child() {
 
 #[test]
 fn dir_arg_relative_backspace_to_bare_tail_leaves_browse() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/sub/f.rs", "")]);
 
     h.type_text(":cd wsdir/");
@@ -2432,7 +2432,7 @@ fn dir_arg_relative_backspace_to_bare_tail_leaves_browse() {
 
 #[test]
 fn dir_arg_relative_enter_sets_git_root_to_child() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("wsdir/sub/f.rs", "")]);
 
     h.type_text(":cd wsdir/sub");
@@ -2452,7 +2452,7 @@ fn dir_arg_relative_enter_sets_git_root_to_child() {
 
 #[test]
 fn dir_arg_relative_nonexistent_shows_empty_and_enter_leaves_root() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
 
     h.type_text(":cd zz/");
@@ -2511,7 +2511,7 @@ fn palette_place(h: &TestHarness) -> (usize, String) {
 
 #[test]
 fn tab_completes_browse_path() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs()
@@ -2567,7 +2567,7 @@ fn tab_completes_browse_path() {
 
 #[test]
 fn tab_completes_workspace_dir() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     h.fake_fs().insert_dir(root.join("wsdir/kid"));
 
@@ -2606,7 +2606,7 @@ fn tab_completes_workspace_dir() {
 /// one value and Tab completes it in one piece.
 #[test]
 fn a_lone_parameter_takes_its_tail_spaces_and_all() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("my notes.md", ""), ("other.md", "")]);
 
     h.type_text(":o my no");
@@ -2628,7 +2628,7 @@ fn a_lone_parameter_takes_its_tail_spaces_and_all() {
 
 #[test]
 fn tab_then_enter_opens_the_completed_dir() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs()
@@ -2658,7 +2658,7 @@ fn tab_then_enter_opens_the_completed_dir() {
 
 #[test]
 fn tab_with_empty_list_leaves_input_unchanged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
 
     h.type_text(":cd zz/");
@@ -2683,7 +2683,7 @@ fn tab_with_empty_list_leaves_input_unchanged() {
 
 #[test]
 fn tab_completes_the_selected_command() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
 
     h.type_text(":set-cw");
@@ -2745,7 +2745,7 @@ fn git_branch_opens_the_checkout_over_the_branches() {
 /// work inline, so the structure is the thing to pin.
 #[test]
 fn an_argument_list_ranks_off_the_input_thread() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/alpha.rs", ""), ("wsdir/beta.rs", "")]);
 
     h.type_text(":OpenFile wsdir/al");
@@ -2801,7 +2801,7 @@ fn file_the_finder_cache(h: &mut TestHarness) {
 
 #[test]
 fn a_file_argument_lists_the_finders_cached_paths_without_a_walk() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("wsdir/alpha.rs", ""), ("wsdir/beta.rs", "")]);
     file_the_finder_cache(&mut h);
     let walks = root_listings(&h, &root);
@@ -2825,7 +2825,7 @@ fn a_file_argument_lists_the_finders_cached_paths_without_a_walk() {
 
 #[test]
 fn a_directory_argument_derives_from_the_cached_paths() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(
         &mut h,
         &[("top.rs", ""), ("src/main.rs", ""), ("docs/readme.md", "")],
@@ -2853,7 +2853,7 @@ fn a_directory_argument_derives_from_the_cached_paths() {
 
 #[test]
 fn a_stale_cache_still_walks_for_an_argument() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("wsdir/alpha.rs", ""), ("wsdir/beta.rs", "")]);
     file_the_finder_cache(&mut h);
     let walks = root_listings(&h, &root);
@@ -2871,7 +2871,7 @@ fn a_stale_cache_still_walks_for_an_argument() {
 
 #[test]
 fn tab_completes_file_arg() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/alpha.rs", ""), ("wsdir/beta.rs", "")]);
 
     h.type_text(":OpenFile wsdir/al");
@@ -2891,7 +2891,7 @@ fn tab_completes_file_arg() {
 
 #[test]
 fn tab_completes_theme_arg() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
 
     h.type_text(":SetTheme gruv");
@@ -2918,7 +2918,7 @@ fn tab_tail(h: &mut TestHarness) -> Option<String> {
 
 #[test]
 fn repeated_tab_cycles_values_and_wraps() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":auto-reload ");
     let _ = h.snapshot();
 
@@ -2928,7 +2928,7 @@ fn repeated_tab_cycles_values_and_wraps() {
 
 #[test]
 fn repeated_tab_cycles_only_matched_values() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":auto-reload f");
     let _ = h.snapshot();
 
@@ -2942,7 +2942,7 @@ fn repeated_tab_cycles_only_matched_values() {
 
 #[test]
 fn editing_between_tabs_restarts_the_cycle() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":auto-reload ");
     let _ = h.snapshot();
     assert_eq!(tab_tail(&mut h).as_deref(), Some("follow"));
@@ -2958,7 +2958,7 @@ fn editing_between_tabs_restarts_the_cycle() {
 
 #[test]
 fn repeated_tab_cycles_file_candidates() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/alpha.rs", ""), ("wsdir/beta.rs", "")]);
     h.type_text(":OpenFile wsdir/");
     let _ = h.snapshot();
@@ -2975,7 +2975,7 @@ fn repeated_tab_cycles_file_candidates() {
 
 #[test]
 fn snapshot_palette_cd_browse_rows() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs().insert_files([
@@ -2993,7 +2993,7 @@ fn snapshot_palette_cd_browse_rows() {
 
 #[test]
 fn dir_arg_browse_reroots_on_deeper_segment() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs()
@@ -3021,7 +3021,7 @@ fn dir_arg_browse_reroots_on_deeper_segment() {
 
 #[test]
 fn dir_arg_browse_enter_sets_git_root() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs()
@@ -3045,7 +3045,7 @@ fn dir_arg_browse_enter_sets_git_root() {
 
 #[test]
 fn dir_arg_browse_backspace_restores_workspace_dirs() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
 
     h.type_text(":cd /");
@@ -3073,7 +3073,7 @@ fn dir_arg_browse_backspace_restores_workspace_dirs() {
 
 #[test]
 fn dir_arg_picker_lists_workspace_dirs() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(
         &mut h,
         &[("top.rs", ""), ("src/main.rs", ""), ("docs/readme.md", "")],
@@ -3089,7 +3089,7 @@ fn dir_arg_picker_lists_workspace_dirs() {
 
 #[test]
 fn set_theme_arg_picker_lists_themes_and_switches() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cfg, errors) = stoat_config::parse("theme probe { ui.text.fg = \"#abcdef\"; }");
     assert!(errors.is_empty(), "seed theme parses");
     for block in cfg.expect("parsed config").themes {
@@ -3132,7 +3132,7 @@ fn set_theme_arg_picker_lists_themes_and_switches() {
 
 #[test]
 fn theme_alias_reaches_set_theme() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cfg, errors) = stoat_config::parse("theme probe { ui.text.fg = \"#abcdef\"; }");
     assert!(errors.is_empty(), "seed theme parses");
     for block in cfg.expect("parsed config").themes {
@@ -3167,7 +3167,7 @@ fn theme_alias_reaches_set_theme() {
 
 #[test]
 fn dir_arg_picker_narrows_on_typing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("src/main.rs", ""), ("docs/readme.md", "")]);
     h.type_text(":cd ");
     h.snapshot();
@@ -3183,7 +3183,7 @@ fn dir_arg_picker_narrows_on_typing() {
 
 #[test]
 fn dir_arg_submit_sets_git_root() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("src/main.rs", "")]);
     h.type_text(":cd src");
     h.snapshot();
@@ -3203,7 +3203,7 @@ fn replace_palette_input(h: &mut TestHarness, text: &str) {
 
 #[test]
 fn arg_picker_follows_edited_command() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(
         &mut h,
         &[("top.rs", ""), ("src/main.rs", ""), ("docs/readme.md", "")],
@@ -3235,7 +3235,7 @@ fn arg_picker_follows_edited_command() {
 
 #[test]
 fn arg_submit_after_flip_to_cd_sets_dir_not_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("src/main.rs", "")]);
     h.type_text(":o ");
     h.snapshot();
@@ -3266,7 +3266,7 @@ fn palette_dispatch_name(h: &mut TestHarness, typed: &str) -> Option<&'static st
 
 /// A harness whose workspace stores two walkthroughs, neither playing.
 fn harness_with_walkthroughs() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/repo");
     h.stoat.active_workspace_mut().git_root = root.clone();
 
@@ -3334,7 +3334,7 @@ fn one_stop_walkthrough() -> stoat::walkthrough::Walkthrough {
 
 /// A harness with a walkthrough playing and no review walk.
 fn playing_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().walkthrough =
         stoat::walkthrough::run::WalkthroughRun::new(one_stop_walkthrough(), 0);
     h
@@ -3342,7 +3342,7 @@ fn playing_harness() -> TestHarness {
 
 /// A harness sitting mid-walk over a two-commit `/repo`.
 fn walking_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -3423,7 +3423,7 @@ fn a_review_walk_keeps_the_tokens_from_a_walkthrough() {
 #[test]
 fn conditional_tokens_reach_no_walk_action_outside_their_context() {
     for token in ["next", "prev", "done"] {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let dispatched = palette_dispatch_name(&mut h, &format!(":{token}"));
         assert!(
             !matches!(
@@ -3456,19 +3456,19 @@ fn a_conditional_token_is_recorded_as_its_command() {
 
 #[test]
 fn palette_alias_w_dispatches_save_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     assert_eq!(palette_dispatch_name(&mut h, ":w"), Some("SaveBuffer"));
 }
 
 #[test]
 fn palette_alias_write_dispatches_save_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     assert_eq!(palette_dispatch_name(&mut h, ":write"), Some("SaveBuffer"));
 }
 
 #[test]
 fn palette_alias_w_bang_dispatches_force_save_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     assert_eq!(
         palette_dispatch_name(&mut h, ":w!"),
         Some("ForceSaveBuffer"),
@@ -3477,7 +3477,7 @@ fn palette_alias_w_bang_dispatches_force_save_buffer() {
 
 #[test]
 fn palette_optional_param_command_dispatches_bare() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     assert_eq!(
         palette_dispatch_name(&mut h, ":config"),
         Some("OpenConfig"),
@@ -3487,7 +3487,7 @@ fn palette_optional_param_command_dispatches_bare() {
 
 #[test]
 fn palette_optional_param_command_dispatches_with_its_arg() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":config stoatty");
     let mut palette = h.stoat.command_palette.take().expect("palette open");
     let ws = h.stoat.active_workspace_mut();
@@ -3502,7 +3502,7 @@ fn palette_optional_param_command_dispatches_with_its_arg() {
 
 #[test]
 fn palette_tab_alias_dispatches_goto_tab_with_its_number() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":tab 2");
     let mut palette = h.stoat.command_palette.take().expect("palette open");
     let ws = h.stoat.active_workspace_mut();
@@ -3517,7 +3517,7 @@ fn palette_tab_alias_dispatches_goto_tab_with_its_number() {
 
 #[test]
 fn palette_partial_text_dispatches_fuzzy_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":qui");
     let mut palette = h.stoat.command_palette.take().expect("palette open");
     let expected = entry_of(&palette.filtered[palette.selected]).def.name();
@@ -3530,7 +3530,7 @@ fn palette_partial_text_dispatches_fuzzy_selection() {
 
 #[test]
 fn palette_arrowed_selection_wins_over_alias() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":w");
     let mut palette = h.stoat.command_palette.take().expect("palette open");
     assert!(
@@ -3552,7 +3552,7 @@ fn palette_arrowed_selection_wins_over_alias() {
 
 #[test]
 fn palette_param_alias_expands_to_the_command_name() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":o");
     let mut palette = h.stoat.command_palette.take().expect("palette open");
     let ws = h.stoat.active_workspace_mut();
@@ -3589,7 +3589,7 @@ fn snapshot_command_palette_free_arg() {
 
 #[test]
 fn free_arg_submit_dispatches() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     assert_eq!(
         palette_dispatch_name(&mut h, ":action rename-workspace newname"),
         Some("RenameWorkspace"),
@@ -3598,7 +3598,7 @@ fn free_arg_submit_dispatches() {
 
 #[test]
 fn palette_w_bang_routes_to_force_save_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/palette-force");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"original\n");
@@ -3637,7 +3637,7 @@ fn palette_w_bang_routes_to_force_save_buffer() {
 
 #[test]
 fn palette_reload_bang_routes_to_force_reload_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/palette-reload");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"disk\n");
@@ -3676,14 +3676,14 @@ fn palette_reload_bang_routes_to_force_reload_buffer() {
 
 #[test]
 fn snapshot_command_palette_filter_empty() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":");
     h.assert_snapshot("command_palette_filter_empty");
 }
 
 #[test]
 fn snapshot_command_palette_scope_all_after_backtab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":");
     h.type_keys("backtab");
     h.assert_snapshot("command_palette_scope_all_after_backtab");
@@ -3691,7 +3691,7 @@ fn snapshot_command_palette_scope_all_after_backtab() {
 
 #[test]
 fn backtab_toggles_scope_to_all_and_back() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":");
     assert_eq!(
         h.stoat.command_palette.as_ref().unwrap().scope,
@@ -3773,7 +3773,7 @@ fn backtab_in_the_file_argument_steps_the_file_scope() {
 /// argument with no file scope, which keeps its rows.
 #[test]
 fn backtab_in_any_other_palette_stage_flips_the_palette_scope() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("src/a.rs", "")]);
     h.type_text(":");
     h.type_keys("backtab");
@@ -3985,7 +3985,7 @@ fn tab_under_the_modified_scope_completes_a_modified_file() {
 /// after the list opened lists.
 #[test]
 fn backtab_onto_modified_asks_git_again() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("a.rs", "v1\n"), ("b.rs", "v1\n")]);
     h.fake_git()
         .add_repo(&root)
@@ -4272,7 +4272,7 @@ fn the_action_list_key_line_names_run_complete_doc_and_back() {
 /// the note out. Over typed text the history hint names `history`.
 #[test]
 fn a_narrow_palette_keeps_its_hints_and_drops_the_note() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["pwd".to_string()]);
     h.type_text(":w");
@@ -4293,7 +4293,7 @@ fn a_narrow_palette_keeps_its_hints_and_drops_the_note() {
 /// at once.
 #[test]
 fn escape_in_the_action_list_returns_to_the_root_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":action foc");
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CancelPromptInput);
     let root = {
@@ -4553,7 +4553,7 @@ fn typed_words_narrow_history_in_any_order() {
 /// typed argument and installs its picker again.
 #[test]
 fn a_walk_out_of_an_argument_list_keeps_the_box_of_the_command_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("a.rs", "a\n"), ("b.rs", "b\n")]);
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["zoo x".to_string(), "o b.rs".to_string()]);
@@ -4597,7 +4597,7 @@ fn a_walk_out_of_an_argument_list_keeps_the_box_of_the_command_list() {
 /// so the argument picker is still installed when Enter runs.
 #[test]
 fn enter_in_history_runs_the_recalled_line_as_typed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("a.rs", "a\n"), ("a/b.rs", "b\n")]);
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["o a/b.rs".to_string()]);
@@ -4707,7 +4707,7 @@ fn palette_marks(h: &TestHarness) -> [String; 2] {
 /// The selection, and the name of the action that Enter dispatches, after
 /// `keys` typed after `:` over a palette history that holds only `line`.
 fn history_submit(line: &str, keys: &str) -> (usize, Option<&'static str>) {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec![line.to_string()]);
     h.type_text(":");
@@ -4726,7 +4726,7 @@ fn history_submit(line: &str, keys: &str) -> (usize, Option<&'static str>) {
 ///
 /// The history holds `cd /alpha`, `pwd`, and `cd /beta`.
 fn stepped_after_an_edit(walk: &str, action: &dyn Action) -> String {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history = InputHistory::from_entries(vec![
         "cd /alpha".to_string(),
         "pwd".to_string(),
@@ -4796,7 +4796,7 @@ fn doc_scroll(h: &TestHarness) -> u16 {
 
 #[test]
 fn abort_rebase_hidden_by_default_visible_after_backtab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":action abort");
     {
         let palette = h.stoat.command_palette.as_ref().unwrap();
@@ -4821,14 +4821,14 @@ fn abort_rebase_hidden_by_default_visible_after_backtab() {
 
 #[test]
 fn snapshot_command_palette_filter_typing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":foc");
     h.assert_snapshot("command_palette_filter_typing");
 }
 
 #[test]
 fn snapshot_command_palette_filter_narrows_to_one() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":reloadenv");
     h.assert_snapshot("command_palette_filter_narrows_to_one");
 }
@@ -5014,7 +5014,7 @@ fn snapshot_palette_arg_preview_highlighted_once_its_parse_lands() {
 
 #[test]
 fn arg_picker_lists_workspace_files() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("a.rs", ""), ("b.rs", ""), ("sub/c.rs", "")]);
     h.type_text(":o ");
     h.snapshot();
@@ -5023,7 +5023,7 @@ fn arg_picker_lists_workspace_files() {
 
 #[test]
 fn arg_picker_narrows_on_typing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(
         &mut h,
         &[("alpha.rs", ""), ("beta.rs", ""), ("gamma.rs", "")],
@@ -5042,7 +5042,7 @@ fn arg_picker_narrows_on_typing() {
 
 #[test]
 fn arg_picker_ctrl_n_moves_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("a.rs", ""), ("b.rs", ""), ("c.rs", "")]);
     h.type_text(":o ");
     h.snapshot();
@@ -5057,7 +5057,7 @@ fn arg_picker_ctrl_n_moves_selection() {
 
 #[test]
 fn arg_submit_opens_selected_candidate() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(
         &mut h,
         &[
@@ -5105,7 +5105,7 @@ fn has_fallback_after(h: &mut TestHarness, text: &str) -> bool {
 
 #[test]
 fn an_open_tail_no_listed_file_matches_lists_ignored_files() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(
         &mut h,
         &[
@@ -5128,7 +5128,7 @@ fn an_open_tail_no_listed_file_matches_lists_ignored_files() {
 /// at the row's right end.
 #[test]
 fn an_open_tail_fallback_marks_the_count_ignored() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(
         &mut h,
         &[
@@ -5153,7 +5153,7 @@ fn an_open_tail_fallback_marks_the_count_ignored() {
 
 #[test]
 fn an_open_tail_fallback_skips_what_stoatignore_lists() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(
         &mut h,
         &[
@@ -5213,7 +5213,7 @@ fn arg_fallback_query(h: &TestHarness) -> Option<String> {
 
 #[test]
 fn a_listed_tail_leaves_the_open_fallback_idle() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = open_tail_back_on_a_listed_match(&mut h);
     assert_eq!(
         (arg_rows(&h), arg_fallback_query(&h)),
@@ -5227,7 +5227,7 @@ fn a_listed_tail_leaves_the_open_fallback_idle() {
 
 #[test]
 fn settling_a_listed_tail_leaves_the_open_fallback_unsettled() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_tail_back_on_a_listed_match(&mut h);
     let palette = h.stoat.command_palette.as_mut().expect("palette open");
     let picker = palette.arg_picker.as_mut().expect("arg picker active");
@@ -5237,7 +5237,7 @@ fn settling_a_listed_tail_leaves_the_open_fallback_unsettled() {
 
 #[test]
 fn closing_with_a_fallback_leaves_the_registry_at_its_pre_open_size() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(
         &mut h,
         &[
@@ -5266,7 +5266,7 @@ fn closing_with_a_fallback_leaves_the_registry_at_its_pre_open_size() {
 
 #[test]
 fn an_absolute_open_tail_takes_no_fallback() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("src/main.rs", "")]);
     assert!(
         !has_fallback_after(&mut h, ":o /nowhere/x"),
@@ -5276,7 +5276,7 @@ fn an_absolute_open_tail_takes_no_fallback() {
 
 #[test]
 fn a_cd_tail_takes_no_fallback() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("src/main.rs", "")]);
     assert!(
         !has_fallback_after(&mut h, ":cd zzz"),
@@ -5286,7 +5286,7 @@ fn a_cd_tail_takes_no_fallback() {
 
 #[test]
 fn arg_picker_lists_an_arguments_fixed_values() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":auto-reload ");
     h.snapshot();
     assert_eq!(arg_rows(&h), ["follow", "off", "on"]);
@@ -5294,7 +5294,7 @@ fn arg_picker_lists_an_arguments_fixed_values() {
 
 #[test]
 fn arg_picker_lists_open_config_targets() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":config ");
     h.snapshot();
     assert_eq!(arg_rows(&h), ["stoat", "stoatty"]);
@@ -5302,7 +5302,7 @@ fn arg_picker_lists_open_config_targets() {
 
 #[test]
 fn arg_picker_lists_open_logs_targets() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":logs ");
     h.snapshot();
     assert_eq!(arg_rows(&h), ["stoat", "stoatty"]);
@@ -5310,7 +5310,7 @@ fn arg_picker_lists_open_logs_targets() {
 
 #[test]
 fn arg_picker_narrows_fixed_values_on_typing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":auto-reload ff");
     h.snapshot();
     assert_eq!(arg_rows(&h), ["off"]);
@@ -5332,7 +5332,7 @@ fn a_ref_argument_lists_the_branches_with_heads_first() {
         [
             shown(branch_harness(), ":git log "),
             shown(branch_harness(), ":git review "),
-            shown(Stoat::test(), ":git log "),
+            shown(TestHarness::default(), ":git log "),
         ],
         [
             (branches.clone(), String::new()),
@@ -5367,7 +5367,7 @@ fn enter_on_a_narrowed_ref_takes_the_highlighted_branch() {
 /// commit row writes its sha, with the next press stepping to the next row.
 #[test]
 fn a_revision_picker_keeps_its_order_and_tabs_in_shas() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let executor = h.stoat.executor.clone();
     let root = PathBuf::from("/repo");
     let rows = ["main", "feature", "c2 chore: tweak a", "c1 commit c1"];
@@ -5436,7 +5436,7 @@ fn a_ref_matching_no_branch_dispatches_as_typed() {
 
 #[test]
 fn arg_submit_dispatches_selected_value() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("note.txt", "hello\n")]);
     h.type_text(":o note");
     h.snapshot();
@@ -5467,7 +5467,7 @@ fn arg_submit_dispatches_selected_value() {
 
 #[test]
 fn arg_picker_preview_buffer_evicted_on_close() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("a.rs", "fn a() {}\n")]);
     h.type_text(":o ");
     h.snapshot();
@@ -5490,7 +5490,7 @@ fn arg_picker_preview_buffer_evicted_on_close() {
 
 #[test]
 fn arg_picker_scratch_not_left_dirty_on_close() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("main.rs", "fn main() {}\n")]);
     let baseline = h.stoat.active_workspace().buffers.dirty_buffers().len();
 
@@ -5520,7 +5520,7 @@ fn open_buffers(h: &mut TestHarness, root: &Path, rels: &[&str]) {
 
 #[test]
 fn buffer_arg_picker_lists_open_buffers() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("a.rs", ""), ("b.rs", ""), ("c.rs", "")]);
     open_buffers(&mut h, &root, &["a.rs", "b.rs"]);
     h.type_text(":b ");
@@ -5534,7 +5534,7 @@ fn buffer_arg_picker_lists_open_buffers() {
 
 #[test]
 fn buffer_arg_picker_previews_live_modified_text() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("note.txt", "on disk\n")]);
     open_buffers(&mut h, &root, &["note.txt"]);
     let id = h
@@ -5588,7 +5588,7 @@ fn arg_preview_text(h: &TestHarness) -> String {
 /// directory behind it from one that merely has no extension.
 #[test]
 fn a_cd_row_previews_the_directorys_children() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs().insert_files([
@@ -5615,7 +5615,7 @@ fn a_cd_row_previews_the_directorys_children() {
 /// would read as a directory holding exactly the cap.
 #[test]
 fn a_long_listing_says_how_much_it_left_out() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs().insert_files(
@@ -5649,7 +5649,7 @@ fn a_long_listing_says_how_much_it_left_out() {
 /// for a read that could not have worked, not a new answer for every row.
 #[test]
 fn a_file_row_still_previews_its_contents() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_palette_workspace(&mut h, &[("wsdir/f.rs", "the file body\n")]);
 
     h.type_text(":o ");
@@ -5661,7 +5661,7 @@ fn a_file_row_still_previews_its_contents() {
 
 #[test]
 fn a_gzip_row_previews_its_text() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[]);
     h.fake_fs().insert_file(
         root.join("f.rs.gz"),
@@ -5677,7 +5677,7 @@ fn a_gzip_row_previews_its_text() {
 
 #[test]
 fn buffer_arg_submit_activates_selected_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_palette_workspace(&mut h, &[("alpha.rs", "ALPHA\n"), ("beta.rs", "BETA\n")]);
     open_buffers(&mut h, &root, &["alpha.rs", "beta.rs"]);
 
@@ -5713,14 +5713,14 @@ fn snapshot_command_palette_buffer_arg() {
 
 #[test]
 fn snapshot_command_palette_multi_token_highlight() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":action file open");
     h.assert_snapshot("command_palette_multi_token_highlight");
 }
 
 #[test]
 fn snapshot_command_palette_filter_scrolls_to_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":");
     h.type_keys(
         "ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n ctrl-n",

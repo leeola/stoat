@@ -7,7 +7,7 @@ use stoat::{
 /// it, so an edited jump target shows what the reader has on screen.
 #[test]
 fn a_target_reads_the_live_buffer_over_the_file() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("alpha\nbeta\ngamma\n");
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::MoveDown);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SaveSelection);
@@ -29,7 +29,7 @@ fn a_target_reads_the_live_buffer_over_the_file() {
 /// keypress can show the wiring.
 #[test]
 fn ctrl_f_and_ctrl_b_page_the_jumplist_selection() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let lines: String = (0..20)
         .map(|i| format!("line {i} of the buffer\n"))
         .collect();
@@ -77,7 +77,7 @@ fn ctrl_f_and_ctrl_b_page_the_jumplist_selection() {
 
 #[test]
 fn snapshot_jumplist_picker_listing() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("alpha first line\n    indented mid\nlast line is here\n");
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SaveSelection);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::MoveDown);

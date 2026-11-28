@@ -5,12 +5,11 @@ use stoat::{
     host::{FakeFsOp, FsHost},
     session_log::sync,
     test_harness::TestHarness,
-    Stoat,
 };
 
 #[test]
 fn sync_renames_the_log_as_the_workspace_name_changes() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let base = PathBuf::from("/logs/headless-stoat-1.log");
     h.fake_fs().insert_file(&base, b"line\n");
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/logs");
@@ -52,7 +51,7 @@ fn sync_renames_the_log_as_the_workspace_name_changes() {
 
 #[test]
 fn sync_keeps_the_path_when_the_rename_fails() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_fs().insert_file("/logs/notes.txt", b"notes\n");
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/logs");
     h.open_file(Path::new("/logs/notes.txt"));

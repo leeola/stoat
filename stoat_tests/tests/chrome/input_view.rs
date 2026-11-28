@@ -1,11 +1,14 @@
-use stoat::input_view::{InputView, SubmitTarget};
+use stoat::{
+    input_view::{InputView, SubmitTarget},
+    test_harness::TestHarness,
+};
 use stoat_text::{Bias, SelectionGoal};
 
 /// The caret counts the chars, not the bytes, before the cell the cursor
 /// covers. A cursor at the text's end covers the cell past its last char.
 #[test]
 fn the_caret_counts_the_chars_before_the_cursor() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let text = "a\u{00E9}b";

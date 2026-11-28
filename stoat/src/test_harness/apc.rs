@@ -276,7 +276,7 @@ fn fill_interior(
 #[cfg(test)]
 mod tests {
     use super::composite_scene;
-    use crate::{action_handlers::dispatch, Stoat};
+    use crate::action_handlers::dispatch;
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
     use stoatty_protocol::{
         command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow},
@@ -394,7 +394,7 @@ mod tests {
 
     /// A harness on a fixed file after `keys`, its last frame captured.
     fn frame_after(keys: &str) -> crate::test_harness::TestHarness {
-        let mut h = Stoat::test();
+        let mut h = crate::test_harness::TestHarness::default();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
         std::mem::forget(rx);
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn apc_only_change_records_a_frame() {
-        let mut h = Stoat::test();
+        let mut h = crate::test_harness::TestHarness::default();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
         std::mem::forget(rx);

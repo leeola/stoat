@@ -134,7 +134,7 @@ use stoatty_protocol::{command, window_ipc::WindowIpcEvent};
 fn a_frame_emits_nothing_until_a_stoatty_is_confirmed() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty = false;
@@ -169,7 +169,7 @@ fn a_frame_emits_nothing_until_a_stoatty_is_confirmed() {
 fn detach_emits_window_open_and_reattach_emits_window_close() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -207,7 +207,7 @@ fn detach_emits_window_open_and_reattach_emits_window_close() {
 
 #[test]
 fn editor_pool_pane_region_is_content_rect() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/pool");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"alpha\nbravo\ncharlie\n");
@@ -231,7 +231,7 @@ fn editor_pool_pane_region_is_content_rect() {
 
 #[test]
 fn editor_pool_pane_region_excludes_the_minimap_strip() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let editor_id = open_with_minimap_strip(&mut h);
 
     let pane_id = h.stoat.active_workspace().panes.focus();
@@ -252,7 +252,7 @@ fn editor_pool_pane_region_excludes_the_minimap_strip() {
 
 #[test]
 fn no_pool_pane_when_pane_is_not_an_editor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let pane_id = h.stoat.active_workspace().panes.focus();
     h.stoat.active_workspace_mut().panes.pane_mut(pane_id).view = View::Label("scratch".into());
     assert!(editor_pool_panes(&h.stoat).is_empty());
@@ -262,7 +262,7 @@ fn no_pool_pane_when_pane_is_not_an_editor() {
 fn emit_smooth_scroll_retires_pools_in_overlay_mode() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -304,7 +304,7 @@ fn emit_smooth_scroll_pools_the_hover_and_retires_it_on_close() {
     use stoat::render::hover::HoverPopup;
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -350,7 +350,7 @@ fn a_live_hover_selection_retires_the_pool() {
     use stoat::render::hover::{HoverPopup, HoverSelection};
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let root = PathBuf::from("/pool");
@@ -405,7 +405,7 @@ fn hover_harness() -> (
     use ratatui::style::Style;
     use stoat::render::hover::HoverPopup;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let root = PathBuf::from("/pool");
@@ -641,7 +641,7 @@ fn the_hover_pool_leaves_out_the_footer_row() {
 
 #[test]
 fn apc_scene_emits_nothing_for_a_plain_editor_frame() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // The default theme resolves status colors to RGB, which drives the
     // status bar into the scene as sub-cell components. A theme without RGB
     // status colors keeps the status bar in cells, so with line numbers off
@@ -677,7 +677,7 @@ fn apc_scene_emits_nothing_for_a_plain_editor_frame() {
 fn status_bar_emits_sub_cell_components_inside_stoatty() {
     use stoatty_protocol::command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -751,7 +751,7 @@ fn lane_harness(
     stoat::test_harness::TestHarness,
     tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = LANE_PROTOCOL;
@@ -848,7 +848,7 @@ fn a_modal_flushes_in_the_lane_after_every_pane() {
 fn rich_status_segments_end_where_a_corner_badge_starts() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Off);
@@ -895,7 +895,7 @@ fn rich_status_segments_end_where_a_corner_badge_starts() {
 fn overlay_status_message_ends_where_a_corner_badge_starts() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.active_workspace_mut().rebase = Some(stoat::rebase::RebaseState::new(
@@ -933,7 +933,7 @@ fn overlay_status_message_ends_where_a_corner_badge_starts() {
 fn overlay_status_bar_emits_sub_cell_components_inside_stoatty() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -965,7 +965,7 @@ fn overlay_status_bar_emits_sub_cell_components_inside_stoatty() {
 fn diagnostic_gutter_emits_sub_cell_bars_inside_stoatty() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_diagnostic_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -1013,7 +1013,7 @@ fn a_pooled_page_marks_its_diagnostic_by_the_terminal_protocol() {
     use stoatty_protocol::command::Command;
 
     let marks = |protocol: u32| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
@@ -1562,7 +1562,7 @@ fn row_text(rows: &CellRows, row: usize) -> String {
 fn diagnostic_popover_emits_a_popover_frame_inside_stoatty() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_diagnostic_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -1616,7 +1616,7 @@ fn warning_popover(
 ) -> (command::PopoverCommand, Arc<stoat::theme::Theme>) {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     if let Some(theme) = theme {
         h.stoat.theme = Arc::new(theme);
     }
@@ -1759,7 +1759,7 @@ fn a_theme_without_the_popover_scope_keeps_the_darkened_box() {
 fn pane_display_mode_renders_a_bold_digit_badge_per_unfocused_pane() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -1832,7 +1832,7 @@ fn pane_display_mode_renders_a_bold_digit_badge_per_unfocused_pane() {
 fn diagnostic_popover_dodges_a_cursor_under_the_below_placement() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_diagnostic_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -1901,7 +1901,7 @@ fn diagnostic_popover_dodges_a_cursor_under_the_below_placement() {
 fn help_modal_emits_a_panel_inside_stoatty() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
     h.stoat.theme = Arc::new(rgb_modal_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -1934,7 +1934,7 @@ fn help_modal_emits_a_panel_inside_stoatty() {
 fn help_modal_emits_a_panel_under_the_default_theme() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -1967,7 +1967,7 @@ fn help_modal_emits_a_panel_under_the_default_theme() {
 fn help_separator_emits_a_hairline_bar_inside_stoatty() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
     h.stoat.theme = Arc::new(rgb_modal_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -2027,7 +2027,7 @@ fn hints_box_runs(cmds: &[command::Command]) -> Vec<&command::TextRunCommand> {
 
 #[test]
 fn hints_overlay_emits_scaled_text_runs_inside_stoatty() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_modal_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -2060,7 +2060,7 @@ fn hints_overlay_emits_scaled_text_runs_inside_stoatty() {
 /// behind its row.
 #[test]
 fn the_hint_rows_back_their_runs_with_the_modal_fill() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let src = r##"theme t {
             ui.background.bg = "#282c34";
             ui.modal.hints = { fg: "#8899aa", bg: "#010203" };
@@ -2105,7 +2105,7 @@ fn chrome_ground_theme() -> stoat::theme::Theme {
 /// surface, and each pane's content clears to the editor surface.
 #[test]
 fn split_panes_clear_to_the_surface_over_a_chrome_ground() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(chrome_ground_theme());
     h.type_action("SplitRight()");
     h.settle();
@@ -2142,7 +2142,7 @@ fn split_panes_clear_to_the_surface_over_a_chrome_ground() {
 fn an_open_dock_clears_to_the_surface_over_a_chrome_ground() {
     use stoat::pane::{DockPanel, DockSide, DockVisibility, View};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(chrome_ground_theme());
     h.stoat.active_workspace_mut().docks.insert(DockPanel {
         view: View::Label("dock".into()),
@@ -2196,7 +2196,7 @@ fn split_panes_declare_island_halos_in_place_of_the_gap_hairline() {
             }}"##
         );
         let (config, _) = stoat_config::parse(&src);
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.theme = Arc::new(
             stoat::theme::Theme::from_config(&config.expect("theme parses"), "t")
                 .expect("theme loads"),
@@ -2356,7 +2356,7 @@ fn islands_harness() -> (
     stoat::test_harness::TestHarness,
     tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::BACKDROP_PANEL_PROTOCOL;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -2408,7 +2408,7 @@ fn read_only_harness(
     bytes: &[u8],
     writable: bool,
 ) -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(theme);
     h.stoat.stoatty_protocol = stoatty_protocol::BACKDROP_PANEL_PROTOCOL;
     let root = PathBuf::from("/ro");
@@ -2631,7 +2631,7 @@ fn a_ring_too_narrow_for_its_label_draws_no_label() {
 fn the_hints_box_anchors_to_the_bottom_right_corner() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_modal_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -2669,7 +2669,7 @@ fn the_hints_box_anchors_to_the_bottom_right_corner() {
 fn the_hints_box_panel_floats_above_pooled_surfaces() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_modal_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -2698,7 +2698,7 @@ fn hover_body_emits_scaled_text_runs_inside_stoatty() {
     use lsp_types::{HoverProviderCapability, ServerCapabilities};
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.fake_lsp().set_capabilities(ServerCapabilities {
@@ -2738,7 +2738,7 @@ fn pane_divider_emits_a_hairline_bar_inside_stoatty() {
     use stoat::pane::DividerOrientation;
     use stoatty_protocol::command::{BarCommand, Command};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_border_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -2783,7 +2783,7 @@ fn completion_popup_emits_a_panel_inside_stoatty() {
     use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_modal_theme());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -2835,7 +2835,7 @@ fn completion_popup_emits_a_panel_inside_stoatty() {
 fn editor_pool_pages_fill_asynchronously() {
     use stoatty_protocol::command::{Command, FillCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -2923,7 +2923,7 @@ fn editor_pool_pages_fill_asynchronously() {
 fn detached_editor_ships_a_window_bound_pool() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -2955,7 +2955,7 @@ fn detached_editor_ships_a_window_bound_pool() {
 fn detached_focus_ships_a_pool_cursor_that_goes_quiet_when_idle() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3003,7 +3003,7 @@ fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
     use stoatty_protocol::command::Command;
 
     let status_base = stoat::smooth_scroll::non_pane_pool::WINDOW_STATUS;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3067,7 +3067,7 @@ fn detached_pane_ships_a_window_status_row_that_goes_quiet_when_idle() {
     use stoatty_protocol::command::Command;
 
     let status_base = stoat::smooth_scroll::non_pane_pool::WINDOW_STATUS;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3106,7 +3106,7 @@ fn detached_pane_ships_a_window_status_row_that_goes_quiet_when_idle() {
 /// diff sides in it.
 #[test]
 fn detached_pane_status_row_names_its_file_and_no_sides() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3141,7 +3141,7 @@ fn detached_pane_status_row_names_its_file_and_no_sides() {
 /// as the row of a Run pane in the main window counts them.
 #[test]
 fn a_detached_run_pane_s_row_counts_its_cmds_in_jobs() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3320,7 +3320,7 @@ fn detached_diff_row(
 /// shortens the same directory to `/d/r/dir`.
 #[test]
 fn a_focused_detached_run_pane_s_row_reads_run_and_its_directory() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3352,7 +3352,7 @@ fn a_focused_detached_run_pane_s_row_reads_run_and_its_directory() {
 fn detached_terminal_ships_a_content_pool_that_repaints_then_goes_quiet() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3482,7 +3482,7 @@ fn detached_terminal_sent(
     TermId,
     u32,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -3620,7 +3620,7 @@ fn pool_patches(bytes: &[u8], pool: u32) -> Vec<(u16, u16)> {
 fn a_terminal_pane_pools_as_a_terminal_kind_under_protocol_nine() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let (_, index) = terminal_in_focused_pane(&mut h, b"");
@@ -3661,7 +3661,7 @@ fn a_terminal_pane_pools_as_a_terminal_kind_under_protocol_nine() {
 fn a_terminal_pool_fills_its_page_once_its_grid_is_reported() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 9;
@@ -3708,7 +3708,7 @@ fn a_terminal_pool_fills_its_page_once_its_grid_is_reported() {
 fn a_terminal_page_rides_its_own_batch() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 9;
@@ -4061,7 +4061,7 @@ fn pooled_terminal_sent(
     TermId,
     u32,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 9;
@@ -4083,7 +4083,7 @@ fn pooled_terminal_sent(
 #[test]
 fn a_terminal_page_draws_its_pane_as_the_live_grid_does_and_the_region_carries_its_fade() {
     let drawn = |protocol| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         h.stoat.theme = Arc::new(rgb_review_theme());
         h.stoat.settings.ui_inactive_dim = Some(0.2);
@@ -4213,7 +4213,7 @@ fn unfocused_region_dims(
 ) -> (Vec<u8>, Vec<u8>) {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 11;
@@ -4271,7 +4271,7 @@ type PoolSent = (Vec<u8>, Vec<u64>, Vec<(u16, u16)>);
 fn focus_move_sent(protocol: u32) -> [PoolSent; 2] {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = protocol;
@@ -4316,7 +4316,7 @@ fn focus_move_sent(protocol: u32) -> [PoolSent; 2] {
 /// pages of the last one over it.
 #[test]
 fn a_pane_pool_starts_over_for_another_editor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -4365,7 +4365,7 @@ fn a_pane_pool_starts_over_for_another_editor() {
 /// shell unless the pool starts over.
 #[test]
 fn a_pane_pool_starts_over_for_another_terminal() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 9;
@@ -4385,7 +4385,7 @@ fn a_pane_pool_starts_over_for_another_terminal() {
 /// pool while the list is up.
 #[test]
 fn a_terminal_beside_the_commits_list_keeps_its_pool() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 9;
@@ -5913,7 +5913,7 @@ fn a_page_entering_after_a_selection_change_fills_whole() {
 /// terminal beside it keeps its pool.
 #[test]
 fn a_rebase_screen_retires_only_the_terminal_pool_it_covers() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 9;
@@ -5945,7 +5945,7 @@ fn a_rebase_screen_retires_only_the_terminal_pool_it_covers() {
 fn focus_pane_by_number_reaches_and_raises_a_detached_window() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -5975,7 +5975,7 @@ fn focus_pane_by_number_reaches_and_raises_a_detached_window() {
 
 #[test]
 fn detached_pane_status_badge_continues_the_split_count() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.window_ipc_connected = true;
@@ -6197,7 +6197,7 @@ fn file_finder_list_is_pooled_and_retired() {
     use stoat_action::OpenFileFinder;
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -6251,7 +6251,7 @@ fn a_wrapped_finder_list_scrolls_its_pool_by_document_rows() {
     use stoat_action::OpenFileFinder;
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let root = PathBuf::from("/wrapped");
@@ -6289,7 +6289,7 @@ fn a_wrapped_finder_list_scrolls_its_pool_by_document_rows() {
 fn a_wrapped_argument_list_scrolls_its_pool_by_document_rows() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let root = PathBuf::from("/wrapped-arg");
@@ -6403,7 +6403,7 @@ fn a_pixel_finder_list_fills_a_resident_pool_with_nudged_runs() {
 fn a_pixel_palette_list_fills_a_resident_pool() {
     use stoatty_protocol::command::{Command, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     h.stoat.cell_pixels = Some((9, 18));
     h.stoat.display_scale = Some(1.0);
@@ -6571,7 +6571,7 @@ fn a_pixel_list_asks_for_the_pixel_pointer_one_time() {
 fn a_pixel_argument_list_asks_for_the_pixel_pointer() {
     use stoatty_protocol::command::{Command, PoolPointerCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     h.stoat.cell_pixels = Some((9, 18));
     h.stoat.display_scale = Some(1.0);
@@ -6660,7 +6660,7 @@ fn a_pixel_finder_list_scrolls_by_pixels() {
 fn a_finder_with_no_match_retires_its_list_pool() {
     use stoatty_protocol::command::{Command, PoolDropCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7053,7 +7053,7 @@ fn code_search_list_is_pooled_and_retired() {
     use stoat_action::OpenCodeSearch;
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7135,7 +7135,7 @@ fn a_scrolled_code_search_list_refills_its_pool() {
             .collect()
     }
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7175,7 +7175,7 @@ fn a_scrolled_code_search_list_refills_its_pool() {
 fn symbol_finder_list_is_pooled_and_retired() {
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7265,7 +7265,7 @@ fn typing_in_the_finder_defers_its_pool_refill_until_the_list_scrolls() {
             .collect()
     }
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7323,7 +7323,7 @@ fn the_finder_rounds_its_live_selected_row_and_keeps_the_bar_on_its_page() {
     use stoat_action::OpenFileFinder;
     use stoatty_protocol::command::{BarCommand, Command};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7389,7 +7389,7 @@ fn finder_pool_region_spans_the_full_window_over_the_band() {
     use stoat_action::OpenFileFinder;
     use stoatty_protocol::command::{Command, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(120, 24);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -7436,7 +7436,7 @@ fn palette_list_is_pooled_and_retired() {
     use stoat_action::OpenCommandPalette;
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7487,7 +7487,7 @@ fn palette_list_is_pooled_and_retired() {
 fn palette_arg_list_is_pooled_and_retired() {
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7537,7 +7537,7 @@ fn palette_arg_list_is_pooled_and_retired() {
 /// mark, as the live list does. The row of an unchanged file ends blank.
 #[test]
 fn a_file_argument_page_marks_its_modified_rows() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let root = PathBuf::from("/marked-arg");
@@ -7576,7 +7576,7 @@ fn a_file_argument_page_marks_its_modified_rows() {
 /// one row shorter.
 #[test]
 fn the_palette_pool_follows_a_wrapped_header() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7604,7 +7604,7 @@ fn the_palette_pool_follows_a_wrapped_header() {
 /// row lower, because the doc region under the list gives up the row.
 #[test]
 fn the_command_list_pool_follows_a_wrapped_header() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7662,7 +7662,7 @@ fn palette_filter_to_arg_flip_repools() {
     use stoat_action::OpenCommandPalette;
     use stoatty_protocol::command::{Command, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -7770,7 +7770,7 @@ fn the_action_list_pool_prints_pascal_case_names_and_keys() {
 fn history_retires_the_palette_pool() {
     use stoatty_protocol::command::{Command, PoolDropCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.active_workspace_mut().palette_history =
@@ -7814,7 +7814,7 @@ fn a_pixel_history_declares_a_pointer_region_with_no_page() {
 
     let pool = stoat::smooth_scroll::non_pane_pool::PALETTE;
     let walked = |protocol: u32, socket: bool| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         h.stoat.cell_pixels = Some((9, 18));
         h.stoat.display_scale = Some(1.0);
@@ -7898,7 +7898,7 @@ fn a_pixel_run_pane_declares_its_pointer_region() {
     use stoatty_protocol::command::{Command, PoolKind, PoolPointerCommand, PoolRegionCommand};
 
     let emits = |protocol: u32, socket: bool| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         h.stoat.cell_pixels = Some((9, 18));
         h.stoat.display_scale = Some(1.0);
@@ -7971,7 +7971,7 @@ fn the_tray_declares_its_pointer_region() {
 
     let pool = stoat::smooth_scroll::non_pane_pool::JOB_TRAY;
     let emits = |protocol: u32, cell: Option<(u16, u16)>, socket: bool| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         h.stoat.cell_pixels = cell;
         h.stoat.display_scale = Some(1.0);
@@ -8045,7 +8045,7 @@ fn the_job_list_declares_its_pointer_region() {
 
     let pool = stoat::smooth_scroll::non_pane_pool::JOB_LIST;
     let emits = |protocol: u32, cell: Option<(u16, u16)>, socket: bool| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         h.stoat.cell_pixels = cell;
         h.stoat.display_scale = Some(1.0);
@@ -8201,7 +8201,7 @@ fn completion_popup_is_pooled_and_retired() {
     use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -8261,7 +8261,7 @@ fn help_list_and_detail_are_pooled_and_retired() {
     use stoat_action::OpenHelp;
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -8368,7 +8368,7 @@ fn numbered_commits(count: usize) -> Vec<stoat::host::CommitInfo> {
 fn commits_list_is_pooled_and_retired() {
     use stoatty_protocol::command::{Command, PoolDropCommand, PoolKind, PoolRegionCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -8420,7 +8420,7 @@ fn commits_list_is_pooled_and_retired() {
 fn a_one_row_scroll_of_the_finder_refills_its_pool() {
     use stoat_action::OpenFileFinder;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let root = PathBuf::from("/stepfinder");
@@ -8459,7 +8459,7 @@ fn a_one_row_scroll_of_the_finder_refills_its_pool() {
 fn a_help_selection_step_refills_the_list_pool() {
     use stoat_action::OpenHelp;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     action_handlers::dispatch(&mut h.stoat, &OpenHelp);
@@ -8494,7 +8494,7 @@ fn a_commits_selection_step_refills_one_page() {
             .expect("the list is open")
     }
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let size = h.stoat.size();
@@ -8521,7 +8521,7 @@ fn a_commits_selection_step_refills_one_page() {
 fn a_commit_picker_step_refills_one_page() {
     use stoat::commit_picker::{CommitPicker, CommitPickerRole};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let repo = work_repo(&mut h);
@@ -8878,7 +8878,7 @@ fn frame_through_held_jobs(
 fn emit_smooth_scroll_pushes_pool_region_then_scroll() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -8942,7 +8942,7 @@ fn pool_reenters_after(change: impl FnOnce(&mut Stoat)) {
     use stoatty_protocol::command::{Command, FillCommand};
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9026,7 +9026,7 @@ fn emit_after_edit_reenters_pool_pages() {
     use stoatty_protocol::command::{Command, FillCommand};
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9099,7 +9099,7 @@ fn emit_after_edit_reenters_pool_pages() {
 fn a_released_edit_fills_the_composited_page_before_the_scroll() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let root = PathBuf::from("/released");
@@ -9149,7 +9149,7 @@ fn a_released_edit_fills_the_composited_page_before_the_scroll() {
 fn emit_smooth_scroll_glide_uses_the_eased_offset() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9195,7 +9195,7 @@ fn emit_smooth_scroll_glide_uses_the_eased_offset() {
 fn emit_smooth_scroll_anchors_the_cursor_during_a_wheel_glide() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9263,7 +9263,7 @@ fn emit_smooth_scroll_anchors_the_cursor_during_a_wheel_glide() {
 fn a_resting_pane_emits_its_row_and_fraction_not_a_stale_eased_offset() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9388,7 +9388,7 @@ fn split_pool_harness() -> (
     stoat::test_harness::TestHarness,
     tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9437,7 +9437,7 @@ fn cursor_frames(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> (Vec
 fn a_jump_ships_the_cursor_anchor_at_the_landed_row() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9499,7 +9499,7 @@ fn a_jump_ships_the_cursor_anchor_at_the_landed_row() {
 fn wheel_glide_defers_the_relative_line_refill_to_settle() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -9607,7 +9607,7 @@ fn buffered_relative_pool(
     stoat::test_harness::TestHarness,
     tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(120, 24);
     h.stoat.theme = Arc::new(theme);
     h.stoat.stoatty_protocol = protocol;
@@ -9891,7 +9891,7 @@ fn a_relative_line_scroll_in_the_conflict_view_refills_no_page() {
 fn page_glide_redecorations(start: usize, landing: usize) -> (u64, Vec<u64>, Vec<u64>) {
     use stoatty_protocol::command::{Command, FillCommand, PoolRegionCommand, NON_PANE_POOL_BASE};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_diagnostic_theme());
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -10021,7 +10021,7 @@ fn an_older_terminal_refills_the_composited_pages_whole() {
 fn a_margin_follow_refills_the_pages_its_move_composites() {
     use stoatty_protocol::command::{Command, FillCommand, PoolRegionCommand, NON_PANE_POOL_BASE};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -10102,7 +10102,7 @@ fn error_popout_emits_scaled_runs_under_stoatty() {
     use stoat::theme::TypeRole;
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let msg = "rust-analyzer failed to load the workspace: Cargo.toml is malformed and could not be parsed, so diagnostics are unavailable";
@@ -10204,7 +10204,7 @@ fn diff_status_halves_emit_ui_scale_runs_under_stoatty() {
 
 #[test]
 fn transient_status_message_keeps_the_rich_status_bar() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.set_status("Current working directory is now /w");
@@ -10231,7 +10231,7 @@ fn transient_status_message_keeps_the_rich_status_bar() {
 
 #[test]
 fn quitting_hands_the_terminal_its_own_defaults_back() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -10255,7 +10255,7 @@ fn rested_reload_view() -> (
     tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
     PathBuf,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);

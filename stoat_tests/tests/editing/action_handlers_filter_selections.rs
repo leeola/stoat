@@ -3,7 +3,7 @@ use stoat::{
     action_handlers::dispatch,
     app::UpdateEffect,
     test_harness::{editor, keys, TestHarness},
-    EventLoop, Stoat,
+    EventLoop,
 };
 use stoat_action as action;
 
@@ -23,7 +23,7 @@ fn select_ranges(h: &mut TestHarness, ranges: &[(usize, usize)]) {
 
 #[test]
 fn keep_filters_to_matching_selections() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -37,7 +37,7 @@ fn keep_filters_to_matching_selections() {
 /// returns to them, as Helix's regex prompt does.
 #[test]
 fn keep_submit_records_the_origin_on_the_jumplist() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -55,7 +55,7 @@ fn keep_submit_records_the_origin_on_the_jumplist() {
 /// rides on the pattern compiling rather than on a match.
 #[test]
 fn keep_with_no_match_still_records_the_origin() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     let before = h.jumplist_len();
@@ -73,7 +73,7 @@ fn keep_with_no_match_still_records_the_origin() {
 /// range. The front of the answer is where the user reads from next.
 #[test]
 fn keep_hands_the_primary_to_the_first_survivor() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("aaa bbb ccc");
     select_ranges(&mut h, &[(0, 3), (4, 7), (8, 11)]);
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -90,7 +90,7 @@ fn keep_hands_the_primary_to_the_first_survivor() {
 
 #[test]
 fn remove_filters_to_non_matching_selections() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     dispatch(&mut h.stoat, &action::RemoveSelections);
@@ -107,7 +107,7 @@ fn remove_filters_to_non_matching_selections() {
 /// a line start, which keeps both and leaves the anchor saying nothing.
 #[test]
 fn an_anchor_keeps_only_the_selection_at_a_line_start() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("foo\nbar foo\n");
     select_two_ranges(&mut h, (0, 3), (8, 11));
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -123,7 +123,7 @@ fn an_anchor_keeps_only_the_selection_at_a_line_start() {
 /// nothing because every selection already matched.
 #[test]
 fn keep_with_no_matches_leaves_selections_unchanged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (8, 11));
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -139,7 +139,7 @@ fn keep_with_no_matches_leaves_selections_unchanged() {
 
 #[test]
 fn remove_with_all_matches_leaves_selections_unchanged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("123 456");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     dispatch(&mut h.stoat, &action::RemoveSelections);
@@ -155,7 +155,7 @@ fn remove_with_all_matches_leaves_selections_unchanged() {
 
 #[test]
 fn invalid_regex_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -172,7 +172,7 @@ fn invalid_regex_is_noop() {
 
 #[test]
 fn empty_submit_keeps_selections() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -184,7 +184,7 @@ fn empty_submit_keeps_selections() {
 
 #[test]
 fn escape_cancels_input() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     dispatch(&mut h.stoat, &action::KeepSelections);
@@ -203,7 +203,7 @@ fn escape_cancels_input() {
 /// just that a modal opened.
 #[test]
 fn alt_k_keeps_and_alt_shift_k_removes() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     h.type_keys("Alt-k");
@@ -211,7 +211,7 @@ fn alt_k_keeps_and_alt_shift_k_removes() {
     h.stoat.update(Event::Key(keys::key(KeyCode::Enter)));
     assert_eq!(editor::selection_spans(&mut h.stoat), vec![(4, 7, false)]);
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_two_ranges(&mut h, (0, 3), (4, 7));
     h.type_keys("Alt-K");
@@ -222,7 +222,7 @@ fn alt_k_keeps_and_alt_shift_k_removes() {
 
 #[test]
 fn open_creates_input_modal_in_prompt_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc");
     assert_eq!(
         dispatch(&mut h.stoat, &action::KeepSelections),

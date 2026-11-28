@@ -1,7 +1,6 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{sync::Arc, time::Duration};
 use stoat::{
-    app::Stoat,
     jobs,
     jobs::JobState,
     render::{
@@ -111,7 +110,7 @@ fn cells_of(row: &str, parts: &[&str]) -> Vec<usize> {
 /// the place muted. A failed Cmd of a Run pane reads its exit code.
 #[test]
 fn a_job_row_reads_its_mark_line_state_and_place() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
     h.open_run();
     let failed = h.submit_run("make");
@@ -156,7 +155,7 @@ fn a_job_row_reads_its_mark_line_state_and_place() {
 /// place of its time.
 #[test]
 fn a_running_cmd_with_progress_reads_its_counts() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
     let job = h.push_job("cargo test");
     h.inject_cmd_output(
@@ -179,7 +178,7 @@ fn a_running_cmd_with_progress_reads_its_counts() {
 /// match style, and the others keep the row's.
 #[test]
 fn a_filtered_line_marks_its_matched_characters() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
     h.open_run();
     let echo = h.submit_run("echo a");
@@ -213,7 +212,7 @@ fn a_filtered_line_marks_its_matched_characters() {
 /// sixteenths.
 #[test]
 fn a_pixel_job_row_stands_five_pixels_under_its_header() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.type_keys("escape space J j");
     h.snapshot();
@@ -253,7 +252,7 @@ fn a_pixel_job_row_stands_five_pixels_under_its_header() {
 /// under a theme that gives the two apart.
 #[test]
 fn a_selected_pixel_row_reads_in_the_selected_foreground() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.push_job("sleep 31");
     h.type_keys("escape space J j");
@@ -289,7 +288,7 @@ fn a_selected_pixel_row_reads_in_the_selected_foreground() {
 /// cell size, centered in the mark's 14 px column at col 20.
 #[test]
 fn a_second_pixel_row_stands_one_pitch_under_the_first() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let failed = h.submit_run("make");
     h.inject_cmd_done(failed.cmd, 1);
@@ -321,7 +320,7 @@ fn a_second_pixel_row_stands_one_pitch_under_the_first() {
 /// chars.
 #[test]
 fn a_pixel_row_cuts_its_line_and_its_state_text_at_their_columns() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let line = format!("cargo test {}", "x".repeat(50));
     let job = h.push_job(&line);
     let results = "test a ... ok\r\n".repeat(12);
@@ -348,7 +347,7 @@ fn a_pixel_row_cuts_its_line_and_its_state_text_at_their_columns() {
 /// down the row under the Island, and the plate ends 17 px under it.
 #[test]
 fn a_pixel_job_list_ends_its_island_its_key_line_and_its_plate_by_its_fit() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.type_keys("escape space J j");
     h.snapshot();

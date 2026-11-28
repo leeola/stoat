@@ -2,6 +2,7 @@ use stoat::{
     action_handlers::dispatch,
     app::focused_editor_mut,
     test_fixture::action,
+    test_harness::TestHarness,
     toggle::{binding_toggle, Toggle, ToggleStates},
     Stoat,
 };
@@ -18,7 +19,7 @@ fn on(stoat: &Stoat) -> Vec<Toggle> {
 
 #[test]
 fn toggle_states_read_the_session_flags() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     assert_eq!(
         on(&h.stoat),
         [
@@ -61,7 +62,7 @@ fn toggle_states_read_the_session_flags() {
 /// The pair toggle reads on only while both of the modes it flips are on.
 #[test]
 fn follow_reload_reads_on_only_while_both_modes_are() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let reads = [(true, false), (false, true), (true, true)].map(|(follow, reload)| {
         h.stoat.follow_changes = follow;
         h.stoat.live_reload = reload;
@@ -72,7 +73,7 @@ fn follow_reload_reads_on_only_while_both_modes_are() {
 
 #[test]
 fn toggle_states_read_the_view_flags() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h.stoat, &TogglePaneWiden);
     focused_editor_mut(&mut h.stoat)
         .expect("editor")
@@ -107,7 +108,7 @@ fn toggle_states_read_the_view_flags() {
 /// a changes view has the focus.
 #[test]
 fn the_changes_view_toggle_reads_the_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let reads = |stoat: &Stoat| ToggleStates::read(stoat).is_on(Toggle::ChangesView);
 
     let before = reads(&h.stoat);
@@ -126,7 +127,7 @@ fn the_changes_view_toggle_reads_the_focused_pane() {
 /// the workspace holds a conflict session.
 #[test]
 fn the_conflict_view_toggle_reads_the_session() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root).conflicted_file(
         "f.txt",

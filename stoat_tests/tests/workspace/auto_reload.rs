@@ -29,7 +29,6 @@ use stoat::{
     pane::View,
     test_harness,
     test_harness::{editor, TestHarness},
-    Stoat,
 };
 use stoat_action::{LiveReload, MoveDown, OpenFile, Undo};
 use stoat_language::structural_diff;
@@ -60,7 +59,7 @@ fn open_edited(h: &mut TestHarness, root: &Path, name: &str, seed: &[u8]) -> Pat
 
 #[test]
 fn auto_reload_reports_undecodable_content_once_per_change() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-latin1");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
 
@@ -88,7 +87,7 @@ fn auto_reload_reports_undecodable_content_once_per_change() {
 /// registry records the file's new length on disk.
 #[test]
 fn auto_reload_decompresses_a_gzip_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-gzip");
     let seed = test_harness::gzip(b"line1\n");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt.gz", &seed);
@@ -112,7 +111,7 @@ fn auto_reload_decompresses_a_gzip_file() {
 /// already holds.
 #[test]
 fn a_poll_records_the_length_of_a_rejected_or_matching_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-len");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"one\ntwo\n");
     let disk_len = |h: &TestHarness| h.stoat.active_workspace().buffers.disk_len(id);
@@ -182,7 +181,7 @@ fn pump_poll(h: &mut TestHarness) -> bool {
 /// buffer following an idle file has to cost no frames.
 #[test]
 fn only_the_poll_that_reloads_asks_for_a_repaint() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-quiet");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
 
@@ -200,7 +199,7 @@ fn only_the_poll_that_reloads_asks_for_a_repaint() {
 
 #[test]
 fn pump_auto_reload_appends_and_keeps_the_buffer_clean() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-append");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
 
@@ -219,7 +218,7 @@ fn pump_auto_reload_appends_and_keeps_the_buffer_clean() {
 /// workspace does not hold back the other's.
 #[test]
 fn a_reload_lands_in_the_workspace_that_started_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-owner");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
     let launch = h.stoat.active_workspace;
@@ -248,7 +247,7 @@ fn a_reload_lands_in_the_workspace_that_started_it() {
 /// armed, so the followed file reloads on return.
 #[test]
 fn following_survives_a_workspace_round_trip() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-round-trip");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
     let launch = h.stoat.active_workspace;
@@ -271,7 +270,7 @@ fn following_survives_a_workspace_round_trip() {
 /// as they were, since nobody looks at them.
 #[test]
 fn a_background_follow_leaves_the_panes_alone() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-background-follow");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
     h.stoat
@@ -306,7 +305,7 @@ fn pump_auto_reload_normalizes_before_the_prefix_diff() {
     // Carriage returns still in the disk text diverge on the first line, so
     // an ordinary append would be read as a whole-file rewrite, and the
     // buffer would take the carriage returns as content.
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-crlf");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\r\n");
 
@@ -318,7 +317,7 @@ fn pump_auto_reload_normalizes_before_the_prefix_diff() {
 
 #[test]
 fn pump_auto_reload_appends_across_a_chunk_boundary() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-chunks");
     // Larger than one rope chunk, so the streaming compare walks several
     // chunks before reaching the append point.
@@ -338,7 +337,7 @@ fn pump_auto_reload_appends_across_a_chunk_boundary() {
 
 #[test]
 fn pump_auto_reload_replaces_on_a_mid_chunk_change() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-chunk-replace");
     let seed = "abcdefghij\n".repeat(200);
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", seed.as_bytes());
@@ -359,7 +358,7 @@ fn pump_auto_reload_replaces_on_a_mid_chunk_change() {
 
 #[test]
 fn pump_auto_reload_skips_dirty_buffers() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-dirty");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
     h.stoat
@@ -383,7 +382,7 @@ fn pump_auto_reload_skips_dirty_buffers() {
 
 #[test]
 fn pump_auto_reload_tail_follows_a_last_line_cursor() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-tail");
     // The seed has no trailing newline, so the last line "ccc" carries
     // content and a col-0 cursor on it sits before the append point. Natural
@@ -459,7 +458,7 @@ fn anchored_rows(h: &mut TestHarness, id: BufferId) -> (u32, u32, u32) {
 /// the changed span leaves everything below it where it was.
 #[test]
 fn pump_auto_reload_keeps_anchors_below_a_mid_file_change() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-anchors");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"l0\nl1\nl2\nl3\nl4\n");
     anchor_row_3(&mut h, id);
@@ -478,7 +477,7 @@ fn pump_auto_reload_keeps_anchors_below_a_mid_file_change() {
 
 #[test]
 fn reload_keeps_anchors_below_a_mid_file_change() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-anchors");
     let path = root.join("a.txt");
     let id = open_plain(&mut h, root, "a.txt", b"l0\nl1\nl2\nl3\nl4\n");
@@ -496,7 +495,7 @@ fn reload_keeps_anchors_below_a_mid_file_change() {
 /// line and collapses them to its edge.
 #[test]
 fn reload_keeps_anchors_between_two_changes() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-anchors");
     let path = root.join("a.txt");
     let id = open_plain(&mut h, root, "a.txt", b"l0\nl1\nl2\nl3\nl4\nl5\n");
@@ -537,7 +536,7 @@ fn flashed(h: &TestHarness) -> Flashes {
 /// The reloaded buffer, and the reload flashes of `new` written over `old` and
 /// reloaded, as [`flashed`] reads them.
 fn reload_flashed(old: &[u8], new: &[u8]) -> (BufferId, Flashes) {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-flash");
     let id = open_plain(&mut h, root, "a.txt", old);
     h.fake_fs().insert_file(root.join("a.txt"), new);
@@ -555,7 +554,7 @@ fn a_reload_flashes_its_changed_ranges() {
 /// A followed file's appended text flashes.
 #[test]
 fn a_pump_append_flashes_the_appended_text() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/reload-flash-append");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
 
@@ -585,7 +584,7 @@ fn a_tail_deletion_flashes_the_line_above_the_empty_last_row() {
 /// with its own, at the start of its fade.
 #[test]
 fn a_second_reload_restarts_the_flash() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-flash-again");
     let id = open_plain(&mut h, root, "a.txt", b"l0\n");
     h.fake_fs().insert_file(root.join("a.txt"), b"l0\nl1\n");
@@ -614,7 +613,7 @@ fn an_unchanged_reload_flashes_nothing() {
 /// past its end drops it and stops the timer.
 #[test]
 fn a_flash_ages_out_at_its_total() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-flash-age");
     open_plain(&mut h, root, "a.txt", b"l0\n");
     h.fake_fs().insert_file(root.join("a.txt"), b"l0\nl1\n");
@@ -632,7 +631,7 @@ fn a_flash_ages_out_at_its_total() {
 /// A reload that changes two separate regions undoes in one step.
 #[test]
 fn a_reload_of_two_changes_undoes_in_one_step() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-undo");
     let path = root.join("a.txt");
     let id = open_plain(&mut h, root, "a.txt", b"l0\nl1\nl2\nl3\n");
@@ -649,7 +648,7 @@ fn a_reload_of_two_changes_undoes_in_one_step() {
 /// at the same row offset, though the function above it grew.
 #[test]
 fn reload_lands_a_cursor_in_its_rewritten_function() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-landing");
     let path = root.join("a.rs");
     let old = b"fn a() {\n    1\n}\n\nfn b() {\n    let x = 1;\n    x\n}\n";
@@ -690,7 +689,7 @@ fn with_lines_at(row: usize, count: usize) -> String {
 /// Lines `l0` to `l199` in a painted editor whose view starts at row 100
 /// with the cursor on row 105, and the file's path and buffer.
 fn seated_file(root: &str) -> (TestHarness, PathBuf, BufferId) {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new(root);
     let id = open_plain(&mut h, root, "a.txt", numbered(0..200).as_bytes());
     let _ = h.stoat.render();
@@ -946,7 +945,7 @@ fn a_key_after_a_reload_releases_the_view() {
 /// neither takes a seat, and each cursor goes where its mode sends it.
 #[test]
 fn a_tail_follower_and_a_followed_reload_take_no_seat() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/reload-seat-tail");
     let (path, _) = open_auto_reload(&mut h, &root, "log.txt", b"aaa\nbbb\nccc");
     dispatch(&mut h.stoat, &MoveDown);
@@ -956,7 +955,7 @@ fn a_tail_follower_and_a_followed_reload_take_no_seat() {
     pump_poll(&mut h);
     let tail = (focused_cursor_row(&mut h), held(&mut h));
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/reload-seat-follow");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"a\nb\nc\nd\n");
     h.stoat
@@ -973,7 +972,7 @@ fn a_tail_follower_and_a_followed_reload_take_no_seat() {
 
 #[test]
 fn pump_auto_reload_leaves_a_mid_file_cursor_put() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-mid");
     let (path, _) = open_auto_reload(&mut h, &root, "log.txt", b"a\nb\nc\nd\n");
     assert_eq!(focused_cursor_row(&mut h), 0, "cursor starts mid-file");
@@ -990,7 +989,7 @@ fn pump_auto_reload_leaves_a_mid_file_cursor_put() {
 
 #[test]
 fn pump_auto_reload_follow_jumps_to_the_first_changed_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-follow-mid");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"a\nb\nc\nd\n");
     h.stoat
@@ -1016,7 +1015,7 @@ fn pump_auto_reload_follow_jumps_to_the_first_changed_line() {
 
 #[test]
 fn pump_auto_reload_follow_jumps_to_the_appended_content() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-follow-append");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"a\nb\n");
     h.stoat
@@ -1466,7 +1465,7 @@ fn turning_live_reload_on_with_nothing_moved_holds_no_path() {
 /// mode is on alone turns both on.
 #[test]
 fn follow_reload_reads_off_while_one_mode_is_on() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.follow_changes = true;
 
     toggle_follow_reload(&mut h.stoat);
@@ -1663,7 +1662,7 @@ fn a_watched_write_reloads_every_open_buffer_in_place() {
 
 #[test]
 fn live_reload_leaves_a_last_line_cursor_put() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/live-reload-tail");
     let id = open_plain(&mut h, &root, "log.txt", b"aaa\nbbb\nccc");
     h.stoat.live_reload = true;
@@ -1809,7 +1808,7 @@ fn live_reload_toggles_and_drops_the_held_writes() {
 
 #[test]
 fn pump_auto_reload_ignores_unflagged_buffers() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-unflagged");
     let path = root.join("log.txt");
     h.fake_fs().insert_file(&path, b"line1\n");
@@ -1831,7 +1830,7 @@ fn pump_auto_reload_ignores_unflagged_buffers() {
 
 #[test]
 fn pump_auto_reload_disarms_when_no_buffer_is_flagged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     ensure_auto_reload_poll(&mut h.stoat);
     assert!(h.stoat.auto_reload_poll.is_some(), "poll armed");
 
@@ -1845,7 +1844,7 @@ fn pump_auto_reload_disarms_when_no_buffer_is_flagged() {
 
 #[test]
 fn open_log_buffer_flags_auto_reload_and_tails() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/logs-open");
     let path = root.join("headless-stoat-1.log");
     h.fake_fs().insert_file(&path, b"line1\nline2\nline3\n");
@@ -1872,7 +1871,7 @@ fn open_log_buffer_flags_auto_reload_and_tails() {
 
 #[test]
 fn open_log_buffer_reports_a_missing_log_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/logs-missing");
     let path = root.join("headless-stoat-1.log");
     h.stoat.active_workspace_mut().git_root = root;
@@ -1921,7 +1920,7 @@ fn is_flagged(h: &TestHarness, id: BufferId) -> bool {
 
 #[test]
 fn set_buffer_auto_reload_on_flags_and_arms() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let id = open_plain(&mut h, &PathBuf::from("/ar-on"), "a.txt", b"x\n");
 
     assert_eq!(
@@ -1936,7 +1935,7 @@ fn set_buffer_auto_reload_on_flags_and_arms() {
 
 #[test]
 fn set_buffer_auto_reload_off_clears_and_pump_disarms() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let id = open_plain(&mut h, &PathBuf::from("/ar-off"), "a.txt", b"x\n");
     set_buffer_auto_reload(&mut h.stoat, "on");
 
@@ -1956,7 +1955,7 @@ fn set_buffer_auto_reload_off_clears_and_pump_disarms() {
 
 #[test]
 fn set_buffer_auto_reload_rejects_a_bogus_argument() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let id = open_plain(&mut h, &PathBuf::from("/ar-bogus"), "a.txt", b"x\n");
 
     assert_eq!(
@@ -1973,7 +1972,7 @@ fn set_buffer_auto_reload_rejects_a_bogus_argument() {
 
 #[test]
 fn set_buffer_auto_reload_on_rejects_a_scratch_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     assert_eq!(
         set_buffer_auto_reload(&mut h.stoat, "on"),
@@ -1992,7 +1991,7 @@ fn set_buffer_auto_reload_on_rejects_a_scratch_buffer() {
 
 #[test]
 fn reload_replaces_a_clean_buffer_and_advances_the_mtime() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = Path::new("/reload-clean").join("a.txt");
     let id = open_plain(&mut h, Path::new("/reload-clean"), "a.txt", b"old\n");
     let before = h.stoat.active_workspace().buffers.disk_mtime(id);
@@ -2016,7 +2015,7 @@ fn reload_replaces_a_clean_buffer_and_advances_the_mtime() {
 /// records the file's new length on disk.
 #[test]
 fn reload_decompresses_a_gzip_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-gzip");
     let id = open_plain(&mut h, root, "a.txt.gz", &test_harness::gzip(b"old text\n"));
 
@@ -2035,7 +2034,7 @@ fn reload_decompresses_a_gzip_file() {
 
 #[test]
 fn reload_on_unchanged_disk_reports_up_to_date() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let id = open_plain(&mut h, Path::new("/reload-same"), "a.txt", b"same\n");
 
     let effect = reload_focused(&mut h.stoat, false);
@@ -2050,7 +2049,7 @@ fn reload_on_unchanged_disk_reports_up_to_date() {
 
 #[test]
 fn reload_unforced_refuses_a_dirty_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_edited(&mut h, Path::new("/reload-dirty"), "a.txt", b"disk\n");
     let id = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
 
@@ -2071,7 +2070,7 @@ fn reload_unforced_refuses_a_dirty_buffer() {
 
 #[test]
 fn reload_forced_discards_edits_and_reloads() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = open_edited(&mut h, Path::new("/reload-force"), "a.txt", b"disk\n");
     let id = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
     h.fake_fs().insert_file(&path, b"changed\n");
@@ -2088,7 +2087,7 @@ fn reload_forced_discards_edits_and_reloads() {
 
 #[test]
 fn reload_reports_a_file_missing_on_disk() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = Path::new("/reload-gone").join("a.txt");
     let id = open_plain(&mut h, Path::new("/reload-gone"), "a.txt", b"content\n");
 
@@ -2109,7 +2108,7 @@ fn reload_reports_a_file_missing_on_disk() {
 
 #[test]
 fn reload_rejects_a_scratch_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     let effect = reload_focused(&mut h.stoat, false);
 
@@ -2133,7 +2132,7 @@ fn buffer_dirty(h: &TestHarness, id: BufferId) -> bool {
 
 #[test]
 fn reload_all_unforced_reloads_clean_skips_dirty_reports_missing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-all");
     let clean = root.join("clean.txt");
     let gone = root.join("gone.txt");
@@ -2167,7 +2166,7 @@ fn reload_all_unforced_reloads_clean_skips_dirty_reports_missing() {
 
 #[test]
 fn reload_all_forced_replaces_dirty_and_still_reports_missing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-all-force");
     let dirty = root.join("dirty.txt");
     let gone = root.join("gone.txt");
@@ -2205,7 +2204,7 @@ fn reload_all_forced_replaces_dirty_and_still_reports_missing() {
 /// even when nothing rewrote the file under it.
 #[test]
 fn reload_all_forced_discards_an_edit_over_an_unmoved_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_edited(&mut h, Path::new("/reload-all-unmoved"), "a.txt", b"aaa\n");
     let id = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
 
@@ -2224,7 +2223,7 @@ fn reload_all_forced_discards_an_edit_over_an_unmoved_file() {
 
 #[test]
 fn reload_all_reports_up_to_date_when_nothing_changed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = Path::new("/reload-all-same");
     open_plain(&mut h, root, "a.txt", b"aaa\n");
     open_plain(&mut h, root, "b.txt", b"bbb\n");
@@ -2290,7 +2289,7 @@ fn reload_all_with_no_open_file_re_reads_the_git_state() {
 
 #[test]
 fn space_r_discards_unsaved_edits_and_returns_to_normal() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = open_edited(&mut h, Path::new("/space-r"), "a.txt", b"before\n");
     let id = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
 
@@ -2311,7 +2310,7 @@ fn space_r_discards_unsaved_edits_and_returns_to_normal() {
 
 #[test]
 fn set_buffer_auto_reload_follow_twice_toggles_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let id = open_plain(&mut h, &PathBuf::from("/ar-follow"), "a.txt", b"x\n");
 
     assert_eq!(
@@ -2334,7 +2333,7 @@ fn set_buffer_auto_reload_follow_twice_toggles_off() {
 
 #[test]
 fn set_buffer_auto_reload_follow_rejects_a_scratch_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     assert_eq!(
         set_buffer_auto_reload(&mut h.stoat, "follow"),
@@ -2352,7 +2351,7 @@ fn set_buffer_auto_reload_follow_rejects_a_scratch_buffer() {
 
 #[test]
 fn set_auto_reload_config_flips_the_setting_both_ways() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     assert_eq!(
         set_auto_reload_config(&mut h.stoat, "off"),
@@ -2377,7 +2376,7 @@ fn set_auto_reload_config_flips_the_setting_both_ways() {
 
 #[test]
 fn set_auto_reload_config_rejects_a_bogus_argument() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let before = h.stoat.settings.config_auto_reload;
 
     assert_eq!(
@@ -2399,7 +2398,7 @@ fn set_auto_reload_config_rejects_a_bogus_argument() {
 fn reloading_a_crlf_file_keeps_the_buffer_in_lf() {
     // `:e` re-reads from disk straight into the buffer, so it needs the
     // same normalization the open path does.
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/crlf-reload");
     let path = root.join("a.rs");
     h.fake_fs().insert_file(&path, b"one\r\ntwo\r\n");
@@ -2417,7 +2416,7 @@ fn reloading_a_crlf_file_keeps_the_buffer_in_lf() {
 
 #[test]
 fn open_logs_reports_a_stoatty_target_outside_stoatty() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     assert_eq!(
         open_logs(&mut h.stoat, Some("stoatty")),
@@ -2436,7 +2435,7 @@ fn open_logs_reports_a_stoatty_target_outside_stoatty() {
 
 #[test]
 fn open_logs_reports_an_unknown_target() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     assert_eq!(open_logs(&mut h.stoat, Some("x")), UpdateEffect::Redraw);
 
@@ -2452,7 +2451,7 @@ fn open_logs_reports_an_unknown_target() {
 
 #[test]
 fn open_logs_opens_the_session_log() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/logs-session");
     let path = root.join("headless-stoat-1.log");
     h.fake_fs().insert_file(&path, b"line1\nline2\n");
@@ -2477,7 +2476,7 @@ fn open_logs_opens_the_session_log() {
 /// would splice the file into the wrong place.
 #[test]
 fn a_reload_whose_buffer_moved_under_it_is_dropped() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/auto-reload-raced");
     let (path, id) = open_auto_reload(&mut h, &root, "log.txt", b"line1\n");
 

@@ -1,7 +1,6 @@
 use std::{path::Path, sync::Arc};
 use stoat::{
-    action_handlers::dispatch, app::Stoat, badge::BadgeSource, host::GitRepo,
-    test_harness::TestHarness,
+    action_handlers::dispatch, badge::BadgeSource, host::GitRepo, test_harness::TestHarness,
 };
 use stoat_action::GitMergeAbort;
 
@@ -9,7 +8,7 @@ use stoat_action::GitMergeAbort;
 /// the branch `feature` at `f1`, which grows from `c1` with a file of its
 /// own.
 fn harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[

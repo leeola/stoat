@@ -3,7 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
-    app::Stoat,
     badge::BadgeSource,
     buffer::BufferId,
     commit_message::{template, StagedChange},
@@ -27,7 +26,7 @@ fn modified(path: &str) -> StagedChange {
 /// A harness rooted in `/repo`, with HEAD on `main` at `c2` over `c1`, and
 /// each of `staged` staged with its text in the index.
 fn harness(staged: &[(&str, &str)]) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[

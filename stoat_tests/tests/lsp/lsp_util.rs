@@ -1,10 +1,10 @@
 use lsp_types::Range;
 use std::path::PathBuf;
 use stoat::{
-    app::Stoat,
     host::OffsetEncoding,
     lsp::util::publish_spans,
     test_fixture::{lsp_util::pos, open_indent_buffer},
+    test_harness::TestHarness,
 };
 
 #[test]
@@ -12,7 +12,7 @@ fn publish_spans_resolve_in_the_publishing_servers_encoding() {
     use lsp_types::{Diagnostic, Position, Range as LspRange};
     use stoat::host::OffsetEncoding;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     // é is two UTF-8 bytes but one UTF-16 unit, so character 2 is byte 2
     // under UTF-8 and byte 3 under UTF-16.
     open_indent_buffer(&mut h, "a.txt", "\u{e9}xy\n".as_bytes());
@@ -55,7 +55,7 @@ fn publish_spans_anchor_typing_at_an_edge_outside_the_mark() {
     use lsp_types::{Diagnostic, Position, Range as LspRange};
     use stoat::host::OffsetEncoding;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_indent_buffer(&mut h, "a.txt", b"alpha bravo\n");
     let path = PathBuf::from("/indent/a.txt");
 
@@ -94,7 +94,7 @@ fn publish_spans_anchor_typing_at_an_edge_outside_the_mark() {
 fn publish_spans_read_an_inverted_range_as_empty_at_its_end() {
     use lsp_types::Diagnostic;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_indent_buffer(&mut h, "a.txt", b"alpha bravo\n");
     let path = PathBuf::from("/indent/a.txt");
 

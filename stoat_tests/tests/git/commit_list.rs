@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use stoat::{
-    app::Stoat,
     commit_list::{CommitListId, CommitListSnap, Preview, SavedSelection},
     host::GitHost,
     pane::View,
@@ -30,7 +29,7 @@ const HISTORY: &[CommitSpec<'static>] = &[
 
 #[test]
 fn snapshot_commits_open() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -41,7 +40,7 @@ fn snapshot_commits_open() {
 /// rows below share their lane's color.
 #[test]
 fn the_commits_graph_fills_heads_node_in_the_text_color() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -71,7 +70,7 @@ fn the_commits_graph_fills_heads_node_in_the_text_color() {
 
 #[test]
 fn snapshot_commits_navigate_next() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -81,7 +80,7 @@ fn snapshot_commits_navigate_next() {
 
 #[test]
 fn snapshot_commits_navigate_last() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -91,7 +90,7 @@ fn snapshot_commits_navigate_last() {
 
 #[test]
 fn snapshot_commits_empty_history() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 10);
     h.fake_git().add_repo("/repo");
     h.open_commits("/repo");
@@ -103,7 +102,7 @@ fn snapshot_commits_empty_history() {
 /// terminal draws the lanes as glyphs.
 #[test]
 fn snapshot_commits_graph_shows_a_merge() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.stoat.stoatty = false;
     h.fake_git()
@@ -126,7 +125,7 @@ fn snapshot_commits_graph_shows_a_merge() {
 /// summary less than a few words, so the tag stays off the row.
 #[test]
 fn snapshot_commits_refs_and_age() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(160, 12);
     h.stoat.stoatty = false;
     let hours_ago = |hours: i64| COMMITS_NOW_EPOCH - hours * 3_600;
@@ -157,7 +156,7 @@ fn snapshot_commits_refs_and_age() {
 /// files table follows, its first row the file the preview stands on.
 #[test]
 fn snapshot_commits_detail_header() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(160, 20);
     h.stoat.stoatty = false;
     let tree = |pane: &'static str, notes: &'static str| {
@@ -188,7 +187,7 @@ fn snapshot_commits_detail_header() {
 /// graph header's row.
 #[test]
 fn a_narrow_list_leaves_the_author_and_age_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(40, 8);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -218,7 +217,7 @@ fn a_narrow_list_leaves_the_author_and_age_off() {
 /// branch.
 #[test]
 fn a_merge_history_past_one_page_loads_each_commit_once() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let shas = |side: char| -> Vec<String> { (1..=40).map(|i| format!("{side}{i:07}")).collect() };
     let (sides, mains) = (shas('s'), shas('m'));
     {
@@ -262,7 +261,7 @@ fn a_merge_history_past_one_page_loads_each_commit_once() {
 
 #[test]
 fn a_snapshot_keeps_a_waiting_selection_and_drops_a_session_view() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -292,7 +291,7 @@ fn a_snapshot_keeps_a_waiting_selection_and_drops_a_session_view() {
 /// reload does not walk the history again.
 #[test]
 fn a_saved_selection_gone_from_the_history_stops_waiting_at_the_end() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -381,7 +380,7 @@ fn a_restored_selection_gone_from_the_history_keeps_one_page() {
 /// saved `selection` for it. The history holds 200 commits, so
 /// `c{199 - i:07}` sits at index `i`.
 fn restored_list(selection: SavedSelection) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let shas: Vec<String> = (0..200).map(|i| format!("c{i:07}")).collect();
     let specs: Vec<CommitSpec<'_>> = shas
         .iter()
@@ -410,7 +409,7 @@ fn restored_list(selection: SavedSelection) -> TestHarness {
 
 #[test]
 fn open_commits_selects_head_by_default() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");
@@ -436,7 +435,7 @@ fn open_commits_selects_head_by_default() {
 /// instead of as a rendering of a diff.
 #[test]
 fn enter_walks_to_the_selected_commit() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.fake_fs()
@@ -467,7 +466,7 @@ fn enter_walks_to_the_selected_commit() {
 /// overwrite it. Nothing moves: not HEAD, not the base, not the view.
 #[test]
 fn a_dirty_tree_refuses_to_walk_from_commits() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.fake_git()
@@ -506,7 +505,7 @@ fn dirty_badge(h: &TestHarness) -> Option<String> {
 
 #[test]
 fn navigate_caches_selected_preview() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history("/repo", HISTORY);
     h.open_commits("/repo");

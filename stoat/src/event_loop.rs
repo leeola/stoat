@@ -3108,9 +3108,9 @@ mod tests {
     #[cfg(feature = "perf")]
     use super::EventLoop;
     use super::{encode_paste_to_pty, take_blanked};
-    #[cfg(feature = "perf")]
-    use crate::app::Stoat;
     use crate::render::BlankedBuffer;
+    #[cfg(feature = "perf")]
+    use crate::test_harness::TestHarness;
     #[cfg(feature = "perf")]
     use crossterm::event::Event;
     use ratatui::{
@@ -3165,7 +3165,7 @@ mod tests {
             .build()
             .expect("runtime");
         rt.block_on(async {
-            let mut h = Stoat::test();
+            let mut h = TestHarness::default();
             h.stoat.persistence_disabled = true;
 
             let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
@@ -3201,7 +3201,7 @@ mod tests {
             .build()
             .expect("runtime");
         rt.block_on(async {
-            let mut h = Stoat::test();
+            let mut h = TestHarness::default();
             h.stoat.persistence_disabled = true;
             // Give the frame a real size without routing through the event
             // channel, so no input timestamp is captured.

@@ -84,7 +84,7 @@ fn any_other_argument_keeps_the_palette_key_line() {
 /// The key line of the palette after `keys`, painted into a 200 by 40 area
 /// under a dead scene, with its trailing blanks cut.
 fn arg_key_line(keys: &str) -> String {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(keys);
     h.settle();
     let mut palette = h.stoat.command_palette.take().expect("the palette is open");
@@ -123,7 +123,7 @@ fn arg_key_line(keys: &str) -> String {
 /// stacked across the separator row, which draws no rule.
 #[test]
 fn under_the_plate_the_list_and_the_doc_pane_draw_as_islands() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
     let mut palette = h.stoat.command_palette.take().expect("the palette is open");
     let theme = h.stoat.theme.clone();

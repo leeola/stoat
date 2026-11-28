@@ -48,7 +48,7 @@ fn one_slice_per_sync(stoat: &mut Stoat) {
 /// sync, which the strip reports as still pending.
 #[test]
 fn an_edit_sweeps_without_spilling_past_one_sync() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -148,7 +148,7 @@ fn an_edit_sweeps_without_spilling_past_one_sync() {
 fn minimap_emits_declare_and_line_summaries() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -195,7 +195,7 @@ fn minimap_emits_declare_and_line_summaries() {
 /// the new window adds.
 #[test]
 fn a_large_file_builds_only_the_window_its_view_needs() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -250,7 +250,7 @@ fn open_in_band(
     name: &str,
     body: &str,
 ) -> (stoat::test_harness::TestHarness, UnboundedReceiver<Vec<u8>>) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
@@ -679,7 +679,7 @@ fn a_rail_drops_once_its_file_fits() {
 /// store with the buffer's own.
 #[test]
 fn closing_a_railed_buffer_drops_its_rail() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
@@ -788,7 +788,7 @@ fn unfocused_pane_dims_its_minimap_declaration() {
     use stoat::render::paint::{dim_rgb, style_rgb};
     use stoatty_protocol::command::{Command, MinimapCommand};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
@@ -874,7 +874,7 @@ fn a_strip_declares_the_palette_its_terminal_reads() {
     use stoatty_protocol::command::Command;
 
     let declared = |protocol: u32| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
         h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
@@ -908,7 +908,7 @@ fn a_strip_declares_the_palette_its_terminal_reads() {
 fn single_minimap_mode_reserves_a_right_edge_band() {
     use stoat_config::MinimapMode;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -976,7 +976,7 @@ fn single_minimap_mode_reserves_no_band_without_a_strip_pane() {
         )
     };
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1008,7 +1008,7 @@ fn single_minimap_mode_reserves_no_band_without_a_strip_pane() {
 fn under_islands_a_gap_column_parts_the_panes_from_the_band() {
     use stoat_config::MinimapMode;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -1032,7 +1032,7 @@ fn under_islands_a_gap_column_parts_the_panes_from_the_band() {
 fn single_minimap_band_leaves_the_bottom_status_row_full_width() {
     use stoat_config::MinimapMode;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1097,7 +1097,7 @@ fn single_minimap_mode_declares_one_strip_following_focus() {
             .collect()
     };
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1143,7 +1143,7 @@ fn single_minimap_mode_declares_one_strip_following_focus() {
 fn minimap_drops_content_when_the_buffer_closes() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -1179,7 +1179,7 @@ fn minimap_drops_content_when_the_buffer_closes() {
 fn minimap_view_tracks_the_scroll_position() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -1236,7 +1236,7 @@ fn minimap_view_tracks_the_scroll_position() {
 /// A strip shorter than the viewport pads by the viewport.
 #[test]
 fn the_build_window_pads_the_view_by_two_strip_spans() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/minimap-window");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -1309,7 +1309,7 @@ fn minimap_view_maps_wrapped_rows_to_buffer_lines() {
             .unwrap_or_else(|| panic!("a minimap view emit, got {cmds:?}"))
     }
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -1407,7 +1407,7 @@ fn single_minimap_mode_syncs_content_for_every_visible_buffer() {
     use stoat_config::MinimapMode;
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1473,7 +1473,7 @@ fn single_minimap_view_follows_focus_and_rekeys_by_strip() {
             .collect()
     };
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1526,7 +1526,7 @@ fn single_band_tracks_the_editor_focus_leaves_for_a_label() {
     use stoatty_protocol::command::Command;
 
     let tracked = |focus_left: bool| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
         h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1611,7 +1611,7 @@ fn a_centered_modal_undeclares_the_single_strip() {
             .any(|c| matches!(c, Command::Minimap(m) if m.strip_id == u32::MAX))
     };
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1660,7 +1660,7 @@ fn the_hints_box_draws_over_the_single_strip() {
     use stoat_config::MinimapMode;
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -1700,7 +1700,7 @@ fn modified_line_fixture() -> (
     UnboundedReceiver<Vec<u8>>,
     PathBuf,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -2034,7 +2034,7 @@ fn a_strip_declares_the_palette_for_its_focus() {
     // A session per protocol, because a session's terminal changes protocol
     // only across a handshake, which the pane cache keys on.
     for protocol in [stoatty_protocol::PROTOCOL_VERSION, 12] {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
         h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
@@ -2133,7 +2133,7 @@ fn minimap_colors_align_past_a_leading_tab() {
     use stoat::display_map::highlights::SemanticTokenHighlight;
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -2206,7 +2206,7 @@ fn minimap_colors_align_past_a_leading_tab() {
 fn colored_word_strip() -> (stoat::test_harness::TestHarness, UnboundedReceiver<Vec<u8>>) {
     use stoat::display_map::highlights::SemanticTokenHighlight;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
@@ -2316,7 +2316,7 @@ fn minimap_line_tokens_buckets_each_span_into_its_rows() {
     use std::sync::Arc;
     use stoat::display_map::highlights::SemanticTokenHighlight;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/minimap-buckets");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"aaaa\nbbbb\ncccc\ndddd\n");
@@ -2388,7 +2388,7 @@ fn minimap_line_tokens_buckets_each_span_into_its_rows() {
 fn an_lsp_token_over_a_syntax_token_colors_the_strip_as_the_text() {
     use stoat::display_map::highlights::{BufferSemanticTokens, SemanticTokenHighlight};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/minimap-overlap");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"word rest\n");
@@ -2462,7 +2462,7 @@ fn minimap_keeps_its_classes_across_a_theme_switch() {
     use std::sync::Arc;
     use stoat::display_map::highlights::SemanticTokenHighlight;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/minimap-theme");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"foo\nbar\n");

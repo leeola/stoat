@@ -1,5 +1,5 @@
 mod history_tests {
-    use stoat::{pane::View, test_harness::TestHarness, Stoat};
+    use stoat::{pane::View, test_harness::TestHarness};
 
     /// The run prompt's text, for asserting what a recall wrote into it.
     fn prompt_text(h: &TestHarness) -> String {
@@ -13,7 +13,7 @@ mod history_tests {
 
     /// A run pane with `commands` already submitted in it.
     fn ran(commands: &[&str]) -> TestHarness {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.open_run();
         for command in commands {
             h.submit_run(command);

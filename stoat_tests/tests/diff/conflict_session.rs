@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use stoat::{
     action_handlers::conflict_view,
-    app::Stoat,
     git_status::Note,
     merge_view::{MergeDoc, Side},
     pane::View,
@@ -169,7 +168,7 @@ fn cursor_row(h: &mut TestHarness) -> u32 {
 
 #[test]
 fn conflict_opens_the_resolve_view_on_the_merged_center() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let expected = seed_conflict(&mut h);
 
     dispatch_conflict(&mut h);
@@ -183,7 +182,7 @@ fn conflict_opens_the_resolve_view_on_the_merged_center() {
 /// to keeps what it shows.
 #[test]
 fn an_open_that_lands_after_the_focus_moved_opens_nothing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_conflict(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &SplitRight);
     let pressed = h.stoat.active_workspace().panes.focus();
@@ -219,7 +218,7 @@ fn an_open_that_lands_after_the_focus_moved_opens_nothing() {
 /// A focus move on the conflict view closes the view and moves nothing.
 #[test]
 fn a_focus_move_on_the_conflict_view_closes_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &FocusNext);
@@ -239,7 +238,7 @@ fn a_focus_move_on_the_conflict_view_closes_it() {
 /// editor carries the same id as the one the press recorded.
 #[test]
 fn an_open_that_lands_in_another_workspace_opens_nothing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_conflict(&mut h);
     let pressed = h.stoat.active_workspace;
     stoat::action_handlers::dispatch(&mut h.stoat, &Conflict);
@@ -259,7 +258,7 @@ fn an_open_that_lands_in_another_workspace_opens_nothing() {
 
 #[test]
 fn conflict_widens_and_toggling_restores_the_file_view() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_conflict(&mut h);
     h.type_keys("space a s");
 
@@ -297,7 +296,7 @@ fn conflict_widens_and_toggling_restores_the_file_view() {
 /// covers the plain file and its close lands there.
 #[test]
 fn diff_changes_on_the_conflict_view_opens_the_changes_view_over_the_plain_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     pick(&mut h, &DiffChanges);
@@ -314,7 +313,7 @@ fn diff_changes_on_the_conflict_view_opens_the_changes_view_over_the_plain_file(
 
 #[test]
 fn diff_files_on_the_conflict_view_opens_the_per_file_diff() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     pick(&mut h, &DiffFiles { rev: None });
@@ -331,7 +330,7 @@ fn diff_files_on_the_conflict_view_opens_the_per_file_diff() {
 /// conflict view and its unwritten resolution stay.
 #[test]
 fn diff_files_with_an_unknown_revision_keeps_the_conflict_view() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     pick(
@@ -353,7 +352,7 @@ fn diff_files_with_an_unknown_revision_keeps_the_conflict_view() {
 /// over the plain file and its close lands there.
 #[test]
 fn conflict_on_a_changes_view_closes_it_and_opens_the_conflict_view() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_conflict(&mut h);
     h.cover_with_diff_changes(false);
 
@@ -373,7 +372,7 @@ fn conflict_on_a_changes_view_closes_it_and_opens_the_conflict_view() {
 /// the plain file and not back in the diff.
 #[test]
 fn conflict_on_the_per_file_diff_closes_to_the_plain_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_conflict(&mut h);
 
     pick(&mut h, &DiffFiles { rev: None });
@@ -389,7 +388,7 @@ fn conflict_on_the_per_file_diff_closes_to_the_plain_file() {
 
 #[test]
 fn close_conflict_restores_the_file_view() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_conflict(&mut h);
     let buffers_before = h.stoat.active_workspace().buffers.len();
 
@@ -407,7 +406,7 @@ fn close_conflict_restores_the_file_view() {
 
 #[test]
 fn conflict_without_index_conflicts_sets_a_status() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root);
 
@@ -425,7 +424,7 @@ fn conflict_without_index_conflicts_sets_a_status() {
 /// conflicts reports that when the read lands, not at the press.
 #[test]
 fn an_open_reads_the_repository_on_a_worker() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root);
 
@@ -452,7 +451,7 @@ fn an_open_reads_the_repository_on_a_worker() {
 
 #[test]
 fn pick_ours_replaces_the_chunk_with_the_ours_side() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     pick(&mut h, &ConflictPickOurs);
@@ -462,7 +461,7 @@ fn pick_ours_replaces_the_chunk_with_the_ours_side() {
 
 #[test]
 fn re_picking_switches_the_resolved_side() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     pick(&mut h, &ConflictPickOurs);
@@ -477,7 +476,7 @@ fn re_picking_switches_the_resolved_side() {
 
 #[test]
 fn reset_restores_the_marker_block() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     pick(&mut h, &ConflictPickOurs);
@@ -488,7 +487,7 @@ fn reset_restores_the_marker_block() {
 
 #[test]
 fn undo_reverts_a_pick() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     pick(&mut h, &ConflictPickOurs);
@@ -500,7 +499,7 @@ fn undo_reverts_a_pick() {
 
 #[test]
 fn pick_theirs_line_moves_one_row_into_the_result() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_rows(&mut h);
     dispatch_conflict(&mut h);
 
@@ -520,7 +519,7 @@ fn pick_theirs_line_moves_one_row_into_the_result() {
 /// longer maps to rows.
 #[test]
 fn a_line_pick_changes_only_an_open_chunk_s_rows() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let marker = seed_rows(&mut h);
     dispatch_conflict(&mut h);
     let status = h.stoat.pending_message.clone();
@@ -545,7 +544,7 @@ fn a_line_pick_changes_only_an_open_chunk_s_rows() {
 
 #[test]
 fn toggling_a_line_pick_off_restores_the_marker_block() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let marker = seed_rows(&mut h);
     dispatch_conflict(&mut h);
 
@@ -559,7 +558,7 @@ fn toggling_a_line_pick_off_restores_the_marker_block() {
 
 #[test]
 fn ours_line_on_a_theirs_marker_line_is_a_hinted_no_op() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let marker = seed_rows(&mut h);
     dispatch_conflict(&mut h);
 
@@ -571,7 +570,7 @@ fn ours_line_on_a_theirs_marker_line_is_a_hinted_no_op() {
 
 #[test]
 fn ours_line_in_a_hand_edited_region_inserts_an_aligned_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_rows(&mut h);
     dispatch_conflict(&mut h);
 
@@ -602,7 +601,7 @@ fn ours_line_in_a_hand_edited_region_inserts_an_aligned_line() {
 
 #[test]
 fn pick_over_a_hand_edit_warns_then_overwrites_on_repeat() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     h.type_keys("i z escape");
@@ -630,7 +629,7 @@ fn pick_over_a_hand_edit_warns_then_overwrites_on_repeat() {
 
 #[test]
 fn an_intervening_action_disarms_the_clobber_guard() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
 
     h.type_keys("i z escape");
@@ -654,7 +653,7 @@ fn an_intervening_action_disarms_the_clobber_guard() {
 
 #[test]
 fn n_and_p_step_between_chunks_without_wrapping() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_two_chunks(&mut h);
     dispatch_conflict(&mut h);
     assert_eq!(cursor_row(&mut h), 1, "opens on the first chunk");
@@ -679,7 +678,7 @@ fn n_and_p_step_between_chunks_without_wrapping() {
 
 #[test]
 fn a_count_steps_that_many_chunks_and_stops_at_the_farthest() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_three_chunks(&mut h);
     dispatch_conflict(&mut h);
 
@@ -700,7 +699,7 @@ fn a_count_steps_that_many_chunks_and_stops_at_the_farthest() {
 
 #[test]
 fn a_count_steps_that_many_files_and_stops_at_either_end() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_three_files(&mut h);
     dispatch_conflict(&mut h);
 
@@ -720,7 +719,7 @@ fn a_count_steps_that_many_files_and_stops_at_either_end() {
 
 #[test]
 fn git_change_navigation_steps_conflict_chunks() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_two_chunks(&mut h);
     dispatch_conflict(&mut h);
     assert_eq!(cursor_row(&mut h), 1, "opens on the first chunk");
@@ -745,7 +744,7 @@ fn git_change_navigation_steps_conflict_chunks() {
 /// once, since its document landed with the open.
 #[test]
 fn the_open_aligns_every_file_on_a_worker() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_two_files(&mut h);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &Conflict);
@@ -770,7 +769,7 @@ fn the_open_aligns_every_file_on_a_worker() {
 /// the repository lists another file first.
 #[test]
 fn an_open_lands_on_the_conflicted_file_the_focused_buffer_shows() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_two_files(&mut h);
     let path = h.stoat.active_workspace().git_root.join("b.txt");
     h.fake_fs().insert_file(&path, MARKER);
@@ -796,7 +795,7 @@ fn an_open_count_holds_until_the_text_moves() {
         let file = &ws.conflict.as_ref().expect("session open").file;
         stoat::conflict_session::open_chunks(file, &ws.buffers)
     };
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open(&mut h);
     let counted = count(&h);
     {
@@ -813,7 +812,7 @@ fn an_open_count_holds_until_the_text_moves() {
 
 #[test]
 fn stepping_between_files_parks_and_restores_picks() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_two_files(&mut h);
     dispatch_conflict(&mut h);
     assert_eq!(current_file(&h), 0, "opens on the first file");
@@ -845,7 +844,7 @@ fn stepping_between_files_parks_and_restores_picks() {
 
 #[test]
 fn apply_writes_the_resolved_file_and_marks_it_resolved() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     seed_conflict(&mut h);
     dispatch_conflict(&mut h);
@@ -873,7 +872,7 @@ fn apply_writes_the_resolved_file_and_marks_it_resolved() {
 /// shows.
 #[test]
 fn apply_notes_the_file_resolved_for_the_status_panel() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     seed_conflict(&mut h);
     dispatch_conflict(&mut h);
@@ -891,7 +890,7 @@ fn apply_notes_the_file_resolved_for_the_status_panel() {
 /// the file until the resolution lands.
 #[test]
 fn apply_lands_the_resolution_from_the_git_queue() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     seed_conflict(&mut h);
     dispatch_conflict(&mut h);
@@ -922,7 +921,7 @@ fn apply_writes_a_crlf_conflict_back_as_crlf() {
     // from disk, so it needs the same normalization an opened file gets.
     // Left alone the carriage returns become marker-block content, and the
     // resolved file comes back with them doubled.
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root.clone()).conflicted_file(
         "f.txt",
@@ -951,7 +950,7 @@ fn apply_writes_a_crlf_conflict_back_as_crlf() {
 
 #[test]
 fn apply_writes_honest_markers_when_a_chunk_is_unresolved() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     seed_conflict(&mut h);
     dispatch_conflict(&mut h);
@@ -986,7 +985,7 @@ fn apply_writes_honest_markers_when_a_chunk_is_unresolved() {
 
 #[test]
 fn apply_advances_to_the_next_unresolved_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_two_files(&mut h);
     dispatch_conflict(&mut h);
 
@@ -1086,7 +1085,7 @@ fn snapshot_conflict_view_narrow_drops_side_gutters() {
 
 #[test]
 fn a_stepped_to_file_shows_the_labels_the_open_read() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git()
         .add_repo(git_root)
@@ -1118,7 +1117,7 @@ fn the_position_names_the_operation_and_the_chunk_at_the_cursor() {
         stoat::conflict_session::conflict_position(h.stoat.active_workspace())
             .map(|at| (at.operation, at.chunk_at, at.chunk_total))
     };
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_two_chunks(&mut h);
     let closed = position(&h);
     dispatch_conflict(&mut h);
@@ -1136,7 +1135,7 @@ fn the_position_names_the_operation_and_the_chunk_at_the_cursor() {
     ));
     let rebasing = position(&h);
 
-    let mut merging = Stoat::test();
+    let mut merging = TestHarness::default();
     let git_root = merging.stoat.active_workspace().git_root.clone();
     merging
         .fake_git()
@@ -1184,7 +1183,7 @@ fn the_position_counts_the_files_and_the_open_chunks_of_the_session() {
             )
         })
     };
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     seed_three_files(&mut h);
     dispatch_conflict(&mut h);
     let opened = position(&h);

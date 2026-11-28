@@ -6,7 +6,7 @@ use std::{
 };
 use stoat::{
     action_handlers,
-    app::{Stoat, UpdateEffect},
+    app::UpdateEffect,
     host::FakeTerminalSession,
     jobs::JobState,
     keymap_state,
@@ -26,7 +26,7 @@ const FULL_SCREEN: &[u8] = b"\x1b[?1049h";
 
 #[test]
 fn ctrl_j_moves_the_newest_running_block_to_the_tray_and_its_stack_keeps_the_id() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
 
     let ws = h.stoat.active_workspace();
@@ -44,7 +44,7 @@ fn ctrl_j_moves_the_newest_running_block_to_the_tray_and_its_stack_keeps_the_id(
 
 #[test]
 fn ctrl_j_with_no_running_block_returns_the_job_of_the_newest_stub() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.type_keys("ctrl-j");
     let returned = {
@@ -62,7 +62,7 @@ fn ctrl_j_with_no_running_block_returns_the_job_of_the_newest_stub() {
 
 #[test]
 fn ctrl_j_takes_the_newest_running_block_first() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let first = h.submit_run("sleep 30").cmd;
     let second = h.submit_run("sleep 31").cmd;
@@ -76,7 +76,7 @@ fn ctrl_j_takes_the_newest_running_block_first() {
 
 #[test]
 fn output_and_exit_reach_a_cmd_in_the_tray() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     job.session.push_output(b"hello\n");
     job.session.finish(0);
@@ -96,7 +96,7 @@ fn output_and_exit_reach_a_cmd_in_the_tray() {
 
 #[test]
 fn closing_a_run_pane_keeps_the_jobs_it_pushed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     let other = h.submit_run("sleep 31");
     end_focused_run(&mut h);
@@ -117,7 +117,7 @@ fn closing_a_run_pane_keeps_the_jobs_it_pushed() {
 /// stack, and the close of the workspace ends both.
 #[test]
 fn closing_a_workspace_kills_its_jobs() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let second = h.create_workspace();
     h.set_active_workspace(second);
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
@@ -135,7 +135,7 @@ fn closing_a_workspace_kills_its_jobs() {
 /// that no stack holds leaves the store.
 #[test]
 fn a_job_that_asks_for_a_full_terminal_leaves_the_tray() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let job = h.push_job("mytui");
     job.session.push_output(FULL_SCREEN);
@@ -151,7 +151,7 @@ fn a_job_that_asks_for_a_full_terminal_leaves_the_tray() {
         (Vec::new(), (false, true), vec![job.cmd]),
     );
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("mytui");
     end_focused_run(&mut h);
     let stored = h.stoat.active_workspace().cmds.len();
@@ -166,7 +166,7 @@ fn a_job_that_asks_for_a_full_terminal_leaves_the_tray() {
 #[test]
 fn ctrl_j_with_nothing_to_move_says_so() {
     let toggle = |end_a_block: bool| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.open_run();
         if end_a_block {
             h.submit_run("true").session.finish(0);
@@ -187,7 +187,7 @@ fn ctrl_j_with_nothing_to_move_says_so() {
 /// brings back a running one.
 #[test]
 fn ctrl_j_returns_an_ended_job() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     job.session.finish(0);
     h.settle();
@@ -208,7 +208,7 @@ fn ctrl_j_returns_an_ended_job() {
 #[test]
 fn output_of_a_job_repaints_with_its_stack_off_screen() {
     let covered = |to_tray: bool| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.open_run();
         let cmd = h.submit_run("sleep 30");
         if to_tray {
@@ -218,7 +218,7 @@ fn output_of_a_job_repaints_with_its_stack_off_screen() {
         repaints(&mut h, &cmd)
     };
     let closed = {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let job = h.push_job("sleep 30");
         end_focused_run(&mut h);
         repaints(&mut h, &job)
@@ -231,7 +231,7 @@ fn output_of_a_job_repaints_with_its_stack_off_screen() {
 /// hold each leave the tray as it was.
 #[test]
 fn a_push_adds_each_cmd_of_the_store_once() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let id = h.submit_run("sleep 30").cmd;
 
@@ -248,7 +248,7 @@ fn a_push_adds_each_cmd_of_the_store_once() {
 /// stopped, so its exit reads as a stop, and a run again clears the mark.
 #[test]
 fn ctrl_c_marks_the_cmd_it_interrupts_as_stopped() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("sleep 30");
     h.type_keys("ctrl-c");
@@ -271,7 +271,7 @@ fn ctrl_c_marks_the_cmd_it_interrupts_as_stopped() {
 /// code, and one that ended ok its runtime.
 #[test]
 fn the_time_text_follows_the_state() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.advance_clock(Duration::from_secs(41));
     h.snapshot();
@@ -296,7 +296,7 @@ fn the_time_text_follows_the_state() {
 /// tab, because the Job Tray shows its time.
 #[test]
 fn a_running_job_ticks_once_a_second_with_no_stub_on_show() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     action_handlers::dispatch(&mut h.stoat, &NewTab);
     let read = |h: &mut TestHarness| {
@@ -319,7 +319,7 @@ fn a_running_job_ticks_once_a_second_with_no_stub_on_show() {
 /// The tick that a Job with no Stub on show keeps stops once the Job ends.
 #[test]
 fn no_tick_is_armed_after_the_last_job_ends() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     action_handlers::dispatch(&mut h.stoat, &NewTab);
     h.snapshot();
@@ -334,7 +334,7 @@ fn no_tick_is_armed_after_the_last_job_ends() {
 /// catches up on the first frame that its workspace shows.
 #[test]
 fn a_job_of_a_workspace_that_is_not_active_arms_no_tick() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     let first = h.stoat.active_workspace;
     let second = h.create_workspace();
@@ -356,7 +356,7 @@ fn a_job_of_a_workspace_that_is_not_active_arms_no_tick() {
 /// whose keys bind in normal mode.
 #[test]
 fn space_j_k_opens_the_glance_on_the_newest_job() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     let newest = h.push_job("sleep 31");
     h.type_keys("escape space J k");
@@ -375,7 +375,7 @@ fn space_j_k_opens_the_glance_on_the_newest_job() {
 /// at, and after the oldest Job the newest.
 #[test]
 fn space_j_k_steps_to_the_older_job_after_a_glance() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let first = h.push_job("sleep 30");
     let second = h.push_job("sleep 31");
     h.type_keys("escape");
@@ -393,7 +393,7 @@ fn space_j_k_steps_to_the_older_job_after_a_glance() {
 /// wrap at the ends of the tray.
 #[test]
 fn h_and_l_walk_the_jobs_and_wrap() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let ids = ["sleep 30", "sleep 31", "sleep 32"].map(|line| h.push_job(line).cmd);
     h.type_keys("escape space J k");
 
@@ -410,7 +410,7 @@ fn h_and_l_walk_the_jobs_and_wrap() {
 /// it.
 #[test]
 fn enter_returns_a_job_to_its_stub_and_focuses_the_run_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let editor = h.stoat.active_workspace().panes.focus();
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     let job = h.push_job("sleep 30");
@@ -437,7 +437,7 @@ fn enter_returns_a_job_to_its_stub_and_focuses_the_run_pane() {
 /// stack of a Run pane that opens for it.
 #[test]
 fn enter_appends_a_job_with_no_stub_to_a_run_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     let job = h.push_job("sleep 30");
     action_handlers::dispatch(&mut h.stoat, &ClosePane);
@@ -458,7 +458,7 @@ fn enter_appends_a_job_with_no_stub_to_a_run_pane() {
 /// as it is.
 #[test]
 fn ctrl_r_runs_the_glanced_job_again_in_the_tray() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.type_keys("escape space J k");
     let spawned = |h: &TestHarness| {
@@ -495,7 +495,7 @@ fn ctrl_r_runs_the_glanced_job_again_in_the_tray() {
 /// Job it closes the Glance with no quit.
 #[test]
 fn ctrl_c_interrupts_a_running_job_and_closes_the_glance_of_an_ended_one() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.type_keys("escape space J k");
     h.type_keys("ctrl-c");
@@ -518,7 +518,7 @@ fn ctrl_c_interrupts_a_running_job_and_closes_the_glance_of_an_ended_one() {
 /// leaves the store too when no stack holds it.
 #[test]
 fn x_dismisses_an_ended_job_and_keeps_a_running_one() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     let job = h.push_job("sleep 30");
     action_handlers::dispatch(&mut h.stoat, &ClosePane);
@@ -542,7 +542,7 @@ fn x_dismisses_an_ended_job_and_keeps_a_running_one() {
 /// ended block with its output, because the stack is the pane's record.
 #[test]
 fn a_dismissed_job_with_a_stub_stays_in_its_run_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     let run = focused_run(&h);
     h.inject_cmd_output(job.cmd, b"hello\n");
@@ -566,7 +566,7 @@ fn a_dismissed_job_with_a_stub_stays_in_its_run_pane() {
 /// The Glance closes once its Job leaves the tray.
 #[test]
 fn the_glance_closes_when_its_job_leaves_the_tray() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.type_keys("escape space J k");
     let open = h.stoat.job_glance.is_some();
@@ -580,7 +580,7 @@ fn the_glance_closes_when_its_job_leaves_the_tray() {
 /// block in Jobs, which its hint row names.
 #[test]
 fn enter_at_an_empty_prompt_opens_the_glance_of_a_stub() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     let run = focused_run(&h);
     h.type_keys("enter");
@@ -599,7 +599,7 @@ fn enter_at_an_empty_prompt_opens_the_glance_of_a_stub() {
 /// `Space J k` with no Job says so and leaves the submenu for normal mode.
 #[test]
 fn space_j_k_with_no_job_says_so() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_keys("space J k");
 
     assert_eq!(
@@ -616,7 +616,7 @@ fn space_j_k_with_no_job_says_so() {
 /// stack and puts the Cmd at the end of a Run pane on show.
 #[test]
 fn open_moves_a_job_out_of_a_covered_stack() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     let covered = focused_run(&h);
     action_handlers::dispatch(&mut h.stoat, &Terminal);
@@ -637,7 +637,7 @@ fn open_moves_a_job_out_of_a_covered_stack() {
 /// block ends on the pane's last output row.
 #[test]
 fn open_scrolls_an_older_block_to_the_bottom_of_its_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.submit_run("echo a");
     let run = focused_run(&h);
@@ -650,7 +650,7 @@ fn open_scrolls_an_older_block_to_the_bottom_of_its_pane() {
 /// keys.
 #[test]
 fn the_palette_key_swaps_the_glance_for_the_palette() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.type_keys("escape space J k");
     h.type_keys("ctrl-:");
@@ -714,7 +714,7 @@ fn typed_at_prompt(h: &mut TestHarness, line: &str) -> RunId {
 /// history keeps the line.
 #[test]
 fn ctrl_enter_at_the_run_prompt_starts_the_cmd_as_a_job_and_keeps_a_stub() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = typed_at_prompt(&mut h, "sleep 30");
     h.type_keys("ctrl-enter");
 
@@ -738,7 +738,7 @@ fn ctrl_enter_at_the_run_prompt_starts_the_cmd_as_a_job_and_keeps_a_stub() {
 /// that the stack held before it.
 #[test]
 fn ctrl_enter_on_a_line_that_starts_no_cmd_pushes_nothing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let running = h.submit_run("sleep 30").cmd;
     h.type_text("pwd");
@@ -755,7 +755,7 @@ fn ctrl_enter_on_a_line_that_starts_no_cmd_pushes_nothing() {
 /// hands off as on `Enter`, its Stub on the stack.
 #[test]
 fn ctrl_enter_on_a_listed_program_at_the_run_prompt_hands_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = typed_at_prompt(&mut h, "htop");
     action_handlers::dispatch(&mut h.stoat, &RunSubmitJob);
     let at_submit = h.stoat.active_workspace().jobs.clone();
@@ -801,7 +801,7 @@ fn ended_pair(h: &mut TestHarness, job_newer: bool) -> (CmdId, CmdId) {
 #[test]
 fn space_j_r_runs_the_newest_cmd_again_in_its_place() {
     let rerun = |job_newer: bool| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let (job, block) = ended_pair(&mut h, job_newer);
         h.type_keys("escape space J r");
 
@@ -819,7 +819,7 @@ fn space_j_r_runs_the_newest_cmd_again_in_its_place() {
 
 #[test]
 fn space_j_r_on_a_running_cmd_says_still_running() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("sleep 30");
     let spawned = h.fake_terminal_host().spawns().len();
@@ -837,7 +837,7 @@ fn space_j_r_on_a_running_cmd_says_still_running() {
 /// With no Cmd the status says so, and the key leaves no submenu open.
 #[test]
 fn space_j_r_with_no_cmd_says_so() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_keys("space J r");
 
     assert_eq!(
@@ -850,7 +850,7 @@ fn space_j_r_with_no_cmd_says_so() {
 /// Cmd all the same, so it runs again there.
 #[test]
 fn space_j_r_runs_a_job_whose_run_pane_closed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     let job = h.push_job("sleep 30");
     h.inject_cmd_done(job.cmd, 0);
@@ -869,7 +869,7 @@ fn space_j_r_runs_a_job_whose_run_pane_closed() {
 /// focused, so the action goes by dispatch rather than by its keys.
 #[test]
 fn rerun_last_on_a_stub_with_a_live_tab_says_still_running() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("htop");
     action_handlers::dispatch(&mut h.stoat, &JobRerunLast);

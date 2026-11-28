@@ -1,7 +1,6 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, MouseButton, MouseEventKind};
 use std::time::Duration;
 use stoat::{
-    app::Stoat,
     button_repeat::{DEFAULT_DELAY, DEFAULT_INTERVAL},
     event_loop::deliver_window_event,
     keymap::Keymap,
@@ -15,7 +14,7 @@ use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, Win
 /// A harness over a ten-line buffer whose forward side button moves the
 /// cursor down in normal mode.
 fn forward_moves_down() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_scratch_file(&mut h, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n");
     let (config, errors) =
         stoat_config::parse("on key { mode == normal { MouseForward -> MoveDown(); } }");
@@ -71,7 +70,7 @@ fn only_a_listed_button_arms_a_repeat() {
     let left_down = mouse_event(MouseEventKind::Down(MouseButton::Left), 0, 0);
     let left_drag = mouse_event(MouseEventKind::Drag(MouseButton::Left), 1, 0);
 
-    let mut unlisted = Stoat::test();
+    let mut unlisted = TestHarness::default();
     unlisted.stoat.update(left_down.clone());
 
     let mut listed = TestHarness::with_settings(Settings {

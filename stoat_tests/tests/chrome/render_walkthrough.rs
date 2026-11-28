@@ -58,7 +58,7 @@ fn harness_over(annotations: &[(u32, &str)], code: &str) -> TestHarness {
 /// The same tour with a stop on each of `extra` past its two, for a test
 /// that walks far enough to tell a count from a single step.
 fn harness_with_stops(annotations: &[(u32, &str)], code: &str, extra: &[Location]) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     // Protocol 3 is what decodes a sketch. The harness sets `stoatty` but
     // leaves the version at zero, which is the older-terminal case.
     h.stoat.stoatty_protocol = 3;
@@ -358,7 +358,7 @@ fn a_slide_draws_nothing_over_another_file() {
 /// A one-stop tour in `a.rs` whose first annotation names a range of
 /// `elsewhere.rs` and whose second names one of `a.rs`, opened on its stop.
 fn cross_file_tour() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty_protocol = 3;
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
 

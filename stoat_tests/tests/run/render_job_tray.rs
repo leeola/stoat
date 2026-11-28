@@ -1,7 +1,6 @@
 use ratatui::{layout::Rect, style::Color};
 use std::{ops::Range, time::Duration};
 use stoat::{
-    app::Stoat,
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     render::badges,
     test_harness::TestHarness,
@@ -104,7 +103,7 @@ fn styled(tray: &Tray) -> Vec<(String, [u8; 3], bool)> {
 /// it draws its box, its dot in the run color, its name, and its time.
 #[test]
 fn the_chip_of_a_running_job_draws_its_box_dot_name_and_meta() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.advance_clock(Duration::from_secs(41));
     let tray = tray(&mut h);
@@ -157,7 +156,7 @@ fn a_chip_in_a_band_takes_the_pill_of_the_tab() {
 /// total and a Job that ended draw none.
 #[test]
 fn the_progress_edge_spans_the_done_share() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("cargo test -p stoat");
     let results = "test a ... ok\r\n".repeat(212);
     h.inject_cmd_output(
@@ -168,7 +167,7 @@ fn the_progress_edge_spans_the_done_share() {
     h.inject_cmd_done(job.cmd, 0);
     let ended = tray(&mut h).edges;
 
-    let mut plain = Stoat::test();
+    let mut plain = TestHarness::default();
     plain.push_job("sleep 30");
     let no_total = tray(&mut plain).edges;
 
@@ -191,7 +190,7 @@ fn the_progress_edge_spans_the_done_share() {
 #[test]
 fn an_ended_chip_draws_the_mark_of_its_state() {
     let ended = |exit_code: i32| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let job = h.push_job("sleep 30");
         h.inject_cmd_done(job.cmd, exit_code);
         tray(&mut h)
@@ -199,7 +198,7 @@ fn an_ended_chip_draws_the_mark_of_its_state() {
     let ok = ended(0);
     let failed = ended(101);
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let stopped = h.submit_run("sleep 30");
     h.type_keys("ctrl-c");
@@ -237,7 +236,7 @@ fn an_ended_chip_draws_the_mark_of_its_state() {
 /// before it, its box standing in from its right edge.
 #[test]
 fn chips_stand_three_pixels_apart_newest_at_the_right() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.push_job("sleep 31");
     let tray = tray(&mut h);
@@ -267,7 +266,7 @@ fn chips_stand_three_pixels_apart_newest_at_the_right() {
 /// that would start left of the middle drops.
 #[test]
 fn the_oldest_chips_drop_when_the_tray_passes_half_the_bar() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     for line in ["sleep 30", "sleep 31", "sleep 32"] {
         h.push_job(line);
     }
@@ -280,7 +279,7 @@ fn the_oldest_chips_drop_when_the_tray_passes_half_the_bar() {
 /// the first chip, while with no Job the tabs run on past it.
 #[test]
 fn the_tabs_end_at_the_start_of_the_tray() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     for _ in 0..7 {
         h.type_action("NewTab()");
     }
@@ -355,7 +354,7 @@ fn the_progress_edge_of_a_band_and_a_spaced_chip() {
 /// text color and its exit code in the failed color.
 #[test]
 fn a_plain_terminal_spaces_the_chips_and_marks_a_failure() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
     let failed = h.push_job("sleep 30");
     h.inject_cmd_done(failed.cmd, 101);
@@ -384,7 +383,7 @@ fn a_plain_terminal_spaces_the_chips_and_marks_a_failure() {
 /// one pad cell from the bar's right edge.
 #[test]
 fn a_plain_terminal_draws_the_chip_in_cells() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
     h.push_job("sleep 30");
     h.snapshot();
@@ -440,7 +439,7 @@ fn chip_px(h: &TestHarness) -> Vec<Option<Range<u32>>> {
 /// dot, the name, and the meta start 8, 20, and 98 px into the box.
 #[test]
 fn the_chip_of_a_running_job_takes_its_pixel_width() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     h.push_job("sleep 30");
     h.advance_clock(Duration::from_secs(41));
     let tray = tray(&mut h);
@@ -464,7 +463,7 @@ fn the_chip_of_a_running_job_takes_its_pixel_width() {
 /// pill covers the cells 47 to 62, 2 px in from the left of the first.
 #[test]
 fn chips_stand_three_pixels_apart_in_pixels() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     h.push_job("sleep 30");
     h.push_job("sleep 31");
     let tray = tray(&mut h);
@@ -483,7 +482,7 @@ fn chips_stand_three_pixels_apart_in_pixels() {
 /// pixel 525, 3 px into the cell 58, and 82 px of it are done.
 #[test]
 fn the_progress_edge_spans_the_done_share_of_the_pixel_box() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     let job = h.push_job("cargo test -p stoat");
     let results = "test a ... ok\r\n".repeat(212);
     h.inject_cmd_output(
@@ -505,7 +504,7 @@ fn the_progress_edge_spans_the_done_share_of_the_pixel_box() {
 /// into the box.
 #[test]
 fn an_ended_chip_takes_the_advance_of_its_mark_in_pixels() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     let job = h.push_job("sleep 30");
     h.inject_cmd_done(job.cmd, 101);
     let tray = tray(&mut h);
@@ -529,7 +528,7 @@ fn an_ended_chip_takes_the_advance_of_its_mark_in_pixels() {
 /// middle pixel 360, drops.
 #[test]
 fn the_oldest_pixel_chip_drops_past_half_the_bar() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     for line in ["sleep 30", "sleep 31", "sleep 32"] {
         h.push_job(line);
     }
@@ -583,7 +582,7 @@ fn a_top_right_badge_ends_the_pixel_tray_on_its_blank_cell() {
 /// 10 sixteenths of the cell.
 #[test]
 fn a_chip_at_the_scale_two_counts_physical_pixels() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     h.stoat.cell_pixels = Some((20, 40));
     h.stoat.display_scale = Some(2.0);
     h.push_job("sleep 30");

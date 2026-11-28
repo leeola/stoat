@@ -35,7 +35,7 @@ fn seed_finder_workspace(h: &mut TestHarness, files: &[(&str, &str)]) -> PathBuf
 
 #[test]
 fn space_p_opens_finder_and_switches_to_insert_mode() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}")]);
     h.type_keys("space p");
     assert!(h.stoat.file_finder.is_some(), "finder not opened");
@@ -44,7 +44,7 @@ fn space_p_opens_finder_and_switches_to_insert_mode() {
 
 #[test]
 fn escape_closes_finder_and_restores_mode() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "")]);
     h.type_keys("space p");
     h.type_keys("escape");
@@ -54,7 +54,7 @@ fn escape_closes_finder_and_restores_mode() {
 
 #[test]
 fn ctrl_c_closes_finder() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "")]);
     h.type_keys("space p");
     h.type_keys("Ctrl-c");
@@ -64,7 +64,7 @@ fn ctrl_c_closes_finder() {
 
 #[test]
 fn second_open_is_noop() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "")]);
     h.type_keys("space p");
     let ptr_before = h.stoat.file_finder.as_ref().unwrap() as *const FileFinder;
@@ -75,7 +75,7 @@ fn second_open_is_noop() {
 
 #[test]
 fn enter_dispatches_open_file_for_selected_path() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("target.txt", "loaded via finder")]);
     h.type_keys("space p");
     // Only one file in the workspace, so it is the selected row.
@@ -92,7 +92,7 @@ fn enter_dispatches_open_file_for_selected_path() {
 
 #[test]
 fn space_a_f_opens_finder_with_hsplit_intent() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("target.txt", "loaded via finder")]);
     h.type_keys("space a f");
     let finder = h.stoat.file_finder.as_ref().expect("finder should be open");
@@ -102,7 +102,7 @@ fn space_a_f_opens_finder_with_hsplit_intent() {
 
 #[test]
 fn space_a_capital_f_opens_finder_with_vsplit_intent() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("target.txt", "loaded via finder")]);
     h.type_keys("space a F");
     let finder = h.stoat.file_finder.as_ref().expect("finder should be open");
@@ -111,7 +111,7 @@ fn space_a_capital_f_opens_finder_with_vsplit_intent() {
 
 #[test]
 fn enter_with_hsplit_intent_creates_new_pane_and_opens_file() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("target.txt", "loaded via finder")]);
     assert_eq!(h.snapshot().pane_count, 1);
 
@@ -130,7 +130,7 @@ fn enter_with_hsplit_intent_creates_new_pane_and_opens_file() {
 
 #[test]
 fn changed_file_picker_opens_in_modified_scope() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[("a.rs", "v1\n"), ("b.rs", "v1\n"), ("c.rs", "v1\n")],
@@ -317,7 +317,7 @@ fn diff_view_state(h: &TestHarness) -> (Option<PathBuf>, bool, bool) {
 
 #[test]
 fn space_b_b_opens_finder_in_buffers_scope() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[
@@ -396,7 +396,7 @@ fn buffer_picker_names(h: &mut TestHarness) -> Vec<String> {
 
 #[test]
 fn the_buffer_picker_omits_a_file_a_navigation_only_visited() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = named_a_then_visited_b(&mut h);
     open_named(&mut h, root.join("c.rs"));
 
@@ -405,7 +405,7 @@ fn the_buffer_picker_omits_a_file_a_navigation_only_visited() {
 
 #[test]
 fn the_buffer_picker_lists_a_visited_file_while_a_pane_shows_it() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     named_a_then_visited_b(&mut h);
 
     assert_eq!(buffer_picker_names(&mut h), ["a.rs", "b.rs"]);
@@ -413,7 +413,7 @@ fn the_buffer_picker_lists_a_visited_file_while_a_pane_shows_it() {
 
 #[test]
 fn the_buffer_picker_lists_a_visited_file_with_unsaved_edits() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = named_a_then_visited_b(&mut h);
     h.type_keys("i x <esc>");
     open_named(&mut h, root.join("c.rs"));
@@ -425,7 +425,7 @@ fn the_buffer_picker_lists_a_visited_file_with_unsaved_edits() {
 /// submit brings the buffer list up to date with the query itself.
 #[test]
 fn enter_in_a_burst_opens_the_buffer_the_query_selects() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", ""), ("c.rs", "")]);
     for name in ["c.rs", "a.rs"] {
         let path = root.join(name);
@@ -453,7 +453,7 @@ fn enter_in_a_burst_opens_the_buffer_the_query_selects() {
 /// wiring the picker cannot check for itself.
 #[test]
 fn typing_in_a_capped_scope_keeps_the_display_cache() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[("alpha.rs", "fn a() {}"), ("also_beta.rs", "fn b() {}")],
@@ -498,7 +498,7 @@ fn typing_in_a_capped_scope_keeps_the_display_cache() {
 
 #[test]
 fn space_b_b_previews_live_buffer_not_disk() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("note.txt", "on disk\n")]);
     stoat::action_handlers::dispatch(
         &mut h.stoat,
@@ -549,7 +549,7 @@ fn space_b_b_previews_live_buffer_not_disk() {
 
 #[test]
 fn the_finder_previews_a_gzip_file_as_its_text() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[]);
     h.fake_fs().insert_file(
         root.join("a.rs.gz"),
@@ -578,7 +578,7 @@ fn the_finder_previews_a_gzip_file_as_its_text() {
 /// picker never lands on a file scope.
 #[test]
 fn backtab_in_the_buffer_picker_flips_between_all_and_modified_buffers() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[
@@ -631,7 +631,7 @@ fn edit_in_memory(h: &TestHarness, path: &Path) {
 /// shell that a pane shows.
 #[test]
 fn neither_buffer_scope_lists_a_terminal() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}")]);
     stoat::action_handlers::dispatch(
         &mut h.stoat,
@@ -661,7 +661,7 @@ fn neither_buffer_scope_lists_a_terminal() {
 /// Shift-Tab does.
 #[test]
 fn tab_in_the_buffer_picker_toggles_the_scope() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     h.type_keys("space b b");
     h.type_keys("tab");
     let finder = h.stoat.file_finder.as_ref().expect("finder open");
@@ -670,7 +670,7 @@ fn tab_in_the_buffer_picker_toggles_the_scope() {
 
 #[test]
 fn backtab_from_changed_file_picker_enters_all_workspaces() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[("a.rs", "v1\n"), ("b.rs", "v1\n"), ("c.rs", "v1\n")],
@@ -701,7 +701,7 @@ fn backtab_from_changed_file_picker_enters_all_workspaces() {
 
 #[test]
 fn backtab_toggles_scope_to_modified() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[("a.rs", "v1\n"), ("b.rs", "v1\n"), ("c.rs", "v1\n")],
@@ -736,7 +736,7 @@ fn backtab_toggles_scope_to_modified() {
 /// still shows up.
 #[test]
 fn backtab_onto_modified_sees_a_change_made_since_the_finder_opened() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "v1\n"), ("b.rs", "v1\n")]);
     {
         let mut builder = h.fake_git().add_repo(&root).with_fs(h.fake_fs());
@@ -766,7 +766,7 @@ fn backtab_onto_modified_sees_a_change_made_since_the_finder_opened() {
 /// the unchanged query.
 #[test]
 fn a_modified_answer_arriving_after_the_first_paint_fills_the_rows() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "v1\n"), ("b.rs", "v1\n")]);
     {
         let mut builder = h.fake_git().add_repo(&root).with_fs(h.fake_fs());
@@ -818,7 +818,7 @@ fn a_modified_answer_arriving_after_the_first_paint_fills_the_rows() {
 /// answer then becomes the base that a later query settles against.
 #[test]
 fn the_modified_scope_lists_the_modified_paths_in_a_picker_that_no_finder_owns() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let (mut core, mut scopes, [a, b]) = scopes_over_two_files(&mut h, FinderScope::All);
     let rows = |core: &PathPicker| -> Vec<PathBuf> {
         let list = &core.picklist;
@@ -853,7 +853,7 @@ fn the_modified_scope_lists_the_modified_paths_in_a_picker_that_no_finder_owns()
 /// the last refilter, so an action between two frames lists the answer.
 #[test]
 fn a_settle_takes_a_git_status_answer_that_landed_since_the_last_refilter() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let (mut core, mut scopes, [_, b]) = scopes_over_two_files(&mut h, FinderScope::Modified);
     scopes.settle(&mut core, "");
     assert_eq!(core.picklist.base, [b]);
@@ -863,7 +863,7 @@ fn a_settle_takes_a_git_status_answer_that_landed_since_the_last_refilter() {
 /// scope's globs keep, and never against the whole walk.
 #[test]
 fn a_settle_in_a_named_scope_lists_only_the_paths_its_globs_keep() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let named = FinderScope::Named("b".to_owned());
     let (mut core, mut scopes, [_, b]) = scopes_over_two_files(&mut h, named);
     scopes.named_scopes =
@@ -903,7 +903,7 @@ fn scopes_over_two_files(
 
 #[test]
 fn backtab_cycles_through_named_scopes() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/a.rs", ""), ("docs/b.md", "")]);
     h.stoat.settings.finder_scopes = BTreeMap::from([
         ("code".to_string(), vec!["src/**".to_string()]),
@@ -958,7 +958,7 @@ fn backtab_cycles_through_named_scopes() {
 fn the_scope_cycle_walks_the_file_scopes_from_all() {
     use FinderScope::{All, AllWorkspaces, Buffers, Diff, Modified, ModifiedBuffers, Named};
 
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/a.rs", "")]);
     h.type_keys("space p");
     let finder = h.stoat.file_finder.as_mut().expect("the finder is open");
@@ -1139,7 +1139,7 @@ fn plate_widths(h: &TestHarness) -> (u16, u16, Option<u16>) {
 /// ranking is handed back for a worker like every other large list.
 #[test]
 fn a_directory_browse_ranks_off_the_input_thread() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("dir/a.rs", ""), ("dir/b.rs", "")]);
 
     h.type_keys("space p");
@@ -1179,7 +1179,7 @@ fn a_directory_browse_ranks_off_the_input_thread() {
 /// scopes rather than running inside the keystroke.
 #[test]
 fn a_named_scope_ranks_off_the_input_thread() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[("src/a.rs", ""), ("src/b.rs", ""), ("docs/c.md", "")],
@@ -1213,7 +1213,7 @@ fn a_named_scope_ranks_off_the_input_thread() {
 
 #[test]
 fn named_scope_lists_only_glob_matching_files() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[("src/a.rs", ""), ("docs/b.md", ""), ("README.md", "")],
@@ -1249,7 +1249,7 @@ fn walked_dirs(h: &TestHarness) -> usize {
 /// base that is still filling in.
 #[test]
 fn reopening_the_finder_reuses_the_paths_the_first_walk_found() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", ""), ("src/c.rs", "")]);
 
     h.type_keys("space p");
@@ -1285,7 +1285,7 @@ fn cached_display(h: &TestHarness) -> Option<&DisplayCache> {
 /// large list, so the rows a close filed come back with the paths.
 #[test]
 fn reopening_the_finder_reuses_the_rows_it_closed_with() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", ""), ("src/c.rs", "")]);
 
     h.type_keys("space p");
@@ -1305,7 +1305,7 @@ fn reopening_the_finder_reuses_the_rows_it_closed_with() {
 
 #[test]
 fn a_removed_file_retires_the_cached_rows() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
 
     h.type_keys("space p");
@@ -1331,7 +1331,7 @@ fn a_removed_file_retires_the_cached_rows() {
 
 #[test]
 fn a_created_file_keeps_the_cached_rows() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "")]);
 
     h.type_keys("space p");
@@ -1367,7 +1367,7 @@ fn a_created_file_keeps_the_cached_rows() {
 /// it if the list retires on every change.
 #[test]
 fn a_removed_file_leaves_the_cached_list_without_a_walk() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
 
     h.type_keys("space p");
@@ -1388,7 +1388,7 @@ fn a_removed_file_leaves_the_cached_list_without_a_walk() {
 /// A created file is one path the cached list takes on its own.
 #[test]
 fn a_created_file_joins_the_cached_list_without_a_walk() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "")]);
 
     h.type_keys("space p");
@@ -1422,7 +1422,7 @@ fn a_created_file_joins_the_cached_list_without_a_walk() {
 /// list stands as it was.
 #[test]
 fn a_save_through_a_temp_name_leaves_the_cached_list_unchanged() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
 
     h.type_keys("space p");
@@ -1455,7 +1455,7 @@ fn a_save_through_a_temp_name_leaves_the_cached_list_unchanged() {
 /// exists to avoid asking, so the directory retires it.
 #[test]
 fn a_created_directory_retires_the_cached_list() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "")]);
 
     h.type_keys("space p");
@@ -1492,7 +1492,7 @@ fn a_created_directory_retires_the_cached_list() {
 /// next open another workspace's files.
 #[test]
 fn a_cross_workspace_close_caches_nothing() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
 
     h.type_keys("space p");
@@ -1547,7 +1547,7 @@ fn deliver_walk_batch(h: &mut TestHarness, rel: &[&str]) {
 /// per batch, and the earlier batches' matches have to survive it.
 #[test]
 fn a_named_scope_keeps_matches_from_every_walk_batch() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/a.rs", ""), ("docs/x.md", "")]);
     h.stoat.settings.finder_scopes =
         BTreeMap::from([("code".to_string(), vec!["src/**".to_string()])]);
@@ -1576,7 +1576,7 @@ fn a_named_scope_keeps_matches_from_every_walk_batch() {
 /// appended to what the previous scope accumulated.
 #[test]
 fn switching_named_scopes_rebuilds_rather_than_appending() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/a.rs", ""), ("docs/b.md", "")]);
     h.stoat.settings.finder_scopes = BTreeMap::from([
         ("code".to_string(), vec!["src/**".to_string()]),
@@ -1637,7 +1637,7 @@ fn settle_fallback(h: &mut TestHarness) {
 
 #[test]
 fn a_query_no_listed_file_matches_lists_ignored_files() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[
@@ -1666,7 +1666,7 @@ fn a_query_no_listed_file_matches_lists_ignored_files() {
 
 #[test]
 fn a_browse_of_a_directory_whose_files_are_all_ignored_lists_them() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[("build/.gitignore", "*\n"), ("build/out.bin", "")],
@@ -1694,7 +1694,7 @@ fn a_browse_of_a_directory_whose_files_are_all_ignored_lists_them() {
 
 #[test]
 fn a_scope_other_than_all_takes_no_fallback() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/main.rs", "")]);
 
     h.type_keys("space p");
@@ -1716,7 +1716,7 @@ fn a_scope_other_than_all_takes_no_fallback() {
 /// stands in for no list but the one of All.
 #[test]
 fn a_fallback_built_under_all_stands_in_for_all_alone() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[
@@ -1748,7 +1748,7 @@ fn a_fallback_built_under_all_stands_in_for_all_alone() {
 
 #[test]
 fn closing_with_a_fallback_leaves_the_registry_at_its_pre_open_size() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[
@@ -1780,7 +1780,7 @@ fn closing_with_a_fallback_leaves_the_registry_at_its_pre_open_size() {
 /// the query then cut back to `main`, which the listed `src/main.rs`
 /// matches.
 fn finder_back_on_a_listed_match() -> TestHarness {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[
@@ -1843,7 +1843,7 @@ fn settling_a_query_no_listed_file_matches_settles_the_fallback() {
 /// so the fallback that stood in for `mdx` stays unsettled.
 #[test]
 fn settling_a_listed_browse_match_leaves_its_fallback_unsettled() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[
@@ -1874,7 +1874,7 @@ fn settling_a_listed_browse_match_leaves_its_fallback_unsettled() {
 
 #[test]
 fn workspace_finder_merges_roots_with_the_owning_root_prefix() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root_a = PathBuf::from("/ws-a");
     let root_b = PathBuf::from("/ws-b");
     h.fake_fs().insert_files([
@@ -1902,7 +1902,7 @@ fn workspace_finder_merges_roots_with_the_owning_root_prefix() {
 
 #[test]
 fn workspace_leader_binding_opens_the_cross_workspace_finder() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "")]);
     h.type_action("OpenWorkspaceFileFinder()");
     let finder = h.stoat.file_finder.as_ref().expect("finder open");
@@ -1912,7 +1912,7 @@ fn workspace_leader_binding_opens_the_cross_workspace_finder() {
 
 #[test]
 fn backtab_cycle_reaches_all_workspaces() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "")]);
 
     h.type_keys("space p");
@@ -1954,7 +1954,7 @@ fn backtab_cycle_reaches_all_workspaces() {
 
 #[test]
 fn space_p_reopens_last_scope() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
 
     h.type_keys("space p");
@@ -1972,7 +1972,7 @@ fn space_p_reopens_last_scope() {
 
 #[test]
 fn space_p_falls_through_stale_remembered_scope_to_default() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/a.rs", "")]);
     h.stoat.settings.finder_scopes =
         BTreeMap::from([("code".to_string(), vec!["src/**".to_string()])]);
@@ -1989,7 +1989,7 @@ fn space_p_falls_through_stale_remembered_scope_to_default() {
 
 #[test]
 fn space_p_opens_all_when_nothing_valid_is_remembered_or_configured() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "")]);
     h.stoat.active_workspace_mut().last_finder_scope = Some("ghost".to_string());
 
@@ -2003,7 +2003,7 @@ fn space_p_opens_all_when_nothing_valid_is_remembered_or_configured() {
 
 #[test]
 fn walk_completion_signals_redraw_notify() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
     h.type_keys("space p");
     let notified = h.stoat.redraw_notify.notified();
@@ -2017,7 +2017,7 @@ fn walk_completion_signals_redraw_notify() {
 
 #[test]
 fn typing_narrows_filtered_list() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[("alpha.rs", ""), ("beta.rs", ""), ("gamma.rs", "")],
@@ -2057,7 +2057,7 @@ fn finder_query(h: &TestHarness) -> String {
 
 #[test]
 fn tab_completes_the_highlighted_row() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/alpha.rs", ""), ("src/beta.rs", "")]);
 
     h.type_keys("space p");
@@ -2087,7 +2087,7 @@ fn tab_completes_the_highlighted_row() {
 
 #[test]
 fn tab_lists_the_rows_of_the_completed_query() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/alpha.rs", ""), ("src/alpine.rs", "")]);
 
     h.type_keys("space p");
@@ -2106,7 +2106,7 @@ fn tab_lists_the_rows_of_the_completed_query() {
 
 #[test]
 fn tab_completes_a_browse_row_under_the_typed_prefix() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("f.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs()
@@ -2135,7 +2135,7 @@ fn tab_completes_a_browse_row_under_the_typed_prefix() {
 /// the longer sibling.
 #[test]
 fn tab_then_enter_opens_the_completed_file() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[
@@ -2190,7 +2190,7 @@ fn browse_root(h: &TestHarness) -> PathBuf {
 
 #[test]
 fn browse_activates_on_home_query_and_lists_files() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("ws.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs().insert_files([
@@ -2236,7 +2236,7 @@ fn browse_activates_on_home_query_and_lists_files() {
 
 #[test]
 fn browse_reroots_on_a_deeper_segment() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("ws.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs()
@@ -2259,7 +2259,7 @@ fn browse_reroots_on_a_deeper_segment() {
 
 #[test]
 fn leaving_browse_disposes_the_browse_preview() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("ws.rs", "")]);
     let home = PathBuf::from("/fake-home");
     h.fake_fs()
@@ -2331,7 +2331,7 @@ fn seed_empty_finder_workspace(h: &mut TestHarness) {
 
 #[test]
 fn snapshot_file_finder_empty() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_empty_finder_workspace(&mut h);
     h.type_keys("space p");
     h.assert_snapshot("file_finder_empty");
@@ -2347,7 +2347,7 @@ fn snapshot_file_finder_tiny_terminal_no_render() {
 
 #[test]
 fn snapshot_file_finder_multi_token_highlight() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(
         &mut h,
         &[
@@ -2367,7 +2367,7 @@ fn snapshot_file_finder_multi_token_highlight() {
 /// Rust tag color.
 #[test]
 fn the_finder_paints_its_rows_in_the_list_scopes() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("src/foo.rs", "fn foo() {}")]);
     h.type_keys("space p");
     h.type_text("fo");
@@ -2403,7 +2403,7 @@ fn the_finder_paints_its_rows_in_the_list_scopes() {
 /// both rows start their labels in the same column.
 #[test]
 fn a_row_shows_its_directory_name_extension_and_modified_mark() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("src/a.rs", "v2\n"), ("b.txt", "b\n")]);
     h.fake_git()
         .add_repo(&root)
@@ -2468,7 +2468,7 @@ fn a_row_shows_its_directory_name_extension_and_modified_mark() {
 /// shows `list.height / h` of them whole, at least one.
 #[test]
 fn a_page_step_moves_by_half_the_results_that_the_window_shows() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let stem = "x".repeat(300);
     let names: Vec<String> = (0..30).map(|n| format!("d/{stem}{n:02}.rs")).collect();
     let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
@@ -2639,7 +2639,7 @@ fn snapshot_finder_preview_highlighted_once_its_parse_lands() {
 
 #[test]
 fn preview_buffer_assigned_language_for_selected_path() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("main.rs", "fn main() {}\n")]);
     h.type_keys("space p");
     h.snapshot();
@@ -2652,7 +2652,7 @@ fn preview_buffer_assigned_language_for_selected_path() {
 
 #[test]
 fn switching_preview_clears_prior_syntax_state() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}\n"), ("b.toml", "[pkg]\n")]);
     h.type_keys("space p");
     h.snapshot();
@@ -2692,7 +2692,7 @@ fn switching_preview_clears_prior_syntax_state() {
 /// copies of each: one in the deleted rope and one in the op log.
 #[test]
 fn arrowing_through_the_finder_keeps_only_the_shown_file() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let bulk = "// filler\n".repeat(400);
     seed_finder_workspace(
         &mut h,
@@ -2770,7 +2770,7 @@ fn preview_text(h: &TestHarness) -> String {
 /// unreadable placeholder when it went back to disk.
 #[test]
 fn walking_back_up_the_finder_rereads_nothing() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(
         &mut h,
         &[("a.txt", "first file\n"), ("b.txt", "second file\n")],
@@ -2807,7 +2807,7 @@ fn walking_back_up_the_finder_rereads_nothing() {
 /// Past the cap the oldest path goes, so one session's cache is bounded.
 #[test]
 fn the_preview_cache_evicts_the_oldest_path() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let files: Vec<(String, String)> = (0..=stoat::picker::PREVIEW_TEXT_CACHE_CAP)
         .map(|i| (format!("f{i:03}.txt"), format!("file {i}\n")))
         .collect();
@@ -2849,7 +2849,7 @@ fn the_preview_cache_evicts_the_oldest_path() {
 
 #[test]
 fn preview_buffer_evicted_on_close() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("main.rs", "fn main() {}\n")]);
     h.type_keys("space p");
     let preview_id = h
@@ -2881,7 +2881,7 @@ fn preview_buffer_evicted_on_close() {
 
 #[test]
 fn finder_input_scratch_not_left_dirty_on_close() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("main.rs", "fn main() {}\n")]);
     let baseline = h.stoat.active_workspace().buffers.dirty_buffers().len();
 
@@ -2900,7 +2900,7 @@ fn finder_input_scratch_not_left_dirty_on_close() {
 #[test]
 fn buffer_preview_source_shows_live_text_not_disk() {
     use stoat::picker::{Preview, PreviewSource};
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let executor = h.stoat.executor.clone();
     let language_registry = h.stoat.language_registry.clone();
     // The fs is empty, so a stray disk read would render a placeholder.
@@ -2982,7 +2982,7 @@ fn ctrl_d_scrolls_the_preview_and_leaves_the_selection() {
 /// finder's list answers its first scan.
 #[test]
 fn a_code_search_after_a_finder_close_walks_nothing() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")]);
 
     h.type_keys("space p");
@@ -3017,7 +3017,7 @@ fn a_code_search_after_a_finder_close_walks_nothing() {
 /// And the other way, so whichever opens first pays for the walk.
 #[test]
 fn a_finder_after_a_code_search_walk_walks_nothing() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")]);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
@@ -3048,7 +3048,7 @@ fn a_finder_after_a_code_search_walk_walks_nothing() {
 /// large repository the walk it repeats is the wait they notice.
 #[test]
 fn the_index_build_leaves_the_first_finder_open_nothing_to_walk() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}"), ("src/b.rs", "")]);
     h.fake_git.add_repo(root.clone());
 
@@ -3078,7 +3078,7 @@ fn the_index_build_leaves_the_first_finder_open_nothing_to_walk() {
 /// first open derives none on the loop either.
 #[test]
 fn the_index_build_seeds_the_rows_the_first_open_lists() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}"), ("src/b.rs", "")]);
     h.fake_git.add_repo(root.clone());
 

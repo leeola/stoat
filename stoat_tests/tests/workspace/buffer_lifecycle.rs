@@ -44,7 +44,7 @@ fn open_path(h: &mut TestHarness, content: &[u8]) -> (PathBuf, BufferId) {
 /// to the file.
 #[test]
 fn show_revision_shows_a_commit_read_only_and_jumps_back() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = PathBuf::from("/repo/a.rs");
     h.fake_fs().insert_file(&path, b"fn two() {}\n");
     dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
@@ -98,7 +98,7 @@ fn show_revision_shows_a_commit_read_only_and_jumps_back() {
 /// returns to it.
 #[test]
 fn new_shows_a_scratch_and_the_jump_back_returns_to_the_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, file) = open_path(&mut h, b"hello\n");
     let effect = dispatch(&mut h.stoat, &NewBuffer);
     let scratch = focused_buffer_id(&mut h.stoat);
@@ -124,7 +124,7 @@ fn new_shows_a_scratch_and_the_jump_back_returns_to_the_file() {
 /// more buffers than before.
 #[test]
 fn new_on_an_untouched_scratch_replaces_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h.stoat, &NewBuffer);
     let first = focused_buffer_id(&mut h.stoat);
     let before = h.stoat.active_workspace().buffers.len();
@@ -235,7 +235,7 @@ fn a_script_with_no_extension_opens_in_its_shebang_language() {
 /// permission, and unlike a compressed one it still reaches the server.
 #[test]
 fn a_file_the_process_cannot_write_opens_read_only() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/close-test");
     let path = root.join("locked.txt");
     h.fake_fs().insert_file(&path, b"locked\n");
@@ -259,7 +259,7 @@ fn a_file_the_process_cannot_write_opens_read_only() {
 /// no pane shows it. A second open of the path answers the same buffer.
 #[test]
 fn a_buffer_opens_with_no_pane_to_show_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = PathBuf::from("/close-test/unshown.txt");
     h.fake_fs().insert_file(&path, b"unshown\n");
     let workspace = h.stoat.active_workspace;
@@ -628,7 +628,7 @@ fn small_file_opens_synchronously() {
 
 #[test]
 fn open_buffer_activates_live_modified_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/open-buffer-test");
     h.fake_fs().insert_file(root.join("a.txt"), b"disk-a\n");
     h.fake_fs().insert_file(root.join("b.txt"), b"disk-b\n");
@@ -730,7 +730,7 @@ fn close_from_a_split(h: &mut TestHarness, name: &str) {
 
 #[test]
 fn goto_last_accessed_alternates_between_the_pair() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, b) = open_two(&mut h);
 
     dispatch(&mut h.stoat, &GotoLastAccessed);
@@ -752,7 +752,7 @@ fn goto_last_accessed_alternates_between_the_pair() {
 /// Helix buffer switch does.
 #[test]
 fn g_a_from_select_mode_switches_and_lands_in_normal_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, _) = open_two(&mut h);
 
     h.type_keys("v");
@@ -768,7 +768,7 @@ fn g_a_from_select_mode_switches_and_lands_in_normal_mode() {
 /// open dropped.
 #[test]
 fn goto_last_accessed_reports_when_the_pane_has_shown_nothing_else() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_path, buffer_id) = open_path(&mut h, b"only\n");
 
     dispatch(&mut h.stoat, &GotoLastAccessed);
@@ -786,7 +786,7 @@ fn goto_last_accessed_reports_when_the_pane_has_shown_nothing_else() {
 
 #[test]
 fn a_split_inherits_the_buffer_history_of_its_origin() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, _) = open_two(&mut h);
 
     dispatch(&mut h.stoat, &SplitRight);
@@ -802,7 +802,7 @@ fn a_split_inherits_the_buffer_history_of_its_origin() {
 
 #[test]
 fn goto_last_accessed_reports_when_the_previous_buffer_was_closed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, b) = open_two(&mut h);
     close_from_a_split(&mut h, "a.txt");
 
@@ -829,7 +829,7 @@ fn goto_last_accessed_reports_when_the_previous_buffer_was_closed() {
 
 #[test]
 fn goto_last_accessed_walks_past_a_closed_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, _) = open_two(&mut h);
     open_named(&mut h, "c.txt");
     close_from_a_split(&mut h, "b.txt");
@@ -846,7 +846,7 @@ fn goto_last_accessed_walks_past_a_closed_buffer() {
 
 #[test]
 fn goto_last_accessed_passes_over_the_buffer_it_shows() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, _) = open_two(&mut h);
     open_named(&mut h, "c.txt");
     dispatch(&mut h.stoat, &GotoLastAccessed);
@@ -865,7 +865,7 @@ fn goto_last_accessed_passes_over_the_buffer_it_shows() {
 
 #[test]
 fn close_buffer_drops_buffer_from_registry() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_path, buffer_id) = open_path(&mut h, b"hello\n");
     assert!(h.stoat.active_workspace().buffers.get(buffer_id).is_some());
     assert_eq!(dispatch(&mut h.stoat, &CloseBuffer), UpdateEffect::Redraw);
@@ -929,7 +929,7 @@ fn close_buffer_releases_its_workspace_state() {
 
 #[test]
 fn close_buffer_replaces_editor_with_scratch() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_path, original_id) = open_path(&mut h, b"hello\n");
     dispatch(&mut h.stoat, &CloseBuffer);
     let new_id = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
@@ -947,7 +947,7 @@ fn close_buffer_replaces_editor_with_scratch() {
 /// tab stays with its pane on a fresh scratch buffer.
 #[test]
 fn close_all_buffers_closes_every_path_buffer_and_keeps_the_tab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_two(&mut h);
     h.stoat
         .fs_host
@@ -971,7 +971,7 @@ fn close_all_buffers_closes_every_path_buffer_and_keeps_the_tab() {
 /// One unsaved buffer keeps every buffer open, and the status names it.
 #[test]
 fn close_all_buffers_refuses_whole_with_an_unsaved_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, b) = open_two(&mut h);
     h.edit_focused(0..0, "x");
     dispatch(&mut h.stoat, &CloseAllBuffers);
@@ -997,7 +997,7 @@ fn close_all_buffers_refuses_whole_with_an_unsaved_buffer() {
 
 #[test]
 fn force_close_all_buffers_discards_unsaved_edits() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_two(&mut h);
     h.edit_focused(0..0, "x");
     dispatch(&mut h.stoat, &ForceCloseAllBuffers);
@@ -1040,7 +1040,7 @@ fn path_buffers(h: &TestHarness) -> Vec<PathBuf> {
 
 #[test]
 fn close_other_buffers_leaves_the_focused_one() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let [_, b, _] = open_three(&mut h, false);
     dispatch(&mut h.stoat, &CloseOtherBuffers);
 
@@ -1062,7 +1062,7 @@ fn close_other_buffers_leaves_the_focused_one() {
 /// the pane shows, since the focused buffer is clean.
 #[test]
 fn close_other_buffers_keeps_an_unsaved_one_and_shows_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let [_, _, c] = open_three(&mut h, true);
     dispatch(&mut h.stoat, &CloseOtherBuffers);
 
@@ -1085,7 +1085,7 @@ fn close_other_buffers_keeps_an_unsaved_one_and_shows_it() {
 
 #[test]
 fn force_close_other_buffers_leaves_only_the_focused_one() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let [_, b, _] = open_three(&mut h, true);
     dispatch(&mut h.stoat, &ForceCloseOtherBuffers);
 
@@ -1105,7 +1105,7 @@ fn force_close_other_buffers_leaves_only_the_focused_one() {
 
 #[test]
 fn close_returns_the_pane_to_the_buffer_it_showed_before() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, b) = open_two(&mut h);
     dispatch(&mut h.stoat, &CloseBuffer);
     h.settle();
@@ -1122,7 +1122,7 @@ fn close_returns_the_pane_to_the_buffer_it_showed_before() {
 
 #[test]
 fn repeated_closes_walk_back_through_the_shown_buffers() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, b) = open_two(&mut h);
     open_named(&mut h, "c.txt");
     let close = |h: &mut TestHarness| {
@@ -1183,7 +1183,7 @@ fn a_close_in_the_diff_view_reopens_the_prior_file_as_a_diff() {
 /// moves the pane off it, and nothing else can reach it afterward.
 #[test]
 fn a_pane_moving_off_an_untouched_scratch_drops_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let scratch = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
     let before = h.stoat.active_workspace().buffers.len();
 
@@ -1205,7 +1205,7 @@ fn a_pane_moving_off_an_untouched_scratch_drops_it() {
 /// and the buffer's own dirty flag is how that is read.
 #[test]
 fn a_scratch_holding_typed_text_survives_the_switch() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let scratch = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
     {
         let buffer = h
@@ -1234,7 +1234,7 @@ fn a_scratch_holding_typed_text_survives_the_switch() {
 /// moves off is not the last reader.
 #[test]
 fn a_scratch_a_second_split_shows_survives_the_switch() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let scratch = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
     dispatch(&mut h.stoat, &SplitRight);
     h.settle();
@@ -1252,7 +1252,7 @@ fn a_scratch_a_second_split_shows_survives_the_switch() {
 /// opened first shows that the server path is live.
 #[test]
 fn a_gzip_file_under_another_name_opens_compressed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, plain) = open_path(&mut h, b"hello\n");
     let packed = PathBuf::from("/close-test/packed.txt");
     h.fake_fs()
@@ -1288,7 +1288,7 @@ fn a_gzip_file_under_another_name_opens_compressed() {
 
 #[test]
 fn close_buffer_clears_the_state_keyed_by_the_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_path, buffer_id) = open_path(&mut h, b"hello\n");
     assert!(h.stoat.lsp_opened.contains(&buffer_id));
 
@@ -1320,7 +1320,7 @@ fn close_buffer_clears_the_state_keyed_by_the_buffer() {
 
 #[test]
 fn close_buffer_refuses_when_dirty() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_path, buffer_id) = open_path(&mut h, b"hello\n");
     let buffer = h
         .stoat
@@ -1349,7 +1349,7 @@ fn close_buffer_refuses_when_dirty() {
 
 #[test]
 fn force_close_buffer_discards_unsaved_edits() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, b) = open_two(&mut h);
     h.edit_focused(0..0, "x");
     dispatch(&mut h.stoat, &ForceCloseBuffer);
@@ -1372,7 +1372,7 @@ fn force_close_buffer_discards_unsaved_edits() {
 /// buffer that no longer exists.
 #[test]
 fn a_close_releases_the_document_by_the_uri_the_open_registered() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/close uri");
     let path = root.join("my file.txt");
     h.fake_fs().insert_file(&path, b"hello\n");
@@ -1401,7 +1401,7 @@ fn a_close_releases_the_document_by_the_uri_the_open_registered() {
 
 #[test]
 fn close_buffer_on_scratch_buffer_succeeds() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let editor = focused_editor_mut(&mut h.stoat).expect("editor");
     let scratch_id = editor.buffer_id;
     assert!(!editor::focused_dirty(&h.stoat));

@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use stoat::{
-    app::Stoat,
     commit_graph::GraphRow,
     commit_list::CommitListState,
     host::{CommitInfo, GitHost},
@@ -27,7 +26,7 @@ use stoatty_protocol::{
 /// lanes at most.
 #[test]
 fn the_legend_names_the_topmost_tip_of_each_lane_in_lane_order() {
-    let h = Stoat::test();
+    let h = TestHarness::default();
     h.fake_git().add_repo("/repo");
     let repo = h.fake_git.discover(Path::new("/repo")).expect("the repo");
     let mut state = CommitListState::new(PathBuf::from("/repo"), repo, 0);
@@ -63,7 +62,7 @@ fn the_legend_names_the_topmost_tip_of_each_lane_in_lane_order() {
 /// row, so the separator beside the list keeps its cell.
 #[test]
 fn a_legend_entry_past_the_list_stays_off_the_header() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(40, 8);
     h.stoat.stoatty = false;
     h.fake_git()
@@ -87,7 +86,7 @@ fn a_legend_entry_past_the_list_stays_off_the_header() {
 /// in its cell, and a hairline in surface.raised underlines the header.
 #[test]
 fn the_graph_header_draws_its_swatches_and_rule_as_bars() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(120, 12);
     h.fake_git()
         .add_repo("/repo")
@@ -143,7 +142,7 @@ fn the_graph_header_draws_its_swatches_and_rule_as_bars() {
 /// it, so a scroll into the next file moves both.
 #[test]
 fn the_previewed_file_follows_the_preview_scroll() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(120, 16);
     let lines = |tag: &str| -> String { (0..10).map(|n| format!("{tag} {n}\n")).collect() };
     let (a, b) = (lines("a"), lines("b"));
@@ -198,7 +197,7 @@ fn the_previewed_file_follows_the_preview_scroll() {
 /// between the ends stays square.
 #[test]
 fn a_file_rows_stat_bar_fills_its_shares_over_the_track() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(120, 16);
     h.fake_git()
         .add_repo("/repo")
@@ -280,7 +279,7 @@ fn a_file_rows_stat_bar_fills_its_shares_over_the_track() {
 /// a sixteenth inside its row.
 #[test]
 fn remote_and_tag_badges_ring_themselves_in_hairline_bars() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(160, 12);
     h.fake_git()
         .add_repo("/repo")
@@ -341,7 +340,7 @@ fn remote_and_tag_badges_ring_themselves_in_hairline_bars() {
 /// and sends no panel.
 #[test]
 fn the_commits_screen_draws_its_chip_boxes_as_panels() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(160, 12);
     h.fake_git()
         .add_repo("/repo")

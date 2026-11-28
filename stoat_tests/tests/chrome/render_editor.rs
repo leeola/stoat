@@ -41,7 +41,7 @@ fn diag(line: u32, severity: DiagnosticSeverity) -> Diagnostic {
 /// one moves its row without the server having said anything.
 #[test]
 fn a_diagnostic_row_follows_an_edit_above_it_without_a_republish() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/severity-shift");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"alpha\nbravo\ncharlie\n");
@@ -90,7 +90,7 @@ fn a_diagnostic_row_follows_an_edit_above_it_without_a_republish() {
 /// a wrapped line still marks a diagnostic in view.
 #[test]
 fn the_severity_map_covers_the_whole_buffer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/severity-wrap");
     let path = root.join("a.txt");
     let text = format!("{}\n{}", "a".repeat(400), "x\n".repeat(30));
@@ -141,7 +141,7 @@ fn the_severity_map_covers_the_whole_buffer() {
 /// the gutter marking where a diagnostic used to be.
 #[test]
 fn the_diagnostic_rows_are_reused_until_an_input_moves() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/severity-cache");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"one\ntwo\nthree\nfour\n");
@@ -204,7 +204,7 @@ fn the_diagnostic_rows_are_reused_until_an_input_moves() {
 /// display row its buffer row occupies.
 #[test]
 fn the_glyph_severity_gutter_marks_the_diagnostics_own_display_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/severity-wrap");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -260,7 +260,7 @@ fn open_search_buffer(h: &mut stoat::test_harness::TestHarness, contents: &str) 
 
 #[test]
 fn inlay_hints_paint_in_the_virtual_style() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_search_buffer(&mut h, "let x = 1");
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
@@ -335,7 +335,7 @@ fn inlay_hints_paint_in_the_virtual_style() {
 #[test]
 fn selection_off_an_inlay_row_paints_the_same_as_without_inlays() {
     fn line1_row(with_inlay: bool) -> Vec<ratatui::buffer::Cell> {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         open_search_buffer(&mut h, "let x = 1\nlet y = 2");
         let theme = h.stoat.theme.clone();
         let fallback = theme.get(stoat::theme::scope::UI_TEXT);
@@ -396,7 +396,7 @@ fn selection_off_an_inlay_row_paints_the_same_as_without_inlays() {
     }
 
     let sel_bg = {
-        let h = Stoat::test();
+        let h = stoat::test_harness::TestHarness::default();
         h.stoat
             .theme
             .get(stoat::theme::scope::UI_SELECTION_EDITOR)
@@ -430,7 +430,7 @@ fn cursors_outside_the_viewport_paint_nothing() {
 
     fn painted(extra_rows: &[u32]) -> Buffer {
         let text: String = (0..120).map(|i| format!("line {i} of text\n")).collect();
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         open_search_buffer(&mut h, &text);
         let theme = h.stoat.theme.clone();
         let fallback = theme.get(stoat::theme::scope::UI_TEXT);
@@ -505,7 +505,7 @@ fn cursors_outside_the_viewport_paint_nothing() {
 
 #[test]
 fn measure_gutter_width_matches_the_painted_fallback_gutter() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/measure-gutter");
     let path = root.join("a.txt");
     let body: String = (0..120).map(|i| format!("line {i}\n")).collect();
@@ -539,7 +539,7 @@ fn measure_gutter_width_matches_the_painted_fallback_gutter() {
 /// digit boundary has to widen the gutter on the very next frame.
 #[test]
 fn the_gutter_widens_on_the_frame_an_edit_adds_a_digit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/gutter-digits");
     let path = root.join("a.txt");
     let body: String = (0..98).map(|i| format!("line {i}\n")).collect();
@@ -591,7 +591,7 @@ fn open_wide_row(h: &mut stoat::test_harness::TestHarness, root: &str) {
 
 #[test]
 fn wide_glyphs_advance_by_display_width() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_wide_row(&mut h, "/cjk-glyphs");
 
     let theme = stoat::theme::Theme::empty();
@@ -643,7 +643,7 @@ fn painted_row(h: &mut stoat::test_harness::TestHarness, root: &str, content: &s
 
 #[test]
 fn a_combining_mark_paints_onto_the_character_it_sits_on() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let buf = painted_row(&mut h, "/marks-narrow", "ae\u{301}b\n");
 
     let base = (0..20u16)
@@ -663,7 +663,7 @@ fn a_combining_mark_on_a_wide_character_paints_on_its_first_cell() {
     // The column has already advanced two cells past a wide character, so
     // the mark belongs two back rather than one, where the cleared second
     // half of the glyph sits.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let buf = painted_row(&mut h, "/marks-wide", "a\u{6c49}\u{301}b\n");
 
     let base = (0..20u16)
@@ -683,7 +683,7 @@ fn a_row_opening_with_a_combining_mark_drops_it() {
     // Nothing precedes the mark, so there is no cell for it to join. The
     // row above is longer, so a mark landing at the column that row ended
     // on would survive rather than being painted over by this one.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let buf = painted_row(&mut h, "/marks-leading", "abcdef\n\u{301}x\n");
 
     let second_row: String = (0..20u16).map(|x| buf[(x, 1u16)].symbol()).collect();
@@ -746,7 +746,7 @@ fn selected_first_row(
 
 #[test]
 fn a_selected_wide_glyph_is_washed_across_both_its_cells() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let theme = h.stoat.theme.clone();
     let row = selected_first_row(&mut h, "\u{6c49}\u{5b57}\u{4e00}\nx", &theme);
     let sel_bg = theme.get(stoat::theme::scope::UI_SELECTION_EDITOR).bg;
@@ -766,7 +766,7 @@ fn a_selected_wide_glyph_is_washed_across_both_its_cells() {
 fn a_selected_tab_is_washed_across_the_cells_it_spans() {
     // A tab is not two cells wide, it is however many reach the next stop,
     // so the count comes from the column advance rather than the character.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let theme = h.stoat.theme.clone();
     let row = selected_first_row(&mut h, "\tx\ny", &theme);
     let sel_bg = theme.get(stoat::theme::scope::UI_SELECTION_EDITOR).bg;
@@ -794,14 +794,14 @@ fn wash_theme(text: &str) -> stoat::theme::Theme {
 /// [`FAINT_CONTRAST_FLOOR`]: stoat::render::paint::FAINT_CONTRAST_FLOOR
 #[test]
 fn a_selected_foreground_in_the_wash_color_lifts_to_the_floor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let row = selected_first_row(&mut h, "abc\nx", &wash_theme("#636d83"));
     assert_eq!([row[0].fg, row[1].fg], [Color::Rgb(0xb4, 0xb9, 0xc4); 2]);
 }
 
 #[test]
 fn a_selected_foreground_past_the_floor_keeps_its_color() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let row = selected_first_row(&mut h, "abc\nx", &wash_theme("#fafafa"));
     assert_eq!([row[0].fg, row[1].fg], [Color::Rgb(0xfa, 0xfa, 0xfa); 2]);
 }
@@ -811,7 +811,7 @@ fn a_selected_wide_glyph_on_an_inlay_row_is_washed_across_both_cells() {
     // An inlay on the row takes the paint off its fast path and onto the
     // one that recomputes each character's column, which has to widen the
     // wash the same way.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_search_buffer(&mut h, "\u{6c49}\u{5b57}x\ny");
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
@@ -871,7 +871,7 @@ fn a_selected_wide_glyph_on_an_inlay_row_is_washed_across_both_cells() {
 
 #[test]
 fn a_cursor_on_a_wide_glyph_covers_both_its_cells() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_search_buffer(&mut h, "\u{6c49}x\ny");
     let theme = stoat::theme::Theme::empty();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
@@ -926,7 +926,7 @@ fn a_cursor_on_a_wide_glyph_covers_both_its_cells() {
 
 #[test]
 fn the_cursor_lands_on_the_glyph_after_wide_chars() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_wide_row(&mut h, "/cjk-cursor");
     dispatch(&mut h.stoat, &MoveRight);
     dispatch(&mut h.stoat, &MoveRight);
@@ -977,7 +977,7 @@ fn row_text(buf: &Buffer, y: u16, width: u16) -> String {
 
 #[test]
 fn an_over_wide_line_paints_its_visible_prefix_and_the_next_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_over_wide_line(&mut h, "/over-wide");
 
     let theme = stoat::theme::Theme::empty();
@@ -1061,7 +1061,7 @@ fn wrap_after_render(
 
 #[test]
 fn editor_width_wrap_splits_a_long_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_long_line(&mut h);
     let area = Rect::new(0, 0, 40, 10);
     let (width, display_rows, buffer_rows) =
@@ -1080,7 +1080,7 @@ fn editor_width_wrap_splits_a_long_line() {
 
 #[test]
 fn wrap_override_forces_wrap_off_then_restores() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_long_line(&mut h);
     let area = Rect::new(0, 0, 40, 10);
 
@@ -1116,7 +1116,7 @@ fn wrap_override_forces_wrap_off_then_restores() {
 
 #[test]
 fn wrap_none_leaves_a_long_line_on_one_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_long_line(&mut h);
     let area = Rect::new(0, 0, 40, 10);
     let (width, display_rows, buffer_rows) =
@@ -1134,7 +1134,7 @@ fn wrap_none_leaves_a_long_line_on_one_row() {
 
 #[test]
 fn wrap_none_still_breaks_a_line_past_the_bound() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/wrap");
     let path = root.join("huge.txt");
     let columns = stoat::render::editor::MAX_UNWRAPPED_COLUMNS as usize * 3;
@@ -1157,7 +1157,7 @@ fn wrap_none_still_breaks_a_line_past_the_bound() {
 
 #[test]
 fn bounded_wrap_caps_at_the_wrap_column() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_long_line(&mut h);
     let area = Rect::new(0, 0, 40, 10);
     let (width, display_rows, _) = wrap_after_render(&mut h.stoat, area, WrapMode::Bounded, 20);
@@ -1174,7 +1174,7 @@ fn bounded_wrap_caps_at_the_wrap_column() {
 
 #[test]
 fn an_unrendered_editor_has_no_wrap_width() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_long_line(&mut h);
     let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     assert_eq!(
@@ -1186,7 +1186,7 @@ fn an_unrendered_editor_has_no_wrap_width() {
 
 #[test]
 fn a_wrapped_continuation_row_paints_its_indent() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/wrap-indent");
     let path = root.join("a.txt");
     let body = format!("    {}", "word ".repeat(20));
@@ -1502,7 +1502,7 @@ fn cached_folded(stoat: &mut Stoat) -> &mut Vec<(u32, u16)> {
 
 #[test]
 fn gutter_geometry_cache_reuses_until_an_input_changes() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/gutter-cache");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -1558,7 +1558,7 @@ fn gutter_geometry_cache_reuses_until_an_input_changes() {
 /// numbering rows the text no longer occupies.
 #[test]
 fn a_settled_background_rewrap_rebuilds_the_gutter_geometry() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/gutter-rewrap");
     let path = root.join("wide.txt");
 
@@ -1660,7 +1660,7 @@ fn rich_gutter_numbers(stoat: &mut Stoat, rows: u16) -> Vec<u32> {
 /// for it would re-resolve every diff hunk in the file per keypress.
 #[test]
 fn a_cursor_move_renumbers_the_gutter_lines_and_reuses_its_geometry() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/gutter-relnum-cache");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -1749,7 +1749,7 @@ fn cold_gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
 /// at the new state.
 #[test]
 fn a_spliced_gutter_frame_matches_a_freshly_encoded_one() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/gutter-scene-memo");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -1950,7 +1950,7 @@ fn render_minimap(
 
 #[test]
 fn minimap_strip_reserves_right_edge_under_stoatty() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/minimap");
     let path = root.join("a.txt");
     let line = "x".repeat(100);
@@ -1981,7 +1981,7 @@ fn minimap_strip_reserves_right_edge_under_stoatty() {
 /// editor does.
 #[test]
 fn diff_view_reserves_the_minimap_strip() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/minimap-diff");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"one\ntwo\nthree");
@@ -2019,7 +2019,7 @@ fn diff_view_reserves_the_minimap_strip() {
 /// view does, so its grid ends where the strip starts.
 #[test]
 fn the_conflict_view_reserves_the_minimap_strip() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root).conflicted_file(
         "f.txt",
@@ -2049,7 +2049,7 @@ fn the_conflict_view_reserves_the_minimap_strip() {
 
 #[test]
 fn minimap_strip_absent_when_disabled_or_narrow() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/minimap-off");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"one\ntwo\nthree");
@@ -2071,7 +2071,7 @@ fn minimap_strip_absent_when_disabled_or_narrow() {
 
 #[test]
 fn relative_line_numbers_center_on_the_cursor_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/relnum");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -2139,7 +2139,7 @@ fn gutter_mark_cells(stoat: &mut Stoat, rows: u16) -> Vec<(String, Color)> {
 /// change paint the same glyph in the same color.
 #[test]
 fn gutter_marks_staged_and_unstaged_lines_alike() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stage_index_scenario(
         "/repo",
         &[("f.txt", "a\nb\nc\nd\n", "a\nB\nc\nd\n", "a\nB\nc\nD\n")],
@@ -2166,7 +2166,7 @@ fn gutter_marks_staged_and_unstaged_lines_alike() {
 
 #[test]
 fn gutter_marks_a_deletion_seam() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stage_index_scenario(
         "/repo",
         &[("f.txt", "a\nb\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nd\n")],
@@ -2185,7 +2185,7 @@ fn gutter_marks_a_deletion_seam() {
 /// A harness with `text` open from a directory no repo holds, so no diff
 /// job replaces a map that [`install_diff_map`] puts in place.
 fn open_outside_a_repo(text: &str) -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/no-repo");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, text.as_bytes());
@@ -2367,7 +2367,10 @@ fn approval_scopes_take_the_staged_scopes_in_a_theme_without_them() {
         let (config, _) = stoat_config::parse(r##"theme t { diff.staged.fg = "#00ffff"; }"##);
         stoat::theme::Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
     };
-    let shipped = Stoat::test().stoat.theme.clone();
+    let shipped = stoat::test_harness::TestHarness::default()
+        .stoat
+        .theme
+        .clone();
     let scopes = |theme: &stoat::theme::Theme| {
         [
             MarkState::Staged,
@@ -2401,7 +2404,10 @@ fn approval_scopes_take_the_staged_scopes_in_a_theme_without_them() {
 /// unfocused pane dims them all.
 #[test]
 fn mark_colors_dim_with_an_unfocused_pane() {
-    let theme = Stoat::test().stoat.theme.clone();
+    let theme = stoat::test_harness::TestHarness::default()
+        .stoat
+        .theme
+        .clone();
     let rgb =
         |scope: &str| stoat::minimap::color_to_rgb(theme.get(scope).fg.expect("the theme sets it"));
     let colors = stoat::render::editor::DiffMarkColors::resolve(&theme);
@@ -2433,7 +2439,7 @@ fn mark_colors_dim_with_an_unfocused_pane() {
 
 #[test]
 fn relative_line_numbers_fall_back_to_absolute() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/relnum-abs");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -2466,7 +2472,7 @@ fn relative_line_numbers_fall_back_to_absolute() {
 /// focused pane outside insert mode, as the plain gutter does.
 #[test]
 fn the_diff_view_counts_from_the_cursor_only_when_focused_outside_insert() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/relnum-diff");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -2501,7 +2507,7 @@ fn the_diff_view_counts_from_the_cursor_only_when_focused_outside_insert() {
 /// the terminal.
 #[test]
 fn a_cursor_on_the_buffer_end_draws_a_block_there() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/eof-cursor");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"ab\n");
@@ -2567,7 +2573,7 @@ fn a_cursor_on_the_buffer_end_draws_a_block_there() {
 /// its right edge.
 #[test]
 fn a_cursor_after_a_full_width_line_draws_a_block() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/full-width");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"abcdefghijkl\n");
@@ -2624,7 +2630,7 @@ fn a_cursor_after_a_full_width_line_draws_a_block() {
 
 #[test]
 fn scratch_gutter_numbers_its_one_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // A bare scratch holds an empty rope, which is one line with nothing
     // on it. The row below is past the buffer and carries no number.
     assert_eq!(
@@ -2635,7 +2641,7 @@ fn scratch_gutter_numbers_its_one_line() {
 
 #[test]
 fn absolute_gutter_numbers_the_final_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/phantom-abs");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"one\ntwo\n");
@@ -2654,7 +2660,7 @@ fn absolute_gutter_numbers_the_final_line() {
 #[test]
 fn a_trailing_newline_widens_the_gutter_at_a_digit_boundary() {
     let width_of = |contents: &[u8]| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let root = PathBuf::from("/gutter-width");
         let path = root.join("a.txt");
         h.fake_fs().insert_file(&path, contents);
@@ -2679,7 +2685,7 @@ fn a_trailing_newline_widens_the_gutter_at_a_digit_boundary() {
 
 #[test]
 fn severity_colors_resolve_under_the_shipped_theme() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     assert!(
         stoat::render::editor::severity_colors(&h.stoat.theme).is_some(),
         "the shipped default theme must resolve every diagnostic severity \
@@ -2692,7 +2698,7 @@ fn severity_colors_resolve_under_the_shipped_theme() {
 /// which is why the cache keys on the theme handle instead.
 #[test]
 fn the_chrome_resolves_once_and_refreshes_on_a_new_theme() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.refresh_chrome();
     let first = h
         .stoat
@@ -2733,7 +2739,7 @@ fn collected_undercurls(
     stoat::test_harness::TestHarness,
     Vec<(u16, [u8; 3], UnderlineKind)>,
 ) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     h.stoat.set_apc_tx(tx);
 
@@ -2817,7 +2823,7 @@ fn unused_code_collects_a_dotted_undercurl_in_the_muted_hint_color() {
 /// short ones it was sorted among do not.
 #[test]
 fn a_span_reaching_into_a_scrolled_viewport_still_paints() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     h.stoat.set_apc_tx(tx);
 
@@ -2876,7 +2882,7 @@ fn a_span_reaching_into_a_scrolled_viewport_still_paints() {
 /// diagnostics have since dropped.
 #[test]
 fn a_repaint_drops_the_spans_the_diagnostics_no_longer_carry() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     h.stoat.set_apc_tx(tx);
 
@@ -2917,7 +2923,7 @@ fn a_repaint_drops_the_spans_the_diagnostics_no_longer_carry() {
 /// region stops being greyed from the second paint on.
 #[test]
 fn an_unchanged_repaint_mutes_the_same_cells() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-remute");
     let path = root.join("a.rs");
     h.fake_fs().insert_file(&path, b"let x = 1;\nlet y = 2;\n");
@@ -2941,7 +2947,7 @@ fn an_unchanged_repaint_mutes_the_same_cells() {
 /// The cursor rests on the third line, so the cursor line's fill reaches
 /// neither of the first two.
 fn flashing_file(diff_view: bool) -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/reload-flash");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"abc\nxyz\nend\n");
@@ -3100,7 +3106,7 @@ fn a_reload_flash_fades_in_a_changes_view_excerpt() {
 
 #[test]
 fn snapshot_diagnostic_gutter_renders_severity_glyphs() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-test");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -3122,7 +3128,7 @@ fn snapshot_diagnostic_gutter_renders_severity_glyphs() {
 
 #[test]
 fn snapshot_diagnostic_gutter_worst_severity_per_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-worst");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"alpha\n");
@@ -3141,7 +3147,7 @@ fn snapshot_diagnostic_gutter_worst_severity_per_row() {
 
 #[test]
 fn snapshot_diagnostic_inline_underline_span() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-inline");
     let path = root.join("a.rs");
     h.fake_fs()
@@ -3200,7 +3206,7 @@ fn tagged_overlap_diag(line: u32, start: u32, end: u32, sev: DiagnosticSeverity)
 
 #[test]
 fn snapshot_diagnostic_overlap_warning_beats_hint() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-overlap-warn");
     let path = root.join("a.rs");
     h.fake_fs()
@@ -3223,7 +3229,7 @@ fn snapshot_diagnostic_overlap_warning_beats_hint() {
 
 #[test]
 fn snapshot_diagnostic_overlap_error_beats_hint() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-overlap-error");
     let path = root.join("a.rs");
     h.fake_fs()
@@ -3244,7 +3250,7 @@ fn snapshot_diagnostic_overlap_error_beats_hint() {
 
 #[test]
 fn snapshot_diagnostic_unnecessary_mutes_syntax() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-unnecessary");
     let path = root.join("a.rs");
     h.fake_fs()
@@ -3265,7 +3271,7 @@ fn snapshot_diagnostic_unnecessary_mutes_syntax() {
 
 #[test]
 fn snapshot_diagnostic_warning_over_unnecessary_still_underlines() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-warn-over-unnecessary");
     let path = root.join("a.rs");
     h.fake_fs()
@@ -3291,7 +3297,7 @@ fn snapshot_diagnostic_warning_over_unnecessary_still_underlines() {
 /// gutter mark and the message after the line keep the warning color.
 #[test]
 fn snapshot_diagnostic_unused_warning_reads_as_unused() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_settled(
         &mut h,
         "/diag-unused-warning",
@@ -3309,7 +3315,7 @@ fn snapshot_diagnostic_unused_warning_reads_as_unused() {
 
 #[test]
 fn unnecessary_span_blends_a_shared_cell_once() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-unnecessary-dedup");
     let path = root.join("a.rs");
     h.fake_fs()
@@ -3348,7 +3354,7 @@ fn unnecessary_span_blends_a_shared_cell_once() {
 
 #[test]
 fn snapshot_diagnostic_cursor_line_eol_message() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-eol");
     let path = root.join("a.rs");
     h.fake_fs().insert_file(&path, b"let x = 1;\n");
@@ -3384,7 +3390,7 @@ fn snapshot_diagnostic_cursor_line_eol_message() {
 /// message that runs into the pane's edge ends in an ellipsis.
 #[test]
 fn snapshot_diagnostic_eol_message_on_every_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_settled(
         &mut h,
         "/diag-eol-every-line",
@@ -3417,7 +3423,7 @@ fn snapshot_diagnostic_eol_message_on_every_line() {
 /// the line it ends on prints nothing.
 #[test]
 fn the_cursor_line_reads_a_span_reaching_it_from_above() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = false;
     let path = open_settled(
         &mut h,
@@ -3448,7 +3454,7 @@ fn the_cursor_line_reads_a_span_reaching_it_from_above() {
 /// the popover box, whose cells cover the rows under the cursor.
 #[test]
 fn the_popover_diagnostic_prints_on_no_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_settled(
         &mut h,
         "/diag-eol-popover",
@@ -3473,7 +3479,7 @@ fn the_popover_diagnostic_prints_on_no_line() {
 /// line ends, rather than after the row the wrap cut.
 #[test]
 fn a_wrapped_line_prints_its_message_after_its_last_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_wrap = Some(WrapMode::Bounded);
     h.stoat.settings.editor_wrap_column = Some(20);
     let path = open_settled(
@@ -3555,7 +3561,7 @@ fn add_cursor_at(stoat: &mut Stoat, offset: usize) {
 
 #[test]
 fn snapshot_stoatty_delegates_only_primary_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(stoat_config::MinimapMode::PerPane);
     let root = PathBuf::from("/cursor-stoatty");
     let path = root.join("a.txt");
@@ -3571,7 +3577,7 @@ fn snapshot_stoatty_delegates_only_primary_cursor() {
 
 #[test]
 fn primary_cursor_screen_pos_matches_painted_cell() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/cursor-pos");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"alpha bravo\n");
@@ -3592,7 +3598,7 @@ fn primary_cursor_screen_pos_matches_painted_cell() {
 
 #[test]
 fn primary_cursor_screen_pos_none_when_finder_open() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/cursor-finder");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"alpha\n");

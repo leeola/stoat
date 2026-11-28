@@ -6,7 +6,6 @@ use std::{
 use stoat::{
     action_handlers,
     action_handlers::palette::revision_candidates,
-    app::Stoat,
     host::FakeTerminalSession,
     keymap_state,
     keymap_state::{active_modal, ActiveModal},
@@ -26,7 +25,7 @@ const CHROME: &str = "/work/stoat/src/render/chrome.rs";
 
 /// A harness with the user config `source` loaded.
 fn loaded(source: &str) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(source);
     h
 }
@@ -400,7 +399,7 @@ fn ctrl_enter_starts_a_run_pane_command_as_a_job() {
 
 #[test]
 fn ctrl_enter_starts_a_run_line_as_a_job() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     job_entered(&mut h, "run sleep 30");
 
     assert_eq!(
@@ -441,7 +440,7 @@ fn ctrl_enter_starts_a_script_as_one_job() {
 
 #[test]
 fn ctrl_enter_on_an_action_command_runs_it_as_enter_does() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     job_entered(&mut h, "pwd");
 
@@ -479,7 +478,7 @@ fn ctrl_enter_on_a_notify_command_starts_no_job() {
 /// it does on `Enter`, and its Stub stays on a Run pane's stack.
 #[test]
 fn ctrl_enter_on_a_listed_program_hands_off_as_enter_does() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     job_entered(&mut h, "run htop");
 
     let ws = h.stoat.active_workspace();
@@ -732,7 +731,7 @@ fn a_recalled_line_that_runs_ends_the_history_walk() {
 
 #[test]
 fn revision_candidates_list_branches_then_head_history() {
-    let h = Stoat::test();
+    let h = TestHarness::default();
     h.fake_git()
         .add_repo("/repo")
         .commit("c1", &[])

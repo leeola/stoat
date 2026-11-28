@@ -2,14 +2,13 @@ use stoat::{
     agent_status::{AgentHookEvent, AgentStatus},
     badge::{Anchor, Badge, BadgeSource},
     test_fixture::corner_badge,
-    Stoat,
 };
 use stoat_config::TabBarMode;
 use stoatty_protocol::{command, command::Command, NUDGE_PROTOCOL};
 
 #[test]
 fn snapshot_agent_badge_active() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut status = AgentStatus::new();
     status.apply(AgentHookEvent::PreToolUse {
         tool: "Bash".into(),

@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::UNIX_EPOCH};
 use stoat::{
     action_handlers::workspace,
-    app::Stoat,
+    test_harness::TestHarness,
     workspace::{
         registry::{RegistryEntry, WorkspaceMeta},
         WorkspaceUid,
@@ -12,7 +12,7 @@ use stoat::{
 /// the cross-workspace walk then covers the session's root alone.
 #[test]
 fn the_all_workspaces_walk_skips_a_launch_workspace_a_session_replaced() {
-    let mut harness = Stoat::test();
+    let mut harness = TestHarness::default();
     harness.stoat.active_workspace_mut().git_root = PathBuf::from("/home");
     let session = RegistryEntry {
         meta: WorkspaceMeta {

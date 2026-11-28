@@ -11,7 +11,7 @@ use stoat_action::SplitNewRight;
 
 #[test]
 fn terminal_action_opens_terminal_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = Arc::new(stoat::host::FakeTerminalSession::new());
     h.stoat.terminal_host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.allow_host_swap();
@@ -59,7 +59,7 @@ fn focused_view_terminal(h: &stoat::test_harness::TestHarness) -> TermId {
 
 #[test]
 fn showing_a_covered_terminal_puts_it_in_the_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let hidden = hide_a_live_terminal(&mut h);
 
     show_terminal(&mut h.stoat, hidden, OpenIntent::Replace);
@@ -76,7 +76,7 @@ fn showing_a_covered_terminal_puts_it_in_the_focused_pane() {
 
 #[test]
 fn showing_a_covered_terminal_with_a_split_intent_opens_a_pane_for_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let hidden = hide_a_live_terminal(&mut h);
 
     show_terminal(&mut h.stoat, hidden, OpenIntent::VSplit);
@@ -94,7 +94,7 @@ fn showing_a_covered_terminal_with_a_split_intent_opens_a_pane_for_it() {
 /// focus where it is and a split intent adds nothing.
 #[test]
 fn showing_a_shown_terminal_focuses_its_pane_and_adds_no_view() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     let terminal_pane = h.stoat.active_workspace().panes.focus();
     let term_id = focused_view_terminal(&h);
@@ -111,7 +111,7 @@ fn showing_a_shown_terminal_focuses_its_pane_and_adds_no_view() {
 
 #[test]
 fn showing_a_terminal_in_a_hidden_dock_opens_the_dock_and_focuses_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let hidden = hide_a_live_terminal(&mut h);
     show_in_a_dock(&mut h.stoat, hidden);
 
@@ -130,7 +130,7 @@ fn showing_a_terminal_in_a_hidden_dock_opens_the_dock_and_focuses_it() {
 
 #[test]
 fn the_terminal_action_returns_to_the_shell_it_hid() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let hidden = hide_a_live_terminal(&mut h);
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
@@ -172,7 +172,7 @@ fn a_buffer_close_on_a_pane_that_covers_a_shell_returns_to_the_shell() {
 /// Dispatch `action` on a pane that covers a live shell, and assert the
 /// shell comes back in that pane with no record left and no second spawn.
 fn returns_to_the_covered_shell(action: &dyn stoat_action::Action) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let hidden = hide_a_live_terminal(&mut h);
 
     let effect = stoat::action_handlers::dispatch(&mut h.stoat, action);
@@ -226,7 +226,7 @@ fn close_over_a_covered_shell(
     close: &dyn stoat_action::Action,
     before: impl FnOnce(&mut Stoat, TermId),
 ) -> (bool, bool) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .active_workspace_mut()
         .panes
@@ -245,7 +245,7 @@ fn close_over_a_covered_shell(
 
 #[test]
 fn a_dead_recorded_shell_spawns_a_fresh_one() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let hidden = hide_a_live_terminal(&mut h);
     h.stoat.active_workspace_mut().terms.remove(hidden);
 
@@ -262,7 +262,7 @@ fn a_dead_recorded_shell_spawns_a_fresh_one() {
 /// Hide a shell, then have `show_elsewhere` put it on another surface, and
 /// assert the action spawns rather than returning to it.
 fn refuses_a_shell_shown_elsewhere(show_elsewhere: impl FnOnce(&mut Stoat, TermId)) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let hidden = hide_a_live_terminal(&mut h);
     let covered = h.stoat.active_workspace().panes.focus();
 
@@ -333,7 +333,7 @@ fn show_in_a_dock(stoat: &mut Stoat, term: TermId) {
 
 #[test]
 fn terminal_spawn_resolves_shell_from_env() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_env().set("SHELL", "/bin/fakesh");
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
@@ -352,7 +352,7 @@ fn terminal_spawn_resolves_shell_from_env() {
 
 #[test]
 fn terminal_spawn_carries_the_session_triple() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.set_agent_socket_dir("/state".into());
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
@@ -386,7 +386,7 @@ fn terminal_spawn_carries_the_session_triple() {
 // reactor. The directory is a path nothing binds.
 #[test]
 fn a_terminal_spawn_serves_its_workspaces_socket() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .set_agent_socket_dir("/stoat-test-never-served".into());
     h.stoat.set_serve_agent_sockets(true);
@@ -403,7 +403,7 @@ fn a_terminal_spawn_serves_its_workspaces_socket() {
 
 #[test]
 fn terminal_spawn_omits_the_session_triple_without_a_socket_dir() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
 
@@ -418,7 +418,7 @@ fn terminal_spawn_omits_the_session_triple_without_a_socket_dir() {
 
 #[test]
 fn terminal_shell_setting_beats_env() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_env().set("SHELL", "/bin/fakesh");
     h.stoat.settings.terminal_shell = Some("/bin/zsh".to_owned());
     h.stoat.settings.terminal_args = Some(args(&["-l"]));
@@ -442,7 +442,7 @@ fn terminal_shell_setting_beats_env() {
 fn respawn_replaces_dead_terminal_with_live_session() {
     use stoat::term_session::TermId;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = Arc::new(stoat::host::FakeTerminalSession::new());
     h.stoat.terminal_host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.allow_host_swap();
@@ -467,7 +467,7 @@ fn respawn_replaces_dead_terminal_with_live_session() {
 fn respawn_reaches_a_terminal_in_a_parked_tab() {
     use stoat::term_session::TermId;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = Arc::new(stoat::host::FakeTerminalSession::new());
     h.stoat.terminal_host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.allow_host_swap();

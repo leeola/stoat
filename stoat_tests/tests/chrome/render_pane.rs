@@ -25,7 +25,7 @@ use stoat::{
     },
     term_session::TermId,
     workspace::diff::{RepoStatus, WorktreeBase, DIFF_SETTLE},
-    EventLoop, Stoat,
+    EventLoop,
 };
 use stoat_action::{
     AddSelectionAbove, AddSelectionBelow, Conflict, KeepPrimarySelection, MoveDown, OpenFile,
@@ -129,7 +129,7 @@ type SessionView = fn(TermId) -> View;
 /// the modified mark, and one closing space.
 #[test]
 fn a_status_name_parts_into_directory_stem_and_suffix() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     let theme = &*h.stoat.theme;
     let row = theme.get(stoat::theme::scope::UI_STATUSBAR_FOCUSED);
     let [name, muted, rust] = [
@@ -516,7 +516,7 @@ fn mark_busy(h: &mut stoat::test_harness::TestHarness, fake: &stoat::host::FakeL
 /// from, once, in the order they first appear.
 #[test]
 fn the_status_row_names_each_diagnostic_source_once() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     let sourced = |source: &str| Diagnostic {
@@ -539,7 +539,7 @@ fn the_status_row_names_each_diagnostic_source_once() {
 /// stamps the hover rect that opens its status.
 #[test]
 fn lsp_badge_names_an_idle_server() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
 
@@ -558,7 +558,7 @@ fn lsp_badge_names_an_idle_server() {
 
 #[test]
 fn lsp_badge_shows_spinner_when_busy() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     mark_busy(&mut h, &fake);
@@ -606,7 +606,7 @@ fn diff_warm_shows_spinner_segment_while_busy() {
 /// derived before the server existed.
 #[test]
 fn a_server_installed_after_a_paint_reaches_the_bar() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_rust(&mut h);
 
     let bar = bar_row(&h.render_composited());
@@ -628,7 +628,7 @@ fn a_server_installed_after_a_paint_reaches_the_bar() {
 /// they can move without the focus or the registry moving.
 #[test]
 fn a_server_going_busy_after_a_paint_shows_its_spinner() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
 
@@ -648,7 +648,7 @@ fn a_server_going_busy_after_a_paint_shows_its_spinner() {
 
 #[test]
 fn lsp_badge_one_per_server() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ra = h.install_lsp_server("rust", "rust-analyzer");
     let ss = h.install_lsp_server("rust", "second-server");
     open_rust(&mut h);
@@ -667,7 +667,7 @@ fn lsp_badge_one_per_server() {
 /// focused pane still builds, so a hover over the badge still finds it.
 #[test]
 fn a_replayed_focused_pane_keeps_the_lsp_badge_rect() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     mark_busy(&mut h, &fake);
@@ -690,7 +690,7 @@ fn a_replayed_focused_pane_keeps_the_lsp_badge_rect() {
 
 #[test]
 fn lsp_badge_hidden_on_unfocused_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     mark_busy(&mut h, &fake);
@@ -711,7 +711,7 @@ fn lsp_badge_hidden_on_unfocused_pane() {
 
 #[test]
 fn lsp_badge_rect_records_painted_columns() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     mark_busy(&mut h, &fake);
@@ -751,7 +751,7 @@ fn toggle_lsp_status_shows_and_hides_the_card() {
     use lsp_types::{NumberOrString, WorkDoneProgress, WorkDoneProgressBegin};
     use stoat::host::LspNotification;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     fake.push_notification(LspNotification::Progress {
@@ -785,7 +785,7 @@ fn toggle_lsp_status_shows_and_hides_the_card() {
 
 #[test]
 fn pinned_lsp_status_lists_idle_servers() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     dispatch(&mut h.stoat, &stoat_action::ToggleLspStatus);
@@ -800,7 +800,7 @@ fn pinned_lsp_status_lists_idle_servers() {
 fn error_card_stacks_above_the_pinned_status_card() {
     use lsp_types::MessageType;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     dispatch(&mut h.stoat, &stoat_action::ToggleLspStatus);
@@ -829,7 +829,7 @@ fn error_card_stacks_above_the_pinned_status_card() {
 /// with a raw newline in a cell trips ratatui's control-character check.
 #[test]
 fn a_multi_line_server_error_paints_as_one_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = false;
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
@@ -852,7 +852,7 @@ fn a_multi_line_server_error_paints_as_one_line() {
 
 #[test]
 fn badge_hover_opens_the_status_card() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
 
@@ -882,7 +882,7 @@ fn badge_hover_opens_the_status_card() {
 
 #[test]
 fn snapshot_status_bar_diagnostic_badge_warning_color() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-status");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"alpha\n");
@@ -900,7 +900,7 @@ fn snapshot_status_bar_diagnostic_badge_warning_color() {
 fn the_staged_label_colors_each_count() {
     use ratatui::style::{Color, Style};
 
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     let segments = focused_staged_label(
         MarkKind::Staged,
         None,
@@ -932,7 +932,7 @@ fn the_staged_label_colors_each_count() {
 fn the_repo_segment_colors_each_piece() {
     use ratatui::style::{Color, Modifier, Style};
 
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     let theme = &*h.stoat.theme;
     let repo = RepoStatus {
         head: Some("main".to_string()),
@@ -1010,7 +1010,7 @@ fn the_repo_segment_colors_each_piece() {
 fn a_clean_repo_reads_in_the_clean_color() {
     use ratatui::style::Style;
 
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     let theme = &*h.stoat.theme;
     let clean = RepoStatus {
         head: None,

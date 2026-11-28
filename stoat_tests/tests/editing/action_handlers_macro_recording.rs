@@ -3,7 +3,7 @@ use stoat::{
     action_handlers::dispatch,
     app::focused_editor_mut,
     test_harness::{editor, keys},
-    EventLoop, Stoat,
+    EventLoop,
 };
 use stoat_action as action;
 
@@ -21,7 +21,7 @@ fn primary_offset(h: &mut stoat::test_harness::TestHarness) -> usize {
 
 #[test]
 fn record_then_replay_repeats_keys() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     dispatch(&mut h.stoat, &action::RecordMacro);
     h.type_keys("l l l");
@@ -39,7 +39,7 @@ fn record_then_replay_repeats_keys() {
 /// in front of any other motion repeats it.
 #[test]
 fn replay_honors_a_count_prefix() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world again");
     dispatch(&mut h.stoat, &action::RecordMacro);
     h.type_keys("l l");
@@ -60,7 +60,7 @@ fn replay_honors_a_count_prefix() {
 /// that armed it clears the pending count before the register char lands.
 #[test]
 fn replay_count_survives_the_register_chord() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world again");
     dispatch(&mut h.stoat, &action::RecordMacro);
     h.type_keys("l");
@@ -79,7 +79,7 @@ fn replay_count_survives_the_register_chord() {
 
 #[test]
 fn replay_with_unset_register_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello");
     let before = primary_offset(&mut h);
     dispatch(&mut h.stoat, &action::ReplayMacro);
@@ -90,7 +90,7 @@ fn replay_with_unset_register_is_noop() {
 
 #[test]
 fn recording_into_named_register_via_select_register() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello");
     dispatch(&mut h.stoat, &action::SelectRegister);
     h.stoat.update(Event::Key(keys::key(KeyCode::Char('a'))));
@@ -106,7 +106,7 @@ fn recording_into_named_register_via_select_register() {
 
 #[test]
 fn non_char_key_during_replay_chord_clears_arm() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello");
     dispatch(&mut h.stoat, &action::ReplayMacro);
     assert_eq!(h.stoat.pending_macro_replay, Some(1));
@@ -126,7 +126,7 @@ fn record_two_column_macro_in_a(h: &mut stoat::test_harness::TestHarness) {
 
 #[test]
 fn recording_a_replay_stores_the_register_not_its_body() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     record_two_column_macro_in_a(&mut h);
 
@@ -145,7 +145,7 @@ fn recording_a_replay_stores_the_register_not_its_body() {
 /// Without it, a replay types the keys after it into the prompt it opened.
 #[test]
 fn a_macro_records_the_ctrl_c_that_closes_a_prompt() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("ab\ncd\nef\n");
     h.type_keys("Q / x ctrl-c j Q");
     assert_eq!(stored_macro(&mut h, '@'), Some("/ x ctrl-c j".to_string()));
@@ -165,7 +165,7 @@ fn a_macro_records_the_ctrl_c_that_closes_a_prompt() {
 /// replays. Without it, the replay names a register with the next key.
 #[test]
 fn a_macro_records_the_key_that_cancels_a_replay_chord() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     h.type_keys("Q q escape l Q");
     assert_eq!(stored_macro(&mut h, '@'), Some("q escape l".to_string()));
@@ -180,7 +180,7 @@ fn a_macro_records_the_key_that_cancels_a_replay_chord() {
 
 #[test]
 fn replaying_a_recorded_replay_runs_the_inner_macro() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     record_two_column_macro_in_a(&mut h);
 
@@ -199,7 +199,7 @@ fn replaying_a_recorded_replay_runs_the_inner_macro() {
 
 #[test]
 fn a_macro_replaying_itself_terminates() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
 
     h.type_keys("\" a");
@@ -213,7 +213,7 @@ fn a_macro_replaying_itself_terminates() {
 
 #[test]
 fn q_toggle_is_not_captured_in_macro() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello");
     dispatch(&mut h.stoat, &action::RecordMacro);
     h.type_keys("l");
@@ -229,7 +229,7 @@ fn q_toggle_is_not_captured_in_macro() {
 /// name the register they use.
 #[test]
 fn recording_sets_a_status() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello");
 
     h.type_keys("Q");
@@ -250,7 +250,7 @@ fn recording_sets_a_status() {
 /// keypress that did nothing does not look like a dropped key.
 #[test]
 fn a_replay_that_does_nothing_says_why() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello");
 
     h.type_keys("q z");
@@ -276,7 +276,7 @@ fn a_replay_that_does_nothing_says_why() {
 /// guarded recursion from a keypress that vanished.
 #[test]
 fn a_re_entrant_replay_says_why() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     h.stoat.registers.write(
         stoat::register::Register::Named('r'),
@@ -302,7 +302,7 @@ fn stored_macro(h: &mut stoat::test_harness::TestHarness, name: char) -> Option<
 /// and edit.
 #[test]
 fn a_recorded_macro_is_readable_as_register_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     h.type_keys("Q");
     h.type_keys("l l escape");
@@ -319,7 +319,7 @@ fn a_recorded_macro_is_readable_as_register_text() {
 /// by hand replays exactly as a recorded one does.
 #[test]
 fn a_hand_written_register_replays() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     h.stoat.registers.write(
         stoat::register::Register::Named('b'),
@@ -338,7 +338,7 @@ fn a_hand_written_register_replays() {
 /// between recording and replaying leaves the macro alone.
 #[test]
 fn a_yank_does_not_clobber_the_default_macro_register() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("hello world");
     h.type_keys("Q");
     h.type_keys("l l");

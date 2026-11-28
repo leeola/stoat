@@ -21,7 +21,7 @@ use stoat_config::Value;
 
 #[test]
 fn from_stoat_default_is_editor_file_no_modal() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     let state = StoatKeymapState::from_stoat(&h.stoat);
     assert_eq!(field(&state, "pane"), Some("editor".to_string()));
     assert_eq!(field(&state, "view"), Some("file".to_string()));
@@ -30,7 +30,7 @@ fn from_stoat_default_is_editor_file_no_modal() {
 
 #[test]
 fn from_stoat_run_pane_is_run() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     {
         let ws = h.stoat.active_workspace_mut();
         if matches!(ws.focus, FocusTarget::SplitPane) {
@@ -50,7 +50,7 @@ fn pair(h: &stoat::test_harness::TestHarness) -> Option<StateValue> {
 
 #[test]
 fn two_files_in_two_panes_are_a_pair() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     assert_eq!(
         pair(&h),
         Some(StateValue::Bool(false)),
@@ -92,7 +92,7 @@ fn pair_diff_reads_whether_the_focused_file_has_a_pair() {
 
 #[test]
 fn the_same_file_in_both_panes_is_no_pair() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_fixture("/pair/a.txt", "a\n");
     h.open_file(std::path::Path::new("/pair/a.txt"));
     h.type_action("SplitRight()");
@@ -101,7 +101,7 @@ fn the_same_file_in_both_panes_is_no_pair() {
 
 #[test]
 fn only_file_panes_count_toward_a_pair() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_side_by_side(("/pair/a.txt", "a\n"), ("/pair/b.txt", "b\n"));
     h.type_action("SplitDown()");
     assert_eq!(
@@ -124,7 +124,7 @@ fn only_file_panes_count_toward_a_pair() {
 
 #[test]
 fn the_first_pane_in_layout_order_leads_the_pair() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_side_by_side(("/pair/a.txt", "a\n"), ("/pair/b.txt", "b\n"));
     let paths = |h: &stoat::test_harness::TestHarness| {
         let ws = h.stoat.active_workspace();
@@ -151,7 +151,7 @@ fn git(h: &stoat::test_harness::TestHarness) -> Option<StateValue> {
 
 #[test]
 fn git_reads_whether_the_root_is_in_a_repository() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let scratch = git(&h);
 
     h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
@@ -176,7 +176,7 @@ fn blame(h: &stoat::test_harness::TestHarness) -> Option<StateValue> {
 /// editor, and reads false once that editor turns into a diff view.
 #[test]
 fn blame_reads_the_focused_pane_over_a_plain_editor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let off = blame(&h);
     {
         let ws = h.stoat.active_workspace_mut();
@@ -208,7 +208,7 @@ fn install_diff_map(h: &stoat::test_harness::TestHarness, mut map: DiffMap) {
 
 #[test]
 fn changes_reads_whether_the_focused_diff_holds_a_hunk() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     let changes = |h: &stoat::test_harness::TestHarness| {
         StoatKeymapState::from_stoat(&h.stoat)
             .get("changes")
@@ -245,7 +245,7 @@ fn changes_reads_whether_the_focused_diff_holds_a_hunk() {
 
 #[test]
 fn trail_reads_the_phase_of_the_trail() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let phase = |h: &stoat::test_harness::TestHarness| {
         StoatKeymapState::from_stoat(&h.stoat).get("trail").cloned()
     };
@@ -269,7 +269,7 @@ fn trail_reads_the_phase_of_the_trail() {
 
 #[test]
 fn panes_detached_and_window_ipc_read_the_layout_and_the_window_link() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let layout = |h: &stoat::test_harness::TestHarness| {
         let state = StoatKeymapState::from_stoat(&h.stoat);
         ["panes", "detached", "window_ipc"].map(|field| state.get(field).cloned())
@@ -296,7 +296,7 @@ fn panes_detached_and_window_ipc_read_the_layout_and_the_window_link() {
 
 #[test]
 fn tabs_and_prev_tab_read_the_workspace_tabs() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let tabs = |h: &stoat::test_harness::TestHarness| {
         let state = StoatKeymapState::from_stoat(&h.stoat);
         ["tabs", "prev_tab"].map(|field| state.get(field).cloned())
@@ -316,7 +316,7 @@ fn tabs_and_prev_tab_read_the_workspace_tabs() {
 
 #[test]
 fn workspaces_counts_the_open_workspaces() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let count = |h: &stoat::test_harness::TestHarness| {
         StoatKeymapState::from_stoat(&h.stoat)
             .get("workspaces")
@@ -334,7 +334,7 @@ fn workspaces_counts_the_open_workspaces() {
 
 #[test]
 fn jump_back_and_jump_forward_read_the_focused_jumplist() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("alpha\nbeta\n");
     let jumps = |h: &stoat::test_harness::TestHarness| {
         let state = StoatKeymapState::from_stoat(&h.stoat);
@@ -362,7 +362,7 @@ fn jump_back_and_jump_forward_read_the_focused_jumplist() {
 
 #[test]
 fn prev_buffer_reads_whether_the_pane_showed_another_open_buffer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = stoat::test_fixture::seed(&mut h, &[("a.rs", "a\n"), ("b.rs", "b\n")]);
     let prev = |h: &stoat::test_harness::TestHarness| {
         StoatKeymapState::from_stoat(&h.stoat)
@@ -385,7 +385,7 @@ fn prev_buffer_reads_whether_the_pane_showed_another_open_buffer() {
 
 #[test]
 fn last_picker_reads_whether_a_picker_opened() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let opened = |h: &stoat::test_harness::TestHarness| {
         StoatKeymapState::from_stoat(&h.stoat)
             .get("last_picker")
@@ -404,7 +404,7 @@ fn last_picker_reads_whether_a_picker_opened() {
 
 #[test]
 fn any_diags_reads_whether_any_path_holds_a_diagnostic() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let flags = |h: &stoat::test_harness::TestHarness| {
         let state = StoatKeymapState::from_stoat(&h.stoat);
         ["any_diags", "diags"].map(|field| state.get(field).cloned())
@@ -463,7 +463,7 @@ fn seed_foo_bar_kinds(h: &mut stoat::test_harness::TestHarness, id: BufferId) {
 
 #[test]
 fn from_stoat_token_absent_without_an_index() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_foo_bar(&mut h);
     let state = StoatKeymapState::from_stoat(&h.stoat);
     assert_eq!(state.get("token_known"), Some(&StateValue::Bool(false)));
@@ -472,7 +472,7 @@ fn from_stoat_token_absent_without_an_index() {
 
 #[test]
 fn from_stoat_token_known_but_absent_on_plain_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let id = open_foo_bar(&mut h);
     seed_foo_bar_kinds(&mut h, id);
     cursor_motion::jump_to_offset(&mut h.stoat, 3);
@@ -489,7 +489,7 @@ fn from_stoat_token_known_but_absent_on_plain_text() {
 /// and a row of code below it reads false.
 #[test]
 fn comment_predicate_follows_the_cursor_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_rust(&mut h, b"// a\nfn f() {}\n");
 
     let on_comment = StoatKeymapState::from_stoat(&h.stoat)
@@ -507,7 +507,7 @@ fn comment_predicate_follows_the_cursor_row() {
 
 #[test]
 fn from_stoat_token_is_the_kind_under_the_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let id = open_foo_bar(&mut h);
     seed_foo_bar_kinds(&mut h, id);
     cursor_motion::jump_to_offset(&mut h.stoat, 4);
@@ -519,7 +519,7 @@ fn from_stoat_token_is_the_kind_under_the_cursor() {
 #[test]
 fn from_stoat_lsp_lang_and_diags_for_a_rust_buffer() {
     use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_foo_bar(&mut h);
     h.seed_diagnostics(
         std::path::PathBuf::from("/lsp/a.rs"),
@@ -548,7 +548,7 @@ fn from_stoat_lsp_lang_and_diags_for_a_rust_buffer() {
 
 #[test]
 fn from_stoat_modified_true_after_an_edit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_foo_bar(&mut h);
     h.type_keys("i x escape");
     let state = StoatKeymapState::from_stoat(&h.stoat);
@@ -557,7 +557,7 @@ fn from_stoat_modified_true_after_an_edit() {
 
 #[test]
 fn from_stoat_has_selection_true_with_an_active_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_foo_bar(&mut h);
     h.type_keys("v l");
     let state = StoatKeymapState::from_stoat(&h.stoat);
@@ -566,7 +566,7 @@ fn from_stoat_has_selection_true_with_an_active_selection() {
 
 #[test]
 fn from_stoat_lang_absent_for_a_scratch_buffer() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     let state = StoatKeymapState::from_stoat(&h.stoat);
     assert_eq!(state.get("lang"), None, "a scratch buffer has no grammar");
     assert_eq!(state.get("lsp"), Some(&StateValue::Bool(false)));
@@ -574,7 +574,7 @@ fn from_stoat_lang_absent_for_a_scratch_buffer() {
 
 #[test]
 fn diff_files_toggles_the_diff_view() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     assert_eq!(
         h.stoat.current_view(),
         Some("file"),
@@ -596,7 +596,7 @@ fn diff_files_toggles_the_diff_view() {
 
 #[test]
 fn escape_in_the_diff_view_stays_in_the_view() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
     assert_eq!(h.stoat.current_view(), Some("diff"));
 
@@ -611,7 +611,7 @@ fn escape_in_the_diff_view_stays_in_the_view() {
 
 #[test]
 fn from_stoat_commits_is_commits_view() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -631,7 +631,7 @@ fn from_stoat_commits_is_commits_view() {
 
 #[test]
 fn from_stoat_modal_maps_topmost() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     assert_eq!(StoatKeymapState::from_stoat(&h.stoat).get("modal"), None);
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
@@ -644,7 +644,7 @@ fn from_stoat_modal_maps_topmost() {
 #[test]
 fn from_stoat_scope_names_the_open_finders_scope() {
     let scope_after = |actions: &[&dyn Action]| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         for action in actions {
             action_handlers::dispatch(&mut h.stoat, *action);
         }
@@ -666,7 +666,7 @@ fn from_stoat_scope_names_the_open_finders_scope() {
 /// list.
 #[test]
 fn the_scope_predicate_reads_pick_while_a_pick_list_shows() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.reload_user_config(
         "command pr { arg pr = pick(\"gh pr list\"); run = shell(\"gh pr checkout {pr}\"); }",
     );
@@ -684,7 +684,7 @@ fn the_scope_predicate_reads_pick_while_a_pick_list_shows() {
 /// `SetVar` of the same name is refused, so no user variable shadows it.
 #[test]
 fn checkout_holds_only_while_a_review_walk_is_open() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let checkout = |stoat: &Stoat| match StoatKeymapState::from_stoat(stoat).get("checkout") {
         Some(StateValue::Bool(open)) => Some(*open),
         _ => None,
@@ -725,7 +725,7 @@ fn checkout_holds_only_while_a_review_walk_is_open() {
 /// keys bind under `run_block` in the input's normal mode.
 #[test]
 fn from_stoat_modal_names_the_run_block() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .reload_user_config(r#"command hello { run = shell("echo hi"); }"#);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
@@ -741,7 +741,7 @@ fn from_stoat_modal_names_the_run_block() {
 
 #[test]
 fn from_stoat_modal_covers_text_inputs() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSearchInput);
     let state = StoatKeymapState::from_stoat(&h.stoat);
     assert_eq!(field(&state, "modal"), Some("isearch".to_string()));
@@ -752,7 +752,7 @@ fn from_stoat_modal_covers_text_inputs() {
 /// does anyway if some path ever opens a second one.
 #[test]
 fn a_quit_prompt_outranks_a_finder_opened_under_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);
     assert_eq!(
         active_modal(&h.stoat),
@@ -774,7 +774,7 @@ fn a_quit_prompt_outranks_a_finder_opened_under_it() {
 
 #[test]
 fn user_var_reads_through_get_without_shadowing_builtins() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .user_vars
         .insert("sidebar".into(), StateValue::String("on".into()));

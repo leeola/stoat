@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
-use stoat::{app::Stoat, badge::BadgeSource, test_harness::TestHarness};
+use stoat::{badge::BadgeSource, test_harness::TestHarness};
 
 /// A harness rooted in `/repo`, with HEAD on `main` at `c2` over `c1`, and
 /// `c.rs` edited in the working tree when `edited` holds.
 fn harness(edited: bool) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[

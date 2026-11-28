@@ -4,7 +4,6 @@ use stoat::{
         check_restored_walk, land_walk_check, queue_walk_landing, queue_walk_start, walk_landing,
         walk_navigate_as, walk_one_commit, WalkEntry, WalkFailure, WalkLandingKind,
     },
-    app::Stoat,
     auto_reload,
     badge::BadgeSource,
     commit_list::Preview,
@@ -26,7 +25,7 @@ const CHECKED_OUT_A: &str = "fn a() {}\nfn a2() {}\nfn a3() {}\n";
 /// A harness whose `/repo` carries three commits, `main` on the tip and
 /// `feature` one commit back, with the workspace rooted there.
 fn harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -320,7 +319,7 @@ fn a_query_typed_before_the_walk_lands_filters_what_arrives() {
 /// which never converges.
 #[test]
 fn a_commit_with_no_diff_stops_the_picker_asking() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -423,7 +422,7 @@ fn an_unknown_revision_badges_without_opening_anything() {
 
 #[test]
 fn outside_a_repository_it_badges_too() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = "/elsewhere".into();
     h.type_text(":git review main");
     h.type_keys("enter");
@@ -650,7 +649,7 @@ fn stepping_the_selection_twice_leaves_one_build_running() {
 /// A harness whose `/repo` has a two-commit `feature` branch merged back
 /// into `main`, with the merge on the tip so `:git ls` opens on it.
 fn merged_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     {
         let mut repo = h.fake_git().add_repo("/repo");
         repo.commit_with_message("a1b2c3d4", "feat: add a.rs", &[("a.rs", "fn a() {}\n")])
@@ -950,7 +949,7 @@ fn selecting_while_browsing_changes_nothing() {
 
 #[test]
 fn git_ls_outside_a_repository_badges() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = "/elsewhere".into();
     h.type_text(":git ls");
     h.type_keys("enter");
@@ -1413,7 +1412,7 @@ fn walk_over(h: &TestHarness, shas: &[&str]) -> ReviewWalk {
 /// against the right commit rather than against a stale one.
 #[test]
 fn an_empty_commit_moves_the_base_and_leaves_the_view_alone() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -1446,7 +1445,7 @@ fn an_empty_commit_moves_the_base_and_leaves_the_view_alone() {
 /// buffer happened to be focused and call it the commit's diff.
 #[test]
 fn a_walk_opening_on_an_empty_commit_arms_nothing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -2148,7 +2147,7 @@ fn fork_branch_takes_the_newest_fork_point() {
             .map(|(name, _)| name)
     };
     let lone = {
-        let h = Stoat::test();
+        let h = TestHarness::default();
         h.seed_linear_history("/repo", &[("a1b2c3d4", "one", &[("a.rs", "1\n")])]);
         h.fake_git().add_repo("/repo").branch("main", "a1b2c3d4");
         let repo = h.stoat.git_host.discover(Path::new("/repo")).expect("repo");
@@ -2382,7 +2381,7 @@ fn a_range_pick_lists_the_graph_then_first_parents() {
 
 #[test]
 fn review_done_from_a_detached_head_returns_to_the_sha() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[

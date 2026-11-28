@@ -45,7 +45,7 @@ fn stoat_with_config(user: Option<String>) -> Stoat {
 /// would paint the old theme's colors under the new one.
 #[test]
 fn set_theme_drops_the_cached_commit_previews() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history("/repo", &[("a1b2c3d4", "one", &[("a.rs", "fn a() {}\n")])]);
     h.open_commits("/repo");
 
@@ -532,7 +532,7 @@ fn open_unsaved_then_clean(h: &mut stoat::test_harness::TestHarness) -> (BufferI
 /// jump returns to the clean buffer, as Helix's switch records the jump.
 #[test]
 fn quit_on_a_clean_last_pane_shows_the_first_unsaved_buffer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (unsaved, clean) = open_unsaved_then_clean(&mut h);
 
     let effect = dispatch(&mut h.stoat, &Quit);
@@ -558,7 +558,7 @@ fn quit_on_a_clean_last_pane_shows_the_first_unsaved_buffer() {
 
 #[test]
 fn quit_on_an_unsaved_last_pane_stays_on_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_, shown) = open_unsaved_then_clean(&mut h);
     h.seed_focused_buffer("edited\n");
     assert_eq!(
@@ -579,7 +579,7 @@ fn quit_on_an_unsaved_last_pane_stays_on_it() {
 /// it too. The pane stays, since those edits are not in this workspace.
 #[test]
 fn quit_on_the_last_pane_refuses_over_another_workspaces_unsaved_edits() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let home = h.stoat.active_workspace;
     let other = h.create_workspace();
     h.set_active_workspace(other);
@@ -604,7 +604,7 @@ fn quit_on_the_last_pane_refuses_over_another_workspaces_unsaved_edits() {
 /// after one key.
 #[test]
 fn a_refused_space_q_returns_to_normal_mode() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("unsaved");
     h.type_keys("space q");
     assert_eq!(
@@ -856,7 +856,7 @@ fn force_quit_all_exits_over_unsaved_edits_with_no_prompt() {
 
 #[test]
 fn quit_all_confirm_y_quits() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("unsaved");
     dispatch(&mut h.stoat, &QuitAll);
     assert!(h.stoat.quit_all_confirm.is_some());
@@ -868,7 +868,7 @@ fn quit_all_confirm_y_quits() {
 
 #[test]
 fn quit_all_confirm_n_cancels() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("unsaved");
     dispatch(&mut h.stoat, &QuitAll);
     assert_eq!(
@@ -880,7 +880,7 @@ fn quit_all_confirm_n_cancels() {
 
 #[test]
 fn quit_all_confirm_esc_cancels() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("unsaved");
     dispatch(&mut h.stoat, &QuitAll);
     assert_eq!(
@@ -892,7 +892,7 @@ fn quit_all_confirm_esc_cancels() {
 
 #[test]
 fn quit_all_confirm_ctrl_c_cancels() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("unsaved");
     dispatch(&mut h.stoat, &QuitAll);
     let event = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
@@ -936,7 +936,7 @@ fn split_new_right_uses_fresh_scratch_buffer() {
 
 #[test]
 fn type_action_direct() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("SetMode(space)");
     let last = h.frames().last().expect("no frames");
     assert_eq!(last.mode, "space");
@@ -944,7 +944,7 @@ fn type_action_direct() {
 
 #[test]
 fn open_file_shows_in_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("test.txt", "hello world");
 
     h.open_file(&path);
@@ -955,7 +955,7 @@ fn open_file_shows_in_focused_pane() {
 
 #[test]
 fn toggle_syntax_highlight_drops_coloring_then_restores() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("a.rs", "fn main() {\n    let x = 1;\n}\n");
     h.open_file(&path);
 
@@ -981,7 +981,7 @@ fn toggle_syntax_highlight_drops_coloring_then_restores() {
 
 #[test]
 fn toggle_minimap_flips_visibility() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     assert!(h.stoat.minimap_enabled(), "enabled by default");
     dispatch(&mut h.stoat, &stoat_action::ToggleMinimap);
     assert!(!h.stoat.minimap_enabled(), "toggle hides the minimap");
@@ -992,7 +992,7 @@ fn toggle_minimap_flips_visibility() {
 #[test]
 fn toggle_wrap_overrides_then_clears() {
     use stoat_config::WrapMode;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let override_of = |h: &mut Stoat| focused_editor_mut(h).expect("focused editor").wrap_override;
 
     assert_eq!(override_of(&mut h.stoat), None, "no override by default");
@@ -1023,7 +1023,7 @@ fn toggle_wrap_overrides_then_clears() {
 #[test]
 fn single_minimap_mode_resolves_and_survives_toggle() {
     use stoat_config::MinimapMode;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
     assert_eq!(h.stoat.minimap_mode(), MinimapMode::Single);
     assert!(h.stoat.minimap_enabled(), "single mode shows the minimap");
@@ -1041,7 +1041,7 @@ fn single_minimap_mode_resolves_and_survives_toggle() {
 #[test]
 fn unset_editor_minimap_defaults_to_single() {
     use stoat_config::MinimapMode;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = None;
     assert_eq!(
         h.stoat.minimap_mode(),
@@ -1052,7 +1052,7 @@ fn unset_editor_minimap_defaults_to_single() {
 
 #[test]
 fn toggle_key_hints_flips_visibility() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     assert!(!h.stoat.key_hints_visible, "hidden by default");
     dispatch(&mut h.stoat, &stoat_action::ToggleKeyHints);
     assert!(h.stoat.key_hints_visible, "first toggle shows the hints");
@@ -1062,7 +1062,7 @@ fn toggle_key_hints_flips_visibility() {
 
 #[test]
 fn dismiss_key_hints_hides_a_shown_box_and_no_ops_when_clear() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     dispatch(&mut h.stoat, &stoat_action::ToggleKeyHints);
     assert!(h.stoat.key_hints_visible, "toggle shows the hints");
 
@@ -1200,7 +1200,7 @@ fn version_badge_label(stoat: &Stoat) -> Option<String> {
 
 #[test]
 fn show_version_badge_appends_stoatty_when_inside_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.set_version_info("0.1.0 (aaa 2026-07-03)");
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -1217,7 +1217,7 @@ fn show_version_badge_appends_stoatty_when_inside_it() {
 
 #[test]
 fn show_version_badge_is_dismissed_on_the_next_key() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     dispatch(&mut h.stoat, &stoat_action::ShowVersion);
     assert!(
         version_badge_label(&h.stoat).is_some(),
@@ -1233,7 +1233,7 @@ fn show_version_badge_is_dismissed_on_the_next_key() {
 
 #[test]
 fn dispatch_show_cwd_reports_git_root() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.active_workspace_mut().git_root = "/some/root".into();
 
     dispatch(&mut h.stoat, &stoat_action::ShowCwd);
@@ -1246,7 +1246,7 @@ fn dispatch_show_cwd_reports_git_root() {
 
 #[test]
 fn open_file_replaces_focused_pane_does_not_split() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let a = h.write_file("a.txt", "file A");
     let b = h.write_file("b.txt", "file B");
 
@@ -1259,7 +1259,7 @@ fn open_file_replaces_focused_pane_does_not_split() {
 
 #[test]
 fn split_then_open_creates_multi_pane_layout() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let a = h.write_file("a.txt", "AAA");
     let b = h.write_file("b.txt", "BBB");
     let c = h.write_file("c.txt", "CCC");
@@ -1278,7 +1278,7 @@ fn split_then_open_creates_multi_pane_layout() {
 fn open_missing_file_creates_empty_buffer() {
     let path = std::path::PathBuf::from("/test/does_not_exist.txt");
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_file(&path);
     let frame = h.snapshot();
     assert_eq!(frame.pane_count, 1);
@@ -1286,7 +1286,7 @@ fn open_missing_file_creates_empty_buffer() {
 
 #[test]
 fn open_file_via_fs_host_reads_from_fake_fs() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_fs
         .insert_file("/work/hello.txt", b"greetings from fake fs");
     h.stoat.open_file(Path::new("/work/hello.txt"));
@@ -1307,7 +1307,7 @@ fn open_file_via_fs_host_reads_from_fake_fs() {
 
 #[test]
 fn type_action_quit_from_space() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_keys("space");
     h.type_action("Quit");
 }
@@ -1315,13 +1315,13 @@ fn type_action_quit_from_space() {
 #[test]
 #[should_panic(expected = "unreachable")]
 fn type_action_unreachable_panics() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("NonExistentAction");
 }
 
 #[test]
 fn type_action_reaches_a_binding_gated_on_the_live_state() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_side_by_side(("/pair/a.txt", "a\n"), ("/pair/b.txt", "b\n"));
     h.type_action("DiffPair()");
     assert_eq!(
@@ -1333,7 +1333,7 @@ fn type_action_reaches_a_binding_gated_on_the_live_state() {
 
 #[test]
 fn new_workspace_adds_fresh_workspace_and_switches() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let original = h.stoat.active_workspace;
     assert_eq!(h.stoat.workspaces.len(), 1);
 
@@ -1349,7 +1349,7 @@ fn new_workspace_adds_fresh_workspace_and_switches() {
 
 #[test]
 fn copy_workspace_duplicates_pane_layout() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("SplitRight()");
     let before_pane_count = h.stoat.active_workspace().panes.pane_count();
     assert_eq!(before_pane_count, 2);
@@ -1363,7 +1363,7 @@ fn copy_workspace_duplicates_pane_layout() {
 
 #[test]
 fn copy_workspace_clones_buffer_contents() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_fs.insert_file("/work/note.txt", b"original text");
     h.stoat.open_file(Path::new("/work/note.txt"));
 
@@ -1385,7 +1385,7 @@ fn copy_workspace_clones_buffer_contents() {
 /// loop, so it waits under the restoring badge until the replay installs.
 #[test]
 fn copying_a_workspace_replays_on_the_pool() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_fs.insert_file("/work/note.txt", b"original text");
     h.stoat.open_file(Path::new("/work/note.txt"));
     h.stoat.active_workspace_mut().name = "source".to_owned();
@@ -1430,7 +1430,7 @@ fn copying_a_workspace_replays_on_the_pool() {
 /// appended run stays where it was instead of falling to the file's top.
 #[test]
 fn a_copy_keeps_a_cursor_inside_a_compacted_buffers_appended_run() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_fs.insert_file("/work/long.txt", b"abcdefghij\n");
     h.stoat.open_file(Path::new("/work/long.txt"));
     let cursor = 11 + OPS_COMPACT_THRESHOLD / 2;
@@ -1489,7 +1489,7 @@ fn a_copy_keeps_a_cursor_inside_a_compacted_buffers_appended_run() {
 /// the check of HEAD and stays there.
 #[test]
 fn copy_workspace_leaves_a_blame_checkout_with_its_source() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_git().add_repo("/repo").set_head("c1");
     h.stoat.active_workspace_mut().review_walk = Some(ReviewWalk::blame_checkout(
         "c1",
@@ -1513,7 +1513,7 @@ fn copy_workspace_leaves_a_blame_checkout_with_its_source() {
 
 #[test]
 fn copy_workspace_gets_distinct_uid() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let source_uid = h.stoat.active_workspace().uid;
 
     h.advance_clock(Duration::from_nanos(1));
@@ -1528,7 +1528,7 @@ fn copy_workspace_gets_distinct_uid() {
 
 #[test]
 fn copy_workspace_gives_a_commits_pane_a_list_of_its_own() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history("/repo", &[("a1b2c3d4", "one", &[("a.rs", "1\n")])]);
     h.open_commits("/repo");
     let source = h.stoat.active_workspace;
@@ -1555,7 +1555,7 @@ fn copy_workspace_gives_a_commits_pane_a_list_of_its_own() {
 
 #[test]
 fn switch_workspace_opens_picker() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let first = h.stoat.active_workspace;
     h.type_action("NewWorkspace()");
     assert!(h.stoat.workspace_picker.is_none());
@@ -1575,7 +1575,7 @@ fn switch_workspace_opens_picker() {
 /// the entry point the binary calls leaves the finder closed.
 #[test]
 fn the_bare_launch_entry_point_skips_a_lone_workspace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     assert!(h.stoat.workspace_picker.is_none());
 
     h.stoat.open_workspace_picker();
@@ -1590,7 +1590,7 @@ fn the_bare_launch_entry_point_skips_a_lone_workspace() {
 /// point the binary calls rather than through a dispatch.
 #[test]
 fn the_bare_launch_entry_point_opens_the_picker_with_a_second_workspace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("NewWorkspace()");
 
     h.stoat.open_workspace_picker();
@@ -1611,7 +1611,7 @@ fn the_bare_launch_entry_point_opens_the_picker_with_a_second_workspace() {
 /// where the bare-launch wrapper skips it.
 #[test]
 fn switch_workspace_opens_the_picker_even_when_lone() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
 
     h.type_action("SwitchWorkspace()");
 
@@ -1632,7 +1632,7 @@ fn switch_workspace_opens_the_picker_even_when_lone() {
 /// between the switches to give each workspace its own focus instant.
 #[test]
 fn picker_enter_switches_to_selected_workspace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.advance_clock(Duration::from_secs(1));
     h.type_action("NewWorkspace()");
     let second = h.stoat.active_workspace;
@@ -1652,7 +1652,7 @@ fn picker_enter_switches_to_selected_workspace() {
 
 #[test]
 fn picker_escape_closes_without_switching() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("NewWorkspace()");
     let before = h.stoat.active_workspace;
 
@@ -1665,7 +1665,7 @@ fn picker_escape_closes_without_switching() {
 
 #[test]
 fn close_workspace_refuses_when_only_one_remains() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let only = h.stoat.active_workspace;
 
     dispatch(&mut h.stoat, &stoat_action::CloseWorkspace);
@@ -1676,7 +1676,7 @@ fn close_workspace_refuses_when_only_one_remains() {
 
 #[test]
 fn snapshot_workspace_picker_listing() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("NewWorkspace()");
     // NewWorkspace builds a Workspace via the production path, which
     // generates a random uid-derived name. Clear it before opening
@@ -1725,7 +1725,7 @@ fn the_picker_hints_list_every_binding_the_keymap_holds() {
 
 #[test]
 fn typing_in_the_picker_filters_the_list() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("NewWorkspace()");
     h.type_action("NewWorkspace()");
     let active = h.stoat.active_workspace;
@@ -1757,20 +1757,20 @@ fn typing_in_the_picker_filters_the_list() {
 
 #[test]
 fn fresh_workspace_is_fresh() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     assert!(h.stoat.active_workspace().is_fresh());
 }
 
 #[test]
 fn typing_in_scratch_breaks_freshness() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.edit_focused(0..0, "x");
     assert!(!h.stoat.active_workspace().is_fresh());
 }
 
 #[test]
 fn opening_file_breaks_freshness() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_fs.insert_file("/work/note.txt", b"hello");
     h.stoat.open_file(Path::new("/work/note.txt"));
     assert!(!h.stoat.active_workspace().is_fresh());
@@ -1778,21 +1778,21 @@ fn opening_file_breaks_freshness() {
 
 #[test]
 fn splitting_pane_breaks_freshness() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("SplitRight()");
     assert!(!h.stoat.active_workspace().is_fresh());
 }
 
 #[test]
 fn opening_a_tab_breaks_freshness() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("NewTab()");
     assert!(!h.stoat.active_workspace().is_fresh());
 }
 
 #[test]
 fn a_file_buffer_behind_a_closed_pane_breaks_freshness() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("SplitRight()");
     h.fake_fs.insert_file("/work/note.txt", b"hello");
     h.stoat.open_file(Path::new("/work/note.txt"));
@@ -1802,7 +1802,7 @@ fn a_file_buffer_behind_a_closed_pane_breaks_freshness() {
 
 #[test]
 fn an_open_workspace_picker_keeps_a_workspace_fresh() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     workspace::open_workspace_picker(&mut h.stoat);
     assert!(h.stoat.workspace_picker.is_some(), "the picker is open");
     assert!(h.stoat.active_workspace().is_fresh());
@@ -1810,7 +1810,7 @@ fn an_open_workspace_picker_keeps_a_workspace_fresh() {
 
 #[test]
 fn typing_in_a_picker_filter_keeps_a_workspace_fresh() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     workspace::open_workspace_picker(&mut h.stoat);
     h.type_text("abc");
     assert!(h.stoat.workspace_picker.is_some(), "the picker is open");
@@ -1819,7 +1819,7 @@ fn typing_in_a_picker_filter_keeps_a_workspace_fresh() {
 
 #[test]
 fn an_open_palette_keeps_a_workspace_fresh() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_keys(":");
     assert!(h.stoat.command_palette.is_some(), "the palette is open");
     assert!(h.stoat.active_workspace().is_fresh());
@@ -1827,7 +1827,7 @@ fn an_open_palette_keeps_a_workspace_fresh() {
 
 #[test]
 fn a_file_open_behind_a_picker_breaks_freshness() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_fs.insert_file("/work/note.txt", b"hello");
     h.stoat.open_file(Path::new("/work/note.txt"));
     workspace::open_workspace_picker(&mut h.stoat);
@@ -1836,7 +1836,7 @@ fn a_file_open_behind_a_picker_breaks_freshness() {
 
 #[test]
 fn close_workspace_switches_to_sibling() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let first = h.stoat.active_workspace;
     h.type_action("NewWorkspace()");
     let second = h.stoat.active_workspace;

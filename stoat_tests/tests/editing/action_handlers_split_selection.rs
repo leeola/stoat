@@ -6,7 +6,7 @@ use stoat::{
     editor_state::ScrollGlide,
     search_state,
     test_harness::{editor, keys, TestHarness},
-    EventLoop, Stoat,
+    EventLoop,
 };
 use stoat_action as action;
 use stoat_action::Action;
@@ -30,7 +30,7 @@ fn select_range(h: &mut TestHarness, start: usize, end: usize) {
 
 #[test]
 fn open_creates_input_modal_in_prompt_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     assert_eq!(
         dispatch(&mut h.stoat, &action::SplitSelection),
@@ -44,7 +44,7 @@ fn open_creates_input_modal_in_prompt_mode() {
 /// reads back a search query behind `/`.
 #[test]
 fn the_select_prompt_shows_the_typed_pattern() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("foo bar");
     dispatch(&mut h.stoat, &action::SelectRegex);
     h.type_text("fo");
@@ -65,7 +65,7 @@ fn the_select_prompt_shows_the_typed_pattern() {
 
 #[test]
 fn the_split_prompt_is_labeled_split() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("foo bar");
     dispatch(&mut h.stoat, &action::SplitSelection);
 
@@ -104,7 +104,7 @@ fn preview(h: &mut TestHarness, text: &str) {
 
 /// `text` selected whole, with the regex prompt `action` opens over it.
 fn prompt_over(text: &str, action: &dyn Action) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer(text);
     select_range(&mut h, 0, text.len());
     dispatch(&mut h.stoat, action);
@@ -371,7 +371,7 @@ fn a_pattern_that_stops_matching_glides_the_view_back() {
 
 #[test]
 fn submit_splits_selection_on_regex() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SplitSelection);
@@ -384,7 +384,7 @@ fn submit_splits_selection_on_regex() {
 /// The selections after `pattern` goes through the prompt `opener` opens
 /// over the whole of `abc 123 def`, and a jump back follows.
 fn submit_then_jump_back(opener: &dyn Action, pattern: &str) -> Vec<(usize, usize, bool)> {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, opener);
@@ -416,7 +416,7 @@ fn select_regex_submit_records_the_origin_on_the_jumplist() {
 /// rides on the pattern compiling rather than on a match.
 #[test]
 fn select_regex_with_no_match_still_records_the_origin() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_range(&mut h, 0, 11);
     let before = h.jumplist_len();
@@ -433,7 +433,7 @@ fn select_regex_with_no_match_still_records_the_origin() {
 /// it loses a piece the split asked for.
 #[test]
 fn splitting_on_adjacent_matches_leaves_a_cursor_between_them() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("a,,b");
     select_range(&mut h, 0, 4);
     dispatch(&mut h.stoat, &action::SplitSelection);
@@ -453,7 +453,7 @@ fn splitting_on_adjacent_matches_leaves_a_cursor_between_them() {
 /// own end, which sits outside what was searched.
 #[test]
 fn selecting_an_empty_matching_pattern_lands_a_cursor_per_position() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc");
     select_range(&mut h, 0, 3);
     dispatch(&mut h.stoat, &action::SelectRegex);
@@ -469,7 +469,7 @@ fn selecting_an_empty_matching_pattern_lands_a_cursor_per_position() {
 /// An empty line is a line, so splitting on newlines leaves a cursor on it.
 #[test]
 fn splitting_on_newlines_keeps_a_cursor_on_an_empty_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("a\n\nb");
     select_range(&mut h, 0, 4);
     dispatch(&mut h.stoat, &action::SplitSelectionOnNewline);
@@ -487,7 +487,7 @@ fn splitting_on_newlines_keeps_a_cursor_on_an_empty_line() {
 /// found nothing, which reads as a match that is not one.
 #[test]
 fn selecting_drops_the_selections_that_matched_nothing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc xyz");
     select_range(&mut h, 0, 3);
     add_range(&mut h, 4, 7);
@@ -521,7 +521,7 @@ fn add_range(h: &mut TestHarness, start: usize, end: usize) {
 
 #[test]
 fn submit_with_no_match_keeps_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc def");
     select_range(&mut h, 0, 7);
     dispatch(&mut h.stoat, &action::SplitSelection);
@@ -533,7 +533,7 @@ fn submit_with_no_match_keeps_selection() {
 
 #[test]
 fn submit_with_no_match_passes_through() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc");
     dispatch(&mut h.stoat, &action::SplitSelection);
     h.type_text("\\d+");
@@ -544,7 +544,7 @@ fn submit_with_no_match_passes_through() {
 
 #[test]
 fn submit_with_invalid_regex_keeps_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SplitSelection);
@@ -561,7 +561,7 @@ fn submit_with_invalid_regex_keeps_selection() {
 
 #[test]
 fn empty_submit_keeps_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SplitSelection);
@@ -573,7 +573,7 @@ fn empty_submit_keeps_selection() {
 
 #[test]
 fn escape_cancels_input() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc 123 def");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SplitSelection);
@@ -586,7 +586,7 @@ fn escape_cancels_input() {
 
 #[test]
 fn select_regex_selects_every_match() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("foo bar foo");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SelectRegex);
@@ -604,7 +604,7 @@ fn select_regex_selects_every_match() {
 /// searched.
 #[test]
 fn selecting_leaves_the_primary_on_the_first_match() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("foo bar foo");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SelectRegex);
@@ -622,7 +622,7 @@ fn selecting_leaves_the_primary_on_the_first_match() {
 /// A split hands the primary to its first piece too.
 #[test]
 fn splitting_leaves_the_primary_on_the_first_piece() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("foo,bar,baz");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SplitSelection);
@@ -641,7 +641,7 @@ fn splitting_leaves_the_primary_on_the_first_piece() {
 /// splits the others.
 #[test]
 fn splitting_keeps_a_zero_width_selection_as_it_was() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("a,b");
     select_range(&mut h, 0, 2);
     {
@@ -686,7 +686,7 @@ fn splitting_keeps_a_zero_width_selection_as_it_was() {
 
 #[test]
 fn select_regex_no_match_keeps_selection_and_messages() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abc def");
     select_range(&mut h, 0, 7);
     dispatch(&mut h.stoat, &action::SelectRegex);
@@ -706,7 +706,7 @@ fn select_regex_no_match_keeps_selection_and_messages() {
 /// with the rest of the buffer still around it.
 #[test]
 fn an_anchor_does_not_match_part_way_along_a_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abcdef\n");
     select_range(&mut h, 3, 6);
 
@@ -726,7 +726,7 @@ fn an_anchor_does_not_match_part_way_along_a_line() {
 /// it, which is the other half of matching in place.
 #[test]
 fn a_word_boundary_sees_the_character_before_the_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("abcdef ghi\n");
     select_range(&mut h, 3, 10);
 
@@ -744,7 +744,7 @@ fn a_word_boundary_sees_the_character_before_the_selection() {
 
 #[test]
 fn select_regex_invalid_regex_keeps_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("foo bar foo");
     select_range(&mut h, 0, 11);
     dispatch(&mut h.stoat, &action::SelectRegex);

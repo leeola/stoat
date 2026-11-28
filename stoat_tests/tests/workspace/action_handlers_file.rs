@@ -176,7 +176,7 @@ fn binds_f2(stoat: &Stoat) -> bool {
 
 #[test]
 fn config_save_swaps_the_keymap_settings_and_theme() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let config = PathBuf::from("/cfg/config.stcfg");
     assert!(!binds_f2(&h.stoat), "F2 is free in the default keymap");
 
@@ -200,7 +200,7 @@ fn config_save_swaps_the_keymap_settings_and_theme() {
 
 #[test]
 fn config_save_with_a_syntax_error_keeps_the_running_config() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let config = PathBuf::from("/cfg/config.stcfg");
     let theme_before = h.stoat.theme.name.clone();
 
@@ -222,7 +222,7 @@ fn config_save_with_a_syntax_error_keeps_the_running_config() {
 
 #[test]
 fn config_save_does_not_reload_when_auto_reload_is_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let config = PathBuf::from("/cfg/config.stcfg");
     h.stoat.settings.config_auto_reload = Some(false);
     let before = h.stoat.settings.format_on_save;
@@ -245,7 +245,7 @@ fn config_save_does_not_reload_when_auto_reload_is_off() {
 
 #[test]
 fn saving_a_file_other_than_the_config_does_not_reload() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let config = PathBuf::from("/cfg/config.stcfg");
     let before = h.stoat.settings.format_on_save;
 
@@ -309,7 +309,7 @@ fn commands_from(h: &mut TestHarness, action: &dyn stoat_action::Action) -> Vec<
 fn font_size_actions_step_the_terminal_under_stoatty() {
     use stoatty_protocol::command::Command;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     assert_eq!(
         commands_from(&mut h, &stoat_action::FontSizeInc),
@@ -331,7 +331,7 @@ fn font_size_actions_step_the_terminal_under_stoatty() {
 /// nothing happened rather than appear to work.
 #[test]
 fn font_size_actions_report_the_requirement_outside_stoatty() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
 
     assert_eq!(
@@ -347,7 +347,7 @@ fn font_size_actions_report_the_requirement_outside_stoatty() {
 
 #[test]
 fn saving_the_stoatty_config_emits_a_reload() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let stoatty_config = PathBuf::from("/cfg/stoatty/config.toml");
 
     let commands = config_save_commands(&mut h, &stoatty_config, &stoatty_config);
@@ -365,7 +365,7 @@ fn saving_the_stoatty_config_emits_a_reload() {
 
 #[test]
 fn saving_the_stoatty_config_emits_nothing_when_auto_reload_is_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let stoatty_config = PathBuf::from("/cfg/stoatty/config.toml");
     h.stoat.settings.config_auto_reload = Some(false);
 
@@ -377,7 +377,7 @@ fn saving_the_stoatty_config_emits_nothing_when_auto_reload_is_off() {
 
 #[test]
 fn saving_another_file_emits_no_stoatty_reload() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let stoatty_config = PathBuf::from("/cfg/stoatty/config.toml");
 
     let commands = config_save_commands(&mut h, &PathBuf::from("/src/main.rs"), &stoatty_config);
@@ -388,7 +388,7 @@ fn saving_another_file_emits_no_stoatty_reload() {
 
 #[test]
 fn save_buffer_writes_rope_to_path() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-test");
     h.fake_fs().insert_file(root.join("a.txt"), b"original\n");
     h.stoat.active_workspace_mut().git_root = root.clone();
@@ -481,7 +481,7 @@ fn observed_texts(h: &TestHarness) -> Vec<String> {
 
 #[test]
 fn format_on_save_formats_then_writes() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/fos-format");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -498,7 +498,7 @@ fn format_on_save_formats_then_writes() {
 
 #[test]
 fn a_format_on_save_answer_wakes_the_run_loop() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/fos-wake");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -534,7 +534,7 @@ fn a_format_on_save_answer_wakes_the_run_loop() {
 /// poll asks again.
 #[test]
 fn a_format_answer_polled_before_it_lands_asks_for_the_pass_that_writes() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = open_rs(&mut h, &PathBuf::from("/fos-late"), "a.rs", b"fn a() {}\n");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
     let workspace = h.stoat.active_workspace;
@@ -581,7 +581,7 @@ fn a_format_answer_polled_before_it_lands_asks_for_the_pass_that_writes() {
 #[test]
 fn format_on_save_timeout_writes_original() {
     use std::time::Duration;
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/fos-timeout");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -605,7 +605,7 @@ fn format_on_save_discards_edits_computed_before_a_keystroke() {
     // The editor stays interactive while the request runs, so a keystroke
     // inside the budget moves every offset the parked edits name.
     use std::time::Duration;
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/fos-stale");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -640,7 +640,7 @@ fn format_on_save_flushes_the_pending_did_change_first() {
     // Without the flush the edit sits in the 50ms debounce and the server
     // formats the text it was told about last, which is one edit behind.
     use lsp_types::TextDocumentSyncKind;
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     h.fake_lsp()
         .set_text_document_sync(TextDocumentSyncKind::FULL);
@@ -662,7 +662,7 @@ fn format_on_save_flushes_the_pending_did_change_first() {
 
 #[test]
 fn format_on_save_sends_the_formatted_text_to_the_server() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     h.fake_lsp()
         .set_text_document_sync(TextDocumentSyncKind::FULL);
@@ -686,7 +686,7 @@ fn format_on_save_sends_the_formatted_text_to_the_server() {
 
 #[test]
 fn format_on_save_disabled_writes_unformatted() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.format_on_save = Some(false);
     advertise_formatting(&h);
     let root = PathBuf::from("/fos-disabled");
@@ -705,7 +705,7 @@ fn format_on_save_disabled_writes_unformatted() {
 
 #[test]
 fn an_unset_format_on_save_formats() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.format_on_save = None;
     advertise_formatting(&h);
     let root = PathBuf::from("/fos-unset");
@@ -723,7 +723,7 @@ fn an_unset_format_on_save_formats() {
 
 #[test]
 fn save_buffer_failed_write_keeps_file_and_dirty() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-fail");
     h.fake_fs().insert_file(root.join("a.txt"), b"original\n");
     h.stoat.active_workspace_mut().git_root = root.clone();
@@ -772,7 +772,7 @@ fn save_buffer_failed_write_keeps_file_and_dirty() {
 
 #[test]
 fn snapshot_save_failure_shows_status_message() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-fail");
     h.fake_fs().insert_file(root.join("a.txt"), b"original\n");
     h.stoat.active_workspace_mut().git_root = root.clone();
@@ -802,7 +802,7 @@ fn snapshot_save_failure_shows_status_message() {
 
 #[test]
 fn snapshot_clean_frame_has_no_status_message() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-clean");
     h.fake_fs().insert_file(root.join("a.txt"), b"original\n");
     h.stoat.active_workspace_mut().git_root = root.clone();
@@ -818,7 +818,7 @@ fn snapshot_clean_frame_has_no_status_message() {
 
 #[test]
 fn save_buffer_refuses_when_disk_changed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-guard");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
     h.fake_fs().insert_file(&path, b"external\n");
@@ -848,7 +848,7 @@ fn focused_id(h: &mut TestHarness) -> BufferId {
 /// gzip bytes stay, and the buffer stays dirty.
 #[test]
 fn save_refuses_a_compressed_buffer_and_leaves_the_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let bytes = test_harness::gzip(b"original\n");
     let path = open_edited(&mut h, Path::new("/save-gz"), "notes.txt.gz", &bytes);
 
@@ -873,7 +873,7 @@ fn save_refuses_a_compressed_buffer_and_leaves_the_file() {
 /// the process lacks write access to.
 #[test]
 fn force_save_refuses_a_read_only_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = open_edited(&mut h, Path::new("/save-ro"), "a.txt", b"original\n");
     h.fake_fs().set_read_only(&path, true);
 
@@ -890,7 +890,7 @@ fn force_save_refuses_a_read_only_file() {
 /// it becomes writable, and its tag lifts.
 #[test]
 fn a_save_lands_once_the_file_becomes_writable() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-chmod");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"original\n");
@@ -931,7 +931,7 @@ fn a_save_lands_once_the_file_becomes_writable() {
 /// refuses.
 #[test]
 fn a_save_tags_a_file_that_became_read_only() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = open_edited(&mut h, Path::new("/save-late-ro"), "a.txt", b"original\n");
     let id = focused_id(&mut h);
     let before = h.stoat.active_workspace().buffers.read_only(id);
@@ -947,7 +947,7 @@ fn a_save_tags_a_file_that_became_read_only() {
 
 #[test]
 fn a_crlf_file_saves_back_as_crlf_unchanged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/crlf-roundtrip");
     let path = open_rs(&mut h, &root, "a.rs", b"one\r\ntwo\r\n");
 
@@ -961,7 +961,7 @@ fn a_crlf_file_saves_back_as_crlf_unchanged() {
 /// it flies is dirty against what reached the disk and says so.
 #[test]
 fn a_save_leaves_a_buffer_typed_into_mid_write_dirty() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-raced");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
 
@@ -995,7 +995,7 @@ fn a_save_leaves_a_buffer_typed_into_mid_write_dirty() {
 /// restoring the whole text at once.
 #[test]
 fn a_multi_chunk_crlf_file_saves_back_as_crlf() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/crlf-chunks");
     let seed: Vec<u8> = (0..400)
         .flat_map(|n| format!("line {n}\r\n").into_bytes())
@@ -1013,7 +1013,7 @@ fn a_multi_chunk_crlf_file_saves_back_as_crlf() {
 /// instead, it hands the file back with a line the user never wrote.
 #[test]
 fn a_lone_carriage_return_saves_back_unchanged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/lone-cr-roundtrip");
     let path = open_rs(&mut h, &root, "a.rs", b"one\rtwo\n");
 
@@ -1027,7 +1027,7 @@ fn a_lone_carriage_return_saves_back_unchanged() {
 /// content one either side of it is left alone.
 #[test]
 fn a_crlf_file_holding_a_lone_carriage_return_round_trips() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/mixed-cr-roundtrip");
     let path = open_rs(&mut h, &root, "a.rs", b"one\rtwo\r\nthree\r\n");
 
@@ -1058,7 +1058,7 @@ fn restore_session(h: &mut TestHarness) {
 /// every line of the file on the first save.
 #[test]
 fn a_restored_crlf_file_still_saves_back_as_crlf() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/crlf-restore");
     let path = open_rs(&mut h, &root, "a.rs", b"one\r\ntwo\r\n");
 
@@ -1075,7 +1075,7 @@ fn a_restored_crlf_file_still_saves_back_as_crlf() {
 /// whatever else touched the file meanwhile.
 #[test]
 fn a_restored_buffer_still_refuses_a_save_over_a_disk_change() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/mtime-restore");
     let path = open_rs(&mut h, &root, "a.txt", b"original\n");
 
@@ -1098,7 +1098,7 @@ fn a_crlf_buffer_holds_no_carriage_returns() {
     // to know about them. A carriage return left in the buffer is
     // addressable content. The cursor stops on it, and appending at a line
     // end lands between it and the newline.
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/crlf-buffer");
     open_rs(&mut h, &root, "a.rs", b"one\r\ntwo\r\n");
 
@@ -1120,7 +1120,7 @@ fn a_crlf_buffer_holds_no_carriage_returns() {
 
 #[test]
 fn an_edited_crlf_file_saves_uniformly_crlf() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/crlf-edit");
     let path = open_rs(&mut h, &root, "a.rs", b"one\r\ntwo\r\n");
 
@@ -1144,7 +1144,7 @@ fn an_edited_crlf_file_saves_uniformly_crlf() {
 
 #[test]
 fn an_lf_file_is_left_alone() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/lf-untouched");
     let path = open_rs(&mut h, &root, "a.rs", b"one\ntwo\n");
 
@@ -1160,7 +1160,7 @@ fn reopening_a_buffer_keeps_the_baseline_it_was_opened_with() {
     // buffer and drops the text just read. Taking the mtime that came with
     // that discarded read would move the baseline onto the external write,
     // and the guard would then be comparing it against itself.
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/reopen-guard");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
     h.fake_fs().insert_file(&path, b"external\n");
@@ -1185,7 +1185,7 @@ fn a_format_on_save_write_refuses_a_change_that_landed_while_formatting() {
     // The save-time guard runs before the format request goes out, and the
     // write lands up to the format budget later. A file changing inside
     // that window is invisible to a check that already happened.
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/fos-guard");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -1213,7 +1213,7 @@ fn a_format_on_save_write_refuses_a_change_that_landed_while_formatting() {
 fn a_forced_format_on_save_write_still_overwrites() {
     // Forcing the save has to survive the trip through the format request,
     // or :w! would start refusing whenever format-on-save is enabled.
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/fos-force");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -1231,7 +1231,7 @@ fn a_forced_format_on_save_write_still_overwrites() {
 
 #[test]
 fn force_save_buffer_overwrites_disk_change() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/force-guard");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
     h.fake_fs().insert_file(&path, b"external\n");
@@ -1254,7 +1254,7 @@ fn force_save_buffer_overwrites_disk_change() {
 /// exiting over a file still on its way to disk.
 #[test]
 fn write_quit_saves_and_quits_the_last_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/wq-save");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
 
@@ -1279,7 +1279,7 @@ fn write_quit_saves_and_quits_the_last_pane() {
 
 #[test]
 fn write_quit_with_a_second_pane_closes_only_its_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/wq-split");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
     let first = h.stoat.active_workspace().panes.focus();
@@ -1301,7 +1301,7 @@ fn write_quit_with_a_second_pane_closes_only_its_pane() {
 
 #[test]
 fn a_deferred_write_quit_drops_after_a_workspace_switch() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let pane = h.stoat.active_workspace().panes.focus();
     let workspace = h.stoat.active_workspace;
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
@@ -1328,7 +1328,7 @@ fn a_deferred_write_quit_drops_after_a_workspace_switch() {
 #[test]
 fn write_quit_behind_another_buffers_write_waits_for_its_own() {
     let press = |fail_own_write: bool| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let root = PathBuf::from("/wq-two");
         let a = open_edited(&mut h, &root, "a.txt", b"one\n");
         let b = open_edited(&mut h, &root, "b.txt", b"two\n");
@@ -1371,7 +1371,7 @@ fn write_quit_behind_another_buffers_write_waits_for_its_own() {
 #[test]
 fn write_quit_behind_an_earlier_save_writes_the_latest_text() {
     let press = |fail_second_write: bool| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let path = open_edited(&mut h, Path::new("/wq-again"), "a.txt", b"one\n");
         dispatch(&mut h.stoat, &SaveBuffer);
         edit_focused(&mut h, "more ");
@@ -1414,7 +1414,7 @@ fn dirty_at(h: &TestHarness, path: &Path) -> bool {
 /// take their formatted text.
 #[test]
 fn a_save_while_another_buffer_formats_still_formats_and_writes() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/fos-two");
     let a = open_rs(&mut h, &root, "a.rs", b"fn  a (){}\n");
@@ -1437,7 +1437,7 @@ fn a_save_while_another_buffer_formats_still_formats_and_writes() {
 
 #[test]
 fn a_background_write_lands_in_the_workspace_that_started_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let first = h.stoat.active_workspace;
     open_edited(&mut h, Path::new("/ws-first"), "a.txt", b"original\n");
     let second = h.create_workspace();
@@ -1462,7 +1462,7 @@ fn a_background_write_lands_in_the_workspace_that_started_it() {
 
 #[test]
 fn a_format_on_save_lands_in_the_workspace_that_started_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let first = h.stoat.active_workspace;
     let path = open_rs(&mut h, Path::new("/fos-first"), "a.rs", b"fn  main (){}\n");
@@ -1493,7 +1493,7 @@ fn a_format_on_save_lands_in_the_workspace_that_started_it() {
 
 #[test]
 fn write_quit_refuses_when_disk_changed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/wq-guard");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
     h.fake_fs().insert_file(&path, b"external\n");
@@ -1516,7 +1516,7 @@ fn write_quit_refuses_when_disk_changed() {
 
 #[test]
 fn force_write_quit_overwrites_a_disk_change_and_quits() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/wq-force-guard");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
     h.fake_fs().insert_file(&path, b"external\n");
@@ -1535,7 +1535,7 @@ fn force_write_quit_overwrites_a_disk_change_and_quits() {
 #[test]
 fn write_quit_on_the_last_pane_stays_over_another_unsaved_buffer() {
     let press = |action: &dyn stoat_action::Action| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let root = PathBuf::from("/wq-other");
         open_edited(&mut h, &root, "a.txt", b"one\n");
         let b = open_edited(&mut h, &root, "b.txt", b"two\n");
@@ -1570,7 +1570,7 @@ fn write_quit_on_the_last_pane_stays_over_another_unsaved_buffer() {
 
 #[test]
 fn write_quit_on_scratch_buffer_reports_nothing_to_write() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     assert_eq!(dispatch(&mut h.stoat, &WriteQuit), UpdateEffect::Redraw);
     assert_eq!(
@@ -1581,7 +1581,7 @@ fn write_quit_on_scratch_buffer_reports_nothing_to_write() {
 
 #[test]
 fn write_quit_with_format_on_save_defers_the_quit_until_the_write_lands() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/wq-fos");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -1618,7 +1618,7 @@ fn write_quit_with_format_on_save_defers_the_quit_until_the_write_lands() {
 /// another unsaved buffer.
 #[test]
 fn force_write_quit_with_format_on_save_exits_over_another_unsaved_buffer() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/wq-fos-force");
     let other = open_edited(&mut h, &root, "b.txt", b"two\n");
@@ -1652,7 +1652,7 @@ fn force_write_quit_with_format_on_save_exits_over_another_unsaved_buffer() {
 
 #[test]
 fn write_quit_deferred_write_failure_aborts_the_quit() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     enable_format_on_save(&mut h);
     let root = PathBuf::from("/wq-fos-fail");
     let path = open_rs(&mut h, &root, "a.rs", b"fn  main (){}\n");
@@ -1680,7 +1680,7 @@ fn write_quit_deferred_write_failure_aborts_the_quit() {
 
 #[test]
 fn save_refreshes_disk_mtime_so_next_save_succeeds() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-restat");
     let path = open_edited(&mut h, &root, "a.txt", b"original\n");
 
@@ -1712,7 +1712,7 @@ fn save_refreshes_disk_mtime_so_next_save_succeeds() {
 
 #[test]
 fn save_buffer_clears_dirty_flag() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/save-dirty");
     h.fake_fs().insert_file(root.join("a.txt"), b"x");
     h.stoat.active_workspace_mut().git_root = root.clone();
@@ -1758,7 +1758,7 @@ fn save_sync(save: Option<TextDocumentSyncSaveOptions>) -> Option<TextDocumentSy
 /// Save a dirty buffer against a server declaring `sync`, and answer the
 /// text of every save notification it received.
 fn saves_under_sync(sync: Option<TextDocumentSyncCapability>) -> Vec<Option<String>> {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_lsp().set_capabilities(ServerCapabilities {
         text_document_sync: sync,
         ..ServerCapabilities::default()
@@ -1779,7 +1779,7 @@ fn saves_under_sync(sync: Option<TextDocumentSyncCapability>) -> Vec<Option<Stri
 /// notification, since the servers no longer hold that document.
 #[test]
 fn a_save_landing_after_its_workspace_was_left_sends_no_did_save() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_lsp().set_capabilities(ServerCapabilities {
         text_document_sync: save_sync(Some(TextDocumentSyncSaveOptions::Supported(true))),
         ..ServerCapabilities::default()
@@ -1864,7 +1864,7 @@ fn did_save_skips_a_server_that_asked_for_no_save_notification() {
 /// no save notification at all, which leaves nothing here to name.
 #[test]
 fn a_save_names_the_document_by_the_uri_the_open_registered() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_lsp()
         .set_text_document_sync(TextDocumentSyncKind::FULL);
     let root = PathBuf::from("/save uri");
@@ -1895,7 +1895,7 @@ fn a_save_names_the_document_by_the_uri_the_open_registered() {
 
 #[test]
 fn save_buffer_on_scratch_buffer_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("scratch text");
     assert!(editor::focused_dirty(&h.stoat));
     assert_eq!(dispatch(&mut h.stoat, &SaveBuffer), UpdateEffect::None);

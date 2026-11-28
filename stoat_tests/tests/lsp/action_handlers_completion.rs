@@ -1,13 +1,12 @@
 use stoat::{
     action_handlers::dispatch,
     completion::{CompletionItem, CompletionPopup, CompletionSource},
-    Stoat,
 };
 use stoat_action::{SmartTab, TriggerCompletion};
 
 #[test]
 fn smart_tab_inserts_indent_unit_at_indent_position() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // The 2-space indent makes the buffer space-styled.
     let path = h.write_file("a.rs", "  abc\n");
     h.open_file(&path);
@@ -18,7 +17,7 @@ fn smart_tab_inserts_indent_unit_at_indent_position() {
 
 #[test]
 fn tab_at_column_6_under_width_4_inserts_2_spaces() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // Four-space steps between consecutive lines, which is what the style
     // detector votes on. A pair of two-space steps reaching the same depth
     // detects as a width of 2 instead, where the pin proves nothing.
@@ -35,7 +34,7 @@ fn tab_at_column_6_under_width_4_inserts_2_spaces() {
 
 #[test]
 fn tab_style_inserts_a_whole_tab() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("a.rs", "\ta\n\t\tb\n");
     h.open_file(&path);
     h.type_keys("l i");
@@ -49,7 +48,7 @@ fn tab_style_inserts_a_whole_tab() {
 
 #[test]
 fn smart_tab_after_nonwhitespace_writes_nothing() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("a.rs", "abc\n");
     h.open_file(&path);
     h.type_keys("l l l i");
@@ -63,7 +62,7 @@ fn smart_tab_after_nonwhitespace_writes_nothing() {
 
 #[test]
 fn two_cursors_one_mid_word_tab_moves_to_parent_end() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("a.rs", "fn f() {\n  ab\n xcd\n}\n");
     h.open_file(&path);
     // Both cursors land on column 2, where one line has whitespace behind
@@ -84,7 +83,7 @@ fn two_cursors_one_mid_word_tab_moves_to_parent_end() {
 
 #[test]
 fn tab_in_indent_still_indents() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // The 2-space indent makes the buffer space-styled.
     let path = h.write_file("a.rs", "  ab\n  cd\n");
     h.open_file(&path);
@@ -102,7 +101,7 @@ fn tab_in_indent_still_indents() {
 
 #[test]
 fn smart_tab_leaves_an_open_popup_alone() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("a.rs", "fo\n");
     h.open_file(&path);
     h.type_keys("l l i");
@@ -134,7 +133,7 @@ fn smart_tab_leaves_an_open_popup_alone() {
 
 #[test]
 fn trigger_completion_clears_dedup_signature() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("a.rs", "abc\n");
     h.open_file(&path);
     h.type_keys("i");
@@ -156,7 +155,7 @@ fn trigger_completion_clears_dedup_signature() {
 /// after the key comes from the forced trigger alone.
 #[test]
 fn ctrl_x_triggers_completion_in_insert_mode() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = h.write_file("a.rs", "abc\n");
     h.open_file(&path);
     h.type_keys("A");
@@ -222,7 +221,7 @@ fn popup(items: Vec<CompletionItem>) -> CompletionPopup {
 
 #[test]
 fn selecting_lsp_item_resolves_documentation() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     enable_resolve(&h);
     h.fake_lsp()
         .set_completion_resolve("foo", resolved_with_doc("foo", "foo docs"));
@@ -244,7 +243,7 @@ fn selecting_lsp_item_resolves_documentation() {
 
 #[test]
 fn navigating_away_discards_the_pending_resolve() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     enable_resolve(&h);
     h.fake_lsp()
         .set_completion_resolve("foo", resolved_with_doc("foo", "foo docs"));

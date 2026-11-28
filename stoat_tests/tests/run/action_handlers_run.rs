@@ -6,7 +6,7 @@ use ratatui::{
 };
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use stoat::{
-    app::{Stoat, UpdateEffect},
+    app::UpdateEffect,
     commit_picker,
     host::FakeTerminalSession,
     input_history::InputHistory,
@@ -65,7 +65,7 @@ type SceneBox = ([u8; 3], i32);
 
 #[test]
 fn a_run_drops_the_editor_it_replaces() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let editor = {
         let ws = h.stoat.active_workspace();
         let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
@@ -90,7 +90,7 @@ fn a_run_drops_the_editor_it_replaces() {
 /// Closing a Run pane drops its run and every Cmd of its stack.
 #[test]
 fn closing_a_run_pane_empties_the_cmd_store() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run_id = h.open_run();
     for line in ["ls", "date"] {
         let input = h.stoat.active_workspace().runs[run_id].input.clone();
@@ -145,7 +145,7 @@ fn bash_in(line: &str, cwd: &str) -> Spawn {
 /// `bash -c` of its own in the workspace root and writes into no session.
 #[test]
 fn each_submitted_line_starts_its_own_bash() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.open_run();
     let opened = h.fake_terminal_host().spawns().len();
@@ -166,7 +166,7 @@ fn each_submitted_line_starts_its_own_bash() {
 /// Output and the end of each process land on the Cmd that owns it alone.
 #[test]
 fn output_reaches_the_cmd_that_owns_the_process() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let [first, second] = ["one", "two"].map(|line| h.submit_run(line));
     first.session.push_output(b"hello");
@@ -197,7 +197,7 @@ fn output_reaches_the_cmd_that_owns_the_process() {
 
 #[test]
 fn a_cmd_records_when_it_ran() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("sleep 1");
     h.advance_clock(Duration::from_millis(1500));
@@ -214,7 +214,7 @@ fn a_cmd_records_when_it_ran() {
 
 #[test]
 fn output_of_an_earlier_run_is_dropped() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("ls");
     h.stoat.handle_pty_notification(PtyNotification::CmdOutput {
@@ -236,7 +236,7 @@ fn output_of_an_earlier_run_is_dropped() {
 /// starts in.
 #[test]
 fn a_cd_line_moves_the_workspace_root_and_starts_no_process() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.fake_fs().insert_file("/work/sub/a.txt", b"");
     let run_id = h.open_run();
@@ -262,7 +262,7 @@ fn a_cd_line_moves_the_workspace_root_and_starts_no_process() {
 /// Ctrl-C goes to the newest Cmd that still runs.
 #[test]
 fn ctrl_c_reaches_the_newest_running_cmd() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let [first, second] = ["sleep 9", "sleep 8"].map(|line| h.submit_run(line));
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RunInterrupt);
@@ -283,7 +283,7 @@ fn ctrl_c_reaches_the_newest_running_cmd() {
 
 #[test]
 fn closing_a_run_pane_kills_its_running_cmds() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run_id = h.open_run();
     let handles = ["sleep 9", "sleep 8"].map(|line| h.submit_run(line));
 
@@ -305,7 +305,7 @@ fn closing_a_run_pane_kills_its_running_cmds() {
 /// program's name. The other Cmd runs on.
 #[test]
 fn a_full_screen_request_hands_the_cmd_to_a_terminal_tab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.open_run();
     let [first, second] = ["mytui -d 5", "sleep 9"].map(|line| h.submit_run(line));
@@ -344,7 +344,7 @@ fn a_full_screen_request_hands_the_cmd_to_a_terminal_tab() {
 /// there. One bar in the run color runs beside the two rows.
 #[test]
 fn the_stub_names_its_tab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cmd, _) = handed_off(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleTab);
 
@@ -367,7 +367,7 @@ fn the_stub_names_its_tab() {
 
 #[test]
 fn enter_on_a_stub_goes_to_its_tab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, term) = handed_off(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleTab);
     h.type_keys("enter");
@@ -383,7 +383,7 @@ fn enter_on_a_stub_goes_to_its_tab() {
 /// on in that tab.
 #[test]
 fn ctrl_r_leaves_a_stub_with_a_live_tab_alone() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cmd, term) = handed_off(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleTab);
     let before = spawns(&h).len();
@@ -404,7 +404,7 @@ fn ctrl_r_leaves_a_stub_with_a_live_tab_alone() {
 /// tab closed, and its hint names the key that runs it again.
 #[test]
 fn a_handoff_tab_closes_when_its_program_ends() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cmd, term) = handed_off(&mut h);
     end_term(&mut h, term);
 
@@ -427,7 +427,7 @@ fn a_handoff_tab_closes_when_its_program_ends() {
 /// that tab, and the Run pane's tab stays on show.
 #[test]
 fn a_parked_handoff_tab_closes_when_its_program_ends() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cmd, term) = handed_off(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleTab);
     end_term(&mut h, term);
@@ -451,7 +451,7 @@ fn a_parked_handoff_tab_closes_when_its_program_ends() {
 /// Cmd ran in.
 #[test]
 fn a_handoff_tab_that_is_the_last_tab_stays() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let cmd = h.submit_run("mytui -d 5").cmd;
     {
@@ -482,7 +482,7 @@ fn a_handoff_tab_that_is_the_last_tab_stays() {
 /// keys.
 #[test]
 fn a_handoff_takes_the_focus_from_a_dock() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = h.submit_run("mytui -d 5").cmd;
     {
@@ -501,7 +501,7 @@ fn a_handoff_takes_the_focus_from_a_dock() {
 /// workspace to another tab.
 #[test]
 fn a_handoff_and_the_end_of_its_tab_ask_for_a_redraw() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = h.submit_run("mytui -d 5").cmd;
     let workspace = h.stoat.active_workspace;
@@ -533,7 +533,7 @@ fn a_handoff_and_the_end_of_its_tab_ask_for_a_redraw() {
 /// tab opens.
 #[test]
 fn a_failed_handoff_ends_the_cmd_with_its_error() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = h.submit_run("mytui -d 5").cmd;
     h.fake_terminal_host()
@@ -557,7 +557,7 @@ fn a_failed_handoff_ends_the_cmd_with_its_error() {
 /// keeps that pane.
 #[test]
 fn a_handoff_tab_with_a_second_pane_stays() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, term) = handed_off(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitNewRight);
     end_term(&mut h, term);
@@ -575,7 +575,7 @@ fn a_handoff_tab_with_a_second_pane_stays() {
 /// as a Line Cmd with no handoff.
 #[test]
 fn ctrl_r_on_a_closed_stub_runs_the_line_again() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cmd, term) = handed_off(&mut h);
     end_term(&mut h, term);
     h.fake_terminal_host()
@@ -610,7 +610,7 @@ fn ctrl_r_on_a_closed_stub_runs_the_line_again() {
 /// `TERM=dumb`. Back on the Run pane's tab, its Stub names the tab.
 #[test]
 fn a_listed_program_hands_off_at_submit_with_no_first_run() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     let run = h.open_run();
     let cmd = h.submit_run("htop -d 5").cmd;
@@ -661,7 +661,7 @@ fn a_listed_program_hands_off_at_submit_with_no_first_run() {
 /// `TERM=dumb`.
 #[test]
 fn a_program_outside_the_list_runs_as_a_cmd() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.open_run();
     h.submit_run("ls");
@@ -673,7 +673,7 @@ fn a_program_outside_the_list_runs_as_a_cmd() {
 /// program hands off and a program of the default list runs as a Cmd.
 #[test]
 fn the_setting_replaces_the_default_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.run_full_terminal = Some(vec!["mytui".to_owned()]);
     h.open_run();
     let listed = h.submit_run("mytui").cmd;
@@ -692,7 +692,7 @@ fn the_setting_replaces_the_default_list() {
 /// default list runs as a Cmd.
 #[test]
 fn an_empty_list_turns_the_rule_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.run_full_terminal = Some(Vec::new());
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.open_run();
@@ -705,7 +705,7 @@ fn an_empty_list_turns_the_rule_off() {
 /// pane under the editor pane, and the terminal tab is active.
 #[test]
 fn the_run_command_hands_a_listed_program_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch_run(&mut h, "htop");
     h.stoat.drive_background();
 
@@ -737,7 +737,7 @@ fn the_run_command_hands_a_listed_program_off() {
 /// Run pane.
 #[test]
 fn a_config_command_hands_its_listed_program_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(r#"command top = cli("htop");"#);
     h.type_text(":top");
     h.type_keys("enter enter");
@@ -757,7 +757,7 @@ fn a_config_command_hands_its_listed_program_off() {
 /// unless its start found a program that needs a full terminal.
 #[test]
 fn only_a_cmd_marked_at_its_start_hands_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let cmd = {
         let ws = h.stoat.active_workspace_mut();
@@ -777,7 +777,7 @@ fn only_a_cmd_marked_at_its_start_hands_off() {
 /// line off again, with no run under `TERM=dumb`.
 #[test]
 fn ctrl_r_on_a_closed_stub_hands_off_again() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = h.submit_run("htop").cmd;
     let term = h.stoat.active_workspace().cmds[cmd]
@@ -799,7 +799,7 @@ fn ctrl_r_on_a_closed_stub_hands_off_again() {
 /// and its Cmds leave the workspace.
 #[test]
 fn opening_a_file_at_the_run_prompt_ends_the_run_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.fake_fs().insert_file("/work/a.rs", b"fn a() {}\n");
     let run = h.open_run();
@@ -823,7 +823,7 @@ fn opening_a_file_at_the_run_prompt_ends_the_run_pane() {
 /// two panes, and the other pane shows its stack.
 #[test]
 fn a_run_that_a_second_pane_shows_stays() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.fake_fs().insert_file("/work/a.rs", b"fn a() {}\n");
     let run = h.open_run();
@@ -850,7 +850,7 @@ fn a_run_that_a_second_pane_shows_stays() {
 /// other pane shows it.
 #[test]
 fn closing_a_pane_whose_terminal_covers_a_run_pane_ends_that_run() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     h.open_run();
     h.submit_run("true");
@@ -868,7 +868,7 @@ fn closing_a_pane_whose_terminal_covers_a_run_pane_ends_that_run() {
 /// without the run, which the second pane keeps.
 #[test]
 fn closing_a_pane_whose_terminal_covers_a_shown_run_keeps_the_run() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let cmd = h.submit_run("true").cmd;
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
@@ -891,7 +891,7 @@ fn closing_a_pane_whose_terminal_covers_a_shown_run_keeps_the_run() {
 /// without the run.
 #[test]
 fn closing_a_tab_keeps_a_covered_run_that_another_tab_shows() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let cmd = h.submit_run("true").cmd;
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
@@ -908,7 +908,7 @@ fn closing_a_tab_keeps_a_covered_run_that_another_tab_shows() {
 /// A tab whose terminal covers a Run pane closes with the run.
 #[test]
 fn closing_a_tab_ends_the_run_that_its_terminal_covers() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
     h.open_run();
     h.submit_run("true");
@@ -933,7 +933,7 @@ fn submit_ending(h: &mut TestHarness, run: RunId, text: &str) {
 /// leaves the Stub as it is.
 #[test]
 fn a_late_exit_leaves_a_stub_as_it_is() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (cmd, term) = handed_off(&mut h);
     let ended = h.stoat.active_workspace().cmds[cmd].ended;
     h.advance_clock(Duration::from_secs(3));
@@ -956,7 +956,7 @@ fn a_late_exit_leaves_a_stub_as_it_is() {
 /// the store.
 #[test]
 fn a_palette_block_that_goes_full_screen_closes_the_palette_and_leaves_no_cmd() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(TUI);
     let (cmd, session) = enter_command(&mut h, "tui");
     let input = h
@@ -987,7 +987,7 @@ fn a_palette_block_that_goes_full_screen_closes_the_palette_and_leaves_no_cmd() 
 /// left.
 #[test]
 fn a_palette_handoff_tab_closes_when_its_program_ends() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(TUI);
     let (cmd, _) = enter_command(&mut h, "tui");
     h.inject_cmd_output(cmd, FULL_SCREEN);
@@ -1010,7 +1010,7 @@ fn a_palette_handoff_tab_closes_when_its_program_ends() {
 /// Stub of the kind `Agent`.
 #[test]
 fn a_claude_line_starts_in_an_agent_tab_with_its_arguments() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (run, cmd) = agent_stub(&mut h);
 
     let spawns = h
@@ -1052,7 +1052,7 @@ fn a_claude_line_starts_in_an_agent_tab_with_its_arguments() {
 /// `claude` until the agent sets a title.
 #[test]
 fn an_agent_stub_names_its_tab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, cmd) = agent_stub(&mut h);
 
     let ws = h.stoat.active_workspace();
@@ -1075,7 +1075,7 @@ fn an_agent_stub_names_its_tab() {
 /// frame, so the Stub still names the tab.
 #[test]
 fn an_agent_stub_outlives_its_session() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, cmd) = agent_stub(&mut h);
     let term = h.stoat.active_workspace().cmds[cmd]
         .handoff
@@ -1100,7 +1100,7 @@ fn an_agent_stub_outlives_its_session() {
 /// place and names the new tab.
 #[test]
 fn ctrl_r_on_a_closed_agent_stub_starts_the_agent_again() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (run, cmd) = agent_stub(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CloseTab);
     let closed = h.cmd_status(cmd);
@@ -1149,7 +1149,7 @@ fn ctrl_r_on_a_closed_agent_stub_starts_the_agent_again() {
 /// the full block's own output ran had nothing it could drop.
 #[test]
 fn a_claude_line_joins_its_stack_as_a_submitted_line_does() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let running = h.submit_run("sleep 9").cmd;
     h.inject_cmd_output(running, "x\r\n".repeat(600).as_bytes());
@@ -1170,7 +1170,7 @@ fn a_claude_line_joins_its_stack_as_a_submitted_line_does() {
 /// Run pane's stack as it was.
 #[test]
 fn an_agent_handoff_without_a_stub_opens_its_tab_alone() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     stoat::action_handlers::run::hand_off_agent(&mut h.stoat, CLAUDE_LINE, false);
 
@@ -1190,7 +1190,7 @@ fn an_agent_handoff_without_a_stub_opens_its_tab_alone() {
 /// Stub and no tab.
 #[test]
 fn a_claude_line_that_fails_to_start_reports_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     h.fake_terminal_host()
         .fail_next_spawn(io::ErrorKind::NotFound);
@@ -1211,7 +1211,7 @@ fn a_claude_line_that_fails_to_start_reports_it() {
 /// leaves no block.
 #[test]
 fn a_resolved_command_runs_at_the_run_prompt() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     let run = h.open_run();
     h.submit_run("pwd");
@@ -1230,7 +1230,7 @@ fn a_resolved_command_runs_at_the_run_prompt() {
 /// its name, so the shell's own program runs.
 #[test]
 fn a_zero_argument_command_with_arguments_runs_as_a_shell_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.open_run();
     h.submit_run("pwd -P");
@@ -1242,7 +1242,7 @@ fn a_zero_argument_command_with_arguments_runs_as_a_shell_line() {
 /// nothing, and leaves the line at the prompt and out of the history.
 #[test]
 fn a_bad_argument_reports_and_keeps_the_prompt() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     h.submit_run("tab x");
 
@@ -1266,7 +1266,7 @@ fn a_bad_argument_reports_and_keeps_the_prompt() {
 /// A bare `cd` goes to the home directory, as a shell's does.
 #[test]
 fn a_bare_cd_goes_home() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_env().set("HOME", "/home/u");
     h.fake_fs().insert_file("/home/u/a.txt", b"");
     h.open_run();
@@ -1318,7 +1318,7 @@ fn a_config_command_joins_the_stack_with_its_tag() {
 /// tail.
 #[test]
 fn a_cli_command_takes_the_rest_of_the_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(r#"command gh = cli("gh");"#);
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.open_run();
@@ -1331,7 +1331,7 @@ fn a_cli_command_takes_the_rest_of_the_line() {
 /// it, and the line stays at the prompt.
 #[test]
 fn a_config_command_with_a_missing_argument_reports_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat
         .reload_user_config(r#"command say { arg what = text; run = shell("echo {what}"); }"#);
     let run = h.open_run();
@@ -1352,7 +1352,7 @@ fn a_config_command_with_a_missing_argument_reports_it() {
 /// built-in command, so the Run pane keeps its place and gains a Stub.
 #[test]
 fn a_bare_claude_line_stays_an_agent_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     h.submit_run("claude");
 
@@ -1378,7 +1378,7 @@ fn a_bare_claude_line_stays_an_agent_line() {
 /// head of the `run` command, with the time it ran.
 #[test]
 fn a_shell_line_joins_the_palette_history_as_a_run_command() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("ls -la");
 
@@ -1398,7 +1398,7 @@ fn a_shell_line_joins_the_palette_history_as_a_run_command() {
 /// head, since the bare line would run that command.
 #[test]
 fn a_palette_run_line_recalls_bare_at_the_run_prompt() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history = InputHistory::from_entries(
         ["r ls -la", "r pwd", "run make"]
             .map(str::to_owned)
@@ -1417,7 +1417,7 @@ fn a_palette_run_line_recalls_bare_at_the_run_prompt() {
 /// newest line, even over the recalled line typed again.
 #[test]
 fn a_submit_ends_the_walk() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("make");
     h.submit_run("ls -la");
@@ -1433,7 +1433,7 @@ fn a_submit_ends_the_walk() {
 /// prompt names no recall.
 #[test]
 fn a_walk_that_ends_restores_the_typed_text_and_names_no_recall() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     h.submit_run("ls -la");
     h.type_text("r ls");
@@ -1455,7 +1455,7 @@ fn a_walk_that_ends_restores_the_typed_text_and_names_no_recall() {
 /// A line whose head names a command is stored and recalled as typed.
 #[test]
 fn a_resolved_command_is_stored_and_recalled_as_typed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.fake_fs().insert_file("/work/sub/a.txt", b"");
     h.open_run();
@@ -1480,7 +1480,7 @@ fn a_resolved_command_is_stored_and_recalled_as_typed() {
 /// recall.
 #[test]
 fn two_run_panes_walk_one_history() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let first = h.open_run();
     h.submit_run("ls -la");
     h.type_keys("up");
@@ -1502,7 +1502,7 @@ fn two_run_panes_walk_one_history() {
 /// older line.
 #[test]
 fn a_walk_goes_on_through_the_prompt_form() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("ls -la");
     h.submit_run("make test");
@@ -1520,7 +1520,7 @@ fn a_walk_goes_on_through_the_prompt_form() {
 /// the muted color, and an edit of the line drops the name.
 #[test]
 fn the_prompt_names_a_recalled_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     h.submit_run("ls -la");
     let read = |h: &TestHarness| {
@@ -1545,7 +1545,7 @@ fn the_prompt_names_a_recalled_line() {
 /// frame and lists its commands.
 #[test]
 fn a_palette_that_opens_over_a_run_pane_walk_shows_its_command_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("ls -la");
     h.type_keys("up");
@@ -1570,7 +1570,7 @@ fn a_palette_that_opens_over_a_run_pane_walk_shows_its_command_list() {
 /// A Run pane's line saves with the workspace and restores with its time.
 #[test]
 fn a_run_pane_line_survives_a_restart() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("ls -la");
     let exec = h.stoat.executor.clone();
@@ -1675,7 +1675,7 @@ fn body_bars(h: &mut TestHarness) -> (i16, Vec<BodyBar>) {
 #[test]
 fn a_cmd_of_a_pixel_pane_takes_the_columns_of_its_body() {
     let started = |painted: bool| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
         h.stoat.cell_pixels = Some((9, 18));
         h.stoat.display_scale = Some(1.0);
@@ -1725,7 +1725,7 @@ fn a_narrow_pane_starts_a_cmd_twenty_chars_wide() {
 /// no modal opens.
 #[test]
 fn the_run_command_appends_its_cmd_to_the_run_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     let editor = h.stoat.active_workspace().panes.focus();
     dispatch_run(&mut h, "ls");
@@ -1761,7 +1761,7 @@ fn the_run_command_appends_its_cmd_to_the_run_pane() {
 /// no pane opens, and the focus stays on the editor pane.
 #[test]
 fn the_run_command_uses_the_run_pane_that_shows() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     h.open_run();
     h.submit_run("make");
@@ -1779,7 +1779,7 @@ fn the_run_command_uses_the_run_pane_that_shows() {
 /// pane's stack.
 #[test]
 fn the_run_command_from_the_palette_closes_the_palette() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":run ls");
     h.type_keys("enter");
 
@@ -1792,7 +1792,7 @@ fn the_run_command_from_the_palette_closes_the_palette() {
 /// `run ls` at a Run pane prompt puts the Cmd on that pane's stack.
 #[test]
 fn run_at_the_run_prompt_appends_to_that_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let ran = h.submit_run("run ls").cmd;
 
@@ -1809,7 +1809,7 @@ fn run_at_the_run_prompt_appends_to_that_pane() {
 /// that takes the focus. No Run pane opens and no Stub stays.
 #[test]
 fn the_run_command_starts_an_agent_tab_for_a_claude_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch_run(&mut h, CLAUDE_LINE);
 
     let ws = h.stoat.active_workspace();
@@ -1825,7 +1825,7 @@ fn the_run_command_starts_an_agent_tab_for_a_claude_line() {
 /// none on any stack.
 #[test]
 fn run_at_the_run_prompt_leaves_no_stub_for_a_claude_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     h.submit_run(&format!("run {CLAUDE_LINE}"));
 
@@ -1867,7 +1867,7 @@ fn run_stacks(h: &TestHarness) -> Vec<Vec<String>> {
 
 #[test]
 fn a_finished_block_reads_its_mark_and_runtime() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let ok = h.submit_run("true");
     h.advance_clock(Duration::from_millis(18));
@@ -1884,7 +1884,7 @@ fn a_finished_block_reads_its_mark_and_runtime() {
 
 #[test]
 fn a_running_cmd_ticks_once_a_second() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("sleep 9");
     let mut reads = vec![h.cmd_status(handle.cmd)];
@@ -1909,7 +1909,7 @@ fn a_running_cmd_ticks_once_a_second() {
 /// of a running Cmd, so each second's count reaches the screen.
 #[test]
 fn a_running_cmd_wakes_the_run_loop_each_second() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("sleep 9");
     let notify = h.stoat.redraw_notify.clone();
@@ -1930,7 +1930,7 @@ fn a_running_cmd_wakes_the_run_loop_each_second() {
 /// dropped before the first Cmd and after the last one ends.
 #[test]
 fn no_tick_is_armed_while_no_cmd_runs() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.snapshot();
     let idle = h.stoat.cmd_tick.is_some();
@@ -1951,7 +1951,7 @@ fn no_tick_is_armed_while_no_cmd_runs() {
 /// its tab returns reads the seconds that passed while it was parked.
 #[test]
 fn a_cmd_in_a_parked_tab_arms_no_tick() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("sleep 9");
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
@@ -1971,7 +1971,7 @@ fn a_cmd_in_a_parked_tab_arms_no_tick() {
 /// time, since a Cmd reads its kind from its line when it is made.
 #[test]
 fn a_submitted_cargo_line_leads_its_status_with_its_chip() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("cargo test");
 
@@ -1983,7 +1983,7 @@ fn a_submitted_cargo_line_leads_its_status_with_its_chip() {
 /// body's width.
 #[test]
 fn a_running_cargo_test_counts_its_results() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("cargo test");
     h.inject_cmd_output(
@@ -2011,7 +2011,7 @@ fn a_running_cargo_test_counts_its_results() {
 /// width.
 #[test]
 fn a_running_build_reads_its_progress() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("cargo build");
     h.inject_cmd_output(
@@ -2062,7 +2062,7 @@ fn progress_bars(h: &mut TestHarness, rows_up: u16) -> (i16, u16, Vec<ProgressBa
 /// count as its mark, and a run with none reads the plain mark.
 #[test]
 fn a_finished_cargo_test_reads_its_failed_count() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let reads = [(ONE_FAILURE, 101), (THREE_BINARIES, 0)].map(|(output, code)| {
         let handle = h.submit_run("cargo test");
@@ -2083,7 +2083,7 @@ fn a_finished_cargo_test_reads_its_failed_count() {
 /// A Parsed Cmd asks cargo for color after `TERM`, which turns it off.
 #[test]
 fn a_parsed_cmd_asks_cargo_for_color() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("cargo test");
 
@@ -2127,7 +2127,7 @@ fn report_and_hint(h: &TestHarness, cmd: CmdId) -> (Option<Vec<String>>, Option<
 /// and the newest block's hint names the key that goes to its failure.
 #[test]
 fn a_finished_cargo_test_shows_its_report() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = finished_run(&mut h, "cargo test", ONE_FAILURE, 101);
 
@@ -2154,7 +2154,7 @@ fn a_finished_cargo_test_shows_its_report() {
 
 #[test]
 fn a_passing_run_shows_no_failed_count_and_no_hint() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = finished_run(&mut h, "cargo test", THREE_BINARIES, 0);
 
@@ -2177,7 +2177,7 @@ fn a_passing_run_shows_no_failed_count_and_no_hint() {
 /// that started no test binary, such as one that failed to build.
 #[test]
 fn a_running_or_unbuilt_test_run_shows_its_raw_output() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let running = h.submit_run("cargo test");
     h.inject_cmd_output(running.cmd, ONE_FAILURE.as_bytes());
@@ -2199,7 +2199,7 @@ fn a_running_or_unbuilt_test_run_shows_its_raw_output() {
 /// which the block lays out as its grid rows, and `t` again turns it back.
 #[test]
 fn t_shows_the_raw_output_and_t_again_the_report() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = finished_run(&mut h, "cargo test", ONE_FAILURE, 101);
     let read = |h: &TestHarness| {
@@ -2224,7 +2224,7 @@ fn t_shows_the_raw_output_and_t_again_the_report() {
 /// run goes on leaves the report to show once it ends.
 #[test]
 fn t_before_the_run_ends_flips_nothing() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("cargo test");
     h.inject_cmd_output(handle.cmd, ONE_FAILURE.as_bytes());
@@ -2242,7 +2242,7 @@ fn t_before_the_run_ends_flips_nothing() {
 /// Answers whether the editor pane took the focus, the file it shows, and
 /// its cursor's row and column, from 0.
 fn enter_after(line: &str, output: &str, code: i32) -> (bool, PathBuf, (u32, u32)) {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.seed_fixture(CHROME, format!("{}\n", "x".repeat(20)).repeat(500));
     let editor_pane = h.stoat.active_workspace().panes.focus();
@@ -2301,7 +2301,7 @@ const ZOOMED: [&str; 3] = [
 /// Each line of the files starts with a two-byte char, so a byte column
 /// and a char column name different places.
 fn rg_harness() -> (TestHarness, PaneId) {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
     h.stoat.reload_user_config(RG);
     let text = format!("\u{e9}{}\n", "x".repeat(19)).repeat(500);
@@ -2547,7 +2547,7 @@ fn a_location_picked_over_a_run_pane_opens_beside_it() {
 /// text and then the lines as the tool printed them.
 #[test]
 fn t_shows_the_raw_lines_of_a_locations_block() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(RG);
     h.open_run();
     let cmd = rg_run(&mut h, &ZOOMED, 0);
@@ -2592,7 +2592,7 @@ fn ctrl_r_runs_a_locations_block_again() {
 /// after the color, and a test run asks for no bar.
 #[test]
 fn a_build_cmd_asks_cargo_for_its_progress_bar() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let build = h.submit_run("cargo build");
     h.submit_run("cargo test");
@@ -2627,7 +2627,7 @@ fn a_build_cmd_asks_cargo_for_its_progress_bar() {
 /// report counts both kinds and lists the errors before the warnings.
 #[test]
 fn a_finished_build_counts_its_errors_and_warnings() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = finished_run(&mut h, "cargo build", ERROR_AND_WARNING, 101);
 
@@ -2655,7 +2655,7 @@ fn a_finished_build_counts_its_errors_and_warnings() {
 /// its warnings in the warning color, and its locations muted.
 #[test]
 fn a_build_report_colors_errors_and_warnings_apart() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = finished_run(&mut h, "cargo build", ERROR_AND_WARNING, 101);
 
@@ -2680,7 +2680,7 @@ fn a_build_report_colors_errors_and_warnings_apart() {
 /// passing run, and offers no Enter, which never goes to a warning.
 #[test]
 fn a_build_with_warnings_alone_shows_its_report() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = finished_run(
         &mut h,
@@ -2714,7 +2714,7 @@ fn a_build_with_warnings_alone_shows_its_report() {
 /// A build that ends with no error and no warning keeps cargo's own lines.
 #[test]
 fn a_clean_build_keeps_its_raw_output() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let cmd = finished_run(
         &mut h,
@@ -2736,7 +2736,7 @@ fn a_clean_build_keeps_its_raw_output() {
 /// ran in a member's directory finds the file under an ancestor of it.
 #[test]
 fn enter_reads_a_failure_path_from_an_ancestor_of_the_cwd() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/work/stoat");
     let file = PathBuf::from("/work/stoat/src/render/chrome.rs");
     h.seed_fixture(&file, "x\n".repeat(500));
@@ -2750,7 +2750,7 @@ fn enter_reads_a_failure_path_from_an_ancestor_of_the_cwd() {
 
 #[test]
 fn enter_on_a_failure_in_no_file_names_the_path() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     finished_run(&mut h, "cargo test", ONE_FAILURE, 101);
 
@@ -2763,7 +2763,7 @@ fn enter_on_a_failure_in_no_file_names_the_path() {
 
 /// A harness with the user command [`HELLO`] loaded.
 fn with_hello() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.reload_user_config(HELLO);
     h
 }
@@ -2794,7 +2794,7 @@ fn programs(h: &TestHarness) -> Vec<(String, Vec<String>)> {
 /// once it ends.
 #[test]
 fn ctrl_r_runs_a_finished_cmd_again_in_its_block() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let run = h.open_run();
     let handle = h.submit_run("make");
     h.inject_cmd_output(handle.cmd, b"one\r\n");
@@ -2839,7 +2839,7 @@ fn ctrl_r_runs_a_finished_cmd_again_in_its_block() {
 /// palette's Run Block.
 #[test]
 fn ctrl_r_leaves_a_running_cmd_alone() {
-    let mut pane = Stoat::test();
+    let mut pane = TestHarness::default();
     pane.open_run();
     let handle = pane.submit_run("sleep 9");
     pane.type_keys("ctrl-r");
@@ -2861,7 +2861,7 @@ fn ctrl_r_leaves_a_running_cmd_alone() {
 /// stack again, and the older one keeps its run.
 #[test]
 fn ctrl_r_in_normal_mode_runs_the_newest_finished_cmd() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let [older, newer] = ["make", "ls"].map(|line| {
         let handle = h.submit_run(line);
@@ -2878,7 +2878,7 @@ fn ctrl_r_in_normal_mode_runs_the_newest_finished_cmd() {
 /// in the second run's grid.
 #[test]
 fn output_of_the_first_run_does_not_reach_the_second() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("make");
     h.inject_cmd_done(handle.cmd, 1);
@@ -2914,7 +2914,7 @@ fn ctrl_r_on_the_palette_block_runs_it_again_in_place() {
 /// Cmd stays the palette's, so no Cmd runs again.
 #[test]
 fn ctrl_r_in_the_typing_stage_over_a_run_pane_runs_no_cmd() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let handle = h.submit_run("make");
     h.inject_cmd_done(handle.cmd, 0);
@@ -3036,7 +3036,7 @@ fn ctrl_o_moves_a_finished_block_too() {
 /// pane prompt, and the rest of the line the text color.
 #[test]
 fn the_prompt_colors_a_resolved_first_word() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.type_text("cd sub");
 
@@ -3051,7 +3051,7 @@ fn the_prompt_colors_a_resolved_first_word() {
 /// stands at the right end of the prompt row in the `ui.run.kind` colors.
 #[test]
 fn the_prompt_colors_a_cargo_line_and_shows_its_chip() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.type_text("cargo test -p stoat");
 
@@ -3082,7 +3082,7 @@ fn the_prompt_colors_a_cargo_line_and_shows_its_chip() {
 /// the right end of the prompt row.
 #[test]
 fn the_prompt_shows_the_source_tag_of_a_resolved_command() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.type_text("cd sub");
 
@@ -3108,7 +3108,7 @@ fn the_prompt_shows_the_source_tag_of_a_user_command() {
 /// no tag at its right.
 #[test]
 fn a_plain_shell_word_stays_plain() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.type_text("ls -la");
 
@@ -3121,7 +3121,7 @@ fn a_plain_shell_word_stays_plain() {
 /// `git log` runs git and draws in the text color.
 #[test]
 fn a_command_name_with_a_space_does_not_resolve_at_the_prompt() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.type_text("git log");
 
@@ -3134,7 +3134,7 @@ fn a_command_name_with_a_space_does_not_resolve_at_the_prompt() {
 /// command color together.
 #[test]
 fn an_internal_action_resolves_under_the_action_token() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.type_text("action focus-left");
 
@@ -3151,7 +3151,7 @@ fn an_internal_action_resolves_under_the_action_token() {
 /// the focus keep the colors that the prompt paints them in.
 #[test]
 fn the_prompt_keeps_its_caret() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.pane_fade_override = Some(false);
     h.open_run();
     h.type_text("ls");

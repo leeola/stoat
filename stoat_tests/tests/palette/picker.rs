@@ -10,7 +10,7 @@ use stoat::{
 
 #[test]
 fn live_buffer_then_file_previews_disk_when_no_buffer() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let language_registry = h.stoat.language_registry.clone();
     let fs = stoat::host::FakeFs::new();
@@ -107,7 +107,7 @@ fn previewed(fs: &stoat::host::FakeFs, path: &str) -> (String, Option<&'static s
 /// The text a preview of `source` shows, and the language it paints that
 /// text in.
 fn preview_of(fs: &stoat::host::FakeFs, source: PreviewSource) -> (String, Option<&'static str>) {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let language_registry = h.stoat.language_registry.clone();
     let ws = h.stoat.active_workspace_mut();
@@ -135,7 +135,7 @@ fn preview_of(fs: &stoat::host::FakeFs, source: PreviewSource) -> (String, Optio
 /// held.
 #[test]
 fn a_dispose_asks_for_a_trim() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let preview = Preview::new(ws, executor);
@@ -152,7 +152,7 @@ fn a_dispose_asks_for_a_trim() {
 /// new text as code of the old source.
 #[test]
 fn a_source_with_no_language_drops_the_language_before_it() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let language_registry = h.stoat.language_registry.clone();
     let fs = stoat::host::FakeFs::new();
@@ -178,7 +178,7 @@ fn a_source_with_no_language_drops_the_language_before_it() {
 /// that the selection after it does not name.
 #[test]
 fn sync_at_line_records_its_line_and_sync_forgets_it() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let language_registry = h.stoat.language_registry.clone();
     let fs = stoat::host::FakeFs::new();
@@ -217,7 +217,7 @@ fn a_markdown_source_paints_with_the_markdown_grammar() {
 
 #[test]
 fn a_grown_path_set_keeps_the_display_cache() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
@@ -249,7 +249,7 @@ fn a_grown_path_set_keeps_the_display_cache() {
 /// re-sorts a row per path and forgets what the shorter query matched.
 #[test]
 fn a_base_handed_over_again_keeps_the_display_cache() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
@@ -347,7 +347,7 @@ fn flipped_to_a_scope(picker: &mut PathPicker) -> Arc<Vec<Arc<str>>> {
 
 #[test]
 fn returning_from_a_scope_base_keeps_the_walk_rows() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
@@ -365,7 +365,7 @@ fn returning_from_a_scope_base_keeps_the_walk_rows() {
 
 #[test]
 fn a_rerooted_walk_derives_its_rows_afresh() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let mut picker = PathPicker::new(ws, executor.clone(), p("/repo"), None);
@@ -394,7 +394,7 @@ fn a_rerooted_walk_derives_its_rows_afresh() {
 
 #[test]
 fn lists_nothing_waits_for_the_walk_and_the_scan() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let mut picker = PathPicker::new(ws, executor.clone(), p("/repo"), None);
@@ -444,7 +444,7 @@ fn answered_query(picker: &PathPicker) -> Option<&str> {
 
 #[test]
 fn a_burst_of_queries_lands_only_the_last() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
 
     let scans: Vec<_> = ["m", "ma", "mai"]
@@ -472,7 +472,7 @@ fn a_burst_of_queries_lands_only_the_last() {
 
 #[test]
 fn a_scan_finishing_after_its_query_moved_on_is_dropped() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
 
     // Finished before the next query supersedes it, which is the race the
@@ -503,7 +503,7 @@ fn a_scan_finishing_after_its_query_moved_on_is_dropped() {
 fn a_walk_batch_leaves_the_same_querys_scan_running() {
     type Start = fn(&mut PathPicker) -> Option<(u64, Scan)>;
 
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let starts: [(&str, Start); 2] = [
         ("the walk", |picker| picker.begin_scan("m")),
         ("a caller's base", |picker| {
@@ -561,7 +561,7 @@ fn lands(picker: &mut PathPicker, finished: (u64, ScanOutcome)) -> bool {
 
 #[test]
 fn an_erased_query_retires_the_scan_it_started() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
     let late = finished_scan(&mut picker, "m");
 
@@ -582,7 +582,7 @@ fn an_erased_query_retires_the_scan_it_started() {
 
 #[test]
 fn a_scope_base_retires_the_walks_scan() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
     let late = finished_scan(&mut picker, "m");
 
@@ -609,7 +609,7 @@ fn a_scope_base_retires_the_walks_scan() {
 
 #[test]
 fn a_rerooted_walk_retires_its_scan() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
     let late = finished_scan(&mut picker, "m");
 
@@ -628,7 +628,7 @@ fn a_rerooted_walk_retires_its_scan() {
 fn an_inline_answer_retires_the_scan_still_out() {
     type Answer = fn(&mut PathPicker, &[PathBuf], BaseId);
 
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let base = narrowing_base();
     let id = BaseId {
         identity: 5,
@@ -657,7 +657,7 @@ fn an_inline_answer_retires_the_scan_still_out() {
 /// differently.
 #[test]
 fn a_deferred_base_scan_lands_where_an_inline_one_does() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let base = narrowing_base();
     let id = BaseId {
         identity: 7,
@@ -690,7 +690,7 @@ fn a_deferred_base_scan_lands_where_an_inline_one_does() {
 /// here, which is what makes the wrong one visible.
 #[test]
 fn settling_a_base_fed_picker_uses_that_base_not_the_walk() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
 
     let base = vec![p("/repo/scoped/keeper.rs"), p("/repo/scoped/other.rs")];
@@ -720,7 +720,7 @@ fn settling_a_base_fed_picker_uses_that_base_not_the_walk() {
 
 #[test]
 fn settling_takes_the_rows_the_typed_query_wants() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
 
     // A scan is out for a query the user has already typed past.
@@ -749,7 +749,7 @@ fn settling_takes_the_rows_the_typed_query_wants() {
 /// one full scan per keystroke, all but the last for nobody.
 #[test]
 fn a_superseded_scan_gives_up_rather_than_finishing() {
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut picker = walked_picker(&mut h);
 
     let (_, outrun) = picker.begin_scan("m").expect("a scan");

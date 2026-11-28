@@ -1581,7 +1581,7 @@ mod tests {
 
     #[test]
     fn harness_initial_frame() {
-        let h = Stoat::test();
+        let h = TestHarness::default();
         assert_eq!(h.frames().len(), 1);
         assert_eq!(h.frames()[0].mode, "normal");
         assert_eq!(h.frames()[0].size, (80, 24));
@@ -1590,7 +1590,7 @@ mod tests {
 
     #[test]
     fn harness_type_keys_mode_change() {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.type_keys("space");
         assert!(h.frames().len() >= 2);
         let last = h.frames().last().expect("no frames");
@@ -1599,7 +1599,7 @@ mod tests {
 
     #[test]
     fn harness_escape_returns() {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.type_keys("space");
         h.type_keys("escape");
         let last = h.frames().last().expect("no frames");
@@ -1608,7 +1608,7 @@ mod tests {
 
     #[test]
     fn harness_frame_numbering() {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.type_keys("space");
         h.type_keys("escape");
         let nums: Vec<_> = h.frames().iter().map(|f| f.number).collect();
@@ -1619,7 +1619,7 @@ mod tests {
 
     #[test]
     fn harness_no_duplicate_frame() {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         let before = h.frames().len();
         h.type_keys("f12");
         assert_eq!(h.frames().len(), before);
@@ -1627,7 +1627,7 @@ mod tests {
 
     #[test]
     fn harness_resize() {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.resize(100, 30);
         let last = h.frames().last().expect("no frames");
         assert_eq!(last.size, (100, 30));

@@ -1,7 +1,6 @@
 use std::time::Duration;
 use stoat::{
     action_handlers,
-    app::Stoat,
     job_list::JobPlace,
     keymap_state,
     render::job_list::{job_list_layout, job_list_rows},
@@ -33,7 +32,7 @@ fn lines(h: &TestHarness) -> Vec<String> {
 
 #[test]
 fn space_j_j_lists_each_job_and_each_run_pane_cmd_newest_first() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, _, run) = two_cmds(&mut h);
     h.type_keys("escape space J j");
 
@@ -54,7 +53,7 @@ fn space_j_j_lists_each_job_and_each_run_pane_cmd_newest_first() {
 
 #[test]
 fn the_filter_narrows_the_list_by_the_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     two_cmds(&mut h);
     h.type_keys("escape space J j");
     h.type_text("ech");
@@ -65,7 +64,7 @@ fn the_filter_narrows_the_list_by_the_line() {
 
 #[test]
 fn shift_tab_cycles_all_and_running() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     two_cmds(&mut h);
     h.type_keys("escape space J j backtab");
     let running = lines(&h);
@@ -79,7 +78,7 @@ fn shift_tab_cycles_all_and_running() {
 
 #[test]
 fn enter_on_a_tray_row_opens_the_job() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (echo, job, run) = two_cmds(&mut h);
     h.type_keys("escape space J j enter");
 
@@ -99,7 +98,7 @@ fn enter_on_a_tray_row_opens_the_job() {
 /// beside it, and the Job stays in the tray.
 #[test]
 fn enter_on_a_run_pane_row_focuses_its_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let editor = h.stoat.active_workspace().panes.focus();
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     let (_, job, _) = two_cmds(&mut h);
@@ -118,7 +117,7 @@ fn enter_on_a_run_pane_row_focuses_its_pane() {
 /// step the list's selection, and the prompt under it walks no history.
 #[test]
 fn up_and_down_move_the_selection_over_a_run_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, _, run) = two_cmds(&mut h);
     action_handlers::dispatch(&mut h.stoat, &Jobs);
     let steps: Vec<Option<usize>> = ["down", "up", "ctrl-n", "ctrl-p", "pagedown", "pageup"]
@@ -138,7 +137,7 @@ fn up_and_down_move_the_selection_over_a_run_pane() {
 
 #[test]
 fn ctrl_r_ctrl_c_and_ctrl_x_act_on_the_selected_row() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (echo, job, run) = two_cmds(&mut h);
     h.type_keys("escape space J j ctrl-c");
     let interrupted = (job.session.sent_bytes(), h.stoat.job_list.is_some());
@@ -187,7 +186,7 @@ fn ctrl_r_ctrl_c_and_ctrl_x_act_on_the_selected_row() {
 /// the rows go by start time, not by place.
 #[test]
 fn a_newer_run_pane_cmd_lists_above_an_older_job() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.push_job("sleep 30");
     h.advance_clock(Duration::from_secs(1));
@@ -201,7 +200,7 @@ fn a_newer_run_pane_cmd_lists_above_an_older_job() {
 /// out of the `running` scope.
 #[test]
 fn a_cmd_that_ends_leaves_the_running_scope() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (_, job, _) = two_cmds(&mut h);
     h.type_keys("escape space J j backtab");
     let running = lines(&h);
@@ -215,7 +214,7 @@ fn a_cmd_that_ends_leaves_the_running_scope() {
 /// the running ones stays picked among all of them.
 #[test]
 fn shift_tab_keeps_the_selection_on_its_cmd() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     let oldest = h.push_job("sleep 30");
     h.advance_clock(Duration::from_secs(1));
@@ -240,7 +239,7 @@ fn shift_tab_keeps_the_selection_on_its_cmd() {
 /// `Jobs` with the list open keeps the list and the filter typed into it.
 #[test]
 fn jobs_with_the_list_open_keeps_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &Jobs);
     h.type_text("ech");
     action_handlers::dispatch(&mut h.stoat, &Jobs);
@@ -254,7 +253,7 @@ fn jobs_with_the_list_open_keeps_it() {
 /// not in the `Space J` submenu that opened the list.
 #[test]
 fn escape_closes_the_list_into_normal_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_keys("space J j escape");
 
     assert_eq!(
@@ -267,7 +266,7 @@ fn escape_closes_the_list_into_normal_mode() {
 /// topmost modal, disposes the list's input.
 #[test]
 fn a_close_from_outside_disposes_the_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &Jobs);
     let editor = h.stoat.job_list.as_ref().map(|list| list.input.editor_id);
     action_handlers::close_topmost_modal(&mut h.stoat);
@@ -284,7 +283,7 @@ fn a_close_from_outside_disposes_the_list() {
 
 #[test]
 fn ctrl_c_on_an_ended_row_closes_the_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     two_cmds(&mut h);
     h.type_keys("escape space J j down ctrl-c");
 
@@ -299,7 +298,7 @@ fn ctrl_c_on_an_ended_row_closes_the_list() {
 
 #[test]
 fn a_handed_off_cmd_makes_no_row() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("echo a");
     h.submit_run("htop");
@@ -310,7 +309,7 @@ fn a_handed_off_cmd_makes_no_row() {
 
 #[test]
 fn an_empty_job_list_reads_no_jobs() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
     action_handlers::dispatch(&mut h.stoat, &Jobs);
     h.snapshot();
@@ -331,7 +330,7 @@ fn an_empty_job_list_reads_no_jobs() {
 
 #[test]
 fn the_jobs_command_opens_the_list() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.type_text(":jobs");
     h.type_keys("enter");
 
@@ -342,7 +341,7 @@ fn the_jobs_command_opens_the_list() {
 /// opens and its row shows the Cmd's time.
 #[test]
 fn the_open_list_ticks_a_running_cmd_of_a_parked_tab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.open_run();
     h.submit_run("sleep 30");
     action_handlers::dispatch(&mut h.stoat, &NewTab);

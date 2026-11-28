@@ -10,7 +10,7 @@ use stoat::{
 /// mode. The focused rust buffer resolves rust as the target language, so
 /// Shift-Tab into AST mode is available.
 fn open_over_focused(files: &[(&str, &str)], focus: &str) -> TestHarness {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/repo");
     for (name, contents) in files {
         h.fake_fs()
@@ -44,7 +44,7 @@ fn run_ast_query(h: &mut TestHarness, query: &str) {
 }
 
 fn open_over(files: &[(&str, &str)]) -> TestHarness {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/repo");
     for (name, contents) in files {
         h.fake_fs()
@@ -138,7 +138,7 @@ fn the_typed_text_is_the_needle_the_walk_filters_on() {
 /// Open `name` under the root, type `insert` into it, and leave it dirty
 /// and unsaved, then open the code-search modal over the workspace.
 fn open_over_with_edit(files: &[(&str, &str)], name: &str, insert: &str) -> TestHarness {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/repo");
     for (file, contents) in files {
         h.fake_fs()
@@ -178,7 +178,7 @@ fn an_unsaved_edit_is_searchable() {
 /// only on disk does not match while the buffer over it is edited.
 #[test]
 fn a_dirty_buffer_hides_what_only_disk_holds() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/repo");
     h.fake_fs()
         .insert_file(root.join("a.rs"), b"fn kept() {}\n");
@@ -214,7 +214,7 @@ fn a_dirty_buffer_hides_what_only_disk_holds() {
 fn a_dirty_buffer_outside_the_walk_still_matches() {
     // The walk is rooted at /repo, so a buffer under /elsewhere is never
     // offered to it.
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     h.fake_fs()
         .insert_file(PathBuf::from("/elsewhere/b.rs"), b"fn other() {}\n");
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
@@ -532,7 +532,7 @@ fn enter_opens_the_file_at_the_match() {
 
 #[test]
 fn escape_disposes_the_scratch_buffers() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     let before = h.stoat.active_workspace().buffers.len();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
     assert!(

@@ -3,8 +3,8 @@ use stoat::{
     pane::{Axis, View},
     render::term_pane::render_term_pane,
     test_fixture::fake_term_session,
+    test_harness::TestHarness,
     theme::Theme,
-    Stoat,
 };
 
 /// A cell with a combining mark paints its character and the mark as one
@@ -27,7 +27,7 @@ fn a_combining_mark_paints_with_its_base() {
 
 #[test]
 fn snapshot_term_pane_composited_into_split() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     ws.panes.split(Axis::Vertical);
     let focused = ws.panes.focus();

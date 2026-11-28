@@ -6,7 +6,7 @@ use std::{
 use stoat::{
     action_handlers,
     action_handlers::user_command::pump,
-    app::{MessageKind, Stoat, UpdateEffect},
+    app::{MessageKind, UpdateEffect},
     cli_spec,
     cli_spec::JJ_FISH,
     host::FakeTerminalSession,
@@ -30,7 +30,7 @@ const GREET: &str = r#"command greet { doc = "say hello"; arg who = text; run = 
 
 /// A harness rooted at `/repo` with the user config `source` loaded.
 fn loaded(source: &str) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
     h.stoat.reload_user_config(source);
     h

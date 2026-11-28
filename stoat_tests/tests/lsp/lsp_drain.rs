@@ -28,7 +28,7 @@ const EDITED: &str = "// x\nfn a() {}\n";
 /// compressed one stays out, as its open left it out.
 #[test]
 fn reopening_leaves_a_compressed_buffer_closed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let buffers = &mut h.stoat.active_workspace_mut().buffers;
     let (plain, _) = buffers.open(Path::new("/w/a.rs"), "fn a() {}\n");
     let (packed, _) = buffers.open(Path::new("/w/b.rs.gz"), "fn b() {}\n");
@@ -49,7 +49,7 @@ fn reopening_leaves_a_compressed_buffer_closed() {
 fn show_message_is_attributed_to_its_server() {
     use lsp_types::MessageType;
     use stoat::host::{FakeLsp, LspHost, LspNotification};
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = Arc::new(FakeLsp::new());
     fake.push_notification(LspNotification::ShowMessage {
         typ: MessageType::ERROR,
@@ -69,7 +69,7 @@ fn show_message_is_attributed_to_its_server() {
 /// every surface that shows it paints a single row of cells.
 #[test]
 fn a_multi_line_show_message_is_stored_as_one_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = Arc::new(FakeLsp::new());
     fake.push_notification(LspNotification::ShowMessage {
         typ: MessageType::ERROR,
@@ -147,7 +147,7 @@ fn lsp_ready_host_installs_without_a_message() {
 #[test]
 fn a_second_server_opens_a_held_buffer_on_itself_alone() {
     use std::time::Duration;
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, b) = edited_with_only_a_up(&mut h);
     h.advance_clock(Duration::from_millis(60));
 
@@ -165,7 +165,7 @@ fn a_second_server_opens_a_held_buffer_on_itself_alone() {
 #[test]
 fn a_second_server_gets_the_change_pending_at_its_install() {
     use std::time::Duration;
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let (a, b) = edited_with_only_a_up(&mut h);
 
     install_b(&mut h, &b);
@@ -257,7 +257,7 @@ fn diagnostics_notification_with_non_file_uri_dropped() {
     use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range, Uri};
     use std::str::FromStr;
     use stoat::host::LspNotification;
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let uri = Uri::from_str("https://example.com/a.rs").unwrap();
     let diag = Diagnostic {
         range: Range::new(Position::new(0, 0), Position::new(0, 5)),
@@ -291,7 +291,7 @@ fn incoming_apply_edit_mutates_buffer_and_replies_applied() {
     use std::path::PathBuf;
     use stoat::host::lsp::IncomingRequest;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = PathBuf::from("/ws/a.rs");
     h.fake_fs().insert_file(&path, b"abcde\n");
     h.stoat
@@ -351,7 +351,7 @@ fn incoming_apply_edit_mutates_buffer_and_replies_applied() {
 /// unregistration. A second registration under one id replaces the first.
 #[test]
 fn file_watchers_are_held_until_unregistered() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let rust_files = || {
         test_fixture::watched_files_registration("w1", GlobPattern::String("**/*.rs".into()), None)
     };
@@ -396,7 +396,7 @@ fn incoming_configuration_replies_null_per_item() {
     use lsp_types::{ConfigurationItem, ConfigurationParams, NumberOrString};
     use stoat::host::lsp::IncomingRequest;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let id = NumberOrString::Number(8);
     let item = |section: &str| ConfigurationItem {
         scope_uri: None,
@@ -421,7 +421,7 @@ fn incoming_unknown_request_replies_method_not_found() {
     use lsp_types::NumberOrString;
     use stoat::host::lsp::{IncomingRequest, LspResponseError};
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let id = NumberOrString::Number(9);
     h.fake_lsp()
         .push_incoming_request(IncomingRequest::Unknown {

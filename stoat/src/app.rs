@@ -2701,11 +2701,6 @@ pub struct Stoat {
 
 impl Stoat {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn test() -> crate::test_harness::TestHarness {
-        crate::test_harness::TestHarness::default()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub fn active_keys_for_mode(
         &self,
         mode: &str,

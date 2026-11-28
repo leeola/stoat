@@ -178,7 +178,7 @@ fn typing_filters_by_key_label() {
 /// user presses finds it on the diff view.
 #[test]
 fn a_diff_chord_is_found_by_its_key_label() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);
@@ -396,7 +396,7 @@ fn backspace_refilters() {
 
 #[test]
 fn help_opens_searches_closes_end_to_end() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_text("quit");
     h.type_keys("escape escape");
@@ -406,7 +406,7 @@ fn help_opens_searches_closes_end_to_end() {
 
 #[test]
 fn a_count_steps_the_help_list_and_g_selects_the_nth() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_keys("escape");
     let last = help_ref(&h).filtered().len() - 1;
@@ -470,7 +470,7 @@ fn active_scope_surfaces_set_mode_bindings() {
 /// `OpenFileFinderHSplit`, which the clamp in `refilter` would not catch.
 #[test]
 fn tab_completes_the_selected_entry_and_keeps_it_selected() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_keys("backtab");
     h.type_text("openfile");
@@ -514,7 +514,7 @@ fn tab_completes_the_selected_entry_and_keeps_it_selected() {
 
 #[test]
 fn tab_with_an_empty_help_list_leaves_the_input_unchanged() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_text("zzzznomatch");
     let _ = h.snapshot();
@@ -536,14 +536,14 @@ fn tab_with_an_empty_help_list_leaves_the_input_unchanged() {
 
 #[test]
 fn snapshot_help_active_default() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.assert_snapshot("help_active_default");
 }
 
 #[test]
 fn snapshot_help_filter_typing() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_text("move");
     h.assert_snapshot("help_filter_typing");
@@ -551,7 +551,7 @@ fn snapshot_help_filter_typing() {
 
 #[test]
 fn snapshot_help_all_scope_after_shift_tab() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_keys("backtab");
     h.assert_snapshot("help_all_scope_after_shift_tab");
@@ -559,7 +559,7 @@ fn snapshot_help_all_scope_after_shift_tab() {
 
 #[test]
 fn snapshot_help_normal_mode() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_keys("escape");
     h.assert_snapshot("help_normal_mode");
@@ -596,7 +596,7 @@ fn a_binding_row_says_whether_it_is_live() {
 /// and the char after them does not.
 #[test]
 fn a_filtered_row_marks_the_needle_in_its_name() {
-    let mut h = stoat::Stoat::test();
+    let mut h = TestHarness::default();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
     h.type_text("move");
     let _ = h.snapshot();

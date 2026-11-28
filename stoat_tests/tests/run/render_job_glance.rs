@@ -1,6 +1,5 @@
 use ratatui::{buffer::Buffer, layout::Rect};
 use stoat::{
-    app::Stoat,
     jobs::TraySpan,
     render::{pixel_rows::RowMetrics, OVERLAY_LANE},
     run::CmdId,
@@ -142,7 +141,7 @@ fn panels_of(commands: Vec<Command>) -> Vec<(u16, u16, [Edge; 4])> {
 /// edge on its chip's, with the first line and the first key at the pad.
 #[test]
 fn the_glance_hangs_under_its_chip() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.inject_cmd_output(job.cmd, b"one\r\ntwo\r\n");
     h.type_keys("escape space J k");
@@ -164,7 +163,7 @@ fn the_glance_hangs_under_its_chip() {
 /// two pads, 35 at the full cell, so a longer line cuts.
 #[test]
 fn a_glance_in_cells_holds_thirty_five_chars_a_line() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.inject_cmd_output(job.cmd, format!("{}\r\n", "x".repeat(40)).as_bytes());
     h.type_keys("escape space J k");
@@ -209,7 +208,7 @@ fn a_glance_in_a_band_stands_six_pixels_under_the_bar() {
 /// on the chip's, rather than at the window's right edge.
 #[test]
 fn the_glance_of_an_older_job_hangs_under_its_chip() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.push_job("sleep 30");
     h.push_job("sleep 31");
     h.type_keys("escape space J k h");
@@ -232,7 +231,7 @@ fn the_glance_of_an_older_job_hangs_under_its_chip() {
 /// room in the cells.
 #[test]
 fn a_plain_terminal_draws_the_glance_in_cells() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.stoatty = false;
     h.push_job("sleep 30");
     h.type_keys("escape space J k");
@@ -263,7 +262,7 @@ fn a_plain_terminal_draws_the_glance_in_cells() {
 /// 679. A line holds the 35 chars that fit the box less its two pads.
 #[test]
 fn the_glance_is_three_hundred_forty_pixels_wide_and_ends_on_its_chip() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     let job = h.push_job("sleep 30");
     let long = "x".repeat(40);
     h.inject_cmd_output(job.cmd, format!("one\r\n{long}\r\n").as_bytes());
@@ -292,7 +291,7 @@ fn the_glance_is_three_hundred_forty_pixels_wide_and_ends_on_its_chip() {
 /// logical px, so the scale 2 takes the same nudges.
 #[test]
 fn the_glance_lines_stand_sixteen_pixels_apart() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     h.inject_cmd_output(job.cmd, b"two\r\n");
     let lines = |band: bool, m: RowMetrics| {
@@ -334,7 +333,7 @@ fn the_glance_lines_stand_sixteen_pixels_apart() {
 /// on the cells of the scale 1.
 #[test]
 fn a_glance_at_the_scale_two_counts_physical_pixels() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
 
     let edges = [
@@ -354,7 +353,7 @@ fn a_glance_at_the_scale_two_counts_physical_pixels() {
 /// the pixels 372 to 711.
 #[test]
 fn a_glance_with_no_chip_ends_eight_pixels_inside_the_window() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     let oldest = h.push_job("sleep 30");
     h.push_job("sleep 31");
     h.push_job("sleep 32");
@@ -377,7 +376,7 @@ fn a_glance_with_no_chip_ends_eight_pixels_inside_the_window() {
 /// 566, so its box takes the pixels 227 to 566, 2 px into the cell 25.
 #[test]
 fn the_glance_of_an_older_job_ends_on_its_pixel_chip() {
-    let mut h = in_pixels(Stoat::test());
+    let mut h = in_pixels(TestHarness::default());
     h.push_job("sleep 30");
     h.push_job("sleep 31");
     h.type_keys("escape space J k h");
@@ -391,7 +390,7 @@ fn the_glance_of_an_older_job_ends_on_its_pixel_chip() {
 /// the cells 41 to 78, 2 px in from the left of the first.
 #[test]
 fn a_pixel_glance_ends_on_a_chip_in_cells() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let job = h.push_job("sleep 30");
     let chip = TraySpan {
         cmd: job.cmd,

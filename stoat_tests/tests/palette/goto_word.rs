@@ -2,7 +2,7 @@
 /// span 0..5, 6..10 and 11..16.
 fn word_buffer(root: &str) -> stoat::test_harness::TestHarness {
     use std::path::PathBuf;
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from(root);
     h.fake_fs()
         .insert_files([(root.join("buf.rs"), b"alpha beta gamma\n".as_ref())]);
@@ -53,7 +53,7 @@ fn g_w_labels_the_window_below_a_wrapped_line() {
 #[test]
 fn g_w_arms_pending_labels_and_typing_jumps_cursor() {
     use std::path::PathBuf;
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/goto-word-test");
     h.fake_fs()
         .insert_files([(root.join("buf.rs"), b"alpha beta gamma\n".as_ref())]);
@@ -134,7 +134,7 @@ fn select_g_w_extends_backward_to_the_label() {
 #[test]
 fn g_w_pushes_the_origin_onto_the_jumplist() {
     use std::path::PathBuf;
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/goto-word-jumplist");
     h.fake_fs()
         .insert_files([(root.join("buf.rs"), b"alpha beta gamma\n".as_ref())]);
@@ -168,7 +168,7 @@ fn g_w_pushes_the_origin_onto_the_jumplist() {
 #[test]
 fn escape_drops_the_labels_and_nothing_else() {
     use std::path::PathBuf;
-    let mut h = stoat::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/goto-word-cancel");
     h.fake_fs()
         .insert_files([(root.join("buf.rs"), b"alpha beta gamma\n".as_ref())]);

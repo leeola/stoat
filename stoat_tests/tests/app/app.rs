@@ -129,7 +129,7 @@ fn window_ipc_resize_sets_detached_pane_area() {
 /// out.
 #[test]
 fn a_resize_lays_the_panes_out_above_the_status_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.update(Event::Resize(60, 20));
     let ws = h.stoat.active_workspace();
     assert_eq!(
@@ -174,7 +174,7 @@ fn window_ipc_wheel_moves_the_editor_target_by_its_fraction() {
 /// owns the keys alone.
 #[test]
 fn ctrl_colon_over_a_finder_swaps_it_for_the_palette() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);
 
     h.stoat.handle_key(ctrl(':'));
@@ -193,7 +193,7 @@ fn ctrl_colon_over_a_finder_swaps_it_for_the_palette() {
 /// query typed into it stays.
 #[test]
 fn ctrl_colon_over_the_palette_keeps_its_query() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.handle_key(ctrl(':'));
     for c in ['q', 'u'] {
         h.stoat.handle_key(key(KeyCode::Char(c)));
@@ -548,7 +548,7 @@ fn slot_after_cell_sizes(
 /// size that did not change ask nothing.
 #[test]
 fn a_change_of_the_cell_pixel_size_asks_for_the_ident_again() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (slot, _ui_rx) = install_passthrough(&mut h.stoat);
     h.stoat.stoatty = true;
 
@@ -562,7 +562,7 @@ fn a_change_of_the_cell_pixel_size_asks_for_the_ident_again() {
 /// none.
 #[test]
 fn a_plain_terminal_is_not_asked_again() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (slot, _ui_rx) = install_passthrough(&mut h.stoat);
     h.stoat.stoatty = false;
 
@@ -2003,7 +2003,7 @@ fn wheel_moves_palette_arg_picker_selection() {
 /// that row.
 #[test]
 fn a_press_under_a_wrapped_header_selects_the_row_under_the_pointer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/wrap-press");
     for name in ["a.rs", "ab.rs", "abc.rs"] {
         h.fake_fs().insert_file(root.join(name), b"x\n");
@@ -2036,7 +2036,7 @@ fn a_press_under_a_wrapped_header_selects_the_row_under_the_pointer() {
 /// that command.
 #[test]
 fn a_press_under_a_wrapped_query_selects_the_command_under_the_pointer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_text(&format!(":{}q", " ".repeat(50)));
     h.settle();
     h.snapshot();
@@ -2479,7 +2479,7 @@ fn a_wheel_notch_over_history_steps_it_in_list_order() {
 /// The header takes one row, so History starts on row 5. `cd /beta` stands on
 /// row 5, the long line on rows 6 and 7, and `pwd` on row 8.
 fn history_rows_harness() -> stoat::test_harness::TestHarness {
-    walked_history(Stoat::test())
+    walked_history(stoat::test_harness::TestHarness::default())
 }
 
 /// The harness of [`history_rows_harness`] with History laid out by pixels,
@@ -2488,7 +2488,7 @@ fn history_rows_harness() -> stoat::test_harness::TestHarness {
 /// `cd /beta` takes the pixel rows 0 to 21 of the list, the long line 21 to
 /// 60 on two lines, and `pwd` 60 to 81.
 fn pixel_history_harness() -> (stoat::test_harness::TestHarness, Rect) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     h.stoat.cell_pixels = Some((9, 18));
     h.stoat.display_scale = Some(1.0);
@@ -2827,7 +2827,7 @@ fn a_root_below_the_repository_watches_the_whole_working_tree() {
 
 #[test]
 fn a_repository_made_under_the_root_binds_git_after_the_retry() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let git = |h: &stoat::test_harness::TestHarness| {
         StoatKeymapState::from_stoat(&h.stoat).get("git").cloned()
     };
@@ -3579,7 +3579,7 @@ fn flood_pty(stoat: &mut Stoat) {
 /// flooding command writes. A build inside a terminal pane is both at once.
 #[tokio::test]
 async fn a_pty_flood_starves_no_other_arm() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let watcher = h.fake_fs_watcher().clone();
     flood_pty(&mut h.stoat);
 
@@ -3612,7 +3612,7 @@ async fn a_pty_flood_starves_no_other_arm() {
 /// flood into a frame.
 #[tokio::test]
 async fn a_pty_flood_still_paints() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     flood_pty(&mut h.stoat);
 
     let (events_tx, events) = tokio::sync::mpsc::unbounded_channel::<Event>();
@@ -3636,7 +3636,7 @@ async fn a_pty_flood_still_paints() {
 /// is measured is the budget rather than the parse behind it.
 #[test]
 fn drain_pending_leaves_pty_output_past_its_turn_budget_queued() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
 
     let chunks = 32;
@@ -3670,7 +3670,7 @@ fn drain_pending_leaves_pty_output_past_its_turn_budget_queued() {
 
 #[test]
 fn term_pane_osc52_forwards_to_clipboard() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term, _) = fake_term_session(24, 80);
     let agent_id = h.stoat.active_workspace_mut().terms.insert(term);
 
@@ -3691,7 +3691,7 @@ fn term_pane_osc52_forwards_to_clipboard() {
 
 #[test]
 fn async_session_restore_installs_into_a_fresh_workspace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let file = h.write_file("restored.txt", "alpha\nbeta\n");
     h.open_file(&file);
     h.settle();
@@ -3733,7 +3733,7 @@ fn async_session_restore_installs_into_a_fresh_workspace() {
 
 #[test]
 fn a_zero_day_retention_sweeps_nothing() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.session_retention_days = Some(0);
     let before = h.fake_fs().ops();
 
@@ -3776,7 +3776,7 @@ fn restore_into_a_fresh_workspace(h: &mut stoat::test_harness::TestHarness, stat
 /// itself must send it to the server, or no LSP action answers in it.
 #[test]
 fn a_restored_session_opens_its_files_with_the_language_server() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (file, state_path) = save_a_session(&mut h);
     restore_into_a_fresh_workspace(&mut h, state_path);
 
@@ -3799,7 +3799,7 @@ fn a_restored_session_opens_its_files_with_the_language_server() {
 /// the restore must start the servers its buffers call for.
 #[test]
 fn a_restored_session_starts_the_servers_its_buffers_call_for() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.allow_host_swap();
     h.stoat.set_lsp_host(Arc::new(stoat::host::NoopLsp));
     let (_, state_path) = save_a_session(&mut h);
@@ -3821,7 +3821,7 @@ fn a_restored_session_starts_the_servers_its_buffers_call_for() {
 /// a tab parked at the save shows a live shell when the reader returns to it.
 #[test]
 fn a_restored_session_reopens_the_terminal_of_a_parked_tab() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let executor = h.stoat.executor.clone();
     {
         let ws = h.stoat.active_workspace_mut();
@@ -3853,7 +3853,7 @@ fn a_restored_session_reopens_the_terminal_of_a_parked_tab() {
 /// terminal pane a shell.
 #[test]
 fn a_restored_session_reopens_the_commits_list_of_a_parked_tab() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let state_path = save_a_session_with_a_parked_list(&mut h);
 
     restore_into_a_fresh_workspace(&mut h, state_path);
@@ -3876,7 +3876,7 @@ fn a_restored_session_reopens_the_commits_list_of_a_parked_tab() {
 /// pane a live list.
 #[test]
 fn a_session_restored_in_the_background_respawns_its_commits_list_on_the_switch() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let state_path = save_a_session_with_a_parked_list(&mut h);
     let target = restore_into_a_background_workspace(&mut h, state_path);
     let lists =
@@ -3899,7 +3899,7 @@ fn a_session_restored_in_the_background_respawns_its_commits_list_on_the_switch(
 #[test]
 fn a_restored_changes_view_pane_gets_a_live_state_on_either_restore_path() {
     let restored = |background: bool| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let state_path = save_a_session_with_a_parked_tab(&mut h, |h| {
             h.cover_with_diff_changes(false);
         });
@@ -3930,7 +3930,7 @@ fn a_restored_changes_view_pane_gets_a_live_state_on_either_restore_path() {
 /// slot, so its saved id differs from the id the restore gives it.
 #[test]
 fn a_restored_list_keeps_the_readers_place() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let shas: Vec<String> = (0..70).map(|i| format!("c{i:07}")).collect();
     let specs: Vec<_> = shas
         .iter()
@@ -4025,7 +4025,7 @@ fn restore_into_a_background_workspace(
 /// files to the server.
 #[test]
 fn a_session_restored_in_the_background_opens_its_files_on_the_switch() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (file, state_path) = save_a_session(&mut h);
     let target = restore_into_a_background_workspace(&mut h, state_path);
     let before = (
@@ -4053,7 +4053,7 @@ fn a_session_restored_in_the_background_opens_its_files_on_the_switch() {
 /// gives the pane a live one.
 #[test]
 fn a_session_restored_in_the_background_respawns_its_terminal_on_the_switch() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     {
         let ws = h.stoat.active_workspace_mut();
         let pane = ws.panes.focus();
@@ -4086,7 +4086,7 @@ fn a_session_restored_in_the_background_respawns_its_terminal_on_the_switch() {
 
 #[test]
 fn async_session_restore_drops_when_the_target_was_edited() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let file = h.write_file("restored.txt", "alpha\n");
     h.open_file(&file);
     h.settle();
@@ -4156,7 +4156,7 @@ fn a_target_under_the_saved_uid(
 /// next save writes a file of its own and the saved session survives.
 #[test]
 fn a_dropped_session_restore_forks_the_target_identity() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (target, uid, state_path) = a_target_under_the_saved_uid(&mut h);
     let other = h.write_file("other.txt", "live\n");
     h.open_file(&other);
@@ -4182,7 +4182,7 @@ fn a_dropped_session_restore_forks_the_target_identity() {
 #[test]
 fn an_unreadable_session_forks_only_a_target_under_its_uid() {
     let keeps_uid = |under_target_uid: bool| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let (target, uid, state_path) = a_target_under_the_saved_uid(&mut h);
         let path = match under_target_uid {
             true => state_path,
@@ -4221,7 +4221,7 @@ fn term_query_reply_writes_back_to_pty() {
 
 #[test]
 fn layout_fits_agent_emulator_and_pty_to_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     ws.panes.split(stoat::pane::Axis::Vertical);
     let focused = ws.panes.focus();
@@ -4250,7 +4250,7 @@ fn layout_fits_agent_emulator_and_pty_to_pane() {
 
 #[test]
 fn closing_term_pane_kills_pty_child() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     ws.panes.split(stoat::pane::Axis::Vertical);
     let focused = ws.panes.focus();
@@ -4274,7 +4274,7 @@ fn closing_term_pane_kills_pty_child() {
 
 #[test]
 fn closing_terminal_pane_kills_pty_child() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     ws.panes.split(stoat::pane::Axis::Vertical);
     let focused = ws.panes.focus();
@@ -4303,7 +4303,7 @@ fn insert_term_session(ws: &mut Workspace) -> TermId {
 
 #[test]
 fn terminal_pane_closes_when_shell_exits() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let editor_pane = ws.panes.focus();
     let term_pane = ws.panes.split(stoat::pane::Axis::Vertical);
@@ -4336,7 +4336,7 @@ fn terminal_pane_closes_when_shell_exits() {
 
 #[test]
 fn last_terminal_pane_restores_scratch_when_no_prev_view() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let only_pane = ws.panes.focus();
     let term_id = insert_term_session(ws);
@@ -4375,7 +4375,7 @@ fn last_terminal_pane_restores_scratch_when_no_prev_view() {
 
 #[test]
 fn last_terminal_pane_restores_previous_view_on_exit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = Arc::new(stoat::host::FakeTerminalSession::new());
     h.stoat.terminal_host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.allow_host_swap();
@@ -4415,7 +4415,7 @@ fn last_terminal_pane_restores_previous_view_on_exit() {
 
 #[test]
 fn last_terminal_pane_falls_back_to_scratch_when_prev_view_dangles() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let only_pane = ws.panes.focus();
     let View::Editor(stale) = ws.panes.pane(only_pane).view else {
@@ -4452,7 +4452,7 @@ fn last_terminal_pane_falls_back_to_scratch_when_prev_view_dangles() {
 
 #[test]
 fn terminal_exit_keeps_insert_mode_when_pane_not_focused() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let editor_pane = ws.panes.focus();
     let term_pane = ws.panes.split(stoat::pane::Axis::Vertical);
@@ -4476,7 +4476,7 @@ fn terminal_exit_keeps_insert_mode_when_pane_not_focused() {
 
 #[test]
 fn agent_pane_survives_shell_exit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let only_pane = ws.panes.focus();
     let term_id = insert_term_session(ws);
@@ -4523,7 +4523,7 @@ fn exit_behind_a_new_tab(
 /// there, and a last pane shows an editor rather than the dead session.
 #[test]
 fn a_parked_terminal_pane_retires_when_its_shell_exits() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term_id, pane) = exit_behind_a_new_tab(&mut h, View::Terminal);
 
     let ws = h.stoat.active_workspace();
@@ -4539,7 +4539,7 @@ fn a_parked_terminal_pane_retires_when_its_shell_exits() {
 /// active tab does.
 #[test]
 fn a_parked_terminal_pane_beside_another_closes_when_its_shell_exits() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let editor_pane = ws.panes.focus();
     let term_pane = ws.panes.split(stoat::pane::Axis::Vertical);
@@ -4562,7 +4562,7 @@ fn a_parked_terminal_pane_beside_another_closes_when_its_shell_exits() {
 /// parked tab as in the active one, and its badge shows that it exited.
 #[test]
 fn a_parked_agent_keeps_its_session_and_shows_the_exit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.active_workspace_mut().agent = Some(AgentStatus::new());
     let (term_id, _) = exit_behind_a_new_tab(&mut h, View::Agent);
 
@@ -4585,7 +4585,7 @@ fn a_parked_agent_keeps_its_session_and_shows_the_exit() {
 // the directory is a path nothing binds either way.
 #[test]
 fn agent_sockets_stay_unserved_without_the_production_flag() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .set_agent_socket_dir("/stoat-test-never-served".into());
     let uid = h.stoat.active_workspace().uid();
@@ -4604,7 +4604,7 @@ fn agent_sockets_stay_unserved_without_the_production_flag() {
 
 #[test]
 fn a_workspaces_agent_socket_is_served_once() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .set_agent_socket_dir("/stoat-test-never-served".into());
     h.stoat.set_serve_agent_sockets(true);
@@ -4627,7 +4627,7 @@ fn a_workspaces_agent_socket_is_served_once() {
 fn a_dock_held_agent_survives_shell_exit() {
     use stoat::pane::{DockPanel, DockSide, DockVisibility};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let term_id = insert_term_session(ws);
     ws.docks.insert(DockPanel {
@@ -4652,7 +4652,7 @@ fn a_dock_held_agent_survives_shell_exit() {
 
 #[test]
 fn a_terminal_hidden_behind_a_buffer_retires_on_exit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (pane, term_id) = {
         let ws = h.stoat.active_workspace_mut();
         let pane = ws.panes.focus();
@@ -4690,7 +4690,7 @@ fn a_terminal_hidden_behind_a_buffer_retires_on_exit() {
 /// feeds and retires its own session and repaints nothing.
 #[test]
 fn a_background_shell_lands_in_its_own_workspace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let launch = h.stoat.active_workspace;
     let second = h.create_workspace();
     let ids = [launch, second].map(|id| {
@@ -4747,7 +4747,7 @@ fn a_background_shell_lands_in_its_own_workspace() {
 /// background workspace finishes its own block and repaints nothing.
 #[test]
 fn a_background_run_lands_in_its_own_workspace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let launch = h.stoat.active_workspace;
     let second = h.create_workspace();
     let ids = [launch, second].map(|id| {
@@ -4793,7 +4793,7 @@ fn a_background_run_lands_in_its_own_workspace() {
 fn hidden_term_output_advances_state_without_a_repaint() {
     use stoat::pane::{DockPanel, DockSide, DockVisibility};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let term_id = insert_term_session(ws);
     // Only a hidden dock shows the term, so no visible surface has it.
@@ -4835,7 +4835,7 @@ fn hidden_term_output_advances_state_without_a_repaint() {
 
 #[test]
 fn visible_term_output_paces_a_repaint_to_the_tick() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let pane = ws.panes.focus();
     let term_id = insert_term_session(ws);
@@ -4869,7 +4869,7 @@ fn visible_term_output_paces_a_repaint_to_the_tick() {
 
 #[test]
 fn an_idle_frame_tick_repaints_nothing() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     assert_eq!(
         h.stoat.frame_tick(0.016),
         UpdateEffect::None,
@@ -4881,7 +4881,7 @@ fn an_idle_frame_tick_repaints_nothing() {
 /// included, so the wash clears. The tick after it repaints nothing.
 #[test]
 fn a_reload_flash_repaints_each_tick_until_it_clears() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .active_workspace_mut()
         .reload_flashes
@@ -4906,7 +4906,7 @@ fn a_reload_flash_repaints_each_tick_until_it_clears() {
 /// repaints nothing, and the timer stops.
 #[test]
 fn a_reveal_flash_repaints_each_tick_until_its_mark_clears() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     app::focused_editor_mut(&mut h.stoat)
         .expect("a focused editor")
         .reveal_flashes
@@ -4987,7 +4987,7 @@ fn compile_keymap(src: &str) -> Keymap {
 
 #[test]
 fn set_var_gates_a_binding() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.keymap = compile_keymap(
         r#"on key {
                 x -> SetVar(sidebar, on);
@@ -5012,7 +5012,7 @@ fn set_var_gates_a_binding() {
 
 #[test]
 fn set_var_collision_with_builtin_is_ignored() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.keymap = compile_keymap("on key { x -> SetVar(mode, hacked); }");
     h.stoat.hints_cache = None;
 
@@ -5023,7 +5023,7 @@ fn set_var_collision_with_builtin_is_ignored() {
 
 #[test]
 fn hints_cache_reuses_rows_across_unchanged_frames() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // The `?` toggle forces the hints box in normal mode, so the main arm
     // populates the cache.
     h.stoat.key_hints_visible = true;
@@ -5057,7 +5057,7 @@ fn the_git_chord_marks_its_toggles() {
     // The harness paints a stoatty frame, where the mark is a text run the
     // text snapshot does not show, so the glyph checks run on the fallback
     // frame.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = false;
     // Wide enough that the box's columns of eight keep every label whole.
     h.resize(200, 24);
@@ -5108,7 +5108,7 @@ fn the_git_chord_marks_its_toggles() {
 
 #[test]
 fn the_hints_box_of_a_terminal_lists_only_the_keys_it_takes_from_the_child() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     h.stoat.key_hints_visible = true;
     let mut buf = Buffer::empty(h.stoat.size());
@@ -5167,7 +5167,7 @@ fn shift_page_up_in_a_terminal_pane_walks_a_viewport_of_history() {
 
 #[test]
 fn select_mode_auto_shows_no_hints_box() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.keymap = compile_keymap(
         r#"on key {
                 Ctrl-? -> ToggleKeyHints();
@@ -5246,7 +5246,7 @@ fn cold_frame_scene(stoat: &mut Stoat) -> String {
 /// and after a cursor move, which re-encodes both.
 #[test]
 fn a_repaint_splices_the_scene_a_full_encode_writes() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = true;
 
     let root = PathBuf::from("/scene-memo");
@@ -5279,7 +5279,7 @@ fn a_repaint_splices_the_scene_a_full_encode_writes() {
 
 #[test]
 fn workspace_picker_binding_is_rebindable() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.keymap =
         compile_keymap("on key { modal == workspace_picker { Ctrl-x -> CancelPromptInput(); } }");
     h.stoat.hints_cache = None;
@@ -5301,7 +5301,7 @@ fn workspace_picker_binding_is_rebindable() {
 /// through to the insert-mode `SmartTab` and indenting the filter input.
 #[test]
 fn tab_completes_the_highlighted_workspace_into_the_filter() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.active_workspace_mut().name = "alpha".into();
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SwitchWorkspace);
@@ -5320,7 +5320,7 @@ fn tab_completes_the_highlighted_workspace_into_the_filter() {
 
 #[test]
 fn modal_over_a_target_keeps_the_target_mode() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.set_focused_mode("select".into());
     assert_eq!(h.stoat.focused_mode(), "select");
 
@@ -5341,7 +5341,7 @@ fn modal_over_a_target_keeps_the_target_mode() {
 
 #[test]
 fn editor_pane_modes_are_independent_across_focus() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_action("SplitRight()");
     h.stoat.set_focused_mode("insert".into());
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -5489,7 +5489,7 @@ fn ctrl_a_escape_returns_a_terminal_to_rest() {
 
 #[test]
 fn ctrl_a_ctrl_a_from_a_terminal_toggles_the_tab_and_back() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
 
@@ -5583,7 +5583,7 @@ fn ctrl_colon_and_ctrl_semicolon_in_a_terminal_open_the_palette_and_send_nothing
 
 #[test]
 fn a_terminal_opens_with_its_keys_on_the_child() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     assert_eq!(
@@ -5602,7 +5602,7 @@ fn a_terminal_opens_with_its_keys_on_the_child() {
 
 #[test]
 fn a_terminal_takes_keys_again_when_focus_returns() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_, term_pane) = split_editor_and_terminal(&mut h);
     assert_eq!(term_mode(&h.stoat, term_pane), "normal");
 
@@ -5650,7 +5650,7 @@ fn split_editor_and_terminal(h: &mut stoat::test_harness::TestHarness) -> (PaneI
 #[test]
 fn a_click_into_a_terminal_or_agent_pane_gives_it_the_keys() {
     for make_view in [View::Terminal, View::Agent] {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let (term_pane, term_id) = {
             let ws = h.stoat.active_workspace_mut();
             let editor_pane = ws.panes.focus();
@@ -5679,7 +5679,7 @@ fn a_click_into_a_terminal_or_agent_pane_gives_it_the_keys() {
 
 #[test]
 fn ctrl_a_ctrl_e_and_a_digit_pick_a_pane_from_a_terminal() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (editor_pane, term_pane) = split_editor_and_terminal(&mut h);
     h.type_action("FocusRight()");
 
@@ -5745,7 +5745,7 @@ fn mode_after_click_away(
 
 #[test]
 fn a_digit_pick_rests_the_editor_pane_it_left() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (left, right) = split_editor_pair(&mut h);
     h.stoat.update(Event::Key(ctrl('a')));
     h.stoat.update(Event::Key(ctrl('e')));
@@ -5771,7 +5771,7 @@ fn a_digit_pick_rests_the_editor_pane_it_left() {
 
 #[test]
 fn a_click_into_another_pane_rests_the_editor_picker() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (left, _) = split_editor_pair(&mut h);
     h.stoat.update(Event::Key(ctrl('a')));
     h.stoat.update(Event::Key(ctrl('e')));
@@ -5788,7 +5788,7 @@ fn a_click_into_another_pane_rests_the_editor_picker() {
 /// for focus to come back.
 #[test]
 fn insert_mode_survives_a_click_into_another_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_editor_pair(&mut h);
     h.stoat.update(Event::Key(key(KeyCode::Char('i'))));
     click(&mut h, 45, 5);
@@ -5800,7 +5800,7 @@ fn insert_mode_survives_a_click_into_another_pane() {
 /// come back.
 #[test]
 fn a_pinned_chord_survives_a_click_into_another_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_editor_pair(&mut h);
     for c in [' ', 'g', 'g'] {
         h.stoat.update(Event::Key(key(KeyCode::Char(c))));
@@ -5814,7 +5814,7 @@ fn a_pinned_chord_survives_a_click_into_another_pane() {
 /// their chords on a focus move the way an editor pane does.
 #[test]
 fn a_click_away_rests_a_run_commits_diff_changes_or_docked_view() {
-    let mut run = Stoat::test();
+    let mut run = stoat::test_harness::TestHarness::default();
     let (left, _) = split_editor_pair(&mut run);
     let run_editor = {
         let exec = run.stoat.executor.clone();
@@ -5826,7 +5826,7 @@ fn a_click_away_rests_a_run_commits_diff_changes_or_docked_view() {
         editor
     };
 
-    let mut commits = Stoat::test();
+    let mut commits = stoat::test_harness::TestHarness::default();
     let (left, _) = split_editor_pair(&mut commits);
     let list = {
         commits.fake_git().add_repo("/work");
@@ -5845,7 +5845,7 @@ fn a_click_away_rests_a_run_commits_diff_changes_or_docked_view() {
 
     // A changes view's mode is its focused excerpt's, so the left editor turns
     // into the one excerpt of a changes view over the pane.
-    let mut diff_changes = Stoat::test();
+    let mut diff_changes = stoat::test_harness::TestHarness::default();
     let (left, _) = split_editor_pair(&mut diff_changes);
     let excerpt_editor = {
         let ws = diff_changes.stoat.active_workspace_mut();
@@ -5877,7 +5877,7 @@ fn a_click_away_rests_a_run_commits_diff_changes_or_docked_view() {
         editor_id
     };
 
-    let mut dock = Stoat::test();
+    let mut dock = stoat::test_harness::TestHarness::default();
     split_editor_pair(&mut dock);
     let term = {
         let ws = dock.stoat.active_workspace_mut();
@@ -5906,7 +5906,7 @@ fn a_click_away_rests_a_run_commits_diff_changes_or_docked_view() {
 
 #[test]
 fn a_split_from_a_terminal_opens_a_fresh_shell() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     let source = h.stoat.active_workspace().panes.focus();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitDown);
@@ -5931,7 +5931,7 @@ fn a_split_from_a_terminal_opens_a_fresh_shell() {
 
 #[test]
 fn a_split_from_an_agent_opens_a_plain_shell() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     {
         let ws = h.stoat.active_workspace_mut();
         let focused = ws.panes.focus();
@@ -5953,7 +5953,7 @@ fn a_split_from_an_agent_opens_a_plain_shell() {
 
 #[test]
 fn ctrl_a_ctrl_v_from_a_terminal_splits_into_a_fresh_shell() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     let source = h.stoat.active_workspace().panes.focus();
 
@@ -5984,7 +5984,7 @@ fn ctrl_a_ctrl_v_from_a_terminal_splits_into_a_fresh_shell() {
 
 #[test]
 fn ctrl_a_h_from_a_terminal_focuses_the_editor_and_rests_the_terminal() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (editor_pane, term_pane) = split_editor_and_terminal(&mut h);
     h.type_action("FocusRight()");
 
@@ -6015,7 +6015,7 @@ fn ctrl_a_h_from_a_terminal_focuses_the_editor_and_rests_the_terminal() {
 
 #[test]
 fn ctrl_a_e_x_from_a_terminal_closes_its_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (editor_pane, _) = split_editor_and_terminal(&mut h);
     h.type_action("FocusRight()");
 
@@ -6037,7 +6037,7 @@ fn ctrl_a_e_x_from_a_terminal_closes_its_pane() {
 
 #[test]
 fn a_click_away_in_the_middle_of_a_chord_leaves_the_terminal_at_rest() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (editor_pane, term_pane) = {
         let ws = h.stoat.active_workspace_mut();
         let editor_pane = ws.panes.focus();
@@ -6074,7 +6074,7 @@ fn a_click_away_in_the_middle_of_a_chord_leaves_the_terminal_at_rest() {
 /// editor runs from normal mode, so it selects the pasted text.
 #[test]
 fn a_paste_after_a_click_ended_the_chord_selects_the_pasted_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("abcdef\n");
     {
         let ws = h.stoat.active_workspace_mut();
@@ -6123,7 +6123,7 @@ fn focused_terminal_pane(h: &mut stoat::test_harness::TestHarness, content: &[u8
 fn dragging_over_a_terminal_pane_selects_and_copies() {
     use crossterm::event::MouseButton;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = focused_terminal_pane(&mut h, b"hello world");
 
     h.stoat
@@ -6152,7 +6152,7 @@ fn dragging_over_a_terminal_pane_selects_and_copies() {
 
 #[test]
 fn a_multi_line_terminal_copy_reports_its_line_count() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = focused_terminal_pane(&mut h, b"ab\r\ncd\r\nef");
 
     h.stoat
@@ -6176,7 +6176,7 @@ fn a_multi_line_terminal_copy_reports_its_line_count() {
 
 #[test]
 fn a_single_click_on_a_terminal_pane_paints_no_cell() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = focused_terminal_pane(&mut h, b"hello world");
     let before = h.stoat.render();
 
@@ -6194,7 +6194,7 @@ fn a_single_click_on_a_terminal_pane_paints_no_cell() {
 /// run, so the cell shows whether the painter drew the cursor.
 #[test]
 fn a_terminal_drag_hides_the_child_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = focused_terminal_pane(&mut h, b"hello");
 
     h.stoat
@@ -6218,7 +6218,7 @@ fn a_terminal_drag_hides_the_child_cursor() {
 
 #[test]
 fn a_zero_width_terminal_selection_reads_no_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = focused_terminal_pane(&mut h, b"hello");
     let session = &mut h.stoat.active_workspace_mut().terms[term_id];
     session.term.start_selection(0, 0);
@@ -6233,7 +6233,7 @@ fn a_zero_width_terminal_selection_reads_no_text() {
 fn a_repeated_terminal_drag_on_the_settled_cell_costs_no_frame() {
     use crossterm::event::MouseButton;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = focused_terminal_pane(&mut h, b"hello world");
 
     h.stoat
@@ -6283,7 +6283,7 @@ fn a_pool_mouse_gesture_selects_the_terminal_cell_it_names() {
 /// raced a layout change, so the right pane takes no cell from it.
 #[test]
 fn a_pool_mouse_gesture_naming_another_pool_selects_nothing() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (left_pool, right_term) = {
         let ws = h.stoat.active_workspace_mut();
         let left = ws.panes.focus();
@@ -6353,7 +6353,7 @@ fn a_grid_report_in_a_pooled_terminal_selects_nothing() {
 /// as a pool of 40 rows by 120 columns, with that terminal's id and its pool's
 /// id.
 fn pooled_terminal_pane(content: &[u8]) -> (stoat::test_harness::TestHarness, TermId, u32) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = focused_terminal_pane(&mut h, content);
     h.stoat
         .active_workspace_mut()
@@ -6385,7 +6385,7 @@ fn pool_gesture(pool: u32, kind: MouseKind, grid: (u16, u16), cell: (u16, u16)) 
 /// px cell at a display scale of 1, over a block that printed `hello`, painted
 /// once so the pane holds its box.
 fn pixel_run_pane() -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
     h.stoat.cell_pixels = Some((9, 18));
     h.stoat.display_scale = Some(1.0);
@@ -6475,7 +6475,7 @@ fn a_run_pane_press_with_no_pixel_report_takes_the_middle_of_its_cell() {
 fn a_keystroke_clears_the_terminal_selection() {
     use crossterm::event::MouseButton;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = focused_terminal_pane(&mut h, b"hello world");
 
     h.stoat
@@ -6500,7 +6500,7 @@ fn a_keystroke_clears_the_terminal_selection() {
 /// that scrolled under it.
 #[test]
 fn a_terminal_drag_keeps_its_text_when_output_scrolls() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let lines: Vec<String> = (0..40).map(|i| format!("l{i}")).collect();
     let term_id = focused_terminal_pane(&mut h, lines.join("\r\n").as_bytes());
     let marked = {
@@ -6525,7 +6525,7 @@ fn a_terminal_drag_keeps_its_text_when_output_scrolls() {
 fn a_click_without_drag_leaves_no_terminal_selection() {
     use crossterm::event::MouseButton;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = focused_terminal_pane(&mut h, b"hello world");
 
     h.stoat
@@ -6571,7 +6571,7 @@ fn pool_sized(pool: u32, cols: u16, rows: u16) -> WindowIpc {
 /// terminal pane draws changes nothing, and neither does a grid with no cells.
 #[test]
 fn a_pool_sized_report_fits_the_terminal_to_the_reported_grid() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term_id, index, shell) = pooled_terminal(&mut h);
 
     let stray = h.stoat.handle_window_ipc(pool_sized(index + 100, 30, 6));
@@ -6608,7 +6608,7 @@ fn a_pool_sized_report_fits_the_terminal_to_the_reported_grid() {
 /// grid.
 #[test]
 fn a_pooled_terminal_pane_leaves_its_live_area_blank() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term_id, index, _) = pooled_terminal(&mut h);
     h.stoat.active_workspace_mut().terms[term_id]
         .term
@@ -6634,7 +6634,7 @@ fn a_pooled_terminal_pane_leaves_its_live_area_blank() {
 /// terminal cells under the pointer, which its `pool_mouse` reports name.
 #[test]
 fn a_drag_over_a_pooled_terminal_selects_the_reported_pool_cells() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term_id, index, _) = pooled_terminal(&mut h);
     let content = {
         let ws = h.stoat.active_workspace();
@@ -6666,7 +6666,7 @@ fn a_drag_over_a_pooled_terminal_selects_the_reported_pool_cells() {
 /// A closed terminal's reported grid goes with it.
 #[test]
 fn a_closed_terminal_drops_its_reported_grid() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term_id, index, _) = pooled_terminal(&mut h);
     h.stoat.handle_window_ipc(pool_sized(index, 30, 6));
 
@@ -6684,7 +6684,7 @@ fn a_closed_terminal_drops_its_reported_grid() {
 /// none of its own, so every terminal goes back to its pane's cells.
 #[test]
 fn a_replaced_terminal_drops_the_reported_pool_grids() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_, index, _) = pooled_terminal(&mut h);
     h.stoat.handle_window_ipc(pool_sized(index, 30, 6));
 
@@ -6703,7 +6703,7 @@ fn a_replaced_terminal_drops_the_reported_pool_grids() {
 fn a_wheel_over_a_terminal_pane_walks_its_history() {
     use crossterm::event::MouseButton;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let lines: Vec<String> = (0..200).map(|i| format!("l{i}")).collect();
     let term_id = focused_terminal_pane(&mut h, lines.join("\r\n").as_bytes());
     let rows = h.stoat.active_workspace().terms[term_id].term.rows();
@@ -6776,7 +6776,7 @@ fn a_wheel_on_the_alternate_screen_sends_arrow_keys() {
 
 #[test]
 fn palette_over_a_terminal_routes_typing_to_the_palette() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term, fake) = fake_term_session(24, 80);
     {
         let ws = h.stoat.active_workspace_mut();
@@ -6821,7 +6821,7 @@ fn palette_over_a_terminal_routes_typing_to_the_palette() {
 
 #[test]
 fn a_respawned_focused_terminal_takes_keys() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let pane = {
         let ws = h.stoat.active_workspace_mut();
         let pane = ws.panes.focus();
@@ -6970,7 +6970,7 @@ fn poisoned(area: Rect) -> Buffer {
 
 #[test]
 fn a_buffer_blanked_off_the_loop_paints_a_fresh_frame() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let blank = stoat::render::themed_blank(&h.stoat.theme);
     let blanked = Buffer::filled(h.stoat.size, blank.clone());
 
@@ -6981,7 +6981,7 @@ fn a_buffer_blanked_off_the_loop_paints_a_fresh_frame() {
 /// blanked to colors the frame no longer uses, so the paint fills it again.
 #[test]
 fn a_buffer_blanked_to_another_theme_is_filled_again() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut stale = stoat::render::themed_blank(&h.stoat.theme);
     stale.bg = Color::Blue;
     let area = h.stoat.size;
@@ -6996,7 +6996,7 @@ fn a_buffer_blanked_to_another_theme_is_filled_again() {
 /// size, so the paint fills it again although its blank still matches.
 #[test]
 fn a_buffer_blanked_at_another_size_is_filled_again() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let blank = stoat::render::themed_blank(&h.stoat.theme);
     let wider = Rect {
         width: h.stoat.size.width + 1,
@@ -7051,7 +7051,7 @@ fn frame_output(h: &mut stoat::test_harness::TestHarness) -> FrameOutput {
 /// minimap strip, and the undercurls were dropped.
 #[test]
 fn a_replayed_pane_paints_what_repainting_it_would() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
 
     h.type_keys("i");
@@ -7085,7 +7085,7 @@ fn a_replayed_pane_paints_what_repainting_it_would() {
 /// unfocused pane comes back dotted.
 #[test]
 fn a_replayed_pane_keeps_a_dotted_undercurl() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     publish_one_diagnostic(
         &mut h,
@@ -7146,7 +7146,7 @@ fn poison_hold(hold: &mut Hold) {
 /// with no copy, and paints what a fresh buffer paints.
 #[test]
 fn a_held_capture_replays_with_no_copy() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     let (buf, holds) = paint_held(&mut h);
     let held_before = h.stoat.pane_replays_held;
@@ -7162,7 +7162,7 @@ fn a_held_capture_replays_with_no_copy() {
 /// again, so the cells the hold put back never reach the frame.
 #[test]
 fn a_hold_of_an_older_capture_copies_the_cells() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     let (buf, mut holds) = paint_held(&mut h);
     for hold in &mut holds {
@@ -7202,7 +7202,7 @@ fn unfocused_terminal(h: &mut stoat::test_harness::TestHarness, content: &[u8]) 
 /// The pane is unfocused, so the faded rows compare too.
 #[test]
 fn a_replayed_terminal_pane_paints_what_repainting_it_would() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = unfocused_terminal(&mut h, b"$ ls\r\na  b\r\n$ ");
     h.stoat.active_workspace_mut().terms[term_id]
         .term
@@ -7230,7 +7230,7 @@ fn a_replayed_terminal_pane_paints_what_repainting_it_would() {
 /// replay keeps its capture and paints the rows damaged since it again.
 #[test]
 fn a_terminal_replay_paints_only_the_damaged_rows() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = focused_terminal_pane(&mut h, b"one\r\ntwo\r\nthree");
     h.stoat.pane_cache.clear();
     let _ = h.stoat.render();
@@ -7258,7 +7258,7 @@ fn a_terminal_replay_paints_only_the_damaged_rows() {
 /// replays it, so the focused editor alone paints.
 #[test]
 fn a_terminal_pane_paints_whole_after_a_scroll_a_selection_or_a_focus_move() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let term_id = unfocused_terminal(&mut h, &b"line\r\n".repeat(30));
     let paints = |h: &mut stoat::test_harness::TestHarness| {
         repaint_focused_pane(h);
@@ -7293,7 +7293,7 @@ fn a_terminal_pane_paints_whole_after_a_scroll_a_selection_or_a_focus_move() {
 /// with no frame between, so the pane's entry still holds that capture.
 #[test]
 fn a_moved_pane_leaves_no_held_cells() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (buf, mut holds) = paint_held(&mut h);
     holds.iter_mut().for_each(poison_hold);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
@@ -7307,7 +7307,7 @@ fn a_moved_pane_leaves_no_held_cells() {
 /// entry is still in the cache.
 #[test]
 fn a_closed_pane_leaves_no_held_cells() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     let (buf, mut holds) = paint_held(&mut h);
     holds.iter_mut().for_each(poison_hold);
@@ -7355,7 +7355,7 @@ fn a_closed_dimming_modal_leaves_no_trace_on_a_held_pane() {
 /// then close the finder and paint through the blank job. Returns the held
 /// replays that paint made, the frame it painted, and a fresh frame.
 fn close_finder_over_split(modal_dim: f64) -> (u64, Buffer, Buffer) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.ui_modal_dim = Some(modal_dim);
     split_pair(&mut h);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);
@@ -7372,7 +7372,7 @@ fn close_finder_over_split(modal_dim: f64) -> (u64, Buffer, Buffer) {
 /// A harness on a stoatty at `protocol`, with the shipped modal fade and
 /// overlay alpha.
 fn dimming_harness(protocol: u32) -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = protocol;
     h.stoat.settings.ui_modal_dim = Some(0.65);
     h.stoat.settings.ui_modal_scrim = Some(0.45);
@@ -7572,7 +7572,7 @@ fn a_glance_dims_nothing() {
 /// modal's box covers the pane rects.
 #[test]
 fn a_frame_lists_the_captures_it_shows_whole() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     let mut buf = Buffer::empty(h.stoat.size);
     let (holds, bare) = h.stoat.paint_into(&mut buf, None);
@@ -7589,7 +7589,7 @@ fn a_frame_lists_the_captures_it_shows_whole() {
 /// rect, rather than keep the last workspace's cells on screen.
 #[test]
 fn a_workspace_switch_lists_another_tick_at_the_same_rect() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let a = h.write_file("a.txt", "alpha\n");
     h.open_file(&a);
     let mut buf = Buffer::empty(h.stoat.size);
@@ -7613,7 +7613,7 @@ fn a_workspace_switch_lists_another_tick_at_the_same_rect() {
 /// shows the same rows that a repaint of that scroll paints.
 #[test]
 fn a_held_screen_row_leaves_no_capture_under_the_scroll_it_moved() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let text: String = (1..=60).map(|n| format!("{n}\n")).collect();
     let path = h.write_file("long.txt", &text);
     h.open_file(&path);
@@ -7677,7 +7677,7 @@ fn split_lanes(h: &stoat::test_harness::TestHarness) -> Vec<Vec<u8>> {
 /// content lane reads the same there, so this compares each lane by id.
 #[test]
 fn a_replayed_pane_keeps_its_content_lane_beside_the_status_lane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
 
     h.type_keys("i");
@@ -7711,7 +7711,7 @@ fn a_replayed_pane_keeps_its_content_lane_beside_the_status_lane() {
 /// over that pane's columns, and nothing else.
 #[test]
 fn the_status_lane_holds_the_status_rows_alone() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     diff_pair(&mut h);
     let _ = h.stoat.render();
 
@@ -7773,7 +7773,7 @@ fn the_status_lane_holds_the_status_rows_alone() {
 /// paint.
 #[test]
 fn a_focused_pane_replays_an_unchanged_frame() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     let _ = h.stoat.render();
 
@@ -7812,7 +7812,7 @@ fn a_focused_pane_repaints_when_an_input_it_reads_moves() {
     // Counted across the change too, since a typed key's capture paints the
     // frame the key leaves.
     for (change, apply) in changes {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         split_pair(&mut h);
         let _ = h.stoat.render();
 
@@ -7847,7 +7847,7 @@ fn a_status_row_change_replays_the_focused_pane_content() {
     // Counted across the change too, since a typed key's capture paints the
     // frame the key leaves.
     for (change, apply) in changes {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         split_pair(&mut h);
         let _ = h.stoat.render();
         let row_before = status_lane_bytes(&h);
@@ -7877,7 +7877,7 @@ fn a_status_row_change_replays_the_focused_pane_content() {
 /// glyph and matches a repaint.
 #[test]
 fn a_spinner_tick_replays_the_focused_pane_content() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = true;
     let server = h.install_lsp_server("rust", "rust-analyzer");
     let path = h.write_file("a.rs", "fn main() {}\n");
@@ -7923,7 +7923,7 @@ fn a_spinner_tick_replays_the_focused_pane_content() {
 /// tells the two frames apart.
 #[test]
 fn a_collapsed_selection_repaints_the_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     h.type_keys("w");
     let _ = h.stoat.render();
@@ -8446,7 +8446,7 @@ fn a_landing_in_a_scrolled_off_excerpt_earns_no_frame() {
 /// key still and ends the run.
 #[test]
 fn a_run_of_motion_frames_captures_the_focused_pane_once() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     let _ = h.stoat.render();
 
@@ -8486,7 +8486,7 @@ fn a_run_of_motion_frames_captures_the_focused_pane_once() {
 /// earlier frame captured repaints.
 #[test]
 fn a_key_that_comes_back_after_a_skipped_capture_repaints() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     let _ = h.stoat.render();
 
@@ -8509,7 +8509,7 @@ fn a_key_that_comes_back_after_a_skipped_capture_repaints() {
 /// rich gutter.
 #[test]
 fn a_scene_going_live_repaints_every_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     h.stoat.stoatty = false;
     let _ = h.stoat.render();
@@ -8530,7 +8530,7 @@ fn a_scene_going_live_repaints_every_pane() {
 /// old ones.
 #[test]
 fn panes_on_one_buffer_both_repaint_when_a_parse_lands() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = true;
     h.resize(120, 16);
     let path = h.write_file("a.rs", "fn main() {}\n");
@@ -8569,7 +8569,7 @@ fn panes_on_one_buffer_both_repaint_when_a_parse_lands() {
 /// `minimap` false turns the minimap off before the first frame, so no strip
 /// shows the buffer.
 fn typed_into_comment(keys: &str, minimap: bool) -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.minimap_override = Some(minimap);
     let text = format!("// alpha beta\n{}", "fn a() {}\n".repeat(60));
     let path = h.write_file("a.rs", &text);
@@ -8705,7 +8705,7 @@ fn published_on_parse_wake(h: &mut stoat::test_harness::TestHarness) -> bool {
 /// content of the panes above it replays, and the frame matches a repaint.
 #[test]
 fn a_badge_over_the_status_row_replays_the_content_above_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
     h.type_action("FocusLeft()");
     let _ = h.stoat.render();
@@ -8792,7 +8792,7 @@ fn diff_pair(h: &mut stoat::test_harness::TestHarness) {
 /// the same frame as a repaint.
 #[test]
 fn a_replayed_diff_pane_paints_what_repainting_it_would() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     diff_pair(&mut h);
 
     h.type_keys("i");
@@ -8826,7 +8826,7 @@ fn a_replayed_diff_pane_paints_what_repainting_it_would() {
 /// the unfocused diff pane for it. The pane replays while the dials hold.
 #[test]
 fn a_dial_turn_repaints_an_unfocused_diff_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     diff_pair(&mut h);
 
     let turns: [fn(&mut Stoat); 4] = [
@@ -8863,7 +8863,7 @@ fn a_dial_turn_repaints_an_unfocused_diff_pane() {
 /// diff pane replays its content and its row still names the new base.
 #[test]
 fn a_renamed_side_shows_over_a_focused_diff_pane_that_replays() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     diff_pair(&mut h);
     let diff = {
         let ws = h.stoat.active_workspace_mut();
@@ -9045,7 +9045,7 @@ fn typing_into_a_terminal_derives_a_keymap_lookup_only_for_a_key_that_types_noth
 /// that row alone, and the row paints on every frame anyway.
 #[test]
 fn a_background_tick_paints_no_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
 
     let before = h.stoat.pane_paints;
@@ -9116,7 +9116,7 @@ fn each_input_that_moves_reaches_the_key() {
     ];
 
     for (what, apply) in cases {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         split_pair(&mut h);
         let _ = h.stoat.render();
 
@@ -9160,7 +9160,7 @@ fn each_input_that_moves_reaches_the_key() {
 /// pane's cached paint, so one run repainted the screen once per file.
 #[test]
 fn a_publish_for_another_file_leaves_a_panes_key_alone() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
 
     let pane = {
@@ -9203,7 +9203,7 @@ fn a_publish_for_another_file_leaves_a_panes_key_alone() {
 /// pane's cells for the process.
 #[test]
 fn closing_a_split_drops_its_cached_paint() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
 
     let (workspace, unfocused) = {
@@ -9246,19 +9246,19 @@ fn closing_a_split_drops_its_cached_paint() {
 
 #[test]
 fn snapshot_initial_plain() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.assert_snapshot("initial_plain");
 }
 
 #[test]
 fn snapshot_initial_styled() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.assert_snapshot("initial");
 }
 
 #[test]
 fn snapshot_space_mode() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_keys("space");
     h.assert_snapshot("space_mode");
 }
@@ -9282,7 +9282,7 @@ fn focused_buffer_version(h: &stoat::test_harness::TestHarness) -> u64 {
 /// also what makes it one thing to undo.
 #[test]
 fn a_paste_lands_as_one_edit_every_cursor_shares() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "note.txt", b"a\nb\n");
     h.type_keys("C");
     let before = focused_buffer_version(&h);
@@ -9310,7 +9310,7 @@ fn a_paste_lands_as_one_edit_every_cursor_shares() {
 /// buffer on its way in.
 #[test]
 fn a_normal_mode_paste_inserts_rather_than_running_its_characters() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "note.txt", b"keep\n");
     assert_eq!(h.snapshot().mode, "normal");
 
@@ -9328,7 +9328,7 @@ fn a_normal_mode_paste_inserts_rather_than_running_its_characters() {
 /// there too rather than into the buffer behind it.
 #[test]
 fn a_paste_with_a_modal_open_lands_in_its_input() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "note.txt", b"keep\n");
     h.type_keys("space p");
     assert!(h.stoat.file_finder.is_some(), "the finder is open");
@@ -9353,7 +9353,7 @@ fn a_paste_with_a_modal_open_lands_in_its_input() {
 /// paste still arrives, with a space standing in for each break.
 #[test]
 fn a_multi_line_paste_into_a_modal_lands_on_one_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "note.txt", b"keep\n");
     h.type_keys("space p");
     assert!(h.stoat.file_finder.is_some(), "the finder is open");
@@ -9383,7 +9383,7 @@ fn a_multi_line_paste_into_a_modal_lands_on_one_row() {
 /// Enter key sends, so a pasted command line runs the way a typed one does.
 #[test]
 fn a_paste_into_a_terminal_reaches_the_child() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
 
     let effect = h.stoat.update(Event::Paste("echo hi\nls\r\n".to_string()));
@@ -9408,7 +9408,7 @@ fn a_paste_into_a_terminal_reaches_the_child() {
 /// would have the rest of itself run as keystrokes.
 #[test]
 fn a_bracketed_child_gets_a_guarded_paste() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     let term_id = h
         .stoat
@@ -9438,7 +9438,7 @@ fn a_bracketed_child_gets_a_guarded_paste() {
 /// underneath keeps the focus that would otherwise claim it.
 #[test]
 fn a_paste_over_a_terminal_still_lands_in_an_open_modal() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);
     assert!(h.stoat.file_finder.is_some(), "the finder is open");
@@ -9456,7 +9456,7 @@ fn a_paste_over_a_terminal_still_lands_in_an_open_modal() {
 
 #[test]
 fn enter_after_open_brace_auto_indents() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n}\n");
     h.type_keys("A");
     h.type_keys("enter");
@@ -9472,7 +9472,7 @@ fn enter_after_open_brace_auto_indents() {
 /// second row is what the buffer's detector votes on.
 #[test]
 fn enter_indents_a_space_buffer_by_its_own_unit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.json", b"{\n  \"a\": {\n  }\n}\n");
     h.type_keys("j");
     h.type_keys("A");
@@ -9488,7 +9488,7 @@ fn enter_indents_a_space_buffer_by_its_own_unit() {
 /// Opening a line below reads the same unit as Enter does.
 #[test]
 fn open_below_indents_a_space_buffer_by_its_own_unit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.json", b"{\n  \"a\": {\n  }\n}\n");
     h.type_keys("j");
     h.type_keys("o");
@@ -9506,7 +9506,7 @@ fn open_below_indents_a_space_buffer_by_its_own_unit() {
 #[test]
 fn open_above_indents_by_the_query_like_open_below() {
     let opened = |dir_key: &str, down: usize| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         open_indent_buffer(&mut h, "a.rs", b"fn a() {\n}\n");
         for _ in 0..down {
             h.type_keys("j");
@@ -9532,7 +9532,7 @@ fn open_above_indents_by_the_query_like_open_below() {
 /// point and the other query.
 #[test]
 fn shift_i_indents_a_space_buffer_by_its_own_unit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.json", b"{\n  \"a\": {\n\n  }\n}\n");
     h.type_keys("j");
     h.type_keys("j");
@@ -9543,7 +9543,7 @@ fn shift_i_indents_a_space_buffer_by_its_own_unit() {
 
 #[test]
 fn enter_plaintext_copies_leading_whitespace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "note.txt", b"\thello\n");
     h.type_keys("A");
     h.type_keys("enter");
@@ -9553,7 +9553,7 @@ fn enter_plaintext_copies_leading_whitespace() {
 
 #[test]
 fn enter_indents_each_cursor_by_its_own_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "note.txt", b"\tfoo\nbar\n");
     h.type_keys("C");
     h.type_keys("A");
@@ -9564,7 +9564,7 @@ fn enter_indents_each_cursor_by_its_own_line() {
 
 #[test]
 fn each_cursor_lands_after_its_own_continuation() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "note.txt", b"\tfoo\nbar\n");
     h.type_keys("C");
     h.type_keys("A");
@@ -9578,7 +9578,7 @@ fn each_cursor_lands_after_its_own_continuation() {
 
 #[test]
 fn enter_continues_a_comment_only_on_the_comment_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"let a = 1;\n// note\n");
     h.type_keys("C");
     h.type_keys("A");
@@ -9717,7 +9717,7 @@ fn hover_sel_popup(lines: &[&str], scroll_half_pages: usize) -> stoat::render::h
 
 #[test]
 fn hover_drag_copies_and_leaves_the_editor_untouched() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "buffer text\n");
     h.stoat.pending_hover = Some(hover_sel_popup(&["hello world", "second line"], 0));
 
@@ -9749,7 +9749,7 @@ fn hover_drag_copies_and_leaves_the_editor_untouched() {
 #[test]
 fn a_press_outside_the_hover_closes_it_and_still_lands() {
     for button in [MouseButton::Left, MouseButton::Middle] {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let _ = open_scratch_file(&mut h, "buffer text\nsecond line\n");
         h.stoat.pending_hover = Some(hover_sel_popup(&["hello world"], 0));
 
@@ -9775,7 +9775,7 @@ fn unplaceable_hover_popup_stops_consuming_mouse_input() {
     use ratatui::style::Style;
     use stoat::render::hover::HoverPopup;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "alpha beta gamma\n");
     let editor_id = h.stoat.focused_editor_ids().expect("focused editor").0;
     h.stoat.pending_hover = Some(HoverPopup::new(
@@ -9815,7 +9815,7 @@ fn unplaceable_hover_popup_stops_consuming_mouse_input() {
 
 #[test]
 fn hover_drag_outside_the_rect_clamps_into_the_popup() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "x\n");
     h.stoat.pending_hover = Some(hover_sel_popup(&["hello world"], 0));
 
@@ -9838,7 +9838,7 @@ fn hover_drag_outside_the_rect_clamps_into_the_popup() {
 
 #[test]
 fn hover_selection_maps_through_the_scroll_offset() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "x\n");
     let lines: Vec<String> = (0..20).map(|i| format!("line {i}")).collect();
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
@@ -9913,7 +9913,7 @@ fn hover_grid_highlight_paints_the_selection_bg() {
 fn hover_y_yanks_the_live_selection() {
     use stoat::{register::Register, render::hover::HoverSelection};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "x\n");
     h.stoat.pending_hover = Some(hover_sel_popup(&["hello world"], 0));
     if let Some(popup) = h.stoat.pending_hover.as_mut() {
@@ -9946,7 +9946,7 @@ fn hover_y_yanks_the_live_selection() {
 fn hover_y_does_not_reuse_a_spent_register() {
     use stoat::{register::Register, render::hover::HoverSelection};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "x\n");
     h.stoat.selected_register = Some(Register::Named('a'));
     action_handlers::dispatch(&mut h.stoat, &stoat_action::FlipSelections);
@@ -9975,7 +9975,7 @@ fn hover_y_does_not_reuse_a_spent_register() {
 
 #[test]
 fn hover_y_without_a_selection_closes_the_popup() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "x\n");
     h.stoat.pending_hover = Some(hover_sel_popup(&["hello world"], 0));
 
@@ -9989,7 +9989,7 @@ fn hover_y_without_a_selection_closes_the_popup() {
 
 #[test]
 fn hover_drag_under_stoatty_maps_through_the_apc_scale() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     let _ = open_scratch_file(&mut h, "x\n");
@@ -10014,7 +10014,7 @@ fn hover_drag_under_stoatty_maps_through_the_apc_scale() {
 
 #[test]
 fn space_a_z_widens_and_restores_the_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let full_width = {
         let panes = &h.stoat.active_workspace().panes;
         panes.pane(panes.focus()).area.width
@@ -10047,7 +10047,7 @@ fn space_a_z_widens_and_restores_the_focused_pane() {
 
 #[test]
 fn space_a_z_reports_when_the_layout_blocks_widen() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.type_keys("space a s");
     h.type_keys("space a v");
     h.type_keys("space a k");
@@ -10062,7 +10062,7 @@ fn space_a_z_reports_when_the_layout_blocks_widen() {
 
 #[test]
 fn detached_focus_parks_no_primary_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.window_ipc_connected = true;
 
     let path = PathBuf::from("/w/a.txt");
@@ -10112,7 +10112,7 @@ fn window_region() -> PoolRegionCommand {
 /// out shows the user a stale pane until something else happens to move.
 #[test]
 fn a_terminal_pane_versions_on_everything_its_render_reads() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (term, _) = fake_term_session(24, 80);
     let term_id = h.stoat.active_workspace_mut().terms.insert(term);
 
@@ -10186,7 +10186,7 @@ fn a_terminal_pane_versions_on_everything_its_render_reads() {
 /// terms as the terminal sibling above.
 #[test]
 fn a_run_pane_versions_on_everything_its_render_reads() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let exec = h.stoat.executor.clone();
     let run_id = {
         let ws = h.stoat.active_workspace_mut();
@@ -10281,7 +10281,7 @@ fn a_run_pane_versions_on_everything_its_render_reads() {
 /// `None` as "paint it and hash what came out" rather than "unchanged".
 #[test]
 fn an_untracked_view_kind_reports_no_input_version() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     assert_eq!(
         window_content_version(
             &View::Label("scratch".into()),
@@ -10295,7 +10295,7 @@ fn an_untracked_view_kind_reports_no_input_version() {
 }
 
 fn stoat_with_detached_editor(lines: usize) -> (stoat::test_harness::TestHarness, PaneId, u32) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.window_ipc_connected = true;
     let root = PathBuf::from("/aux-mouse");
     let path = root.join("a.txt");
@@ -10395,7 +10395,7 @@ fn aux_wheel_scrolls_the_bound_editor() {
 fn a_wheel_glide_requests_inlay_hints_once_at_the_settle() {
     use lsp_types::{OneOf, ServerCapabilities};
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_lsp().set_capabilities(ServerCapabilities {
         inlay_hint_provider: Some(OneOf::Left(true)),
         ..Default::default()
@@ -10459,7 +10459,7 @@ fn a_wheel_glide_requests_inlay_hints_once_at_the_settle() {
 fn frame_tick_repaints_the_spinner_only_when_the_phase_advances() {
     use lsp_types::{NumberOrString, WorkDoneProgress, WorkDoneProgressBegin};
     use stoat::host::LspNotification;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_lsp().push_notification(LspNotification::Progress {
         token: NumberOrString::Number(1),
         value: WorkDoneProgress::Begin(WorkDoneProgressBegin {
@@ -10490,7 +10490,7 @@ fn frame_tick_repaints_the_spinner_only_when_the_phase_advances() {
 fn snapshot_lsp_progress_indexing() {
     use lsp_types::{NumberOrString, WorkDoneProgress, WorkDoneProgressBegin};
     use stoat::{action_handlers::dispatch, host::LspNotification};
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_lsp().push_notification(LspNotification::Progress {
         token: NumberOrString::Number(1),
         value: WorkDoneProgress::Begin(WorkDoneProgressBegin {
@@ -10508,7 +10508,7 @@ fn snapshot_lsp_progress_indexing() {
 #[test]
 fn error_show_message_wraps_into_a_popout_above_the_bar() {
     use lsp_types::MessageType;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let msg = "rust-analyzer failed to load the workspace: Cargo.toml is malformed and could not be parsed, so diagnostics are unavailable";
     h.stoat.lsp_message = Some((MessageType::ERROR, msg.to_string()));
 
@@ -10537,7 +10537,7 @@ fn error_show_message_wraps_into_a_popout_above_the_bar() {
 #[test]
 fn warning_show_message_still_paints_in_the_bar() {
     use lsp_types::MessageType;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.lsp_message = Some((MessageType::WARNING, "cargo check is slow".to_string()));
 
     let buf = h.render_composited();
@@ -10556,7 +10556,7 @@ fn warning_show_message_still_paints_in_the_bar() {
 fn snapshot_lsp_show_message_error() {
     use lsp_types::MessageType;
     use stoat::host::LspNotification;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_lsp()
         .push_notification(LspNotification::ShowMessage {
             typ: MessageType::ERROR,
@@ -11187,7 +11187,7 @@ fn unknown_env_theme_keeps_the_embedded_default() {
 fn lsp_message_clears_on_key() {
     use lsp_types::MessageType;
     use stoat::host::LspNotification;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_lsp()
         .push_notification(LspNotification::ShowMessage {
             typ: MessageType::INFO,
@@ -11282,7 +11282,7 @@ fn a_notification_expires_as_a_status_message_does() {
 
 #[test]
 fn the_status_message_shows_only_on_the_focused_pane_bar() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history("/repo", &[("c1", "first", &[("a.rs", "fn a() {}\n")])]);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     let right = h.stoat.active_workspace().panes.focus();
@@ -11373,7 +11373,7 @@ fn a_count_with_no_room_stays_off_an_overlay_bar() {
 /// The bar paints through the cell fallback, the path that started an uncut
 /// segment left of its bar.
 fn commits_in_the_right_half() -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = false;
     h.seed_linear_history("/repo", &[("c1", "first", &[("a.rs", "fn a() {}\n")])]);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
@@ -11464,7 +11464,7 @@ fn diagnostics_notification_updates_store() {
     use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range, Uri};
     use std::{path::PathBuf, str::FromStr};
     use stoat::host::LspNotification;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = PathBuf::from("/ws/a.rs");
     let uri = Uri::from_str(&format!("file://{}", path.display())).unwrap();
     let diag = Diagnostic {
@@ -11492,7 +11492,7 @@ fn diagnostics_notification_updates_store() {
 
 #[test]
 fn drain_pending_applies_every_queued_event() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     for size in [(80u16, 24u16), (100, 30), (120, 40)] {
         tx.send(Event::Resize(size.0, size.1)).unwrap();
@@ -11515,7 +11515,7 @@ fn drain_pending_applies_every_queued_event() {
 /// pointer motion alone produces hundreds of events a second.
 #[test]
 fn a_backlog_past_any_bound_queues_without_waiting() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
 
     // Well past the 64 the channel used to hold, and past any bound that
@@ -11591,7 +11591,7 @@ fn run_pane_abbreviates_cwd_under_home() {
 
 #[test]
 fn open_run_lands_in_insert_mode() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_run();
     assert_eq!(
         h.stoat.focused_mode(),
@@ -11602,7 +11602,7 @@ fn open_run_lands_in_insert_mode() {
 
 #[test]
 fn run_pane_enter_binds_run_submit_through_keymap() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_run();
     let state = StoatKeymapState::from_stoat(&h.stoat);
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
@@ -11619,7 +11619,7 @@ fn run_pane_enter_binds_run_submit_through_keymap() {
 
 #[test]
 fn editor_enter_is_unbound_so_it_inserts() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.set_focused_mode("insert".into());
     let state = StoatKeymapState::from_stoat(&h.stoat);
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
@@ -11633,7 +11633,7 @@ fn editor_enter_is_unbound_so_it_inserts() {
 /// cascade falls through to the quit that ends the session.
 #[test]
 fn ctrl_c_closes_code_search_rather_than_quitting() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
     assert!(h.stoat.code_search.is_some(), "the modal opened");
 
@@ -11650,7 +11650,7 @@ fn ctrl_c_closes_code_search_rather_than_quitting() {
 /// editor otherwise stays in the workspace for the rest of the session.
 #[test]
 fn ctrl_c_disposes_the_workspace_pickers_input() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let before = h.stoat.active_workspace().editors.len();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SwitchWorkspace);
     assert!(h.stoat.workspace_picker.is_some(), "the picker opened");
@@ -11677,7 +11677,7 @@ fn ctrl_c_cancels_a_rename_rather_than_quitting() {
     use lsp_types::{Position, Uri};
     use std::str::FromStr;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let before = h.stoat.active_workspace().editors.len();
     let executor = h.stoat.executor.clone();
     let input = InputView::create(
@@ -11713,7 +11713,7 @@ fn ctrl_c_cancels_a_rename_rather_than_quitting() {
 
 #[test]
 fn ctrl_c_cancels_the_search_input_rather_than_quitting() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenSearchInput);
     assert!(h.stoat.search_input.is_some(), "the input opened");
 
@@ -11734,7 +11734,7 @@ fn ctrl_c_cancels_the_search_input_rather_than_quitting() {
 /// here.
 #[test]
 fn ctrl_c_with_no_modal_open_still_quits() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     {
         let ws = h.stoat.active_workspace_mut();
         let focused = ws.panes.focus();
@@ -11757,7 +11757,7 @@ fn resolves(h: &stoat::test_harness::TestHarness, key: &KeyEvent) -> bool {
 fn normal_mode_bindings_stop_at_the_location_picker() {
     use stoat::location_picker::LocationEntry;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert!(
         resolves(&h, &key(KeyCode::Char(' '))),
@@ -11800,7 +11800,7 @@ fn normal_mode_bindings_stop_at_the_location_picker() {
 
 #[test]
 fn space_chord_never_starts_over_the_quit_confirm() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.quit_all_confirm = Some(QuitAllConfirm::new(&[], Path::new("/")));
 
     assert!(
@@ -11819,7 +11819,7 @@ fn space_chord_never_starts_over_the_quit_confirm() {
 /// source order.
 #[test]
 fn a_view_block_still_outranks_the_guarded_normal_block() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history("/repo", &[("c1", "first", &[("a.rs", "fn a() {}\n")])]);
     h.open_commits("/repo");
 
@@ -11838,7 +11838,7 @@ fn a_view_block_still_outranks_the_guarded_normal_block() {
 
 #[test]
 fn run_pane_ctrl_c_interrupts_instead_of_quitting() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_run();
 
     let state = StoatKeymapState::from_stoat(&h.stoat);
@@ -11870,7 +11870,7 @@ fn run_pane_ctrl_c_interrupts_instead_of_quitting() {
 /// arises.
 #[test]
 fn a_run_pane_in_normal_mode_still_interrupts_on_ctrl_c() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_run();
     h.stoat
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -11896,7 +11896,7 @@ fn a_run_pane_in_normal_mode_still_interrupts_on_ctrl_c() {
 /// editing.
 #[test]
 fn ctrl_c_in_an_editor_does_not_quit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "let x = 1;\n");
 
     let effect = h
@@ -11910,7 +11910,7 @@ fn ctrl_c_in_an_editor_does_not_quit() {
 
 #[test]
 fn run_enter_submits_from_insert_and_normal() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.open_run();
 
     h.type_text("ls");
@@ -11938,7 +11938,7 @@ fn run_enter_submits_from_insert_and_normal() {
 
 #[test]
 fn run_up_recalls_history() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let run_id = h.open_run();
 
     h.type_text("ls");
@@ -11956,7 +11956,7 @@ fn run_up_recalls_history() {
 
 #[test]
 fn run_wheel_scrolls_output_and_clamps() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // 15 output rows in a 10-row pane (9 visible): output_line_total is 16
     // (prompt + 15 rows), so the top is reachable at offset 16 - 9 = 7.
     let output: Vec<u8> = (0..15)
@@ -11990,7 +11990,7 @@ fn run_wheel_scrolls_output_and_clamps() {
 
 #[test]
 fn run_submit_resets_scroll_offset() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let output: Vec<u8> = (0..15)
         .flat_map(|i| format!("line{i}\n").into_bytes())
         .collect();
@@ -12036,7 +12036,7 @@ fn run_submit_resets_scroll_offset() {
 /// next submit passes the cap by the new block's own row.
 #[test]
 fn a_run_pane_keeps_one_scrollback_across_its_blocks() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let run_id = h.open_run();
     let lines = |count: usize| "x\r\n".repeat(count).into_bytes();
     let commands = |stoat: &Stoat| -> Vec<String> {
@@ -12121,7 +12121,7 @@ fn set_focused_cursor_row(stoat: &mut Stoat, row: u32) {
 
 #[test]
 fn opening_diff_view_lands_on_the_nearest_change() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_two_change_diff(&mut h);
 
     h.stoat.toggle_diff_view();
@@ -12145,7 +12145,7 @@ fn opening_diff_view_lands_on_the_nearest_change() {
 
 #[test]
 fn opening_diff_view_keeps_a_cursor_that_sits_on_a_change() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_two_change_diff(&mut h);
     set_focused_cursor_row(&mut h.stoat, 5);
     let jumps = |stoat: &Stoat| {
@@ -12172,7 +12172,7 @@ fn open_scratch_with_diff(h: &mut stoat::test_harness::TestHarness) {
 
 #[test]
 fn opening_diff_view_widens_the_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_with_diff(&mut h);
     h.type_keys("space a s");
 
@@ -12225,7 +12225,7 @@ fn opening_diff_view_widens_the_focused_pane() {
 
 #[test]
 fn opening_diff_view_leaves_an_unwidenable_layout_put() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_with_diff(&mut h);
     h.type_keys("space a s");
     h.type_keys("space a v");
@@ -12252,7 +12252,7 @@ fn opening_diff_view_leaves_an_unwidenable_layout_put() {
 
 #[test]
 fn focusing_away_from_an_open_diff_unwidens_and_keeps_the_diff() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_with_diff(&mut h);
     h.type_keys("space a s");
 
@@ -12291,7 +12291,7 @@ fn focusing_away_from_an_open_diff_unwidens_and_keeps_the_diff() {
 
 #[test]
 fn opening_diff_view_scrolls_a_far_first_hunk_into_the_viewport() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let base: String = (0..30).map(|i| format!("line {i:02}\n")).collect();
     let text: String = (0..30)
         .map(|i| {
@@ -12347,7 +12347,7 @@ fn opening_diff_view_scrolls_a_far_first_hunk_into_the_viewport() {
 
 #[test]
 fn stoat_review_opens_the_first_changed_file_on_its_first_hunk() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let workdir = PathBuf::from("/repo");
     h.stage_review_scenario(&workdir, &[("changed.rs", "a\nb\nc\n", "a\nX\nc\n")]);
     h.stoat.set_diff_warm_auto(true);
@@ -12386,7 +12386,7 @@ fn stoat_review_opens_the_first_changed_file_on_its_first_hunk() {
 
 #[test]
 fn diff_from_an_unchanged_file_crosses_into_the_first_changed_file() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let workdir = PathBuf::from("/repo");
     h.stage_review_scenario(&workdir, &[("changed.rs", "a\nb\nc\n", "a\nX\nc\n")]);
     // plain.rs is tracked but unchanged. Its HEAD content and working-tree
@@ -12442,7 +12442,7 @@ fn diff_from_an_unchanged_file_crosses_into_the_first_changed_file() {
 
 #[test]
 fn a_change_walk_press_before_the_hunks_land_replays_on_them() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stage_review_scenario(
         "/repo",
         &[
@@ -12477,7 +12477,7 @@ fn a_change_walk_press_before_the_hunks_land_replays_on_them() {
 
 #[test]
 fn stoat_review_with_no_changes_stays_on_the_scratch() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let workdir = PathBuf::from("/repo");
     h.stage_review_scenario(&workdir, &[]);
     h.stoat.set_diff_warm_auto(true);
@@ -12501,7 +12501,7 @@ fn stoat_review_with_no_changes_stays_on_the_scratch() {
 
 #[test]
 fn a_git_write_stales_open_diffs_with_no_precompute() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stage_review_scenario("/repo", &[("a.txt", "a\nb\n", "a\nc\n")]);
     h.stoat.set_diff_warm_auto(true);
     h.open_file(Path::new("/repo/a.txt"));
@@ -12530,7 +12530,7 @@ fn a_git_write_stales_open_diffs_with_no_precompute() {
 
 #[test]
 fn minimap_click_scrolls_to_the_proportional_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let editor_id = open_with_minimap_strip(&mut h);
 
     // Strip cell row 5 of a fits-file (60 <= 10*6) points at line 5*6+3 = 33,
@@ -12561,7 +12561,7 @@ fn minimap_click_scrolls_to_the_proportional_line() {
 /// the press centers row 30 or row 31.
 #[test]
 fn minimap_click_reads_the_declared_rest() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
     let body: String = (0..200)
         .map(|i| format!("line {i}"))
@@ -12604,7 +12604,7 @@ fn minimap_click_reads_the_declared_rest() {
 /// band 172..176 centers on line 174, scrolled to 164 in a 20-row viewport.
 #[test]
 fn a_click_on_a_band_row_centers_its_middle_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
     let body: String = (0..400)
         .map(|i| format!("line {i}"))
@@ -12643,7 +12643,7 @@ fn a_click_on_a_band_row_centers_its_middle_line() {
 /// scrolled to 1,464 in a 20-row viewport.
 #[test]
 fn a_rail_press_scrubs_to_its_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
     let body: String = (0..6_000)
         .map(|i| format!("line {i}"))
@@ -12685,7 +12685,7 @@ fn a_rail_press_scrubs_to_its_line() {
 /// file from the block the pointer was over.
 #[test]
 fn minimap_click_targets_the_clicked_buffer_line_when_wrapped() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
     let body: String = (0..60)
         .map(|_| "w".repeat(100))
@@ -12724,7 +12724,7 @@ fn minimap_click_targets_the_clicked_buffer_line_when_wrapped() {
 
 #[test]
 fn minimap_leaves_text_clicks_to_the_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .active_workspace_mut()
         .panes
@@ -12754,7 +12754,7 @@ fn minimap_leaves_text_clicks_to_the_cursor() {
 
 #[test]
 fn minimap_drag_scrolls_monotonically() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let editor_id = open_with_minimap_strip(&mut h);
 
     let mut rows = Vec::new();
@@ -12784,7 +12784,7 @@ fn minimap_drag_scrolls_monotonically() {
 fn single_band_click_scrubs_the_focused_editor_not_the_pane_under_it() {
     use stoat_config::MinimapMode;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
@@ -12880,7 +12880,7 @@ fn islands_inset_the_pane_layout_one_column_from_each_edge() {
         Arc::new(stoat::theme::Theme::from_config(&config, "default_dark").expect("theme loads"))
     };
     let layout = |stoatty: bool, protocol: u32, theme: Option<&Arc<stoat::theme::Theme>>| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty = stoatty;
         h.stoat.stoatty_protocol = protocol;
         if let Some(theme) = theme {
@@ -12909,7 +12909,7 @@ fn islands_inset_the_pane_layout_one_column_from_each_edge() {
 #[test]
 fn a_blame_walk_takes_the_banner_rows_above_the_panes() {
     let tops = |protocol: u32| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         let blame = || ReviewWalk::blame_checkout("c1", ReturnRef::Branch("main".into()), None);
         let commits = ReviewWalk {
@@ -12937,7 +12937,7 @@ fn a_blame_walk_takes_the_banner_rows_above_the_panes() {
 /// tree does, and still stops above the status row.
 #[test]
 fn the_single_band_starts_under_the_checkout_banner() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
     h.resize(200, 24);
     let file = h.write_file("a.txt", "a\n");
@@ -12958,7 +12958,7 @@ fn the_single_band_starts_under_the_checkout_banner() {
 
 #[test]
 fn divider_drag_resizes_the_split() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let left = ws.panes.focus();
     let right = ws.panes.split(stoat::pane::Axis::Vertical);
@@ -13322,7 +13322,7 @@ fn a_press_over_code_search_never_reaches_the_buffer() {
 
 #[test]
 fn mouse_down_anchors_run_pane_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let run_id = open_run_with_output(&mut h, b"hello\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 4, 8));
@@ -13344,7 +13344,7 @@ fn mouse_down_anchors_run_pane_selection() {
 
 #[test]
 fn mouse_drag_updates_run_pane_selection_head() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // Two real output rows so the row-1 drag target lands inside the grid
     // (the trailing blank row after the final newline is not rendered).
     let run_id = open_run_with_output(&mut h, b"hello\nworld\n");
@@ -13370,7 +13370,7 @@ fn mouse_drag_updates_run_pane_selection_head() {
 
 #[test]
 fn a_plain_click_release_clears_the_run_pane_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let run_id = open_run_with_output(&mut h, b"hello\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 5, 8));
@@ -13393,7 +13393,7 @@ fn a_plain_click_release_clears_the_run_pane_selection() {
 
 #[test]
 fn a_run_pane_drag_copies_and_drops_its_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let run_id = open_run_with_output(&mut h, b"hello\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 8));
@@ -13430,7 +13430,7 @@ fn a_run_pane_drag_copies_and_drops_its_selection() {
 
 #[test]
 fn mouse_down_outside_active_block_does_not_select() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let run_id = open_run_with_output(&mut h, b"hello\n");
     for (col, row) in [(4u16, 0u16), (4, 7), (4, 9), (1, 8), (52, 8)] {
         h.stoat.update(mouse_event(
@@ -13454,7 +13454,7 @@ fn mouse_down_outside_active_block_does_not_select() {
 
 #[test]
 fn mouse_drag_without_prior_down_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let run_id = open_run_with_output(&mut h, b"hello\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Drag(MouseButton::Left), 4, 8));
@@ -13470,7 +13470,7 @@ fn mouse_drag_without_prior_down_is_noop() {
 
 #[test]
 fn mouse_on_view_without_handler_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let pane_id = h.stoat.active_workspace().panes.focus();
     let pane = h.stoat.active_workspace_mut().panes.pane_mut(pane_id);
     pane.view = View::Label("dummy".into());
@@ -13483,7 +13483,7 @@ fn mouse_on_view_without_handler_is_noop() {
 
 #[test]
 fn mouse_up_after_drag_writes_selection_to_clipboard() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_run_with_output(&mut h, b"hello\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 3, 8));
@@ -13496,7 +13496,7 @@ fn mouse_up_after_drag_writes_selection_to_clipboard() {
 
 #[test]
 fn mouse_up_without_drag_skips_clipboard() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_run_with_output(&mut h, b"hello\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 4, 8));
@@ -13507,7 +13507,7 @@ fn mouse_up_without_drag_skips_clipboard() {
 
 #[test]
 fn mouse_up_with_no_selection_skips_clipboard() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_run_with_output(&mut h, b"hello\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Up(MouseButton::Left), 4, 8));
@@ -13516,7 +13516,7 @@ fn mouse_up_with_no_selection_skips_clipboard() {
 
 #[test]
 fn mouse_up_multi_row_drag_writes_joined_lines() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_run_with_output(&mut h, b"foo\nbar\n");
     h.stoat
         .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 3, 7));
@@ -13538,7 +13538,7 @@ fn drag_select_ell_in_hello(h: &mut stoat::test_harness::TestHarness) {
 
 #[test]
 fn osc52_emit_fires_in_ssh_without_mux() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_env().set("SSH_CONNECTION", "1.2.3.4 22 5.6.7.8 22");
     let _ = open_run_with_output(&mut h, b"hello\n");
     drag_select_ell_in_hello(&mut h);
@@ -13548,7 +13548,7 @@ fn osc52_emit_fires_in_ssh_without_mux() {
 
 #[test]
 fn osc52_emit_skipped_inside_tmux() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_env().set("SSH_CONNECTION", "1.2.3.4 22 5.6.7.8 22");
     h.fake_env().set("TMUX", "/tmp/tmux-1000/default,1234,0");
     let _ = open_run_with_output(&mut h, b"hello\n");
@@ -13559,7 +13559,7 @@ fn osc52_emit_skipped_inside_tmux() {
 
 #[test]
 fn osc52_emit_skipped_inside_zellij() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_env().set("SSH_TTY", "/dev/pts/0");
     h.fake_env().set("ZELLIJ", "0");
     let _ = open_run_with_output(&mut h, b"hello\n");
@@ -13570,7 +13570,7 @@ fn osc52_emit_skipped_inside_zellij() {
 
 #[test]
 fn osc52_emit_skipped_locally() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_run_with_output(&mut h, b"hello\n");
     drag_select_ell_in_hello(&mut h);
     assert_eq!(h.fake_clipboard().writes(), vec!["ell"]);
@@ -13606,7 +13606,7 @@ fn insert_cursor_at(h: &mut stoat::test_harness::TestHarness, offset: usize) {
 
 #[test]
 fn driven_input_sequence_types_text_into_the_buffer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
 
     // The `--inputs` driver injects plain `Event::Key`s into the same
@@ -13629,7 +13629,7 @@ fn shutdown_notify_quits_the_run_loop() {
         .build()
         .expect("runtime");
     rt.block_on(async {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.persistence_disabled = true;
 
         // Pre-firing the notify stores a permit, so the shutdown arm
@@ -13715,7 +13715,7 @@ fn around_a_quit<T>(open: fn(&mut Stoat), read: fn(&Stoat) -> T) -> (T, T) {
         .build()
         .expect("runtime");
     rt.block_on(async {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.persistence_disabled = true;
         open(&mut h.stoat);
         let opened = read(&h.stoat);
@@ -13743,7 +13743,7 @@ fn a_published_frame_releases_its_batches_within_its_turn() {
         .build()
         .expect("runtime");
     rt.block_on(async {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.persistence_disabled = true;
         let (apc_tx, mut apc_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(apc_tx);
@@ -13785,7 +13785,7 @@ fn a_published_frame_releases_its_batches_within_its_turn() {
 
 #[test]
 fn ctrl_w_in_insert_mode_deletes_previous_word() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -13798,7 +13798,7 @@ fn ctrl_w_in_insert_mode_deletes_previous_word() {
 
 #[test]
 fn ctrl_w_at_buffer_start_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_keys("ctrl-w");
@@ -13807,7 +13807,7 @@ fn ctrl_w_at_buffer_start_is_noop() {
 
 #[test]
 fn alt_backspace_in_insert_mode_deletes_previous_word() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("alpha beta gamma");
@@ -13817,7 +13817,7 @@ fn alt_backspace_in_insert_mode_deletes_previous_word() {
 
 #[test]
 fn backspace_in_insert_mode_deletes_previous_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("abc");
@@ -13829,7 +13829,7 @@ fn backspace_in_insert_mode_deletes_previous_char() {
 
 #[test]
 fn end_in_insert_mode_lands_past_the_last_character() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\ndef\n");
     h.type_keys("i");
     h.type_keys("end");
@@ -13843,7 +13843,7 @@ fn end_in_insert_mode_lands_past_the_last_character() {
 
 #[test]
 fn home_in_insert_mode_lands_at_column_zero() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\ndef\n");
     h.type_keys("l l i");
     h.type_keys("home");
@@ -13853,7 +13853,7 @@ fn home_in_insert_mode_lands_at_column_zero() {
 
 #[test]
 fn cursor_keys_move_inside_the_palette_input() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, "abc\n");
     h.type_keys(":");
     h.type_text("abc");
@@ -13876,7 +13876,7 @@ fn cursor_keys_move_inside_the_palette_input() {
 /// submit refilters the command list itself.
 #[test]
 fn enter_in_a_burst_runs_the_command_the_query_selects() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, "abc\n");
     let shown = h.stoat.minimap_enabled();
     h.type_keys(":");
@@ -13890,7 +13890,7 @@ fn enter_in_a_burst_runs_the_command_the_query_selects() {
 /// the list before the query.
 #[test]
 fn tab_in_a_burst_completes_the_command_the_query_selects() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, "abc\n");
     h.type_keys(":");
 
@@ -13931,7 +13931,7 @@ fn page_keys_in_insert_mode_run_the_page_motions() {
     let rows: String = (0..80).map(|n| format!("line {n}\n")).collect();
 
     let expected = {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         open_scratch_file(&mut h, &rows);
         h.type_keys("i");
         action_handlers::dispatch(&mut h.stoat, &stoat_action::PageDown);
@@ -13944,7 +13944,7 @@ fn page_keys_in_insert_mode_run_the_page_motions() {
         "a page motion that moves nothing pins nothing"
     );
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, &rows);
     h.type_keys("i");
     h.type_keys("pagedown");
@@ -13955,7 +13955,7 @@ fn page_keys_in_insert_mode_run_the_page_motions() {
 
 #[test]
 fn typing_open_paren_inserts_the_pair() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("(");
@@ -13971,7 +13971,7 @@ fn typing_open_paren_inserts_the_pair() {
 
 #[test]
 fn pair_not_inserted_before_a_word_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "word");
     h.type_keys("i");
     h.type_text("(");
@@ -13986,7 +13986,7 @@ fn pair_not_inserted_before_a_word_char() {
 fn typing_the_closer_skips_over_it() {
     // The closer is seeded rather than typed, so the pin fails against a
     // plain insert instead of reading the same either way.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "()");
     h.type_keys("l i");
     h.type_text(")");
@@ -14002,7 +14002,7 @@ fn typing_the_closer_skips_over_it() {
 
 #[test]
 fn quote_pair_requires_non_word_on_both_sides() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("don't");
@@ -14024,7 +14024,7 @@ fn quote_pair_requires_non_word_on_both_sides() {
 fn backspace_between_a_pair_deletes_both() {
     // Seeded rather than typed, since typing one bracket and removing it
     // reads the same whether or not the closer was ever written.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "a()b");
     h.type_keys("l l i");
     h.type_keys("backspace");
@@ -14037,7 +14037,7 @@ fn backspace_between_a_pair_deletes_both() {
 
 #[test]
 fn multi_cursor_pairs_land_per_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "\n\n");
     h.type_keys("C");
     h.type_keys("i");
@@ -14052,7 +14052,7 @@ fn multi_cursor_pairs_land_per_cursor() {
 
 #[test]
 fn a_closing_colon_swaps_its_shortcode_for_the_emoji() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("hi :smile:");
@@ -14067,7 +14067,7 @@ fn a_closing_colon_swaps_its_shortcode_for_the_emoji() {
 
 #[test]
 fn a_colon_with_no_shortcode_to_close_is_typed_as_written() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("use std::mem");
@@ -14087,7 +14087,7 @@ fn a_colon_with_no_shortcode_to_close_is_typed_as_written() {
 
 #[test]
 fn a_multi_codepoint_emoji_lands_whole_with_the_cursor_past_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text(":+1:");
@@ -14101,7 +14101,7 @@ fn a_multi_codepoint_emoji_lands_whole_with_the_cursor_past_it() {
 fn a_swap_and_a_plain_colon_land_together_across_cursors() {
     // The first cursor closes a shortcode and the second does not, so one
     // batch has to carry both an emoji and a literal colon.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, ":smile\nstd\n");
     h.type_keys("i");
     select_forward(&mut h, 6, 6);
@@ -14113,7 +14113,7 @@ fn a_swap_and_a_plain_colon_land_together_across_cursors() {
 
 #[test]
 fn emoji_expansion_off_types_every_colon_as_written() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_emoji_expansion = Some(false);
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
@@ -14124,7 +14124,7 @@ fn emoji_expansion_off_types_every_colon_as_written() {
 
 #[test]
 fn auto_pairs_off_types_every_character_as_written() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.settings.editor_auto_pairs = Some(false);
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
@@ -14138,7 +14138,7 @@ fn auto_pairs_off_types_every_character_as_written() {
 
 #[test]
 fn backspace_at_buffer_start_in_insert_mode_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_keys("backspace");
@@ -14147,7 +14147,7 @@ fn backspace_at_buffer_start_in_insert_mode_is_noop() {
 
 #[test]
 fn delete_in_insert_mode_deletes_next_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     h.type_keys("l l i");
     h.type_keys("delete");
@@ -14162,7 +14162,7 @@ const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
 
 #[test]
 fn backspace_in_insert_mode_removes_a_whole_cluster() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("xe\u{301}");
@@ -14176,7 +14176,7 @@ fn backspace_in_insert_mode_removes_a_whole_cluster() {
 
 #[test]
 fn delete_in_insert_mode_removes_a_whole_cluster() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, &format!("a{FAMILY}b"));
     h.type_keys("l i");
     h.type_keys("delete");
@@ -14194,7 +14194,7 @@ fn a_word_motion_selects_whole_clusters() {
     // selection covers has to be whole characters even when the motion that
     // proposed it did not think so, or deleting the word leaves the mark
     // behind on whatever follows it.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "cafe\u{301} bar");
     h.type_keys("w d");
     assert_eq!(
@@ -14213,7 +14213,7 @@ fn goto_line_end_lands_on_a_whole_final_character() {
         ("ab cafe\u{301}", "ab caf"),
         (&format!("ab x{FAMILY}"), "ab x"),
     ] {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let path = open_scratch_file(&mut h, source);
         h.type_keys("g l d");
         assert_eq!(
@@ -14230,7 +14230,7 @@ fn replace_gives_one_character_per_character() {
     // decomposed letter is two codepoints and a joined emoji is five, and
     // each is one character on the screen and under the cursor.
     for source in ["e\u{301}b", &format!("{FAMILY}b")] {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let path = open_scratch_file(&mut h, source);
         h.type_keys("r x");
         assert_eq!(
@@ -14247,7 +14247,7 @@ fn replace_gives_one_character_for_each_one_selected() {
     // asserted is the count rather than the single-character case. The
     // line selection takes the newline too, and that is a character like
     // any other here, so it is replaced rather than kept.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "e\u{301}a\u{302}i\u{303}\n");
     h.type_keys("x r z");
     assert_eq!(h.buffer_text_at(&path), "zzzz", "one z per character");
@@ -14257,7 +14257,7 @@ fn replace_gives_one_character_for_each_one_selected() {
 /// walk, never on a byte inside the joined sequence.
 #[test]
 fn horizontal_motion_never_lands_inside_a_cluster() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, &format!("a{FAMILY}b"));
 
     assert_eq!(h.head_offsets(), vec![0], "starts on the a");
@@ -14284,7 +14284,7 @@ fn horizontal_motion_never_lands_inside_a_cluster() {
 /// measured in bytes lands inside the typed sequence.
 #[test]
 fn esc_from_append_steps_back_onto_a_cluster_start() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, "abc");
     h.type_keys("l v l d");
     h.type_keys("a");
@@ -14299,7 +14299,7 @@ fn esc_from_append_steps_back_onto_a_cluster_start() {
 
 #[test]
 fn delete_at_buffer_end_in_insert_mode_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("A");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -14309,7 +14309,7 @@ fn delete_at_buffer_end_in_insert_mode_is_noop() {
 
 #[test]
 fn backspace_applies_at_every_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "xa\nxb\n");
     h.type_keys("l");
     h.type_keys("C");
@@ -14324,7 +14324,7 @@ fn backspace_applies_at_every_cursor() {
 
 #[test]
 fn delete_applies_at_every_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "ax\nbx\n");
     h.type_keys("C");
     h.type_keys("i");
@@ -14335,7 +14335,7 @@ fn delete_applies_at_every_cursor() {
 
 #[test]
 fn alt_backspace_applies_at_every_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo\nbar\n");
     h.type_keys("l l");
     h.type_keys("C");
@@ -14347,7 +14347,7 @@ fn alt_backspace_applies_at_every_cursor() {
 
 #[test]
 fn alt_backspace_merges_overlapping_word_deletes() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "hello\n");
     h.type_keys("l l");
     insert_cursor_at(&mut h, 4);
@@ -14365,7 +14365,7 @@ fn alt_backspace_merges_overlapping_word_deletes() {
 /// itself or it orphans a combining mark onto whatever text survives.
 #[test]
 fn a_word_delete_forward_keeps_a_combining_mark_with_its_base() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "cafe\u{301} bar");
     h.type_keys("i");
     h.type_keys("alt-d");
@@ -14385,7 +14385,7 @@ fn a_word_delete_forward_keeps_a_combining_mark_with_its_base() {
 /// silently rewrite the surviving character.
 #[test]
 fn a_word_delete_backward_keeps_a_combining_mark_with_its_base() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "cafe\u{301}");
     h.type_keys("A");
     h.type_keys("alt-backspace");
@@ -14398,7 +14398,7 @@ fn a_word_delete_backward_keeps_a_combining_mark_with_its_base() {
 
 #[test]
 fn ctrl_u_kills_to_first_non_whitespace_then_line_start() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "  foo bar");
     h.type_keys("A");
     h.type_keys("ctrl-u");
@@ -14417,7 +14417,7 @@ fn ctrl_u_kills_to_first_non_whitespace_then_line_start() {
 
 #[test]
 fn ctrl_u_inside_indent_kills_to_line_start() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "  foo");
     h.type_keys("l i");
     h.type_keys("ctrl-u");
@@ -14426,7 +14426,7 @@ fn ctrl_u_inside_indent_kills_to_line_start() {
 
 #[test]
 fn ctrl_u_at_line_start_joins_previous_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "ab\ncd");
     h.type_keys("j i");
     h.type_keys("ctrl-u");
@@ -14435,7 +14435,7 @@ fn ctrl_u_at_line_start_joins_previous_line() {
 
 #[test]
 fn ctrl_u_at_buffer_start_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("i");
     h.type_keys("ctrl-u");
@@ -14444,7 +14444,7 @@ fn ctrl_u_at_buffer_start_is_noop() {
 
 #[test]
 fn ctrl_k_kills_to_line_end() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "ab cd\nxy");
     h.type_keys("l l i");
     h.type_keys("ctrl-k");
@@ -14453,7 +14453,7 @@ fn ctrl_k_kills_to_line_end() {
 
 #[test]
 fn ctrl_k_at_line_end_deletes_line_separator() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "ab\ncd");
     h.type_keys("A");
     h.type_keys("ctrl-k");
@@ -14462,7 +14462,7 @@ fn ctrl_k_at_line_end_deletes_line_separator() {
 
 #[test]
 fn ctrl_k_at_buffer_end_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("A");
     h.type_keys("ctrl-k");
@@ -14471,7 +14471,7 @@ fn ctrl_k_at_buffer_end_is_noop() {
 
 #[test]
 fn ctrl_k_applies_at_every_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "ax\nbx\n");
     h.type_keys("C");
     h.type_keys("i");
@@ -14482,7 +14482,7 @@ fn ctrl_k_applies_at_every_cursor() {
 
 #[test]
 fn alt_d_deletes_next_word() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar");
     h.type_keys("i");
     h.type_keys("alt-d");
@@ -14493,7 +14493,7 @@ fn alt_d_deletes_next_word() {
 
 #[test]
 fn alt_d_at_buffer_end_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("A");
     h.type_keys("alt-d");
@@ -14504,7 +14504,7 @@ fn alt_d_at_buffer_end_is_noop() {
 /// word rather than the one character a bare Delete takes.
 #[test]
 fn alt_delete_deletes_word_forward() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar");
     h.type_keys("i");
     h.type_keys("alt-delete");
@@ -14513,7 +14513,7 @@ fn alt_delete_deletes_word_forward() {
 
 #[test]
 fn bare_delete_still_deletes_one_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar");
     h.type_keys("i");
     h.type_keys("delete");
@@ -14522,7 +14522,7 @@ fn bare_delete_still_deletes_one_char() {
 
 #[test]
 fn ctrl_h_deletes_previous_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("A");
     h.type_keys("ctrl-h");
@@ -14531,7 +14531,7 @@ fn ctrl_h_deletes_previous_char() {
 
 #[test]
 fn ctrl_d_deletes_next_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     h.type_keys("l l i");
     h.type_keys("ctrl-d");
@@ -14540,7 +14540,7 @@ fn ctrl_d_deletes_next_char() {
 
 #[test]
 fn ctrl_j_inserts_newline_with_continued_indent() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "  ab");
     h.type_keys("A");
     h.type_keys("ctrl-j");
@@ -14549,7 +14549,7 @@ fn ctrl_j_inserts_newline_with_continued_indent() {
 
 #[test]
 fn insert_session_undoes_and_redoes_as_one_step() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("hello");
@@ -14577,7 +14577,7 @@ fn insert_session_undoes_and_redoes_as_one_step() {
 /// standing after an undo, which is a state they never asked for.
 #[test]
 fn change_selection_and_typing_undo_as_one_step() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar\n");
     h.type_keys("w");
     let before = h.selection_spans();
@@ -14615,7 +14615,7 @@ fn a_server_edit_mid_session_leaves_the_typing_after_it_one_step() {
     use lsp_types::{Position, Range as LspRange, TextEdit};
     use stoat::host::OffsetEncoding;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo\n");
 
     h.type_keys("i");
@@ -14654,7 +14654,7 @@ fn a_server_edit_mid_session_leaves_the_typing_after_it_one_step() {
 /// Opening a line and typing into it are likewise one revision.
 #[test]
 fn open_below_and_typing_undo_as_one_step() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo\n");
     h.type_keys("o");
     h.type_text("bar");
@@ -14674,7 +14674,7 @@ fn open_below_and_typing_undo_as_one_step() {
 
 #[test]
 fn a_mid_session_motion_keeps_the_insert_session_one_undo_step() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("abc");
@@ -14698,7 +14698,7 @@ fn a_mid_session_motion_keeps_the_insert_session_one_undo_step() {
 
 #[test]
 fn a_mid_session_dispatched_action_joins_the_insert_session() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("a");
@@ -14715,7 +14715,7 @@ fn a_mid_session_dispatched_action_joins_the_insert_session() {
 
 #[test]
 fn delete_undoes_both_cursors_and_restores_selections() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "ab\nab\n");
     h.type_keys("l");
     h.type_keys("C");
@@ -14739,7 +14739,7 @@ fn delete_undoes_both_cursors_and_restores_selections() {
 /// independently.
 #[test]
 fn an_insert_session_undoes_and_redoes_at_every_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "ab\nab\n");
     h.type_keys("l");
     h.type_keys("C");
@@ -14768,7 +14768,7 @@ fn an_insert_session_undoes_and_redoes_at_every_cursor() {
 
 #[test]
 fn ctrl_s_splits_the_insert_session_into_two_undo_steps() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("hello");
@@ -14800,7 +14800,7 @@ fn ctrl_s_splits_the_insert_session_into_two_undo_steps() {
 /// they do not belong to.
 #[test]
 fn a_normal_mode_checkpoint_leaves_later_edits_undoable() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef\n");
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::CommitUndoCheckpoint);
@@ -14838,7 +14838,7 @@ fn a_normal_mode_checkpoint_leaves_later_edits_undoable() {
 /// collapse into one step.
 #[test]
 fn edits_after_a_normal_mode_checkpoint_undo_separately() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef\n");
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::CommitUndoCheckpoint);
@@ -14856,7 +14856,7 @@ fn edits_after_a_normal_mode_checkpoint_undo_separately() {
 
 #[test]
 fn insert_types_at_every_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "aa\nbb\n");
     h.type_keys("C");
     h.type_keys("i");
@@ -14874,7 +14874,7 @@ fn insert_types_at_every_cursor() {
 /// a change that started treating rows separately would go unnoticed.
 #[test]
 fn same_line_cursors_each_land_after_their_own_insert() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("l");
     insert_cursor_at(&mut h, 2);
@@ -14897,7 +14897,7 @@ fn same_line_cursors_each_land_after_their_own_insert() {
 /// has nothing but this holding it.
 #[test]
 fn cursor_offsets_come_back_in_ascending_order() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, "abcdefgh");
 
     for offset in [6, 2, 4] {
@@ -14923,7 +14923,7 @@ fn cursor_offsets_come_back_in_ascending_order() {
 /// land on the same offset and reduce to one.
 #[test]
 fn adjacent_cursors_backspacing_merge_into_one() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcd");
     h.type_keys("l");
     insert_cursor_at(&mut h, 2);
@@ -14939,7 +14939,7 @@ fn adjacent_cursors_backspacing_merge_into_one() {
 
 #[test]
 fn insert_single_cursor_advances_past_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("i");
     h.type_text("X");
@@ -14949,7 +14949,7 @@ fn insert_single_cursor_advances_past_text() {
 
 #[test]
 fn insert_with_forward_selection_types_at_block_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     select_forward(&mut h, 0, 3);
     h.stoat.transition_mode("insert".to_string());
@@ -14960,7 +14960,7 @@ fn insert_with_forward_selection_types_at_block_cursor() {
 
 #[test]
 fn backspace_with_forward_selection_acts_at_block_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     select_forward(&mut h, 0, 3);
     h.stoat.transition_mode("insert".to_string());
@@ -14971,7 +14971,7 @@ fn backspace_with_forward_selection_acts_at_block_cursor() {
 
 #[test]
 fn backspace_after_i_keeps_the_selection_past_the_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar\n");
     h.type_keys("w w i backspace");
     assert_eq!(
@@ -14983,7 +14983,7 @@ fn backspace_after_i_keeps_the_selection_past_the_cursor() {
 
 #[test]
 fn delete_after_i_shrinks_the_selection_from_its_start() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar\n");
     h.type_keys("w w i ctrl-d");
     assert_eq!(
@@ -14995,7 +14995,7 @@ fn delete_after_i_shrinks_the_selection_from_its_start() {
 
 #[test]
 fn kill_to_line_end_after_i_leaves_a_block_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar\n");
     h.type_keys("w w i ctrl-k");
     assert_eq!(
@@ -15007,7 +15007,7 @@ fn kill_to_line_end_after_i_leaves_a_block_cursor() {
 
 #[test]
 fn enter_in_insert_mode_inserts_newline_in_file_buffer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("abc");
@@ -15018,7 +15018,7 @@ fn enter_in_insert_mode_inserts_newline_in_file_buffer() {
 
 #[test]
 fn enter_after_trailing_spaces_trims_them() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_text("foo   ");
@@ -15032,7 +15032,7 @@ fn enter_after_trailing_spaces_trims_them() {
 
 #[test]
 fn enter_inside_leading_indent_pushes_the_line_down() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "    foo\n");
     h.type_keys("l l i");
     h.type_keys("enter");
@@ -15052,7 +15052,7 @@ fn enter_inside_leading_indent_pushes_the_line_down() {
 
 #[test]
 fn append_advances_one_char_then_inserts() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n");
     h.type_keys("a");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -15062,7 +15062,7 @@ fn append_advances_one_char_then_inserts() {
 
 #[test]
 fn shift_i_jumps_to_first_nonwhitespace_then_inserts() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "    code\n");
     h.type_keys("l");
     h.type_keys("I");
@@ -15073,7 +15073,7 @@ fn shift_i_jumps_to_first_nonwhitespace_then_inserts() {
 
 #[test]
 fn shift_a_jumps_to_line_end_then_inserts() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\nxyz\n");
     h.type_keys("A");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -15085,7 +15085,7 @@ fn shift_a_jumps_to_line_end_then_inserts() {
 /// end, as Helix's `insert_with_indent` does when select mode ran it.
 #[test]
 fn shift_a_from_select_mode_keeps_the_anchor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef\n");
     h.type_keys("v l A");
     let mode = h.stoat.focused_mode().to_string();
@@ -15106,7 +15106,7 @@ fn shift_a_from_select_mode_keeps_the_anchor() {
 /// anchor one cell, so the cell the anchor held stays covered.
 #[test]
 fn shift_i_from_select_mode_keeps_the_anchor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "    code\n");
     h.type_keys("l l l l l l v l");
     assert_eq!(h.selection_spans(), vec![(6, 8, false)], "test setup: de");
@@ -15130,7 +15130,7 @@ fn shift_i_from_select_mode_keeps_the_anchor() {
 /// Helix's point does, rather than growing the selection from its anchor.
 #[test]
 fn shift_i_from_select_mode_on_an_empty_line_lands_a_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n\n}\n");
     h.type_keys("v j");
     assert_eq!(
@@ -15147,7 +15147,7 @@ fn shift_i_from_select_mode_on_an_empty_line_lands_a_cursor() {
 
 #[test]
 fn shift_i_on_empty_line_auto_indents() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n\n}\n");
     h.type_keys("j");
     h.type_keys("I");
@@ -15162,7 +15162,7 @@ fn shift_i_on_empty_line_auto_indents() {
 /// landing shifts by the insert above it.
 #[test]
 fn shift_i_at_nested_blank_lines_lands_each_past_the_indents_ahead() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n\n\tif b {\n\n\t}\n}\n");
     h.type_keys("j");
     h.type_keys("2 C");
@@ -15183,7 +15183,7 @@ fn shift_i_at_nested_blank_lines_lands_each_past_the_indents_ahead() {
 
 #[test]
 fn shift_i_on_whitespace_line_falls_back_to_line_start() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n    \ndef\n");
     h.type_keys("j");
     h.type_keys("l");
@@ -15195,7 +15195,7 @@ fn shift_i_on_whitespace_line_falls_back_to_line_start() {
 
 #[test]
 fn shift_a_on_empty_line_auto_indents() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n\n}\n");
     h.type_keys("j");
     h.type_keys("A");
@@ -15206,7 +15206,7 @@ fn shift_a_on_empty_line_auto_indents() {
 
 #[test]
 fn open_below_then_escape_strips_untouched_auto_indent() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n}\n");
     h.type_keys("o");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -15222,7 +15222,7 @@ fn open_below_then_escape_strips_untouched_auto_indent() {
 /// off-by-one in its ordering still happens to get right.
 #[test]
 fn open_below_at_three_cursors_then_escape_strips_every_indent() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n\tx\n\ty\n\tz\n}\n");
     h.type_keys("j");
     h.type_keys("2 C");
@@ -15245,7 +15245,7 @@ fn open_below_at_three_cursors_then_escape_strips_every_indent() {
 
 #[test]
 fn open_below_then_type_then_escape_keeps_indent() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n}\n");
     h.type_keys("o");
     h.type_text("x");
@@ -15255,7 +15255,7 @@ fn open_below_then_type_then_escape_keeps_indent() {
 
 #[test]
 fn shift_i_on_empty_line_then_escape_strips_indent() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n\n}\n");
     h.type_keys("j");
     h.type_keys("I");
@@ -15265,7 +15265,7 @@ fn shift_i_on_empty_line_then_escape_strips_indent() {
 
 #[test]
 fn shift_a_on_empty_line_then_escape_strips_indent() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n\n}\n");
     h.type_keys("j");
     h.type_keys("A");
@@ -15276,7 +15276,7 @@ fn shift_a_on_empty_line_then_escape_strips_indent() {
 
 #[test]
 fn insert_on_whitespace_line_then_escape_keeps_whitespace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n    \ndef\n");
     h.type_keys("j");
     h.type_keys("i");
@@ -15286,7 +15286,7 @@ fn insert_on_whitespace_line_then_escape_keeps_whitespace() {
 
 #[test]
 fn count_open_below_opens_that_many_lines() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n}\n");
     h.type_keys("3 o");
     h.type_text("x");
@@ -15295,7 +15295,7 @@ fn count_open_below_opens_that_many_lines() {
 
 #[test]
 fn open_below_opens_per_selection_without_row_dedup() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef\n");
     insert_cursor_at(&mut h, 3);
     h.type_keys("o");
@@ -15306,7 +15306,7 @@ fn open_below_opens_per_selection_without_row_dedup() {
 
 #[test]
 fn open_below_continues_line_comment() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"// foo\n");
     h.type_keys("o");
     h.type_text("bar");
@@ -15315,7 +15315,7 @@ fn open_below_continues_line_comment() {
 
 #[test]
 fn open_above_continues_line_comment() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"// foo\n");
     h.type_keys("O");
     h.type_text("bar");
@@ -15331,7 +15331,7 @@ fn open_above_continues_line_comment() {
 /// never asked to comment.
 #[test]
 fn change_opens_a_line_without_continuing_the_comment() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"// foo\n// bar\n");
     h.type_keys("x");
     h.type_keys("c");
@@ -15341,7 +15341,7 @@ fn change_opens_a_line_without_continuing_the_comment() {
 
 #[test]
 fn insert_enter_continues_line_comment() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"// foo\n");
     h.type_keys("A");
     h.type_keys("enter");
@@ -15351,7 +15351,7 @@ fn insert_enter_continues_line_comment() {
 
 #[test]
 fn insert_enter_continues_doc_comment_token() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"/// foo\n");
     h.type_keys("A");
     h.type_keys("enter");
@@ -15361,7 +15361,7 @@ fn insert_enter_continues_doc_comment_token() {
 
 #[test]
 fn insert_enter_continues_inner_doc_comment_token() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"//! foo\n");
     h.type_keys("A");
     h.type_keys("enter");
@@ -15371,7 +15371,7 @@ fn insert_enter_continues_inner_doc_comment_token() {
 
 #[test]
 fn insert_enter_before_the_comment_token_carries_no_token() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"// foo\n");
     h.type_keys("i");
     h.type_keys("enter");
@@ -15380,7 +15380,7 @@ fn insert_enter_before_the_comment_token_carries_no_token() {
 
 #[test]
 fn enter_between_braces_opens_an_indented_line() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn f() {}\n");
     h.type_keys("l l l l l l l l i");
     h.type_keys("enter");
@@ -15400,7 +15400,7 @@ fn enter_between_braces_opens_an_indented_line() {
 
 #[test]
 fn insert_enter_inside_a_comment_indent_carries_no_token() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"    // foo\n");
     h.type_keys("l l i");
     h.type_keys("enter");
@@ -15413,7 +15413,7 @@ fn insert_enter_inside_a_comment_indent_carries_no_token() {
 
 #[test]
 fn open_below_continues_doc_comment_token() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"/// foo\n");
     h.type_keys("o");
     h.type_text("bar");
@@ -15422,7 +15422,7 @@ fn open_below_continues_doc_comment_token() {
 
 #[test]
 fn open_below_inserts_blank_line_after_current_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\ndef\n");
     h.type_keys("o");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -15432,7 +15432,7 @@ fn open_below_inserts_blank_line_after_current_row() {
 
 #[test]
 fn open_below_after_open_brace_auto_indents() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_indent_buffer(&mut h, "a.rs", b"fn a() {\n}\n");
     h.type_keys("o");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -15442,7 +15442,7 @@ fn open_below_after_open_brace_auto_indents() {
 
 #[test]
 fn open_above_inserts_blank_line_before_current_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\ndef\n");
     h.type_keys("o");
     h.type_keys("escape");
@@ -15454,7 +15454,7 @@ fn open_above_inserts_blank_line_before_current_row() {
 
 #[test]
 fn open_below_at_last_line_appends_at_eof() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("o");
     h.type_text("X");
@@ -15463,7 +15463,7 @@ fn open_below_at_last_line_appends_at_eof() {
 
 #[test]
 fn open_above_at_first_line_inserts_at_offset_zero() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n");
     h.type_keys("O");
     h.type_text("Z");
@@ -15472,7 +15472,7 @@ fn open_above_at_first_line_inserts_at_offset_zero() {
 
 #[test]
 fn change_selection_deletes_then_enters_insert() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     h.type_keys("v l l l");
     h.type_keys("c");
@@ -15488,7 +15488,7 @@ fn change_selection_deletes_then_enters_insert() {
 /// types the replacement onto the line that followed instead.
 #[test]
 fn a_no_yank_change_of_whole_lines_opens_a_line_to_type_on() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "aaa\nbbb\n");
     h.type_keys("x");
     h.type_keys("alt-c");
@@ -15501,7 +15501,7 @@ fn a_no_yank_change_of_whole_lines_opens_a_line_to_type_on() {
 fn a_no_yank_change_leaves_the_register_alone() {
     use stoat::register::Register;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "aaa\nbbb\n");
     h.type_keys("y");
     h.type_keys("x");
@@ -15515,7 +15515,7 @@ fn a_no_yank_change_leaves_the_register_alone() {
 
 #[test]
 fn replace_char_replaces_each_char_in_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     h.type_keys("v l l l");
     h.type_keys("r");
@@ -15532,7 +15532,7 @@ fn replace_char_replaces_each_char_in_selection() {
 /// so a chord that never applies leaves the mode where it found it.
 #[test]
 fn a_cancelled_replace_char_keeps_select_mode() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     h.type_keys("v l l l");
 
@@ -15547,7 +15547,7 @@ fn a_cancelled_replace_char_keeps_select_mode() {
 
 #[test]
 fn replace_char_on_bare_cursor_replaces_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("r");
     h.type_keys("X");
@@ -15560,7 +15560,7 @@ fn replace_char_on_bare_cursor_replaces_char() {
 /// one rather than cancelling the chord.
 #[test]
 fn replace_char_with_enter_inserts_line_ending() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("r");
     h.type_keys("enter");
@@ -15570,7 +15570,7 @@ fn replace_char_with_enter_inserts_line_ending() {
 
 #[test]
 fn replace_char_with_tab_inserts_tab() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("r");
     h.type_keys("tab");
@@ -15581,7 +15581,7 @@ fn replace_char_with_tab_inserts_tab() {
 /// run of line breaks rather than a single one.
 #[test]
 fn replace_char_with_enter_repeats_over_the_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abcdef");
     h.type_keys("v l l");
     h.type_keys("r");
@@ -15591,7 +15591,7 @@ fn replace_char_with_enter_repeats_over_the_selection() {
 
 #[test]
 fn replace_char_with_multibyte_input_grows_buffer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc");
     h.type_keys("v l l");
     h.type_keys("r");
@@ -15601,7 +15601,7 @@ fn replace_char_with_multibyte_input_grows_buffer() {
 
 #[test]
 fn tab_at_line_start_inserts_tab() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n");
     h.type_keys("i");
     h.type_keys("tab");
@@ -15610,7 +15610,7 @@ fn tab_at_line_start_inserts_tab() {
 
 #[test]
 fn i_on_selection_inserts_before_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo\n");
     h.type_keys("%");
     h.type_keys("i");
@@ -15621,7 +15621,7 @@ fn i_on_selection_inserts_before_it() {
 
 #[test]
 fn i_then_typing_then_escape_keeps_the_selection_after_the_typed_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar\n");
     h.type_keys("w i X escape");
     assert_eq!(
@@ -15633,7 +15633,7 @@ fn i_then_typing_then_escape_keeps_the_selection_after_the_typed_text() {
 
 #[test]
 fn a_then_typing_grows_the_selection_over_the_typed_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar\n");
     h.type_keys("w a X escape");
     assert_eq!(
@@ -15647,7 +15647,7 @@ fn a_then_typing_grows_the_selection_over_the_typed_text() {
 /// writes no closer.
 #[test]
 fn typing_a_bracket_after_i_keeps_the_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foo bar\n");
     select_forward(&mut h, 3, 7);
     h.type_keys("i (");
@@ -15666,7 +15666,7 @@ fn typing_a_bracket_after_i_keeps_the_selection() {
 /// extending it, so nothing is owed back and it stays where it was left.
 #[test]
 fn shift_a_then_escape_rests_past_the_last_typed_char() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n");
     h.type_keys("A");
     h.type_keys("X");
@@ -15677,7 +15677,7 @@ fn shift_a_then_escape_rests_past_the_last_typed_char() {
 
 #[test]
 fn tab_after_whitespace_inserts_indent_unit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // The 2-space indent makes the buffer space-styled, so Tab inserts it.
     let path = open_scratch_file(&mut h, "  abc\n");
     h.type_keys("l l i");
@@ -15687,7 +15687,7 @@ fn tab_after_whitespace_inserts_indent_unit() {
 
 #[test]
 fn tab_after_nonwhitespace_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n");
     h.type_keys("l l l i");
     h.type_keys("tab");
@@ -15696,7 +15696,7 @@ fn tab_after_nonwhitespace_is_noop() {
 
 #[test]
 fn backtab_inserts_indent_unit_unconditionally() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "abc\n");
     h.type_keys("l l i");
     h.type_keys("backtab");
@@ -15705,7 +15705,7 @@ fn backtab_inserts_indent_unit_unconditionally() {
 
 #[test]
 fn backspace_on_leading_indent_removes_one_width() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // The 4-space indent makes the buffer a 4-space style.
     let path = open_scratch_file(&mut h, "    abc\n");
     h.type_keys("l l l l i");
@@ -15715,14 +15715,14 @@ fn backspace_on_leading_indent_removes_one_width() {
 
 #[test]
 fn pending_completion_defaults_to_none() {
-    let h = Stoat::test();
+    let h = stoat::test_harness::TestHarness::default();
     assert_eq!(h.stoat.pending_completion, None);
 }
 
 #[test]
 fn esc_in_insert_with_open_popup_clears_popup_and_exits_to_normal() {
     use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -15749,7 +15749,7 @@ fn esc_in_insert_with_open_popup_clears_popup_and_exits_to_normal() {
 
 #[test]
 fn esc_in_insert_with_no_popup_exits_to_normal() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     assert_eq!(h.stoat.focused_mode(), "insert");
@@ -15760,7 +15760,7 @@ fn esc_in_insert_with_no_popup_exits_to_normal() {
 
 #[test]
 fn tab_with_no_popup_smart_indents_after_whitespace() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     // The 2-space indent makes the buffer space-styled.
     let path = open_scratch_file(&mut h, "  abc\n");
     h.type_keys("l l i");
@@ -15773,7 +15773,7 @@ fn tab_with_no_popup_smart_indents_after_whitespace() {
 fn enter_accepts_only_a_selected_row() {
     use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
     let after_keys = |keys: &str| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let path = open_scratch_file(&mut h, "");
         h.type_keys("i");
         h.type_keys("f o o");
@@ -15809,7 +15809,7 @@ fn enter_accepts_only_a_selected_row() {
 
 #[test]
 fn selection_keys_step_the_popup_with_wrap() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_keys("f");
@@ -15846,7 +15846,7 @@ fn selection_keys_step_the_popup_with_wrap() {
 /// with wrap. Ten of the twelve rows show, so a half page is five rows.
 #[test]
 fn half_page_keys_step_the_popup_by_half_its_height() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i f");
 
@@ -15932,7 +15932,7 @@ fn ctrl_c_closes_the_completion_popup_rather_than_quitting() {
     use stoat::completion::{
         request::COMPLETION_DEBOUNCE, CompletionItem, CompletionPopup, CompletionSource,
     };
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foobar\n");
     cursor_motion::jump_to_offset(&mut h.stoat, "foobar\n".len());
     h.type_keys("i f o");
@@ -15991,7 +15991,7 @@ fn ctrl_c_closes_the_completion_popup_rather_than_quitting() {
 #[test]
 fn a_key_the_popup_does_not_own_accepts_the_selected_row_first() {
     let after = |keys: &str| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let path = open_popup_over_fo(&mut h);
         h.type_keys(keys);
         (
@@ -16025,7 +16025,7 @@ fn a_key_the_popup_does_not_own_accepts_the_selected_row_first() {
 /// before it still wrote the row and closed the popup, so the frame repaints.
 #[test]
 fn an_unbound_key_that_accepts_a_row_repaints() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_popup_over_fo(&mut h);
     h.type_keys("tab");
 
@@ -16073,7 +16073,7 @@ fn open_popup_over_fo(h: &mut stoat::test_harness::TestHarness) -> PathBuf {
 
 #[test]
 fn up_and_down_with_no_popup_move_cursor() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _path = open_scratch_file(&mut h, "first\nsecond\n");
     h.type_keys("i");
     let (start, _) = focused_primary_offsets(&mut h);
@@ -16086,7 +16086,7 @@ fn up_and_down_with_no_popup_move_cursor() {
 #[test]
 fn snippet_tabstop_wins_mid_line_only() {
     use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_keys("p r i");
@@ -16134,7 +16134,7 @@ fn snippet_tabstop_wins_mid_line_only() {
 #[test]
 fn tab_advances_active_snippet_to_next_tabstop() {
     use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_keys("p r i");
@@ -16177,7 +16177,7 @@ fn tab_advances_active_snippet_to_next_tabstop() {
 #[test]
 fn leaving_insert_mode_clears_active_snippet() {
     use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _path = open_scratch_file(&mut h, "");
     h.type_keys("i");
     h.type_keys("f");
@@ -16231,7 +16231,7 @@ fn focused_gutter_width(h: &stoat::test_harness::TestHarness) -> u16 {
 
 #[test]
 fn line_numbers_setting_toggles_the_gutter() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/ln-toggle");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"alpha\nbravo\n");
@@ -16342,7 +16342,7 @@ fn an_edit_or_a_fold_refills_pooled_pages_and_the_minimap_window() {
 
 #[test]
 fn editor_mouse_down_lands_block_cursor_at_clicked_offset() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "abcdef\nghi");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -16365,7 +16365,7 @@ fn editor_mouse_down_lands_block_cursor_at_clicked_offset() {
 fn editor_mouse_down_inside_a_cluster_lands_on_the_whole_cluster() {
     // Five codepoints over eighteen bytes, rendered across six cells.
     for cell in 1..6 {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         let _ = open_scratch_file(&mut h, &format!("{FAMILY}b\n"));
         let area = focused_editor_pane_area(&h);
         h.stoat.update(mouse_event(
@@ -16509,7 +16509,7 @@ fn escape_closes_the_location_picker_and_disposes_it() {
 
 #[test]
 fn location_picker_click_selects_the_clicked_row() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_location_picker(&mut h, 4);
     let rows = target_picker_rows(&h, ModalKind::LocationPicker);
 
@@ -16529,7 +16529,7 @@ fn location_picker_click_selects_the_clicked_row() {
 
 #[test]
 fn location_picker_click_on_the_selected_row_jumps() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_location_picker(&mut h, 4);
     let rows = target_picker_rows(&h, ModalKind::LocationPicker);
 
@@ -16564,7 +16564,7 @@ fn location_picker_click_on_the_selected_row_jumps() {
 
 #[test]
 fn location_picker_wheel_moves_the_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_location_picker(&mut h, 4);
 
     h.stoat
@@ -16583,7 +16583,7 @@ fn location_picker_wheel_moves_the_selection() {
 
 #[test]
 fn location_picker_click_outside_is_swallowed() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_location_picker(&mut h, 4);
     let rows = target_picker_rows(&h, ModalKind::LocationPicker);
     let before = focused_primary_offsets(&mut h);
@@ -17418,7 +17418,7 @@ fn open_file_with_lsp(h: &mut stoat::test_harness::TestHarness) -> PathBuf {
 
 #[test]
 fn middle_click_jumps_to_the_clicked_symbols_definition() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_file_with_lsp(&mut h);
     let uri = path.to_str().expect("utf8 path");
     h.fake_lsp().set_definition(uri, 1, 1, uri, 2, 0);
@@ -17444,7 +17444,7 @@ fn middle_click_jumps_to_the_clicked_symbols_definition() {
 
 #[test]
 fn middle_click_with_several_definitions_opens_the_picker() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_file_with_lsp(&mut h);
     let uri = path.to_str().expect("utf8 path");
     h.fake_lsp()
@@ -17464,7 +17464,7 @@ fn middle_click_with_several_definitions_opens_the_picker() {
 
 #[test]
 fn right_click_requests_hover_at_the_clicked_cell() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_file_with_lsp(&mut h);
 
     let area = focused_editor_pane_area(&h);
@@ -17491,7 +17491,7 @@ fn right_click_requests_hover_at_the_clicked_cell() {
 
 #[test]
 fn middle_click_focuses_the_pane_it_lands_in() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_file_with_lsp(&mut h);
     let left_pane = {
         let ws = h.stoat.active_workspace_mut();
@@ -17515,7 +17515,7 @@ fn middle_click_focuses_the_pane_it_lands_in() {
 
 #[test]
 fn editor_mouse_down_below_last_line_lands_on_the_buffer_end() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
         MouseEventKind::Down(MouseButton::Left),
@@ -17533,7 +17533,7 @@ fn editor_mouse_down_below_last_line_lands_on_the_buffer_end() {
 fn editor_click_excludes_the_diagnostic_gutter() {
     // The no-gutter path (no render leaves gutter_width zero) is covered by
     // editor_mouse_down_lands_block_cursor_at_clicked_offset above.
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/gutter-click");
     let path = root.join("a.txt");
     h.fake_fs().insert_file(&path, b"abcdef\nghi\n");
@@ -17576,7 +17576,7 @@ fn editor_click_excludes_the_diagnostic_gutter() {
 
 #[test]
 fn editor_mouse_drag_extends_selection_forward() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "abcdef\nghi");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17594,7 +17594,7 @@ fn editor_mouse_drag_extends_selection_forward() {
 
 #[test]
 fn editor_mouse_drag_extends_selection_backward_reverses() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "abcdef\nghi");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17612,7 +17612,7 @@ fn editor_mouse_drag_extends_selection_backward_reverses() {
 
 #[test]
 fn editor_mouse_click_outside_pane_text_is_noop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "abc");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17628,7 +17628,7 @@ fn editor_mouse_click_outside_pane_text_is_noop() {
 
 #[test]
 fn editor_mouse_up_clears_drag_state() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "abcdef");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17647,7 +17647,7 @@ fn editor_mouse_up_clears_drag_state() {
 
 #[test]
 fn editor_mouse_up_after_drag_writes_selection_to_clipboard() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "hello\nworld");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17675,7 +17675,7 @@ fn editor_mouse_up_after_drag_writes_selection_to_clipboard() {
 /// says the drag itself was left alone.
 #[test]
 fn a_repeated_editor_drag_on_the_settled_cell_costs_no_frame() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "hello\nworld");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17707,7 +17707,7 @@ fn a_repeated_editor_drag_on_the_settled_cell_costs_no_frame() {
 
 #[test]
 fn editor_mouse_up_without_drag_skips_clipboard() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "hello\nworld");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17725,7 +17725,7 @@ fn editor_mouse_up_without_drag_skips_clipboard() {
 
 #[test]
 fn editor_mouse_up_with_no_selection_skips_clipboard() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "hello\nworld");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17738,7 +17738,7 @@ fn editor_mouse_up_with_no_selection_skips_clipboard() {
 
 #[test]
 fn editor_mouse_up_multi_line_drag_writes_joined_text() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "hello\nworld");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17761,7 +17761,7 @@ fn editor_mouse_up_multi_line_drag_writes_joined_text() {
 
 #[test]
 fn editor_osc52_emit_fires_in_ssh_without_mux() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.fake_env().set("SSH_CONNECTION", "1.2.3.4 22 5.6.7.8 22");
     let _ = open_scratch_file(&mut h, "hello\nworld");
     let area = focused_editor_pane_area(&h);
@@ -17786,7 +17786,7 @@ fn editor_osc52_emit_fires_in_ssh_without_mux() {
 
 #[test]
 fn editor_osc52_emit_skipped_locally() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let _ = open_scratch_file(&mut h, "hello\nworld");
     let area = focused_editor_pane_area(&h);
     h.stoat.update(mouse_event(
@@ -17810,7 +17810,7 @@ fn editor_osc52_emit_skipped_locally() {
 
 #[test]
 fn agent_event_drives_owning_workspace_status() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let uid = h.stoat.active_workspace().uid;
 
     let effect = h.stoat.handle_agent_event(AgentEvent {
@@ -17833,7 +17833,7 @@ fn agent_event_drives_owning_workspace_status() {
 
 #[test]
 fn agent_event_for_unknown_session_is_ignored() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
 
     let effect = h.stoat.handle_agent_event(AgentEvent {
         uid: WorkspaceUid(0xdead_beef),
@@ -17858,7 +17858,7 @@ fn act(h: &mut stoat::test_harness::TestHarness, expr: &str) -> (UpdateEffect, V
 
 #[test]
 fn act_runs_a_named_action() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("abc\ndef\n");
 
     let (effect, reply) = act(&mut h, "MoveDown");
@@ -17877,7 +17877,7 @@ fn act_runs_a_named_action() {
 
 #[test]
 fn act_passes_arguments() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
 
     let (_, reply) = act(&mut h, "SetMode(\"insert\")");
 
@@ -17889,7 +17889,7 @@ fn act_passes_arguments() {
 
 #[test]
 fn act_rejects_an_unknown_action() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
 
     assert_eq!(
         act(&mut h, "NoSuchAction"),
@@ -17902,7 +17902,7 @@ fn act_rejects_an_unknown_action() {
 
 #[test]
 fn keys_type_into_the_focused_buffer() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "\n");
     let uid = h.stoat.active_workspace().uid;
     let (reply, mut replies) = oneshot::channel();
@@ -17941,7 +17941,7 @@ fn view_watcher(h: &mut stoat::test_harness::TestHarness, client: u64) -> Unboun
 
 #[test]
 fn a_watcher_gets_the_view_once_and_then_only_on_change() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("abc\ndef\n");
     let mut views = view_watcher(&mut h, 1);
     let first = views.try_recv().expect("the view at registration");
@@ -17965,7 +17965,7 @@ fn a_watcher_gets_the_view_once_and_then_only_on_change() {
 
 #[test]
 fn a_gone_client_is_no_longer_a_watcher() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("abc\ndef\n");
     let _left = view_watcher(&mut h, 1);
     drop(view_watcher(&mut h, 2));
@@ -18023,7 +18023,7 @@ fn open_agent_editor_from(
 
 #[test]
 fn agent_open_editor_waiter_fires_on_buffer_close() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (buffer_id, mut done_rx) = open_agent_editor(&mut h);
 
     assert!(
@@ -18060,7 +18060,7 @@ fn agent_open_editor_waiter_fires_on_buffer_close() {
 
 #[test]
 fn agent_open_editor_waiter_fires_on_pane_close() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_buffer_id, mut done_rx) = open_agent_editor(&mut h);
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::ClosePane);
@@ -18076,7 +18076,7 @@ fn agent_open_editor_waiter_fires_on_pane_close() {
 /// start. The buffer the read installs as releases the agent when it closes.
 #[test]
 fn agent_open_editor_waits_for_a_file_read_on_the_pool() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/bridge");
     let path = root.join("big.txt");
     h.fake_fs().insert_file(&path, vec![b'x'; (1 << 20) + 16]);
@@ -18110,7 +18110,7 @@ fn agent_open_editor_waits_for_a_file_read_on_the_pool() {
 
 #[test]
 fn a_second_request_for_a_held_buffer_keeps_the_first_waiting() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_, mut first) = open_agent_editor(&mut h);
     let (_, mut second) = open_agent_editor(&mut h);
     assert_eq!(
@@ -18133,7 +18133,7 @@ fn a_second_request_for_a_held_buffer_keeps_the_first_waiting() {
 /// entered workspace's editor under its input's key on Escape.
 #[test]
 fn an_agent_switch_closes_the_palette_and_saves_the_workspace_left() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.persistence_disabled = false;
     h.seed_focused_buffer("edited\n");
     let launch = h.stoat.active_workspace;
@@ -18185,7 +18185,7 @@ fn an_agent_switch_closes_the_palette_and_saves_the_workspace_left() {
 /// pane opens.
 #[test]
 fn an_agent_switch_moves_a_running_block_to_the_tray() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat
         .reload_user_config(r#"command hello { run = shell("echo hi"); }"#);
     let launch = h.stoat.active_workspace;
@@ -18221,7 +18221,7 @@ fn an_agent_switch_moves_a_running_block_to_the_tray() {
 /// the palette's input belongs to that same workspace.
 #[test]
 fn an_agent_request_into_the_active_workspace_keeps_its_palette() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
     let active = h.stoat.active_workspace;
 
@@ -18257,7 +18257,7 @@ fn open_agent_editor_in(h: &mut stoat::test_harness::TestHarness, ws: WorkspaceI
 
 #[test]
 fn a_gone_client_leaves_the_other_waiters_parked() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_, mut first) = open_agent_editor_from(&mut h, 1);
     let (_, mut second) = open_agent_editor_from(&mut h, 2);
     let uid = h.stoat.active_workspace().uid;
@@ -18279,7 +18279,7 @@ fn a_gone_client_leaves_the_other_waiters_parked() {
 
 #[test]
 fn a_quit_keeps_a_buffer_whose_client_left() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (buffer_id, _done_rx) = open_agent_editor_from(&mut h, 1);
     let (home, uid) = (h.stoat.active_workspace, h.stoat.active_workspace().uid);
     let away = h.create_workspace();
@@ -18302,7 +18302,7 @@ fn a_quit_keeps_a_buffer_whose_client_left() {
 
 #[test]
 fn a_bridged_buffer_two_panes_show_waits_for_the_last_of_them() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (buffer_id, mut done_rx) = open_agent_editor(&mut h);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     let showing: Vec<PaneId> = {
@@ -18330,7 +18330,7 @@ fn a_bridged_buffer_two_panes_show_waits_for_the_last_of_them() {
 
 #[test]
 fn a_dirty_bridged_buffer_reports_it_abandoned() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (_, mut done_rx) = open_agent_editor(&mut h);
     h.type_keys("i x <esc>");
 
@@ -18352,7 +18352,7 @@ fn a_quit_keeps_a_dirty_bridged_buffer() {
 /// Type `keys` into a bridged buffer and quit its pane, then assert the outcome
 /// its waiter got and whether the buffer stays open.
 fn quit_on_a_bridged_buffer(keys: &str, expected: (Result<BridgeOutcome, TryRecvError>, bool)) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (buffer_id, mut done_rx) = open_agent_editor(&mut h);
     h.type_keys(keys);
 
@@ -18757,7 +18757,7 @@ fn connect_retires_the_terminal_state_and_arms_the_slot() {
 /// so the handoff refuses rather than stranding it.
 #[test]
 fn connect_refuses_while_a_pane_is_detached() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     install_passthrough(&mut h.stoat);
     h.stoat.aux_windows.insert(1, (80, 24));
 
@@ -18775,7 +18775,7 @@ fn connect_refuses_while_a_pane_is_detached() {
 /// The whole run, from the ack the spawn waits for to the exit report.
 #[test]
 fn a_remote_session_spawns_pipes_its_output_and_reports_its_exit() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = Arc::new(stoat::host::FakeTerminalSession::new());
     let host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.stoat.terminal_host = host.clone();
@@ -18884,7 +18884,7 @@ fn a_remote_session_spawns_pipes_its_output_and_reports_its_exit() {
 /// back, which puts the keyboard flags back on.
 #[test]
 fn a_failed_spawn_gives_the_screen_back() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (slot, mut ui_rx) = install_passthrough(&mut h.stoat);
     h.fake_terminal_host()
         .fail_next_spawn(io::ErrorKind::NotFound);
@@ -18915,7 +18915,7 @@ fn a_failed_spawn_gives_the_screen_back() {
 /// window belongs here again, so nothing is left to reconnect to.
 #[test]
 fn a_clean_remote_exit_clears_the_workspace_target() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = Arc::new(stoat::host::FakeTerminalSession::new());
     let host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.stoat.terminal_host = host;
@@ -18937,7 +18937,7 @@ fn a_clean_remote_exit_clears_the_workspace_target() {
 /// differently shaped process.
 #[test]
 fn a_mosh_session_spawns_with_the_server_flag_and_the_escape_key_off() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let fake = Arc::new(stoat::host::FakeTerminalSession::new());
     let host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.stoat.terminal_host = host.clone();
@@ -19046,7 +19046,7 @@ fn an_attach_retires_the_terminal_and_asks_who_it_is() {
 /// session's, not this one's. This process declared nothing to retire.
 #[test]
 fn an_attach_while_a_remote_runs_leaves_the_passthrough_alone() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let (slot, mut ui_rx) = install_passthrough(&mut h.stoat);
     ssh::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
     assert!(matches!(ui_rx.try_recv(), Ok(ssh::UiControl::HandOver)));
@@ -19069,7 +19069,7 @@ fn an_attach_while_a_remote_runs_leaves_the_passthrough_alone() {
 /// reaches the same remote over the other one.
 #[test]
 fn a_bare_command_reconnects_to_the_stored_target() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     install_passthrough(&mut h.stoat);
     h.stoat.active_workspace_mut().remote = Some(ssh::RemoteTarget {
         transport: ssh::Transport::Ssh,
@@ -19104,7 +19104,7 @@ fn a_bare_command_reconnects_to_the_stored_target() {
 
 #[test]
 fn a_bare_command_with_nothing_stored_says_so() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     install_passthrough(&mut h.stoat);
 
     assert_eq!(
@@ -19123,7 +19123,7 @@ fn a_bare_command_with_nothing_stored_says_so() {
 /// instead of this one.
 #[test]
 fn a_stored_target_reconnects_only_after_the_terminal_reports() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     install_passthrough(&mut h.stoat);
     h.stoat.active_workspace_mut().remote = Some(ssh::RemoteTarget {
         transport: ssh::Transport::Ssh,
@@ -19155,7 +19155,7 @@ fn a_stored_target_reconnects_only_after_the_terminal_reports() {
 /// workspace that carries a target sends the window back to that host.
 #[test]
 fn switching_to_a_workspace_with_a_target_reconnects_to_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     install_passthrough(&mut h.stoat);
     h.stoat.terminal_reported = true;
     let target = h.create_workspace();
@@ -19173,7 +19173,7 @@ fn switching_to_a_workspace_with_a_target_reconnects_to_it() {
 /// after the switch onto the copy. The install hands the window back then.
 #[test]
 fn a_copy_of_a_workspace_with_a_target_reconnects_once_it_installs() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     install_passthrough(&mut h.stoat);
     h.stoat.terminal_reported = true;
     h.stoat.active_workspace_mut().remote = Some(mosh_to_box());
@@ -19213,7 +19213,7 @@ fn handed_to_box_over_mosh(stoat: &Stoat) -> bool {
 /// bar's own background after the frame clears the stale hold.
 #[test]
 fn the_tab_bar_paints_over_the_pane_hold_it_displaces() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut buf = Buffer::empty(h.stoat.size());
     let (holds, _) = h.stoat.paint_into(&mut buf, None);
     assert!(!holds.is_empty(), "the one-tab frame holds its pane");

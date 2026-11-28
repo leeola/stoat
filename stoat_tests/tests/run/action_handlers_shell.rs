@@ -5,7 +5,7 @@ use stoat::{
     host::{FakeShell, ShellOutput},
     search_state::ShellAction,
     test_harness::{editor, keys, TestHarness},
-    EventLoop, Stoat,
+    EventLoop,
 };
 use stoat_action as action;
 
@@ -52,7 +52,7 @@ fn select_range_reversed(h: &mut TestHarness, start: usize, end: usize) {
 /// shares one empties a collection that must never be empty.
 #[test]
 fn piped_pieces_survive_removing_the_primary_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "tr a-z A-Z",
@@ -114,7 +114,7 @@ fn selection_count(h: &mut TestHarness) -> usize {
 /// own output.
 #[test]
 fn crlf_output_keeps_each_selection_over_its_own_piece() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     install_fake(&h).set_response(
         "crlf",
         ShellOutput {
@@ -139,7 +139,7 @@ fn crlf_output_keeps_each_selection_over_its_own_piece() {
 
 #[test]
 fn shell_pipe_replaces_selection_with_stdout() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "tr a-z A-Z",
@@ -159,7 +159,7 @@ fn shell_pipe_replaces_selection_with_stdout() {
 
 #[test]
 fn shell_pipe_to_leaves_selection_unchanged() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     h.seed_focused_buffer("hello");
     select_range(&mut h, 0, 5);
@@ -173,7 +173,7 @@ fn shell_pipe_to_leaves_selection_unchanged() {
 
 #[test]
 fn shell_insert_output_inserts_at_cursor() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "date",
@@ -199,7 +199,7 @@ fn shell_insert_output_inserts_at_cursor() {
 /// newline the command added of its own accord, and every insert gets it.
 #[test]
 fn insert_output_trims_against_the_first_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "echo hi",
@@ -224,7 +224,7 @@ fn insert_output_trims_against_the_first_selection() {
 /// output before it rather than after.
 #[test]
 fn insert_output_lands_before_a_forward_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "date",
@@ -247,7 +247,7 @@ fn insert_output_lands_before_a_forward_selection() {
 /// the inserted text ready for the next command.
 #[test]
 fn insert_output_selects_its_output() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "date",
@@ -274,7 +274,7 @@ fn insert_output_selects_its_output() {
 /// which end the cursor sits on and the command did not move it.
 #[test]
 fn pipe_keeps_a_reversed_selection_reversed() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "tr a-z A-Z",
@@ -300,7 +300,7 @@ fn pipe_keeps_a_reversed_selection_reversed() {
 /// output ops returned early on an empty result.
 #[test]
 fn empty_output_collapses_the_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "true",
@@ -332,7 +332,7 @@ fn empty_output_collapses_the_selection() {
 /// moving to an end of the set.
 #[test]
 fn pipe_keeps_the_primary_on_its_own_piece() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "tag",
@@ -366,7 +366,7 @@ fn pipe_keeps_the_primary_on_its_own_piece() {
 
 #[test]
 fn shell_append_output_appends_after_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "date",
@@ -386,7 +386,7 @@ fn shell_append_output_appends_after_selection() {
 
 #[test]
 fn shell_keep_pipe_filters_by_exit_code() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "grep -q '[0-9]'",
@@ -421,7 +421,7 @@ fn shell_keep_pipe_filters_by_exit_code() {
 
 #[test]
 fn keep_pipe_drops_when_exit_nonzero() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     // Default fake response is exit 0 (keep). Programme a
     // non-zero exit so the filter drops the selection.
@@ -451,7 +451,7 @@ fn keep_pipe_drops_when_exit_nonzero() {
 /// broken command leaves the buffer as it was and says so.
 #[test]
 fn a_failing_pipe_leaves_the_buffer_untouched() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "false",
@@ -478,7 +478,7 @@ fn a_failing_pipe_leaves_the_buffer_untouched() {
 /// output whatever the command exited with.
 #[test]
 fn stderr_replaces_the_selection() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "noisy",
@@ -505,7 +505,7 @@ fn stderr_replaces_the_selection() {
 /// comes off rather than growing the buffer a line.
 #[test]
 fn a_trailing_newline_the_selection_lacked_comes_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "wc -c",
@@ -536,7 +536,7 @@ fn a_trailing_newline_the_selection_lacked_comes_off() {
 /// second returns early rather than emptying it.
 #[test]
 fn keep_pipe_keeps_a_selection_whose_command_wrote_stderr() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response_for_stdin(
         "check",
@@ -576,7 +576,7 @@ fn keep_pipe_keeps_a_selection_whose_command_wrote_stderr() {
 /// dropped nothing, so the refusal says so.
 #[test]
 fn keep_pipe_reports_no_selections_remaining() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "reject",
@@ -605,7 +605,7 @@ fn keep_pipe_reports_no_selections_remaining() {
 /// on from near where they left off rather than from an end of the set.
 #[test]
 fn keep_pipe_promotes_the_survivor_after_the_primary() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     // The primary is the first selection and does not survive, so the
     // promotion has two survivors ahead of it to choose between. Added
@@ -650,7 +650,7 @@ fn keep_pipe_promotes_the_survivor_after_the_primary() {
 /// puts the selections back where they were.
 #[test]
 fn pipe_undoes_as_one_step_and_restores_the_selections() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "tag",
@@ -694,7 +694,7 @@ fn pipe_undoes_as_one_step_and_restores_the_selections() {
 /// rewrites text through a filter was unreachable.
 #[test]
 fn the_bar_arms_the_pipe_in_normal_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     install_fake(&h);
     h.seed_focused_buffer("hello");
 
@@ -716,7 +716,7 @@ fn the_shell_family_arms_from_select_mode() {
         ("alt-!", ShellAction::AppendOutput),
         ("$", ShellAction::KeepPipe),
     ] {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         install_fake(&h);
         h.seed_focused_buffer("hello");
         h.type_keys("v");
@@ -735,7 +735,7 @@ fn the_shell_family_arms_from_select_mode() {
 /// back are there to work with.
 #[test]
 fn a_shell_op_stays_in_select_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = install_fake(&h);
     fake.set_response(
         "tr a-z A-Z",
@@ -759,7 +759,7 @@ fn a_shell_op_stays_in_select_mode() {
 
 #[test]
 fn empty_command_keeps_state() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     install_fake(&h);
     h.seed_focused_buffer("hello");
     select_range(&mut h, 0, 5);
@@ -771,7 +771,7 @@ fn empty_command_keeps_state() {
 
 #[test]
 fn escape_cancels_input() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     install_fake(&h);
     h.seed_focused_buffer("hello");
     select_range(&mut h, 0, 5);

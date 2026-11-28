@@ -29,7 +29,7 @@ const FOUR_COMMITS: &[CommitSpec<'static>] = &[
 
 #[test]
 fn snapshot_rebase_open_todo() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -42,7 +42,7 @@ fn snapshot_rebase_open_todo() {
 
 #[test]
 fn snapshot_rebase_set_ops() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -57,7 +57,7 @@ fn snapshot_rebase_set_ops() {
 
 #[test]
 fn a_count_steps_and_reorders_the_rebase_todo() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", FOUR_COMMITS);
     h.open_commits("/repo");
@@ -97,7 +97,7 @@ fn a_count_steps_and_reorders_the_rebase_todo() {
 
 #[test]
 fn snapshot_rebase_reorder() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -126,7 +126,7 @@ fn the_rebase_list_scrolls_to_follow_its_selection() {
         .map(|((sha, msg, _), files)| (sha.as_str(), msg.as_str(), files.as_slice()))
         .collect();
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", &specs);
     h.open_commits("/repo");
@@ -164,7 +164,7 @@ fn the_rebase_list_scrolls_to_follow_its_selection() {
 
 #[test]
 fn enter_rebase_at_head_refuses() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -183,7 +183,7 @@ fn enter_rebase_at_head_refuses() {
 
 #[test]
 fn enter_rebase_at_middle_commit_uses_cursor_as_onto() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -206,7 +206,7 @@ fn enter_rebase_at_middle_commit_uses_cursor_as_onto() {
 #[test]
 fn enter_rebase_over_a_merge_plans_the_first_parent_line() {
     let plan = |row: usize| {
-        let mut h = Stoat::test();
+        let mut h = TestHarness::default();
         h.resize(90, 12);
         h.fake_git()
             .add_repo("/repo")
@@ -242,7 +242,7 @@ fn enter_rebase_over_a_merge_plans_the_first_parent_line() {
 fn execute_drop_rewrites_history_via_stepper() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -268,7 +268,7 @@ fn execute_drop_rewrites_history_via_stepper() {
 /// each pick and the move of HEAD wait their turn behind it.
 #[test]
 fn a_rebase_leaves_each_pick_to_the_git_queue() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -303,7 +303,7 @@ fn a_rebase_leaves_each_pick_to_the_git_queue() {
 /// that check. It finds the first rebase running when it lands, and refuses.
 #[test]
 fn a_plan_run_while_a_rebase_is_out_is_refused() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -329,7 +329,7 @@ fn a_plan_run_while_a_rebase_is_out_is_refused() {
 
 #[test]
 fn conflict_on_execute_enters_conflict_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git().add_repo("/repo").simulate_conflict_at("c3");
@@ -362,7 +362,7 @@ fn conflict_on_execute_enters_conflict_mode() {
 /// allocation rather than a fresh one.
 #[test]
 fn the_conflict_screen_paints_twice_and_aligns_once() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git().add_repo("/repo").simulate_conflict_at("c3");
@@ -406,7 +406,7 @@ fn the_conflict_screen_paints_twice_and_aligns_once() {
 fn reword_flow_rewrites_commit_message() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -448,7 +448,7 @@ fn reword_flow_rewrites_commit_message() {
 
 #[test]
 fn reword_submode_transitions() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -468,7 +468,7 @@ fn reword_submode_transitions() {
 fn reword_empty_message_auto_aborts() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -500,7 +500,7 @@ fn reword_empty_message_auto_aborts() {
 
 #[test]
 fn reword_escape_from_normal_aborts() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -521,7 +521,7 @@ fn reword_escape_from_normal_aborts() {
 fn reword_multiline_message_preserved() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -636,7 +636,7 @@ fn diff_base(h: &TestHarness) -> Option<Option<String>> {
 /// picked commit's parent.
 #[test]
 fn an_edit_pause_checks_the_commit_out_and_diffs_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit(&mut h);
 
     assert_eq!(h.stoat.current_view(), Some("diff"));
@@ -688,7 +688,7 @@ fn pause_badge(h: &TestHarness) -> Option<String> {
 /// would not be bound, stranding the user mid-plan.
 #[test]
 fn a_stop_on_an_empty_commit_keeps_continue_bound() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit_over(&mut h, EMPTY_MIDDLE, b"line1\n");
 
     assert_eq!(h.stoat.current_view(), Some("diff"), "the pause names it");
@@ -709,7 +709,7 @@ fn a_stop_on_an_empty_commit_keeps_continue_bound() {
 /// the user just edited away.
 #[test]
 fn continue_carries_an_amend_made_while_stopped() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit(&mut h);
 
     let repo = h.fake_git.discover(Path::new("/repo")).unwrap();
@@ -741,7 +741,7 @@ fn continue_carries_an_amend_made_while_stopped() {
 /// unstage press, before `C` reads anything.
 #[test]
 fn continue_waits_for_an_amend_queued_before_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit(&mut h);
     movement::set_cursor_row(focused_editor_mut(&mut h.stoat).expect("editor"), 1);
     git_jobs::enqueue(&mut h.stoat, git_jobs::idle_job(None));
@@ -770,7 +770,7 @@ fn continue_waits_for_an_amend_queued_before_it() {
 /// recorded, and puts the diff view away with the pause.
 #[test]
 fn continue_resumes_from_head_and_clears_the_diff() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit(&mut h);
 
     h.type_keys("C");
@@ -796,7 +796,7 @@ fn continue_resumes_from_head_and_clears_the_diff() {
 /// `:git rc` resumes an edit stop as `C` does.
 #[test]
 fn git_rc_resumes_an_edit_stop() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit(&mut h);
 
     h.type_text(":git rc");
@@ -817,7 +817,7 @@ fn git_rc_resumes_an_edit_stop() {
 /// `:git rc` at a reword stop commits the edited message, as Ctrl-s does.
 #[test]
 fn git_rc_lands_a_reworded_message() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_reword(&mut h);
     h.type_keys("i");
     for _ in 0.."c2: middle".len() {
@@ -835,7 +835,7 @@ fn git_rc_lands_a_reworded_message() {
 /// `:git ra` closes a plan that has not run, with no commit rewritten.
 #[test]
 fn git_ra_closes_an_open_plan() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
     h.type_keys("G");
@@ -857,7 +857,7 @@ fn git_ra_closes_an_open_plan() {
 /// says HEAD stays where the rebase left it.
 #[test]
 fn git_ra_ends_the_rebase_at_an_edit_stop() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit(&mut h);
 
     git_ra(&mut h);
@@ -880,7 +880,7 @@ fn git_ra_ends_the_rebase_at_an_edit_stop() {
 
 #[test]
 fn git_ra_with_no_rebase_badges_nothing_to_abort() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     git_ra(&mut h);
     assert_eq!(pause_badge(&h), Some("no rebase to abort".to_string()));
 }
@@ -890,7 +890,7 @@ fn git_ra_with_no_rebase_badges_nothing_to_abort() {
 /// branch.
 #[test]
 fn a_finished_rebase_moves_its_branch_and_checks_it_out() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     on_main(&h);
     pause_on_edit(&mut h);
     // The fake checkout writes no file, so the tip's text goes on disk here.
@@ -918,7 +918,7 @@ fn a_finished_rebase_moves_its_branch_and_checks_it_out() {
 
 #[test]
 fn a_rebase_that_drops_a_commit_moves_its_branch() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     on_main(&h);
     drop_middle(&mut h);
 
@@ -929,7 +929,7 @@ fn a_rebase_that_drops_a_commit_moves_its_branch() {
 /// branch.
 #[test]
 fn a_rebase_started_detached_ends_detached_at_the_tip() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     drop_middle(&mut h);
 
     let repo = h.fake_git.discover(Path::new("/repo")).unwrap();
@@ -956,7 +956,7 @@ fn a_rebase_started_detached_ends_detached_at_the_tip() {
 /// progress.
 #[test]
 fn a_refused_step_ends_the_rebase() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -992,7 +992,7 @@ fn a_refused_step_ends_the_rebase() {
 /// A pick that fails ends the rebase, as a refused start does.
 #[test]
 fn a_failed_pick_ends_the_rebase() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -1023,7 +1023,7 @@ fn a_failed_pick_ends_the_rebase() {
 /// the rebased history.
 #[test]
 fn a_finished_rebase_reloads_the_list_behind_the_edit_stop() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     pause_on_edit(&mut h);
 
     h.type_keys("C");
@@ -1093,7 +1093,7 @@ fn assert_finished_on_main(h: &TestHarness) {
 fn conflict_take_theirs_and_apply_completes_rebase() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 14);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git().add_repo("/repo").simulate_conflict_at("c3");
@@ -1122,7 +1122,7 @@ fn conflict_take_theirs_and_apply_completes_rebase() {
 fn conflict_skip_entry_drops_the_commit() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 14);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git().add_repo("/repo").simulate_conflict_at("c3");
@@ -1145,7 +1145,7 @@ fn conflict_skip_entry_drops_the_commit() {
 
 #[test]
 fn conflict_abort_drops_rebase_state() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 14);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git().add_repo("/repo").simulate_conflict_at("c3");
@@ -1162,7 +1162,7 @@ fn conflict_abort_drops_rebase_state() {
 
 #[test]
 fn snapshot_rebase_reword_mode_ui() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -1177,7 +1177,7 @@ fn snapshot_rebase_reword_mode_ui() {
 
 #[test]
 fn snapshot_rebase_conflict_mode_ui() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(100, 18);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git().add_repo("/repo").simulate_conflict_at("c3");
@@ -1192,7 +1192,7 @@ fn snapshot_rebase_conflict_mode_ui() {
 
 #[test]
 fn abort_discards_rebase_state() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.open_commits("/repo");
@@ -1218,7 +1218,7 @@ fn dirty_badge(h: &TestHarness) -> Option<String> {
 fn untracked_file_does_not_block_rebase() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git().add_repo("/repo").untracked("scratch.txt");
@@ -1245,7 +1245,7 @@ fn untracked_file_does_not_block_rebase() {
 fn tracked_modification_blocks_rebase() {
     use stoat::host::GitHost;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git()
@@ -1272,7 +1272,7 @@ fn tracked_modification_blocks_rebase() {
 /// A harness whose `/repo` holds [`THREE_COMMITS`] with HEAD on `main` at
 /// `c3`, and the workspace rooted there.
 fn git_rebase_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 12);
     h.seed_linear_history("/repo", THREE_COMMITS);
     h.fake_git()
@@ -1354,7 +1354,7 @@ fn git_rebase_alone_opens_the_commits_list_to_pick_the_base() {
         [
             opened(git_rebase_harness()),
             opened(listing),
-            opened(Stoat::test()),
+            opened(TestHarness::default()),
         ],
         [
             (Some("commits"), hint.clone()),

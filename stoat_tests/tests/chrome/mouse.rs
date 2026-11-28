@@ -8,7 +8,7 @@ use std::{
 };
 use stoat::{
     action_handlers,
-    app::{Stoat, UpdateEffect, PREVIEW_WHEEL_ROWS, WHEEL_BINDING_COOLDOWN},
+    app::{UpdateEffect, PREVIEW_WHEEL_ROWS, WHEEL_BINDING_COOLDOWN},
     diff_changes,
     diff_changes::DiffChangesState,
     editor_state::{EditorId, EditorState},
@@ -49,7 +49,7 @@ use stoatty_protocol::{
 /// A buffer with `count` single-line diagnostics on consecutive rows,
 /// painted once so the pane areas and the render's span cache exist.
 fn hover_diagnostics_harness(count: u32) -> (stoat::test_harness::TestHarness, EditorId) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let root = PathBuf::from("/diag-hover");
     let path = root.join("a.txt");
     h.fake_fs()
@@ -96,7 +96,7 @@ fn cached_span_count(h: &stoat::test_harness::TestHarness, editor_id: EditorId) 
 /// A harness over a ten-line buffer whose keymap binds `src`, with the
 /// wheel cooldown clear so the first notch dispatches.
 fn wheel_binding_harness(src: &str) -> stoat::test_harness::TestHarness {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_scratch_file(&mut h, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n");
     let (config, errors) = stoat_config::parse(src);
     assert!(errors.is_empty(), "parse errors: {errors:?}");
@@ -207,7 +207,7 @@ fn an_unbound_modifier_and_a_bare_notch_both_fall_through() {
 
 #[test]
 fn mouse_translates_to_focused_pane_coords() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let pane_id = h.stoat.active_workspace().panes.focus();
     h.stoat.active_workspace_mut().panes.pane_mut(pane_id).area = Rect::new(10, 5, 20, 8);
     let translated = translate_mouse_to_focused(&h.stoat, 15, 9);
@@ -216,7 +216,7 @@ fn mouse_translates_to_focused_pane_coords() {
 
 #[test]
 fn mouse_above_focused_pane_saturates_to_zero() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let pane_id = h.stoat.active_workspace().panes.focus();
     h.stoat.active_workspace_mut().panes.pane_mut(pane_id).area = Rect::new(10, 5, 20, 8);
     let translated = translate_mouse_to_focused(&h.stoat, 3, 2);
@@ -368,7 +368,7 @@ fn hover_popup_overflows_into_the_pane_below() {
 #[test]
 fn mouse_routes_to_focused_dock_when_focus_is_dock() {
     use stoat::pane::{DockPanel, DockSide, DockVisibility, View};
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let dock_id = h.stoat.active_workspace_mut().docks.insert(DockPanel {
         view: View::Label("dock".into()),
         side: DockSide::Right,
@@ -384,7 +384,7 @@ fn mouse_routes_to_focused_dock_when_focus_is_dock() {
 #[test]
 fn mouse_returns_none_when_focused_dock_missing() {
     use stoat::pane::DockId;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let dangling = DockId::default();
     h.stoat.active_workspace_mut().focus = FocusTarget::Dock(dangling);
     let translated = translate_mouse_to_focused(&h.stoat, 10, 10);
@@ -479,7 +479,7 @@ fn a_repeat_hover_on_the_same_cell_resolves_nothing() {
 
 #[test]
 fn hovering_the_lsp_badge_rect_opens_and_closes() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.lsp_badge_rect = Some(Rect::new(10, 5, 6, 1));
 
     assert_eq!(
@@ -506,7 +506,7 @@ fn hovering_the_lsp_badge_rect_opens_and_closes() {
 
 #[test]
 fn badge_disappearing_clears_the_hover_flag() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.lsp_badge_rect = Some(Rect::new(10, 5, 6, 1));
     handle_hover(&mut h.stoat, 12, 5, KeyModifiers::NONE);
     assert!(h.stoat.lsp_badge_hovered);
@@ -581,7 +581,7 @@ fn diff_view_click_maps_into_the_right_column() {
 
 #[test]
 fn conflict_view_click_maps_center_exact_and_sides_to_row_start() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root).conflicted_file(
         "f.txt",
@@ -1007,7 +1007,7 @@ fn a_hovered_side_rings_in_the_frame() {
 /// one file.
 #[test]
 fn a_file_switch_clears_the_hover() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     let mut repo = h.fake_git().add_repo(git_root);
     for file in ["a.txt", "b.txt"] {
@@ -1057,7 +1057,7 @@ fn painted_layout(h: &mut stoat::test_harness::TestHarness) -> ConflictLayout {
 /// recorded.
 fn conflict_press_harness(stages: [&str; 3]) -> (stoat::test_harness::TestHarness, ConflictLayout) {
     let [ancestor, ours, theirs] = stages;
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root).conflicted_file(
         "f.txt",
@@ -1145,7 +1145,7 @@ fn a_press_on_the_status_row_leaves_the_cursor_in_place() {
 
 #[test]
 fn a_press_where_a_covered_divider_was_arms_no_drag() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer("line\n");
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     action_handlers::dispatch(&mut h.stoat, &TogglePaneWiden);
@@ -1164,7 +1164,7 @@ fn mouse_focus_change_closes_the_hover_popup() {
     use ratatui::style::Style;
     use stoat::render::hover::HoverPopup;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     let left = ws.panes.focus();
     let right = ws.panes.split(stoat::pane::Axis::Vertical);
@@ -2125,7 +2125,7 @@ fn tab_label_col(h: &mut stoat::test_harness::TestHarness, label: &str, nth: usi
 
 #[test]
 fn a_left_press_on_a_tab_switches_to_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &NewTab);
     let active_after_press = |h: &mut stoat::test_harness::TestHarness, nth: usize| {
         let column = tab_label_col(h, "scratch", nth);
@@ -2152,7 +2152,7 @@ fn a_left_press_on_a_tab_switches_to_it() {
 #[test]
 fn a_press_on_either_row_of_a_tab_bar_band_switches_tabs() {
     let active_after_press = |protocol: u32, row: u16| {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
         action_handlers::dispatch(&mut h.stoat, &NewTab);
         h.stoat.render();
@@ -2183,7 +2183,7 @@ fn a_press_on_either_row_of_a_tab_bar_band_switches_tabs() {
 /// the bar and names no tab.
 #[test]
 fn a_press_that_switches_no_tab_stops_at_the_bar() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &NewTab);
     h.seed_focused_buffer("alpha\nbeta\ngamma\n");
     action_handlers::dispatch(&mut h.stoat, &MoveDown);
@@ -2221,7 +2221,7 @@ fn a_press_that_switches_no_tab_stops_at_the_bar() {
 /// the banner takes row 1.
 #[test]
 fn a_press_on_the_checkout_banner_stops_at_the_banner() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     action_handlers::dispatch(&mut h.stoat, &NewTab);
     h.seed_focused_buffer("alpha\nbeta\ngamma\n");
     action_handlers::dispatch(&mut h.stoat, &MoveDown);

@@ -247,7 +247,7 @@ fn harness_with_preview() -> stoat::test_harness::TestHarness {
 /// The diff outgrows the preview pane at both cell sizes, so a scroll past
 /// its end clamps short of row 0.
 fn long_diff_harness() -> stoat::test_harness::TestHarness {
-    let mut h = stoat::app::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(100, 24);
     let text: String = (1..=60).map(|n| format!("line {n}\n")).collect();
     h.seed_linear_history(
@@ -1173,7 +1173,7 @@ const SEEDED_NOW_EPOCH: i64 = 1_700_000_000 + 3 * 86_400 + 3_600;
 /// one commit back, and that repo as the workspace root so the git actions
 /// find it.
 fn seeded_repo_harness() -> stoat::test_harness::TestHarness {
-    let mut h = stoat::app::Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(100, 24);
     h.seed_linear_history(
         "/repo",

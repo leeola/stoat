@@ -8,7 +8,6 @@ use std::{
 use stoat::{
     action_handlers::{blame::BLAME_CARD_REST, dispatch},
     app,
-    app::Stoat,
     badge::BadgeSource,
     blame::LineBlame,
     diff_changes,
@@ -39,7 +38,7 @@ use stoatty_protocol::{
 /// clears it.
 #[test]
 fn space_h_a_turns_blame_on_and_off_for_the_focused_pane() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
     h.open_file(Path::new("/repo/a.rs"));
 
@@ -59,7 +58,7 @@ fn space_h_a_turns_blame_on_and_off_for_the_focused_pane() {
 /// line runs it.
 #[test]
 fn blame_stays_off_outside_a_repository() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h.stoat, &ToggleBlame);
     assert_eq!(
         (blamed(&h), review_badge(&h)),
@@ -71,7 +70,7 @@ fn blame_stays_off_outside_a_repository() {
 /// why.
 #[test]
 fn blame_needs_a_pane_that_shows_a_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
     {
         let ws = h.stoat.active_workspace_mut();

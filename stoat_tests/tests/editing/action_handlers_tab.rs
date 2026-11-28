@@ -1,11 +1,7 @@
 use crossterm::event::Event;
 use stoat::{
-    app::{Stoat, UpdateEffect},
-    command_palette::PaletteCommand,
-    pane::View,
-    term_session::TermId,
-    test_harness::TestHarness,
-    EventLoop,
+    app::UpdateEffect, command_palette::PaletteCommand, pane::View, term_session::TermId,
+    test_harness::TestHarness, EventLoop,
 };
 use stoat_action::registry;
 use stoat_config::{LineNumbers, TabBarMode};
@@ -16,7 +12,7 @@ fn dispatch(h: &mut TestHarness, action: &dyn stoat_action::Action) {
 
 #[test]
 fn goto_tab_switches_by_one_based_number() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     assert_eq!(h.stoat.active_workspace().active_tab, 1);
 
@@ -29,7 +25,7 @@ fn goto_tab_switches_by_one_based_number() {
 
 #[test]
 fn goto_tab_past_the_end_reports_and_stays_put() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     let before = h.stoat.active_workspace().active_tab;
 
@@ -41,14 +37,14 @@ fn goto_tab_past_the_end_reports_and_stays_put() {
 
 #[test]
 fn toggle_tab_reports_when_there_is_nowhere_to_go_back_to() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::ToggleTab);
     assert_eq!(h.stoat.pending_message.as_deref(), Some("no previous tab"));
 }
 
 #[test]
 fn next_and_prev_cycle_with_wraparound() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     dispatch(&mut h, &stoat_action::NewTab);
     assert_eq!(h.stoat.active_workspace().active_tab, 2, "on the last tab");
@@ -72,7 +68,7 @@ fn next_and_prev_cycle_with_wraparound() {
 /// is, so a held key parks the tab at the end.
 #[test]
 fn move_tab_at_either_edge_reports_and_stays_put() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     let at_edge = |h: &mut TestHarness, action: &dyn stoat_action::Action| {
         dispatch(h, action);
@@ -100,7 +96,7 @@ fn move_tab_at_either_edge_reports_and_stays_put() {
 /// U+2500.
 #[test]
 fn move_tab_left_moves_the_tab_left_in_the_bar() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     dispatch(
         &mut h,
@@ -120,7 +116,7 @@ fn move_tab_left_moves_the_tab_left_in_the_bar() {
 
 #[test]
 fn next_records_the_origin_as_the_toggle_target() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     dispatch(&mut h, &stoat_action::GotoTab { index: 1 });
     assert_eq!(h.stoat.active_workspace().active_tab, 0);
@@ -140,7 +136,7 @@ fn next_records_the_origin_as_the_toggle_target() {
 /// rests in normal mode, so no parked tab keeps the chord.
 #[test]
 fn a_step_in_the_tab_chord_keeps_the_chord_and_escape_ends_it() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     h.stoat.set_focused_mode("prefix_tab".into());
     let after = |h: &mut TestHarness, keys: &str| {
@@ -174,7 +170,7 @@ fn a_step_in_the_tab_chord_keeps_the_chord_and_escape_ends_it() {
 
 #[test]
 fn cycling_a_single_tab_reports_and_stays_put() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NextTab);
 
     assert_eq!(h.stoat.active_workspace().active_tab, 0);
@@ -184,7 +180,7 @@ fn cycling_a_single_tab_reports_and_stays_put() {
 
 #[test]
 fn close_tab_refuses_on_the_last_one() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::CloseTab);
 
     assert_eq!(h.stoat.active_workspace().tabs.len(), 1);
@@ -200,7 +196,7 @@ fn close_tab_refuses_on_the_last_one() {
 /// nothing about what the row costs.
 #[test]
 fn auto_reveals_the_bar_only_once_a_second_tab_exists() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.ui_tab_bar = Some(TabBarMode::Auto);
     // The window's last row is its status row, with the bar or without it.
     let panes = h.stoat.size().height - 1;
@@ -221,7 +217,7 @@ fn auto_reveals_the_bar_only_once_a_second_tab_exists() {
 
 #[test]
 fn always_and_never_ignore_the_tab_count() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
     assert!(h.stoat.tab_bar_visible(), "always shows with one tab");
@@ -233,7 +229,7 @@ fn always_and_never_ignore_the_tab_count() {
 
 #[test]
 fn toggling_the_bar_flips_it_and_reports() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
 
     dispatch(&mut h, &stoat_action::ToggleTabBar);
@@ -247,7 +243,7 @@ fn toggling_the_bar_flips_it_and_reports() {
 
 #[test]
 fn toggling_the_pane_fade_flips_it_and_reports() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let flip = |h: &mut TestHarness| {
         dispatch(h, &stoat_action::TogglePaneFade);
         (h.stoat.inactive_dim(), h.stoat.pending_message.clone())
@@ -267,7 +263,7 @@ fn toggling_the_pane_fade_flips_it_and_reports() {
 /// fade on at the default fraction.
 #[test]
 fn the_pane_fade_turns_on_over_a_zero_setting() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.ui_inactive_dim = Some(0.0);
     dispatch(&mut h, &stoat_action::TogglePaneFade);
     assert_eq!(
@@ -279,7 +275,7 @@ fn the_pane_fade_turns_on_over_a_zero_setting() {
 /// A setting past either end of a fraction fades by the nearer end.
 #[test]
 fn the_inactive_dim_setting_clamps_to_a_fraction() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let dims = [1.5, -0.5].map(|setting| {
         h.stoat.settings.ui_inactive_dim = Some(setting);
         h.stoat.inactive_dim()
@@ -291,7 +287,7 @@ fn the_inactive_dim_setting_clamps_to_a_fraction() {
 /// its focus, and `:pane-fade` reads the configured fade throughout.
 #[test]
 fn the_painted_fade_follows_the_window_focus() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let lost = h.stoat.update(Event::FocusLost);
     let in_background = (h.stoat.painted_inactive_dim(), h.stoat.inactive_dim());
     let gained = h.stoat.update(Event::FocusGained);
@@ -308,7 +304,7 @@ fn the_painted_fade_follows_the_window_focus() {
 
 #[test]
 fn the_painted_fade_stays_when_the_setting_is_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.ui_inactive_dim_follows_focus = Some(false);
     h.stoat.update(Event::FocusLost);
     assert_eq!(h.stoat.painted_inactive_dim(), 0.14);
@@ -319,7 +315,7 @@ fn the_painted_fade_stays_when_the_setting_is_off() {
 /// returns.
 #[test]
 fn relative_numbers_paint_absolute_while_the_window_is_in_the_background() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.update(Event::FocusLost);
     let in_background = h.stoat.painted_line_numbers();
     h.stoat.update(Event::FocusGained);
@@ -332,7 +328,7 @@ fn relative_numbers_paint_absolute_while_the_window_is_in_the_background() {
 
 #[test]
 fn relative_numbers_stay_when_the_setting_is_off() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.ui_relative_numbers_follow_focus = Some(false);
     h.stoat.update(Event::FocusLost);
     assert_eq!(h.stoat.painted_line_numbers(), LineNumbers::Relative);
@@ -340,7 +336,7 @@ fn relative_numbers_stay_when_the_setting_is_off() {
 
 #[test]
 fn absolute_numbers_ignore_the_window_focus() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     let focused = h.stoat.painted_line_numbers();
     h.stoat.update(Event::FocusLost);
@@ -353,7 +349,7 @@ fn absolute_numbers_ignore_the_window_focus() {
 
 #[test]
 fn toggling_relative_numbers_flips_them_and_reports() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let flip = |h: &mut TestHarness| {
         dispatch(h, &stoat_action::ToggleRelativeNumbers);
         (
@@ -382,7 +378,7 @@ fn toggling_relative_numbers_flips_them_and_reports() {
 /// relative numbers on over it.
 #[test]
 fn relative_numbers_turn_on_over_an_off_setting() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Off);
     dispatch(&mut h, &stoat_action::ToggleRelativeNumbers);
     assert_eq!(
@@ -398,7 +394,7 @@ fn relative_numbers_turn_on_over_an_off_setting() {
 /// absolute while the window is in the background.
 #[test]
 fn the_relative_numbers_override_follows_the_window_focus() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     dispatch(&mut h, &stoat_action::ToggleRelativeNumbers);
     h.stoat.update(Event::FocusLost);
@@ -415,7 +411,7 @@ fn the_relative_numbers_override_follows_the_window_focus() {
 /// visually, or it reports the count without answering which one you are on.
 #[test]
 fn the_bar_row_labels_both_tabs_and_marks_the_active_one() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     // The bar paints as APC components, so it only reaches cells once the
     // scene is composited, exactly as a real terminal shows it.
@@ -446,7 +442,7 @@ fn the_bar_row_labels_both_tabs_and_marks_the_active_one() {
 /// silently get wrong.
 #[test]
 fn a_tab_is_titled_by_the_file_it_shows() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let path = h.write_file("notes.md", "hello");
     h.open_file(&path);
 
@@ -463,7 +459,7 @@ fn a_tab_is_titled_by_the_file_it_shows() {
 /// the tab back to its plain file name.
 #[test]
 fn a_tab_in_the_diff_view_is_named_by_its_file() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stage_review_scenario("/repo", &[("a.rs", "fn a() {}\n", "fn a() { 1 }\n")]);
     dispatch(&mut h, &stoat_action::NewTab);
     h.type_text(":diff-files");
@@ -493,7 +489,7 @@ fn a_tab_in_the_diff_view_is_named_by_its_file() {
 /// reads as the list. A parked tab never shows the list and keeps its file.
 #[test]
 fn a_tab_under_the_commits_screen_reads_commits() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[("aaaa1111", "feat: add a.rs", &[("a.rs", "fn a() {}\n")])],
@@ -523,7 +519,7 @@ fn a_tab_under_the_commits_screen_reads_commits() {
 /// rebase screens, and the todo covers the list.
 #[test]
 fn a_tab_under_the_rebase_screen_keeps_its_panes_name() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -552,7 +548,7 @@ fn a_tab_under_the_rebase_screen_keeps_its_panes_name() {
 /// filling the bar.
 #[test]
 fn a_terminal_tab_takes_the_childs_title_and_falls_back_to_its_kind() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::NewTab);
     dispatch(&mut h, &stoat_action::Terminal);
     let term_id = focused_terminal(&h);
@@ -576,7 +572,7 @@ fn a_terminal_tab_takes_the_childs_title_and_falls_back_to_its_kind() {
 
 #[test]
 fn an_agent_tab_takes_the_childs_title() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::Terminal);
     let term_id = focused_terminal(&h);
     let ws = h.stoat.active_workspace_mut();
@@ -594,7 +590,7 @@ fn an_agent_tab_takes_the_childs_title() {
 
 #[test]
 fn a_renamed_tab_keeps_its_name_over_a_terminal_title() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h, &stoat_action::Terminal);
     dispatch(
         &mut h,
@@ -627,7 +623,7 @@ fn focused_terminal(h: &TestHarness) -> TermId {
 /// still shows is spared.
 #[test]
 fn close_tab_kills_its_terminal_but_spares_a_shared_editor() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let fake = std::sync::Arc::new(stoat::host::FakeTerminalSession::new());
     h.stoat.terminal_host = std::sync::Arc::new(stoat::host::FakeTerminalHost::new(fake));
     h.allow_host_swap();
@@ -667,7 +663,7 @@ fn close_tab_kills_its_terminal_but_spares_a_shared_editor() {
 
 #[test]
 fn rename_with_a_name_titles_the_active_tab() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     dispatch(
         &mut h,
@@ -686,7 +682,7 @@ fn rename_with_a_name_titles_the_active_tab() {
 
 #[test]
 fn rename_with_a_whitespace_name_clears_the_override() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(
         &mut h,
         &stoat_action::RenameTab {
@@ -714,7 +710,7 @@ fn rename_with_a_whitespace_name_clears_the_override() {
 /// rather than as filter text.
 #[test]
 fn bare_rename_opens_the_palette_seeded_in_arg_mode() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
 
     dispatch(&mut h, &stoat_action::RenameTab { name: None });
 
@@ -748,7 +744,7 @@ fn tab_chord_rows(h: &mut TestHarness) -> Vec<String> {
 
 #[test]
 fn the_tab_chord_box_lists_tab_steps_only_with_a_tab_to_reach() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let listed = |rows: &[String]| {
         [
             "RenameTab",

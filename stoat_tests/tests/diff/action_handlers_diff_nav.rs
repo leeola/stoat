@@ -25,7 +25,7 @@ fn harness(walk_first: bool) -> TestHarness {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     open_scratch_file(&mut h, &lines(true));
     h.seed_current_diff_map(&lines(false));
 

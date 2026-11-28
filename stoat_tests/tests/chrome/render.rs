@@ -1,6 +1,5 @@
 mod themed_blank_tests {
     use ratatui::style::Color;
-    use stoat::app::Stoat;
 
     /// A cell that reaches the terminal at Reset is resolved against the
     /// hosting terminal's theme rather than stoat's, so the ambient screen
@@ -8,7 +7,7 @@ mod themed_blank_tests {
     /// modal's blank rows come from its own clear, not from the frame fill.
     #[test]
     fn a_painted_frame_leaves_no_reset_cell() {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
 
         let buf = h.render_composited();
         assert!(
@@ -361,7 +360,6 @@ mod modal_dim_tests {
 mod dispatch_tests {
     use stoat::{
         action_handlers::dispatch,
-        app::Stoat,
         keymap_state::{modal_predicate, Flags, FocusFlags},
         location_picker::LocationEntry,
         render::{hints::FooterKeys, hints_cache_key},
@@ -394,7 +392,7 @@ mod dispatch_tests {
     #[test]
     fn a_footed_modal_paints_its_hints_box_on_request() {
         let paints_box = |open: &dyn Action, modal: &str, scope: Option<&str>, toggle| {
-            let mut h = Stoat::test();
+            let mut h = stoat::test_harness::TestHarness::default();
             h.seed_focused_buffer("alpha\n");
             dispatch(&mut h.stoat, &stoat_action::SaveSelection);
             h.stoat.key_hints_visible = toggle;
@@ -439,7 +437,7 @@ mod dispatch_tests {
     #[test]
     fn a_modal_box_names_only_the_footer_keys_that_work() {
         let footer_keys = |open: &dyn Action| {
-            let mut h = Stoat::test();
+            let mut h = stoat::test_harness::TestHarness::default();
             h.seed_focused_buffer("alpha\n");
             dispatch(&mut h.stoat, &stoat_action::SaveSelection);
             h.stoat.key_hints_visible = true;
@@ -470,7 +468,7 @@ mod dispatch_tests {
     /// other. Both now derive from the same authority.
     #[test]
     fn the_painted_modal_is_the_one_keys_route_to() {
-        let mut h = Stoat::test();
+        let mut h = stoat::test_harness::TestHarness::default();
         // The finder paints its hints box on the hints toggle alone.
         h.stoat.key_hints_visible = true;
         dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);

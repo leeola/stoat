@@ -1,6 +1,5 @@
 use slotmap::SlotMap;
 use stoat::{
-    app::Stoat,
     commit_list::{CommitListId, CommitListSnap, Preview, SavedSelection},
     commit_picker,
     pane::{Axis, View},
@@ -12,7 +11,7 @@ use stoat::{
 /// open does.
 #[test]
 fn a_reload_reads_the_clock_again() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[("a1b2c3d4", "feat: add a.rs", &[("a.rs", "fn a() {}\n")])],
@@ -34,7 +33,7 @@ fn a_reload_reads_the_clock_again() {
 /// was dropped, and the pump asked for the same build on every pass.
 #[test]
 fn a_commit_with_no_diff_stops_the_commits_view_asking() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -116,7 +115,7 @@ fn seed_two_commit_history(h: &mut stoat::test_harness::TestHarness) {
 /// pump after the open always finds it running.
 #[test]
 fn a_page_polled_before_it_lands_asks_for_the_frame_that_installs_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commit_history(&mut h);
     let _ = stoat::action_handlers::commits::open_commits(&mut h.stoat);
     stoat::action_handlers::commits::pump_commits(&mut h.stoat);
@@ -141,7 +140,7 @@ fn a_page_polled_before_it_lands_asks_for_the_frame_that_installs_it() {
 /// that installs it, as a page does.
 #[test]
 fn a_preview_polled_before_it_lands_asks_for_the_frame_that_installs_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_two_commit_history(&mut h);
     let sha = {
         let state = h
@@ -182,7 +181,7 @@ fn a_preview_polled_before_it_lands_asks_for_the_frame_that_installs_it() {
 /// commit, nothing about that commit has been read yet.
 #[test]
 fn stepping_the_selection_reads_no_summary_on_the_run_loop() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_two_commit_history(&mut h);
 
     let sha = {
@@ -222,7 +221,7 @@ fn stepping_the_selection_reads_no_summary_on_the_run_loop() {
 /// arrive together rather than one on the loop and one off it.
 #[test]
 fn a_commits_summary_lands_with_its_preview() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     open_two_commit_history(&mut h);
 
     let state = h
@@ -247,7 +246,7 @@ fn a_commits_summary_lands_with_its_preview() {
 /// latch, so the editor comes back plain when the list closes.
 #[test]
 fn opening_the_commits_list_exits_an_open_diff() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -290,7 +289,7 @@ fn opening_the_commits_list_exits_an_open_diff() {
 
 #[test]
 fn closing_the_commits_list_restores_the_layout() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -315,7 +314,7 @@ fn closing_the_commits_list_restores_the_layout() {
 
 #[test]
 fn leaving_a_diff_over_the_list_keeps_the_list_widened() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
@@ -339,7 +338,7 @@ fn leaving_a_diff_over_the_list_keeps_the_list_widened() {
 
 #[test]
 fn a_second_commits_command_closes_the_list() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -369,7 +368,7 @@ fn a_second_commits_command_closes_the_list() {
 /// selection because it is the same list rather than a reload.
 #[test]
 fn the_commits_command_over_a_diff_returns_to_the_list() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     seed_two_commits_on_main(&mut h);
     h.open_commits("/repo");
@@ -397,7 +396,7 @@ fn the_commits_command_over_a_diff_returns_to_the_list() {
 /// first, so a reader who scrolled to a file reads that file's diff.
 #[test]
 fn review_opens_the_file_the_preview_shows() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -434,7 +433,7 @@ fn review_opens_the_file_the_preview_shows() {
 
 #[test]
 fn a_new_tab_shows_its_own_editor_beside_an_open_list() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.open_commits("/repo");
 
@@ -454,7 +453,7 @@ fn a_new_tab_shows_its_own_editor_beside_an_open_list() {
 
 #[test]
 fn each_tab_opens_a_list_of_its_own() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.open_commits("/repo");
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
@@ -480,7 +479,7 @@ fn each_tab_opens_a_list_of_its_own() {
 /// pages land together rather than one list behind another.
 #[test]
 fn every_open_list_keeps_loading() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.stoat.active_workspace_mut().git_root = "/repo".into();
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommits);
@@ -519,7 +518,7 @@ fn every_open_list_keeps_loading() {
 
 #[test]
 fn closing_the_list_returns_the_pane_to_the_buffer_it_covered() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.seed_focused_buffer("covered\n");
     let covered = h.stoat.focused_editor_ids().expect("a focused editor");
@@ -536,7 +535,7 @@ fn closing_the_list_returns_the_pane_to_the_buffer_it_covered() {
 
 #[test]
 fn a_walk_opened_from_the_list_returns_to_it() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     walk_from_the_list(&mut h);
     let walking = h.stoat.current_view();
@@ -561,7 +560,7 @@ fn a_walk_opened_from_the_list_returns_to_it() {
 
 #[test]
 fn closing_a_tab_drops_its_list() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
     h.open_commits("/repo");
@@ -578,7 +577,7 @@ fn closing_a_tab_drops_its_list() {
 
 #[test]
 fn closing_a_list_pane_drops_the_editor_the_list_covered() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     let (covered, _) = h.stoat.focused_editor_ids().expect("a focused editor");
@@ -596,7 +595,7 @@ fn closing_a_list_pane_drops_the_editor_the_list_covered() {
 
 #[test]
 fn turning_off_a_diff_over_the_list_keeps_the_widen() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     walk_from_the_list(&mut h);
@@ -615,7 +614,7 @@ fn turning_off_a_diff_over_the_list_keeps_the_widen() {
 
 #[test]
 fn the_list_comes_back_widened_after_the_walk_drops_the_widen() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     walk_from_the_list(&mut h);
@@ -640,7 +639,7 @@ fn the_list_comes_back_widened_after_the_walk_drops_the_widen() {
 /// pane shows the editor the list covered.
 #[test]
 fn a_split_on_the_list_closes_it_and_splits_nothing() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     h.open_commits("/repo");
@@ -663,7 +662,7 @@ fn a_split_on_the_list_closes_it_and_splits_nothing() {
 /// the next one closes the list. One layer closes per press.
 #[test]
 fn layout_actions_on_a_walk_peel_one_layer_per_press() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
     walk_from_the_list(&mut h);
@@ -685,7 +684,7 @@ fn layout_actions_on_a_walk_peel_one_layer_per_press() {
 
 #[test]
 fn closing_a_list_over_a_label_closes_the_pane_or_falls_back_to_a_scratch() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
 
@@ -711,7 +710,7 @@ fn closing_a_list_over_a_label_closes_the_pane_or_falls_back_to_a_scratch() {
 
 #[test]
 fn a_walk_over_a_list_that_covers_a_shell_drops_the_list() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     let shell = {
@@ -745,7 +744,7 @@ fn a_walk_over_a_list_that_covers_a_shell_drops_the_list() {
 
 #[test]
 fn closing_a_list_pane_keeps_a_shell_another_pane_shows() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
     // The split action runs a shell of its own, so the tree split, which
@@ -779,7 +778,7 @@ fn closing_a_tab_under_a_walk_drops_the_list_beneath() {
 
 #[test]
 fn a_shell_over_the_list_gives_the_list_back_when_it_exits() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.open_commits("/repo");
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
@@ -806,7 +805,7 @@ fn a_shell_over_the_list_gives_the_list_back_when_it_exits() {
 /// in the leader mode the chord passed through.
 #[test]
 fn the_split_chord_on_a_list_closes_it_into_normal_mode() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.open_commits("/repo");
 
@@ -828,7 +827,7 @@ fn the_split_chord_on_a_list_closes_it_into_normal_mode() {
 /// screen while the focused pane's row beside it names that pane's file.
 #[test]
 fn an_unfocused_list_dims_and_names_itself() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
@@ -898,7 +897,7 @@ fn an_unfocused_list_dims_and_names_itself() {
 /// place, so the page that holds it moves nothing.
 #[test]
 fn a_step_drops_a_waiting_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.open_commits("/repo");
     h.stoat
@@ -927,7 +926,7 @@ fn a_step_drops_a_waiting_selection() {
 
 #[test]
 fn a_respawn_leaves_a_live_list_alone() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     h.open_commits("/repo");
     let live = h.stoat.active_workspace().focused_commits_id();
@@ -944,7 +943,7 @@ fn a_respawn_leaves_a_live_list_alone() {
 
 #[test]
 fn a_respawn_outside_a_repository_shows_the_view_the_list_covered() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let mut ids = SlotMap::<CommitListId, ()>::with_key();
     let (dead, unclaimed) = (ids.insert(()), ids.insert(()));
     let ws = h.stoat.active_workspace_mut();
@@ -977,7 +976,7 @@ fn a_respawn_outside_a_repository_shows_the_view_the_list_covered() {
 
 #[test]
 fn a_respawn_outside_a_repository_leaves_a_closed_label() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     let ws = h.stoat.active_workspace_mut();
     ws.git_root = "/nowhere".into();
     let focus = ws.panes.focus();
@@ -999,7 +998,7 @@ fn a_respawn_outside_a_repository_leaves_a_closed_label() {
 /// Walk from a list in one of two split panes of a second tab, dispatch
 /// `action`, and assert that the list beneath the walk goes with it.
 fn list_beneath_a_walk_closes_with(action: &dyn stoat_action::Action) {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     seed_two_commits_on_main(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
@@ -1053,7 +1052,7 @@ fn selected(h: &stoat::test_harness::TestHarness) -> String {
 
 #[test]
 fn the_arrows_step_the_commits_selection() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -1079,7 +1078,7 @@ fn the_arrows_step_the_commits_selection() {
 
 #[test]
 fn a_count_steps_the_commits_selection_and_g_selects_the_nth() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -1109,7 +1108,7 @@ fn a_count_steps_the_commits_selection_and_g_selects_the_nth() {
 
 #[test]
 fn the_commits_status_bar_paints_the_pending_count() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -1151,7 +1150,7 @@ fn the_commits_status_bar_paints_the_pending_count() {
 /// the moment the running build lands.
 #[test]
 fn stepping_the_selection_twice_leaves_one_build_running() {
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.resize(90, 16);
     h.seed_linear_history(
         "/repo",
@@ -1227,7 +1226,7 @@ fn stepping_the_selection_twice_leaves_one_build_running() {
 fn a_log_page_wakes_the_run_loop_when_it_lands() {
     use futures::FutureExt;
 
-    let mut h = Stoat::test();
+    let mut h = stoat::test_harness::TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[

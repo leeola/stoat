@@ -4,7 +4,6 @@ use std::{
 };
 use stoat::{
     action_handlers::dispatch,
-    app::Stoat,
     badge::BadgeSource,
     git_status::{Note, SectionKind},
     host::{FakeRepoBuilder, FsHost},
@@ -16,7 +15,7 @@ use stoat::{
 /// A harness rooted in `/repo`, with HEAD on `main` and the files
 /// `seed` registers.
 fn repo_harness(seed: impl FnOnce(&mut FakeRepoBuilder<'_>)) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     {
         let mut repo = h.fake_git().add_repo("/repo").with_fs(h.fake_fs());
         repo.set_head_branch("main");
@@ -67,7 +66,7 @@ fn merging_harness() -> TestHarness {
 /// A harness whose rebase stopped on a conflict over `a.rs` and `b.rs`,
 /// with the panel open on the pause.
 fn paused_harness() -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.resize(90, 14);
     h.seed_linear_history(
         "/repo",
@@ -426,7 +425,7 @@ fn the_status_command_opens_the_panel_and_escape_closes_it() {
 
 #[test]
 fn the_panel_does_not_open_outside_a_repository() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     dispatch(&mut h.stoat, &stoat_action::GitStatus);
     h.settle();
     assert_eq!(active_modal(&h.stoat), None);

@@ -6,6 +6,7 @@ use stoat::{
     render::{blame::BlameColors, review::DiffDials},
     smooth_scroll::{PageBlame, PageGutter},
     test_fixture::smooth_scroll::page_endpoints,
+    test_harness::TestHarness,
     theme::Theme,
     LineNumbers,
 };
@@ -45,12 +46,12 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
-        LineNumbers, Stoat,
+        LineNumbers,
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-snapshot");
     let path = root.join("doc.txt");
     h.fake_fs().insert_file(&path, PAGE_DOC.as_bytes());
@@ -599,12 +600,11 @@ fn live_and_page_bytes(
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageDiagnostics},
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-diagnostics");
     let path = root.join("doc.txt");
     h.fake_fs().insert_file(&path, PAGE_DOC.as_bytes());
@@ -721,12 +721,12 @@ fn pooled_page_places_wide_chars_like_the_live_grid() {
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
-        LineNumbers, Stoat,
+        LineNumbers,
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-cjk");
     let path = root.join("doc.txt");
     h.fake_fs()
@@ -817,12 +817,12 @@ fn a_pooled_page_clips_an_over_wide_line_like_the_live_grid() {
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
-        LineNumbers, Stoat,
+        LineNumbers,
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-over-wide");
     let path = root.join("doc.txt");
     let line = format!(
@@ -920,11 +920,10 @@ fn a_dimmed_page_is_the_undimmed_page_with_the_cell_blend() {
         render::{editor::RowSeverity, paint::style_rgb, pane::dim_pane_content},
         smooth_scroll::{dim_page, render_page_from_snapshot, PageGutter},
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-dim");
     let path = root.join("doc.txt");
     h.fake_fs()
@@ -1004,11 +1003,10 @@ fn a_lit_page_is_the_dimmed_page_with_the_annotation_recolored() {
         render::{editor::RowSeverity, walkthrough::Spotlight},
         smooth_scroll::{light_page_range, render_page_from_snapshot, PageGutter},
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-lit");
     let path = root.join("doc.txt");
     h.fake_fs()
@@ -1166,11 +1164,10 @@ fn pooled_page_paints_relative_numbers() {
         render::editor::RowSeverity,
         smooth_scroll::{paint_page_gutter, PageGutter},
         theme::Theme,
-        Stoat,
     };
     use stoat_action::OpenFile;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-relnum");
     let path = root.join("doc.txt");
     h.fake_fs()
@@ -1258,11 +1255,10 @@ fn a_shared_endpoint_set_paints_each_page_as_its_own_would() {
         render::editor::RowSeverity,
         smooth_scroll::{page_top_row, render_page_fill, PageGutter},
         theme::{scope, Theme},
-        Stoat,
     };
     use stoat_action::OpenFile;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/shared-endpoints");
     let path = root.join("doc.rs");
     let source: String = (0..30)
@@ -1357,12 +1353,11 @@ fn render_page_fill_wraps_the_page_in_fill_frames() {
         render::editor::RowSeverity,
         smooth_scroll::{render_page_fill, render_page_from_snapshot, PageGutter},
         theme::{scope, Theme},
-        Stoat,
     };
     use stoat_action::OpenFile;
     use stoatty_protocol::command::FillCommand;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-fill");
     let path = root.join("doc.txt");
     h.fake_fs()
@@ -1490,11 +1485,10 @@ fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
         app,
         render::editor::{resolve_rich_gutter, RowSeverity},
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/rich-page");
     let path = root.join("doc.txt");
     h.fake_fs()
@@ -1531,12 +1525,11 @@ fn a_decorations_batch_carries_the_components_a_whole_fill_lays_over_its_cells()
         render::editor::{resolve_rich_gutter, RowSeverity},
         smooth_scroll::{render_page_decorations, render_page_fill, PageGutter},
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
     use stoatty_protocol::command::{encode_fill_decorations_into, encode_fill_end};
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/rich-decorations");
     let path = root.join("doc.txt");
     let body: String = (0..12).map(|i| format!("line {i}\n")).collect();
@@ -1616,12 +1609,11 @@ fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
         render::editor::{resolve_rich_gutter, RowSeverity},
         smooth_scroll::{render_page_decorations, PageGutter},
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
     use stoatty_protocol::command::{encode_bar, BarCommand};
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/pooled-bar");
     let path = root.join("doc.txt");
     h.fake_fs().insert_file(&path, b"a\nB\nC\n");
@@ -1737,12 +1729,11 @@ fn a_page_draws_its_cursor_line_as_one_bar() {
         render::editor::{resolve_rich_gutter, RowSeverity},
         smooth_scroll::{render_page_decorations, PageGutter},
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
     use stoatty_protocol::command::{decode_stream, Command};
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/page-cursor-line");
     let path = root.join("doc.txt");
     h.fake_fs().insert_file(&path, b"a\nabcdefghij\nc\n");
@@ -1810,12 +1801,11 @@ fn a_pooled_page_marks_a_diagnostic_with_an_icon_or_a_dot() {
         render::editor::{resolve_rich_gutter, RowSeverity},
         smooth_scroll::render_page_decorations,
         theme::scope,
-        Stoat,
     };
     use stoat_action::OpenFile;
     use stoatty_protocol::command::decode_stream;
 
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     let root = PathBuf::from("/pooled-dot");
     let path = root.join("doc.txt");
     h.fake_fs().insert_file(&path, b"a\nb\n");

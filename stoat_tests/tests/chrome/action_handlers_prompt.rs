@@ -1,4 +1,4 @@
-use stoat::{app::UpdateEffect, input_history::InputHistory, Stoat};
+use stoat::{app::UpdateEffect, input_history::InputHistory, test_harness::TestHarness};
 use stoat_action::{OpenFileFinder, PromptHistoryPrev};
 
 /// The generic verb reaches the palette's history rather than naming it.
@@ -7,7 +7,7 @@ use stoat_action::{OpenFileFinder, PromptHistoryPrev};
 /// later prompt gaining history cannot quietly drop the palette arm.
 #[test]
 fn the_generic_verb_walks_the_palette_history() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.stoat.active_workspace_mut().palette_history =
         InputHistory::from_entries(vec!["w".to_string()]);
     h.type_text(":");
@@ -27,7 +27,7 @@ fn the_generic_verb_walks_the_palette_history() {
 /// Alt-Up over the finder never reaches the editor behind it.
 #[test]
 fn the_generic_verb_is_inert_over_a_prompt_without_history() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_focused_buffer("alpha\nbeta\n");
     stoat::action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
     h.settle();

@@ -1,4 +1,4 @@
-use stoat::{app::Stoat, lsp::hosts::shutdown_lsp};
+use stoat::{lsp::hosts::shutdown_lsp, test_harness::TestHarness};
 
 #[test]
 fn shutdown_lsp_reaps_the_server_on_quit() {
@@ -7,7 +7,7 @@ fn shutdown_lsp_reaps_the_server_on_quit() {
         .build()
         .expect("runtime");
     rt.block_on(async {
-        let h = Stoat::test();
+        let h = TestHarness::default();
         assert!(!h.fake_lsp().was_shut_down());
         shutdown_lsp(&h.stoat).await;
         assert!(

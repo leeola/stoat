@@ -1,6 +1,5 @@
 use std::{ops::Range, path::Path, time::Duration};
 use stoat::{
-    app::Stoat,
     blame::LineBlame,
     test_harness::{CommitSpec, TestHarness},
     workspace::diff::DIFF_SETTLE,
@@ -22,7 +21,7 @@ const HISTORY: &[CommitSpec<'static>] = &[
 /// buffer row. Its commit index differs from the index of its blame run.
 #[test]
 fn a_line_names_its_place_in_its_commit() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -152,7 +151,7 @@ fn a_blame_that_ran_across_a_git_write_runs_again() {
 /// blame read first.
 #[test]
 fn a_revision_blames_at_its_commit() {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history(
         "/repo",
         &[
@@ -188,7 +187,7 @@ fn a_revision_blames_at_its_commit() {
 /// The file at `path` in a blamed pane, holding `content`, in a workspace
 /// at `/repo` over [`HISTORY`].
 fn blamed(path: &str, content: &str) -> TestHarness {
-    let mut h = Stoat::test();
+    let mut h = TestHarness::default();
     h.seed_linear_history("/repo", HISTORY);
     h.stoat.active_workspace_mut().git_root = "/repo".into();
     h.fake_fs().insert_file(path, content);
