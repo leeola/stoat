@@ -4,8 +4,7 @@
 //!
 //! The pure logic in this module - viewport word detection and label
 //! assignment - is independent of [`crate::Stoat`]; the action wiring
-//! and rendering live in [`crate::action_handlers`] and
-//! [`crate::render`].
+//! lives in the handlers and the rendering in [`crate::render`].
 
 use std::collections::BTreeMap;
 use stoat_text::{char_is_word, Rope};

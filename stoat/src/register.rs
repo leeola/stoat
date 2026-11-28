@@ -45,7 +45,7 @@ impl Register {
     /// The char that names this register in a chord and in a status message.
     ///
     /// The inverse of
-    /// [`register_for_char`](crate::action_handlers::yank::register_for_char),
+    /// `register_for_char`,
     /// and it has to stay in step with it. A reader who sees a register named
     /// in the status row types that same char to address it again.
     pub(crate) fn name(self) -> char {

@@ -1150,9 +1150,7 @@ pub struct FormatOnSaveOutcome {
     pub edits: Option<Vec<TextEdit>>,
     /// The buffer version the edits were computed against. The editor stays
     /// interactive for the whole request, so an edit inside the budget shifts
-    /// every offset the edits name and [`pump_format_on_save`] discards them.
-    ///
-    /// [`pump_format_on_save`]: crate::action_handlers::file::pump_format_on_save
+    /// every offset the edits name and `pump_format_on_save` discards them.
     pub version: u64,
     /// The units the formatting server reads positions in.
     pub encoding: crate::host::OffsetEncoding,

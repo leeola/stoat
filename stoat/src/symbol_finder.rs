@@ -88,7 +88,7 @@ pub struct SymbolFinder {
     pub selected: usize,
     pub(crate) viewport_rows: Option<usize>,
     /// Read-only pane showing the selected symbol's source. Kept in sync by
-    /// [`crate::action_handlers::lsp::sync_symbol_finder`].
+    /// `sync_symbol_finder`.
     pub preview: Preview,
     /// Rows the preview pane rendered last, driving the scroll centering.
     /// `None` until the first render lays the pane out.
@@ -501,7 +501,7 @@ pub(crate) fn symbol_finder_page(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
 
 /// Jump to the selected symbol and close the finder.
 ///
-/// Returns `None` when no finder is open so [`crate::action_handlers::lsp::submit_prompt_input`]
+/// Returns `None` when no finder is open so `submit_prompt_input`
 /// falls through to the next probe. An empty list closes without jumping.
 pub fn symbol_finder_submit(stoat: &mut Stoat) -> Option<UpdateEffect> {
     stoat.symbol_finder.as_ref()?;
@@ -576,7 +576,7 @@ fn open_excerpt_symbol_target(stoat: &mut Stoat, buffer: BufferId, path: &Path, 
 
 /// Close the symbol finder on Escape.
 ///
-/// Returns `None` when no finder is open so [`crate::action_handlers::lsp::cancel_prompt_input`]
+/// Returns `None` when no finder is open so `cancel_prompt_input`
 /// falls through to the next probe.
 pub(crate) fn symbol_finder_cancel(stoat: &mut Stoat) -> Option<UpdateEffect> {
     if stoat.symbol_finder.is_some() {

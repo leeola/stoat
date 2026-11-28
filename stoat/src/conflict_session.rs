@@ -378,10 +378,9 @@ pub(crate) struct ConflictLoad {
 /// An open whose conflicted files have not landed their alignment yet.
 ///
 /// Held on [`Stoat`] between the press that armed it and the
-/// [`pump_conflict_file`] that applies it.
+/// `pump_conflict_file` that applies it.
 ///
 /// [`Stoat`]: crate::app::Stoat
-/// [`pump_conflict_file`]: crate::action_handlers::conflict_view::pump_conflict_file
 pub struct PendingConflictFile {
     pub(crate) rx: mpsc::Receiver<Result<ConflictLoad, &'static str>>,
     pub(crate) _task: Task<()>,

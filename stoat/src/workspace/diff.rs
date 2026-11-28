@@ -1464,10 +1464,8 @@ impl DiffLanding {
 /// A cross-file changed hop whose scan has not landed yet.
 ///
 /// Held on [`Stoat`] between the keypress that armed it and the
-/// [`pump_changed_file_jump`] that applies it. The two halves the keypress
+/// `pump_changed_file_jump` that applies it. The two halves the keypress
 /// knows and the scan does not travel here.
-///
-/// [`pump_changed_file_jump`]: crate::action_handlers::movement::pump_changed_file_jump
 pub struct PendingChangedFileJump {
     pub(crate) rx: mpsc::Receiver<ChangedFileJump>,
     pub(crate) _task: Task<()>,
@@ -1518,7 +1516,7 @@ pub(crate) enum ChangedFileJump {
 /// Sets the editor's flag, latches the focused pane and widens it, and wants
 /// the hunks the view reads. The view paints at once, and hunks that are not
 /// current land a frame or more later. The cursor stays where it is, and the
-/// jump to the first change is what [`toggle_diff_view`] adds on top of this.
+/// jump to the first change is what `toggle_diff_view` adds on top of this.
 /// A caller that places the cursor itself calls this rather than the toggle.
 ///
 /// The widen makes the view a full-window screen. A layout action pressed on it
@@ -1526,12 +1524,8 @@ pub(crate) enum ChangedFileJump {
 /// other split pane of the tab turns off, so the tab holds one diff.
 ///
 /// See also:
-/// - [`exit_diff_view`], the exit half, which undoes every piece of this.
-/// - [`close_full_window_screen`], which closes the view on a layout action.
-///
-/// [`toggle_diff_view`]: crate::action_handlers::review::toggle_diff_view
-/// [`exit_diff_view`]: crate::action_handlers::review::exit_diff_view
-/// [`close_full_window_screen`]: crate::action_handlers::pane::close_full_window_screen
+/// - `exit_diff_view`, the exit half, which undoes every piece of this.
+/// - `close_full_window_screen`, which closes the view on a layout action.
 pub fn enter_diff_view(stoat: &mut Stoat) {
     let focus = stoat.active_workspace().panes.focus();
     drop_other_diff_views(stoat.active_workspace_mut(), focus);
@@ -1574,10 +1568,8 @@ pub fn enter_diff_view(stoat: &mut Stoat) {
 /// and an agent or `stoat <paths>` open.
 ///
 /// The pane's latch and its editor's flag both clear, because
-/// [`exit_diff_view`] counts either one as on. A latch left armed also opens
+/// `exit_diff_view` counts either one as on. A latch left armed also opens
 /// the next changed file that the pane shows as a diff.
-///
-/// [`exit_diff_view`]: crate::action_handlers::review::exit_diff_view
 pub(crate) fn drop_other_diff_views(ws: &mut Workspace, keep: PaneId) {
     for id in ws.panes.split_pane_ids() {
         if id == keep {
@@ -1600,7 +1592,7 @@ pub(crate) fn drop_other_diff_views(ws: &mut Workspace, keep: PaneId) {
 /// them, answers at once, and the landing comes back for the caller to run.
 /// Any other map has its hunks wanted on the blocking pool, where resolving the
 /// base and running the line pass take 5-50 ms. The want holds the landing
-/// until they land, and [`pump_diff_wants`] runs it then, so the loop paints
+/// until they land, and `pump_diff_wants` runs it then, so the loop paints
 /// the frame meanwhile. A buffer with no file has nothing to wait for, so its
 /// landing comes back too.
 ///
@@ -1612,8 +1604,6 @@ pub(crate) fn drop_other_diff_views(ws: &mut Workspace, keep: PaneId) {
 /// parse of the whole base file, which the background pass takes on and lands a
 /// frame later. A landing that reads a walk's stops waits for the whole map
 /// instead, since the tree pass splits a hunk into the runs a walk stops on.
-///
-/// [`pump_diff_wants`]: crate::action_handlers::review::pump_diff_wants
 pub fn request_diff_map(
     stoat: &mut Stoat,
     buffer_id: BufferId,

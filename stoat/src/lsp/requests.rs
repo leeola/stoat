@@ -74,11 +74,9 @@ pub struct CodeActionPicker {
 }
 
 /// Resolved prepare-rename payload carried from the spawned task to
-/// [`pump_lsp_prepare_rename`]. Captures both the symbol byte range
+/// `pump_lsp_prepare_rename`. Captures both the symbol byte range
 /// (so submit can build a `RenameParams` with the right position) and
 /// the placeholder text seeded into the input modal.
-///
-/// [`pump_lsp_prepare_rename`]: crate::action_handlers::lsp::pump_lsp_prepare_rename
 #[derive(Debug, Clone)]
 pub struct RenamePrep {
     pub(crate) source_uri: Uri,
@@ -129,11 +127,9 @@ pub struct WorkspaceSymbolEntry {
 }
 
 /// Format response carried from the spawned task to
-/// [`pump_lsp_format`]. Pairs the target document URI with the
+/// `pump_lsp_format`. Pairs the target document URI with the
 /// returned text edits so the pump can build a single-document
 /// [`WorkspaceEdit`].
-///
-/// [`pump_lsp_format`]: crate::action_handlers::lsp::pump_lsp_format
 #[derive(Debug, Clone)]
 pub(crate) struct FormatResponse {
     pub(crate) uri: Uri,

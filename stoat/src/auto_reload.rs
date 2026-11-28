@@ -14,8 +14,7 @@
 //! jumping.
 //!
 //! None of this dispatches an action of its own. The entry points that drive it
-//! are the dispatch arms in [`crate::action_handlers`] and the run loop's
-//! auto-reload tick.
+//! are the handlers' dispatch arms and the run loop's auto-reload tick.
 
 use crate::{
     app::{focused_editor_mut, Stoat, UpdateEffect},
@@ -1456,10 +1455,8 @@ pub(crate) enum FollowTarget {
 /// Follow reuses the focused editor, or the focused changes view's stack. An
 /// open modal, a focused dock, and a focused pane that shows an agent, a
 /// terminal, or an image all answer `None`, because taking any of them over
-/// hides what the reader works in. On `None`, [`drain_followed_change`] holds
+/// hides what the reader works in. On `None`, `drain_followed_change` holds
 /// the write until an editor pane or a changes view has focus.
-///
-/// [`drain_followed_change`]: crate::action_handlers::file::drain_followed_change
 pub(crate) fn follow_target(stoat: &Stoat) -> Option<FollowTarget> {
     if keymap_state::active_modal(stoat).is_some() {
         return None;

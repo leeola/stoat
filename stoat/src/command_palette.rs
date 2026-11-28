@@ -182,7 +182,7 @@ pub struct CommandPalette {
     /// The default that the user command's argument in entry shows after the
     /// typed text while that argument holds no text, or `None`.
     ///
-    /// [`crate::action_handlers::sync_palette_picker`] sets it each frame.
+    /// `sync_palette_picker` sets it each frame.
     pub arg_ghost: Option<String>,
     /// The text of each default that the ghost has shown, with the name of its
     /// command and the index of its argument.
@@ -193,13 +193,13 @@ pub struct CommandPalette {
     /// The list of the user command's `pick` argument in entry, or `None`
     /// while no such argument is in entry.
     ///
-    /// [`crate::action_handlers::sync_palette_picker`] starts it when the
+    /// `sync_palette_picker` starts it when the
     /// argument's entry starts, and drops it for any other input.
     pub pick: Option<PickState>,
     /// The list of the flags or the subcommands of the `cli` command in
     /// entry, with that command's name, or `None` while no such list shows.
     ///
-    /// [`crate::action_handlers::sync_palette_picker`] builds it once the
+    /// `sync_palette_picker` builds it once the
     /// command's help lands, builds it again when the command or the kind
     /// changes, and drops it for a word that is free text.
     pub cli_list: Option<(String, CliListKind, ArgList)>,
@@ -1550,7 +1550,7 @@ impl CommandPalette {
     /// Re-parse the input into an optional command and refilter the action
     /// list. `ws` is required to read the [`InputView`]'s current rope
     /// contents. Called every frame by
-    /// [`crate::action_handlers::sync_palette_picker`] before the palette is
+    /// `sync_palette_picker` before the palette is
     /// painted, so mutations picked up by `handle_insert_key` (typing /
     /// backspace / cursor motion) are reflected without a dedicated sync hook.
     ///

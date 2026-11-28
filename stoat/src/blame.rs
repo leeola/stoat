@@ -196,9 +196,7 @@ struct BlameJobOutput {
 }
 
 /// What the read of a blamed file at its commit's parent found, which
-/// [`pump_blame_parent`] shows.
-///
-/// [`pump_blame_parent`]: crate::action_handlers::blame::pump_blame_parent
+/// `pump_blame_parent` shows.
 pub struct ParentLanding {
     /// The file's path in the working tree.
     pub(crate) path: PathBuf,

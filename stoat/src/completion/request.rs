@@ -12,7 +12,7 @@
 //! [`pump`] polls the in-flight task each render tick and writes
 //! resolved [`CompletionPopup`] results onto
 //! [`crate::app::Stoat::pending_completion`]. The hover pipeline
-//! at `stoat/src/action_handlers/lsp.rs::pump_lsp_hover` is the
+//! at `pump_lsp_hover` is the
 //! local reference shape; the broader design follows
 //! `references/helix/helix-term/src/handlers/completion/request.rs`.
 //!

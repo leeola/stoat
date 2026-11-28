@@ -197,9 +197,7 @@ pub(crate) fn spawn_shell_job(
 /// a worker, from the command `completions` when the command declares one,
 /// as [`load_cli`] reads it.
 ///
-/// The help lands as a [`CommandEvent::CliSpec`], which [`pump`] stores.
-///
-/// [`pump`]: crate::action_handlers::user_command::pump
+/// The help lands as a [`CommandEvent::CliSpec`], which `pump` stores.
 pub(crate) fn spawn_cli_load(
     stoat: &Stoat,
     name: String,
@@ -320,13 +318,11 @@ pub(crate) fn help_source(tool: &str, completions: Option<&str>) -> String {
 ///
 /// The palette's key line names it. It reads the first shell step of the run
 /// as [`UserCommand::flatten`] reads it from `set`, and writes each value as
-/// [`plan`] does. A nested command's argument that its caller does not
+/// `plan` does. A nested command's argument that its caller does not
 /// declare writes a literal default's text, and a context default reads as
 /// empty, because only the run reads the editor. A `file` or `dir` value
 /// keeps its leading `~/`. Only the run expands it to the home directory, so
 /// the line on show reads that path as typed.
-///
-/// [`plan`]: crate::action_handlers::user_command::plan
 pub(crate) fn run_line_preview(
     command: &UserCommand,
     set: &CommandSet,

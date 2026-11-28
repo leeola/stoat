@@ -364,10 +364,8 @@ fn footer_hints(keymap: &Keymap) -> Vec<(String, String)> {
 /// loop through `redraw` when they land.
 ///
 /// The wake is what makes the preview appear on its own, for the reason
-/// [`spawn_commit_log_load`] describes. It fires on a failed tree read too,
+/// `spawn_commit_log_load` describes. It fires on a failed tree read too,
 /// since the pump has a pending handle to clear either way.
-///
-/// [`spawn_commit_log_load`]: crate::action_handlers::commits::spawn_commit_log_load
 pub(crate) fn spawn_commit_preview_load(
     executor: &stoat_scheduler::Executor,
     repo: Arc<dyn GitRepo>,

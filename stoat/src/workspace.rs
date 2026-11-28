@@ -363,7 +363,7 @@ pub struct Workspace {
     pub commit_lists: SlotMap<CommitListId, CommitListState>,
     /// The saved place of each commits list a restore brought back, keyed by
     /// the dead id its pane names, until
-    /// [`respawn_commits_panes`](crate::action_handlers::respawn_commits_panes)
+    /// `respawn_commits_panes`
     /// gives that pane a live list.
     pub restored_commit_lists: HashMap<CommitListId, CommitListSnap>,
     /// Every open changes view in the workspace, keyed from the

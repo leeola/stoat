@@ -1082,10 +1082,9 @@ fn stale_replacement(view: &View) -> Option<View> {
         View::Agent(_) => Some(View::Label("Agent (closed)".into())),
         // Terminal, commits, and changes view panes survive the sweep with a
         // dead id. The app respawns a fresh shell, list, or changes view for
-        // each after restore. See action_handlers::terminal,
-        // action_handlers::commits, and action_handlers::diff_changes. An image
-        // pane refers to a file rather than a live session, so a restored one
-        // is as good as it was.
+        // each after restore. See the terminal, commits, and diff_changes
+        // handlers. An image pane refers to a file rather than a live session,
+        // so a restored one is as good as it was.
         View::Terminal(_)
         | View::Commits(_)
         | View::DiffChanges(_)

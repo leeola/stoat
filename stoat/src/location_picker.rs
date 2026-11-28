@@ -1,6 +1,6 @@
 //! Multi-location goto picker.
 //!
-//! Opened by [`crate::action_handlers::lsp::pump_lsp_jumps`] when a goto
+//! Opened by `pump_lsp_jumps` when a goto
 //! request resolves to more than one location. Presents the candidates as
 //! `path:line:col  target-line` rows over a preview of the file each names,
 //! filtered by the prompt on top. Selecting a row jumps through the same apply

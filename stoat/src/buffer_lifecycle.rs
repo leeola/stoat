@@ -7,7 +7,7 @@
 //! workspace state the open established.
 //!
 //! None of this dispatches an action of its own. The action entry points that
-//! drive it live in [`crate::action_handlers::file`].
+//! drive it live in the file handlers.
 
 use crate::{
     app::{self, focused_editor_mut, Stoat, UpdateEffect},

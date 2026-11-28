@@ -637,10 +637,8 @@ pub(crate) fn open_palette_arg_layout(
 /// host it.
 ///
 /// See also:
-/// - [`modal_zoom_range`], which walks this across the zoom ledger to find the levels that actually
+/// - `modal_zoom_range`, which walks this across the zoom ledger to find the levels that actually
 ///   move the box.
-///
-/// [`modal_zoom_range`]: crate::mouse::modal_zoom_range
 pub fn open_modal_box(stoat: &Stoat, kind: ModalKind, zoom: i8) -> Option<Rect> {
     let size = stoat.size();
     let split = modal_split_share(&stoat.modal_split, kind);

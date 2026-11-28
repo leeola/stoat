@@ -138,16 +138,13 @@ impl SearchText {
 }
 
 /// Active state while the user is typing a search query into the
-/// input modal. Disposed by [`search_submit`] / [`search_cancel`].
+/// input modal. Disposed by `search_submit` / `search_cancel`.
 ///
 /// Everything past [`Self::input`] is the origin the preview computes from:
 /// where the editor stood when the prompt opened. Each keystroke restores the
 /// origin selections and jumps again from them, so a preview never builds on
 /// the previous preview's landing. The view follows each landing from where it
 /// stands.
-///
-/// [`search_submit`]: crate::action_handlers::search::search_submit
-/// [`search_cancel`]: crate::action_handlers::search::search_cancel
 pub struct SearchInputState {
     pub input: InputView,
     pub direction: SearchDirection,
@@ -174,12 +171,10 @@ pub struct SearchInputState {
     /// The jumplist entry for the origin, captured before the prompt took
     /// focus. `None` when no editor was focused.
     ///
-    /// [`search_submit`] pushes this once the query compiles, hit or miss, as
+    /// `search_submit` pushes this once the query compiles, hit or miss, as
     /// the Helix regex prompt does. It pushes this rather than reading the
     /// position at submit time, which by then is the preview's landing rather
     /// than the origin `C-o` must return to.
-    ///
-    /// [`search_submit`]: crate::action_handlers::search::search_submit
     pub(crate) origin_jump: Option<JumpEntry>,
     /// The query the live preview last ran for.
     ///
@@ -211,11 +206,8 @@ pub(crate) enum RegexSelectKind {
 }
 
 /// Active state while the user types the regex pattern into the input modal,
-/// for either splitting on or selecting matches. Disposed by [`submit`] /
-/// [`cancel`].
-///
-/// [`submit`]: crate::action_handlers::split_selection::submit
-/// [`cancel`]: crate::action_handlers::split_selection::cancel
+/// for either splitting on or selecting matches. Disposed by `submit` /
+/// `cancel`.
 pub struct SplitSelectionInputState {
     pub(crate) input: InputView,
     pub(crate) kind: RegexSelectKind,
@@ -233,10 +225,8 @@ pub struct SplitSelectionInputState {
     /// The jumplist entry for the origin, captured before the prompt took
     /// focus. `None` when no editor was focused.
     ///
-    /// [`submit`] pushes this once the pattern compiles, whether or not it
+    /// `submit` pushes this once the pattern compiles, whether or not it
     /// matches, as the Helix regex prompt does.
-    ///
-    /// [`submit`]: crate::action_handlers::split_selection::submit
     pub(crate) origin_jump: Option<JumpEntry>,
     /// The pattern the live preview last ran for.
     ///
@@ -271,10 +261,8 @@ pub struct FilterSelectionsInputState {
     /// The jumplist entry for the origin, captured before the prompt took
     /// focus. `None` when no editor was focused.
     ///
-    /// [`submit`] pushes this once the pattern compiles, whether or not any
+    /// `submit` pushes this once the pattern compiles, whether or not any
     /// selection survives, as the Helix regex prompt does.
-    ///
-    /// [`submit`]: crate::action_handlers::filter_selections::submit
     pub(crate) origin_jump: Option<JumpEntry>,
 }
 

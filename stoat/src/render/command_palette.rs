@@ -1042,7 +1042,7 @@ pub(crate) fn run_block_plate_width(origin: Rect, area: Rect) -> u16 {
 /// command list + doc body with a result list beside a live preview, mirroring
 /// the standalone file finder. The plate's width follows
 /// [`palette_arg_layout`]. State is synced before the frame by
-/// [`crate::action_handlers::sync_palette_picker`], so this only paints.
+/// `sync_palette_picker`, so this only paints.
 #[allow(clippy::too_many_arguments)]
 fn render_palette_arg_picker(
     palette: &mut CommandPalette,

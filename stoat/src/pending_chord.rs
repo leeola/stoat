@@ -40,17 +40,14 @@ pub(crate) const MARK_HINTS: &[(&str, &str)] = &[("a-z", "buffer mark"), ("A-Z",
 /// The chars an armed `m s` chord takes, each with the label its hint row
 /// reads.
 ///
-/// The rows follow [`surround_pair_for`] and the chord's Enter arm in
+/// The rows follow `surround_pair_for` and the chord's Enter arm in
 /// `handle_key`. A bracket char wraps the selection in its pair, and any other
 /// char wraps it in that char on both sides. The quotes have a row of their
 /// own because they are the usual case of that rule. The Enter row reads
 /// `Ret`, the label that the keymap's hint boxes give that key.
 ///
-/// The box leaves out the rarer pairs in [`BRACKET_PAIRS`] to stay short.
+/// The box leaves out the rarer pairs in `BRACKET_PAIRS` to stay short.
 /// Those chars wrap in their pair too, which the `any` row does not say.
-///
-/// [`surround_pair_for`]: crate::action_handlers::surround::surround_pair_for
-/// [`BRACKET_PAIRS`]: crate::action_handlers::movement::BRACKET_PAIRS
 pub(crate) const SURROUND_ADD_HINTS: &[(&str, &str)] = &[
     ("(", "pair"),
     ("[", "pair"),
@@ -68,12 +65,9 @@ pub(crate) const SURROUND_ADD_HINTS: &[(&str, &str)] = &[
 ///
 /// An armed `m r` chord takes one as its first char, and an armed `m d`
 /// chord takes one as its only char. `m` names the nearest pair of any type.
-/// Every other char names its pair through [`surround_pair_for`], so a quote
+/// Every other char names its pair through `surround_pair_for`, so a quote
 /// names a pair of that quote. As in [`SURROUND_ADD_HINTS`], the box leaves
-/// out the rarer pairs in [`BRACKET_PAIRS`].
-///
-/// [`surround_pair_for`]: crate::action_handlers::surround::surround_pair_for
-/// [`BRACKET_PAIRS`]: crate::action_handlers::movement::BRACKET_PAIRS
+/// out the rarer pairs in `BRACKET_PAIRS`.
 pub(crate) const SURROUND_FROM_HINTS: &[(&str, &str)] = &[
     ("m", "closest pair"),
     ("(", "pair"),
@@ -132,13 +126,11 @@ pub(crate) const TEXTOBJECT_HINTS: &[(&str, &str)] = &[
 
 /// The chars a register chord takes, each with the label its hint row reads.
 ///
-/// The rows follow the arms of [`register_for_char`]. `any` stands for every
+/// The rows follow the arms of `register_for_char`. `any` stands for every
 /// other char, each of which names a register of its own. The `SelectRegister`
 /// chord, the insert-mode `InsertRegister` chord, and the `ReplayMacro` chord
 /// share the table. `@`, the register that `Q` records into when no register
 /// is selected, falls under the `any` row.
-///
-/// [`register_for_char`]: crate::action_handlers::yank::register_for_char
 pub const REGISTER_HINTS: &[(&str, &str)] = &[
     ("\"", "unnamed"),
     ("+", "system clipboard"),
@@ -201,12 +193,10 @@ impl MarkRequest {
     }
 }
 
-/// Two-step capture state for [`surround_replace`]: arms after the action
+/// Two-step capture state for `surround_replace`: arms after the action
 /// fires, transitions to [`SurroundReplaceStage::AwaitTo`] once the user
 /// types the from-char, then back to [`SurroundReplaceStage::Idle`] after
 /// the to-char applies the edit.
-///
-/// [`surround_replace`]: crate::action_handlers::surround::surround_replace
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SurroundReplaceStage {
     #[default]
@@ -342,13 +332,11 @@ pub(crate) enum NodeBound {
     End,
 }
 
-/// Which diagnostic [`goto_diagnostic`] goes to.
+/// Which diagnostic `goto_diagnostic` goes to.
 ///
 /// `Next` and `Prev` search out from the cursor's byte offset and stop rather
 /// than wrapping when the search exhausts. `First` and `Last` take the ends of
 /// the sorted list and ignore the cursor.
-///
-/// [`goto_diagnostic`]: crate::action_handlers::lsp::goto_diagnostic
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DiagnosticDirection {
     Next,
