@@ -50,7 +50,7 @@ type EnterScreen = fn(&mut stoat::test_harness::TestHarness);
 fn a_diff_screen_declares_a_seven_cell_syntax_strip() {
     let screens: [(&str, EnterScreen); 2] = [
         ("split diff", |h| {
-            stoat::action_handlers::review::enter_diff_view(&mut h.stoat);
+            stoat::workspace::diff::enter_diff_view(&mut h.stoat);
         }),
         ("changes view", |h| {
             h.cover_with_diff_changes(false);

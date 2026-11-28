@@ -2,7 +2,7 @@ use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::layout::Rect;
 use std::{path::Path, sync::Arc, time::Duration};
 use stoat::{
-    action_handlers::{dispatch, review::enter_diff_view},
+    action_handlers::dispatch,
     apc_emit,
     app::focused_editor_mut,
     buffer_registry::RetainedLspTokens,
@@ -15,6 +15,7 @@ use stoat::{
         apply_minimap, drain_apc, marked_rows, minimap_declarations, mouse_event, rail_mark,
     },
     test_harness::TestHarness,
+    workspace::diff::enter_diff_view,
 };
 use stoat_action::{Conflict, ConflictPickOurs, DiffSyntax, DiffTintUp};
 use stoat_config::MinimapMode;

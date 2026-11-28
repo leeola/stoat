@@ -10,7 +10,6 @@ use stoat::{
             goto_change, goto_first_change, land_file_hop, move_vertical, move_vertical_by_line,
             set_cursor_row,
         },
-        review,
     },
     app::{focused_editor_mut, Stoat, UpdateEffect},
     cursor_motion::jump_to_offset,
@@ -7003,7 +7002,7 @@ fn a_hunk_jump_in_the_diff_view_centers_its_landing() {
     h.stoat.set_diff_warm_auto(true);
     h.open_file(&PathBuf::from("/repo/long.rs"));
     h.settle_diff_jobs();
-    review::enter_diff_view(&mut h.stoat);
+    stoat::workspace::diff::enter_diff_view(&mut h.stoat);
     h.settle_diff_jobs();
     focused_editor_mut(&mut h.stoat)
         .expect("editor")
@@ -7196,7 +7195,7 @@ fn diff_view_over(base: &str, working: &str) -> TestHarness {
     h.stoat.set_diff_warm_auto(true);
     h.open_file(&PathBuf::from("/repo/s.txt"));
     h.settle_diff_jobs();
-    review::enter_diff_view(&mut h.stoat);
+    stoat::workspace::diff::enter_diff_view(&mut h.stoat);
     h.settle_diff_jobs();
     h
 }

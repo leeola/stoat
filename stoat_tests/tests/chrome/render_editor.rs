@@ -6,7 +6,6 @@ use ratatui::{
 };
 use std::path::PathBuf;
 use stoat::{
-    action_handlers,
     action_handlers::dispatch,
     auto_reload::ReloadFlash,
     buffer::BufferId,
@@ -2950,7 +2949,7 @@ fn flashing_file(diff_view: bool) -> stoat::test_harness::TestHarness {
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
     if diff_view {
-        action_handlers::review::enter_diff_view(&mut h.stoat);
+        stoat::workspace::diff::enter_diff_view(&mut h.stoat);
         h.settle();
     }
     h.stoat.collapse_focused_cursor_to("abc\nxyz\n".len());

@@ -4,13 +4,13 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
-    action_handlers::review::{editor_shows_changes, pressed_row},
+    action_handlers::review::pressed_row,
     badge::BadgeSource,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState},
     test_harness::TestHarness,
     workspace::{
         diff,
-        diff::{DiffBase, WorktreeBase},
+        diff::{editor_shows_changes, DiffBase, WorktreeBase},
     },
 };
 use stoat_action::Action;
@@ -232,7 +232,7 @@ fn a_diff_open_after_a_latched_switch_keeps_the_view_on_a_clean_file() {
     let mut h = latched_pair();
 
     h.stoat.open_file(Path::new("/repo/clean.rs"));
-    stoat::action_handlers::review::enter_diff_view(&mut h.stoat);
+    diff::enter_diff_view(&mut h.stoat);
     h.settle();
     assert_eq!(
         want_state(&mut h, "/repo/clean.rs"),
@@ -1988,7 +1988,7 @@ fn a_diff_view_press_on_the_row_above_a_deletion_stages_it() {
         h.open_file(&workdir.join("a.rs"));
         h.settle_diff_jobs();
         if diff_view {
-            stoat::action_handlers::review::enter_diff_view(&mut h.stoat);
+            diff::enter_diff_view(&mut h.stoat);
             h.settle_diff_jobs();
         }
         {

@@ -154,7 +154,7 @@ fn land_on_excerpt(
         editor.selections.restore(selections);
     }
     if covered_diff {
-        review::enter_diff_view(stoat);
+        crate::workspace::diff::enter_diff_view(stoat);
     }
     if let Some(row) = screen_row {
         hold_screen_row(stoat, row);
@@ -219,7 +219,7 @@ fn put_back_covered(
     };
     stoat.set_focused_mode("normal".to_string());
     if rediff {
-        review::enter_diff_view(stoat);
+        crate::workspace::diff::enter_diff_view(stoat);
     }
     stands
 }
@@ -274,7 +274,7 @@ pub(super) fn diff_changes_open(stoat: &mut Stoat) -> UpdateEffect {
     if let Some(offset) = offset {
         cursor_motion::jump_to_offset(stoat, offset);
     }
-    review::enter_diff_view(stoat);
+    crate::workspace::diff::enter_diff_view(stoat);
     if let Some(row) = screen_row {
         hold_screen_row(stoat, row);
     } else {

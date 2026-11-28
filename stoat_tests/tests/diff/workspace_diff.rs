@@ -19,9 +19,9 @@ use stoat::{
     test_harness::TestHarness,
     workspace::{
         diff::{
-            diff_sides, repo_hunk_position, resolve_base, scan_changed_ranges, ChangeDir,
-            ChangeUnit, DiffBase, DiffJob, DiffLanding, DiffState, HunkPosition, WorktreeBase,
-            DIFF_SETTLE,
+            diff_sides, repo_hunk_position, request_diff_map, resolve_base, scan_changed_ranges,
+            ChangeDir, ChangeUnit, DiffBase, DiffJob, DiffLanding, DiffState, HunkPosition,
+            WorktreeBase, DIFF_SETTLE,
         },
         Workspace,
     },
@@ -1016,6 +1016,35 @@ fn a_whole_want_takes_over_a_hunks_want_in_flight() {
         (h.blocking_calls() - hops, want.whole, want.landings.len()),
         (2, true, 2),
         "the whole job replaces the hunks one and carries both landings",
+    );
+}
+
+/// A ready map hands the landing back for its caller to run, and a map the
+/// request has to want keeps the landing on its want for the pump.
+#[test]
+fn a_diff_request_hands_back_its_landing_only_when_the_map_is_ready() {
+    let (mut h, buffer_id) = wanted_harness();
+    let edge = || Some(DiffLanding::EdgeChange { last: false });
+
+    let wanted = request_diff_map(&mut h.stoat, buffer_id, edge());
+    let want = h.stoat.active_workspace().diff.wants.get(&buffer_id);
+    let latched: Option<Vec<bool>> = want.map(|want| {
+        want.landings
+            .iter()
+            .map(|landing| matches!(landing, DiffLanding::EdgeChange { last: false }))
+            .collect()
+    });
+    assert_eq!(
+        (wanted.is_none(), latched),
+        (true, Some(vec![true])),
+        "a map still to compute keeps the landing on its want",
+    );
+
+    h.settle_diff_map(buffer_id);
+    let ready = request_diff_map(&mut h.stoat, buffer_id, edge());
+    assert!(
+        matches!(ready, Some(DiffLanding::EdgeChange { last: false })),
+        "a ready map hands the landing back",
     );
 }
 

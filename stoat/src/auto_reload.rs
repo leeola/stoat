@@ -18,7 +18,7 @@
 //! auto-reload tick.
 
 use crate::{
-    action_handlers::{movement, review},
+    action_handlers::movement,
     app::{focused_editor_mut, Stoat, UpdateEffect},
     buffer::{BufferId, SharedBuffer},
     buffer_lifecycle::{self, open_file},
@@ -605,7 +605,7 @@ fn show_followed_buffer(
             let executor = stoat.executor.clone();
             jumplist::record_pane_switch(stoat, workspace, pane, id);
             buffer_lifecycle::show_buffer_in_pane(stoat, workspace, pane, id, buffer, executor);
-            review::enter_diff_view(stoat);
+            crate::workspace::diff::enter_diff_view(stoat);
         },
         FollowTarget::Changes(view) => {
             let row = {
@@ -1482,7 +1482,7 @@ pub fn follow_change_now(stoat: &mut Stoat, path: &Path) -> bool {
     match target {
         FollowTarget::Pane(pane) => {
             buffer_lifecycle::open_file_in_pane(stoat, pane, path, OpenOrigin::Visited);
-            review::enter_diff_view(stoat);
+            crate::workspace::diff::enter_diff_view(stoat);
             movement::goto_first_change(stoat);
             true
         },
@@ -1523,7 +1523,7 @@ fn land_in_changes(
     else {
         return false;
     };
-    review::ensure_diff_map(stoat, buffer_id, None);
+    crate::workspace::diff::request_diff_map(stoat, buffer_id, None);
 
     let Some(state) = stoat
         .active_workspace_mut()

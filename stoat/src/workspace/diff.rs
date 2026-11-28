@@ -13,6 +13,7 @@
 
 use super::Workspace;
 use crate::{
+    app::Stoat,
     buffer::{BufferId, TextBufferSnapshot},
     buffer_registry::BufferRegistry,
     code_index::build::file_id,
@@ -31,6 +32,7 @@ use crate::{
     },
     jumplist::JumpEntry,
     multi_buffer::MultiBuffer,
+    pane::{PaneId, View},
     review_approval::ApprovedRows,
     syntax_parse,
 };
@@ -54,6 +56,7 @@ use stoat_language::{
 use stoat_scheduler::{Executor, Task};
 use stoat_text::Rope;
 use tokio::sync::Notify;
+use tracing::field;
 
 /// How long a buffer must hold one version before its diff is recomputed.
 ///
@@ -1456,6 +1459,212 @@ impl DiffLanding {
             Self::HeldRow { .. } => "HeldRow",
         }
     }
+}
+
+/// Turn the diff view on for the focused editor where it stands.
+///
+/// Sets the editor's flag, latches the focused pane and widens it, and wants
+/// the hunks the view reads. The view paints at once, and hunks that are not
+/// current land a frame or more later. The cursor stays where it is, and the
+/// jump to the first change is what [`toggle_diff_view`] adds on top of this.
+/// A caller that places the cursor itself calls this rather than the toggle.
+///
+/// The widen makes the view a full-window screen. A layout action pressed on it
+/// closes the view rather than leaving it narrow beside a split. A diff in any
+/// other split pane of the tab turns off, so the tab holds one diff.
+///
+/// See also:
+/// - [`exit_diff_view`], the exit half, which undoes every piece of this.
+/// - [`close_full_window_screen`], which closes the view on a layout action.
+///
+/// [`toggle_diff_view`]: crate::action_handlers::review::toggle_diff_view
+/// [`exit_diff_view`]: crate::action_handlers::review::exit_diff_view
+/// [`close_full_window_screen`]: crate::action_handlers::pane::close_full_window_screen
+pub fn enter_diff_view(stoat: &mut Stoat) {
+    let focus = stoat.active_workspace().panes.focus();
+    drop_other_diff_views(stoat.active_workspace_mut(), focus);
+
+    let Some(editor) = crate::app::focused_editor_mut(stoat) else {
+        return;
+    };
+    editor.set_diff_view(true);
+
+    // Give the diff its own full width. An unwidenable layout stays put and
+    // rides the unified fallback.
+    let panes = &mut stoat.active_workspace_mut().panes;
+    panes.pane_mut(focus).diff_mode = true;
+    panes.widen(focus);
+
+    // The reader's own open decides the view, so a latched switch that waits
+    // on the same hunks does not turn it off when they land.
+    if let Some((editor, buffer_id)) = stoat.focused_editor_ids() {
+        stoat
+            .active_workspace_mut()
+            .drop_latched_view(buffer_id, editor);
+        request_diff_map(stoat, buffer_id, None);
+        tracing::info!(
+            target: "stoat::review",
+            path = stoat
+                .active_workspace()
+                .buffers
+                .path_for(buffer_id)
+                .map(|path| field::display(path.display())),
+            "entered diff view"
+        );
+    }
+}
+
+/// Turn the diff off in every split pane of the tab except `keep`.
+///
+/// A tab holds at most one diff, because the diff view is a full-window screen.
+/// A layout action on a diff closes it, but other paths still put the focus
+/// beside a diff. Examples are a click into a layout that refused the widen,
+/// and an agent or `stoat <paths>` open.
+///
+/// The pane's latch and its editor's flag both clear, because
+/// [`exit_diff_view`] counts either one as on. A latch left armed also opens
+/// the next changed file that the pane shows as a diff.
+///
+/// [`exit_diff_view`]: crate::action_handlers::review::exit_diff_view
+pub(crate) fn drop_other_diff_views(ws: &mut Workspace, keep: PaneId) {
+    for id in ws.panes.split_pane_ids() {
+        if id == keep {
+            continue;
+        }
+        let pane = ws.panes.pane_mut(id);
+        pane.diff_mode = false;
+        if let View::Editor(editor_id) = pane.view
+            && let Some(editor) = ws.editors.get_mut(editor_id)
+        {
+            editor.set_diff_view(false);
+        }
+    }
+}
+
+/// Make sure `buffer_id`'s diff map holds current hunks, and hand `landing`
+/// back when it can run at once.
+///
+/// A map current at the buffer's version, with its colors or still without
+/// them, answers at once, and the landing comes back for the caller to run.
+/// Any other map has its hunks wanted on the blocking pool, where resolving the
+/// base and running the line pass take 5-50 ms. The want holds the landing
+/// until they land, and [`pump_diff_wants`] runs it then, so the loop paints
+/// the frame meanwhile. A buffer with no file has nothing to wait for, so its
+/// landing comes back too.
+///
+/// A map left over from before an external git mutation counts as stale. Such
+/// a map describes a base that has since moved, so trusting it opens the view
+/// on hunks measured against a HEAD that no longer exists.
+///
+/// Only the hunks are computed for the wait. The left column's colors cost a
+/// parse of the whole base file, which the background pass takes on and lands a
+/// frame later. A landing that reads a walk's stops waits for the whole map
+/// instead, since the tree pass splits a hunk into the runs a walk stops on.
+///
+/// [`pump_diff_wants`]: crate::action_handlers::review::pump_diff_wants
+pub fn request_diff_map(
+    stoat: &mut Stoat,
+    buffer_id: BufferId,
+    landing: Option<DiffLanding>,
+) -> Option<DiffLanding> {
+    let ws = stoat.active_workspace();
+    let whole = landing.as_ref().is_some_and(DiffLanding::wants_whole_map);
+    if ws.diff_map_current(buffer_id) || (!whole && ws.hunks_installed(buffer_id)) {
+        if let Some(landing) = &landing {
+            tracing::debug!(
+                target: "stoat::change_walk",
+                ?buffer_id,
+                landing = landing.name(),
+                "diff landing lands now"
+            );
+        }
+        return landing;
+    }
+
+    let executor = stoat.executor.clone();
+    let git_host = stoat.git_host.clone();
+    let language_registry = stoat.language_registry.clone();
+    let syntax_styles = stoat.syntax_styles.clone();
+    let base_cache = stoat.base_highlights_cache.clone();
+    let redraw_notify = stoat.redraw_notify.clone();
+    let name = landing.as_ref().map(DiffLanding::name);
+    let unwanted = stoat.active_workspace_mut().want_diff_map(
+        &executor,
+        &git_host,
+        &language_registry,
+        &syntax_styles,
+        &base_cache,
+        &redraw_notify,
+        buffer_id,
+        landing,
+    );
+    if unwanted.is_none()
+        && let Some(name) = name
+    {
+        tracing::debug!(
+            target: "stoat::change_walk",
+            ?buffer_id,
+            landing = name,
+            "diff landing waits on the pool"
+        );
+    }
+    unwanted
+}
+
+/// Show `editor` as a diff once `buffer_id`'s hunks are in, when its file has a
+/// change, and plain when it has none.
+///
+/// The landing acts only while `editor` still shows `buffer_id` in a latched
+/// split pane, since the reader moves on while the hunks are on the pool.
+/// Otherwise it is dropped.
+pub(crate) fn land_latched_view(stoat: &mut Stoat, buffer_id: BufferId, editor: EditorId) {
+    let ws = stoat.active_workspace();
+    let shows = ws
+        .editors
+        .get(editor)
+        .is_some_and(|state| state.buffer_id == buffer_id);
+    let latched = ws
+        .panes
+        .split_panes()
+        .any(|(_, pane)| pane.diff_mode && matches!(pane.view, View::Editor(id) if id == editor));
+    if !shows || !latched {
+        log_dropped_landing(stoat, buffer_id, DiffLanding::LatchedView { editor }.name());
+        return;
+    }
+    let has_changes = editor_shows_changes(stoat, editor);
+    if let Some(state) = stoat.active_workspace_mut().editors.get_mut(editor) {
+        state.set_diff_view(has_changes);
+    }
+}
+
+/// Whether the editor's diff map holds a hunk or a staged mark.
+pub fn editor_shows_changes(stoat: &mut Stoat, editor_id: EditorId) -> bool {
+    stoat
+        .active_workspace_mut()
+        .editors
+        .get_mut(editor_id)
+        .is_some_and(|editor| {
+            editor
+                .display_map
+                .snapshot()
+                .diff_map()
+                .is_some_and(|diff_map| {
+                    !diff_map.hunks_in_range(0..u32::MAX).is_empty()
+                        || !diff_map.staged_marks.is_empty()
+                })
+        })
+}
+
+/// Log that landing `name` on `buffer_id` found the reader gone and did
+/// nothing.
+pub(crate) fn log_dropped_landing(stoat: &Stoat, buffer_id: BufferId, name: &str) {
+    tracing::debug!(
+        target: "stoat::change_walk",
+        ?buffer_id,
+        path = ?stoat.active_workspace().buffers.path_for(buffer_id),
+        landing = name,
+        "diff landing dropped, the reader moved"
+    );
 }
 
 /// A task that wakes a redraw when a settle window closes, so the frame that

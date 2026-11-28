@@ -944,13 +944,15 @@ pub(crate) fn show_buffer_in_pane(
         if let Some(editor) = stoat.workspaces[workspace].editors.get_mut(new_editor_id) {
             editor.set_diff_view(outgoing_diff_view);
         }
-        crate::action_handlers::review::ensure_diff_map(
+        if let Some(DiffLanding::LatchedView { editor }) = crate::workspace::diff::request_diff_map(
             stoat,
             buffer_id,
             Some(DiffLanding::LatchedView {
                 editor: new_editor_id,
             }),
-        );
+        ) {
+            crate::workspace::diff::land_latched_view(stoat, buffer_id, editor);
+        }
     }
 
     Some(buffer_id)

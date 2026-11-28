@@ -1971,7 +1971,7 @@ fn a_diff_view_band_declares_the_syntax_palette() {
     // toggle mark that the box repaints sends the band again.
     h.stoat.screen_hints_hidden = true;
     h.resize(120, 24);
-    action_handlers::review::enter_diff_view(&mut h.stoat);
+    stoat::workspace::diff::enter_diff_view(&mut h.stoat);
     let diff = emit_frame(&mut h, &mut rx);
     h.stoat.diff_tint = 1;
     let stepped = emit_frame(&mut h, &mut rx);

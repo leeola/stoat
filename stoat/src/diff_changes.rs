@@ -16,7 +16,6 @@
 //! - [`layout_stack`] for the rows the paint lays the excerpts on.
 
 use crate::{
-    action_handlers::review,
     app::Stoat,
     buffer::{BufferId, SharedBuffer},
     buffer_lifecycle,
@@ -2551,7 +2550,7 @@ fn open_excerpt(
     let mut editor = ws.seeded_editor(buffer_id, buffer, executor);
     editor.set_diff_view(true);
     let editor_id = ws.editors.insert(editor);
-    review::ensure_diff_map(stoat, buffer_id, None);
+    crate::workspace::diff::request_diff_map(stoat, buffer_id, None);
     Some(Excerpt {
         buffer_id,
         editor_id,
@@ -2609,7 +2608,7 @@ pub fn adopt_excerpt(
     let mut editor = ws.seeded_editor(buffer_id, buffer, executor);
     editor.set_diff_view(true);
     let editor_id = ws.editors.insert(editor);
-    review::ensure_diff_map(stoat, buffer_id, None);
+    crate::workspace::diff::request_diff_map(stoat, buffer_id, None);
 
     let Some(state) = stoat.active_workspace_mut().diff_changes_views.get_mut(id) else {
         return;
