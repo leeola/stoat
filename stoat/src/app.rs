@@ -10387,7 +10387,7 @@ impl Stoat {
         let conflict_file = action_handlers::conflict_view::pump_conflict_file(self);
         let diff_changes_stack = crate::diff_changes::pump_diff_changes_stack(self);
         let diff_nav_jump = crate::code_index::nav::pump_diff_nav_jump(self);
-        let lsp = crate::lsp::pump_all(self);
+        let lsp = action_handlers::lsp::pump_all(self);
         action_handlers::workspace::sync_workspace_picker(self);
         crate::jobs::sync_glance(self);
         action_handlers::jobs::sync_job_list(self);
