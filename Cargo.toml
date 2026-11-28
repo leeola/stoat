@@ -18,6 +18,7 @@ members = [
   "review",
   "scheduler",
   "selection",
+  "state",
   "stoat",
   "stoat_tests",
   "syntax",

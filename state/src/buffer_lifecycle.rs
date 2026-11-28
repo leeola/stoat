@@ -1,0 +1,1365 @@
+//! The buffer open and close lifecycle, either side of a file's time in a pane.
+//!
+//! Opening a file is asynchronous above a size threshold, so the pipeline here
+//! is a small state machine rather than one call: a large read is handed to the
+//! blocking pool, parked on [`Stoat::pending_file_opens`], and finished on the
+//! main thread once it lands. Closing is the mirror half, unwinding the same
+//! workspace state the open established.
+//!
+//! None of this dispatches an action of its own. The action entry points that
+//! drive it live in the file handlers.
+
+use crate::{
+    app::{self, focused_editor_mut, Stoat, UpdateEffect},
+    badge::{Anchor, Badge, BadgeSource, BadgeState},
+    buffer::{BufferId, SharedBuffer},
+    buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
+    diff_changes::{self, DiffChangesId},
+    editor_state::{EditorId, EditorState},
+    file_content::{read_open_content, OpenContent},
+    host::FsMetadata,
+    jumplist,
+    pane::{FocusTarget, PaneId, View},
+    paths::display_name,
+    search_state::SearchText,
+    view_lifecycle::{
+        dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, EditorDisposal,
+    },
+    workspace::{diff::DiffLanding, BridgeWaiter, Workspace, WorkspaceId},
+};
+use lsp_types::{DidCloseTextDocumentParams, TextDocumentIdentifier};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use stoat_scheduler::{Executor, Task};
+use stoat_text::{LineEnding, Rope};
+
+/// Largest file opened synchronously on the main thread.
+///
+/// Files over this size read on the blocking pool and install once the read
+/// finishes (see [`install_pending_opens`]), so a huge file or slow mount does
+/// not stall input before first paint.
+pub const OPEN_SYNC_MAX_BYTES: u64 = 1 << 20;
+
+/// The most of a rope's first row an open copies to look for a shebang.
+///
+/// A rope arrives for a file over [`OPEN_SYNC_MAX_BYTES`] and for a gzip file,
+/// and its first row runs the length of the file when the file is one long
+/// line. Linux reads no more than 256 bytes of a shebang line, so an
+/// interpreter named past the bound never runs there.
+const SHEBANG_MAX_CHARS: usize = 256;
+
+/// A large file reading on the blocking pool, awaiting install.
+///
+/// The task fills `result` with the read outcome and wakes the run loop;
+/// [`install_pending_opens`] then finishes the open on the main thread. Held in
+/// [`Stoat::pending_file_opens`] so the task is not dropped, which would cancel
+/// the read, before it lands.
+pub struct PendingFileOpen {
+    path: PathBuf,
+    /// The workspace that asked for this file, which is where it installs.
+    ///
+    /// [`PaneId`] and [`DiffChangesId`] are per-workspace keys, so `target`
+    /// names a different pane or view in every workspace and says nothing on
+    /// its own about which one meant it.
+    workspace: WorkspaceId,
+    target: PendingTarget,
+    /// The file's metadata when the open started, which carries its mtime and
+    /// its read-only bit.
+    meta: Option<FsMetadata>,
+    origin: OpenOrigin,
+    _task: Task<()>,
+    pub result: Arc<Mutex<Option<std::io::Result<OpenContent>>>>,
+    /// The commands parked on this open, which wait on the buffer the read
+    /// installs as.
+    ///
+    /// A read that installs no buffer drops them, which releases each command
+    /// as closed.
+    waiters: Vec<BridgeWaiter>,
+}
+
+/// Where a large file installs once its read on the blocking pool lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingTarget {
+    /// A pane, which shows the file.
+    Pane(PaneId),
+    /// A changes view, whose stack gains the excerpt of the file at `rel_path`.
+    Excerpt {
+        view: DiffChangesId,
+        rel_path: String,
+    },
+}
+
+impl PendingTarget {
+    /// Whether a read already headed for `self` also serves an open aimed at
+    /// `other`.
+    ///
+    /// Any two panes share one read, so repeated opens of one large file spawn
+    /// one, which installs where the first open asked. An excerpt shares only
+    /// with itself. A read installs at the target of the open that started it,
+    /// so a pane open folded into an excerpt's read, or the reverse, is lost.
+    fn serves(&self, other: &PendingTarget) -> bool {
+        match (self, other) {
+            (PendingTarget::Pane(_), PendingTarget::Pane(_)) => true,
+            _ => self == other,
+        }
+    }
+}
+
+pub fn open_file(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<BufferId> {
+    let target = stoat.active_workspace().panes.focus();
+    open_file_in_pane(stoat, target, path, origin)
+}
+
+/// Open `path` in pane `target`, recording `origin` as how the buffer was
+/// reached, which decides whether the buffer picker lists it.
+///
+/// A file over `OPEN_SYNC_MAX_BYTES` reads in the background and installs
+/// later, so this answers `None` for it at once. A caller that moves the cursor
+/// into the file right after takes [`open_file_in_pane_now`] instead.
+pub fn open_file_in_pane(
+    stoat: &mut Stoat,
+    target: PaneId,
+    path: &Path,
+    origin: OpenOrigin,
+) -> Option<BufferId> {
+    open_file_in_pane_with(stoat, target, path, origin, true)
+}
+
+/// [`open_file_in_pane`] that reads a file of any size before it returns.
+///
+/// For a jump that moves the cursor in the opened file right after. With the
+/// deferring form, a large file is not open yet when the jump lands, and the
+/// cursor moves in the buffer that still has focus. The read here blocks for
+/// the size of the file.
+pub fn open_file_in_pane_now(
+    stoat: &mut Stoat,
+    target: PaneId,
+    path: &Path,
+    origin: OpenOrigin,
+) -> Option<BufferId> {
+    open_file_in_pane_with(stoat, target, path, origin, false)
+}
+
+/// Open `path` as a buffer of `workspace` that no pane shows, recording
+/// `origin` as how the buffer was reached.
+///
+/// For a view that draws a file's buffer without a pane of its own. The buffer
+/// registers and reaches the language server as it does for a pane open, and no
+/// pane switch or editor swap follows. A path already open answers its buffer.
+///
+/// The read blocks for the size of the file. A missing file opens empty, as it
+/// does in a pane. A read error sets the status and answers [`None`], and so
+/// does an image, which has no buffer.
+pub fn open_buffer_unshown(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    path: &Path,
+    origin: OpenOrigin,
+) -> Option<(BufferId, SharedBuffer)> {
+    let absolute = absolute_path(stoat, path);
+    let meta = stoat.fs_host.metadata(&absolute).ok().flatten();
+    let content = read_or_report(stoat, &absolute)?;
+    register_content(stoat, workspace, &absolute, content, meta, origin)
+}
+
+/// Start the read of `path` on the blocking pool for excerpt `rel_path` of
+/// changes view `view`, and answer whether the read started.
+///
+/// Only a file too large to read on the run loop reads on the pool. The
+/// excerpt joins the stack in the active workspace once the read lands,
+/// through [`install_pending_opens`]. A read already out for the same excerpt
+/// serves this one, so a second list of the files reads nothing twice.
+pub fn defer_excerpt_open(
+    stoat: &mut Stoat,
+    path: &Path,
+    view: DiffChangesId,
+    rel_path: &str,
+) -> bool {
+    let absolute = absolute_path(stoat, path);
+    let meta = stoat.fs_host.metadata(&absolute).ok().flatten();
+    if !reads_on_pool(meta, &absolute) {
+        return false;
+    }
+    let target = PendingTarget::Excerpt {
+        view,
+        rel_path: rel_path.to_string(),
+    };
+    spawn_pending_open(stoat, target, absolute, meta, OpenOrigin::Visited);
+    true
+}
+
+/// Register what a read found as the buffer for `absolute` in `workspace`,
+/// with no pane to show it.
+///
+/// `None` for an image, which has no buffer, and for a workspace that is gone.
+fn register_content(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    absolute: &Path,
+    content: OpenContent,
+    meta: Option<FsMetadata>,
+    origin: OpenOrigin,
+) -> Option<(BufferId, SharedBuffer)> {
+    match content {
+        OpenContent::Text { text, compressed } => register_open(
+            stoat,
+            workspace,
+            None,
+            absolute,
+            OpenBody::Text {
+                text: &text,
+                read_only: read_only_kind(compressed, meta),
+            },
+            meta,
+            origin,
+        ),
+        OpenContent::Rope {
+            rope,
+            ending,
+            compressed,
+        } => register_open(
+            stoat,
+            workspace,
+            None,
+            absolute,
+            OpenBody::Rope {
+                rope,
+                ending,
+                read_only: read_only_kind(compressed, meta),
+            },
+            meta,
+            origin,
+        ),
+        OpenContent::Image { .. } => None,
+    }
+}
+
+/// The body of [`open_file_in_pane`] and [`open_file_in_pane_now`], which
+/// differ only in `defer_large`.
+fn open_file_in_pane_with(
+    stoat: &mut Stoat,
+    target: PaneId,
+    path: &Path,
+    origin: OpenOrigin,
+    defer_large: bool,
+) -> Option<BufferId> {
+    let absolute = absolute_path(stoat, path);
+
+    let meta = stoat.fs_host.metadata(&absolute).ok().flatten();
+    if defer_large && reads_on_pool(meta, &absolute) {
+        spawn_pending_open(stoat, PendingTarget::Pane(target), absolute, meta, origin);
+        return None;
+    }
+
+    let content = read_or_report(stoat, &absolute)?;
+    let workspace = stoat.active_workspace;
+    install_content(stoat, workspace, target, &absolute, content, meta, origin)
+}
+
+/// The content of `absolute`, read on the calling thread.
+///
+/// A missing file reads as one empty line, so the open shows a new file that a
+/// save creates. Any other read error sets the status and answers [`None`].
+fn read_or_report(stoat: &mut Stoat, absolute: &Path) -> Option<OpenContent> {
+    match read_open_content(&*stoat.fs_host, absolute) {
+        Ok(content) => Some(content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(OpenContent::Text {
+            text: "\n".to_string(),
+            compressed: false,
+        }),
+        Err(e) => {
+            tracing::error!("failed to read {}: {}", absolute.display(), e);
+            stoat.set_status(format!("cannot open {}: {e}", display_name(absolute)));
+            None
+        },
+    }
+}
+
+/// `path` as an absolute path, where a relative one starts at the active
+/// workspace's root.
+pub(crate) fn absolute_path(stoat: &Stoat, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    stoat.active_workspace().git_root.join(path)
+}
+
+/// Whether an open of `absolute`, whose metadata is `meta`, reads on the
+/// blocking pool.
+///
+/// A file over [`OPEN_SYNC_MAX_BYTES`] does, and so does a gzip name. The
+/// on-disk size understates the text of a compressed file, so the name picks
+/// the pool before the bytes are read.
+fn reads_on_pool(meta: Option<FsMetadata>, absolute: &Path) -> bool {
+    meta.map_or(0, |m| m.len) > OPEN_SYNC_MAX_BYTES || is_gzip_name(absolute)
+}
+
+/// Whether `path`'s name ends in `.gz`, in any case.
+pub(crate) fn is_gzip_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
+}
+
+/// Show what a read found, as the buffer or the image it turned out to be.
+///
+/// Shared by the synchronous open and the background one, which differ only in
+/// where the read happened and how far the content was carried before it
+/// arrived here.
+fn install_content(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    target: PaneId,
+    absolute: &Path,
+    content: OpenContent,
+    meta: Option<FsMetadata>,
+    origin: OpenOrigin,
+) -> Option<BufferId> {
+    match content {
+        OpenContent::Text { text, compressed } => finish_open(
+            stoat,
+            workspace,
+            target,
+            absolute,
+            OpenBody::Text {
+                text: &text,
+                read_only: read_only_kind(compressed, meta),
+            },
+            meta,
+            origin,
+        ),
+        OpenContent::Rope {
+            rope,
+            ending,
+            compressed,
+        } => finish_open(
+            stoat,
+            workspace,
+            target,
+            absolute,
+            OpenBody::Rope {
+                rope,
+                ending,
+                read_only: read_only_kind(compressed, meta),
+            },
+            meta,
+            origin,
+        ),
+        OpenContent::Image { px } => {
+            show_image(stoat, workspace, target, absolute, px);
+            None
+        },
+    }
+}
+
+/// The text a finished open registers, in whichever form reached it.
+///
+/// A synchronous open carries the bytes it read and normalizes them here. A
+/// background one did that work on the pool and carries the rope, since
+/// building it is the expensive half of opening a large file.
+///
+/// Both forms carry the read-only kind the open found, which a new buffer is
+/// tagged with.
+enum OpenBody<'a> {
+    Text {
+        text: &'a str,
+        read_only: Option<ReadOnly>,
+    },
+    Rope {
+        rope: Rope,
+        ending: LineEnding,
+        read_only: Option<ReadOnly>,
+    },
+}
+
+/// The kind an open tags its buffer with, from whether the open decompressed
+/// the file and from the file's metadata.
+///
+/// A decompressed file outranks a missing write permission, since its text has
+/// no file of its own to write back to.
+fn read_only_kind(compressed: bool, meta: Option<FsMetadata>) -> Option<ReadOnly> {
+    if compressed {
+        return Some(ReadOnly::Compressed);
+    }
+    meta.is_some_and(|m| m.read_only)
+        .then_some(ReadOnly::Permission)
+}
+
+/// Point `target` at an image file, releasing whatever it showed as
+/// [`replace_pane_view`] describes.
+///
+/// No buffer and no editor: there is nothing to edit, nothing to save, and no
+/// language to serve. The pane holds the path and the size, which is everything
+/// drawing it later needs.
+fn show_image(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    target: PaneId,
+    absolute: &Path,
+    px: (u32, u32),
+) {
+    let executor = stoat.executor.clone();
+    let Some(ws) = stoat.workspaces.get_mut(workspace) else {
+        return;
+    };
+    if !ws.panes.contains(target) {
+        return;
+    }
+    let image = View::Image {
+        path: absolute.to_path_buf(),
+        px,
+    };
+    replace_pane_view(ws, &executor, target, image);
+    stoat.set_status(format!("{} is an image", display_name(absolute)));
+}
+
+/// Read `absolute` on the blocking pool and queue it for install at `target`
+/// in the active workspace.
+///
+/// A no-op if the same workspace already has an open pending for the path
+/// whose target serves this one, so repeated opens of one large file spawn a
+/// single read. [`PendingTarget::serves`] decides which targets share a read.
+/// Another workspace asking for the same file is a separate request, since
+/// the read installs somewhere else.
+fn spawn_pending_open(
+    stoat: &mut Stoat,
+    target: PendingTarget,
+    absolute: PathBuf,
+    meta: Option<FsMetadata>,
+    origin: OpenOrigin,
+) {
+    let workspace = stoat.active_workspace;
+    if let Some(pending) = stoat
+        .pending_file_opens
+        .iter_mut()
+        .find(|p| p.path == absolute && p.workspace == workspace && p.target.serves(&target))
+    {
+        // The read already under way serves this open too, and a named open
+        // promotes it the way it promotes a registered buffer.
+        if origin == OpenOrigin::Named {
+            pending.origin = OpenOrigin::Named;
+        }
+        return;
+    }
+
+    let result: Arc<Mutex<Option<std::io::Result<OpenContent>>>> = Arc::new(Mutex::new(None));
+    let task = {
+        let result = result.clone();
+        let fs_host = stoat.fs_host.clone();
+        let redraw = stoat.redraw_notify.clone();
+        let path = absolute.clone();
+        stoat.executor.spawn_blocking(move || {
+            // Normalized and roped here rather than at install. Both walk the
+            // whole file, and this path exists because that file is large
+            // enough for the walk to be felt on the thread that paints.
+            let content = read_open_content(&*fs_host, &path).map(|content| match content {
+                OpenContent::Text { text, compressed } => OpenContent::Rope {
+                    ending: LineEnding::detect(&text),
+                    rope: Rope::from(LineEnding::normalize(&text).as_ref()),
+                    compressed,
+                },
+                other => other,
+            });
+            *result.lock().expect("pending open mutex") = Some(content);
+            redraw.notify_one();
+        })
+    };
+    stoat.pending_file_opens.push(PendingFileOpen {
+        path: absolute,
+        workspace,
+        target,
+        meta,
+        origin,
+        _task: task,
+        result,
+        waiters: Vec::new(),
+    });
+
+    let ws = stoat.active_workspace_mut();
+    ws.badges.remove_by_source(BadgeSource::FileOpen);
+    ws.badges.insert(Badge {
+        source: BadgeSource::FileOpen,
+        anchor: Anchor::BottomRight,
+        state: BadgeState::Active,
+        label: "opening file".to_string(),
+        detail: None,
+    });
+}
+
+/// Whether a large file still on the blocking pool installs into `pane` of the
+/// active workspace.
+///
+/// Until the read lands, the pane shows the view the file replaces. So a
+/// terminal there must not take the keys meant for the buffer.
+pub(crate) fn pane_awaits_open(stoat: &Stoat, pane: PaneId) -> bool {
+    stoat
+        .pending_file_opens
+        .iter()
+        .any(|p| p.workspace == stoat.active_workspace && p.target == PendingTarget::Pane(pane))
+}
+
+/// Park `waiter` on the pending open of `path`, so it waits on the buffer the
+/// read installs as.
+///
+/// Answers whether the active workspace has such an open. Without one, the
+/// waiter drops. `path` resolves as [`open_file_in_pane`] resolves it.
+pub fn hold_pending_open(stoat: &mut Stoat, path: &Path, waiter: BridgeWaiter) -> bool {
+    let absolute = absolute_path(stoat, path);
+    let workspace = stoat.active_workspace;
+    let Some(pending) = stoat
+        .pending_file_opens
+        .iter_mut()
+        .find(|p| p.path == absolute && p.workspace == workspace)
+    else {
+        return false;
+    };
+    pending.waiters.push(waiter);
+    true
+}
+
+/// Drop every waiter that connection `client` parked on a pending open of
+/// `workspace`, since the command that waited through it no longer runs.
+pub fn drop_pending_waiters(stoat: &mut Stoat, workspace: WorkspaceId, client: u64) {
+    for pending in stoat
+        .pending_file_opens
+        .iter_mut()
+        .filter(|p| p.workspace == workspace)
+    {
+        pending.waiters.retain(|waiter| waiter.client != client);
+    }
+}
+
+/// Install every pending open whose read has finished.
+///
+/// Called from [`Stoat::drive_background`]. Drops an open whose target pane or
+/// changes view vanished while it read, and clears the
+/// [`BadgeSource::FileOpen`] badge once none remain. The commands parked on an
+/// open then wait on the buffer it installs as.
+pub fn install_pending_opens(stoat: &mut Stoat) {
+    let mut ready = Vec::new();
+    let mut i = 0;
+    while i < stoat.pending_file_opens.len() {
+        let done = stoat.pending_file_opens[i]
+            .result
+            .lock()
+            .expect("pending open mutex")
+            .is_some();
+        if done {
+            ready.push(stoat.pending_file_opens.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+
+    let cleared: Vec<WorkspaceId> = ready.iter().map(|p| p.workspace).collect();
+
+    for pending in ready {
+        let content = match pending.result.lock().expect("pending open mutex").take() {
+            Some(Ok(c)) => c,
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => OpenContent::Text {
+                text: "\n".to_string(),
+                compressed: false,
+            },
+            Some(Err(e)) => {
+                tracing::error!("failed to read {}: {}", pending.path.display(), e);
+                stoat.set_status(format!("cannot open {}: {e}", display_name(&pending.path)));
+                continue;
+            },
+            None => continue,
+        };
+        // A workspace closed mid-read takes its panes and views with it, so
+        // there is nothing left to install into and nowhere to redirect to.
+        let Some(ws) = stoat.workspaces.get(pending.workspace) else {
+            continue;
+        };
+        let alive = match &pending.target {
+            PendingTarget::Pane(pane) => ws.panes.contains(*pane),
+            PendingTarget::Excerpt { view, .. } => ws.diff_changes_views.contains_key(*view),
+        };
+        if !alive {
+            continue;
+        }
+        let installed = match pending.target {
+            PendingTarget::Pane(pane) => install_content(
+                stoat,
+                pending.workspace,
+                pane,
+                &pending.path,
+                content,
+                pending.meta,
+                pending.origin,
+            ),
+            PendingTarget::Excerpt { view, rel_path } => register_content(
+                stoat,
+                pending.workspace,
+                &pending.path,
+                content,
+                pending.meta,
+                pending.origin,
+            )
+            .map(|(buffer_id, buffer)| {
+                stoat.in_workspace(pending.workspace, |stoat| {
+                    diff_changes::adopt_excerpt(stoat, view, rel_path, buffer_id, buffer);
+                });
+                buffer_id
+            }),
+        };
+        if let Some(buffer) = installed
+            && let Some(ws) = stoat.workspaces.get_mut(pending.workspace)
+        {
+            for waiter in pending.waiters {
+                ws.hold_buffer(buffer, waiter);
+            }
+        }
+    }
+
+    // The badge belongs to whichever workspace raised it, which is not
+    // necessarily the one in front of the user when the queue drains.
+    for id in cleared {
+        if !stoat.pending_file_opens.iter().any(|p| p.workspace == id)
+            && let Some(ws) = stoat.workspaces.get_mut(id)
+        {
+            ws.badges.remove_by_source(BadgeSource::FileOpen);
+        }
+    }
+}
+
+/// Open `content` as the buffer for `absolute` in `workspace` and show it in
+/// `target`.
+///
+/// The shared tail of the sync and background open paths. It registers the
+/// buffer through [`register_open`], records the pane switch, and installs the
+/// editor.
+///
+/// `workspace` is named rather than taken as the active one because the
+/// background path installs a read that may have finished after the user
+/// switched away, and `target` is a key only that workspace can resolve.
+fn finish_open(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    target: PaneId,
+    absolute: &Path,
+    content: OpenBody<'_>,
+    disk: Option<FsMetadata>,
+    origin: OpenOrigin,
+) -> Option<BufferId> {
+    let executor = stoat.executor.clone();
+    let (buffer_id, buffer) = register_open(
+        stoat,
+        workspace,
+        Some(target),
+        absolute,
+        content,
+        disk,
+        origin,
+    )?;
+
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
+    show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor)
+}
+
+/// Register `content` as the buffer for `absolute` in `workspace`, the half of
+/// an open that needs no pane.
+///
+/// It registers the buffer (deduping on path), logs a file it newly registers
+/// with the pane `target` names, records `origin` on it, applies the mtime and
+/// the length `disk` read and the language, and notifies LSP unless the file
+/// was compressed. A workspace that is gone answers [`None`].
+fn register_open(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    target: Option<PaneId>,
+    absolute: &Path,
+    content: OpenBody<'_>,
+    disk: Option<FsMetadata>,
+    origin: OpenOrigin,
+) -> Option<(BufferId, SharedBuffer)> {
+    let lang = {
+        let first_row = match &content {
+            OpenBody::Text { text, .. } => Cow::Borrowed(text.lines().next().unwrap_or("")),
+            OpenBody::Rope { rope, .. } => Cow::Owned(
+                rope.chars()
+                    .take_while(|&c| c != '\n')
+                    .take(SHEBANG_MAX_CHARS)
+                    .collect(),
+            ),
+        };
+        stoat.language_registry.for_file(absolute, &first_row)
+    };
+
+    let (buffer_id, buffer, read_only, existed) = {
+        let ws = stoat.workspaces.get_mut(workspace)?;
+        // Opening a path already registered hands back the existing buffer and
+        // discards `content`. Everything read alongside it describes a file the
+        // buffer never took, so none of it may replace what is already recorded.
+        // The mtime matters most. Adopting it would move the change-guard's
+        // baseline onto a write the buffer never saw, leaving the guard
+        // comparing that write against itself.
+        let existed = ws.buffers.id_for_path(absolute).is_some();
+        let (ending, read_only, (buffer_id, buffer)) = match content {
+            OpenBody::Text { text, read_only } => (
+                LineEnding::detect(text),
+                read_only,
+                ws.buffers.open(absolute, &LineEnding::normalize(text)),
+            ),
+            OpenBody::Rope {
+                rope,
+                ending,
+                read_only,
+            } => (ending, read_only, ws.buffers.open_rope(absolute, rope)),
+        };
+        ws.buffers.note_origin(buffer_id, origin);
+        if !existed {
+            ws.buffers.set_line_ending(buffer_id, ending);
+            if let Some(meta) = disk {
+                ws.buffers.set_disk_mtime(buffer_id, meta.modified);
+                ws.buffers.set_disk_len(buffer_id, meta.len);
+            }
+            ws.buffers.set_read_only(buffer_id, read_only);
+        }
+        if let Some(lang) = lang
+            && ws.buffers.language_for(buffer_id).is_none()
+        {
+            ws.buffers.set_language(buffer_id, lang);
+        }
+        (buffer_id, buffer, ws.buffers.read_only(buffer_id), existed)
+    };
+
+    if !existed {
+        // One guard for both counts. Two guards in one macro call live until the
+        // statement ends. A second read of a std `RwLock` on the same thread then
+        // blocks behind any waiting writer, and that writer waits on the first
+        // guard.
+        let (lines, bytes) = {
+            let buffer = buffer.read().expect("buffer lock");
+            (buffer.line_count(), buffer.rope().len())
+        };
+        let ws = &stoat.workspaces[workspace];
+        tracing::info!(
+            target: "stoat::file",
+            path = %absolute.display(),
+            ?buffer_id,
+            lines,
+            bytes,
+            lang = ?ws.buffers.language_for(buffer_id).map(|l| l.name),
+            ?origin,
+            ?read_only,
+            pane = ?target.map(|pane| ws.panes.pane(pane).index),
+            "opened file"
+        );
+    }
+
+    // The server indexes the gzip bytes under this path, and the text handed to
+    // it disagrees with the file, so a compressed buffer stays out of LSP.
+    if read_only != Some(ReadOnly::Compressed) {
+        // The buffer's own rope, not the text just read from disk. An
+        // already-open buffer keeps what it holds, so its rope is what the
+        // server needs to see.
+        let rope = buffer.read().expect("buffer lock").rope().clone();
+        crate::lsp::session::notify_buffer_opened(stoat, workspace, buffer_id, absolute, rope);
+    }
+
+    Some((buffer_id, buffer))
+}
+
+/// Show `path` as it stood at commit `sha`, whose text is `text`, in the
+/// focused pane, and answer the revision buffer that holds it.
+///
+/// The buffer is read-only and has no path, so it reaches no language server,
+/// no reload, and no diff. It takes the language of `path`. One buffer serves
+/// one file at one commit, so a later show of the same pair shows the same
+/// buffer. The pane records a jump first, so the jump back returns from it.
+pub fn show_revision(stoat: &mut Stoat, path: &Path, sha: &str, text: &str) -> BufferId {
+    let workspace = stoat.active_workspace;
+    let source = RevisionSource {
+        path: path.to_path_buf(),
+        sha: sha.to_owned(),
+    };
+    let language = stoat.language_registry.for_path(path);
+    let ws = &mut stoat.workspaces[workspace];
+    let (buffer_id, buffer) = ws
+        .buffers
+        .open_revision(source, &LineEnding::normalize(text));
+    if ws.buffers.language_for(buffer_id).is_none()
+        && let Some(language) = language
+    {
+        ws.buffers.set_language(buffer_id, language);
+    }
+
+    let target = ws.panes.focus();
+    let executor = stoat.executor.clone();
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
+    show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
+    buffer_id
+}
+
+/// Show a new empty scratch buffer in the focused pane, backing the
+/// `NewBuffer` action.
+///
+/// The pane records a jump first, so the jump back returns to the buffer it
+/// showed. That buffer becomes the pane's last accessed one. A displaced
+/// scratch with no typed text drops from the workspace instead.
+pub fn show_new_scratch(stoat: &mut Stoat) -> BufferId {
+    let workspace = stoat.active_workspace;
+    let ws = &mut stoat.workspaces[workspace];
+    let (buffer_id, buffer) = ws.buffers.new_scratch();
+    let target = ws.panes.focus();
+    let executor = stoat.executor.clone();
+
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
+    show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
+    buffer_id
+}
+
+/// Show a new scratch buffer that holds `text` in the focused pane, such as
+/// the output of a command run.
+///
+/// The buffer holds the text with no edit, so it reads clean and the quit
+/// guard does not hold it. Its cursor starts at the first line. The pane
+/// records a jump first, as [`show_new_scratch`] does.
+pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
+    let workspace = stoat.active_workspace;
+    let ws = &mut stoat.workspaces[workspace];
+    let (buffer_id, buffer) = ws.buffers.new_scratch();
+    buffer.write().expect("scratch buffer poisoned").reset(text);
+    let target = ws.panes.focus();
+    let executor = stoat.executor.clone();
+
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
+    show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
+    buffer_id
+}
+
+/// Show `buffer_id` in `target` by swapping the pane's editor to a fresh
+/// [`EditorState`] over the buffer, garbage-collecting the outgoing one.
+///
+/// Returns early with the pane untouched when it already shows this buffer,
+/// so re-showing an open buffer skips the editor swap. The buffer must
+/// already be registered in the workspace. Callers that read from disk go
+/// through [`open_file_in_pane`].
+///
+/// The displaced buffer becomes the pane's last accessed one, which is what
+/// [`goto_last_accessed`] switches back to.
+///
+/// A changes view in the pane comes down first, and the buffer opens over the
+/// view the changes view covered, so that view is the one displaced.
+///
+/// A displaced Run pane ends as a pane close ends it, its running processes
+/// killed and its Cmds gone, unless another pane or a dock shows the same
+/// run.
+///
+/// A pinned mode on the displaced editor carries onto the new one, and the pin
+/// travels with it, so a chord the user still holds survives the swap. Every
+/// other mode is dropped, since the new editor starts on a different buffer.
+///
+/// [`EditorState::pinned`] is what marks a mode as pinned. A user config that
+/// still ships `*_pin` mode blocks marks it by name instead, which
+/// [`app::is_pinned_mode`] answers for.
+pub fn show_buffer_in_pane(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    target: PaneId,
+    buffer_id: BufferId,
+    buffer: SharedBuffer,
+    executor: Executor,
+) -> Option<BufferId> {
+    let ws = &mut stoat.workspaces[workspace];
+    // A buffer that lands on a changes view opens over the view the changes
+    // view covered, which the editor swap below then records as the pane's
+    // last accessed buffer.
+    diff_changes::close_diff_changes_for_open(ws, &executor, target);
+    ws.buffers.mark_shown(buffer_id);
+    if let View::Editor(eid) = ws.panes.pane(target).view
+        && ws
+            .editors
+            .get(eid)
+            .is_some_and(|e| e.buffer_id == buffer_id)
+    {
+        return Some(buffer_id);
+    }
+
+    let old = match ws.panes.pane(target).view {
+        View::Editor(eid) => Some(eid),
+        _ => None,
+    };
+    let outgoing_run = match ws.panes.pane(target).view {
+        View::Run(run) => Some(run),
+        _ => None,
+    };
+    let outgoing_diff_view = old
+        .and_then(|eid| ws.editors.get(eid))
+        .is_some_and(|editor| editor.diff_view);
+    let carried_mode = old
+        .and_then(|eid| ws.editors.get(eid))
+        .filter(|editor| editor.pinned || app::is_pinned_mode(&editor.mode))
+        .map(|editor| (editor.mode.clone(), editor.pinned, editor.chord_origin));
+
+    stash_commits_list(ws, target, &executor);
+    let disposer = executor.clone();
+    let mut editor = ws.seeded_editor(buffer_id, buffer, executor);
+    if let Some((mode, pinned, chord_origin)) = carried_mode {
+        editor.mode = mode;
+        editor.pinned = pinned;
+        editor.chord_origin = chord_origin;
+    }
+    let new_editor_id = ws.editors.insert(editor);
+
+    // Read before the gc below, which is free to drop the outgoing editor.
+    let outgoing = old
+        .and_then(|eid| ws.editors.get(eid))
+        .map(|editor| editor.buffer_id)
+        .filter(|id| *id != buffer_id);
+
+    ws.panes.pane_mut(target).view = View::Editor(new_editor_id);
+    if let Some(outgoing) = outgoing {
+        ws.panes.pane_mut(target).record_shown(outgoing);
+    }
+    if let Some(run) = outgoing_run.filter(|run| ws.view_location(&View::Run(*run)).is_none()) {
+        dispose_view(
+            ws,
+            &disposer,
+            View::Run(run),
+            EditorDisposal::GcIfUnreferenced,
+        );
+    }
+
+    if let Some(old_id) = old {
+        gc_editor_if_unreferenced(ws, old_id);
+    }
+
+    // A latched pane opens each buffer it navigates to as a diff, but only when
+    // that file has a change against its base, a hunk or a staged mark. A clean
+    // file shows plain with the latch still armed, so hopping back to a
+    // modified file re-enters the diff. Neither widen nor cursor moves here.
+    // The widen belongs to the latched session, and the jump target is the
+    // position.
+    //
+    // The new buffer's hunks are often still on the pool, so it keeps the view
+    // the pane showed until they land and say otherwise. A walk through
+    // changed files then never flashes the plain layout between two diffs.
+    let latched = stoat.workspaces[workspace].panes.pane(target).diff_mode;
+    if latched {
+        if let Some(editor) = stoat.workspaces[workspace].editors.get_mut(new_editor_id) {
+            editor.set_diff_view(outgoing_diff_view);
+        }
+        if let Some(DiffLanding::LatchedView { editor }) = crate::workspace::diff::request_diff_map(
+            stoat,
+            buffer_id,
+            Some(DiffLanding::LatchedView {
+                editor: new_editor_id,
+            }),
+        ) {
+            crate::workspace::diff::land_latched_view(stoat, buffer_id, editor);
+        }
+    }
+
+    Some(buffer_id)
+}
+
+/// Point pane `target` at `view`, releasing the view it showed so no editor,
+/// shell, or commits list outlives every pane that showed it.
+///
+/// A commits list moves behind the new view, as [`show_buffer_in_pane`] keeps
+/// one. Any other view goes as a tab close disposes it: an editor unless
+/// another pane shows it, and a shell unless another view shows it.
+///
+/// A shell the pane already records behind itself stays too. An `open` request
+/// that names a terminal records the shell there, then opens its first path
+/// into the shell's pane.
+pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId, view: View) {
+    stash_commits_list(ws, target, executor);
+    let (outgoing, recorded) = {
+        let pane = ws.panes.pane_mut(target);
+        let recorded = match pane.prev_view {
+            Some(View::Agent(id) | View::Terminal(id)) => Some(id),
+            _ => None,
+        };
+        (std::mem::replace(&mut pane.view, view), recorded)
+    };
+
+    match outgoing {
+        // The stash above put the list behind the new view, or disposed it when
+        // the slot was taken.
+        View::Commits(_) => {},
+        View::Agent(id) | View::Terminal(id) if recorded == Some(id) || ws.term_shown(id) => {},
+        outgoing => dispose_view(ws, executor, outgoing, EditorDisposal::GcIfUnreferenced),
+    }
+}
+
+/// Keep the commits list `target` shows behind the view about to replace it,
+/// so a walk opened from the list returns to it.
+fn stash_commits_list(ws: &mut Workspace, target: PaneId, executor: &Executor) {
+    let View::Commits(list) = ws.panes.pane(target).view else {
+        return;
+    };
+    let pane = ws.panes.pane_mut(target);
+    if pane.prev_view.is_none() {
+        pane.prev_view = Some(View::Commits(list));
+        return;
+    }
+
+    // The pane records one view behind its front. When that slot already holds
+    // a view, such as a shell the pane covers, the list has no place to wait. A
+    // list nothing reaches holds its pages and tasks for the life of the
+    // workspace, which is worse than a walk that ends on its own file.
+    dispose_view(ws, executor, View::Commits(list), EditorDisposal::Remove);
+}
+
+/// Show the buffer the focused pane displayed before its current one.
+///
+/// Repeating alternates between the pair, because the switch records the buffer
+/// it leaves on the way out. The jump lands on the pane's jumplist first, so a
+/// backward jump reverses it like any cross-file open.
+///
+/// The switch passes over a closed buffer to the one the pane showed before it.
+/// Sets a status message and moves nothing when the pane has shown no other
+/// buffer that is still open.
+pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
+    let workspace = stoat.active_workspace;
+    let resolved = {
+        let ws = &mut stoat.workspaces[workspace];
+        let target = match ws.focus {
+            FocusTarget::SplitPane => ws.panes.focus(),
+            FocusTarget::Dock(_) => return UpdateEffect::None,
+        };
+        let current = match ws.panes.pane(target).view {
+            View::Editor(eid) => ws.editors.get(eid).map(|editor| editor.buffer_id),
+            _ => None,
+        };
+        prior_live_buffer(ws, target, current).map(|(id, buffer)| (target, id, buffer))
+    };
+
+    let Some((target, buffer_id, buffer)) = resolved else {
+        stoat.set_status("no previously shown buffer");
+        return UpdateEffect::Redraw;
+    };
+
+    let executor = stoat.executor.clone();
+    jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
+    show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
+    UpdateEffect::Redraw
+}
+
+/// Drop the focused buffer from the workspace's
+/// [`crate::buffer_registry::BufferRegistry`] and notify the LSP server via
+/// [`crate::host::LspHost::did_close`].
+///
+/// A pane that showed the buffer over a live shell returns to that shell.
+/// Each other pane that showed the buffer returns to the buffer it showed most
+/// recently that is still open, and a latched diff pane re-enters the diff
+/// there. A pane that has shown nothing else still open gets a fresh scratch
+/// buffer, and so does an editor no pane of the active tab shows.
+///
+/// Without `force`, refuses to close when the buffer is dirty, so unsaved
+/// edits are not silently lost. The status then names the buffer in the words
+/// of the `:q` refusal. With `force` the edits go with the buffer.
+///
+/// Session state keyed by the buffer goes with it, buffer-local marks
+/// included. Global marks stay. They hold a path and an offset rather
+/// than an anchor into the closed buffer.
+pub fn close_buffer(stoat: &mut Stoat, force: bool) -> UpdateEffect {
+    let Some(editor) = focused_editor_mut(stoat) else {
+        return UpdateEffect::None;
+    };
+    let buffer_id = editor.buffer_id;
+    let buffer = match stoat.active_workspace().buffers.get(buffer_id) {
+        Some(b) => b,
+        None => return UpdateEffect::None,
+    };
+    if !force && buffer.read().expect("buffer poisoned").dirty {
+        tracing::warn!(target: "stoat::file", ?buffer_id, "refusing close of dirty buffer");
+        let path = stoat.active_workspace().buffers.path_for(buffer_id);
+        let status = unsaved_remaining_status([path]);
+        stoat.set_status(status);
+        return UpdateEffect::Redraw;
+    }
+    close_buffer_by_id(stoat, buffer_id)
+}
+
+/// The status a quit or a close sets when unsaved buffers refuse it, given one
+/// path per buffer.
+///
+/// A buffer goes by its file name, and one with no path by `<scratch>`, so two
+/// buffers read as `2 unsaved buffers remaining: a.rs, <scratch>`.
+pub fn unsaved_remaining_status<'a>(paths: impl IntoIterator<Item = Option<&'a Path>>) -> String {
+    let names: Vec<String> = paths
+        .into_iter()
+        .map(|path| path.map_or_else(|| "<scratch>".to_string(), display_name))
+        .collect();
+    format!(
+        "{} unsaved buffer{} remaining: {}",
+        names.len(),
+        if names.len() == 1 { "" } else { "s" },
+        names.join(", ")
+    )
+}
+
+/// Close every buffer that has a path, whether or not its file still exists,
+/// as [`close_buffer`] closes one.
+///
+/// The tabs and the pane tree stay, and each pane that showed a closed buffer
+/// goes back to the buffer it showed before or to a scratch buffer. Scratch
+/// buffers stay open, since the modals, the prompts, and the previews own them.
+///
+/// Without `force`, unsaved edits in any of the buffers refuse the whole close,
+/// and the status names those buffers. With `force` the edits go with them.
+pub fn close_all_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
+    let targets: Vec<_> = stoat
+        .active_workspace()
+        .buffers
+        .summaries()
+        .into_iter()
+        .filter(|summary| summary.path.is_some() && !summary.preview)
+        .collect();
+    if targets.is_empty() {
+        stoat.set_status("no buffers open");
+        return UpdateEffect::Redraw;
+    }
+
+    let unsaved: Vec<String> = targets
+        .iter()
+        .filter(|summary| summary.dirty)
+        .filter_map(|summary| summary.path.as_deref().map(display_name))
+        .collect();
+    if !force && !unsaved.is_empty() {
+        stoat.set_status(format!(
+            "{} unsaved: {} (buffer-close-all! discards)",
+            unsaved.len(),
+            unsaved.join(", ")
+        ));
+        return UpdateEffect::Redraw;
+    }
+
+    for summary in &targets {
+        close_buffer_by_id(stoat, summary.id);
+    }
+    stoat.set_status(match targets.len() {
+        1 => "closed 1 buffer".to_string(),
+        count => format!("closed {count} buffers"),
+    });
+    UpdateEffect::Redraw
+}
+
+/// Close every buffer that [`close_all_buffers`] closes but the focused one.
+///
+/// Without `force`, each clean buffer closes and each one with unsaved edits
+/// stays. The status then names the buffers that stay in the words of the
+/// `:q` refusal, and a focused split pane on a clean buffer switches to the
+/// first of them. With `force` the edits go with their buffers.
+pub fn close_other_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
+    let Some(focused) = focused_editor_mut(stoat).map(|editor| editor.buffer_id) else {
+        return UpdateEffect::None;
+    };
+    let targets: Vec<_> = stoat
+        .active_workspace()
+        .buffers
+        .summaries()
+        .into_iter()
+        .filter(|summary| summary.path.is_some() && !summary.preview && summary.id != focused)
+        .collect();
+    if targets.is_empty() {
+        stoat.set_status("no other buffers open");
+        return UpdateEffect::Redraw;
+    }
+
+    let (unsaved, closing): (Vec<_>, Vec<_>) = targets
+        .into_iter()
+        .partition(|summary| summary.dirty && !force);
+    for summary in &closing {
+        close_buffer_by_id(stoat, summary.id);
+    }
+    if unsaved.is_empty() {
+        stoat.set_status(match closing.len() {
+            1 => "closed 1 buffer".to_string(),
+            count => format!("closed {count} buffers"),
+        });
+        return UpdateEffect::Redraw;
+    }
+
+    let first = unsaved[0].id;
+    let workspace = stoat.active_workspace;
+    let switch = {
+        let ws = &stoat.workspaces[workspace];
+        let focused_clean = ws
+            .buffers
+            .get(focused)
+            .is_some_and(|buffer| !buffer.read().expect("buffer poisoned").dirty);
+        let pane = matches!(ws.focus, FocusTarget::SplitPane).then(|| ws.panes.focus());
+        pane.filter(|_| focused_clean).zip(ws.buffers.get(first))
+    };
+    if let Some((target, buffer)) = switch {
+        let executor = stoat.executor.clone();
+        jumplist::record_pane_switch(stoat, workspace, target, first);
+        show_buffer_in_pane(stoat, workspace, target, first, buffer, executor);
+    }
+    let status = unsaved_remaining_status(unsaved.iter().map(|summary| summary.path.as_deref()));
+    stoat.set_status(status);
+    UpdateEffect::Redraw
+}
+
+/// Drop `buffer_id` from the active workspace, whatever its dirty state.
+///
+/// The caller answers for unsaved edits. The panes, the session state, and the
+/// servers are treated as [`close_buffer`] documents, and a command parked on
+/// the buffer learns whether it went with unsaved edits.
+pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffect {
+    let outcome = stoat.active_workspace().bridge_outcome(buffer_id);
+    let executor = stoat.executor.clone();
+    let workspace = stoat.active_workspace;
+    let showing: Vec<PaneId> = {
+        let ws = &stoat.workspaces[workspace];
+        ws.panes
+            .split_pane_ids()
+            .into_iter()
+            .filter(|&pane| match ws.panes.pane(pane).view {
+                View::Editor(eid) => ws
+                    .editors
+                    .get(eid)
+                    .is_some_and(|editor| editor.buffer_id == buffer_id),
+                _ => false,
+            })
+            .collect()
+    };
+    // No jumplist entry records these switches. Such an entry names the closed
+    // buffer, which the purge below takes out of every jumplist anyway.
+    for pane in showing {
+        if restore_covered_terminal(stoat, pane) {
+            continue;
+        }
+        let prior = prior_live_buffer(&mut stoat.workspaces[workspace], pane, Some(buffer_id));
+        if let Some((id, buffer)) = prior {
+            show_buffer_in_pane(stoat, workspace, pane, id, buffer, executor.clone());
+        }
+    }
+
+    // What still holds the buffer is a pane with nothing live to return to,
+    // an editor in a parked tab, or an editor no pane shows.
+    let editor_ids: Vec<EditorId> = stoat
+        .active_workspace()
+        .editors
+        .iter()
+        .filter_map(|(id, e)| (e.buffer_id == buffer_id).then_some(id))
+        .collect();
+    for editor_id in &editor_ids {
+        let ws = stoat.active_workspace_mut();
+        let (new_buffer_id, new_buffer) = ws.buffers.new_scratch();
+        if let Some(slot) = ws.editors.get_mut(*editor_id) {
+            let redraw = ws.redraw_notify.clone();
+            *slot = EditorState::new(new_buffer_id, new_buffer, executor.clone(), redraw);
+        }
+    }
+
+    let path = stoat.active_workspace_mut().buffers.remove(buffer_id);
+    stoat
+        .active_workspace_mut()
+        .release_buffer(buffer_id, path.as_deref());
+    tracing::info!(target: "stoat::file", ?buffer_id, ?path, "closed buffer");
+
+    // Purge the closed buffer from every pane's history and jumplist, so no
+    // later switch or walk resolves a stale entry into it.
+    let ws = stoat.active_workspace_mut();
+    for tree in ws.pane_trees_mut() {
+        for pane_id in tree.split_pane_ids() {
+            tree.pane_mut(pane_id).forget_buffer(buffer_id);
+        }
+    }
+
+    stoat
+        .active_workspace_mut()
+        .release_bridge_waiters(buffer_id, outcome);
+    stoat.marks.retain(|(id, _), _| *id != buffer_id);
+    SearchText::forget(&mut stoat.search_text, buffer_id);
+
+    // The servers mirror one workspace. A buffer of any other was never opened
+    // on them, and its id names another workspace's document in their state.
+    if stoat.active_workspace != stoat.lsp_workspace {
+        return UpdateEffect::Redraw;
+    }
+    stoat.lsp_opened.remove(&buffer_id);
+    stoat.lsp_buffer_versions.remove(&buffer_id);
+    stoat.lsp_pending_changes.remove(&buffer_id);
+    stoat.lsp_doc_versions.remove(&buffer_id);
+    stoat
+        .lsp_last_delivered_text
+        .lock()
+        .expect("lsp text mutex")
+        .remove(&buffer_id);
+    stoat
+        .lsp_last_delivered_buffer_version
+        .lock()
+        .expect("lsp version mutex")
+        .remove(&buffer_id);
+
+    // Dropping the task cancels the request, so no answer arrives for a
+    // buffer the workspace no longer holds.
+    stoat.pull_diagnostic_result_ids.remove(&buffer_id);
+    stoat.pending_pull_diagnostics.remove(&buffer_id);
+    stoat.last_pull_diagnostic_key.remove(&buffer_id);
+
+    if let Some(path) = path
+        && let Some(uri) = crate::lsp::util::path_to_uri(&path)
+    {
+        let params = DidCloseTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri },
+        };
+        for lsp in crate::lsp::hosts::hosts_for_buffer(stoat, buffer_id) {
+            let params = params.clone();
+            stoat
+                .executor
+                .spawn(async move {
+                    if let Err(err) = lsp.did_close(params).await {
+                        tracing::warn!(target: "stoat::lsp", ?err, "did_close notification failed");
+                    }
+                })
+                .detach();
+        }
+    }
+    UpdateEffect::Redraw
+}
+
+/// Close a buffer whose bridge waiters a quit just released, when nothing else
+/// needs it.
+///
+/// The buffer stays when a command still waits on it, an editor still holds
+/// it, or it holds unsaved edits, so the close discards no edit.
+pub fn close_released_buffer(stoat: &mut Stoat, buffer_id: BufferId) {
+    let needed = {
+        let ws = stoat.active_workspace();
+        ws.editor_bridge_waiters.contains_key(&buffer_id)
+            || ws
+                .editors
+                .values()
+                .any(|editor| editor.buffer_id == buffer_id)
+            || ws
+                .buffers
+                .get(buffer_id)
+                .is_none_or(|buffer| buffer.read().expect("buffer poisoned").dirty)
+    };
+    if !needed {
+        close_buffer_by_id(stoat, buffer_id);
+    }
+}
+
+/// The buffer `pane` showed most recently that is still open, other than
+/// `current`, the one it shows.
+///
+/// A closed buffer never comes back, and the pane's own buffer is no switch at
+/// all. Both leave the history's tail on the way, so a later walk does not
+/// resolve them again.
+fn prior_live_buffer(
+    ws: &mut Workspace,
+    pane: PaneId,
+    current: Option<BufferId>,
+) -> Option<(BufferId, SharedBuffer)> {
+    let history = &mut ws.panes.pane_mut(pane).buffer_history;
+    while let Some(&id) = history.last()
+        && (Some(id) == current || ws.buffers.get(id).is_none())
+    {
+        history.pop();
+    }
+    history
+        .last()
+        .and_then(|&id| ws.buffers.get(id).map(|buffer| (id, buffer)))
+}

@@ -1,0 +1,589 @@
+//! Editor autocomplete (LSP, path, word). This module owns the
+//! shared [`CompletionSource`] enum, the unified [`CompletionItem`]
+//! shape every source produces, and the dispatch entry that asks
+//! each source whether the current cursor context invites it.
+//!
+//! Per-source fetch routines (path entries via
+//! [`crate::host::FsHost`], LSP completion via
+//! [`crate::host::LspHost`], rope-walk word source) live in
+//! sibling submodules.
+
+pub mod accept;
+pub mod lsp;
+pub mod path;
+pub mod preview;
+pub mod request;
+pub mod resolve;
+pub mod snippet;
+pub mod word;
+
+use crate::buffer::TextBufferSnapshot;
+use std::{ops::Range, sync::Arc};
+use stoat_text::{Anchor, Bias};
+
+/// Identifies which subsystem produced a completion item; consumed
+/// by the dispatch entry to decide whether the source applies in
+/// the current cursor context, and by the popup renderer to badge
+/// each row by origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompletionSource {
+    /// Items returned by `textDocument/completion` from the active
+    /// LSP server.
+    Lsp,
+    /// Filesystem entries when the cursor sits on a path-like
+    /// prefix.
+    Path,
+    /// Word-shaped tokens scraped from the focused buffer's rope.
+    Word,
+}
+
+/// High-level category badge shared across sources. The popup
+/// paints a one- or two-letter glyph derived from this; LSP
+/// completion items map to the closest variant, the path source
+/// uses [`CompletionItemKind::File`] / [`CompletionItemKind::Folder`],
+/// the word source uses [`CompletionItemKind::Other`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionItemKind {
+    Function,
+    Method,
+    Variable,
+    Field,
+    Module,
+    Class,
+    Struct,
+    Enum,
+    Constant,
+    Keyword,
+    File,
+    Folder,
+    Snippet,
+    Other,
+}
+
+/// One row in the completion popup. The unified shape lets the
+/// popup renderer, the acceptance handler, and the persistence
+/// layer treat every source identically; per-source extras (LSP
+/// text edits, snippet placeholders) extend this struct as the
+/// items 85/89 land them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletionItem {
+    /// The text the popup renders for this row.
+    pub label: String,
+    /// Which source produced the item.
+    pub source: CompletionSource,
+    /// Optional badge category. Sources omit when they cannot infer
+    /// one; the popup falls back to a blank gutter.
+    pub kind: Option<CompletionItemKind>,
+    /// Single-line summary painted dimmed beside the label when
+    /// the terminal width permits.
+    pub detail: Option<String>,
+    /// Longer documentation for the item, shown in the popup detail
+    /// footer. LSP items often leave this `None` until resolved via
+    /// [`crate::host::LspHost::completion_resolve`]. Non-LSP sources
+    /// never set it.
+    pub documentation: Option<String>,
+    /// The span of source-buffer text acceptance replaces, anchored so it
+    /// still names that text after the reader types on.
+    ///
+    /// Sources scope this to the current prefix at minimum; LSP items widen it
+    /// to the server's `text_edit.range`. Each source mints it via
+    /// [`anchor_range`] against the snapshot it read.
+    pub replace_range: Range<Anchor>,
+    /// Text inserted into the buffer when the user accepts this
+    /// row.
+    pub insert_text: String,
+    /// `true` when [`Self::insert_text`] uses LSP snippet syntax
+    /// (`$N`, `${N}`, `${N:default}`). Acceptance routes snippets
+    /// through [`crate::completion::snippet::parse`] to expand
+    /// placeholders into multi-cursor selections; non-snippet items
+    /// insert the text verbatim.
+    pub is_snippet: bool,
+    /// The raw server item for an LSP source, retained so the popup
+    /// can issue `completionItem/resolve` for the selected row.
+    /// `None` for non-LSP sources.
+    pub lsp_item: Option<Box<lsp_types::CompletionItem>>,
+    /// The registry name of the server that produced an LSP item, so
+    /// `completionItem/resolve` and additional-text-edit resolution route back
+    /// to it when several servers contribute completions. `None` for non-LSP
+    /// sources.
+    ///
+    /// Shared rather than owned per item, since a server's whole answer names
+    /// the same one and a large answer runs to thousands of items.
+    pub server: Option<Arc<str>>,
+}
+
+/// In-flight completion popup. Held on
+/// [`crate::Stoat::pending_completion`] while the popup is showing;
+/// the trigger pipeline (item 83) replaces the items as the prefix
+/// changes and clears the field when the cursor leaves
+/// [`Self::prefix_range`]; the acceptance handler (item 89)
+/// consumes the entry on `Enter`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletionPopup {
+    /// Every item the sources answered with, in the order they answered.
+    ///
+    /// Held once and never reordered. A keystroke narrows the popup by
+    /// rewriting [`Self::matches`], which moves four bytes per row rather than
+    /// a struct of four `String`s, and a large answer runs to thousands of
+    /// rows. Shared so a request that merges into this list moves the survivors
+    /// rather than copying them.
+    ///
+    /// Read through [`Self::rows`] or [`Self::row`]. Indexing this directly
+    /// reads an item the popup is not showing, in an order it is not showing
+    /// them in.
+    pub items: Arc<[CompletionItem]>,
+    /// The rows the popup paints, as `(index into items, score)`, in display
+    /// order.
+    ///
+    /// The score is kept beside the index because ranking reads it and
+    /// scoring is the same pass that decides the match, so a caller that
+    /// narrows has it already.
+    pub matches: Vec<(u32, u32)>,
+    /// The selected row, as an index into [`Self::matches`].
+    ///
+    /// `None` until a selection key moves onto a row, so that typing on never
+    /// accepts a row the reader did not choose.
+    pub selected_idx: Option<usize>,
+    /// Byte offset in the buffer the popup is anchored to. The
+    /// renderer maps this to a screen cell via the focused editor's
+    /// display map.
+    pub anchor_offset: usize,
+    /// Byte range the popup matches against -- the substring
+    /// acceptance replaces. Defaults to the buffer span the prefix
+    /// at trigger time covers; LSP items may widen via their own
+    /// `text_edit.range`.
+    pub prefix_range: Range<usize>,
+    /// The text these items were fetched for.
+    ///
+    /// Kept alongside the range because the range moves with the buffer as the
+    /// reader types on, so it cannot say what the items already answer. Typing
+    /// a longer prefix that starts with this one asks a narrower question than
+    /// the items were fetched for, which they can answer without asking again.
+    pub prefix: String,
+    /// Servers that marked their list incomplete, meaning they stopped early
+    /// and want asking again rather than having the client narrow what they
+    /// gave.
+    ///
+    /// Empty is the ordinary case and the one that lets a further keystroke be
+    /// answered from these items alone. A name here means that server has more
+    /// to say about a longer prefix, so it is asked again while the rest are
+    /// carried across.
+    pub incomplete: Vec<String>,
+}
+
+impl CompletionPopup {
+    /// A popup showing every one of `items`, in the order given.
+    ///
+    /// The match index is built to show all of them, unscored, which is what a
+    /// caller that already has the rows it wants needs. The request pipeline
+    /// scores and reorders through that index rather than through the items.
+    ///
+    /// Every other field takes its zero value, so a caller names only what it
+    /// cares about through functional update syntax.
+    pub fn showing(items: Vec<CompletionItem>) -> Self {
+        Self {
+            matches: (0..items.len() as u32).map(|index| (index, 0)).collect(),
+            items: items.into(),
+            selected_idx: None,
+            anchor_offset: 0,
+            prefix_range: 0..0,
+            prefix: String::new(),
+            incomplete: Vec::new(),
+        }
+    }
+
+    /// How many rows the popup shows, which is what a selection is bounded by.
+    pub fn len(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// Whether the popup shows nothing, which is what closes it.
+    pub fn is_empty(&self) -> bool {
+        self.matches.is_empty()
+    }
+
+    /// The item at display row `row`, or `None` past the last one.
+    pub fn row(&self, row: usize) -> Option<&CompletionItem> {
+        self.items.get(self.matches.get(row)?.0 as usize)
+    }
+
+    /// The items the popup shows, in display order.
+    pub fn rows(&self) -> impl Iterator<Item = &CompletionItem> {
+        self.matches
+            .iter()
+            .filter_map(|&(index, _)| self.items.get(index as usize))
+    }
+
+    /// The selected item, or `None` when no row is selected.
+    pub fn selected(&self) -> Option<&CompletionItem> {
+        self.row(self.selected_idx?)
+    }
+
+    /// Selects the row `step` rows below the selected one.
+    ///
+    /// The step wraps past the last row to the first. With no row selected,
+    /// the first row takes the selection, as the Helix menu does for its
+    /// forward keys. A `step` of zero counts as one, and a step longer than
+    /// the list counts as the whole list.
+    pub(crate) fn select_next(&mut self, step: usize) {
+        let len = self.len();
+        if len == 0 {
+            return;
+        }
+        let step = step.clamp(1, len);
+        self.selected_idx = Some(self.selected_idx.map_or(0, |row| (row + step) % len));
+    }
+
+    /// Selects the row `step` rows above the selected one.
+    ///
+    /// The step wraps past the first row to the last. With no row selected,
+    /// the selection lands `step` rows above the end, so one step selects the
+    /// last row, as the Helix menu does for its backward keys. `step` counts
+    /// as it does for [`Self::select_next`].
+    pub(crate) fn select_prev(&mut self, step: usize) {
+        let len = self.len();
+        if len == 0 {
+            return;
+        }
+        let step = step.clamp(1, len);
+        self.selected_idx = Some(
+            self.selected_idx
+                .map_or(len - step, |row| (row + len - step) % len),
+        );
+    }
+}
+
+/// State the dispatch entry hands to each source so it can decide
+/// whether to fire and what to match against. Borrowed view over
+/// the focused buffer's rope; the caller computes prefix bounds.
+pub struct CompletionContext<'a> {
+    /// Byte offset of the cursor in the buffer.
+    pub cursor_offset: usize,
+    /// Substring immediately preceding the cursor that completions
+    /// should match against (path tail, identifier, etc).
+    pub prefix: &'a str,
+    /// Byte range of [`Self::prefix`] in the buffer; acceptance
+    /// scopes the default `replace_range` to this span.
+    pub prefix_range: Range<usize>,
+    /// Buffer text from the start of the line (or other relevant
+    /// scope) up to the cursor. Sources that need wider context
+    /// than [`Self::prefix`] (e.g. path-prefix detection on `./`)
+    /// read from this slice.
+    pub text_before_cursor: &'a str,
+}
+
+impl CompletionSource {
+    /// Whether this source should fire given the current cursor
+    /// context. Path source triggers on path-shaped prefixes; LSP
+    /// and Word source trigger on identifier-shaped prefixes. Each
+    /// per-source fetch routine (added in items 84-86) is
+    /// responsible for returning items consistent with its
+    /// predicate.
+    pub fn applies(&self, ctx: &CompletionContext<'_>) -> bool {
+        match self {
+            CompletionSource::Path => is_path_like(ctx),
+            CompletionSource::Lsp => is_identifier_like(ctx),
+            CompletionSource::Word => is_identifier_like(ctx),
+        }
+    }
+}
+
+/// Returns the sources that apply, in priority order
+/// (Path, then Lsp, then Word). The popup state (item 87) and the
+/// request pipeline (item 83) call this to decide which sources to
+/// ask for items on each keystroke.
+pub fn applicable_sources(ctx: &CompletionContext<'_>) -> Vec<CompletionSource> {
+    let mut sources = Vec::with_capacity(3);
+    for source in [
+        CompletionSource::Path,
+        CompletionSource::Lsp,
+        CompletionSource::Word,
+    ] {
+        if source.applies(ctx) {
+            sources.push(source);
+        }
+    }
+    sources
+}
+
+/// Anchor the byte range a source measured against the snapshot it measured it
+/// on, giving [`CompletionItem::replace_range`].
+///
+/// The reader keeps typing while the request is in flight, and the popup then
+/// outlives several more keystrokes, so byte offsets frozen at fetch name the
+/// wrong text by the time `Tab` reaches them -- a mid-character offset at worst,
+/// and a span that misses what was typed since at best.
+///
+/// The start biases left and the end right, so text typed at either edge of the
+/// span joins what acceptance replaces rather than being left stranded beside
+/// it. A zero-width range (a server insert, a fresh path segment) grows the same
+/// way, which is what lets it swallow the characters typed after it opened.
+pub(crate) fn anchor_range(buffer: &TextBufferSnapshot, range: Range<usize>) -> Range<Anchor> {
+    buffer.anchor_at(range.start, Bias::Left)..buffer.anchor_at(range.end, Bias::Right)
+}
+
+/// A replace range for fixtures that never accept the item they build.
+#[cfg(any(test, feature = "test-support"))]
+pub fn unused_replace_range() -> Range<Anchor> {
+    Anchor::min()..Anchor::min()
+}
+
+/// Where an item's replace range sits in the text it was minted against.
+#[cfg(test)]
+pub(crate) fn replace_offsets(buffer: &TextBufferSnapshot, item: &CompletionItem) -> Range<usize> {
+    buffer.resolve_anchor(&item.replace_range.start)..buffer.resolve_anchor(&item.replace_range.end)
+}
+
+/// The range a source mints for `range` in the focused buffer.
+///
+/// Tests that install a popup directly skip the request pipeline, so they have
+/// no snapshot of their own to mint against.
+#[cfg(any(test, feature = "test-support"))]
+pub fn anchor_range_in_focused(stoat: &crate::app::Stoat, range: Range<usize>) -> Range<Anchor> {
+    let (_, buffer_id) = stoat.focused_editor_ids().expect("focused editor");
+    let ws = stoat.active_workspace();
+    let buffer = ws.buffers.get(buffer_id).expect("buffer present");
+    let guard = buffer.read().expect("buffer lock");
+    anchor_range(&guard.snapshot, range)
+}
+
+/// Path-like prefix detection. Returns true when the prefix already
+/// contains a `/`, or when the wider text immediately before the
+/// cursor ends with one of the leading-segment shapes `/`, `./`,
+/// `../`, `~`. Together these cover both "user is typing inside a
+/// path segment" and "cursor sits at the start of a fresh segment".
+fn is_path_like(ctx: &CompletionContext<'_>) -> bool {
+    if ctx.prefix.contains('/') {
+        return true;
+    }
+    let trail = ctx.text_before_cursor;
+    trail.ends_with('/') || trail.ends_with("./") || trail.ends_with("../") || trail.ends_with('~')
+}
+
+/// Identifier-like prefix detection. Matches non-empty prefixes
+/// that start with an alphabetic character or `_` and continue with
+/// alphanumerics or `_`. Slashed prefixes are rejected -- those
+/// route through the Path source instead.
+fn is_identifier_like(ctx: &CompletionContext<'_>) -> bool {
+    let mut chars = ctx.prefix.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx<'a>(text_before_cursor: &'a str, prefix: &'a str) -> CompletionContext<'a> {
+        let cursor_offset = text_before_cursor.len();
+        let prefix_start = cursor_offset.saturating_sub(prefix.len());
+        CompletionContext {
+            cursor_offset,
+            prefix,
+            prefix_range: prefix_start..cursor_offset,
+            text_before_cursor,
+        }
+    }
+
+    #[test]
+    fn path_like_triggers_on_dot_slash() {
+        assert!(is_path_like(&ctx("./", "")));
+    }
+
+    #[test]
+    fn path_like_triggers_on_dot_dot_slash() {
+        assert!(is_path_like(&ctx("../", "")));
+    }
+
+    #[test]
+    fn path_like_triggers_on_root_slash() {
+        assert!(is_path_like(&ctx("/", "")));
+    }
+
+    #[test]
+    fn path_like_triggers_on_tilde() {
+        assert!(is_path_like(&ctx("~", "")));
+    }
+
+    #[test]
+    fn path_like_triggers_when_prefix_contains_slash() {
+        assert!(is_path_like(&ctx("foo/bar", "foo/bar")));
+    }
+
+    #[test]
+    fn path_like_triggers_after_subpath_separator() {
+        assert!(is_path_like(&ctx("src/", "")));
+    }
+
+    #[test]
+    fn path_like_rejects_bare_identifier() {
+        assert!(!is_path_like(&ctx("foo", "foo")));
+    }
+
+    #[test]
+    fn path_like_rejects_empty() {
+        assert!(!is_path_like(&ctx("", "")));
+    }
+
+    #[test]
+    fn identifier_like_accepts_simple() {
+        assert!(is_identifier_like(&ctx("foo", "foo")));
+    }
+
+    #[test]
+    fn identifier_like_accepts_underscore_lead() {
+        assert!(is_identifier_like(&ctx("_bar", "_bar")));
+    }
+
+    #[test]
+    fn identifier_like_accepts_alphanumeric() {
+        assert!(is_identifier_like(&ctx("foo_baz9", "foo_baz9")));
+    }
+
+    #[test]
+    fn identifier_like_rejects_empty_prefix() {
+        assert!(!is_identifier_like(&ctx("foo", "")));
+    }
+
+    #[test]
+    fn identifier_like_rejects_leading_digit() {
+        assert!(!is_identifier_like(&ctx("9foo", "9foo")));
+    }
+
+    #[test]
+    fn identifier_like_rejects_slashed_prefix() {
+        assert!(!is_identifier_like(&ctx("foo/bar", "foo/bar")));
+    }
+
+    #[test]
+    fn applies_path_source_on_path_context() {
+        let c = ctx("./", "");
+        assert!(CompletionSource::Path.applies(&c));
+        assert!(!CompletionSource::Lsp.applies(&c));
+        assert!(!CompletionSource::Word.applies(&c));
+    }
+
+    #[test]
+    fn applies_identifier_sources_on_identifier_context() {
+        let c = ctx("foo", "foo");
+        assert!(!CompletionSource::Path.applies(&c));
+        assert!(CompletionSource::Lsp.applies(&c));
+        assert!(CompletionSource::Word.applies(&c));
+    }
+
+    #[test]
+    fn applicable_sources_returns_path_first_for_slashed_prefix() {
+        let s = applicable_sources(&ctx("foo/bar", "foo/bar"));
+        assert_eq!(s, vec![CompletionSource::Path]);
+    }
+
+    #[test]
+    fn applicable_sources_returns_lsp_then_word_for_identifier() {
+        let s = applicable_sources(&ctx("foo", "foo"));
+        assert_eq!(s, vec![CompletionSource::Lsp, CompletionSource::Word]);
+    }
+
+    #[test]
+    fn applicable_sources_returns_path_only_for_path_segment_start() {
+        let s = applicable_sources(&ctx("./", ""));
+        assert_eq!(s, vec![CompletionSource::Path]);
+    }
+
+    #[test]
+    fn applicable_sources_returns_empty_for_empty_prefix() {
+        let s = applicable_sources(&ctx("", ""));
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn completion_item_clone_round_trip() {
+        let item = CompletionItem {
+            label: "open_file".into(),
+            source: CompletionSource::Lsp,
+            kind: Some(CompletionItemKind::Function),
+            detail: Some("fn open_file(path: &Path)".into()),
+            replace_range: unused_replace_range(),
+            insert_text: "open_file(${1:path})".into(),
+            is_snippet: true,
+            documentation: None,
+            lsp_item: None,
+            server: None,
+        };
+        assert_eq!(item.clone(), item);
+    }
+
+    #[test]
+    fn context_records_cursor_and_prefix_range() {
+        let c = ctx("let foo", "foo");
+        assert_eq!(c.cursor_offset, 7);
+        assert_eq!(c.prefix_range, 4..7);
+        assert_eq!(c.prefix, "foo");
+        assert_eq!(c.text_before_cursor, "let foo");
+    }
+
+    #[test]
+    fn completion_popup_round_trip() {
+        let item = CompletionItem {
+            label: "open_file".into(),
+            source: CompletionSource::Lsp,
+            kind: Some(CompletionItemKind::Function),
+            detail: None,
+            replace_range: unused_replace_range(),
+            insert_text: "open_file()".into(),
+            is_snippet: false,
+            documentation: None,
+            lsp_item: None,
+            server: None,
+        };
+        let popup = CompletionPopup {
+            anchor_offset: 4,
+            prefix_range: 4..7,
+            ..CompletionPopup::showing(vec![item.clone()])
+        };
+        assert_eq!(popup.clone(), popup);
+        assert_eq!(popup.rows().cloned().collect::<Vec<_>>(), [item]);
+        assert_eq!(popup.selected_idx, None);
+        assert_eq!(popup.anchor_offset, 4);
+        assert_eq!(popup.prefix_range, 4..7);
+    }
+
+    #[test]
+    fn completion_item_kind_covers_each_variant() {
+        let kinds = [
+            CompletionItemKind::Function,
+            CompletionItemKind::Method,
+            CompletionItemKind::Variable,
+            CompletionItemKind::Field,
+            CompletionItemKind::Module,
+            CompletionItemKind::Class,
+            CompletionItemKind::Struct,
+            CompletionItemKind::Enum,
+            CompletionItemKind::Constant,
+            CompletionItemKind::Keyword,
+            CompletionItemKind::File,
+            CompletionItemKind::Folder,
+            CompletionItemKind::Snippet,
+            CompletionItemKind::Other,
+        ];
+        for kind in kinds {
+            let item = CompletionItem {
+                label: "x".into(),
+                source: CompletionSource::Lsp,
+                kind: Some(kind),
+                detail: None,
+                replace_range: unused_replace_range(),
+                insert_text: String::new(),
+                is_snippet: false,
+                documentation: None,
+                lsp_item: None,
+                server: None,
+            };
+            assert_eq!(item.kind, Some(kind));
+        }
+    }
+}

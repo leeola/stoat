@@ -2,7 +2,6 @@ pub mod apc;
 pub mod editor;
 pub mod keys;
 
-#[cfg(feature = "test-support")]
 pub use crate::render::draw_type_at_full_cell;
 use crate::{
     app::{Stoat, UpdateEffect},
@@ -101,7 +100,6 @@ pub struct TestHarness {
 /// actions and read editor state, with no file, git, or LSP interaction to
 /// fake. The resize is what gives the panes an area to lay out in.
 pub fn stoat() -> Stoat {
-    #[cfg(feature = "test-support")]
     draw_type_at_full_cell();
     let scheduler = Arc::new(TestScheduler::new());
     let mut stoat = Stoat::new(
@@ -120,7 +118,6 @@ pub fn stoat() -> Stoat {
 /// through `run_until_parked` and `advance_clock`. It sends no resize, unlike
 /// [`stoat`].
 pub fn stoat_rooted(git_root: &str) -> (Stoat, Arc<TestScheduler>) {
-    #[cfg(feature = "test-support")]
     draw_type_at_full_cell();
     let scheduler = Arc::new(TestScheduler::new());
     let mut stoat = Stoat::new(
@@ -147,7 +144,6 @@ impl TestHarness {
     }
 
     pub fn new_with_settings(width: u16, height: u16, mut settings: Settings) -> Self {
-        #[cfg(feature = "test-support")]
         draw_type_at_full_cell();
         // The harness frames keep the top row for the panes until a second tab
         // opens, so their snapshots and row arithmetic hold under the shipped
