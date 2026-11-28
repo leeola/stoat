@@ -1258,7 +1258,7 @@ pub struct Stoat {
     pub pending_macro_replay: Option<u32>,
     /// Active input modal for typing a shell command. `Some` while
     /// the user composes the command; cleared on submit or cancel.
-    pub(crate) shell_input: Option<action_handlers::shell::ShellInputState>,
+    pub shell_input: Option<action_handlers::shell::ShellInputState>,
     /// Subprocess executor used by the shell-integration actions.
     /// Tests install [`crate::host::FakeShell`].
     pub(crate) shell_host: Arc<dyn crate::host::ShellHost>,
@@ -2204,7 +2204,7 @@ pub struct Stoat {
     /// [`crate::user_command::run::pump`]. Shared rather than returned,
     /// because a step runs detached on [`Self::executor`], as a load of
     /// [`Self::pending_env`] does.
-    pub(crate) command_events: Arc<std::sync::Mutex<Vec<crate::user_command::run::CommandEvent>>>,
+    pub command_events: Arc<std::sync::Mutex<Vec<crate::user_command::run::CommandEvent>>>,
     /// The help of each `cli` command's tool, by command name, loaded once for
     /// the session when the palette first opens that command's argument entry.
     ///

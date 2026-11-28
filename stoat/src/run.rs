@@ -1,5 +1,5 @@
 pub mod cargo;
-pub(crate) mod kind;
+pub mod kind;
 pub mod pty;
 pub mod vterm;
 
@@ -85,7 +85,7 @@ pub struct PromptInfo {
     pub(crate) source: Option<(&'static str, &'static str)>,
     /// Whether the text is a line that the active walk of the command history
     /// recalled, which the prompt names at its right.
-    pub(crate) recalled: bool,
+    pub recalled: bool,
 }
 
 impl RunState {
@@ -233,7 +233,7 @@ impl RunState {
     /// The row of a newest Stub of a Job, a Cmd [`Cmd::in_jobs`], comes before
     /// each other rule. It names `Enter`, which opens the Glance of the Job, and
     /// `C-j`, which brings the Job back to its block.
-    pub(crate) fn hint(
+    pub fn hint(
         &self,
         cmds: &SlotMap<CmdId, Cmd>,
         terms: &SlotMap<TermId, TermSession>,
@@ -477,7 +477,7 @@ impl RunBox {
     /// The box of a stack drawn into `area` at `scale`, under an Island whose
     /// sides stand `reach` physical px outside `area`, top, right, bottom, and
     /// left.
-    pub(crate) fn of(metrics: RowMetrics, scale: u16, area: Rect, reach: [i32; 4]) -> RunBox {
+    pub fn of(metrics: RowMetrics, scale: u16, area: Rect, reach: [i32; 4]) -> RunBox {
         let pad = i64::from(metrics.px(12));
         let [cell_width, cell_height] = metrics.cell.map(i64::from);
         let [_, right, under, left] = reach.map(i64::from);
@@ -495,7 +495,7 @@ impl RunBox {
     /// The chars that a body line holds, from its start 10 px into the content
     /// to the content's right, which is the grid width of a Cmd that starts on
     /// this stack.
-    pub(crate) fn columns(&self) -> u16 {
+    pub fn columns(&self) -> u16 {
         let chars = self.chars_in(self.width.saturating_sub(self.metrics.px(10)));
         u16::try_from(chars).unwrap_or(u16::MAX)
     }
@@ -723,7 +723,7 @@ pub(crate) fn format_elapsed(secs: u64) -> String {
 /// The board pads its island 12 px, and one 9 px cell puts the text 10 px
 /// from the island's edge. A pane too narrow to spare the two columns keeps
 /// them for its text.
-pub(crate) fn stack_rect(area: Rect) -> Rect {
+pub fn stack_rect(area: Rect) -> Rect {
     if area.width < 6 {
         return area;
     }
@@ -1576,107 +1576,5 @@ mod tests {
         let area = Rect::new(0, 0, 158, 46);
         let columns = |scale| RunBox::of(M1, scale, area, [4, 1, 12, 1]).columns();
         assert_eq!([columns(232), columns(FULL_CELL_SCALE)], [170, 154]);
-    }
-}
-
-#[cfg(test)]
-mod history_tests {
-    use crate::{pane::View, test_harness::TestHarness, Stoat};
-
-    /// The run prompt's text, for asserting what a recall wrote into it.
-    fn prompt_text(h: &TestHarness) -> String {
-        let ws = h.stoat.active_workspace();
-        let focused = ws.panes.focus();
-        let View::Run(id) = ws.panes.pane(focused).view else {
-            panic!("the focused pane is not a run pane");
-        };
-        ws.runs.get(id).expect("run state").input.text(ws)
-    }
-
-    /// A run pane with `commands` already submitted in it.
-    fn ran(commands: &[&str]) -> TestHarness {
-        let mut h = Stoat::test();
-        h.open_run();
-        for command in commands {
-            h.submit_run(command);
-        }
-        h
-    }
-
-    /// Up walks back through the commands run in this pane, newest first, and
-    /// Down walks toward the newest again.
-    #[test]
-    fn up_and_down_walk_the_commands_this_pane_ran() {
-        let mut h = ran(&["ls", "cargo build"]);
-
-        h.type_keys("up");
-        assert_eq!(
-            prompt_text(&h),
-            "cargo build",
-            "the newest comes back first"
-        );
-        h.type_keys("up");
-        assert_eq!(prompt_text(&h), "ls", "and the one before it next");
-        h.type_keys("down");
-        assert_eq!(
-            prompt_text(&h),
-            "cargo build",
-            "Down walks toward the newest"
-        );
-        h.type_keys("down");
-        assert_eq!(
-            prompt_text(&h),
-            "",
-            "and past the newest restores the empty prompt"
-        );
-    }
-
-    /// Running the same command twice keeps one entry, so a repeated build
-    /// does not push the rest of the history out of reach.
-    #[test]
-    fn a_repeated_command_collapses_to_one_entry() {
-        let mut h = ran(&["ls", "cargo build", "cargo build"]);
-
-        h.type_keys("up");
-        assert_eq!(prompt_text(&h), "cargo build");
-        h.type_keys("up");
-        assert_eq!(
-            prompt_text(&h),
-            "ls",
-            "one step past the build reaches what came before it"
-        );
-    }
-
-    /// The typed text is the needle, so a prefix narrows the walk to the
-    /// commands that carry it.
-    #[test]
-    fn the_typed_text_is_the_needle_the_walk_filters_on() {
-        let mut h = ran(&["cargo build", "ls"]);
-
-        h.type_text("car");
-        h.type_keys("up");
-        assert_eq!(
-            prompt_text(&h),
-            "cargo build",
-            "the needle skips the newer command it does not match"
-        );
-    }
-
-    /// Editing during a walk ends it, so the next Up captures the edited text
-    /// as a fresh needle rather than continuing the old walk.
-    #[test]
-    fn typing_after_a_recall_recaptures_the_needle() {
-        let mut h = ran(&["alpha", "beta"]);
-
-        h.type_keys("up");
-        assert_eq!(prompt_text(&h), "beta", "the walk starts at the newest");
-
-        h.type_text("x");
-        h.type_keys("up");
-        assert_eq!(
-            prompt_text(&h),
-            "betax",
-            "the edit ends the walk, and the new needle matches nothing"
-        );
     }
 }

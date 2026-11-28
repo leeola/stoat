@@ -78,7 +78,7 @@ const PLATE_RADIUS: u8 = 8;
 /// into the modal rect's last row. Its sides reach 11 px out, because the
 /// boards pad the plate 8 px to an Island and inset an Island's row text 12 px,
 /// which puts that text one cell inside the inner rect.
-pub(crate) const PLATE_EDGES: [Edge; 4] = [
+pub const PLATE_EDGES: [Edge; 4] = [
     Edge::Inset(0),
     Edge::Outset(11),
     Edge::Outset(10),

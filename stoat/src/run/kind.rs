@@ -25,7 +25,7 @@ pub(crate) const FULL_TERMINAL_PROGRAMS: [&str; 17] = [
 
 /// A cargo subcommand whose output a Parsed Cmd's block reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum CargoKind {
+pub enum CargoKind {
     Test,
     Build,
     Clippy,
@@ -34,7 +34,7 @@ pub(crate) enum CargoKind {
 
 /// What a Cmd's line runs, as [`run_kind`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum RunKind {
+pub enum RunKind {
     /// A shell line that the block shows as it prints.
     Line,
     /// A cargo subcommand that the block can parse.

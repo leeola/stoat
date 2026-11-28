@@ -372,7 +372,7 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
 
 /// What to do with the editor behind a closing [`View::Editor`].
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EditorDisposal {
+pub enum EditorDisposal {
     /// Drop it outright. Correct when a pane closes, since the pane was the
     /// thing showing it.
     Remove,
@@ -391,12 +391,7 @@ pub(crate) enum EditorDisposal {
 ///
 /// An editor's bridge waiters are released when no editor still holds its
 /// buffer, as abandoned when the buffer is dirty.
-pub(crate) fn dispose_view(
-    ws: &mut Workspace,
-    executor: &Executor,
-    view: View,
-    editors: EditorDisposal,
-) {
+pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors: EditorDisposal) {
     match view {
         View::Editor(id) => {
             let buffer_id = ws.editors.get(id).map(|editor| editor.buffer_id);

@@ -81,7 +81,7 @@ impl PtyNotification {
 }
 
 /// The process of one run of a Cmd, a `bash -c` of its line on a PTY.
-pub(crate) struct CmdProcess {
+pub struct CmdProcess {
     session: Arc<dyn TerminalSession>,
 }
 

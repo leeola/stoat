@@ -38,8 +38,8 @@ pub const ONE_FAILURE: &str = concat!(
 
 /// The output of a `cargo test` run of three binaries, the unit tests, an
 /// integration test, and the doc-tests, every test of which passes.
-#[cfg(test)]
-pub(crate) const THREE_BINARIES: &str = concat!(
+#[cfg(any(test, feature = "test-support"))]
+pub const THREE_BINARIES: &str = concat!(
     "running 2 tests\n",
     "test run::tests::first ... ok\n",
     "test run::tests::second ... ok\n",
@@ -92,8 +92,8 @@ const NO_THREAD_ID: &str = concat!(
 
 /// The output of a `cargo build` that ends in one error and one warning, and
 /// in the two summary lines that count them.
-#[cfg(test)]
-pub(crate) const ERROR_AND_WARNING: &str = concat!(
+#[cfg(any(test, feature = "test-support"))]
+pub const ERROR_AND_WARNING: &str = concat!(
     "   Compiling stoat v0.4.0 (/home/lee/code/stoat/stoat)\n",
     "warning: unused variable: `width`\n",
     "  --> stoat/src/render/chrome.rs:210:9\n",

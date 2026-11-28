@@ -22,7 +22,7 @@ const FISH_VALUE: &str = "VALUE";
 
 /// What a tool's help text describes.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct CliSpec {
+pub struct CliSpec {
     /// The first usage line as a palette signature, such as
     /// `[flags] <pattern> [path...]`, or `None` for a help with no usage line.
     pub(crate) usage: Option<String>,
@@ -116,7 +116,7 @@ pub(crate) fn parse_help(text: &str) -> CliSpec {
 /// The usage reads `[flags] <command>` for a tool with subcommands and
 /// `[flags] [args...]` for one with none. An unclosed quote ends the script,
 /// and the statements before it stand.
-pub(crate) fn parse_fish_completions(script: &str, command: &str) -> CliSpec {
+pub fn parse_fish_completions(script: &str, command: &str) -> CliSpec {
     let mut flags = Vec::new();
     let mut subcommands = Vec::new();
     for words in fish_statements(script) {
@@ -682,8 +682,8 @@ const JJ_HELP: &str = concat!(
 
 /// The fish completions of jj as clap writes them, with a value that spans
 /// lines in its quotes and two statements of a subcommand.
-#[cfg(test)]
-pub(crate) const JJ_FISH: &str = r#"function __fish_jj_needs_command
+#[cfg(any(test, feature = "test-support"))]
+pub const JJ_FISH: &str = r#"function __fish_jj_needs_command
     set -l cmd (commandline -opc)
 end
 

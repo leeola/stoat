@@ -470,8 +470,8 @@ impl Workspace {
     /// `--continue` restores run off the main thread through
     /// [`read_restore_parts`] and [`Self::install_restored`], so this stays
     /// test-only.
-    #[cfg(test)]
-    pub(crate) fn restore_state(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn restore_state(
         &mut self,
         path: &Path,
         fs: &dyn FsHost,
@@ -488,7 +488,7 @@ impl Workspace {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn apply_state(&mut self, mut state: WorkspaceStateV1, executor: &Executor) {
         state.resolve_reanchors();
         self.buffers

@@ -17,6 +17,7 @@ stoat = { path = "../stoat", features = ["test-support"] }
 codegraph = { path = "../codegraph" }
 stoat_action = { path = "../action" }
 stoat_config = { path = "../config" }
+stoat_host = { path = "../host", features = ["test-support"] }
 stoat_language = { path = "../language" }
 stoat_scheduler = { path = "../scheduler", features = ["test-support"] }
 stoat_text = { path = "../text" }

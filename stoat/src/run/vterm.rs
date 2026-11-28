@@ -693,7 +693,7 @@ pub struct Cmd {
     pub command: String,
     /// The kind of run that the line asks for, read from the line when the Cmd
     /// is made.
-    pub(crate) kind: RunKind,
+    pub kind: RunKind,
     /// The directory the command runs in, the workspace root when it was
     /// submitted, which the block's prompt line names.
     pub cwd: PathBuf,
@@ -710,12 +710,12 @@ pub struct Cmd {
     pub selection: Option<GridSelection>,
     /// The process of the current run, `None` before the first run and after
     /// the run ends.
-    pub(crate) process: Option<CmdProcess>,
+    pub process: Option<CmdProcess>,
     /// When the current run started, `None` before the first run.
-    pub(crate) started: Option<Instant>,
+    pub started: Option<Instant>,
     /// When the current run ended, `None` while it runs and before the first
     /// run.
-    pub(crate) ended: Option<Instant>,
+    pub ended: Option<Instant>,
     /// How many runs started, so a notification of an earlier run reads
     /// apart from the current one.
     pub run_count: u32,
@@ -733,7 +733,7 @@ pub struct Cmd {
     ///
     /// The list holds [`MAX_LOCATIONS`] entries at most, as the location list
     /// of a run does.
-    pub(crate) locations: Option<Vec<ParsedLocation>>,
+    pub locations: Option<Vec<ParsedLocation>>,
     /// The bytes of the output line that has not ended, which `report` and
     /// `locations` read once the line ends.
     lines: LineFeed,
@@ -750,7 +750,7 @@ pub struct Cmd {
     /// line, which runs as itself.
     pub(crate) steps: Vec<PlannedStep>,
     /// The index in [`Self::steps`] of the step that runs, or that runs next.
-    pub(crate) step: usize,
+    pub step: usize,
     /// The tab that the Cmd's text went on in after its output asked for the
     /// alternate screen, which makes the block a Stub, or `None` for a Cmd
     /// that runs in its block.
@@ -885,7 +885,7 @@ impl Cmd {
 
     /// The locations of a finished Cmd of a `locations` command whose output
     /// named one or more, which the block can show in place of its output.
-    pub(crate) fn finished_locations(&self) -> Option<&[ParsedLocation]> {
+    pub fn finished_locations(&self) -> Option<&[ParsedLocation]> {
         self.locations
             .as_deref()
             .filter(|list| self.finished && !list.is_empty())
@@ -965,20 +965,20 @@ impl Cmd {
 /// report or the hint under the newest block.
 pub struct BodyRow {
     /// The row's text in order, each span in the color of its tone.
-    pub(crate) spans: Vec<(String, Tone)>,
+    pub spans: Vec<(String, Tone)>,
 }
 
 impl BodyRow {
     /// The row's text, its spans joined.
-    #[cfg(test)]
-    pub(crate) fn text(&self) -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn text(&self) -> String {
         self.spans.iter().map(|(text, _)| text.as_str()).collect()
     }
 }
 
 /// The color of a span of a [`BodyRow`], as the theme scope it reads.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Tone {
+pub enum Tone {
     /// `ui.text`, for a name, such as the label of a Stub's tab.
     Text,
     /// `ui.text.dim`, the color of output the program left uncolored.
@@ -997,7 +997,7 @@ pub(crate) enum Tone {
 
 impl Tone {
     /// The scope of the theme whose foreground the span draws in.
-    pub(crate) fn scope(self) -> &'static str {
+    pub fn scope(self) -> &'static str {
         match self {
             Tone::Text => scope::UI_TEXT,
             Tone::Dim => scope::UI_TEXT_DIM,

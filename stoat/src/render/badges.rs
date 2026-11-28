@@ -130,11 +130,7 @@ pub(crate) fn bottom_right_cover(
 /// the tab bar draws. The bar's Job Tray ends left of this span, since the
 /// chip paints over whatever the bar put there. `None` when no badge reaches
 /// the row.
-pub(crate) fn top_right_cover(
-    workspace: &BadgeTray,
-    global: &BadgeTray,
-    area: Rect,
-) -> Option<Rect> {
+pub fn top_right_cover(workspace: &BadgeTray, global: &BadgeTray, area: Rect) -> Option<Rect> {
     let row = area.y;
     if area.height == 0 {
         return None;

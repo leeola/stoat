@@ -1466,3 +1466,111 @@ pub mod commit_picker {
         (buf, scene)
     }
 }
+
+/// The argument lists that the tests of `action_handlers::terminal` in `stoat` and in `stoat_tests`
+/// share.
+pub mod action_handlers_terminal {
+    pub fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+}
+
+/// The shell outputs and invocation reader that the tests of `user_command::run` in `stoat` and in
+/// `stoat_tests` share.
+pub mod user_command_run {
+    use crate::host::ShellOutput;
+    use stoat_host::FakeShell;
+
+    pub fn output(stdout: &[u8], stderr: &[u8], exit_code: i32) -> ShellOutput {
+        ShellOutput {
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+            exit_code,
+        }
+    }
+
+    /// The lines that `shell` ran, in order.
+    pub fn ran(shell: &FakeShell) -> Vec<String> {
+        shell.invocations().into_iter().map(|run| run.cmd).collect()
+    }
+}
+
+/// The Cmds, status theme, and status reader that the tests of `render::run_pane` in `stoat` and in
+/// `stoat_tests` share.
+pub mod render_run_pane {
+    use crate::{render::run_pane::status_parts, run::Cmd, theme::Theme};
+    use ratatui::style::Color;
+    use std::{
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
+
+    pub fn block_with(rows: &str, error: Option<&str>) -> Cmd {
+        let mut block = Cmd::new("cmd".to_owned(), PathBuf::from("/repo"), 20);
+        block.grid.feed(rows.as_bytes());
+        block.error = error.map(str::to_owned);
+        block
+    }
+
+    /// A theme with the colors of a Run Block's status, finished or running.
+    pub fn status_theme() -> Theme {
+        let (config, _) = stoat_config::parse(
+            r##"theme t {
+                ui.badge.complete.fg = "#8fd18a";
+                ui.error.fg = "#f2777f";
+                ui.text.muted.fg = "#838a98";
+                ui.statusline.run.fg = "#c59af0";
+            }"##,
+        );
+        Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+    }
+
+    /// A Cmd that finished with `exit_status` after running for `ran`, on its
+    /// `run_count`th run.
+    pub fn finished(exit_status: Option<i32>, ran: Duration, run_count: u32) -> Cmd {
+        let mut cmd = block_with("", None);
+        let started = Instant::now();
+        cmd.started = Some(started);
+        cmd.ended = Some(started + ran);
+        cmd.finished = true;
+        cmd.exit_status = exit_status;
+        cmd.run_count = run_count;
+        cmd
+    }
+
+    /// The text and the foreground of each part of `cmd`'s status.
+    pub fn status(cmd: &Cmd, theme: &Theme) -> Vec<(String, Option<Color>)> {
+        status_parts(cmd, &slotmap::SlotMap::with_key(), theme)
+            .into_iter()
+            .map(|part| (part.text, part.style.fg))
+            .collect()
+    }
+}
+
+/// The cell metrics that the tests of `render::job_list` in `stoat` and in `stoat_tests` share.
+pub mod render_job_list {
+    use crate::render::pixel_rows::RowMetrics;
+
+    /// The board's 9 by 18 px cell at the scale 1.
+    pub const M1: RowMetrics = RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    };
+
+    /// The board's cell at the scale 2, 18 by 36 physical px.
+    pub const M2: RowMetrics = RowMetrics {
+        cell: [18, 36],
+        scale: 2.0,
+    };
+}
+
+/// The cell metrics that the tests of `render::job_glance` in `stoat` and in `stoat_tests` share.
+pub mod render_job_glance {
+    use crate::render::pixel_rows::RowMetrics;
+
+    /// The board's 9 by 18 px cell at the scale 1.
+    pub const M1: RowMetrics = RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    };
+}

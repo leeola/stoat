@@ -419,7 +419,7 @@ pub struct PickState {
     /// result lands.
     pub(crate) spec: Arc<PickSpec>,
     /// The stamp of the run. A result lands only on the list of its own stamp.
-    pub(crate) generation: u64,
+    pub generation: u64,
     pub load: PickLoad,
     pub list: ArgList,
     /// The pane that shows the preview of the selected row. Its scratch
