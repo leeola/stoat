@@ -26,6 +26,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod process;
+
 /// A chunk of PTY activity handed to the [`Pty::spawn`] sink.
 ///
 /// [`PtyOutput::Data`] borrows the reader thread's read buffer, so it is valid
@@ -49,14 +51,18 @@ pub(crate) enum PtyOutput<'a> {
 ///
 /// Owns the PTY master (for resizing), a channel to the writer thread that
 /// forwards key presses to the shell's input, a killer for the child, the exit
-/// status its waiter thread stores, and the reader thread. Dropping it sends
-/// SIGHUP to a shell that has not exited, which closes the slave and ends both
-/// worker threads, so closing the window tears the shell down.
+/// status its waiter thread stores, the child's process id, and the reader
+/// thread. Dropping it sends SIGHUP to a shell that has not exited, which
+/// closes the slave and ends both worker threads, so closing the window tears
+/// the shell down.
 pub(crate) struct Pty {
     master: Box<dyn MasterPty + Send>,
     writer: PtyWriter,
     killer: Box<dyn ChildKiller + Send + Sync>,
     exit: Arc<Mutex<Option<ExitStatus>>>,
+    /// The child's process id, whose run state [`Self::child_idle`] reads, or
+    /// `None` when the pty layer reports none.
+    pid: Option<u32>,
     _reader: JoinHandle<()>,
 }
 
@@ -97,6 +103,11 @@ impl PtyWriter {
         self.writer
             .send(bytes)
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+
+    /// Whether the writer thread has written every chunk queued to it.
+    pub(crate) fn drained(&self) -> bool {
+        self.queue_depth.load(Ordering::Relaxed) == 0
     }
 }
 
@@ -212,6 +223,7 @@ impl Pty {
         });
 
         let killer = child.clone_killer();
+        let pid = child.process_id();
         let exit = Arc::new(Mutex::new(None));
         spawn_waiter(child, exit.clone(), CHILD_EXIT_GRACE, on_exit);
 
@@ -220,6 +232,7 @@ impl Pty {
             writer,
             killer,
             exit,
+            pid,
             _reader: reader_thread,
         })
     }
@@ -267,6 +280,18 @@ impl Pty {
     /// stall the window close.
     pub(crate) fn exit_status(&self, timeout: Duration) -> Option<ExitStatus> {
         wait_exit_status(&self.exit, timeout, Duration::from_millis(10))
+    }
+
+    /// Whether the child has taken everything queued to it and has no work in
+    /// hand.
+    ///
+    /// The writer thread holds no queued input, and no thread of the child is
+    /// running or waiting for the CPU, stopped, or in an uninterruptible wait. A
+    /// child stopped or starved of the CPU draws nothing, as an idle one does,
+    /// so only its run state tells the two apart. A child whose run state
+    /// cannot be read counts as idle once its input is written.
+    pub(crate) fn child_idle(&self) -> bool {
+        self.writer.drained() && self.pid.is_none_or(|pid| !process::busy(pid))
     }
 }
 
@@ -1398,6 +1423,29 @@ mod tests {
             open_gate(&gate, &written, 9).as_slice(),
             b"keysreply",
             "both clones feed the one writer thread",
+        );
+    }
+
+    /// A settle reads keys still on their way to the child as unanswered, so a
+    /// writer reads drained only once its thread has written every queued
+    /// chunk.
+    #[test]
+    fn a_writer_reads_drained_once_its_queued_chunks_are_written() {
+        let (writer, gate, written) = gated_writer();
+        let fresh = writer.drained();
+        writer.queue(b"keys".to_vec()).unwrap();
+        let parked = writer.drained();
+
+        open_gate(&gate, &written, 4);
+        let deadline = Instant::now() + GATE_TIMEOUT;
+        while !writer.drained() && Instant::now() < deadline {
+            thread::yield_now();
+        }
+
+        assert_eq!(
+            (fresh, parked, writer.drained()),
+            (true, false, true),
+            "drained before any write, not while a chunk waits, drained once it is written",
         );
     }
 

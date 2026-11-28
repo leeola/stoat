@@ -354,18 +354,31 @@ impl HeadlessSession {
     /// ended with no frame wanted. Without content, a blank frame reads as at
     /// rest when a child starts slower than `hold`. The same happens when a
     /// child's terminal setup only clears the screen, as stoat's does before
-    /// its first frame. Fails with [`HeadlessError::Timeout`] when the screen
-    /// still moves, or shows nothing, after `timeout`.
+    /// its first frame.
+    ///
+    /// The child must also be idle as the slice begins and as it ends, with
+    /// every typed key written to it and no thread of it running, waiting for
+    /// the CPU, or stopped. A child stopped or starved of the CPU draws
+    /// nothing, so a quiet slice alone would end the wait before the child
+    /// answers the keys ahead of it. The check as the slice begins keeps a
+    /// child that was still busy from passing on output it writes late in the
+    /// slice.
+    ///
+    /// Fails with [`HeadlessError::Timeout`] when, after `timeout`, the screen
+    /// still moves or shows nothing, or the child still works.
     pub fn wait_settled(&mut self, hold: Duration, timeout: Duration) -> Result<(), HeadlessError> {
         let give_up = Instant::now() + timeout;
         loop {
             let seen = self.redraws_seen;
+            let idle_before = self.state.pty.child_idle();
             self.pump(Instant::now() + hold)?;
             let background = self.state.terminal.lock().default_background();
-            let at_rest = shows_content(&self.state.grid, background)
+            let at_rest = idle_before
+                && shows_content(&self.state.grid, background)
                 && self.redraws_seen == seen
                 && !self.state.sync_pending.load(Ordering::Relaxed)
-                && !self.host.redraw_wanted.load(Ordering::Relaxed);
+                && !self.host.redraw_wanted.load(Ordering::Relaxed)
+                && self.state.pty.child_idle();
             if at_rest {
                 return Ok(());
             }
@@ -622,7 +635,9 @@ mod tests {
         app::{grid_pixels, Host},
         config::CursorAnimation,
     };
+    use libc::{c_int, pid_t};
     use std::{
+        fs,
         path::Path,
         time::{Duration, Instant},
     };
@@ -754,6 +769,37 @@ mod tests {
         );
     }
 
+    /// A stopped child holds the screen off rest however still it stands, so a
+    /// settle cannot end before the child answers what was sent to it. Once
+    /// the child continues, the screen comes to rest.
+    #[test]
+    fn a_stopped_child_holds_the_screen_off_rest() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene(
+            "echo $$ > pid; printf ready; exec sleep 60",
+            dir.path(),
+        ));
+        let hold = Duration::from_millis(100);
+        session
+            .wait_settled(hold, Duration::from_secs(10))
+            .expect("the screen comes to rest");
+
+        let pid = child_pid(dir.path());
+        signal(pid, libc::SIGSTOP);
+        let stopped = session.wait_settled(hold, Duration::from_millis(600));
+        signal(pid, libc::SIGCONT);
+        let continued = session.wait_settled(hold, Duration::from_secs(10));
+
+        assert!(
+            matches!(
+                (&stopped, &continued),
+                (Err(HeadlessError::Timeout { .. }), Ok(()))
+            ),
+            "the stopped child times the settle out and the continued one settles, not \
+             {stopped:?} then {continued:?}",
+        );
+    }
+
     /// A `/bin/sh -c script` scene of 20 by 4 cells at a 14-point font, run in
     /// `dir`.
     fn shell_scene(script: &str, dir: &Path) -> Scene {
@@ -775,6 +821,25 @@ mod tests {
             software: false,
             extra_env: Vec::new(),
         }
+    }
+
+    /// The process id that a [`shell_scene`] script wrote to `pid` in `dir`.
+    // The pid file is this test's own disk state, written by the child it runs.
+    #[allow(clippy::disallowed_methods)]
+    fn child_pid(dir: &Path) -> pid_t {
+        fs::read_to_string(dir.join("pid"))
+            .expect("the child's pid file")
+            .trim()
+            .parse()
+            .expect("a pid")
+    }
+
+    /// Send `signal` to `pid`, failing the test when it cannot go.
+    fn signal(pid: pid_t, signal: c_int) {
+        // SAFETY: `kill` takes any pid and signal number and reports a bad one
+        // through its result. The pid is this test's own child.
+        let sent = unsafe { libc::kill(pid, signal) };
+        assert_eq!(sent, 0, "signal {signal} reaches pid {pid}");
     }
 
     /// Start `scene`, failing the test with a hint when no adapter answers.

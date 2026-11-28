@@ -11,9 +11,10 @@
 //!
 //! Three directives hold or capture rather than type. `<Wait:N>` pauses for N
 //! whole milliseconds. `<Settle>` waits until the screen shows content and the
-//! child draws nothing new for 250 ms, and `<Settle:N>` for N ms. `<Shot:name>`
-//! marks where the caller takes a shot called `name`. A modifier prefix applies
-//! to none of them, so `<C-Wait:5>` is an unknown key.
+//! child, with nothing left of the keys before it, draws nothing new for
+//! 250 ms, and `<Settle:N>` for N ms. `<Shot:name>` marks where the caller
+//! takes a shot called `name`. A modifier prefix applies to none of them, so
+//! `<C-Wait:5>` is an unknown key.
 
 use crate::input::{KeyEventKind, KeyPress};
 use snafu::{Location, Snafu};
@@ -31,7 +32,8 @@ pub enum Step {
         mods: ModifiersState,
     },
     Wait(Duration),
-    /// A wait until the child draws nothing new for this long.
+    /// A wait until the child, done with the keys before it, draws nothing new
+    /// for this long.
     Settle(Duration),
     /// A shot for the caller to take, by name.
     Shot(String),
