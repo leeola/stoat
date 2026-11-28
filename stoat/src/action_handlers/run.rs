@@ -24,7 +24,7 @@ use crate::{
     },
     term_session::{TermId, ViewLocation},
     theme::scope,
-    user_command::{self, run::PlannedStep, CommandSet},
+    user_command::{run::PlannedStep, CommandSet},
     workspace::{Workspace, WorkspaceId},
 };
 use std::{
@@ -125,7 +125,7 @@ pub(super) fn run_submit(stoat: &mut Stoat) -> UpdateEffect {
             },
         },
         Some(RunLine::User(command, values)) => {
-            user_command::run::start(stoat, &command, values, &text)
+            super::user_command::start(stoat, &command, values, &text)
         },
         None => run_shell_line(stoat, id, focused, &text),
     }
@@ -441,7 +441,7 @@ pub(super) fn run_location_list(stoat: &mut Stoat) -> UpdateEffect {
     let Some((locations, cwd)) = found else {
         return UpdateEffect::None;
     };
-    user_command::run::spawn_resolve_locations(stoat, locations, cwd);
+    super::user_command::spawn_resolve_locations(stoat, locations, cwd);
     UpdateEffect::Redraw
 }
 

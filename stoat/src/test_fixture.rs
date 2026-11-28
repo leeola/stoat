@@ -1475,8 +1475,8 @@ pub mod action_handlers_terminal {
     }
 }
 
-/// The shell outputs and invocation reader that the tests of `user_command::run` in `stoat` and in
-/// `stoat_tests` share.
+/// The shell outputs and invocation reader that the tests of `user_command::run` and
+/// `action_handlers::user_command`, in `stoat` and in `stoat_tests`, share.
 pub mod user_command_run {
     use crate::host::ShellOutput;
     use stoat_host::FakeShell;

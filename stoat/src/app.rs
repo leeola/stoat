@@ -2240,10 +2240,10 @@ pub struct Stoat {
     /// `self`.
     pub pending_env: Arc<std::sync::Mutex<Vec<crate::project_env::PendingEnvLoad>>>,
     /// The command runs with a shell step out on a worker, which
-    /// [`crate::user_command::run::pump`] carries on as each result lands.
+    /// `pump` carries on as each result lands.
     pub(crate) command_runs: Vec<crate::user_command::run::CommandRun>,
     /// Landing slot for the shell steps of command runs, drained by
-    /// [`crate::user_command::run::pump`]. Shared rather than returned,
+    /// `pump`. Shared rather than returned,
     /// because a step runs detached on [`Self::executor`], as a load of
     /// [`Self::pending_env`] does.
     pub command_events: Arc<std::sync::Mutex<Vec<crate::user_command::run::CommandEvent>>>,
@@ -10406,7 +10406,7 @@ impl Stoat {
         let completion = crate::completion::request::pump(self);
         let completion_resolve = crate::completion::resolve::pump_completion_resolve(self);
         let completion_accept = crate::completion::accept::pump_completion_accept(self);
-        let user_commands = crate::user_command::run::pump(self);
+        let user_commands = action_handlers::user_command::pump(self);
         action_handlers::sync_pick_preview(self);
 
         external

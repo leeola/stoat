@@ -14,7 +14,6 @@ use stoat::{
     run::{cargo::ONE_FAILURE, CmdId, PtyNotification},
     test_harness::{editor, TestHarness},
     theme::scope,
-    user_command,
 };
 
 /// The user command `hello`, which runs under the default `block` output.
@@ -655,7 +654,7 @@ fn enter_goes_to_the_failure_of_a_finished_cargo_test() {
 fn a_block_command_with_no_palette_joins_the_run_pane() {
     let mut h = loaded(HELLO);
     let command = h.stoat.commands.get("hello").expect("hello loads").clone();
-    user_command::run::start(&mut h.stoat, &command, Vec::new(), "hello");
+    action_handlers::user_command::start(&mut h.stoat, &command, Vec::new(), "hello");
 
     let ws = h.stoat.active_workspace();
     let stacked: Vec<&str> = run_stacks(&h)

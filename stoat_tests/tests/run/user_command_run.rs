@@ -5,6 +5,7 @@ use std::{
 };
 use stoat::{
     action_handlers,
+    action_handlers::user_command::pump,
     app::{MessageKind, Stoat, UpdateEffect},
     cli_spec,
     cli_spec::JJ_FISH,
@@ -18,7 +19,7 @@ use stoat::{
     test_fixture::user_command_run::{output, ran},
     test_harness::TestHarness,
     theme::scope,
-    user_command::run::{load_cli, pump, CommandEvent, LoadedCli},
+    user_command::run::{load_cli, CommandEvent, LoadedCli},
 };
 use stoat_host::{FakeShell, FakeShellInvocation};
 
@@ -736,7 +737,7 @@ fn an_action_step_that_quits_quits() {
         "output = run_pane; }",
     ));
     let command = h.stoat.commands.get("bye").cloned().expect("bye loads");
-    let started = stoat::user_command::run::start(&mut h.stoat, &command, Vec::new(), "bye");
+    let started = action_handlers::user_command::start(&mut h.stoat, &command, Vec::new(), "bye");
     let cmd = only_cmd(&h);
     let exited = h.stoat.handle_pty_notification(PtyNotification::CmdExited {
         workspace: h.stoat.active_workspace,
@@ -1097,7 +1098,7 @@ fn a_locations_run_with_a_dock_in_focus_goes_on_a_worker() {
     });
     ws.focus = FocusTarget::Dock(dock);
     let command = h.stoat.commands.get("find").cloned().expect("find loads");
-    stoat::user_command::run::start(&mut h.stoat, &command, vec!["x".to_owned()], "find x");
+    action_handlers::user_command::start(&mut h.stoat, &command, vec!["x".to_owned()], "find x");
     h.settle();
 
     assert_eq!(shell_lines(&h), vec!["rg -n x".to_owned()]);

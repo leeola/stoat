@@ -374,7 +374,7 @@ pub(crate) fn sync_palette_picker(stoat: &mut Stoat) {
 ///
 /// The load runs once for each command while the config stays, as
 /// [`user_command::run::load_cli`] reads it, and [`Stoat::cli_specs`] marks
-/// it `Loading` until [`user_command::run::pump`] stores its help.
+/// it `Loading` until [`super::user_command::pump`] stores its help.
 fn sync_cli_spec(stoat: &mut Stoat) {
     let wanted = match stoat
         .command_palette
@@ -1365,7 +1365,7 @@ fn apply_outcome(stoat: &mut Stoat, outcome: PaletteOutcome) -> UpdateEffect {
                 .palette_history
                 .push_at(line.clone(), Some(ran_at));
             stoat.palette_held = stoat.command_palette.take();
-            let effect = user_command::run::start(stoat, &command, values, &line);
+            let effect = super::user_command::start(stoat, &command, values, &line);
             if let Some(palette) = stoat.palette_held.take() {
                 dispose_palette(stoat, palette);
             }

@@ -41,6 +41,7 @@ pub(crate) mod tab;
 pub mod terminal;
 pub mod textobject;
 pub(crate) mod textobject_nav;
+pub mod user_command;
 pub mod view;
 pub mod walkthrough;
 pub mod workspace;
