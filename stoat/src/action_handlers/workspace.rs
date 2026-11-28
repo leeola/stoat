@@ -553,10 +553,7 @@ pub fn open_workspace_picker(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// [`open_workspace_picker`] over an explicit list of saved sessions.
-pub(super) fn open_workspace_picker_over(
-    stoat: &mut Stoat,
-    inactive: Vec<RegistryEntry>,
-) -> UpdateEffect {
+pub fn open_workspace_picker_over(stoat: &mut Stoat, inactive: Vec<RegistryEntry>) -> UpdateEffect {
     let omit_active = {
         let ws = stoat.active_workspace();
         ws.is_fresh() && !inactive.iter().any(|reg| reg.meta.uid == ws.uid)
@@ -614,7 +611,7 @@ pub(crate) fn sync_workspace_picker(stoat: &mut Stoat) {
 /// keeps it.
 ///
 /// During a rename, Enter applies the name instead, and the picker stays open.
-pub(super) fn workspace_picker_select(stoat: &mut Stoat) -> UpdateEffect {
+pub fn workspace_picker_select(stoat: &mut Stoat) -> UpdateEffect {
     if stoat
         .workspace_picker
         .as_ref()

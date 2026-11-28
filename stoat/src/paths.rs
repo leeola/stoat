@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Relative `path` inputs pass through unchanged. An empty `context` contains
 /// no path, so rules 2 and 3 decide.
-pub(crate) fn display_relative(path: &Path, context: &Path) -> String {
+pub fn display_relative(path: &Path, context: &Path) -> String {
     display_relative_with_home(path, context, home_dir().as_deref())
 }
 

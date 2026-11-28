@@ -110,7 +110,7 @@ pub(crate) enum CommandEvent {
 
 /// The help of a wrapped tool, as one load reads it.
 #[derive(Debug, PartialEq)]
-pub(crate) struct LoadedCli {
+pub struct LoadedCli {
     pub(crate) spec: CliSpec,
     /// Where the help came from, as the doc island names it, the line of
     /// [`help_source`].
@@ -128,7 +128,7 @@ pub(crate) struct LoadedCli {
 /// The palette starts a load the first time it parses the command with its
 /// argument entry open. The state lasts for the session, and a config reload
 /// drops it.
-pub(crate) enum CliSpecState {
+pub enum CliSpecState {
     /// The load runs on a worker.
     Loading,
     Ready(Arc<LoadedCli>),
@@ -160,7 +160,7 @@ pub(crate) enum CliSpecState {
 /// command's argument that its caller does not declare. A `file` or `dir`
 /// value that starts with `~/` runs with the `HOME` directory in place of the
 /// `~`.
-pub(crate) fn start(
+pub fn start(
     stoat: &mut Stoat,
     command: &UserCommand,
     values: Vec<String>,

@@ -57,7 +57,7 @@ const RUN_BLOCK_COLS: u16 = 73;
 const RUN_BLOCK_ROWS: u16 = 16;
 
 const LIST_ROWS: u16 = 10;
-const DOC_ROWS: u16 = 6;
+pub const DOC_ROWS: u16 = 6;
 
 /// The cell rows of the palette's doc when it lays its lines out by pixels.
 ///
@@ -72,10 +72,10 @@ const PIXEL_DOC_ROWS: u16 = 8;
 ///
 /// With the doc's [`PIXEL_DOC_EDGE`] it leaves the board's 8 px between the
 /// two Islands across the 18 px row between their cells.
-const PIXEL_LIST_EDGE: Edge = Edge::Outset(8);
+pub const PIXEL_LIST_EDGE: Edge = Edge::Outset(8);
 
 /// The top edge of a pixel doc's Island, 2 px over the doc's first row.
-const PIXEL_DOC_EDGE: Edge = Edge::Outset(2);
+pub const PIXEL_DOC_EDGE: Edge = Edge::Outset(2);
 
 /// The logical px from the top of a pixel doc's first row to its first line,
 /// the board's 8 px of padding less the 2 px that [`PIXEL_DOC_EDGE`] stands
@@ -256,10 +256,10 @@ pub struct PaletteFilterLayout {
     /// The scrolling result list, also the smooth-scroll pool region.
     pub list: Rect,
     /// The selected entry's documentation, below a separator under the list.
-    pub(crate) doc: Rect,
+    pub doc: Rect,
     /// The key line under the doc, as
     /// [`footer_rect`](crate::render::picker::footer_rect) gives it.
-    pub(crate) footer: Rect,
+    pub footer: Rect,
 }
 
 impl PaletteFilterLayout {
@@ -284,7 +284,7 @@ impl PaletteFilterLayout {
 /// pooled list region matches the painted one exactly.
 pub struct PaletteArgLayout {
     /// The bordered modal box.
-    pub(crate) modal: Rect,
+    pub modal: Rect,
     /// Inside the border, the Cmd Line, the row under it, and the body.
     pub inner: Rect,
     /// The result list, also the smooth-scroll pool region.
@@ -293,7 +293,7 @@ pub struct PaletteArgLayout {
     pub preview: Option<Rect>,
     /// The key line under the body, as
     /// [`footer_rect`](crate::render::picker::footer_rect) gives it.
-    pub(crate) footer: Rect,
+    pub footer: Rect,
 }
 
 /// The parts of the palette's key line in one stage, as
@@ -476,7 +476,7 @@ pub(crate) fn doc_rows(pixels: Option<RowMetrics>) -> u16 {
 /// The body starts under the [`CommandPalette::header_rows`] rows of the Cmd
 /// Line and the row under them. The widest label comes from the body rows
 /// under a one-row header, because the header's rows follow the plate's width.
-pub(crate) fn palette_arg_layout(
+pub fn palette_arg_layout(
     area: Rect,
     palette: &CommandPalette,
     home: Option<&Path>,
@@ -598,7 +598,7 @@ fn arg_body_rows(inner: Rect, header_rows: u16) -> Option<(u16, u16)> {
 /// inside its Island where `insets` says the terminal starts a page at its
 /// pool's inset.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_command_palette(
+pub fn render_command_palette(
     palette: &mut CommandPalette,
     ws: &mut Workspace,
     home: Option<&Path>,
@@ -900,13 +900,13 @@ fn render_palette_run_block(
 }
 
 /// How a Run Block's Island lays its lines out at the board's pixels.
-struct BlockPixels {
+pub struct BlockPixels {
     metrics: RowMetrics,
     /// The cell height in logical px.
     height: u16,
     /// The lines on show, the newest of the body.
-    lines: u16,
-    fit: IslandFit,
+    pub lines: u16,
+    pub fit: IslandFit,
     plate: PlateColors,
 }
 
@@ -922,7 +922,7 @@ struct BlockPixels {
 /// `h - 14` px over its first row, so its bottom stands `26 - h + (h - 1) * n
 /// + p` px under the top of that row. The lines on show are the most up to
 /// `wanted` whose rows fit `room`.
-fn block_pixels(
+pub fn block_pixels(
     theme: &crate::theme::Theme,
     scene: &stoat_widgets::ApcScene,
     wanted: u16,
@@ -1018,7 +1018,7 @@ fn paint_block_pixel_lines(
 
 /// The plate that a Run Block opens over when the palette painted no typing
 /// stage, a box of [`RUN_BLOCK_COLS`] by 6 cells centered in `area`.
-pub(crate) fn run_block_origin(area: Rect) -> Rect {
+pub fn run_block_origin(area: Rect) -> Rect {
     let size = (RUN_BLOCK_COLS, 6);
     crate::render::chrome::modal_box(area, size, size, (20, 6), 0).unwrap_or(area)
 }
@@ -1627,7 +1627,7 @@ fn cli_status(
 /// body. The preview stands right of the list when the body is wide enough,
 /// and the list takes the whole body otherwise. The paint and the hit test
 /// both read the rects here.
-pub(crate) fn pick_body(layout: &PaletteFilterLayout, previews: bool) -> (Rect, Option<Rect>) {
+pub fn pick_body(layout: &PaletteFilterLayout, previews: bool) -> (Rect, Option<Rect>) {
     let body = layout.body();
     match previews {
         true => crate::render::picker::split_list_preview(
@@ -4310,30 +4310,23 @@ pub(super) fn paint_source_tag(
 #[cfg(test)]
 mod tests {
     use super::{
-        block_pixels, command_box, command_page_start, command_window, count_status, doc_lines,
-        grouped, history_age, history_window, input_spans, paint_arg_rows, paint_doc_lines,
-        paint_doc_pixels, paint_history_rows, paint_palette_rows, palette_arg_layout,
-        palette_filter_layout, pascal_matches, pick_status, pixel_doc_last_top,
-        render_command_palette, run_block_origin, source_tag, usage_line, wrap_text, DocLines,
-        HistoryEntry, DOC_ROWS, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP, LIST_ROWS,
-        PIXEL_DOC_EDGE, PIXEL_DOC_ROWS, PIXEL_LIST_EDGE,
+        command_box, command_page_start, command_window, count_status, doc_lines, grouped,
+        history_age, history_window, input_spans, paint_arg_rows, paint_doc_lines,
+        paint_doc_pixels, paint_history_rows, paint_palette_rows, palette_filter_layout,
+        pascal_matches, pick_status, pixel_doc_last_top, source_tag, usage_line, wrap_text,
+        DocLines, HistoryEntry, DOC_ROWS, LIST_ROWS, PIXEL_DOC_ROWS,
     };
     use crate::{
         cli_spec::{self, RG_HELP},
         command_palette::{
             action_row, ArgList, ArgRow, Availability, CliListKind, HistorySpans, Namespace,
-            PaletteBlock, PaletteCommand, PickLoad, PickState, ResolvedCommand,
+            PaletteCommand, PickLoad, PickState, ResolvedCommand,
         },
-        host::ShellOutput,
         input_history,
         keymap::ActionKeys,
         picker::Preview,
-        render::{
-            editor::ResolvedChrome, paint::style_rgb, picker::RowStart, pixel_rows::RowMetrics,
-        },
-        run::Cmd,
-        test_fixture::{plate_islands, row_rules},
-        test_harness::TestHarness,
+        render::{picker::RowStart, pixel_rows::RowMetrics},
+        test_fixture::render_command_palette::{layout, M1},
         theme::Theme,
         user_command::{
             run::{CliSpecState, LoadedCli},
@@ -4345,10 +4338,10 @@ mod tests {
         layout::Rect,
         style::{Color, Modifier, Style},
     };
-    use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
+    use std::{collections::HashMap, ops::Range, sync::Arc};
     use stoat_action::registry;
     use stoat_config::Template;
-    use stoatty_protocol::command::{decode_stream, BarCommand, Command, Edge, TextRunCommand};
+    use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};
 
     /// Each of `entries` as a palette row.
     fn rows(entries: &[&'static registry::RegistryEntry]) -> Vec<PaletteCommand> {
@@ -4356,11 +4349,6 @@ mod tests {
             .iter()
             .map(|&entry| PaletteCommand::Action(entry))
             .collect()
-    }
-
-    fn layout(area: Rect, content_rows: u16, zoom: i8) -> super::PaletteFilterLayout {
-        palette_filter_layout(area, content_rows, zoom, 1, DOC_ROWS)
-            .expect("the area hosts the palette")
     }
 
     /// A Cmd Line count groups its thousands with `,`, as the boards write
@@ -4906,12 +4894,6 @@ mod tests {
             ),
         );
     }
-
-    /// The metrics of a 9 by 18 px cell at a display scale of 1.
-    const M1: RowMetrics = RowMetrics {
-        cell: [9, 18],
-        scale: 1.0,
-    };
 
     /// The commands, less the ends of their runs, of the rows of `entries`
     /// painted from `start` as pixel rows by [`M1`] into the list (0, 0,
@@ -6345,152 +6327,6 @@ mod tests {
         );
     }
 
-    /// The list of a file argument names its open, completion, scope, and
-    /// history keys.
-    #[test]
-    fn the_file_argument_key_line_reads_open_complete_scope_and_history() {
-        assert_eq!(
-            arg_key_line(":o "),
-            " Enter open  Tab complete  S-Tab scope  \u{2191} history",
-        );
-    }
-
-    /// The key line of an argument stage names `C-Enter` after its `Enter`
-    /// pair while the parsed command starts a Cmd, as the built-in `run` and a
-    /// `block` command do and `cd` does not. The list of a `dir` argument
-    /// names it too.
-    #[test]
-    fn the_typing_key_line_offers_run_as_job_for_a_cmd() {
-        let key_line = |input: &str| {
-            let mut h = TestHarness::with_size(160, 50);
-            h.stoat.reload_user_config(concat!(
-                "command greet { arg who = text; run = shell(\"echo {who}\"); }\n",
-                "command look { arg at = dir; run = shell(\"ls {at}\"); }",
-            ));
-            crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
-            h.type_text(input);
-            h.settle();
-            h.snapshot();
-            h.rendered_text()
-                .replace('\u{2500}', " ")
-                .lines()
-                .find(|row| row.contains("Tab complete"))
-                .expect("a key line")
-                .to_owned()
-        };
-        let [greet, run, cd, look] = ["greet x", "run ls", "cd x", "look x"].map(key_line);
-
-        assert_eq!(
-            [
-                greet.contains("Enter run  C-Enter run as Job  Tab complete"),
-                run.contains("C-Enter run as Job"),
-                cd.contains("C-Enter"),
-                look.contains("Enter run  C-Enter run as Job  Tab complete"),
-            ],
-            [true, true, false, true],
-            "{greet:?} {run:?} {cd:?} {look:?}",
-        );
-    }
-
-    /// Every other argument list keeps the palette's key line, whose Enter
-    /// runs the command.
-    #[test]
-    fn any_other_argument_keeps_the_palette_key_line() {
-        assert_eq!(
-            arg_key_line(":cd "),
-            " Enter run  Tab complete  S-Tab scope  \u{2191} history",
-        );
-    }
-
-    /// The key line of the palette after `keys`, painted into a 200 by 40 area
-    /// under a dead scene, with its trailing blanks cut.
-    fn arg_key_line(keys: &str) -> String {
-        let mut h = crate::Stoat::test();
-        h.type_text(keys);
-        h.settle();
-        let mut palette = h.stoat.command_palette.take().expect("the palette is open");
-        let theme = h.stoat.theme.clone();
-        let chrome = ResolvedChrome::resolve(&theme);
-        let area = Rect::new(0, 0, 200, 40);
-        let mut buf = Buffer::empty(area);
-        let mut scene = stoat_widgets::ApcScene::new();
-        scene.set_live(false);
-        render_command_palette(
-            &mut palette,
-            h.stoat.active_workspace_mut(),
-            None,
-            &theme,
-            &chrome,
-            area,
-            0,
-            None,
-            0,
-            &HashMap::new(),
-            false,
-            &mut buf,
-            &mut scene,
-        );
-
-        let footer = palette_arg_layout(area, &palette, None, 0, None)
-            .expect("the palette fits")
-            .footer;
-        let text: String = (footer.left()..footer.right())
-            .map(|x| buf[(x, footer.y)].symbol())
-            .collect();
-        text.trim_end().to_owned()
-    }
-
-    /// Under the plate look the command list and the doc pane draw as Islands
-    /// stacked across the separator row, which draws no rule.
-    #[test]
-    fn under_the_plate_the_list_and_the_doc_pane_draw_as_islands() {
-        let mut h = crate::Stoat::test();
-        crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
-        let mut palette = h.stoat.command_palette.take().expect("the palette is open");
-        let theme = h.stoat.theme.clone();
-        let chrome = ResolvedChrome::resolve(&theme);
-        let area = Rect::new(0, 0, 200, 40);
-        let mut buf = Buffer::empty(area);
-        let mut scene = stoat_widgets::ApcScene::new();
-        scene.set_nudge_protocol(true);
-        render_command_palette(
-            &mut palette,
-            h.stoat.active_workspace_mut(),
-            None,
-            &theme,
-            &chrome,
-            area,
-            0,
-            None,
-            0,
-            &HashMap::new(),
-            false,
-            &mut buf,
-            &mut scene,
-        );
-
-        let layout = layout(area, palette.list_rows_hint(), 0);
-        assert_eq!(
-            (
-                plate_islands(&theme, &scene),
-                row_rules(&scene, layout.doc.y - 1)
-            ),
-            (
-                vec![
-                    (
-                        layout.list,
-                        [ISLAND_TOP, ISLAND_SIDE, ISLAND_GAP, ISLAND_SIDE]
-                    ),
-                    (
-                        layout.doc,
-                        [ISLAND_GAP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_SIDE]
-                    ),
-                ],
-                0,
-            ),
-        );
-    }
-
     /// The user command `name` that the user config `source` declares.
     fn user_command(source: &str, name: &str) -> PaletteCommand {
         let config = stoat_config::parse(source).0.expect("the config parses");
@@ -7169,356 +7005,5 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// A pixel pick list whose command failed draws the command's text as one
-    /// run in `ui.error` where a row's label starts, 1 px into the list's first
-    /// row.
-    #[test]
-    fn a_failed_pixel_pick_list_draws_its_text_where_a_label_starts() {
-        let failed = ShellOutput {
-            stdout: Vec::new(),
-            stderr: b"ls: no such dir\n".to_vec(),
-            exit_code: 1,
-        };
-        let mut h = pick_palette(r#"pick("ls")"#, failed);
-        let (commands, _) = pixel_palette(&mut h);
-        let list = crate::mouse::boxed_modal_surfaces(&h.stoat)
-            .expect("the palette is open")
-            .list;
-        let error = style_rgb(h.stoat.theme.get(crate::theme::scope::UI_ERROR).fg);
-
-        let at = commands.iter().position(
-            |command| matches!(command, Command::TextRun(run) if run.text == "ls: no such dir"),
-        );
-        let note = at.and_then(|at| match (&commands[at - 1], &commands[at]) {
-            (Command::Nudge(nudge), Command::TextRun(run)) => {
-                Some((*nudge, run.row, run.col, Some(run.color)))
-            },
-            _ => None,
-        });
-        assert_eq!(
-            note,
-            Some(([0, 1], list.y as i16 * 16, list.x as i16 * 16 + 16, error))
-        );
-    }
-
-    /// A pixel pick list beside a preview boxes its selected row 1 px inside
-    /// the list's left end and 3 px inside its right end, by the preview's
-    /// Island.
-    #[test]
-    fn a_pixel_pick_list_beside_a_preview_boxes_its_row_three_pixels_in() {
-        let rows = ShellOutput {
-            stdout: b"a\nb\n".to_vec(),
-            stderr: Vec::new(),
-            exit_code: 0,
-        };
-        let mut h = pick_palette(r#"pick("ls", preview: "cat {line}")"#, rows);
-        let (commands, _) = pixel_palette(&mut h);
-        let list = crate::mouse::boxed_modal_surfaces(&h.stoat)
-            .expect("the palette is open")
-            .list;
-
-        let boxes: Vec<(i16, u16)> = commands
-            .iter()
-            .filter_map(|command| match command {
-                Command::Bar(bar) if bar.y == list.y as i16 * 16 && bar.radius == 4 => {
-                    Some((bar.x, bar.width))
-                },
-                _ => None,
-            })
-            .collect();
-        assert_eq!(boxes, [(list.x as i16 * 16 + 2, list.width * 16 - 7)]);
-    }
-
-    /// A pixel `cli` list draws its flags as pixel rows, the first flag's label
-    /// bold where a row's label starts, and pages by the rows that fit. Its doc
-    /// island takes the pixel doc's edges, 8 px under the list's Island and
-    /// 2 px over the doc's first row, and its name line draws as a run.
-    #[test]
-    fn a_pixel_cli_list_draws_pixel_rows_over_a_pixel_doc() {
-        let mut h = TestHarness::with_size(120, 30);
-        let help = ShellOutput {
-            stdout: RG_HELP.as_bytes().to_vec(),
-            stderr: Vec::new(),
-            exit_code: 0,
-        };
-        h.fake_shell.set_response("rg --help", help);
-        h.stoat
-            .reload_user_config(r#"command rg = cli("rg", output: notify);"#);
-        h.type_text(":rg -");
-        let _ = h.snapshot();
-        h.settle();
-        let _ = h.snapshot();
-        let (commands, islands) = pixel_palette(&mut h);
-        let list = crate::mouse::boxed_modal_surfaces(&h.stoat)
-            .expect("the palette is open")
-            .list;
-        let palette = h.stoat.command_palette.as_ref().expect("palette open");
-        let (_, _, cli) = palette.cli_list.as_ref().expect("a cli list");
-
-        let at = |row: u16, col: u16| {
-            commands.iter().any(|command| {
-                matches!(command, Command::TextRun(run)
-                    if run.row == row as i16 * 16 && run.col == col as i16 * 16 + 16 && run.bold)
-            })
-        };
-        let doc_name = commands.iter().any(|command| {
-            matches!(command, Command::TextRun(run)
-                if run.text == "rg" && run.row >= list.bottom() as i16 * 16)
-        });
-        let edges: Vec<[Edge; 4]> = islands.into_iter().map(|(_, edges)| edges).collect();
-        assert_eq!(
-            (at(list.y, list.x), cli.viewport_rows, doc_name, edges),
-            (
-                true,
-                Some(M1.fit(list.height)),
-                true,
-                vec![
-                    [ISLAND_TOP, ISLAND_SIDE, PIXEL_LIST_EDGE, ISLAND_SIDE],
-                    [PIXEL_DOC_EDGE, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_SIDE],
-                ],
-            ),
-        );
-    }
-
-    /// A 120 by 30 harness with the command `peek`, whose argument is the pick
-    /// `pick`, open in the palette over the list of `ls`, which the fake shell
-    /// answers with `output`.
-    fn pick_palette(pick: &str, output: ShellOutput) -> TestHarness {
-        let mut h = TestHarness::with_size(120, 30);
-        h.stoat.reload_user_config(&format!(
-            r#"command peek {{ arg f = {pick}; run = shell("cat {{f}}"); }}"#
-        ));
-        h.fake_shell.set_response("ls", output);
-        h.type_text(":peek ");
-        let _ = h.snapshot();
-        h.settle();
-        let _ = h.snapshot();
-        h
-    }
-
-    /// The commands, less the ends of their runs, that the open palette of `h`
-    /// paints into the harness's area under a live scene whose lists lay their
-    /// rows out by [`M1`], for a terminal that starts a page at its pool's
-    /// inset and reads `ink` frames, and the Islands among them.
-    fn pixel_palette(h: &mut TestHarness) -> (Vec<Command>, Vec<(Rect, [Edge; 4])>) {
-        let mut palette = h.stoat.command_palette.take().expect("the palette is open");
-        let specs = std::mem::take(&mut h.stoat.cli_specs);
-        let theme = h.stoat.theme.clone();
-        let chrome = ResolvedChrome::resolve(&theme);
-        let area = h.stoat.size();
-        let mut buf = Buffer::empty(area);
-        let mut scene = stoat_widgets::ApcScene::new();
-        scene.set_nudge_protocol(true);
-        scene.set_scaled_cell(Some(M1.cell));
-        scene.set_pixel_rows(Some((M1.cell, M1.scale)));
-        scene.set_ink_protocol(true);
-        render_command_palette(
-            &mut palette,
-            h.stoat.active_workspace_mut(),
-            None,
-            &theme,
-            &chrome,
-            area,
-            0,
-            None,
-            0,
-            &specs,
-            true,
-            &mut buf,
-            &mut scene,
-        );
-        h.stoat.command_palette = Some(palette);
-        h.stoat.cli_specs = specs;
-        let commands = decode_stream(scene.bytes())
-            .into_iter()
-            .filter(|command| *command != Command::TextRunEnd)
-            .collect();
-        (commands, plate_islands(&theme, &scene))
-    }
-
-    /// A harness whose palette shows a Run Block over a Cmd of `line` that
-    /// printed `output`, which exited 0 where `finished` holds and else runs.
-    fn run_block_over(line: &str, output: &[u8], finished: bool) -> TestHarness {
-        let mut h = TestHarness::with_size(120, 40);
-        crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
-        let mut cmd = Cmd::new(line.to_owned(), PathBuf::from("/w"), 60);
-        cmd.feed(output);
-        cmd.finished = finished;
-        cmd.exit_status = finished.then_some(0);
-        let id = h.stoat.active_workspace_mut().cmds.insert(cmd);
-        let origin = run_block_origin(h.stoat.size());
-        let palette = h
-            .stoat
-            .command_palette
-            .as_mut()
-            .expect("the palette is open");
-        palette.block = Some(PaletteBlock {
-            cmd: id,
-            origin,
-            rows: 0,
-        });
-        h
-    }
-
-    /// The cells and the edges of the plate that `commands` declare, the
-    /// backdrop panel in the ground of `theme`.
-    fn plate_panel(commands: &[Command], theme: &Theme) -> Option<(Rect, [Edge; 4])> {
-        let ground = style_rgb(crate::render::ground_surface(theme))?;
-        commands.iter().find_map(|command| match command {
-            Command::Panel(panel) if panel.backdrop && panel.fill == Some(ground) => {
-                let cells = Rect::new(panel.left, panel.top, panel.width, panel.height);
-                Some((cells, panel.edges))
-            },
-            _ => None,
-        })
-    }
-
-    /// Each command of `commands` but the nudges, with the nudge in force where
-    /// it stands.
-    fn under_nudges(commands: &[Command]) -> Vec<([i16; 2], &Command)> {
-        let mut nudge = [0, 0];
-        commands
-            .iter()
-            .filter_map(|command| match command {
-                Command::Nudge(offset) => {
-                    nudge = *offset;
-                    None
-                },
-                command => Some((nudge, command)),
-            })
-            .collect()
-    }
-
-    /// The pixel layout of a Run Block whose body wants `wanted` lines, with
-    /// `room` rows, under the theme of a fresh harness and a scene that reads
-    /// nudges and inks on a 9 px cell `height` px high at scale 1.
-    fn laid_out(height: u16, wanted: u16, room: u16) -> Option<(u16, u16)> {
-        let theme = TestHarness::with_size(80, 24).stoat.theme.clone();
-        let mut scene = stoat_widgets::ApcScene::new();
-        scene.set_nudge_protocol(true);
-        scene.set_ink_protocol(true);
-        scene.set_pixel_rows(Some(([9, height], 1.0)));
-        block_pixels(&theme, &scene, wanted, room, false)
-            .map(|pixels| (pixels.lines, pixels.fit.rows))
-    }
-
-    /// A Run Block shows the most lines whose Island keeps the plate over the
-    /// area's last row. Seven 17 px lines fill seven 18 px rows, and the
-    /// sixteenth line of a roomy plate ends in the fifteenth row.
-    #[test]
-    fn a_pixel_run_block_holds_the_lines_that_fit_its_room() {
-        assert_eq!(
-            [laid_out(18, 16, 7), laid_out(18, 16, 16)],
-            [Some((7, 7)), Some((16, 15))],
-        );
-    }
-
-    /// A cell over 25 logical px high puts the Island's bottom inside its one
-    /// row, so a Run Block keeps its cells there.
-    #[test]
-    fn a_run_block_keeps_its_cells_on_a_cell_over_25_px_high() {
-        assert_eq!(
-            [laid_out(25, 1, 8), laid_out(26, 1, 8)],
-            [Some((1, 1)), None],
-        );
-    }
-
-    /// A finished Cmd's one line `one` stands in an Island 12 px and 17 px
-    /// high, 10 px inside it, so the Island ends 7 px under its one row. The
-    /// key line centers in the 24 px under the Island, and the plate ends where
-    /// the key line does.
-    #[test]
-    fn a_pixel_run_block_island_is_twelve_pixels_and_seventeen_a_line_high() {
-        let mut h = run_block_over("echo one", b"one", true);
-        let (commands, islands) = pixel_palette(&mut h);
-        let header_rows = h
-            .stoat
-            .command_palette
-            .as_ref()
-            .expect("the palette")
-            .header_rows;
-        let [(island, edges)] = islands[..] else {
-            panic!("one Island, got {islands:?}");
-        };
-
-        let placed = under_nudges(&commands);
-        let run = |text: &str| {
-            placed.iter().find_map(|(at, command)| match command {
-                Command::TextRun(run) if run.text == text => Some((*at, run.col, run.row)),
-                _ => None,
-            })
-        };
-        let body = (island.x as i16 * 16, island.y as i16 * 16);
-        let plate = plate_panel(&commands, &h.stoat.theme);
-        assert_eq!(
-            (
-                (island.height, edges[2]),
-                run("one"),
-                run("Enter").map(|(at, ..)| at),
-                plate.map(|(cells, edges)| (cells.height, edges[2])),
-            ),
-            (
-                (1, Edge::Outset(7)),
-                Some(([0, 2], body.0 + 12, body.1)),
-                Some([1, 10]),
-                Some((header_rows + 3, Edge::Outset(13))),
-            ),
-        );
-    }
-
-    /// A running build's progress bar draws 5 px under the top of the Island's
-    /// first row, from 10 px inside each side, and pushes the line under it
-    /// 8 px down. The Island then ends 15 px under its row, past the room of
-    /// one cell under the key line, so the plate takes one more row and ends
-    /// 3 px into it.
-    #[test]
-    fn a_running_parsed_block_draws_its_bar_over_its_lines() {
-        let output = b"    Building [=========>            ] 212/480: stoat\r";
-        let mut h = run_block_over("cargo build", output, false);
-        let (commands, islands) = pixel_palette(&mut h);
-        let header_rows = h
-            .stoat
-            .command_palette
-            .as_ref()
-            .expect("the palette")
-            .header_rows;
-        let [(island, edges)] = islands[..] else {
-            panic!("one Island, got {islands:?}");
-        };
-
-        let placed = under_nudges(&commands);
-        let bars: Vec<(i16, i16, u16)> = placed
-            .iter()
-            .filter_map(|(at, command)| match command {
-                Command::Bar(bar) if *at == [0, 5] && bar.height == 2 => {
-                    Some((bar.x, bar.y, bar.width))
-                },
-                _ => None,
-            })
-            .collect();
-        let line = placed.iter().find_map(|(at, command)| match command {
-            Command::TextRun(run) if run.text.starts_with("Building") => Some(*at),
-            _ => None,
-        });
-        let plate = plate_panel(&commands, &h.stoat.theme);
-        let (x, y) = (island.x as i16 * 16 + 12, island.y as i16 * 16);
-        let width = island.width * 16 - 24;
-        let fill = (u32::from(width) * 212 / 480) as u16;
-        assert_eq!(
-            (
-                bars,
-                line,
-                edges[2],
-                plate.map(|(cells, edges)| (cells.height, edges[2]))
-            ),
-            (
-                vec![(x, y, width), (x, y, fill)],
-                Some([0, 10]),
-                Edge::Outset(15),
-                Some((header_rows + 4, Edge::Outset(3))),
-            ),
-        );
     }
 }

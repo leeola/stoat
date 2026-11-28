@@ -95,8 +95,7 @@ pub const CODE_SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_
 
 /// Longer debounce for AST search, whose scan parses every same-language file
 /// per query and so costs more than a regex sweep.
-pub(crate) const CODE_SEARCH_AST_DEBOUNCE: std::time::Duration =
-    std::time::Duration::from_millis(300);
+pub const CODE_SEARCH_AST_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Quiet window after the last resize event before the scroll pools fill the
 /// pages they held back.

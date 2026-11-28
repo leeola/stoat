@@ -71,7 +71,7 @@ impl InputHistory {
 
     /// The time each retained entry last ran at, in unix seconds, at the index
     /// of its entry in [`Self::entries`].
-    pub(crate) fn times(&self) -> &[Option<i64>] {
+    pub fn times(&self) -> &[Option<i64>] {
         &self.times
     }
 

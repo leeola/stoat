@@ -33,7 +33,7 @@ use tokio::sync::{
 
 /// Preview content cap. Keeps preview reads bounded so a stray large or binary
 /// file never stalls the render thread.
-pub(crate) const PREVIEW_BYTE_LIMIT: usize = 128 * 1024;
+pub const PREVIEW_BYTE_LIMIT: usize = 128 * 1024;
 
 /// How far down a filtered list matched indices are derived eagerly.
 ///
@@ -246,7 +246,7 @@ pub struct PickList {
     /// A wrapped label takes more than one row, so this counts results and not
     /// rows. `None` before the first render, where the step falls back to a
     /// single result.
-    pub(crate) viewport_rows: Option<usize>,
+    pub viewport_rows: Option<usize>,
     /// The document rows of the results that a pool has measured, or `None`
     /// before a pool asks.
     ///
@@ -261,7 +261,7 @@ pub struct PickList {
     /// relative to that root>` by longest-prefix match instead of relative to a
     /// single `git_root`. Set for the cross-workspace scope. `None` leaves every
     /// existing finder git-root-relative.
-    pub(crate) display_roots: Option<Vec<PathBuf>>,
+    pub display_roots: Option<Vec<PathBuf>>,
     /// Whether a query with no pattern lists [`Self::base`] in its own order
     /// rather than alphabetically.
     ///
@@ -275,7 +275,7 @@ pub struct PickList {
     /// Derived state. [`Self::refilter`] rebuilds it whenever its inputs move,
     /// so clearing it is safe and setting it is not possible from outside this
     /// module.
-    pub(crate) display: Option<DisplayCache>,
+    pub display: Option<DisplayCache>,
     /// The query [`Self::filtered`] holds the matches for, and how much of the
     /// base it had seen at the time.
     ///
@@ -290,7 +290,7 @@ pub struct PickList {
     /// Derived state, like [`Self::display`]. [`Self::refilter`] maintains it
     /// against the rows it produces, and [`Self::clear_results`] is how an
     /// owner drops both together.
-    pub(crate) last_filter: Option<(String, usize)>,
+    pub last_filter: Option<(String, usize)>,
     /// The pattern half of [`Self::last_filter`], already parsed.
     ///
     /// A row below [`Self::indexed`] derives its own highlight offsets while
@@ -318,7 +318,7 @@ pub struct PickList {
 /// [`PickList::begin_refilter`] produces one, [`Self::run`] does the matching,
 /// and [`PickList::apply_scan`] takes the result. A caller wanting the scan off
 /// its own thread puts `run` on a worker. One that does not simply calls it.
-pub(crate) struct Scan {
+pub struct Scan {
     /// The whole query, kept so the result can say what it answers.
     query: String,
     /// The query with its `./` anchor removed, which is what actually matches.
@@ -351,13 +351,13 @@ enum Candidates {
 }
 
 /// What a [`Scan`] produced, in the shape [`PickList`] keeps it.
-pub(crate) struct ScanOutcome {
+pub struct ScanOutcome {
     query: String,
     covered: usize,
     filtered: Vec<usize>,
     match_indices: Vec<Vec<u32>>,
     indexed: usize,
-    scored: usize,
+    pub scored: usize,
 }
 
 /// Which of an owner's two pickers a [`PendingScan`] reports back to.
@@ -366,7 +366,7 @@ pub(crate) struct ScanOutcome {
 /// that list holds no match. Both refilter on the same keystroke, so each scan
 /// names the picker whose sink takes its result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScanTarget {
+pub enum ScanTarget {
     List,
     Fallback,
 }
@@ -384,8 +384,8 @@ impl ScanTarget {
 
 /// A scan [`PathPicker::begin_scan`] handed back, for the owner to run on a
 /// worker against the picker that `target` names.
-pub(crate) struct PendingScan {
-    pub(crate) target: ScanTarget,
+pub struct PendingScan {
+    pub target: ScanTarget,
     pub(crate) generation: u64,
     pub(crate) scan: Scan,
 }
@@ -396,7 +396,7 @@ impl Scan {
     /// `None` means a later query superseded this one while it scored. The
     /// caller drops it rather than reporting it, since the rows it answers for
     /// are a query the user has already typed past.
-    pub(crate) fn run(self) -> Option<ScanOutcome> {
+    pub fn run(self) -> Option<ScanOutcome> {
         let anchor = self.anchor.as_deref();
         let keeps = |display: &str| anchor.is_none_or(|a| display.starts_with(a));
 
@@ -527,7 +527,7 @@ pub struct DisplayCache {
     /// [`Arc::make_mut`] makes when a scan is in flight moves pointers rather
     /// than the strings, and appending a walk batch stays proportional to the
     /// batch.
-    rows: Arc<Vec<Arc<str>>>,
+    pub rows: Arc<Vec<Arc<str>>>,
     /// Indices into [`Self::rows`], ordered by the string each names, which is
     /// the order an empty query lists them in.
     ///
@@ -536,7 +536,7 @@ pub struct DisplayCache {
     /// [`PickList::order_display`].
     sorted: Vec<usize>,
     /// Bumped on each rebuild, so a test can tell a reuse from a rebuild.
-    pub(crate) generation: u64,
+    pub generation: u64,
 }
 
 impl DisplayCache {
@@ -575,8 +575,8 @@ impl DisplayCache {
 
     /// The rows, for a test outside this module that tells a reuse from a
     /// rebuild by their allocation.
-    #[cfg(test)]
-    pub(crate) fn rows(&self) -> &Arc<Vec<Arc<str>>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rows(&self) -> &Arc<Vec<Arc<str>>> {
         &self.rows
     }
 }
@@ -591,9 +591,9 @@ impl DisplayCache {
 /// `len` is how long the set was, so the append is a tail to derive rather than
 /// a list to rebuild.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct BaseId {
-    pub(crate) identity: u64,
-    pub(crate) len: usize,
+pub struct BaseId {
+    pub identity: u64,
+    pub len: usize,
 }
 
 /// The document row that each result of a [`PickList`] starts on in a list of
@@ -654,7 +654,7 @@ impl PickList {
     }
 
     /// Adjust the selection cursor by `delta`, saturating at list bounds.
-    pub(crate) fn move_selection(&mut self, delta: i32) {
+    pub fn move_selection(&mut self, delta: i32) {
         nav_move(self.filtered.len(), &mut self.selected, delta);
     }
 
@@ -1056,7 +1056,7 @@ fn prepend_anchor(anchor_len: u32, matched: Vec<u32>) -> Vec<u32> {
 /// With `display_roots` set the path renders as `<owning-root basename>/<path
 /// relative to that root>`, distinguishing same-named files across the
 /// cross-workspace list. Otherwise it renders relative to the single `git_root`.
-pub(crate) fn row_display(
+pub fn row_display(
     path: &Path,
     git_root: &Path,
     display_roots: Option<&[PathBuf]>,
@@ -1111,7 +1111,7 @@ fn workspace_rooted_display(path: &Path, roots: &[PathBuf]) -> String {
 }
 
 /// How a [`PathPicker`] previews its current selection.
-pub(crate) enum PreviewPolicy {
+pub enum PreviewPolicy {
     /// Read the selected path from disk.
     File,
     /// Preview the live in-memory buffer when the path has one open, else the
@@ -1129,23 +1129,23 @@ pub(crate) enum PreviewPolicy {
 /// fix to walk draining, the refilter text-cache, or preview syncing reaches
 /// both instead of only the copy it was written against.
 pub struct PathPicker {
-    pub(crate) git_root: PathBuf,
+    pub git_root: PathBuf,
     /// Every candidate path. Grows as walk batches arrive via
     /// [`PathPicker::pump_walk`] for a walked source. A caller-fed source leaves
     /// it empty and drives [`PathPicker::refilter_with_base`] instead.
-    pub(crate) all_paths: Vec<PathBuf>,
+    pub all_paths: Vec<PathBuf>,
     walk_rx: Option<UnboundedReceiver<Vec<PathBuf>>>,
     _walk_task: Option<Task<()>>,
     pub picklist: PickList,
     /// Last query run through the matcher, so a render tick with no typing
     /// short-circuits. Cleared by [`PathPicker::invalidate`] when the base set
     /// changes under a stable query.
-    pub(crate) last_filter_text: String,
+    pub last_filter_text: String,
     /// Whether [`Self::picklist`] reflects the current base and query. Set by a
     /// refilter, cleared by [`PathPicker::invalidate`]. Gating on this rather
     /// than a non-empty result keeps a zero-match query cached instead of
     /// refiltering the whole list every render tick.
-    filter_valid: bool,
+    pub filter_valid: bool,
     /// Results from scans running elsewhere, each tagged with the generation it
     /// was started at.
     scan_rx: UnboundedReceiver<(u64, ScanOutcome)>,
@@ -1199,7 +1199,7 @@ pub struct PathPicker {
 impl PathPicker {
     /// Create a picker over `git_root`. `walk` is the streaming walker for a
     /// file source, or `None` for a caller-fed fixed set.
-    pub(crate) fn new(
+    pub fn new(
         ws: &mut Workspace,
         executor: Executor,
         git_root: PathBuf,
@@ -1237,7 +1237,7 @@ impl PathPicker {
         self.picklist.selected_path()
     }
 
-    pub(crate) fn move_selection(&mut self, delta: i32) {
+    pub fn move_selection(&mut self, delta: i32) {
         self.picklist.move_selection(delta);
     }
 
@@ -1253,7 +1253,7 @@ impl PathPicker {
     /// delivered, and so does a walk cut short by [`Self::stop_walk`]. While a
     /// scan is out or a walk still streams, the answer is false, because the
     /// rows do not yet answer for every path.
-    pub(crate) fn lists_nothing(&self) -> bool {
+    pub fn lists_nothing(&self) -> bool {
         self.rows_empty() && !self.scan_pending
     }
 
@@ -1261,7 +1261,7 @@ impl PathPicker {
     ///
     /// False for a caller-fed picker and for a walk cut short by
     /// [`Self::stop_walk`].
-    pub(crate) fn walking(&self) -> bool {
+    pub fn walking(&self) -> bool {
         self.walk_rx.is_some()
     }
 
@@ -1297,7 +1297,7 @@ impl PathPicker {
     /// Drain every walk batch since the last call into [`Self::all_paths`],
     /// invalidating the filter cache when any arrived. Returns whether a batch
     /// was consumed. No-op for a caller-fed source.
-    pub(crate) fn pump_walk(&mut self) -> bool {
+    pub fn pump_walk(&mut self) -> bool {
         let Some(rx) = self.walk_rx.as_mut() else {
             return false;
         };
@@ -1330,7 +1330,7 @@ impl PathPicker {
     ///
     /// A scan still out is retired too, because its rows index the base that
     /// changed.
-    pub(crate) fn invalidate(&mut self) {
+    pub fn invalidate(&mut self) {
         self.retire_scan();
         self.last_filter_text.clear();
         self.filter_valid = false;
@@ -1344,7 +1344,7 @@ impl PathPicker {
     /// The filter cache is invalidated so the next refilter re-runs. Lets one
     /// browse picker follow the typed directory without re-allocating its
     /// preview buffers per keystroke.
-    pub(crate) fn reset_walk(&mut self, rx: UnboundedReceiver<Vec<PathBuf>>, task: Task<()>) {
+    pub fn reset_walk(&mut self, rx: UnboundedReceiver<Vec<PathBuf>>, task: Task<()>) {
         self.all_paths.clear();
         self.walk_rx = Some(rx);
         self._walk_task = Some(task);
@@ -1380,7 +1380,7 @@ impl PathPicker {
     ///
     /// A refilter that runs retires the scan still out, because the rows it
     /// puts on display replace the ones that scan answers.
-    pub(crate) fn refilter(&mut self, query: &str) {
+    pub fn refilter(&mut self, query: &str) {
         if query == self.last_filter_text && self.filter_valid {
             return;
         }
@@ -1433,7 +1433,7 @@ impl PathPicker {
     /// stays as the scan saw it. The first call after the scan lands starts the
     /// next scan over its matches and every batch since. So the base trails the
     /// walk by up to one scan, and so does a box height taken from the base.
-    pub(crate) fn begin_scan(&mut self, query: &str) -> Option<(u64, Scan)> {
+    pub fn begin_scan(&mut self, query: &str) -> Option<(u64, Scan)> {
         if query == self.last_filter_text && (self.filter_valid || self.scan_pending) {
             return None;
         }
@@ -1481,7 +1481,7 @@ impl PathPicker {
 
     /// The sender a scan's runner reports back through, and the task slot that
     /// keeps it alive.
-    pub(crate) fn scan_sink(&mut self) -> UnboundedSender<(u64, ScanOutcome)> {
+    pub fn scan_sink(&mut self) -> UnboundedSender<(u64, ScanOutcome)> {
         self.scan_tx.clone()
     }
 
@@ -1524,7 +1524,7 @@ impl PathPicker {
     /// A base that grew under the same query waits for that query's scan still
     /// out, as a walk batch does in [`Self::begin_scan`]. The pick list keeps
     /// the base that the scan saw until the next scan starts.
-    pub(crate) fn begin_scan_with_base(
+    pub fn begin_scan_with_base(
         &mut self,
         query: &str,
         base: &[PathBuf],
@@ -1559,7 +1559,7 @@ impl PathPicker {
     /// Costs one scan at the moment the user commits rather than one per
     /// keystroke, which is the whole point of the split. A result still in
     /// flight is orphaned rather than waited for.
-    pub(crate) fn settle_scan(&mut self, query: &str) {
+    pub fn settle_scan(&mut self, query: &str) {
         self.pump_scan();
         if !self.scan_pending && query == self.last_filter_text && self.filter_valid {
             return;
@@ -1578,7 +1578,7 @@ impl PathPicker {
     /// A base-fed picker has to catch up against the set it was filtering, not
     /// the walk, which holds different paths and would answer a different
     /// question.
-    pub(crate) fn settle_scan_with_base(&mut self, query: &str, base: &[PathBuf], id: BaseId) {
+    pub fn settle_scan_with_base(&mut self, query: &str, base: &[PathBuf], id: BaseId) {
         self.pump_scan();
         if !self.scan_pending && query == self.last_filter_text && self.filter_valid {
             return;
@@ -1606,7 +1606,7 @@ impl PathPicker {
     /// Results for superseded generations are drained and dropped. A burst of
     /// keystrokes therefore paints once, for the last of them, rather than
     /// flickering through the ones it outran.
-    pub(crate) fn pump_scan(&mut self) -> bool {
+    pub fn pump_scan(&mut self) -> bool {
         let mut current = None;
         loop {
             match self.scan_rx.try_recv() {
@@ -1641,7 +1641,7 @@ impl PathPicker {
     ///
     /// A refilter that runs retires the scan still out, as
     /// [`Self::refilter`] does.
-    pub(crate) fn refilter_with_base(&mut self, query: &str, base: &[PathBuf], id: BaseId) {
+    pub fn refilter_with_base(&mut self, query: &str, base: &[PathBuf], id: BaseId) {
         if query == self.last_filter_text && self.filter_valid {
             return;
         }
@@ -1698,7 +1698,7 @@ impl PathPicker {
 
     /// Sync the preview pane to the current selection per `policy`, clearing it
     /// when nothing is selected.
-    pub(crate) fn sync_preview(
+    pub fn sync_preview(
         &mut self,
         ws: &mut Workspace,
         fs_host: &dyn FsHost,
@@ -1726,7 +1726,7 @@ impl PathPicker {
 
     /// Tear down the preview's owned editor slot. Callers dispose their own
     /// input widget separately.
-    pub(crate) fn dispose(&self, ws: &mut Workspace) {
+    pub fn dispose(&self, ws: &mut Workspace) {
         self.preview.dispose(ws);
     }
 }
@@ -1737,7 +1737,7 @@ impl PathPicker {
 /// in-memory buffer, so the preview reflects unsaved edits rather than the
 /// backing file.
 #[derive(Debug, PartialEq)]
-pub(crate) enum PreviewSource {
+pub enum PreviewSource {
     File(PathBuf),
     /// The directory's immediate children, listed. A directory has no content
     /// to read, and what a reader wants to know about one is what is in it.
@@ -1761,7 +1761,7 @@ pub(crate) enum PreviewSource {
 /// At [`PREVIEW_BYTE_LIMIT`] that is 2 MiB, which is what a reader arrowing
 /// through a list is worth: a walk down and back up re-reads nothing, and a
 /// deliberate scroll past this many files re-reads the ones it left behind.
-pub(crate) const PREVIEW_TEXT_CACHE_CAP: usize = 16;
+pub const PREVIEW_TEXT_CACHE_CAP: usize = 16;
 
 /// One finder session's previewed file texts, least recently used first.
 ///
@@ -1814,7 +1814,7 @@ impl PreviewTextCache {
 /// source's language is assigned so the parse pipeline highlights it.
 pub struct Preview {
     pub editor: EditorId,
-    pub(crate) buffer: BufferId,
+    pub buffer: BufferId,
     /// Source currently rendered into the scratch buffer, or `None` when empty.
     /// Lets [`Preview::sync`] skip a redundant reload when the selection is
     /// unchanged.
@@ -1833,14 +1833,14 @@ pub struct Preview {
     /// The pool that draws the preview and the keys that page it read this.
     /// The area is less than the preview's rect when a doc pane above the
     /// source takes the rect's top rows.
-    pub(crate) scaled: Option<ScaledPreview>,
+    pub scaled: Option<ScaledPreview>,
     /// The 0-based line the picker's selection lands on, which the pane
     /// marks, or `None` for a source the selection names as a whole.
     ///
     /// [`Preview::sync_at_line`] sets it. [`Preview::sync`] and
     /// [`Preview::clear`] drop it, so a pane never marks a line that the
     /// selection after it does not name.
-    pub(crate) target_line: Option<u32>,
+    pub target_line: Option<u32>,
     /// The logical px that a page of the preview leaves free inside its rect
     /// at the left, the top, the right, and the bottom.
     ///
@@ -1848,22 +1848,22 @@ pub struct Preview {
     /// page starts between two cell edges. The paint, the pool, and the keys
     /// that page the preview all size the page from it, so they agree on its
     /// rows.
-    pub(crate) pad: [u8; 4],
+    pub pad: [u8; 4],
 }
 
 /// Where a preview lays its editor out at Preview Scale.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct ScaledPreview {
+pub struct ScaledPreview {
     /// The grid cells the preview covers.
-    pub(crate) area: Rect,
+    pub area: Rect,
     /// The scaled grid the editor is laid out in over [`Self::area`].
-    pub(crate) rows: u16,
-    pub(crate) cols: u16,
+    pub rows: u16,
+    pub cols: u16,
 }
 
 impl Preview {
     /// Allocate the scratch preview buffer and its editor.
-    pub(crate) fn new(ws: &mut Workspace, executor: Executor) -> Self {
+    pub fn new(ws: &mut Workspace, executor: Executor) -> Self {
         let (buffer, shared_buffer) = ws.buffers.new_scratch_preview();
         let editor_state =
             EditorState::new(buffer, shared_buffer, executor, ws.redraw_notify.clone());
@@ -1890,7 +1890,7 @@ impl Preview {
     /// the pane with none, so its text never paints as code of the previous
     /// source. Read errors render a placeholder so the pane always shows
     /// something.
-    pub(crate) fn sync(
+    pub fn sync(
         &mut self,
         ws: &mut Workspace,
         fs_host: &dyn FsHost,
@@ -1968,7 +1968,7 @@ impl Preview {
     }
 
     /// The source the pane shows, or `None` while it is blank.
-    pub(crate) fn source(&self) -> Option<&PreviewSource> {
+    pub fn source(&self) -> Option<&PreviewSource> {
         self.rendered_for.as_ref()
     }
 
@@ -1985,7 +1985,7 @@ impl Preview {
     }
 
     /// Blank the preview when nothing is selected. No-op when already empty.
-    pub(crate) fn clear(&mut self, ws: &mut Workspace) {
+    pub fn clear(&mut self, ws: &mut Workspace) {
         self.target_line = None;
         if self.rendered_for.is_some() {
             replace_preview_text(ws, self.editor, self.buffer, "");
@@ -1999,7 +1999,7 @@ impl Preview {
     /// A sync runs before the first frame stamps a real height, and a scroll
     /// computed from zero rows puts the line flush against the top. The next
     /// frame re-syncs against the measured pane.
-    pub(crate) const ROWS_FALLBACK: usize = 24;
+    pub const ROWS_FALLBACK: usize = 24;
 
     /// Load `source` and scroll it so 0-based `line` sits a third of the way
     /// down a pane `rows` tall, and record `line` as the pane's
@@ -2009,7 +2009,7 @@ impl Preview {
     /// third leaves the lines above the match in view as context while keeping
     /// most of the pane for what follows it. The share holds at any pane
     /// height, where a fixed offset drifts with it.
-    pub(crate) fn sync_at_line(
+    pub fn sync_at_line(
         &mut self,
         ws: &mut Workspace,
         fs_host: &dyn FsHost,
@@ -2033,7 +2033,7 @@ impl Preview {
     ///
     /// The preview's parses ran on the pool, so the next run-loop turn returns
     /// the pages their trees held to the kernel.
-    pub(crate) fn dispose(&self, ws: &mut Workspace) {
+    pub fn dispose(&self, ws: &mut Workspace) {
         ws.editors.remove(self.editor);
         ws.buffers.remove(self.buffer);
         alloc_trim::request();
@@ -2102,7 +2102,7 @@ fn read_preview(fs_host: &dyn FsHost, path: &Path) -> String {
 /// looking for one name in five hundred reaches for the picker's own filter
 /// instead. The tail line says how much was left out so the listing never
 /// silently lies about its length.
-pub(crate) const PREVIEW_DIR_LIMIT: usize = 500;
+pub const PREVIEW_DIR_LIMIT: usize = 500;
 
 /// The directory at `path` as a listing: its immediate children, directories
 /// first and each marked with a trailing slash, then the rest by name.
@@ -2530,10 +2530,7 @@ struct RankOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn p(s: &str) -> PathBuf {
-        PathBuf::from(s)
-    }
+    use crate::test_fixture::picker::{narrowing_base, p};
 
     /// Walk a cursor through a sequence of deltas, collecting where each one
     /// leaves it, so a whole traversal is one assertion.
@@ -2614,216 +2611,6 @@ mod tests {
             nav_page_step(None),
             1,
             "paging before the first render moves a single row"
-        );
-    }
-
-    #[test]
-    fn live_buffer_then_file_previews_disk_when_no_buffer() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let language_registry = h.stoat.language_registry.clone();
-        let fs = crate::host::FakeFs::new();
-        fs.insert_files(std::iter::once((
-            p("/repo/on_disk.txt"),
-            b"disk content\n".as_slice(),
-        )));
-
-        let ws = h.stoat.active_workspace_mut();
-        let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
-        picker.all_paths = vec![p("/repo/on_disk.txt")];
-        picker.refilter("");
-
-        // The selected path has no open buffer, so the unified LiveBufferThenFile
-        // policy -- the palette's buffer picker among them -- falls back to disk
-        // rather than clearing the pane.
-        picker.sync_preview(
-            ws,
-            &fs,
-            &language_registry,
-            PreviewPolicy::LiveBufferThenFile,
-        );
-
-        let shown = {
-            let buffer = ws
-                .buffers
-                .get(picker.preview.buffer)
-                .expect("preview buffer");
-            let guard = buffer.read().expect("preview buffer poisoned");
-            guard.rope().to_string()
-        };
-        assert!(
-            shown.contains("disk content"),
-            "no-buffer path falls back to the disk file, got {shown:?}"
-        );
-
-        picker.dispose(ws);
-    }
-
-    #[test]
-    fn a_gzip_file_previews_as_its_text_in_its_inner_language() {
-        let fs = crate::host::FakeFs::new();
-        fs.insert_file("/repo/a.rs.gz", crate::test_harness::gzip(b"fn a() {}\n"));
-        assert_eq!(
-            previewed(&fs, "/repo/a.rs.gz"),
-            ("fn a() {}\n".to_string(), Some("rust")),
-        );
-    }
-
-    /// The text decompresses past the cap, so only the decoder's limit keeps
-    /// the pane at the size a plain file's prefix gets.
-    #[test]
-    fn a_gzip_preview_stops_at_the_byte_cap() {
-        let text = "0123456789\n".repeat(20_000);
-        let fs = crate::host::FakeFs::new();
-        fs.insert_file(
-            "/repo/big.txt.gz",
-            crate::test_harness::gzip(text.as_bytes()),
-        );
-        assert_eq!(
-            previewed(&fs, "/repo/big.txt.gz").0,
-            text[..PREVIEW_BYTE_LIMIT]
-        );
-    }
-
-    #[test]
-    fn a_cut_gzip_stream_previews_the_text_before_the_cut() {
-        let full: String = (0..4000).map(|i| format!("line {i}\n")).collect();
-        let bytes = crate::test_harness::gzip(full.as_bytes());
-        let fs = crate::host::FakeFs::new();
-        fs.insert_file("/repo/cut.txt.gz", &bytes[..bytes.len() * 3 / 5]);
-
-        let (shown, _) = previewed(&fs, "/repo/cut.txt.gz");
-        assert!(
-            !shown.is_empty() && full.starts_with(&shown),
-            "the pane shows a leading run of the text, got {} bytes",
-            shown.len(),
-        );
-    }
-
-    #[test]
-    fn a_corrupt_gzip_stream_previews_as_unreadable() {
-        let fs = crate::host::FakeFs::new();
-        fs.insert_file("/repo/bad.gz", [0x1f, 0x8b, 0xff, 0xff, 0xff, 0xff]);
-        assert_eq!(previewed(&fs, "/repo/bad.gz").0, "<unreadable>");
-    }
-
-    /// The text a preview of `path` on `fs` shows, and the language it paints
-    /// that text in.
-    fn previewed(fs: &crate::host::FakeFs, path: &str) -> (String, Option<&'static str>) {
-        preview_of(fs, PreviewSource::File(p(path)))
-    }
-
-    /// The text a preview of `source` shows, and the language it paints that
-    /// text in.
-    fn preview_of(
-        fs: &crate::host::FakeFs,
-        source: PreviewSource,
-    ) -> (String, Option<&'static str>) {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let language_registry = h.stoat.language_registry.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let mut preview = Preview::new(ws, executor);
-        preview.sync(ws, fs, &language_registry, source);
-
-        let text = ws
-            .buffers
-            .get(preview.buffer)
-            .expect("preview buffer")
-            .read()
-            .expect("preview buffer poisoned")
-            .rope()
-            .to_string();
-        let language = ws
-            .buffers
-            .language_for(preview.buffer)
-            .map(|language| language.name);
-        preview.dispose(ws);
-        (text, language)
-    }
-
-    /// A preview's parses ran on the pool, so its dispose, which every picker's
-    /// close goes through, asks the run loop to return the pages their trees
-    /// held.
-    #[test]
-    fn a_dispose_asks_for_a_trim() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let preview = Preview::new(ws, executor);
-        alloc_trim::run_pending();
-        let before = alloc_trim::pending();
-
-        preview.dispose(ws);
-
-        assert_eq!((before, alloc_trim::pending()), (false, true));
-    }
-
-    /// A source with no language previews as plain text, even after a source
-    /// that had one. The parse reads the language, so a kept one paints the
-    /// new text as code of the old source.
-    #[test]
-    fn a_source_with_no_language_drops_the_language_before_it() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let language_registry = h.stoat.language_registry.clone();
-        let fs = crate::host::FakeFs::new();
-        fs.insert_files([("/repo/a.rs", "fn a() {}\n"), ("/repo/b.txt", "plain\n")]);
-
-        let ws = h.stoat.active_workspace_mut();
-        let mut preview = Preview::new(ws, executor);
-        let mut language_after = |path: &str| {
-            preview.sync(ws, &fs, &language_registry, PreviewSource::File(p(path)));
-            ws.buffers
-                .language_for(preview.buffer)
-                .map(|language| language.name)
-        };
-
-        assert_eq!(
-            [language_after("/repo/a.rs"), language_after("/repo/b.txt")],
-            [Some("rust"), None],
-        );
-    }
-
-    /// A sync to a line records the line as the pane's target. A plain sync of
-    /// the same source drops it, and so does a clear, so the pane marks no line
-    /// that the selection after it does not name.
-    #[test]
-    fn sync_at_line_records_its_line_and_sync_forgets_it() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let language_registry = h.stoat.language_registry.clone();
-        let fs = crate::host::FakeFs::new();
-        fs.insert_files([("/repo/a.txt", "one\ntwo\nthree\nfour\n")]);
-
-        let ws = h.stoat.active_workspace_mut();
-        let mut preview = Preview::new(ws, executor);
-        let source = || PreviewSource::File(p("/repo/a.txt"));
-        let mut targets = Vec::new();
-
-        preview.sync_at_line(ws, &fs, &language_registry, source(), 2, 24);
-        targets.push(preview.target_line);
-        preview.sync(ws, &fs, &language_registry, source());
-        targets.push(preview.target_line);
-        preview.sync_at_line(ws, &fs, &language_registry, source(), 3, 24);
-        targets.push(preview.target_line);
-        preview.clear(ws);
-        targets.push(preview.target_line);
-
-        assert_eq!(targets, [Some(2), None, Some(3), None]);
-    }
-
-    /// A picker composes markdown with no file behind it, so the language
-    /// comes from the source rather than from a path.
-    #[test]
-    fn a_markdown_source_paints_with_the_markdown_grammar() {
-        let text = "# Tour\n\nFrom the **entry** to the exit.\n";
-        assert_eq!(
-            preview_of(
-                &crate::host::FakeFs::new(),
-                PreviewSource::Markdown(text.into())
-            ),
-            (text.to_owned(), Some("markdown")),
         );
     }
 
@@ -3185,20 +2972,6 @@ mod tests {
         );
     }
 
-    /// A candidate set with enough shared substructure that most queries keep
-    /// some rows and drop others, which is where a wrong subset shows up.
-    fn narrowing_base() -> Vec<PathBuf> {
-        let mut base: Vec<PathBuf> = Vec::new();
-        for dir in ["src", "srv", "Src", "tests", "docs/deep"] {
-            for stem in ["main", "Main", "lib", "loader", "mod", "read_me"] {
-                for ext in ["rs", "md"] {
-                    base.push(p(&format!("/repo/{dir}/{stem}.{ext}")));
-                }
-            }
-        }
-        base
-    }
-
     fn list_over(base: &[PathBuf]) -> PickList {
         PickList {
             base: base.to_vec(),
@@ -3477,217 +3250,6 @@ mod tests {
     }
 
     #[test]
-    fn a_grown_path_set_keeps_the_display_cache() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
-
-        picker.all_paths = vec![p("/repo/one.rs"), p("/repo/two.rs")];
-        picker.refilter("r");
-        let built = picker
-            .picklist
-            .display
-            .as_ref()
-            .expect("a cache")
-            .generation;
-
-        picker.all_paths.push(p("/repo/three.rs"));
-        // A walk batch leaves the results stale and everything else intact.
-        picker.filter_valid = false;
-        picker.refilter("r");
-
-        let cache = picker.picklist.display.as_ref().expect("a cache");
-        assert_eq!(
-            cache.generation, built,
-            "the batch extended the rows rather than rebuilding them"
-        );
-        assert_eq!(cache.rows.len(), 3, "and the arriving path has a row");
-    }
-
-    /// A capped scope hands over the same list on every keystroke, so what it
-    /// costs turns on whether the picker can tell. Rebuilding re-derives and
-    /// re-sorts a row per path and forgets what the shorter query matched.
-    #[test]
-    fn a_base_handed_over_again_keeps_the_display_cache() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
-
-        let base = vec![p("/repo/one.rs"), p("/repo/two.rs")];
-        let id = BaseId {
-            identity: 7,
-            len: base.len(),
-        };
-        picker.refilter_with_base("o", &base, id);
-        let built = picker
-            .picklist
-            .display
-            .as_ref()
-            .expect("a cache")
-            .generation;
-
-        picker.refilter_with_base("on", &base, id);
-        assert_eq!(
-            picker
-                .picklist
-                .display
-                .as_ref()
-                .expect("a cache")
-                .generation,
-            built,
-            "the same base is the same base, whatever the query did"
-        );
-
-        // The set grew, which is what a streaming named scope does between
-        // keystrokes. Its rows still describe what they described. A walk batch
-        // is what stales the results without touching anything else, and is why
-        // the unchanged query still reaches the base below.
-        let grown = vec![p("/repo/one.rs"), p("/repo/two.rs"), p("/repo/on_top.rs")];
-        picker.filter_valid = false;
-        picker.refilter_with_base(
-            "on",
-            &grown,
-            BaseId {
-                identity: 7,
-                len: grown.len(),
-            },
-        );
-        let cache = picker.picklist.display.as_ref().expect("a cache");
-        assert_eq!(
-            cache.generation, built,
-            "growing extended the rows rather than rebuilding them"
-        );
-        assert_eq!(cache.rows.len(), 3, "and the arriving path has a row");
-
-        // A different list under the same length, which is the case an identity
-        // exists to catch.
-        picker.filter_valid = false;
-        picker.refilter_with_base(
-            "on",
-            &grown,
-            BaseId {
-                identity: 8,
-                len: grown.len(),
-            },
-        );
-        assert_ne!(
-            picker
-                .picklist
-                .display
-                .as_ref()
-                .expect("a cache")
-                .generation,
-            built,
-            "a base that is not the one held has to be rebuilt"
-        );
-    }
-
-    /// A picker over two walked paths, refiltered and then flipped to a scope's
-    /// base of one path, as a Shift-Tab away from All leaves it.
-    ///
-    /// Returns the rows the walk derived before the flip.
-    fn flipped_to_a_scope(picker: &mut PathPicker) -> Arc<Vec<Arc<str>>> {
-        picker.all_paths = vec![p("/repo/one.rs"), p("/repo/two.rs")];
-        picker.refilter("r");
-        let walked = Arc::clone(&picker.picklist.display.as_ref().expect("a cache").rows);
-
-        picker.invalidate();
-        let scoped = [p("/repo/scoped.rs")];
-        picker.refilter_with_base(
-            "r",
-            &scoped,
-            BaseId {
-                identity: 3,
-                len: 1,
-            },
-        );
-        walked
-    }
-
-    #[test]
-    fn returning_from_a_scope_base_keeps_the_walk_rows() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
-        let walked = flipped_to_a_scope(&mut picker);
-
-        picker.invalidate();
-        picker.refilter("r");
-
-        let returned = &picker.picklist.display.as_ref().expect("a cache").rows;
-        assert!(
-            Arc::ptr_eq(&walked, returned),
-            "the return takes back the walk's rows rather than deriving them again"
-        );
-    }
-
-    #[test]
-    fn a_rerooted_walk_derives_its_rows_afresh() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let mut picker = PathPicker::new(ws, executor.clone(), p("/repo"), None);
-        flipped_to_a_scope(&mut picker);
-
-        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        picker.reset_walk(rx, executor.spawn(async {}));
-        picker.all_paths = vec![p("/repo/three.rs"), p("/repo/four.rs")];
-        picker.refilter("r");
-
-        let rows: Vec<&str> = picker
-            .picklist
-            .display
-            .as_ref()
-            .expect("a cache")
-            .rows
-            .iter()
-            .map(|row| &**row)
-            .collect();
-        assert_eq!(
-            rows,
-            ["three.rs", "four.rs"],
-            "a re-rooted walk is a different list, so the held rows do not apply"
-        );
-    }
-
-    #[test]
-    fn lists_nothing_waits_for_the_walk_and_the_scan() {
-        let mut h = crate::Stoat::test();
-        let executor = h.stoat.executor.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let mut picker = PathPicker::new(ws, executor.clone(), p("/repo"), None);
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        picker.reset_walk(rx, executor.spawn(async {}));
-
-        tx.send(vec![p("/repo/one.rs")]).expect("walk open");
-        picker.pump_walk();
-        picker.refilter("zzz");
-        let streaming = picker.lists_nothing();
-
-        drop(tx);
-        picker.pump_walk();
-        let walked = picker.lists_nothing();
-
-        picker.begin_scan("zzzz").expect("a fuzzy query scans");
-        let scanning = picker.lists_nothing();
-
-        picker.refilter("one");
-        let matched = picker.lists_nothing();
-
-        picker.invalidate();
-        let stale = picker.lists_nothing();
-
-        assert_eq!(
-            [streaming, walked, scanning, matched, stale],
-            [false, true, false, false, false],
-            "only a finished walk whose rows answer the query with no match lists nothing",
-        );
-    }
-
-    #[test]
     fn a_derived_display_matches_the_rebuild() {
         let base = narrowing_base();
         let mut list = list_over(&base);
@@ -3803,322 +3365,6 @@ mod tests {
         assert!(
             indices.len() > 3,
             "and the pattern's own matches follow them"
-        );
-    }
-
-    fn walked_picker(h: &mut crate::test_harness::TestHarness) -> PathPicker {
-        let executor = h.stoat.executor.clone();
-        let ws = h.stoat.active_workspace_mut();
-        let mut picker = PathPicker::new(ws, executor, p("/repo"), None);
-        picker.all_paths = narrowing_base();
-        picker
-    }
-
-    fn answered_query(picker: &PathPicker) -> Option<&str> {
-        picker
-            .picklist
-            .last_filter
-            .as_ref()
-            .map(|(query, _)| query.as_str())
-    }
-
-    #[test]
-    fn a_burst_of_queries_lands_only_the_last() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-
-        let scans: Vec<_> = ["m", "ma", "mai"]
-            .into_iter()
-            .map(|query| picker.begin_scan(query).expect("each query needs a scan"))
-            .collect();
-
-        let sink = picker.scan_sink();
-        for (generation, scan) in scans {
-            // The queries the burst outran gave up rather than finishing, so
-            // only the last of them has anything to report.
-            if let Some(outcome) = scan.run() {
-                sink.send((generation, outcome))
-                    .expect("the picker is listening");
-            }
-        }
-
-        assert!(picker.pump_scan(), "a result landed");
-        assert_eq!(
-            answered_query(&picker),
-            Some("mai"),
-            "the rows answer the last query typed, not one it outran"
-        );
-    }
-
-    #[test]
-    fn a_scan_finishing_after_its_query_moved_on_is_dropped() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-
-        // Finished before the next query supersedes it, which is the race the
-        // generation guard is for. A scan still scoring when that happens gives
-        // up instead and never reports at all.
-        let (slow, first) = picker.begin_scan("m").expect("a scan");
-        let late = first.run().expect("the query it answers is still current");
-
-        let (quick, second) = picker.begin_scan("ma").expect("a scan");
-
-        let sink = picker.scan_sink();
-        sink.send((quick, second.run().expect("a current scan reports")))
-            .expect("listening");
-        assert!(picker.pump_scan());
-        assert_eq!(answered_query(&picker), Some("ma"));
-
-        // The earlier scan reports back late, having taken longer over a query
-        // the user has since typed past.
-        sink.send((slow, late)).expect("listening");
-        assert!(
-            !picker.pump_scan(),
-            "the late result changes nothing rather than reverting the list"
-        );
-        assert_eq!(answered_query(&picker), Some("ma"));
-    }
-
-    #[test]
-    fn a_walk_batch_leaves_the_same_querys_scan_running() {
-        type Start = fn(&mut PathPicker) -> Option<(u64, Scan)>;
-
-        let mut h = crate::Stoat::test();
-        let starts: [(&str, Start); 2] = [
-            ("the walk", |picker| picker.begin_scan("m")),
-            ("a caller's base", |picker| {
-                let base = picker.all_paths.clone();
-                let id = BaseId {
-                    identity: 4,
-                    len: base.len(),
-                };
-                picker.begin_scan_with_base("m", &base, id)
-            }),
-        ];
-
-        for (source, start) in starts {
-            let mut picker = walked_picker(&mut h);
-            let (generation, kept) = start(&mut picker).expect("a scan");
-
-            // What `pump_walk` does with a batch.
-            picker.all_paths.push(p("/repo/src/more_main.rs"));
-            picker.filter_valid = false;
-            assert!(
-                start(&mut picker).is_none(),
-                "{source}: the batch waits for the scan out"
-            );
-
-            let finished = kept.run().expect("the kept scan runs to the end");
-            assert!(
-                lands(&mut picker, (generation, finished)),
-                "{source}: the kept scan lands"
-            );
-            let landed = picker.picklist.filtered.len();
-
-            let (_, next) = start(&mut picker).expect("the batch still needs a scan");
-            assert_eq!(
-                next.run().expect("a current scan reports").scored,
-                landed + 1,
-                "{source}: the next scan scores the landed rows and the arrival",
-            );
-        }
-    }
-
-    /// A scan for `query` that finished on its worker and has not reported yet.
-    fn finished_scan(picker: &mut PathPicker, query: &str) -> (u64, ScanOutcome) {
-        let (generation, scan) = picker.begin_scan(query).expect("a scan");
-        (
-            generation,
-            scan.run().expect("the query it answers is current"),
-        )
-    }
-
-    /// Report a finished scan back to `picker`, and say whether it landed.
-    fn lands(picker: &mut PathPicker, finished: (u64, ScanOutcome)) -> bool {
-        picker.scan_sink().send(finished).expect("listening");
-        picker.pump_scan()
-    }
-
-    #[test]
-    fn an_erased_query_retires_the_scan_it_started() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-        let late = finished_scan(&mut picker, "m");
-
-        assert!(
-            picker.begin_scan("").is_none(),
-            "an empty query lists inline"
-        );
-        assert!(
-            !lands(&mut picker, late),
-            "the erased query's rows stay out"
-        );
-        assert_eq!(
-            picker.picklist.filtered.len(),
-            narrowing_base().len(),
-            "the empty query lists every row",
-        );
-    }
-
-    #[test]
-    fn a_scope_base_retires_the_walks_scan() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-        let late = finished_scan(&mut picker, "m");
-
-        let base = [p("/repo/src/main.rs"), p("/repo/lib.rs")];
-        picker.invalidate();
-        picker.refilter_with_base(
-            "m",
-            &base,
-            BaseId {
-                identity: 3,
-                len: 2,
-            },
-        );
-
-        assert!(!lands(&mut picker, late), "the walk's rows stay out");
-        let rows: Vec<Option<&PathBuf>> = picker
-            .picklist
-            .filtered
-            .iter()
-            .map(|&i| picker.picklist.base.get(i))
-            .collect();
-        assert_eq!(rows, [Some(&base[0])], "every row indexes the scope's base");
-    }
-
-    #[test]
-    fn a_rerooted_walk_retires_its_scan() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-        let late = finished_scan(&mut picker, "m");
-
-        picker.all_paths.clear();
-        picker.invalidate();
-
-        assert!(!lands(&mut picker, late), "the old root's rows stay out");
-        assert_eq!(
-            picker.picklist.filtered,
-            Vec::<usize>::new(),
-            "the emptied base lists no rows",
-        );
-    }
-
-    #[test]
-    fn an_inline_answer_retires_the_scan_still_out() {
-        type Answer = fn(&mut PathPicker, &[PathBuf], BaseId);
-
-        let mut h = crate::Stoat::test();
-        let base = narrowing_base();
-        let id = BaseId {
-            identity: 5,
-            len: base.len(),
-        };
-        let answers: [(&str, Answer); 3] = [
-            ("an erased query over a base", |picker, base, id| {
-                assert!(picker.begin_scan_with_base("", base, id).is_none());
-            }),
-            ("a walk refilter", |picker, _, _| picker.refilter("ma")),
-            ("a base refilter", |picker, base, id| {
-                picker.refilter_with_base("ma", base, id);
-            }),
-        ];
-
-        for (answer, run) in answers {
-            let mut picker = walked_picker(&mut h);
-            let late = finished_scan(&mut picker, "m");
-            run(&mut picker, &base, id);
-            assert!(!lands(&mut picker, late), "{answer} retires the scan");
-        }
-    }
-
-    /// Deferring the matching over a caller's base has to reach the same rows
-    /// as doing it inline, or a scope that starts scanning starts answering
-    /// differently.
-    #[test]
-    fn a_deferred_base_scan_lands_where_an_inline_one_does() {
-        let mut h = crate::Stoat::test();
-        let base = narrowing_base();
-        let id = BaseId {
-            identity: 7,
-            len: base.len(),
-        };
-
-        let inline = {
-            let mut picker = walked_picker(&mut h);
-            picker.refilter_with_base("main", &base, id);
-            picker.picklist.filtered.clone()
-        };
-
-        let mut picker = walked_picker(&mut h);
-        let (generation, scan) = picker
-            .begin_scan_with_base("main", &base, id)
-            .expect("a scan");
-        let sink = picker.scan_sink();
-        sink.send((generation, scan.run().expect("a current scan reports")))
-            .expect("listening");
-        assert!(picker.pump_scan(), "the result landed");
-
-        assert_eq!(picker.picklist.filtered, inline);
-        assert!(!inline.is_empty(), "and the query matched something");
-    }
-
-    /// Settling a base-fed picker catches up against the base it was filtering.
-    ///
-    /// The walk holds a different set, so settling against that would answer a
-    /// question the picker was never asked. The two are deliberately disjoint
-    /// here, which is what makes the wrong one visible.
-    #[test]
-    fn settling_a_base_fed_picker_uses_that_base_not_the_walk() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-
-        let base = vec![p("/repo/scoped/keeper.rs"), p("/repo/scoped/other.rs")];
-        let id = BaseId {
-            identity: 11,
-            len: base.len(),
-        };
-        let (_, _scan) = picker
-            .begin_scan_with_base("keep", &base, id)
-            .expect("a scan");
-
-        // The typed query moved on before the scan could land.
-        picker.settle_scan_with_base("keeper", &base, id);
-
-        let rows: Vec<&PathBuf> = picker
-            .picklist
-            .filtered
-            .iter()
-            .map(|&i| &picker.picklist.base[i])
-            .collect();
-        assert_eq!(
-            rows,
-            vec![&p("/repo/scoped/keeper.rs")],
-            "the row comes from the caller's base, which the walk does not hold",
-        );
-    }
-
-    #[test]
-    fn settling_takes_the_rows_the_typed_query_wants() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-
-        // A scan is out for a query the user has already typed past.
-        let (orphaned, scan) = picker.begin_scan("m").expect("a scan");
-
-        picker.settle_scan("mai");
-        assert_eq!(
-            answered_query(&picker),
-            Some("mai"),
-            "settling answers what is typed rather than waiting on what is out"
-        );
-
-        let sink = picker.scan_sink();
-        sink.send((orphaned, scan.run().expect("settling does not cancel")))
-            .expect("listening");
-        assert!(
-            !picker.pump_scan(),
-            "and the scan it overtook can no longer land"
         );
     }
 
@@ -4389,32 +3635,6 @@ mod tests {
                 .map(|m| m.matched_indices.clone())
                 .collect::<Vec<_>>(),
             "and highlights the same offsets on them",
-        );
-    }
-
-    /// A scan the next keystroke supersedes gives up where it stands.
-    ///
-    /// The generation guard already drops such a result on arrival, which
-    /// spares the paint but not the scoring. Over a large repository a burst is
-    /// one full scan per keystroke, all but the last for nobody.
-    #[test]
-    fn a_superseded_scan_gives_up_rather_than_finishing() {
-        let mut h = crate::Stoat::test();
-        let mut picker = walked_picker(&mut h);
-
-        let (_, outrun) = picker.begin_scan("m").expect("a scan");
-        let rows = picker.picklist.filtered.clone();
-
-        // Starting the next query is what tells the one before it to stop.
-        picker.begin_scan("ma").expect("a scan");
-
-        assert!(
-            outrun.run().is_none(),
-            "the outrun scan reports nothing rather than a ranking",
-        );
-        assert_eq!(
-            picker.picklist.filtered, rows,
-            "and the rows on display stay as they were",
         );
     }
 }

@@ -1,0 +1,15 @@
+mod action_handlers_file_finder;
+mod action_handlers_palette;
+mod action_handlers_picker;
+mod code_search;
+mod command_palette;
+mod file_finder;
+mod goto_word;
+mod help;
+mod jumplist_picker;
+mod pane_finder;
+mod picker;
+mod render_command_palette;
+mod render_file_finder;
+mod render_picker;
+mod symbol_finder;

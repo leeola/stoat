@@ -10,8 +10,8 @@ use crate::location_picker::{self, ParsedLocation};
 
 /// The output of a `cargo test` run of one binary with three tests, one of
 /// which passes, one fails, and one is ignored.
-#[cfg(test)]
-pub(crate) const ONE_FAILURE: &str = concat!(
+#[cfg(any(test, feature = "test-support"))]
+pub const ONE_FAILURE: &str = concat!(
     "running 3 tests\n",
     "test render::chrome::tests::zoomed_clamps ... ok\n",
     "test render::chrome::tests::zoomed_negative_steps ... FAILED\n",

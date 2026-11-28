@@ -471,7 +471,7 @@ pub(super) fn spawn_modified_query(
 /// workspace's root from the on-disk registry, deduped by path. Empty roots (an
 /// unrooted scratch workspace) are skipped so the walk never falls back to the
 /// process working directory.
-pub(super) fn collect_workspace_roots(stoat: &Stoat) -> Vec<PathBuf> {
+pub fn collect_workspace_roots(stoat: &Stoat) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut push = |root: PathBuf, roots: &mut Vec<PathBuf>| {
@@ -808,15 +808,7 @@ pub(crate) fn close_file_finder(stoat: &mut Stoat) {
 #[cfg(test)]
 mod tests {
     use super::cap_batch;
-    use crate::{
-        action_handlers::workspace,
-        app::Stoat,
-        workspace::{
-            registry::{RegistryEntry, WorkspaceMeta},
-            WorkspaceUid,
-        },
-    };
-    use std::{ops::ControlFlow, path::PathBuf, time::UNIX_EPOCH};
+    use std::{ops::ControlFlow, path::PathBuf};
 
     #[test]
     fn cap_batch_stops_at_the_cap() {
@@ -838,34 +830,6 @@ mod tests {
                     ControlFlow::Break(()),
                 ],
             ),
-        );
-    }
-
-    /// A bare launch at `/home` enters a saved session through the picker, and
-    /// the cross-workspace walk then covers the session's root alone.
-    #[test]
-    fn the_all_workspaces_walk_skips_a_launch_workspace_a_session_replaced() {
-        let mut harness = Stoat::test();
-        harness.stoat.active_workspace_mut().git_root = PathBuf::from("/home");
-        let session = RegistryEntry {
-            meta: WorkspaceMeta {
-                uid: WorkspaceUid(424242),
-                name: "proj".to_string(),
-                git_root: PathBuf::from("/proj"),
-                buffer_count: 1,
-                remote_host: None,
-                parent: None,
-            },
-            state_path: PathBuf::from("/state/hash/1.ron"),
-            mtime: UNIX_EPOCH,
-        };
-
-        workspace::open_workspace_picker_over(&mut harness.stoat, vec![session]);
-        workspace::workspace_picker_select(&mut harness.stoat);
-
-        assert_eq!(
-            super::collect_workspace_roots(&harness.stoat),
-            [PathBuf::from("/proj")]
         );
     }
 }

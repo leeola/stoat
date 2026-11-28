@@ -26,13 +26,13 @@ pub struct WalkthroughPicker {
 }
 
 /// One stored walkthrough as the picker lists it.
-pub(crate) struct WalkthroughRow {
-    pub(crate) slug: String,
-    pub(crate) title: String,
-    pub(crate) stops: usize,
+pub struct WalkthroughRow {
+    pub slug: String,
+    pub title: String,
+    pub stops: usize,
     /// The markdown the preview pane shows for this tour. It holds the title,
     /// the description, and every stop in order.
-    pub(crate) preview: Arc<str>,
+    pub preview: Arc<str>,
 }
 
 impl WalkthroughPicker {
@@ -59,7 +59,7 @@ impl WalkthroughPicker {
         Self { picker, playing }
     }
 
-    pub(crate) fn entries(&self) -> &[WalkthroughRow] {
+    pub fn entries(&self) -> &[WalkthroughRow] {
         self.picker.entries()
     }
 
@@ -74,7 +74,7 @@ impl WalkthroughPicker {
 
     /// The slug of the tour under the selection, or [`None`] when the filter
     /// matched nothing.
-    pub(crate) fn selected_slug(&self) -> Option<&str> {
+    pub fn selected_slug(&self) -> Option<&str> {
         self.picker
             .selected_entry()
             .map(|entry| entry.slug.as_str())

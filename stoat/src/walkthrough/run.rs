@@ -87,7 +87,7 @@ impl WalkthroughRun {
     /// `run` distinguishes this run's mark ids from an earlier run's, so a
     /// tour opened while another's strokes are still settling does not restart
     /// them. See [`Self::id_base`].
-    pub(crate) fn new(walkthrough: Walkthrough, run: u32) -> Option<Self> {
+    pub fn new(walkthrough: Walkthrough, run: u32) -> Option<Self> {
         (!walkthrough.stops.is_empty()).then_some(Self {
             walkthrough,
             stop_idx: 0,

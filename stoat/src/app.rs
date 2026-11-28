@@ -1155,7 +1155,7 @@ pub struct Stoat {
     ///
     /// A start that shows its Cmd as the Run Block puts the palette back, and
     /// the submit closes a palette that is still held when the start ends.
-    pub(crate) palette_held: Option<CommandPalette>,
+    pub palette_held: Option<CommandPalette>,
     pub help: Option<Help>,
     pub file_finder: Option<FileFinder>,
     /// The workspace file list the last finder close left behind, so reopening
@@ -1166,14 +1166,14 @@ pub struct Stoat {
     /// an unchanged tree. Open moves the list out and close moves it back, so
     /// the seed costs nothing to hand over. `None` whenever no finder has closed
     /// yet, or the list was seeded into one that is open right now.
-    pub(crate) finder_path_cache: Option<FinderPathCache>,
+    pub finder_path_cache: Option<FinderPathCache>,
     /// Counts the changes that would make a cached workspace file list wrong.
     ///
     /// Bumped by [`debounce::drain_fs_watch_events`] for anything that moves the set
     /// of paths a walk would yield, meaning a create, a delete, a rename, or a
     /// `.gitignore` write under the root. Plain content edits leave it alone,
     /// since they change what a file holds and not whether it is listed.
-    pub(crate) finder_path_epoch: u64,
+    pub finder_path_epoch: u64,
     /// Open document-symbol finder modal, or `None`. Fed by
     /// [`action_handlers::lsp::pump_lsp_symbol_picker`] and refiltered on the
     /// render path.
@@ -1188,7 +1188,7 @@ pub struct Stoat {
     /// Whether a `Ctrl-Enter` submit of the palette is in dispatch, so the Cmd
     /// that it starts goes to the Job Tray, as [`crate::jobs::claim_for_jobs`]
     /// claims it.
-    pub(crate) job_submit: bool,
+    pub job_submit: bool,
     /// The Commit Preview, or `None` while it is closed.
     pub(crate) commit_preview: Option<CommitPreview>,
     /// The confirm that asks before a blame checkout stashes the working
@@ -1210,7 +1210,7 @@ pub struct Stoat {
     /// The modal that lists every view the workspace holds.
     /// [`stoat_action::OpenPaneFinder`] opens it, and a pick or a cancel
     /// closes it.
-    pub(crate) pane_finder: Option<crate::pane_finder::PaneFinder>,
+    pub pane_finder: Option<crate::pane_finder::PaneFinder>,
     /// Active diagnostics picker modal (`space l d`). `Some` while
     /// the modal is open; cleared on Esc, on selection (after
     /// jumping the focused editor's cursor), and on Ctrl-C.
@@ -1620,7 +1620,7 @@ pub struct Stoat {
     /// parked Run pane wakes nothing. A running Job of the active workspace is
     /// on show, because the Job Tray shows its time. Replacing it cancels the
     /// prior timer.
-    pub(crate) cmd_tick: Option<stoat_scheduler::Task<()>>,
+    pub cmd_tick: Option<stoat_scheduler::Task<()>>,
     /// When [`Self::cmd_tick`] fires, on the scheduler clock.
     cmd_tick_due: Option<std::time::Instant>,
     /// When a modified wheel notch last ran a keymap binding, on the
@@ -1688,7 +1688,7 @@ pub struct Stoat {
     /// after `GotoWord` is dispatched until the user types a unique
     /// label or types a non-matching prefix. Renderer overlays the
     /// label strings on their target positions while this is set.
-    pub(crate) pending_goto_word: Option<std::collections::BTreeMap<String, (usize, usize)>>,
+    pub pending_goto_word: Option<std::collections::BTreeMap<String, (usize, usize)>>,
     /// Characters typed so far to disambiguate the active goto-word
     /// label. Always paired with [`Self::pending_goto_word`]: when
     /// that field is `None` this is empty.
@@ -2211,7 +2211,7 @@ pub struct Stoat {
     ///
     /// A config reload clears it, because the reloaded config may wrap other
     /// tools under the same names.
-    pub(crate) cli_specs: std::collections::HashMap<String, crate::user_command::run::CliSpecState>,
+    pub cli_specs: std::collections::HashMap<String, crate::user_command::run::CliSpecState>,
     /// Landing slot for a finished `--continue` session restore, drained by
     /// [`Self::install_pending_workspace_restore`] in [`Self::drive_background`].
     /// Shared rather than returned because the restore runs detached on

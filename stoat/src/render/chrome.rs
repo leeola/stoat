@@ -140,9 +140,9 @@ pub(crate) struct PlateColors {
 /// cells and never ends inside them. The 24 px key line follows the Island's
 /// bottom edge, and the plate ends where the key line does.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct IslandFit {
+pub struct IslandFit {
     /// The cell rows of the Island.
-    pub(crate) rows: u16,
+    pub rows: u16,
     /// The Island's bottom edge under its last row.
     pub(crate) bottom: Edge,
     /// The logical px that the key line draws down of the row under the

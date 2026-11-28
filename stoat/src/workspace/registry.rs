@@ -22,7 +22,7 @@ use std::{
 /// concurrent instance would see the other's open workspaces as inactive. Stoat
 /// assumes one instance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct WorkspaceMeta {
+pub struct WorkspaceMeta {
     pub uid: WorkspaceUid,
     pub name: String,
     pub git_root: PathBuf,
@@ -44,7 +44,7 @@ pub(crate) struct WorkspaceMeta {
 ///
 /// The listing is consumed by the workspace picker and cross-workspace search.
 #[derive(Clone, Debug)]
-pub(crate) struct RegistryEntry {
+pub struct RegistryEntry {
     pub meta: WorkspaceMeta,
     pub state_path: PathBuf,
     pub mtime: SystemTime,

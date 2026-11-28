@@ -23,7 +23,7 @@ use std::{
 /// [`PARSE_CACHE_CAP`] entries by least-recently-used, since the whole point is
 /// to hold a workspace's worth of parses without holding a workspace's worth of
 /// memory forever.
-pub(crate) struct AstParseCache {
+pub struct AstParseCache {
     entries: HashMap<(PathBuf, [u8; 32]), Entry>,
     counter: u64,
     cap: usize,
@@ -39,7 +39,7 @@ struct Entry {
 ///
 /// A workspace's target-language files usually fit, and a scan that overruns it
 /// degrades to re-parsing rather than to anything worse.
-pub(crate) const PARSE_CACHE_CAP: usize = 256;
+pub const PARSE_CACHE_CAP: usize = 256;
 
 /// Caches the AST scan spreads the workspace over.
 ///
@@ -69,7 +69,7 @@ pub(crate) fn parse_cache_shard(path: &Path) -> usize {
 }
 
 impl AstParseCache {
-    pub(crate) fn new(cap: usize) -> Self {
+    pub fn new(cap: usize) -> Self {
         assert!(cap > 0, "AstParseCache capacity must be positive");
         Self {
             entries: HashMap::new(),
@@ -144,10 +144,10 @@ impl AstParseCache {
 /// them against a buffer's language. Wraps the grammar in an [`Arc`] so cloning
 /// the adapter (which ast-grep does per pattern build and parse) is cheap.
 #[derive(Clone)]
-pub(crate) struct AstLang(Arc<stoat_language::Language>);
+pub struct AstLang(Arc<stoat_language::Language>);
 
 impl AstLang {
-    pub(crate) fn new(language: Arc<stoat_language::Language>) -> Self {
+    pub fn new(language: Arc<stoat_language::Language>) -> Self {
         Self(language)
     }
 }
@@ -182,7 +182,7 @@ impl LanguageExt for AstLang {
 ///
 /// `cache` supplies the parse, so a repeated scan of unchanged text costs only
 /// the match.
-pub(crate) fn ast_scan_file(
+pub fn ast_scan_file(
     text: &str,
     lang: &AstLang,
     pattern: &Pattern,

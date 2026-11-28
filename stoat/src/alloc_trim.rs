@@ -30,7 +30,7 @@ pub fn request() {
 ///
 /// A trim walks every arena and costs milliseconds on a large heap. A call with
 /// no request costs one flag read.
-pub(crate) fn run_pending() -> bool {
+pub fn run_pending() -> bool {
     let pending = PENDING.replace(false);
     if pending {
         trim();

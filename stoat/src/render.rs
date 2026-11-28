@@ -1141,7 +1141,7 @@ pub(crate) fn themed_fg(theme: &crate::theme::Theme) -> Color {
 /// The ground is `ui.surface.ground`. A theme that sets only
 /// `ui.surface.chrome` grounds the window on the chrome, so one color serves
 /// as both its ground and the ink of its chips.
-pub(crate) fn ground_surface(theme: &crate::theme::Theme) -> Option<Color> {
+pub fn ground_surface(theme: &crate::theme::Theme) -> Option<Color> {
     [
         crate::theme::scope::UI_SURFACE_GROUND,
         crate::theme::scope::UI_SURFACE_CHROME,

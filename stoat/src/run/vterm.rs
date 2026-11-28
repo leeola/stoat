@@ -718,7 +718,7 @@ pub struct Cmd {
     pub(crate) ended: Option<Instant>,
     /// How many runs started, so a notification of an earlier run reads
     /// apart from the current one.
-    pub(crate) run_count: u32,
+    pub run_count: u32,
     /// The whole seconds the running process has run, as the last tick wrote
     /// them.
     ///
@@ -742,10 +742,10 @@ pub struct Cmd {
     pub raw_view: bool,
     /// The Source Tag of a config command's Cmd, as its label and its scope,
     /// or `None` for a typed line.
-    pub(crate) source: Option<(&'static str, &'static str)>,
+    pub source: Option<(&'static str, &'static str)>,
     /// The text that `bash -c` runs when it is not [`Self::command`], such as
     /// the shell line of a config command whose typed line is its name.
-    pub(crate) shell: Option<String>,
+    pub shell: Option<String>,
     /// The planned steps of a config command, in order, or none for a typed
     /// line, which runs as itself.
     pub(crate) steps: Vec<PlannedStep>,
@@ -909,7 +909,7 @@ impl Cmd {
     ///
     /// A Cmd with [`Self::finished_locations`] shows its matches unless
     /// [`Self::raw_view`] is on, as [`location_rows`] lays them out.
-    pub(crate) fn report_rows(&self) -> Option<Vec<BodyRow>> {
+    pub fn report_rows(&self) -> Option<Vec<BodyRow>> {
         if self.in_jobs {
             return Some(vec![BodyRow {
                 spans: vec![(
@@ -963,7 +963,7 @@ impl Cmd {
 
 /// One row that a Run Block draws as spans of text, such as a row of its
 /// report or the hint under the newest block.
-pub(crate) struct BodyRow {
+pub struct BodyRow {
     /// The row's text in order, each span in the color of its tone.
     pub(crate) spans: Vec<(String, Tone)>,
 }

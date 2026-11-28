@@ -625,8 +625,8 @@ pub const RG_HELP: &str = concat!(
 );
 
 /// The help of cargo, in clap's short shape with a commands section.
-#[cfg(test)]
-pub(crate) const CARGO_HELP: &str = concat!(
+#[cfg(any(test, feature = "test-support"))]
+pub const CARGO_HELP: &str = concat!(
     "Rust's package manager\n",
     "\n",
     "Usage: cargo [OPTIONS] [COMMAND]\n",

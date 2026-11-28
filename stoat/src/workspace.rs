@@ -1,7 +1,7 @@
 pub mod diff;
 mod name;
 pub(crate) mod persist;
-pub(crate) mod registry;
+pub mod registry;
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::diff_map::DiffMap;
@@ -215,7 +215,7 @@ pub struct Workspace {
     /// is never recorded (a dedicated picker, not a sticky mode). Resolved back
     /// to a scope at open time and validated against the current config, so a
     /// name whose scope has since been removed falls back to the default.
-    pub(crate) last_finder_scope: Option<String>,
+    pub last_finder_scope: Option<String>,
     /// The remote host this workspace's window was handed to and did not close
     /// cleanly, or `None` when the window is local. Persisted, so reopening the
     /// workspace reconnects to where it left off.

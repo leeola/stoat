@@ -935,7 +935,7 @@ impl ActiveModal {
 /// user is typing into. A modal owning a scratch editor is disposed rather
 /// than dropped, or its input stays in the workspace for the rest of the
 /// session.
-pub(crate) fn close_topmost_modal(stoat: &mut Stoat) -> bool {
+pub fn close_topmost_modal(stoat: &mut Stoat) -> bool {
     let Some(modal) = active_modal(stoat) else {
         return false;
     };

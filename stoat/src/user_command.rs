@@ -13,7 +13,7 @@ use stoat_config::{
 
 pub(crate) mod context;
 pub(crate) mod pick;
-pub(crate) mod run;
+pub mod run;
 
 /// The user commands that the config's `command` items declare.
 ///

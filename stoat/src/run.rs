@@ -1,4 +1,4 @@
-pub(crate) mod cargo;
+pub mod cargo;
 pub(crate) mod kind;
 pub mod pty;
 pub mod vterm;

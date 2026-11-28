@@ -878,3 +878,270 @@ pub mod render_conflict_view_grid {
         Color::Rgb(r, g, b)
     }
 }
+
+/// The palette entries and names that the tests of `command_palette` in `stoat` and in
+/// `stoat_tests` share.
+pub mod command_palette {
+    use crate::{
+        command_palette::{input_group, refilter, Availability, PaletteCommand, PaletteScope},
+        user_command::CommandSet,
+    };
+    use stoat_action::registry;
+
+    /// The registry entry that `command` names. These tests list no user
+    /// command, so a user command fails the test.
+    pub fn entry_of(command: &PaletteCommand) -> &'static registry::RegistryEntry {
+        match command {
+            PaletteCommand::Action(entry) => entry,
+            PaletteCommand::User(command) => panic!("`{}` is a user command", command.name),
+        }
+    }
+
+    /// The command names the palette lists for `text`, in display order. Use
+    /// this for ranking and display assertions, which are about the text the
+    /// user sees.
+    pub fn names_for(text: &str) -> Vec<&'static str> {
+        entries_for(text, PaletteScope::All, &Availability::default())
+            .iter()
+            .map(|e| e.command_name.as_str())
+            .collect()
+    }
+
+    pub fn entries_for(
+        text: &str,
+        scope: PaletteScope,
+        availability: &Availability,
+    ) -> Vec<&'static registry::RegistryEntry> {
+        let mut filtered = Vec::new();
+        let mut match_indices = Vec::new();
+        let mut selected = 0;
+        refilter(
+            text,
+            input_group(text, availability, &CommandSet::default()),
+            scope,
+            availability,
+            &CommandSet::default(),
+            &mut filtered,
+            &mut match_indices,
+            &mut selected,
+        );
+        filtered.iter().map(entry_of).collect()
+    }
+
+    /// The user command `greet`, which takes one argument.
+    pub const GREET: &str =
+        r#"command greet { arg who = text; run = shell("echo hello {who}"); output = notify; }"#;
+}
+
+/// The paths and narrowing candidates that the tests of `picker` in `stoat` and in `stoat_tests`
+/// share.
+pub mod picker {
+    use std::path::PathBuf;
+
+    pub fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    /// A candidate set with enough shared substructure that most queries keep
+    /// some rows and drop others, which is where a wrong subset shows up.
+    pub fn narrowing_base() -> Vec<PathBuf> {
+        let mut base: Vec<PathBuf> = Vec::new();
+        for dir in ["src", "srv", "Src", "tests", "docs/deep"] {
+            for stem in ["main", "Main", "lib", "loader", "mod", "read_me"] {
+                for ext in ["rs", "md"] {
+                    base.push(p(&format!("/repo/{dir}/{stem}.{ext}")));
+                }
+            }
+        }
+        base
+    }
+}
+
+/// The palette rows, layouts, and cell metrics that the tests of `render::command_palette` in
+/// The plate palette, runs, and row readers that the tests of `render::picker` in `stoat` and in
+/// The plate palette, runs, and row readers that the tests of `render::picker` in `stoat` and in
+/// The plate palette, runs, and row readers that the tests of `render::picker` in `stoat` and in
+/// `stoat_tests` share.
+pub mod render_picker {
+    use crate::{
+        render::picker::{plate_header, FilterHeader, PlateHeader, FILTER_PROMPT},
+        theme::Theme,
+    };
+    use ratatui::{
+        buffer::Buffer,
+        layout::Rect,
+        style::{Color, Style},
+    };
+    use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};
+
+    /// The header a finder-like modal paints, its chip at the row's end.
+    pub const FINDER_HEADER: FilterHeader<'static> = FilterHeader {
+        label: "Files",
+        prompt: FILTER_PROMPT,
+        count: Some((14, 890)),
+        chips: &[("S-Tab \u{00B7} git only", true)],
+    };
+
+    pub const PLATE_GROUND: [u8; 3] = [1, 1, 1];
+
+    pub const PLATE_LABEL: [u8; 3] = [3, 3, 3];
+
+    pub const PLATE_TEXT: [u8; 3] = [4, 4, 4];
+
+    pub const PLATE_MUTED: [u8; 3] = [5, 5, 5];
+
+    pub const PLATE_CHIP_TEXT: [u8; 3] = [6, 6, 6];
+
+    pub const PLATE_CHIP_FILL: [u8; 3] = [7, 7, 7];
+
+    /// A theme of the `PLATE_` colors, whose plate needs a scene that reads
+    /// nudges.
+    pub fn plate_header_theme() -> Theme {
+        let src = r##"theme t {
+            ui.surface.ground.bg = "#010101";
+            ui.background.bg = "#020202";
+            ui.modal.label = { fg: "#030303", modifiers: [bold] };
+            ui.text.fg = "#040404";
+            ui.text.muted.fg = "#050505";
+            ui.chip = { fg: "#060606", bg: "#070707" };
+            diff.deleted.fg = "#080808";
+            ui.border.inactive.fg = "#090909";
+        }"##;
+        let (config, _) = stoat_config::parse(src);
+        Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+    }
+
+    /// A plate header run of `text` at `col` sixteenths on the header row.
+    pub fn plate_run(col: i16, text: &str, color: [u8; 3], bg: [u8; 3], bold: bool) -> Command {
+        Command::TextRun(TextRunCommand {
+            col,
+            row: 16,
+            scale: 256,
+            color,
+            bg: Some(bg),
+            bold,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: text.to_owned(),
+        })
+    }
+
+    /// The block caret's bar at `col` sixteenths on the header row, 1
+    /// sixteenth under the row's top and 13 high in the text color.
+    pub fn plate_caret_bar(col: i16) -> Command {
+        Command::Bar(BarCommand {
+            x: col,
+            y: 17,
+            width: 16,
+            height: 13,
+            color: PLATE_TEXT,
+            occludes: false,
+            hatch: None,
+            radius: 0,
+            corners: 0,
+        })
+    }
+
+    /// The rounded bar of an active chip, `width` sixteenths from `x` on the
+    /// header row at `y`.
+    pub fn plate_chip_bar(x: i16, y: i16, width: u16) -> Command {
+        Command::Bar(BarCommand {
+            x,
+            y,
+            width,
+            height: 16,
+            color: PLATE_CHIP_FILL,
+            occludes: false,
+            hatch: None,
+            radius: 4,
+            corners: 0,
+        })
+    }
+
+    /// The commands of a scene, less the ends that close its runs.
+    pub fn plate_commands(scene: &stoat_widgets::ApcScene) -> Vec<Command> {
+        decode_stream(scene.bytes())
+            .into_iter()
+            .filter(|command| *command != Command::TextRunEnd)
+            .collect()
+    }
+
+    /// A muted span and a sha span in their own colors, the meta that every
+    /// title header test paints.
+    pub fn title_meta() -> [(String, Style); 2] {
+        [
+            (
+                "fake \u{b7} ".to_owned(),
+                Style::default().fg(Color::Rgb(5, 5, 5)),
+            ),
+            ("c1".to_owned(), Style::default().fg(Color::Rgb(10, 10, 10))),
+        ]
+    }
+
+    /// The buffer and the scene of a title header of `Commit`, `two`, `meta`,
+    /// and the read-only chip, which [`plate_header`] paints into the inner
+    /// rect (2, 1, `width`, 4) under a theme of the `PLATE_` colors, by a
+    /// scene that reads nudges where `nudges` holds.
+    pub fn painted_title_header(
+        meta: &[(String, Style)],
+        width: u16,
+        nudges: bool,
+    ) -> (Buffer, stoat_widgets::ApcScene) {
+        let theme = {
+            let src = r##"theme t {
+                ui.surface.ground.bg = "#010101";
+                ui.background.bg = "#020202";
+                ui.modal.label = { fg: "#030303", modifiers: [bold] };
+                ui.text.fg = "#040404";
+                ui.text.muted.fg = "#050505";
+                ui.preview.chip = { fg: "#060606", bg: "#070707" };
+                ui.border.inactive.fg = "#090909";
+            }"##;
+            let (config, _) = stoat_config::parse(src);
+            Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+        };
+        let header = PlateHeader {
+            label: "Commit",
+            title: "two",
+            meta,
+            chip: Some("preview \u{b7} read-only"),
+        };
+        let mut buf = Buffer::empty(Rect::new(0, 0, width + 4, 6));
+        let mut scene = stoat_widgets::ApcScene::new();
+        scene.set_nudge_protocol(nudges);
+        plate_header(
+            &mut buf,
+            Rect::new(2, 1, width, 4),
+            &header,
+            &theme,
+            &mut scene,
+        );
+        (buf, scene)
+    }
+}
+
+/// The palette layouts and cell metrics that the tests of `render::command_palette` in `stoat` and
+/// in `stoat_tests` share.
+pub mod render_command_palette {
+    use crate::render::{
+        command_palette::{palette_filter_layout, DOC_ROWS},
+        pixel_rows::RowMetrics,
+    };
+    use ratatui::layout::Rect;
+
+    pub fn layout(
+        area: Rect,
+        content_rows: u16,
+        zoom: i8,
+    ) -> crate::render::command_palette::PaletteFilterLayout {
+        palette_filter_layout(area, content_rows, zoom, 1, DOC_ROWS)
+            .expect("the area hosts the palette")
+    }
+
+    /// The metrics of a 9 by 18 px cell at a display scale of 1.
+    pub const M1: RowMetrics = RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    };
+}

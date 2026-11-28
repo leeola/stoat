@@ -317,7 +317,7 @@ impl BufferRegistry {
 
     /// Returns the existing buffer for `path`, or creates one with `text`.
     /// If the buffer already exists, `text` is ignored.
-    pub(crate) fn open(&mut self, path: &Path, text: &str) -> (BufferId, SharedBuffer) {
+    pub fn open(&mut self, path: &Path, text: &str) -> (BufferId, SharedBuffer) {
         self.register(path, |id| TextBuffer::with_text(id, text))
     }
 
@@ -541,7 +541,7 @@ impl BufferRegistry {
     /// The auto-reload mode of `id`, or [`AutoReloadMode::Off`] for an unknown
     /// buffer. Backs the `:auto-reload follow` toggle, which turns follow off
     /// when it is already on.
-    pub(crate) fn auto_reload_mode(&self, id: BufferId) -> AutoReloadMode {
+    pub fn auto_reload_mode(&self, id: BufferId) -> AutoReloadMode {
         self.buffers
             .get(&id)
             .map_or(AutoReloadMode::Off, |e| e.auto_reload)
@@ -608,7 +608,7 @@ impl BufferRegistry {
     /// Every buffer whose `dirty` flag is set: path-bound first sorted by
     /// path, scratch buffers after sorted by id. Used by `QuitAll` to drive
     /// the unsaved-buffers confirmation modal.
-    pub(crate) fn dirty_buffers(&self) -> Vec<DirtyBuffer> {
+    pub fn dirty_buffers(&self) -> Vec<DirtyBuffer> {
         let mut out: Vec<DirtyBuffer> = self
             .buffers
             .iter()
@@ -645,7 +645,7 @@ impl BufferRegistry {
         out
     }
 
-    pub(crate) fn language_for(&self, id: BufferId) -> Option<Arc<Language>> {
+    pub fn language_for(&self, id: BufferId) -> Option<Arc<Language>> {
         self.buffers.get(&id)?.language.clone()
     }
 
@@ -684,7 +684,7 @@ impl BufferRegistry {
     /// pulls these into its visibility set so syntax highlighting
     /// reaches transient preview panes (currently only the file
     /// finder).
-    pub(crate) fn preview_buffer_ids(&self) -> Vec<BufferId> {
+    pub fn preview_buffer_ids(&self) -> Vec<BufferId> {
         self.buffers
             .iter()
             .filter_map(|(id, entry)| entry.preview.then_some(*id))
