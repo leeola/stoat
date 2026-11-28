@@ -62,7 +62,7 @@ pub struct PaneCacheKey {
     /// passes through a display layer.
     pub(crate) paint_generation: u64,
     /// The dim the pane's cells and minimap palette are blended by, per
-    /// [`FrameCtx::pane_dim`](crate::render::FrameCtx::pane_dim), as bits so the key stays
+    /// render's `FrameCtx::pane_dim`, as bits so the key stays
     /// comparable.
     ///
     /// Read straight off the settings rather than through the config install,

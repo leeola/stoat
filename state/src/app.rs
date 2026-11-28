@@ -533,7 +533,7 @@ pub(crate) const AUTO_RELOAD_POLL: std::time::Duration = std::time::Duration::fr
 
 /// How long a transient status message stays visible before it self-retires.
 /// [`Stoat::set_status`] stamps a deadline this far ahead and arms a timer that
-/// wakes the run loop so [`crate::render::frame`] can clear the expired message.
+/// wakes the run loop so render's `frame` can clear the expired message.
 pub const STATUS_MESSAGE_TTL: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The least wait of the tick that advances a running Cmd's elapsed seconds.
@@ -1046,7 +1046,7 @@ pub struct Stoat {
     pub modal_zoom: std::collections::BTreeMap<ModalKind, i8>,
     /// Steps the user has applied to how far the diff view recedes unchanged
     /// syntax behind changed content, scaling the shipped fractions per
-    /// [`crate::render::review::diff_soften_scale`].
+    /// render's `diff_soften_scale`.
     ///
     /// A higher level recedes further, which is less unchanged code on screen,
     /// so the shrink half of the zoom combo raises it and the grow half lowers
@@ -1058,10 +1058,10 @@ pub struct Stoat {
     /// a reading preference rather than a property of any one file.
     pub diff_soften: i8,
     /// How far the diff view shifts a changed row toward its status color, as
-    /// a level [`crate::render::review::diff_tint_amount`] turns into a
+    /// a level render's `diff_tint_amount` turns into a
     /// fraction. Level 0 is off, and [`stoat_action::DiffTintDown`] and
     /// [`stoat_action::DiffTintUp`] step it. A session starts at level
-    /// 1, as [`DiffDials::shipped`](crate::render::review::DiffDials::shipped)
+    /// 1, as render's `DiffDials::shipped`
     /// paints.
     ///
     /// The whole row moves, not only the chars the refinement matched, so an
@@ -1595,7 +1595,7 @@ pub struct Stoat {
     /// [`Self::notify`] sets the kind it takes.
     pub pending_message_kind: MessageKind,
     /// When the current [`Self::pending_message`] expires, on the
-    /// scheduler clock. [`crate::render::frame`] clears the message
+    /// scheduler clock. Render's `frame` clears the message
     /// once [`Executor::now`] reaches this.
     pub(crate) pending_message_deadline: Option<std::time::Instant>,
     /// The timer task that wakes the run loop at the deadline so an
@@ -2645,7 +2645,7 @@ pub struct Stoat {
     #[cfg(any(test, feature = "test-support"))]
     pub completion_layouts: std::cell::Cell<u64>,
     /// The editor chrome resolved from [`Self::theme`], rebuilt by
-    /// [`refresh_chrome`](crate::render::editor::refresh_chrome) when the theme has been replaced.
+    /// render's `refresh_chrome` when the theme has been replaced.
     ///
     /// Keyed on the theme's identity rather than [`Self::theme_epoch`], because
     /// the epoch tracks pooled-surface staleness rather than the theme itself
@@ -3747,7 +3747,7 @@ impl Stoat {
     /// Settle [`Self::minimap_palettes`] for the theme and the dim now in force.
     ///
     /// Separate from reading them for the same reason
-    /// [`refresh_chrome`](crate::render::editor::refresh_chrome) is. A caller passes `wanted` as
+    /// render's `refresh_chrome` is. A caller passes `wanted` as
     /// `false` to keep them from being built at all, which is what the minimap being off means.
     pub(crate) fn refresh_minimap_palettes(&mut self, wanted: bool, dim: f32) {
         if !wanted {
@@ -5356,7 +5356,7 @@ impl Stoat {
     /// Absolute terminal cell `(col, row)` of the primary cursor when the
     /// focused pane is a document editor or a changes view, else `None`.
     ///
-    /// Returns the position [`crate::render::editor::render_editor_with_overlay`]
+    /// Returns the position render's `render_editor_with_overlay`
     /// recorded while painting the current frame, so it is exactly where the
     /// cursor cell would otherwise be drawn. `None` for finder/palette/dock/run
     /// focus, where the editor paints its own cursor cell and the terminal
@@ -5495,7 +5495,7 @@ impl Stoat {
     /// Settle [`Self::frame_mode`] onto what [`Self::focused_mode`] answers now.
     ///
     /// Separate from reading it, the way
-    /// [`refresh_chrome`](crate::render::editor::refresh_chrome) is, so a caller that goes on to
+    /// render's `refresh_chrome` is, so a caller that goes on to
     /// borrow the workspace mutably can settle the copy first and then read it as an ordinary
     /// field.
     pub(crate) fn refresh_frame_mode(&mut self) {

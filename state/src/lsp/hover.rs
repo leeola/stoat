@@ -106,22 +106,22 @@ pub struct HoverPopup {
     /// The editor that requested this hover. Set from the response's
     /// [`HoverResponse::editor_id`] once focus is confirmed unchanged.
     pub(crate) editor_id: EditorId,
-    /// Half-page scroll offset applied by [`render_hover`](crate::render::hover::render_hover),
+    /// Half-page scroll offset applied by render's `render_hover`,
     /// advanced by Ctrl-d/Ctrl-u while the popup is open. Clamped to the content
     /// height at render, so an over-scroll past the bottom does not accumulate.
     pub scroll_half_pages: usize,
     /// Screen rect the popup last painted over, stamped by
-    /// [`render_hover`](crate::render::hover::render_hover). The mouse handler hit-tests it so
+    /// render's `render_hover`. The mouse handler hit-tests it so
     /// a wheel over the popup scrolls it rather than the pane beneath. Empty
     /// ([`Rect::default`]) until the first render.
     pub area: Rect,
     /// Rect the body last painted over, inside the border and above any footer
-    /// row, stamped by [`render_hover`](crate::render::hover::render_hover). The
+    /// row, stamped by render's `render_hover`. The
     /// selection hit-test maps a pointer through this. Empty until the first
     /// render.
     pub inner: Rect,
     /// The pane pool this popup rides and the document top row its layout was
-    /// laid against, stamped by [`render_hover`](crate::render::hover::render_hover)
+    /// laid against, stamped by render's `render_hover`
     /// alongside the rects.
     ///
     /// `None` while the popup overflows the pane's pool region. A shifted draw

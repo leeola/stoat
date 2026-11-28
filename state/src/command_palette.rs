@@ -133,8 +133,7 @@ pub struct CommandPalette {
     /// fit.
     ///
     /// See also:
-    /// - [`refit_arg_plate`](crate::render::command_palette::refit_arg_plate), which the
-    ///   background pump calls to measure it.
+    /// - render's `refit_arg_plate`, which the background pump calls to measure it.
     pub(crate) arg_plate_fit: Option<PlateFit>,
     /// The cell and scale that the last frame laid the command list or the
     /// argument list out by, or `None` for a list on whole cell rows.

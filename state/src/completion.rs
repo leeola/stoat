@@ -290,7 +290,7 @@ impl CompletionSource {
 }
 
 /// The on-screen rectangles of the completion popup, derived from `stoat` by
-/// [`completion_popup_layout`](crate::render::completion::completion_popup_layout), plus the
+/// render's `completion_popup_layout`, plus the
 /// scroll offset of the first visible row.
 ///
 /// The popup is cursor-anchored, so the rects move with the cursor each frame.

@@ -2,7 +2,7 @@
 //!
 //! Notifications drain into [`LspProgressMap::update`] from
 //! [`crate::Stoat::update`]; [`LspProgressMap::current`] returns the
-//! freshest in-progress entry for [`crate::render::FrameCtx`] to paint.
+//! freshest in-progress entry for render's `FrameCtx` to paint.
 
 use crate::host::LspNotification;
 use lsp_types::{ProgressToken, WorkDoneProgress};

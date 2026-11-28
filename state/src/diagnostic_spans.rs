@@ -269,7 +269,7 @@ impl RowSeverity {
     }
 }
 
-/// The collections [`paint_diagnostic_spans`](crate::render::editor::paint_diagnostic_spans)
+/// The collections render's `paint_diagnostic_spans`
 /// refills on every call.
 ///
 /// Lives on the editor rather than the paint so a frame reuses the capacity of
@@ -307,7 +307,7 @@ pub struct DiagnosticRowsCache {
 /// The cursor's line reads out the worst diagnostic that reaches it from
 /// anywhere. Every other line reads the worst diagnostic that starts on it, and
 /// the diagnostic that the popover shows prints on no line. One value carries
-/// these, so [`paint_line_diagnostics`](crate::render::editor::paint_line_diagnostics)
+/// these, so render's `paint_line_diagnostics`
 /// reads no cache.
 #[derive(Clone, Copy, Debug)]
 pub struct EolCursor {

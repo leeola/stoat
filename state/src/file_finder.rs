@@ -244,8 +244,7 @@ pub struct FileFinder {
     /// move keeps it. Each open starts with no fit.
     ///
     /// See also:
-    /// - [`refit_finder_plate`](crate::render::file_finder::refit_finder_plate), which the
-    ///   background pump calls to measure it.
+    /// - render's `refit_finder_plate`, which the background pump calls to measure it.
     pub(crate) plate_fit: Option<PlateFit>,
     /// The cell and scale that the last frame laid the list out by, or `None`
     /// for a list on whole cell rows.

@@ -307,7 +307,7 @@ impl RunState {
     /// An active block that shows its report draws no grid row, so every
     /// position over it answers `None`, and so does every position over a
     /// Stub, which draws its one row in place of its grid. Mirrors the layout
-    /// that [`crate::render::run_pane::render_run_pane`] builds.
+    /// that render's `render_run_pane` builds.
     ///
     /// A stack that last drew at the board's pixels, as [`Self::pixel_box`]
     /// records it, maps the middle of the cell through that layout, as
