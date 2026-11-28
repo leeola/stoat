@@ -362,9 +362,16 @@ fn symbol_kind_label(kind: Option<SymbolKind>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_doc_pane, symbol_finder_layout};
-    use crate::picker::DEFAULT_LIST_SHARE;
+    use super::{paint_symbol_rows, render_doc_pane, symbol_finder_layout};
+    use crate::{
+        picker::DEFAULT_LIST_SHARE,
+        render::picker::test_support::{
+            rounded_row_boxes, rounded_row_theme, row_boxes, ROW_SELECT,
+        },
+        symbol_finder::test_support::finder,
+    };
     use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+    use std::path::Path;
 
     /// The doc pane used to pass no scene, so its separator fell back to dash
     /// glyphs while every sibling separator in the same modal drew a hairline.
@@ -425,5 +432,30 @@ mod tests {
             symbol_finder_layout(Rect::new(0, 0, 200, 60), u16::MAX, 0, DEFAULT_LIST_SHARE)
                 .expect("the area hosts the finder");
         assert_eq!(modal.height, 56, "growth stops at the area less its margin");
+    }
+
+    /// In a live scene the selected symbol's row draws as the rounded row's box
+    /// across the list.
+    #[test]
+    fn the_selected_symbol_draws_the_rounded_row() {
+        let mut f = finder(&["a", "b", "c"]);
+        f.move_selection(1);
+        let area = Rect::new(2, 1, 30, 3);
+        let mut scene = stoat_widgets::ApcScene::new();
+        paint_symbol_rows(
+            &f,
+            area,
+            0,
+            Path::new("/r"),
+            &rounded_row_theme(),
+            true,
+            &mut Buffer::empty(Rect::new(0, 0, 34, 5)),
+            &mut scene,
+        );
+
+        assert_eq!(
+            row_boxes(scene.bytes(), Rect::new(2, 2, 30, 1)),
+            rounded_row_boxes(ROW_SELECT),
+        );
     }
 }

@@ -2806,14 +2806,16 @@ mod tests {
         *,
     };
     use crate::{
+        app::{SeparatorAxis, SplitSeparator},
         host::FakeFs,
         picker::{preview_columns, RowStart, DEFAULT_LIST_SHARE, INDEXED_ROWS},
-        test_fixture::render_picker::{
+        render::test_fixture::render_picker::{
             painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
             plate_header_theme, plate_run, title_meta, FINDER_HEADER, PLATE_CHIP_FILL,
             PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL, PLATE_MUTED, PLATE_TEXT,
         },
     };
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{buffer::Cell, style::Color};
     use std::path::PathBuf;
     use stoatty_protocol::command::{
@@ -4723,5 +4725,38 @@ mod tests {
                 false,
             ),
         );
+    }
+
+    /// Kinds read their share independently, so one modal's dragged separator
+    /// must not move another's, and a kind never dragged keeps the layout's own
+    /// default.
+    /// A dragged separator lands on the column its pointer left at any body width.
+    /// The share of every column that a 134-column body lets the list take reads
+    /// back as that column, where a whole percent, 1.34 columns wide, skips a third
+    /// of them.
+    #[test]
+    fn every_dragged_column_of_a_wide_body_reads_back() {
+        let separator = SplitSeparator {
+            axis: SeparatorAxis::Columns,
+            line: 33,
+            span: 0..30,
+            body: 0..134,
+            min_list: MIN_PANE_COLUMNS,
+            min_preview: MIN_PANE_COLUMNS,
+        };
+        let landed: Vec<u16> = (24..=109)
+            .map(|column| {
+                let mouse = MouseEvent {
+                    kind: MouseEventKind::Drag(MouseButton::Left),
+                    column,
+                    row: 5,
+                    modifiers: KeyModifiers::NONE,
+                };
+                let share = separator.share_at(&mouse).expect("the body splits");
+                share_of(134, share)
+            })
+            .collect();
+
+        assert_eq!(landed, (24..=109).collect::<Vec<u16>>());
     }
 }

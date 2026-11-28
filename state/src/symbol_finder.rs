@@ -667,27 +667,22 @@ fn finder_entry(rope: &Rope, title: String, kind: SymbolKind, offset: usize) -> 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        rank_entries, StyledLine, SymbolFinder, SymbolFinderEntry, SymbolFinderScope, SymbolTarget,
-    };
+/// Symbol finders built straight from titles, which the finder's tests and its
+/// paint tests share.
+///
+/// A finder holds fields private to this module, so the fixture lives here
+/// rather than in the crate's `test_fixture`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::{SymbolFinder, SymbolFinderEntry, SymbolFinderScope, SymbolTarget};
     use crate::{
         buffer::BufferId,
         editor_state::EditorId,
-        fuzzy,
         input_view::{InputView, SubmitTarget},
-        picker::{self, Preview},
-        render::{
-            picker::test_support::{rounded_row_boxes, rounded_row_theme, row_boxes, ROW_SELECT},
-            symbol_finder::paint_symbol_rows,
-        },
+        picker::Preview,
     };
-    use ratatui::{buffer::Buffer, layout::Rect};
-    use std::path::Path;
-    use stoat_widgets::ApcScene;
 
-    fn entry(title: &str) -> SymbolFinderEntry {
+    pub fn entry(title: &str) -> SymbolFinderEntry {
         SymbolFinderEntry {
             title: title.to_string(),
             kind: None,
@@ -696,7 +691,7 @@ mod tests {
         }
     }
 
-    fn finder(titles: &[&str]) -> SymbolFinder {
+    pub fn finder(titles: &[&str]) -> SymbolFinder {
         let input = InputView {
             editor_id: EditorId::default(),
             buffer_id: BufferId::new(0),
@@ -729,6 +724,16 @@ mod tests {
         f.refilter("");
         f
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        rank_entries,
+        test_support::{entry, finder},
+        StyledLine,
+    };
+    use crate::{fuzzy, picker};
 
     /// The renderer asks per frame while the modal is up, and rendering the
     /// markdown parses every fenced code block in it, so a second ask over the
@@ -903,30 +908,5 @@ mod tests {
         let mut f = finder(&["a", "b", "c"]);
         f.move_selection(1);
         assert_eq!(f.selected_entry().map(|e| e.title.as_str()), Some("b"));
-    }
-
-    /// In a live scene the selected symbol's row draws as the rounded row's box
-    /// across the list.
-    #[test]
-    fn the_selected_symbol_draws_the_rounded_row() {
-        let mut f = finder(&["a", "b", "c"]);
-        f.move_selection(1);
-        let area = Rect::new(2, 1, 30, 3);
-        let mut scene = ApcScene::new();
-        paint_symbol_rows(
-            &f,
-            area,
-            0,
-            Path::new("/r"),
-            &rounded_row_theme(),
-            true,
-            &mut Buffer::empty(Rect::new(0, 0, 34, 5)),
-            &mut scene,
-        );
-
-        assert_eq!(
-            row_boxes(scene.bytes(), Rect::new(2, 2, 30, 1)),
-            rounded_row_boxes(ROW_SELECT),
-        );
     }
 }

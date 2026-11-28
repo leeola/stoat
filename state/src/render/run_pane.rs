@@ -1212,8 +1212,8 @@ mod tests {
         Modifier, OutputLine, Rect, StatusPart, Style,
     };
     use crate::{
+        render::test_fixture::render_run_pane::{block_with, finished, status, status_theme},
         run::kind,
-        test_fixture::render_run_pane::{block_with, finished, status, status_theme},
         theme::{scope, Theme},
     };
     use ratatui::style::Color;

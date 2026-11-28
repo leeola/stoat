@@ -2,8 +2,13 @@
 //! `stoat_tests` share.
 //!
 //! The fixtures that need no harness live in [`stoat_state::test_fixture`], where the
-//! state's own tests reach them, and each is re-exported here by name.
+//! state's own tests reach them, or in [`crate::render::test_fixture`] when they
+//! paint, and each is re-exported here by name.
 
+pub use crate::render::test_fixture::{
+    plate_islands, render_command_palette, render_commit_picker, render_picker, render_review,
+    render_run_pane,
+};
 use crate::{
     action_handlers,
     app::{modal_split_share, modal_zoom_steps, ModalKind},
@@ -22,12 +27,11 @@ use stoat_action::{OpenFile, OpenFileFinder};
 use stoat_config::MinimapMode;
 pub use stoat_state::test_fixture::{
     action, apply_minimap, column_rules, command_palette, commit_picker, commit_preview,
-    completion_request, corner_badge, diag, diff_changes, drain_apc, fake_term_session, field,
-    flat_symbol, image_emit, lsp_semantic_tokens, lsp_util, mark, marked_rows,
-    minimap_declarations, mouse_event, picker, plate_islands, rail_mark, render_command_palette,
-    render_completion, render_conflict_view_grid, render_job_glance, render_job_list,
-    render_picker, render_review, render_run_pane, resolved, row_rules, smooth_scroll,
-    user_command_run, watched_files_registration, workspace_diff,
+    completion_request, corner_badge, diag, diff_changes, diff_rows, drain_apc, fake_term_session,
+    field, flat_symbol, image_emit, lsp_semantic_tokens, lsp_util, mark, marked_rows,
+    minimap_declarations, mouse_event, picker, rail_mark, render_completion,
+    render_conflict_view_grid, render_job_glance, render_job_list, resolved, row_rules,
+    smooth_scroll, user_command_run, watched_files_registration, workspace_diff,
 };
 
 /// The open help modal's layout, sized from the same content and zoom the

@@ -12,9 +12,12 @@ use stoat::{
         DiffDials, DiffLayout, BASE_SIDE_SOFTEN, CONTEXT_SOFTEN, DIFF_TWO_COLUMN_MIN,
         DIVIDER_RULE_X, MODIFIED_ROW_SOFTEN, SOFTEN_CAP,
     },
-    test_fixture::render_review::{
-        buffer_text, continued, diff_editor, hunk_fold_row_editor, left_num, left_text, line_text,
-        long_line, number_cells, paint_cells, right_text, row_holding, wide_columns,
+    test_fixture::{
+        diff_rows::diff_editor,
+        render_review::{
+            buffer_text, continued, hunk_fold_row_editor, left_num, left_text, line_text,
+            long_line, number_cells, paint_cells, right_text, row_holding, wide_columns,
+        },
     },
     theme::{scope as s, scope::UI_SELECTION_EDITOR, Theme},
     theme_colors::{dim_rgb, luma, style_rgb, FAINT_CONTRAST_FLOOR},

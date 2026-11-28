@@ -901,8 +901,9 @@ fn render_preview(
 
 #[cfg(test)]
 mod tests {
-    use crate::test_fixture::commit_picker::{
-        graph_theme, merge_history, node_discs, painted_graph, picker,
+    use crate::{
+        render::test_fixture::render_commit_picker::painted_graph,
+        test_fixture::commit_picker::{graph_theme, merge_history, node_discs, picker, GRAPH_BG},
     };
     use stoatty_protocol::command::{self, PolylineCommand};
 
@@ -993,5 +994,35 @@ mod tests {
                 "with the whole bend confined to the middle of the row, got {points:?}"
             );
         }
+    }
+
+    /// Where a row came from is history a lane line alone cannot show, so a
+    /// merge's node has to carry it.
+    #[test]
+    fn a_merge_strokes_a_ring_rather_than_another_filled_dot() {
+        use crate::render::commit_picker::{MERGE_HOLE, NODE_DIAMETER, NODE_HALO};
+
+        let p = picker(merge_history(), &[], "mmm0000");
+        let (_, mut scene) = painted_graph(&p, &graph_theme(), true);
+        let nodes = node_discs(&mut scene);
+
+        assert_eq!(
+            nodes[0],
+            (NODE_DIAMETER + NODE_HALO, GRAPH_BG),
+            "the merge's halo goes down first"
+        );
+        assert_eq!(nodes[1].0, NODE_DIAMETER, "then the node over it");
+        assert_ne!(nodes[1].1, GRAPH_BG, "in its own lane color");
+        assert_eq!(
+            nodes[2],
+            (MERGE_HOLE, GRAPH_BG),
+            "and the background hole last, which is what leaves a ring"
+        );
+        assert_eq!(
+            nodes.len(),
+            9,
+            "only the two-parent row draws a third disc, the other three rows \
+             a halo and a filled node each"
+        );
     }
 }

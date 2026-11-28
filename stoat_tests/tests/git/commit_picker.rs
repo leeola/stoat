@@ -6,9 +6,11 @@ use stoat::{
     commit_list::Preview,
     commit_picker::{CommitColumn, CommitPicker, CommitPickerRole},
     render::commit_picker::MIN_LIST_ROWS,
-    test_fixture::commit_picker::{
-        graph_theme, graph_theme_with, merge_history, node_discs, painted, painted_graph, picker,
-        GRAPH_BG,
+    test_fixture::{
+        commit_picker::{
+            graph_theme, graph_theme_with, merge_history, node_discs, picker, GRAPH_BG,
+        },
+        render_commit_picker::{painted, painted_graph},
     },
     EventLoop,
 };

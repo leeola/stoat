@@ -852,7 +852,10 @@ fn truncate_line(line: &[(String, Style)], width: usize) -> Vec<(String, Style)>
 mod tests {
     use super::{clip_line, render_hover_page, HoverFrame, HoverPopup};
     use crate::{editor_state::EditorId, theme::Theme};
-    use ratatui::style::{Color, Style};
+    use ratatui::{
+        layout::Rect,
+        style::{Color, Style},
+    };
     use stoatty_protocol::command::{self, Command};
 
     fn line(spans: &[&str]) -> Vec<(String, Style)> {
@@ -1035,5 +1038,28 @@ mod tests {
             [run_colors(r##"ui.text.fg = "#0a0b0c";"##), run_colors("")],
             [vec![[0x0a, 0x0b, 0x0c]], vec![[0xf0, 0xf1, 0xf2]]],
         );
+    }
+
+    #[test]
+    fn hover_hit_test_inverts_the_stoatty_scale() {
+        use crate::lsp::hover::HoverPopup;
+        use ratatui::style::Style;
+
+        let mut popup = HoverPopup::new(
+            vec![vec![("x".repeat(60), Style::default())]],
+            0,
+            EditorId::default(),
+        );
+        popup.inner = Rect {
+            x: 0,
+            y: 0,
+            width: 50,
+            height: 3,
+        };
+        for cell in 0..40u16 {
+            let (line, col) = crate::render::hover::hover_hit_test(&popup, cell, 0, 232);
+            assert_eq!(line, 0);
+            assert_eq!(col, (cell as usize * 256 + 128) / 232);
+        }
     }
 }

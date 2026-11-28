@@ -4608,4 +4608,326 @@ mod tests {
             "(a page the span misses, a page with no spotlight)",
         );
     }
+
+    #[test]
+    fn a_theme_defining_no_colors_pushes_nothing() {
+        assert!(
+            osc_default_colors(&crate::theme::Theme::empty()).is_empty(),
+            "with nothing to say, the terminal's own defaults stand",
+        );
+    }
+
+    #[test]
+    fn editor_page_content_version_tracks_the_cursor_line() {
+        let paint = PaintVersion::default();
+        let base = editor_page_content_version(
+            true,
+            3,
+            None,
+            Some(10),
+            0,
+            false,
+            0,
+            0.0,
+            DiffDials::shipped(),
+            0,
+            paint,
+            0,
+            None,
+            0,
+            None,
+            None,
+        );
+        assert_eq!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "identical inputs keep a buffered page cached"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(11),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "a cursor-line move refills buffered pages"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                None,
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "switching to absolute numbering refills"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                Some(72),
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "a wrap-width change refills buffered pages"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                true,
+                7,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "a diff-view hunk change refills buffered pages"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials {
+                    soften_scale: 1.5,
+                    ..DiffDials::shipped()
+                },
+                0,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "a soften step refills buffered pages rather than gliding stale colors"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.25,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "a focus change to a dimmed pane refills buffered pages"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                1,
+                paint,
+                0,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "a buffer edit refills buffered pages"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                1,
+                None,
+                0,
+                None,
+                None,
+            ),
+            "a theme switch refills buffered pages"
+        );
+        assert_ne!(
+            base,
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                1,
+                None,
+                None,
+            ),
+            "a change of the printed diagnostic messages refills buffered pages"
+        );
+
+        let blamed = |blame| {
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                None,
+                0,
+                blame,
+                None,
+            )
+        };
+        assert_ne!(
+            base,
+            blamed(Some(0)),
+            "the Blame Column turning on refills buffered pages"
+        );
+        assert_ne!(
+            blamed(Some(0)),
+            blamed(Some(1)),
+            "a landed blame refills buffered pages"
+        );
+
+        let lit = |start: usize| {
+            let spotlight = Spotlight {
+                range: start..=start + 4,
+                color: [1, 2, 3],
+                dim: 0.5,
+            };
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                paint,
+                0,
+                Some(&spotlight),
+                0,
+                None,
+                None,
+            )
+        };
+        assert_ne!(
+            base,
+            lit(6),
+            "a walkthrough spotlight coming on refills buffered pages"
+        );
+        assert_eq!(
+            lit(6),
+            lit(12),
+            "one moving to another annotation leaves the pool's version, since each \
+                 page carries where it lights in its own"
+        );
+    }
 }

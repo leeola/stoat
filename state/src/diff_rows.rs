@@ -362,7 +362,7 @@ mod tests {
             TokenDetail,
         },
         editor_state::EditorState,
-        test_fixture::render_review::{diff_editor, diff_editor_with_map},
+        test_fixture::diff_rows::{diff_editor, diff_editor_with_map},
     };
     use std::sync::{Arc, RwLock};
     use stoat_scheduler::{Executor, TestScheduler};

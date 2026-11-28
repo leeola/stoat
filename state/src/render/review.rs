@@ -3677,13 +3677,15 @@ mod tests {
         diff_changes::fold_row_placeholder,
         diff_map::{self, ChangeSpan, DiffHunk, DiffHunkStatus, DiffMap, MarkKind, TokenDetail},
         display_map::{BlockRowKind, FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
-        render::paint::FAINT_CONTRAST_FLOOR,
-        test_fixture::render_review::{
-            buffer_text, continued, diff_editor, diff_editor_with_map, hunk_editor,
-            hunk_fold_row_editor, left_num, left_text, line_text, long_line, paint_cells,
-            rgb_diff_theme, rgb_diff_theme_with, right_text, row_holding, two_digit_columns,
-            wide_columns,
+        render::{
+            paint::FAINT_CONTRAST_FLOOR,
+            test_fixture::render_review::{
+                buffer_text, continued, hunk_editor, hunk_fold_row_editor, left_num, left_text,
+                line_text, long_line, paint_cells, rgb_diff_theme, rgb_diff_theme_with, right_text,
+                row_holding, two_digit_columns, wide_columns,
+            },
         },
+        test_fixture::diff_rows::{diff_editor, diff_editor_with_map},
         theme::{Theme, FULL_CELL_SCALE},
     };
     use std::sync::{Arc, RwLock};

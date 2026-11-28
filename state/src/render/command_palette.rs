@@ -4305,8 +4305,10 @@ mod tests {
         input_history,
         keymap::ActionKeys,
         picker::{Preview, RowStart},
-        render::pixel_rows::RowMetrics,
-        test_fixture::render_command_palette::{layout, M1},
+        render::{
+            pixel_rows::RowMetrics,
+            test_fixture::render_command_palette::{layout, M1},
+        },
         theme::Theme,
         user_command::{
             run::{CliSpecState, LoadedCli},

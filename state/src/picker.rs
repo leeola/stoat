@@ -2237,7 +2237,7 @@ impl Preview {
 
     /// A preview holding no real workspace slots, for unit tests that construct
     /// a picker but never render or sync the pane.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_dummy() -> Self {
         Self {
             editor: EditorId::default(),
