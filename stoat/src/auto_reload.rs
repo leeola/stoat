@@ -18,7 +18,6 @@
 //! auto-reload tick.
 
 use crate::{
-    action_handlers::movement,
     app::{focused_editor_mut, Stoat, UpdateEffect},
     buffer::{BufferId, SharedBuffer},
     buffer_lifecycle::{self, open_file},
@@ -1395,109 +1394,6 @@ pub(crate) fn note_followed_change(stoat: &mut Stoat, path: PathBuf) {
     }));
 }
 
-/// Land the held path, and report whether the reader sees anything move.
-///
-/// After its follow window closes, the path lands on the first pass that finds
-/// an editor split pane or a changes view in focus. While a terminal, agent,
-/// image, or label pane, a dock, or a modal has focus, the path waits in its
-/// slot. A later write replaces the held path and opens a new window.
-///
-/// Answers `false` while the path waits, and when it lands nowhere.
-///
-/// See also:
-/// - [`follow_change_now`] for where a path lands.
-pub fn drain_followed_change(stoat: &mut Stoat) -> bool {
-    let closed = stoat.follow_rx.try_recv().is_ok();
-    if closed {
-        stoat.follow_timer = None;
-    }
-    if stoat.follow_timer.is_some() {
-        return false;
-    }
-
-    let Some(held) = stoat.follow_pending.as_ref() else {
-        return false;
-    };
-    if follow_target(stoat).is_none() {
-        if closed {
-            tracing::debug!(
-                target: "stoat::follow",
-                path = %held.display(),
-                "followed write held, no editor pane or changes view has focus"
-            );
-        }
-        return false;
-    }
-
-    let Some(path) = stoat.follow_pending.take() else {
-        return false;
-    };
-    let landed = follow_change_now(stoat, &path);
-    tracing::debug!(
-        target: "stoat::follow",
-        path = %path.display(),
-        landed,
-        "followed write landed"
-    );
-    landed
-}
-
-/// Land a followed write to `path` in the focused pane's diff view, and report
-/// whether anything moved.
-///
-/// When the file has an open buffer, the buffer reads the file again, and
-/// [`pump_auto_reload_install`] brings the buffer to the pane with the cursor on
-/// what the write changed. A buffer with unsaved edits, or one whose file mtime
-/// did not move, starts nothing.
-///
-/// A file with no buffer opens in the pane's diff view at once, and the cursor
-/// goes to its first change stop when its hunks land. The diff against its base
-/// is the only record of what changed in it.
-///
-/// Over a focused changes view the written file's excerpt takes the focus in
-/// place of the pane. A file with no buffer opens as a buffer no pane shows,
-/// so its diff map lists it, and lands on its excerpt's first shown row.
-pub fn follow_change_now(stoat: &mut Stoat, path: &Path) -> bool {
-    let Some(target) = follow_target(stoat) else {
-        return false;
-    };
-
-    if let Some(id) = stoat.active_workspace().buffers.id_for_path(path) {
-        return stat_and_read_buffer(stoat, id, path, AutoReloadMode::Follow);
-    }
-
-    // An open of a missing path makes an empty buffer. A save that writes a
-    // temp file and renames it over its target leaves exactly such a path
-    // behind by the time the window closes.
-    let is_file = stoat
-        .fs_host
-        .metadata(path)
-        .ok()
-        .flatten()
-        .is_some_and(|meta| !meta.is_dir);
-    if !is_file {
-        return false;
-    }
-
-    match target {
-        FollowTarget::Pane(pane) => {
-            buffer_lifecycle::open_file_in_pane(stoat, pane, path, OpenOrigin::Visited);
-            crate::workspace::diff::enter_diff_view(stoat);
-            movement::goto_first_change(stoat);
-            true
-        },
-        FollowTarget::Changes(view) => {
-            let workspace = stoat.active_workspace;
-            let Some((buffer_id, _)) =
-                buffer_lifecycle::open_buffer_unshown(stoat, workspace, path, OpenOrigin::Visited)
-            else {
-                return false;
-            };
-            land_in_changes(stoat, view, buffer_id, path, 0)
-        },
-    }
-}
-
 /// Make changes view `view` land on row `row` of `path`, whose buffer is
 /// `buffer_id`, and report whether the landing is set.
 ///
@@ -1507,7 +1403,7 @@ pub fn follow_change_now(stoat: &mut Stoat, path: &Path) -> bool {
 /// to tell whether the file joins the list.
 ///
 /// `false` outside a repository and for a path outside its working directory.
-fn land_in_changes(
+pub(crate) fn land_in_changes(
     stoat: &mut Stoat,
     view: DiffChangesId,
     buffer_id: BufferId,
@@ -1545,7 +1441,7 @@ fn land_in_changes(
 
 /// Where a followed write lands.
 #[derive(Clone, Copy)]
-enum FollowTarget {
+pub(crate) enum FollowTarget {
     /// The focused split pane's editor, which shows the written file in the
     /// diff view.
     Pane(PaneId),
@@ -1562,7 +1458,9 @@ enum FollowTarget {
 /// terminal, or an image all answer `None`, because taking any of them over
 /// hides what the reader works in. On `None`, [`drain_followed_change`] holds
 /// the write until an editor pane or a changes view has focus.
-fn follow_target(stoat: &Stoat) -> Option<FollowTarget> {
+///
+/// [`drain_followed_change`]: crate::action_handlers::file::drain_followed_change
+pub(crate) fn follow_target(stoat: &Stoat) -> Option<FollowTarget> {
     if keymap_state::active_modal(stoat).is_some() {
         return None;
     }

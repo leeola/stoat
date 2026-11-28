@@ -5,14 +5,17 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    action_handlers::dispatch,
+    action_handlers::{
+        dispatch,
+        file::{drain_followed_change, follow_change_now},
+    },
     app,
     app::{focused_editor_mut, UpdateEffect},
     auto_reload::{
-        collapse_to_offset, drain_followed_change, editor_cursor_row, ensure_auto_reload_poll,
-        follow_change_now, open_log_buffer, open_logs, pump_auto_reload, pump_auto_reload_install,
-        reload_all, reload_focused, set_auto_reload_config, set_buffer_auto_reload,
-        stat_and_read_buffer, toggle_follow_changes, toggle_follow_reload, toggle_live_reload,
+        collapse_to_offset, editor_cursor_row, ensure_auto_reload_poll, open_log_buffer, open_logs,
+        pump_auto_reload, pump_auto_reload_install, reload_all, reload_focused,
+        set_auto_reload_config, set_buffer_auto_reload, stat_and_read_buffer,
+        toggle_follow_changes, toggle_follow_reload, toggle_live_reload,
     },
     buffer::BufferId,
     buffer_lifecycle,

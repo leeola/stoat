@@ -2106,7 +2106,7 @@ pub struct Stoat {
     /// [`Self::index_external_edit_timer`] gives.
     pub follow_timer: Option<stoat_scheduler::Task<()>>,
     /// Channel [`Self::follow_timer`] signals when its window closes, waking
-    /// [`crate::auto_reload::drain_followed_change`].
+    /// `drain_followed_change`.
     pub follow_tx: Sender<()>,
     pub(crate) follow_rx: Receiver<()>,
     /// The paths of open buffers written while [`Self::live_reload`] is on,
@@ -10397,7 +10397,7 @@ impl Stoat {
         action_handlers::picker::sync_walkthrough_picker(self);
         action_handlers::picker::sync_pane_finder(self);
 
-        let followed_change = crate::auto_reload::drain_followed_change(self);
+        let followed_change = action_handlers::file::drain_followed_change(self);
         let live_reload = crate::auto_reload::drain_live_reload(self);
         let auto_reload = crate::auto_reload::pump_auto_reload_install(self);
 
