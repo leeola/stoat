@@ -25,6 +25,7 @@ pub mod git_status;
 pub mod help;
 pub mod hints;
 pub mod hover;
+pub(crate) mod input_view;
 pub mod job_glance;
 pub mod job_list;
 pub(crate) mod job_tray;

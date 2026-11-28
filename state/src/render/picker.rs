@@ -18,6 +18,7 @@ use crate::{
     render::{
         chrome::{PlateColors, SELECTED_ROW_RADIUS},
         editor::{self, render_editor, ResolvedChrome},
+        input_view,
         paint::style_rgb,
         pixel_rows::{self, PixelBar, Placer, RowMetrics, RunsAt, ROW_PAD},
         text::{clip_to_width, write_str, write_str_clipped},
@@ -178,7 +179,8 @@ pub fn filter_header(
     }
 
     let input_area = paint_header_row(buf, inner, header, theme, scene);
-    input.render(
+    input_view::render_input(
+        input,
         &mut ws.editors,
         input_area,
         true,
