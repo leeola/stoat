@@ -43,6 +43,7 @@ pub mod editor_view;
 pub mod emoji_expand;
 pub mod file_content;
 pub mod file_finder;
+pub mod file_tag;
 pub mod fuzzy;
 pub mod git_jobs;
 pub mod git_status;
@@ -72,6 +73,7 @@ pub mod pending_chord;
 #[cfg(feature = "perf")]
 pub mod perf;
 pub mod picker;
+pub mod pool_state;
 pub mod project_env;
 pub mod quit_all_confirm;
 pub mod rebase;

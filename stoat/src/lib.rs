@@ -21,7 +21,7 @@ pub use stoat_state::{
     git_jobs, git_status, help, host, image_emit, input_history, input_parse, input_view, job_list,
     jobs, jumplist, jumplist_picker, keymap, keymap_state, location_picker, log, lsp, merge_view,
     minimap, modal_surfaces, multi_buffer, pane, pane_finder, paths, pending_chord, picker,
-    project_env, quit_all_confirm, rebase, register, render, resolve_mouse_captured,
+    pool_state, project_env, quit_all_confirm, rebase, register, render, resolve_mouse_captured,
     review_session, review_walk, run, search_state, selection, session_log, session_report,
     smooth_scroll, ssh, symbol_finder, term_screen, term_session, theme, theme_colors, toggle, tty,
     ui, undercurl, user_command, user_config_path, user_themes_dir, view_lifecycle, walkthrough,

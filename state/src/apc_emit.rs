@@ -21,20 +21,23 @@ use crate::{
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
     input_view::InputView,
-    minimap::{density, diff_view::diff_view_window, emit::minimap_view_window, LINES_PER_CELL},
+    minimap::{
+        density, diff_view::diff_view_window, emit::minimap_view_window, rail_strip_id,
+        LINES_PER_CELL,
+    },
     pane::{FocusTarget, PaneId, Placement, View},
+    pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage, WindowPage},
     render::{
         diff_changes::{merge_note, PagePaint},
         editor::EolCursor,
         hover::HoverFrame,
         pixel_rows::RowMetrics,
-        rail_strip_id,
         review::DiffDials,
         undercurl::UndercurlBatch,
         walkthrough::{self, Spotlight},
     },
     term_session::{TermId, TermSession},
-    workspace::{diff, Workspace, WorkspaceId},
+    workspace::{diff, Workspace},
 };
 use ratatui::{
     buffer::Buffer,
@@ -103,91 +106,6 @@ pub struct TerminalPoolPane {
     dim: f32,
 }
 
-/// The page a terminal pool last sent, held to tell whether a new render of
-/// its pane changes anything stoatty shows.
-///
-/// A terminal's generation moves on every pty read, a title or a cursor report
-/// included, so the pool's version moves more often than its page does. The
-/// rendered cells are exact for every input the page depends on, so a render
-/// equal to the held page sends nothing.
-pub struct TerminalPage {
-    /// The terminal the held page shows. A pool that passes to another one
-    /// sends a whole page, whatever its cells.
-    term: TermId,
-    /// The page stoatty holds, at the grid it reported.
-    pub page: Buffer,
-    /// The buffer the next render draws into, swapped with `page` when that
-    /// render goes out, so that a compare allocates nothing.
-    spare: Buffer,
-    /// The screen generation `page` shows.
-    ///
-    /// While the page's other inputs hold, an update renders and compares only
-    /// the rows the screen damaged since, as
-    /// [`TermScreen::damaged_rows_since`](crate::term_screen::TermScreen::damaged_rows_since)
-    /// answers them.
-    generation: u64,
-    /// A hash of the theme, the focus, the fade the page takes, and the
-    /// selection, which is what `page` shows besides the screen. A move of any
-    /// of them changes rows that no screen damage names.
-    inputs: u64,
-}
-
-/// The content page a detached non-editor pane last sent to its aux window,
-/// held to send only the rows that a new render changes.
-///
-/// The page depends on the pane's view, focus, dim, theme, and selection. The
-/// rendered cells are exact for all of them, so a row compare against the held
-/// page finds every change.
-pub(crate) struct WindowPage {
-    /// The view the held page shows. A pane that changes view sends a whole
-    /// page, whatever its cells.
-    view: View,
-    /// The rectangle the held page was declared at. A pane that moves or
-    /// resizes sends a whole page.
-    region: PoolRegionCommand,
-    /// The page stoatty holds.
-    page: Buffer,
-    /// The buffer the next render's content rows are copied into, swapped
-    /// with `page` when they go out, so that a compare allocates nothing.
-    spare: Buffer,
-}
-
-/// A page that a changes view's pool filled, held to send only the rows that a
-/// selection change moves.
-///
-/// The focused excerpt's selections stay out of the page version, so a step
-/// of a selection refills no page. The step paints the pages it touches again,
-/// and a row compare against the held page finds the rows that changed.
-///
-/// Under relative numbering the stamp carries the cursor's display row too,
-/// which decides the numbers of every excerpt. A gutter that numbers its rows
-/// in cells repaints the page on a step to another row. A gutter that lays its
-/// numbers as runs paints them alone, and the held cells stay.
-pub struct HeldStackPage {
-    /// The page stoatty holds.
-    pub page: Buffer,
-    /// The selections and the cursor row the page numbers from, as
-    /// [`painted_selection`] stamps them.
-    selection: PaintedSelection,
-}
-
-/// The focused excerpt's selections and the cursor row that relative numbers
-/// count from, as a page of a changes view's pool paints them.
-///
-/// The terminal keeps a page's cells and replaces its decorations as one set.
-/// A move of `cells` therefore repaints the page and patches its rows, while a
-/// move of `cursor_row` alone sends new decorations over the cells it keeps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct PaintedSelection {
-    /// A stamp of what the focused excerpt paints into the cells, or `None`
-    /// where it paints no cell.
-    cells: Option<u64>,
-    /// The focused excerpt and its cursor's display row, which every
-    /// excerpt's relative numbers count from, where the gutter lays its
-    /// numbers as runs.
-    cursor_row: Option<(usize, u32)>,
-}
-
 /// How the pool of a path list, the File Finder's or the argument list's,
 /// scrolls and stamps its pages, as the palette's command list does too when
 /// its rows lay out by pixels.
@@ -234,19 +152,6 @@ impl PathListScroll {
             page_height: region_height.saturating_mul(metrics.cell[1]),
         }
     }
-}
-
-/// The surface whose pages a pane pool holds.
-///
-/// A pane pool takes its pane's index as its id, and the root pane of every
-/// tab and every workspace has index 0. One id therefore passes from surface
-/// to surface with no pass in between where it is absent, and only its owner
-/// tells the two surfaces apart.
-#[derive(PartialEq, Eq)]
-pub(crate) enum PoolOwner {
-    Editor(WorkspaceId, EditorId),
-    Terminal(WorkspaceId, TermId),
-    DiffChanges(WorkspaceId, DiffChangesId),
 }
 
 /// Flush the frame's APC decoration scene to the channel, when it changed.
@@ -1612,7 +1517,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let view_strip = if region.window != 0 {
             None
         } else if single_minimap {
-            (band_editor == Some(*editor_id)).then_some(crate::render::SINGLE_MINIMAP_STRIP_ID)
+            (band_editor == Some(*editor_id)).then_some(crate::minimap::SINGLE_MINIMAP_STRIP_ID)
         } else {
             editor.minimap_rect.is_some().then_some(region.pool)
         };
@@ -2201,7 +2106,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             Some(scaled) => (
                 scaled.area,
                 PoolKind::Scaled {
-                    scale: crate::render::picker::PREVIEW_SCALE,
+                    scale: crate::picker::PREVIEW_SCALE,
                     rows: scaled.rows,
                     cols: scaled.cols,
                 },
@@ -2786,7 +2691,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let grid = crate::render::picker::preview_grid(rect, stoat.scaled_cell(), [0; 4]);
         let kind = match grid {
             Some((rows, cols)) => PoolKind::Scaled {
-                scale: crate::render::picker::PREVIEW_SCALE,
+                scale: crate::picker::PREVIEW_SCALE,
                 rows,
                 cols,
             },

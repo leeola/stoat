@@ -35,7 +35,7 @@ use crate::{
     input_history::InputHistory,
     pane::{DockId, DockPanel, DockSide, FocusTarget, PaneId, PaneTree, Placement, View},
     rebase::{ActiveRebase, RebaseState},
-    render::{chrome, walkthrough::SlideParts},
+    render::walkthrough::SlideParts,
     review_approval::ApprovedRows,
     run::{Cmd, CmdId, RunId, RunState},
     search_state::LastSearch,
@@ -975,7 +975,7 @@ impl Workspace {
     /// names it, with no suffix. So does a renamed tab, whose name is the
     /// user's, and a diff view, whose title leads with `±`.
     pub fn tab_label(&self, idx: usize) -> (String, Option<(String, &'static str)>) {
-        match self.tab_file(idx).and_then(chrome::tagged_name) {
+        match self.tab_file(idx).and_then(crate::file_tag::tagged_name) {
             Some(name) => (name.stem, Some((name.suffix, name.tag.scope))),
             None => (self.tab_title(idx), None),
         }

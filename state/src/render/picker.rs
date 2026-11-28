@@ -11,7 +11,10 @@ use crate::{
     fuzzy,
     host::FsHost,
     input_view::InputView,
-    picker::{write_row_display, PickList, Preview, RowTops, ScaledPreview},
+    picker::{
+        write_row_display, PickList, Preview, RowTops, ScaledPreview, PREVIEW_NUMBER_DIGITS,
+        PREVIEW_RULE_CELLS, PREVIEW_SCALE, SHARE_SCALE,
+    },
     render::{
         chrome::{PlateColors, SELECTED_ROW_RADIUS},
         editor::{self, render_editor, ResolvedChrome},
@@ -1439,7 +1442,7 @@ impl ListWindow {
 /// [`editor::wrap_mark_style`].
 ///
 /// A path paints its directory in `ui.text.muted` and its name bold in the
-/// row's style. The extension that [`chrome::tagged_name`] splits off also
+/// row's style. The extension that [`file_tag::tagged_name`] splits off also
 /// takes its tag's color, and a match paints over both, on every line. A path
 /// found in `marks` ends its first row in the mark that [`RowMarks`] names. A
 /// relative entry, such as a branch name, gets none of these.
@@ -1466,7 +1469,7 @@ impl ListWindow {
 /// [`DIRTY_DOT_SIZE`] across.
 ///
 /// [`chrome::selected_row`]: crate::render::chrome::selected_row
-/// [`chrome::tagged_name`]: crate::render::chrome::tagged_name
+/// [`file_tag::tagged_name`]: crate::file_tag::tagged_name
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_path_rows(
     rows: &PathRows<'_>,
@@ -1666,7 +1669,7 @@ impl<'r, 'a> RowPainter<'r, 'a> {
         };
         let label_len = label.chars().count();
         let ext = match measured.is_path {
-            true => crate::render::chrome::tagged_name(measured.path),
+            true => crate::file_tag::tagged_name(measured.path),
             false => None,
         }
         .map(|tagged| {
@@ -2226,12 +2229,6 @@ pub fn render_picker_preview(
     rows
 }
 
-/// The 256ths of the grid cell that a cell of a preview at Preview Scale takes.
-///
-/// 154 is the step nearest the boards' 0.6, and gives a 5 by 11 pixel cell at
-/// the 9 by 18 pixel grid cell, the boards' 11 px row.
-pub const PREVIEW_SCALE: u16 = 154;
-
 /// The `(rows, cols)` of Preview Scale cells that a preview over `area` lays
 /// its source out in, or `None` without a scaled cell, where it keeps the grid.
 ///
@@ -2337,16 +2334,6 @@ impl NumberColumn {
 /// Sixteenths between a preview number's right edge and its line's text, the
 /// board's 14 px at the 9 px cell.
 const PREVIEW_NUMBER_GAP: u16 = 24;
-
-/// The fewest digits a preview's number column holds.
-///
-/// Four digits and the cell before the text are the board's 44 px column, so
-/// a short file's text starts where a long file's does.
-const PREVIEW_NUMBER_DIGITS: u16 = 4;
-
-/// Cells a scaled preview's number column takes past its digits, which hold
-/// its rule and the gap from the rule to the text.
-const PREVIEW_RULE_CELLS: u16 = 2;
 
 /// Sixteenths of a cell from a scaled preview's digits to its rule, the
 /// board's 4 px at the 5 px Preview Scale cell.
@@ -2582,23 +2569,6 @@ fn target_row(snapshot: &DisplaySnapshot, top_row: u32, area: Rect, line: u32) -
     (offset < u32::from(area.height)).then(|| area.y + offset as u16)
 }
 
-/// The units of a list pane's share of its body, which ten thousand of make
-/// the whole body.
-///
-/// A dragged separator stores the share its pointer lands on, and the layout
-/// reads it back as columns. A unit finer than one column of the widest body
-/// lets the layout recover the exact column the pointer left. A whole percent
-/// is coarser than a column on a body wider than 100 columns, so it moves the
-/// separator a column off the pointer there.
-pub(crate) const SHARE_SCALE: u32 = 10_000;
-
-/// Share of a modal's body its list pane takes, in [`SHARE_SCALE`] units,
-/// before the user drags the separator to a share of their own.
-///
-/// One value for the whole modal family, so an untouched finder, symbol list,
-/// code search, and commit picker all divide their body the same way.
-pub const DEFAULT_LIST_SHARE: u16 = 4_000;
-
 /// The cells that `share`, in [`SHARE_SCALE`] units, takes of `extent` cells,
 /// rounded down.
 ///
@@ -2689,22 +2659,6 @@ pub(crate) fn fitted_plate_width(list: u16, preview: u16) -> u16 {
     let plate = u32::from(list) + 1 + u32::from(preview) + 2;
     let floor = u32::from(FITTED_SPLIT_MIN_COLUMNS) + 2;
     u16::try_from(plate.max(floor)).unwrap_or(u16::MAX)
-}
-
-/// The grid columns a fitted preview of `text` columns of text takes.
-///
-/// `scaled` is the pixel width of a Preview Scale cell and of a grid cell where
-/// the preview draws at Preview Scale, or `None` where it draws at the grid
-/// size. A grid preview takes `text` columns. A scaled preview takes `text`
-/// scaled cells of text and the scaled cells of its ruled number column, and
-/// fits them into grid columns.
-pub(crate) fn preview_columns(text: u16, scaled: Option<(u16, u16)>) -> u16 {
-    let Some((scaled_width, grid_width)) = scaled else {
-        return text;
-    };
-    let cells = u32::from(text) + u32::from(PREVIEW_NUMBER_DIGITS + PREVIEW_RULE_CELLS);
-    let pixels = cells * u32::from(scaled_width);
-    u16::try_from(pixels.div_ceil(u32::from(grid_width.max(1)))).unwrap_or(u16::MAX)
 }
 
 /// The most chars of a label among the `list_rows` results that a list shows
@@ -2890,7 +2844,7 @@ mod tests {
     };
     use crate::{
         host::FakeFs,
-        picker::INDEXED_ROWS,
+        picker::{preview_columns, DEFAULT_LIST_SHARE, INDEXED_ROWS},
         test_fixture::render_picker::{
             painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
             plate_header_theme, plate_run, title_meta, FINDER_HEADER, PLATE_CHIP_FILL,
@@ -4172,7 +4126,7 @@ mod tests {
     }
 
     /// A gzip name takes the tag color on both of its extensions, the ones that
-    /// `chrome::tagged_name` splits off, and its stem keeps the name's style.
+    /// `file_tag::tagged_name` splits off, and its stem keeps the name's style.
     #[test]
     fn a_gzip_name_colors_both_of_its_extensions() {
         let theme = theme_of(r##"ui.tag.markdown.fg = "#040506";"##);

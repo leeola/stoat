@@ -173,7 +173,7 @@ pub fn file_finder_layout(
 /// [`Preview::pad`]: crate::picker::Preview::pad
 ///
 /// [`list_columns`]: crate::render::picker::list_columns
-/// [`preview_columns`]: crate::render::picker::preview_columns
+/// [`preview_columns`]: crate::picker::preview_columns
 /// [`fitted_plate_width`]: crate::render::picker::fitted_plate_width
 /// [`fitted_split`]: crate::render::picker::fitted_split
 pub fn finder_layout(
@@ -196,7 +196,7 @@ pub fn finder_layout(
             )
         },
     };
-    let preview = crate::render::picker::preview_columns(text, preview_scale);
+    let preview = crate::picker::preview_columns(text, preview_scale);
 
     let fitted = crate::render::picker::fitted_plate_width(list, preview);
     let base = crate::render::chrome::fitted_width(area.width, fitted, 0, 0);
@@ -648,7 +648,7 @@ fn row_prefix(finder: &FileFinder) -> &str {
 /// and the rule under them.
 ///
 /// The directory reads in `ui.text.muted` and the name in `ui.text` with no
-/// cell between them, and the extension that [`chrome::tagged_name`] splits off
+/// cell between them, and the extension that [`file_tag::tagged_name`] splits off
 /// takes its tag's color, as a finder row draws it. The lines read in
 /// `ui.text.muted`. A row too narrow for the whole path keeps the name.
 ///
@@ -667,7 +667,7 @@ fn row_prefix(finder: &FileFinder) -> &str {
 /// both. A blank pane leaves the header row empty, and a source with no path
 /// shows only its lines.
 ///
-/// [`chrome::tagged_name`]: crate::render::chrome::tagged_name
+/// [`file_tag::tagged_name`]: crate::file_tag::tagged_name
 pub fn paint_preview_header(
     finder: &FileFinder,
     header: Rect,
@@ -741,7 +741,7 @@ impl<'a> HeaderPath<'a> {
             .map_or(label.len(), |(byte, _)| byte);
         let (dir, name) = label.split_at(split);
         let text = theme.get(crate::theme::scope::UI_TEXT);
-        let tagged = crate::render::chrome::tagged_name(path)
+        let tagged = crate::file_tag::tagged_name(path)
             .filter(|tagged| name.ends_with(tagged.suffix.as_str()));
         let (stem, suffix) = match &tagged {
             Some(tagged) => name.split_at(name.len() - tagged.suffix.len()),
@@ -909,7 +909,7 @@ fn shown_lines(editor: &mut EditorState) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::file_finder_layout;
-    use crate::render::picker::DEFAULT_LIST_SHARE;
+    use crate::picker::DEFAULT_LIST_SHARE;
     use ratatui::layout::Rect;
 
     /// Every caller of this layout must fit inside the same area, so the box a

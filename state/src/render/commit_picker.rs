@@ -131,7 +131,7 @@ pub fn commit_picker_layout(
         area,
         (u16::MAX, u16::MAX),
         zoom,
-        crate::render::picker::DEFAULT_LIST_SHARE,
+        crate::picker::DEFAULT_LIST_SHARE,
     )?;
     let inner = box_layout.inner;
     let body_end = box_layout

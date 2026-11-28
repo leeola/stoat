@@ -3,7 +3,6 @@ use crate::{
     input_view::InputView,
     pane::{Pane, PaneTree, View},
     picker::{Preview, PreviewSource, TargetPicker},
-    render::table,
     workspace::Workspace,
 };
 use std::{path::PathBuf, sync::Arc};
@@ -145,7 +144,7 @@ pub fn rows(ws: &Workspace) -> Vec<PaneRow> {
                 .map_or(PanePlace::Hidden, |(index, _)| PanePlace::Tab(*index));
             Some(PaneRow {
                 kind: "buffer",
-                title: table::display_path(&path, &ws.git_root, usize::MAX),
+                title: crate::paths::display_path(&path, &ws.git_root, usize::MAX),
                 place,
                 target: PaneTarget::Buffer { id, path },
             })

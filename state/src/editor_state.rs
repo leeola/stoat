@@ -3,7 +3,7 @@ use crate::{
     buffer::{BufferId, SharedBuffer},
     conflict_session::{ConflictFrame, ConflictViewState},
     diff_changes::RevealFlash,
-    display_map::{CachedHighlightEndpoints, DisplayMap},
+    display_map::{CachedHighlightEndpoints, DisplayMap, DisplayPoint, DisplaySnapshot},
     minimap::density::Density,
     multi_buffer::MultiBuffer,
     render::conflict_view::ConflictLayout,
@@ -15,7 +15,7 @@ use slotmap::new_key_type;
 use std::{path::PathBuf, sync::Arc};
 use stoat_config::WrapMode;
 use stoat_scheduler::Executor;
-use stoat_text::{Anchor, Selection};
+use stoat_text::{Anchor, Bias, Selection};
 use tokio::sync::Notify;
 
 new_key_type! { pub struct EditorId; }
@@ -452,4 +452,25 @@ pub fn selection_text(stoat: &mut Stoat, editor: EditorId) -> Option<String> {
         return None;
     }
     Some(buf_snap.rope().slice(lo..hi).to_string())
+}
+
+/// Byte offset of the buffer position under the pane-content cell `(col, row)`,
+/// or `None` when it maps to no buffer point.
+///
+/// `col`/`row` are relative to the pane's content area. `gutter_width` is the
+/// column inset the gutter shifted the text by, subtracted so a cell over the
+/// glyph resolves to that glyph. This is the shared screen-to-offset math both
+/// mouse clicks and the diagnostic popover resolve through.
+pub fn display_cell_to_offset(
+    snapshot: &DisplaySnapshot,
+    scroll_row: u32,
+    gutter_width: u16,
+    col: u16,
+    row: u16,
+) -> Option<usize> {
+    let display_row = scroll_row + row as u32;
+    let display_col = (col as u32).saturating_sub(gutter_width as u32);
+    let clipped = snapshot.clip_point(DisplayPoint::new(display_row, display_col), Bias::Left);
+    let buffer_pt = snapshot.display_to_buffer(clipped)?;
+    Some(snapshot.buffer_snapshot().rope().point_to_offset(buffer_pt))
 }

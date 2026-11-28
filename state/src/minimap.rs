@@ -143,6 +143,18 @@ pub(crate) const RAIL_MAX_COLUMNS: u8 = 3;
 /// reaches the strip.
 const TOKEN_BYTE_CAP: usize = (MAX_COLUMNS - CONTENT_COL) as usize * 4;
 
+/// Strip id for the single-mode minimap, reserved above every pane index (which
+/// are small and dense from zero). stoatty keys minimap strips in a namespace
+/// separate from scroll pools, so `u32::MAX` never collides.
+pub const SINGLE_MINIMAP_STRIP_ID: u32 = u32::MAX;
+
+/// The bit that sets a Coverage Rail's strip id apart from its strip's.
+///
+/// Pane indexes stay far under it, so a pane's rail sets the bit. The single
+/// band's id already sets it, so its rail clears it, and [`rail_strip_id`]
+/// flips the bit rather than setting it.
+pub(crate) const RAIL_STRIP_BIT: u32 = 1 << 31;
+
 /// A single colored run on one line, `len` display columns from `start_col`
 /// drawn in palette class `class` at opacity `weight`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2397,6 +2409,11 @@ pub fn color_to_rgb(color: Color) -> [u8; 3] {
         Color::White => [255, 255, 255],
         _ => [200, 200, 200],
     }
+}
+
+/// The strip id of the Coverage Rail beside strip `strip_id`.
+pub fn rail_strip_id(strip_id: u32) -> u32 {
+    strip_id ^ RAIL_STRIP_BIT
 }
 
 #[cfg(test)]

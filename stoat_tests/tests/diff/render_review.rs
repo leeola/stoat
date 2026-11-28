@@ -5,11 +5,12 @@ use ratatui::{
 };
 use std::sync::Arc;
 use stoat::{
+    app::{DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN},
     display_map::DisplayPoint,
     render::review::{
         diff_rich_gutter_scale, diff_soften_scale, render_diff_view, BufferNumbering, DiffColumns,
-        DiffDials, DiffLayout, BASE_SIDE_SOFTEN, CONTEXT_SOFTEN, DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN,
-        DIFF_TWO_COLUMN_MIN, DIVIDER_RULE_X, MODIFIED_ROW_SOFTEN, SOFTEN_CAP,
+        DiffDials, DiffLayout, BASE_SIDE_SOFTEN, CONTEXT_SOFTEN, DIFF_TWO_COLUMN_MIN,
+        DIVIDER_RULE_X, MODIFIED_ROW_SOFTEN, SOFTEN_CAP,
     },
     test_fixture::render_review::{
         buffer_text, continued, diff_editor, hunk_fold_row_editor, left_num, left_text, line_text,

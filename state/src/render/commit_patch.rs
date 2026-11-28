@@ -476,7 +476,7 @@ fn paint_fold_row(
     scene: &mut ApcScene,
 ) {
     let live = scene.live();
-    let count = review::fold_row_placeholder(hidden).text;
+    let count = crate::diff_changes::fold_row_placeholder(hidden).text;
     let style = theme.get(scope::DIFF_FOLD_RANGE);
     let scale = theme.type_scale(TypeRole::Small);
     let run_color = paint::style_rgb(style.fg).filter(|_| live);

@@ -18,11 +18,10 @@ use stoat::{
         diff_changes::{header_bar, row_changes, summarize_rows},
         emit,
         emit::convert_minimap_runs,
-        grey_row, summarize_line, ClassTable, EdgeClass, LineRuns, MinimapDrag, RowMark, Run,
-        MAX_COLUMNS, SYNC_SLICE,
+        grey_row, rail_strip_id, summarize_line, ClassTable, EdgeClass, LineRuns, MinimapDrag,
+        RowMark, Run, MAX_COLUMNS, SINGLE_MINIMAP_STRIP_ID, SYNC_SLICE,
     },
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
-    render::{rail_strip_id, SINGLE_MINIMAP_STRIP_ID},
     test_fixture::{
         apply_minimap, drain_apc, marked_rows, minimap_declarations, mouse_event, rail_mark,
     },

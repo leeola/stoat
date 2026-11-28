@@ -327,7 +327,7 @@ fn emit_smooth_scroll_pools_the_hover_and_retires_it_on_close() {
     assert!(
         opened.iter().any(|cmd| matches!(
             cmd,
-            Command::PoolRegion(r) if r.pool == stoat::smooth_scroll::non_pane_pool::HOVER
+            Command::PoolRegion(r) if r.pool == stoat::pool_state::non_pane_pool::HOVER
         )),
         "an open hover emits its pool region, got {opened:?}"
     );
@@ -338,7 +338,7 @@ fn emit_smooth_scroll_pools_the_hover_and_retires_it_on_close() {
     assert!(
         closed.iter().any(|cmd| matches!(
             cmd,
-            Command::PoolDrop(d) if d.pool == stoat::smooth_scroll::non_pane_pool::HOVER
+            Command::PoolDrop(d) if d.pool == stoat::pool_state::non_pane_pool::HOVER
         )),
         "closing the hover retires its pool, got {closed:?}"
     );
@@ -372,7 +372,7 @@ fn a_live_hover_selection_retires_the_pool() {
     assert!(
         opened.iter().any(|cmd| matches!(
             cmd,
-            Command::PoolRegion(r) if r.pool == stoat::smooth_scroll::non_pane_pool::HOVER
+            Command::PoolRegion(r) if r.pool == stoat::pool_state::non_pane_pool::HOVER
         )),
         "an unselected hover pools its body, got {opened:?}",
     );
@@ -389,7 +389,7 @@ fn a_live_hover_selection_retires_the_pool() {
     assert!(
         dropped.iter().any(|cmd| matches!(
             cmd,
-            Command::PoolDrop(d) if d.pool == stoat::smooth_scroll::non_pane_pool::HOVER
+            Command::PoolDrop(d) if d.pool == stoat::pool_state::non_pane_pool::HOVER
         )),
         "a live selection retires the pool so the live frame owns it, got {dropped:?}",
     );
@@ -446,7 +446,7 @@ fn a_hover_inside_its_pane_ships_the_pool_anchor() {
         batch.iter().any(|cmd| matches!(
             cmd,
             Command::PoolAnchor(a)
-                if a.pool == stoat::smooth_scroll::non_pane_pool::HOVER
+                if a.pool == stoat::pool_state::non_pane_pool::HOVER
                     && (a.host, a.top_rows) == stamped
         )),
         "the hover pool names the pane it rides, got {batch:?}"
@@ -514,7 +514,7 @@ fn a_sketch_card_pools_its_body_without_riding_the_pane() {
     let hover_pool: Vec<&str> = batch
         .iter()
         .filter_map(|cmd| match cmd {
-            Command::PoolRegion(r) if r.pool == stoat::smooth_scroll::non_pane_pool::HOVER => {
+            Command::PoolRegion(r) if r.pool == stoat::pool_state::non_pane_pool::HOVER => {
                 Some("region")
             },
             Command::PoolAnchor(_) => Some("anchor"),
@@ -590,9 +590,7 @@ fn a_gliding_pane_freezes_the_hover_region_at_the_stamped_rect() {
     let region = batch
         .iter()
         .find_map(|cmd| match cmd {
-            Command::PoolRegion(r) if r.pool == stoat::smooth_scroll::non_pane_pool::HOVER => {
-                Some(*r)
-            },
+            Command::PoolRegion(r) if r.pool == stoat::pool_state::non_pane_pool::HOVER => Some(*r),
             _ => None,
         })
         .expect("the hover pool stays declared through the glide");
@@ -605,7 +603,7 @@ fn a_gliding_pane_freezes_the_hover_region_at_the_stamped_rect() {
     assert!(
         !batch.iter().any(|cmd| matches!(
             cmd,
-            Command::PoolDrop(d) if d.pool == stoat::smooth_scroll::non_pane_pool::HOVER
+            Command::PoolDrop(d) if d.pool == stoat::pool_state::non_pane_pool::HOVER
         )),
         "and the pool stays in the active set, got {batch:?}"
     );
@@ -626,9 +624,7 @@ fn the_hover_pool_leaves_out_the_footer_row() {
     let region = drain_apc(&mut rx)
         .iter()
         .find_map(|cmd| match cmd {
-            Command::PoolRegion(r) if r.pool == stoat::smooth_scroll::non_pane_pool::HOVER => {
-                Some(*r)
-            },
+            Command::PoolRegion(r) if r.pool == stoat::pool_state::non_pane_pool::HOVER => Some(*r),
             _ => None,
         })
         .expect("the hover pool is declared");
@@ -3002,7 +2998,7 @@ fn detached_focus_ships_a_pool_cursor_that_goes_quiet_when_idle() {
 fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
     use stoatty_protocol::command::Command;
 
-    let status_base = stoat::smooth_scroll::non_pane_pool::WINDOW_STATUS;
+    let status_base = stoat::pool_state::non_pane_pool::WINDOW_STATUS;
     let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -3066,7 +3062,7 @@ fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
 fn detached_pane_ships_a_window_status_row_that_goes_quiet_when_idle() {
     use stoatty_protocol::command::Command;
 
-    let status_base = stoat::smooth_scroll::non_pane_pool::WINDOW_STATUS;
+    let status_base = stoat::pool_state::non_pane_pool::WINDOW_STATUS;
     let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -3229,7 +3225,7 @@ fn focused_window_status_pool(h: &stoat::test_harness::TestHarness) -> (u32, u32
     };
     (
         window,
-        stoat::smooth_scroll::non_pane_pool::WINDOW_STATUS + pane.index,
+        stoat::pool_state::non_pane_pool::WINDOW_STATUS + pane.index,
     )
 }
 
@@ -6040,7 +6036,7 @@ fn the_modal_preview_is_pooled_and_retired() {
         .preview
         .expect("the test terminal is wide enough for a preview");
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW,
+        pool: stoat::pool_state::non_pane_pool::MODAL_PREVIEW,
         top: preview.y,
         left: preview.x,
         width: preview.width,
@@ -6061,7 +6057,7 @@ fn the_modal_preview_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         !drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW,
+            pool: stoat::pool_state::non_pane_pool::MODAL_PREVIEW,
         })),
         "and keeps it across a frame the modal stays open for"
     );
@@ -6070,7 +6066,7 @@ fn the_modal_preview_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW,
+            pool: stoat::pool_state::non_pane_pool::MODAL_PREVIEW,
         })),
         "closing the finder retires its preview pool"
     );
@@ -6091,7 +6087,7 @@ fn a_wheel_over_the_preview_moves_the_pool_scroll_target() {
         cmds.iter()
             .filter_map(|cmd| match cmd {
                 Command::Scroll(scroll)
-                    if scroll.pool == stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW =>
+                    if scroll.pool == stoat::pool_state::non_pane_pool::MODAL_PREVIEW =>
                 {
                     Some((scroll.page, scroll.fraction))
                 },
@@ -6167,11 +6163,7 @@ fn a_preview_page_numbers_a_file_s_lines_with_the_pane_numbers_off() {
         .preview
         .expect("the test terminal is wide enough for a preview");
     let bytes = emit_raw(&mut h, &mut rx);
-    let payload = fill_payload(
-        &bytes,
-        stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW,
-        0,
-    );
+    let payload = fill_payload(&bytes, stoat::pool_state::non_pane_pool::MODAL_PREVIEW, 0);
     let numbers: Vec<String> = decode_stream(payload)
         .into_iter()
         .filter_map(|command| match command {
@@ -6214,7 +6206,7 @@ fn file_finder_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     let list = finder_layout(&h).list;
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::FINDER,
+        pool: stoat::pool_state::non_pane_pool::FINDER,
         top: list.y,
         left: list.x,
         width: list.width,
@@ -6234,7 +6226,7 @@ fn file_finder_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::FINDER,
+            pool: stoat::pool_state::non_pane_pool::FINDER,
         })),
         "closing the finder retires its pool"
     );
@@ -6270,7 +6262,7 @@ fn a_wrapped_finder_list_scrolls_its_pool_by_document_rows() {
     let list = finder_layout(&h).list;
     let rows = 1 + 305usize.div_ceil(stoat::render::picker::label_columns(list.width) - 4);
     let first = 11 - (usize::from(list.height) / rows).max(1);
-    let pool = stoat::smooth_scroll::non_pane_pool::FINDER;
+    let pool = stoat::pool_state::non_pane_pool::FINDER;
     let scroll = drain_apc(&mut rx)
         .into_iter()
         .find_map(|command| match command {
@@ -6314,7 +6306,7 @@ fn a_wrapped_argument_list_scrolls_its_pool_by_document_rows() {
     let list = palette_arg_layout(&h).list;
     let rows = 1 + 305usize.div_ceil(stoat::render::picker::label_columns(list.width) - 4);
     let first = 11 - (usize::from(list.height) / rows).max(1);
-    let pool = stoat::smooth_scroll::non_pane_pool::PALETTE;
+    let pool = stoat::pool_state::non_pane_pool::PALETTE;
     let scroll = drain_apc(&mut rx)
         .into_iter()
         .find_map(|command| match command {
@@ -6341,7 +6333,7 @@ fn a_pixel_finder_list_fills_a_resident_pool_with_nudged_runs() {
     let pooled = emit_raw(&mut h, &mut rx);
 
     let list = finder_layout(&h).list;
-    let pool = stoat::smooth_scroll::non_pane_pool::FINDER;
+    let pool = stoat::pool_state::non_pane_pool::FINDER;
     let region = command::decode_stream(&pooled)
         .into_iter()
         .find_map(|command| match command {
@@ -6429,7 +6421,7 @@ fn a_pixel_palette_list_fills_a_resident_pool() {
         .expect("the palette lays out")
         .list
     };
-    let pool = stoat::smooth_scroll::non_pane_pool::PALETTE;
+    let pool = stoat::pool_state::non_pane_pool::PALETTE;
     let region = command::decode_stream(&pooled)
         .into_iter()
         .find_map(|command| match command {
@@ -6506,7 +6498,7 @@ fn a_pixel_finder_list_refills_when_its_marks_land() {
     let pooled = emit_raw(&mut h, &mut rx);
 
     let list = finder_layout(&h).list;
-    let pool = stoat::smooth_scroll::non_pane_pool::FINDER;
+    let pool = stoat::pool_state::non_pane_pool::FINDER;
     let marks: Vec<(i16, i16)> = command::decode_stream(fill_payload(&pooled, pool, 0))
         .into_iter()
         .filter_map(|command| match command {
@@ -6528,7 +6520,7 @@ fn a_pixel_finder_list_refills_when_its_marks_land() {
 fn a_pixel_list_asks_for_the_pixel_pointer_one_time() {
     use stoatty_protocol::command::Command;
 
-    let pool = stoat::smooth_scroll::non_pane_pool::FINDER;
+    let pool = stoat::pool_state::non_pane_pool::FINDER;
     let emits = |protocol: u32, socket: bool| {
         let mut h = stoat::test_fixture::pixel_finder(3);
         h.stoat.stoatty_protocol = protocol;
@@ -6595,7 +6587,7 @@ fn a_pixel_argument_list_asks_for_the_pixel_pointer() {
     assert_eq!(
         asks,
         [PoolPointerCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::PALETTE,
+            pool: stoat::pool_state::non_pane_pool::PALETTE,
             pixels: true,
         }]
     );
@@ -6619,7 +6611,7 @@ fn a_pixel_finder_list_refills_at_another_scale() {
     h.stoat.render();
     let pooled = emit_raw(&mut h, &mut rx);
 
-    let pool = stoat::smooth_scroll::non_pane_pool::FINDER;
+    let pool = stoat::pool_state::non_pane_pool::FINDER;
     let nudges: Vec<[i16; 2]> = command::decode_stream(fill_payload(&pooled, pool, 0))
         .into_iter()
         .filter_map(|command| match command {
@@ -6646,7 +6638,7 @@ fn a_pixel_finder_list_scrolls_by_pixels() {
 
     let list = finder_layout(&h).list;
     let fit = (u32::from(list.height) * 18 + 1) / 21;
-    let pool = stoat::smooth_scroll::non_pane_pool::FINDER;
+    let pool = stoat::pool_state::non_pane_pool::FINDER;
     assert_eq!(
         h.stoat.smooth_scroll.last_target(pool),
         Some(((31 - fit) * 21) as f32 / 18.0)
@@ -6678,19 +6670,15 @@ fn a_finder_with_no_match_retires_its_list_pool() {
     let finder_pool: Vec<_> = drain_apc(&mut rx)
         .into_iter()
         .filter(|command| match command {
-            Command::PoolRegion(region) => {
-                region.pool == stoat::smooth_scroll::non_pane_pool::FINDER
-            },
-            Command::PoolDrop(retired) => {
-                retired.pool == stoat::smooth_scroll::non_pane_pool::FINDER
-            },
+            Command::PoolRegion(region) => region.pool == stoat::pool_state::non_pane_pool::FINDER,
+            Command::PoolDrop(retired) => retired.pool == stoat::pool_state::non_pane_pool::FINDER,
             _ => false,
         })
         .collect();
     assert_eq!(
         finder_pool,
         [Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::FINDER,
+            pool: stoat::pool_state::non_pane_pool::FINDER,
         })],
         "the finder pool's only command is its drop",
     );
@@ -6717,12 +6705,12 @@ fn a_finder_with_no_match_retires_its_preview_pool() {
             .into_iter()
             .filter_map(|command| match command {
                 Command::PoolRegion(region)
-                    if region.pool == stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW =>
+                    if region.pool == stoat::pool_state::non_pane_pool::MODAL_PREVIEW =>
                 {
                     Some("region")
                 },
                 Command::PoolDrop(retired)
-                    if retired.pool == stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW =>
+                    if retired.pool == stoat::pool_state::non_pane_pool::MODAL_PREVIEW =>
                 {
                     Some("drop")
                 },
@@ -6756,7 +6744,7 @@ fn a_modal_preview_declares_a_scaled_resident_pool() {
         .preview
         .expect("the test terminal is wide enough for a preview");
     let (rows, cols) = pool::scaled_grid(preview.width, preview.height, [9, 18], 154);
-    let pool = stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
     let batches = emit_batches(&mut h, &mut rx);
 
     let region = PoolRegionCommand {
@@ -6792,7 +6780,7 @@ fn an_older_terminal_keeps_the_grid_preview_pool() {
     let preview = finder_layout(&h)
         .preview
         .expect("the test terminal is wide enough for a preview");
-    let pool = stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
 
     let regions: Vec<Command> = pool_commands(&emit_raw(&mut h, &mut rx), pool)
         .into_iter()
@@ -6830,7 +6818,7 @@ fn a_selection_step_refills_the_scaled_preview_in_the_same_emit() {
     h.stoat.render();
     let batches = emit_batches(&mut h, &mut rx);
 
-    let pool = stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
     assert_eq!(
         batches.first().map(|batch| pool_fills(batch, pool)),
         Some(vec![0]),
@@ -6851,7 +6839,7 @@ fn a_scaled_preview_page_rules_off_its_numbers() {
     let (rows, _) = pool::scaled_grid(preview.width, preview.height, [9, 18], 154);
     let bytes = emit_raw(&mut h, &mut rx);
 
-    let pool = stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
     let bars: Vec<_> = command::decode_stream(fill_payload(&bytes, pool, 0))
         .into_iter()
         .filter_map(|command| match command {
@@ -6895,7 +6883,7 @@ fn a_step_between_matches_in_one_file_moves_the_preview_mark() {
     h.stoat.render();
     let second = emit_raw(&mut h, &mut rx);
 
-    let pool = stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
     let marks = |bytes: &[u8]| {
         command::decode_stream(fill_payload(bytes, pool, 0))
             .into_iter()
@@ -6935,7 +6923,7 @@ fn the_finder_preview_region_states_its_top_inset() {
     use stoat::render::picker::preview_grid;
     use stoatty_protocol::command::{Command, PoolKind};
 
-    let pool = stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
     let declared = |protocol: u32, scale: Option<f32>| {
         let (mut h, mut rx) = scaled_preview_harness(protocol);
         h.stoat.display_scale = scale;
@@ -6978,7 +6966,7 @@ fn the_finder_preview_region_states_its_top_inset() {
 fn the_pick_preview_region_states_its_pad() {
     use stoatty_protocol::command::Command;
 
-    let pool = stoat::smooth_scroll::non_pane_pool::MODAL_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
     let inset = |protocol: u32| {
         let mut h = stoat::test_harness::TestHarness::with_size(120, 30);
         h.stoat.stoatty = true;
@@ -7075,7 +7063,7 @@ fn code_search_list_is_pooled_and_retired() {
     .expect("code search fits the test terminal")
     .list;
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::CODE_SEARCH_LIST,
+        pool: stoat::pool_state::non_pane_pool::CODE_SEARCH_LIST,
         top: list.y,
         left: list.x,
         width: list.width,
@@ -7096,7 +7084,7 @@ fn code_search_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         !drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::CODE_SEARCH_LIST,
+            pool: stoat::pool_state::non_pane_pool::CODE_SEARCH_LIST,
         })),
         "and keeps it across a frame the modal stays open for"
     );
@@ -7105,7 +7093,7 @@ fn code_search_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::CODE_SEARCH_LIST,
+            pool: stoat::pool_state::non_pane_pool::CODE_SEARCH_LIST,
         })),
         "closing code search retires its pool"
     );
@@ -7126,7 +7114,7 @@ fn a_scrolled_code_search_list_refills_its_pool() {
         cmds.iter()
             .filter_map(|cmd| match cmd {
                 Command::Fill(fill)
-                    if fill.pool == stoat::smooth_scroll::non_pane_pool::CODE_SEARCH_LIST =>
+                    if fill.pool == stoat::pool_state::non_pane_pool::CODE_SEARCH_LIST =>
                 {
                     Some(fill.index)
                 },
@@ -7208,7 +7196,7 @@ fn symbol_finder_list_is_pooled_and_retired() {
         .2
     };
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::SYMBOL_FINDER_LIST,
+        pool: stoat::pool_state::non_pane_pool::SYMBOL_FINDER_LIST,
         top: list.y,
         left: list.x,
         width: list.width,
@@ -7229,7 +7217,7 @@ fn symbol_finder_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         !drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::SYMBOL_FINDER_LIST,
+            pool: stoat::pool_state::non_pane_pool::SYMBOL_FINDER_LIST,
         })),
         "and keeps it across a frame the modal stays open for"
     );
@@ -7238,7 +7226,7 @@ fn symbol_finder_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::SYMBOL_FINDER_LIST,
+            pool: stoat::pool_state::non_pane_pool::SYMBOL_FINDER_LIST,
         })),
         "closing the symbol finder retires its pool"
     );
@@ -7257,7 +7245,7 @@ fn typing_in_the_finder_defers_its_pool_refill_until_the_list_scrolls() {
     fn finder_fills(cmds: &[Command]) -> Vec<u64> {
         cmds.iter()
             .filter_map(|cmd| match cmd {
-                Command::Fill(fill) if fill.pool == stoat::smooth_scroll::non_pane_pool::FINDER => {
+                Command::Fill(fill) if fill.pool == stoat::pool_state::non_pane_pool::FINDER => {
                     Some(fill.index)
                 },
                 _ => None,
@@ -7371,7 +7359,7 @@ fn the_finder_rounds_its_live_selected_row_and_keeps_the_bar_on_its_page() {
     h.stoat.render();
     let live = h.stoat.apc_scene.all_bytes();
     let pooled = emit_raw(&mut h, &mut rx);
-    let page = fill_payload(&pooled, stoat::smooth_scroll::non_pane_pool::FINDER, 0);
+    let page = fill_payload(&pooled, stoat::pool_state::non_pane_pool::FINDER, 0);
 
     assert_eq!(
         (
@@ -7414,7 +7402,7 @@ fn finder_pool_region_spans_the_full_window_over_the_band() {
     emit_smooth_scroll(&mut h.stoat);
     let list = finder_layout(&h).list;
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::FINDER,
+        pool: stoat::pool_state::non_pane_pool::FINDER,
         top: list.y,
         left: list.x,
         width: list.width,
@@ -7457,7 +7445,7 @@ fn palette_list_is_pooled_and_retired() {
     .expect("the palette fits the test terminal")
     .list;
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::PALETTE,
+        pool: stoat::pool_state::non_pane_pool::PALETTE,
         top: list.y,
         left: list.x,
         width: list.width,
@@ -7477,7 +7465,7 @@ fn palette_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::PALETTE,
+            pool: stoat::pool_state::non_pane_pool::PALETTE,
         })),
         "closing the palette retires its pool"
     );
@@ -7507,7 +7495,7 @@ fn palette_arg_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     let list = palette_arg_layout(&h).list;
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::PALETTE,
+        pool: stoat::pool_state::non_pane_pool::PALETTE,
         top: list.y,
         left: list.x,
         width: list.width,
@@ -7527,7 +7515,7 @@ fn palette_arg_list_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::PALETTE,
+            pool: stoat::pool_state::non_pane_pool::PALETTE,
         })),
         "closing the palette retires its pool"
     );
@@ -7558,7 +7546,7 @@ fn a_file_argument_page_marks_its_modified_rows() {
 
     let list = palette_arg_layout(&h).list;
     let bytes = emit_raw(&mut h, &mut rx);
-    let page = fill_payload(&bytes, stoat::smooth_scroll::non_pane_pool::PALETTE, 0);
+    let page = fill_payload(&bytes, stoat::pool_state::non_pane_pool::PALETTE, 0);
     let rows: Vec<(String, char)> = page_cells(page, list.width, list.height)
         .into_iter()
         .filter_map(|row| {
@@ -7642,7 +7630,7 @@ fn typed_palette_region(
         .into_iter()
         .find_map(|command| match command {
             Command::PoolRegion(region)
-                if region.pool == stoat::smooth_scroll::non_pane_pool::PALETTE =>
+                if region.pool == stoat::pool_state::non_pane_pool::PALETTE =>
             {
                 Some(region)
             },
@@ -7688,7 +7676,7 @@ fn palette_filter_to_arg_flip_repools() {
 
     let arg_list = palette_arg_layout(&h).list;
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::PALETTE,
+        pool: stoat::pool_state::non_pane_pool::PALETTE,
         top: arg_list.y,
         left: arg_list.x,
         width: arg_list.width,
@@ -7788,7 +7776,7 @@ fn history_retires_the_palette_pool() {
     h.type_keys("up");
     let walked = emitted(&mut h, "");
 
-    let palette = stoat::smooth_scroll::non_pane_pool::PALETTE;
+    let palette = stoat::pool_state::non_pane_pool::PALETTE;
     let declares = |commands: &[Command]| {
         commands
             .iter()
@@ -7812,7 +7800,7 @@ fn a_pixel_history_declares_a_pointer_region_with_no_page() {
         Command, PoolDropCommand, PoolKind, PoolPointerCommand, PoolRegionCommand,
     };
 
-    let pool = stoat::smooth_scroll::non_pane_pool::PALETTE;
+    let pool = stoat::pool_state::non_pane_pool::PALETTE;
     let walked = |protocol: u32, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
@@ -7969,7 +7957,7 @@ fn a_pixel_run_pane_declares_its_pointer_region() {
 fn the_tray_declares_its_pointer_region() {
     use stoatty_protocol::command::{Command, PoolKind, PoolPointerCommand, PoolRegionCommand};
 
-    let pool = stoat::smooth_scroll::non_pane_pool::JOB_TRAY;
+    let pool = stoat::pool_state::non_pane_pool::JOB_TRAY;
     let emits = |protocol: u32, cell: Option<(u16, u16)>, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
@@ -8043,7 +8031,7 @@ fn the_tray_declares_its_pointer_region() {
 fn the_job_list_declares_its_pointer_region() {
     use stoatty_protocol::command::{Command, PoolKind, PoolPointerCommand, PoolRegionCommand};
 
-    let pool = stoat::smooth_scroll::non_pane_pool::JOB_LIST;
+    let pool = stoat::pool_state::non_pane_pool::JOB_LIST;
     let emits = |protocol: u32, cell: Option<(u16, u16)>, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
@@ -8163,7 +8151,7 @@ fn arg_list_pointer(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
 
-    let pool = stoat::smooth_scroll::non_pane_pool::PALETTE;
+    let pool = stoat::pool_state::non_pane_pool::PALETTE;
     let list = stoat::modal_surfaces::boxed_modal_surfaces(&h.stoat)
         .expect("the palette is open")
         .list;
@@ -8230,7 +8218,7 @@ fn completion_popup_is_pooled_and_retired() {
     let (_, layout) = stoat::render::completion::completion_popup_layout(&mut h.stoat)
         .expect("the popup anchors in the test terminal");
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::COMPLETION,
+        pool: stoat::pool_state::non_pane_pool::COMPLETION,
         top: layout.inner.y,
         left: layout.inner.x,
         width: layout.inner.width,
@@ -8250,7 +8238,7 @@ fn completion_popup_is_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     assert!(
         drain_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::COMPLETION,
+            pool: stoat::pool_state::non_pane_pool::COMPLETION,
         })),
         "closing the popup retires its pool"
     );
@@ -8273,7 +8261,7 @@ fn help_list_and_detail_are_pooled_and_retired() {
     emit_smooth_scroll(&mut h.stoat);
     let layout = help_layout(&h);
     let list = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::HELP_LIST,
+        pool: stoat::pool_state::non_pane_pool::HELP_LIST,
         top: layout.list.y,
         left: layout.list.x,
         width: layout.list.width,
@@ -8285,7 +8273,7 @@ fn help_list_and_detail_are_pooled_and_retired() {
         inset: [0, 0],
     };
     let detail = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::HELP_DETAIL,
+        pool: stoat::pool_state::non_pane_pool::HELP_DETAIL,
         top: layout.detail.y,
         left: layout.detail.x,
         width: layout.detail.width,
@@ -8311,13 +8299,13 @@ fn help_list_and_detail_are_pooled_and_retired() {
     let cmds = drain_apc(&mut rx);
     assert!(
         cmds.contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::HELP_LIST,
+            pool: stoat::pool_state::non_pane_pool::HELP_LIST,
         })),
         "closing help retires the list pool"
     );
     assert!(
         cmds.contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::HELP_DETAIL,
+            pool: stoat::pool_state::non_pane_pool::HELP_DETAIL,
         })),
         "closing help retires the detail pool"
     );
@@ -8384,7 +8372,7 @@ fn commits_list_is_pooled_and_retired() {
     let list = stoat::render::commits::commits_list_rect(focused, h.stoat.commits_split)
         .expect("the commits list fits the test terminal");
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::COMMITS,
+        pool: stoat::pool_state::non_pane_pool::COMMITS,
         top: list.y,
         left: list.x,
         width: list.width,
@@ -8408,7 +8396,7 @@ fn commits_list_is_pooled_and_retired() {
     let bytes = rx.try_recv().expect("leaving commits emits a drop");
     assert!(
         command::decode_stream(&bytes).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::COMMITS,
+            pool: stoat::pool_state::non_pane_pool::COMMITS,
         })),
         "leaving commits mode retires its pool"
     );
@@ -8446,7 +8434,7 @@ fn a_one_row_scroll_of_the_finder_refills_its_pool() {
     assert_eq!(
         pool_fills(
             &emit_raw(&mut h, &mut rx),
-            stoat::smooth_scroll::non_pane_pool::FINDER
+            stoat::pool_state::non_pane_pool::FINDER
         ),
         [0, 1],
         "the step refills the page the selection leaves and the page it enters"
@@ -8476,7 +8464,7 @@ fn a_help_selection_step_refills_the_list_pool() {
     assert_eq!(
         pool_fills(
             &emit_raw(&mut h, &mut rx),
-            stoat::smooth_scroll::non_pane_pool::HELP_LIST
+            stoat::pool_state::non_pane_pool::HELP_LIST
         ),
         [0],
         "a step inside the first page refills that page alone"
@@ -8508,7 +8496,7 @@ fn a_commits_selection_step_refills_one_page() {
     assert_eq!(
         pool_fills(
             &emit_raw(&mut h, &mut rx),
-            stoat::smooth_scroll::non_pane_pool::COMMITS
+            stoat::pool_state::non_pane_pool::COMMITS
         ),
         [0],
         "a step inside the first page refills that page alone"
@@ -8548,7 +8536,7 @@ fn a_commit_picker_step_refills_one_page() {
     assert_eq!(
         pool_fills(
             &emit_raw(&mut h, &mut rx),
-            stoat::smooth_scroll::non_pane_pool::COMMIT_PICKER_LIST
+            stoat::pool_state::non_pane_pool::COMMIT_PICKER_LIST
         ),
         [0],
         "a step inside the first page refills that page alone"
@@ -8766,7 +8754,7 @@ fn a_detached_conflict_pane_s_row_runs_whole() {
         };
         (
             window,
-            stoat::smooth_scroll::non_pane_pool::WINDOW_STATUS + pane.index,
+            stoat::pool_state::non_pane_pool::WINDOW_STATUS + pane.index,
         )
     };
     event_loop::deliver_window_event(

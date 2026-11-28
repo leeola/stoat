@@ -8,7 +8,6 @@ use crate::{
     lsp::{registry::LspRegistry, LspSymbolKind},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    render::PRIMARY_MODES,
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -114,6 +113,8 @@ pub struct Flags {
     /// [`Self::with_app`] copies in.
     pub(crate) blame_card: bool,
 }
+
+pub const PRIMARY_MODES: &[&str] = &["normal", "insert", "select"];
 
 impl Flags {
     pub(crate) fn from_workspace(ws: &Workspace) -> Self {
@@ -1234,6 +1235,24 @@ pub fn user_var(action: &ResolvedAction) -> Result<(String, StateValue), String>
         return Err(format!("SetVar `{name}` has no usable value"));
     };
     Ok((name, value))
+}
+
+/// True while an open modal owns the zoom combo, so a zoom step belongs to it
+/// rather than to the panes behind it.
+///
+/// See also:
+/// - [`ActiveModal::owns_zoom`] for which modals claim a step, and why.
+pub fn zoom_context_modal(stoat: &Stoat) -> bool {
+    active_modal(stoat).is_some_and(ActiveModal::owns_zoom)
+}
+
+/// The open modal a zoom step applies to, or `None` when the open modal has no
+/// zoom of its own and when no modal is open at all.
+///
+/// See also:
+/// - [`zoom_context_modal`] to tell a zoomless modal apart from no modal.
+pub fn zoom_target_kind(stoat: &Stoat) -> Option<ModalKind> {
+    active_modal(stoat).and_then(ActiveModal::zoom_kind)
 }
 
 #[cfg(test)]

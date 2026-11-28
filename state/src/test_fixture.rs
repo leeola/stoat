@@ -267,12 +267,10 @@ pub fn action(name: &str) -> ResolvedAction {
 pub mod render_review {
     use crate::{
         buffer::{BufferId, TextBuffer},
+        diff_changes::fold_row_placeholder,
         diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
         editor_state::EditorState,
-        render::review::{
-            fold_row_placeholder, render_diff_view, BufferNumbering, DiffColumns, DiffDials,
-            DiffLayout,
-        },
+        render::review::{render_diff_view, BufferNumbering, DiffColumns, DiffDials, DiffLayout},
         theme::Theme,
     };
     use ratatui::{buffer::Buffer, layout::Rect, style::Style};
@@ -794,9 +792,9 @@ pub mod render_picker {
 /// The palette layouts and cell metrics that the tests of `render::command_palette` in `stoat` and
 /// in `stoat_tests` share.
 pub mod render_command_palette {
-    use crate::render::{
-        command_palette::{palette_filter_layout, DOC_ROWS},
-        pixel_rows::RowMetrics,
+    use crate::{
+        command_palette::DOC_ROWS,
+        render::{command_palette::palette_filter_layout, pixel_rows::RowMetrics},
     };
     use ratatui::layout::Rect;
 

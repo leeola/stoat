@@ -311,7 +311,7 @@ fn the_diff_preview_is_pooled_and_retired() {
     apc_emit::emit_smooth_scroll(&mut h.stoat);
     let preview = layout(&h).preview.expect("the diff pane is present");
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::COMMIT_PICKER_PREVIEW,
+        pool: stoat::pool_state::non_pane_pool::COMMIT_PICKER_PREVIEW,
         top: preview.y,
         left: preview.x,
         width: preview.width,
@@ -331,7 +331,7 @@ fn the_diff_preview_is_pooled_and_retired() {
     apc_emit::emit_smooth_scroll(&mut h.stoat);
     assert!(
         drained_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::COMMIT_PICKER_PREVIEW,
+            pool: stoat::pool_state::non_pane_pool::COMMIT_PICKER_PREVIEW,
         })),
         "closing the picker retires it"
     );
@@ -365,7 +365,7 @@ fn the_commit_picker_preview_declares_a_scaled_pool() {
         ),
         (
             PoolKind::Scaled {
-                scale: stoat::render::picker::PREVIEW_SCALE,
+                scale: stoat::picker::PREVIEW_SCALE,
                 rows,
                 cols,
             },
@@ -453,7 +453,7 @@ fn scaled_preview_grid(preview: ratatui::layout::Rect) -> (u16, u16) {
         preview.width,
         preview.height,
         [9, 18],
-        stoat::render::picker::PREVIEW_SCALE,
+        stoat::picker::PREVIEW_SCALE,
     )
 }
 
@@ -491,7 +491,7 @@ fn emitted_preview_pool(protocol: u32) -> EmittedPreview {
     h.stoat.commit_picker.as_mut().expect("open").preview_scroll = usize::MAX;
     apc_emit::emit_smooth_scroll(&mut h.stoat);
 
-    let pool = stoat::smooth_scroll::non_pane_pool::COMMIT_PICKER_PREVIEW;
+    let pool = stoat::pool_state::non_pane_pool::COMMIT_PICKER_PREVIEW;
     let commands = drained_apc(&mut rx);
     let region = commands
         .iter()
@@ -606,7 +606,7 @@ fn the_commit_table_is_pooled_and_retired() {
     apc_emit::emit_smooth_scroll(&mut h.stoat);
     let body = layout(&h).body();
     let expected = PoolRegionCommand {
-        pool: stoat::smooth_scroll::non_pane_pool::COMMIT_PICKER_LIST,
+        pool: stoat::pool_state::non_pane_pool::COMMIT_PICKER_LIST,
         top: body.y,
         left: body.x,
         width: body.width,
@@ -626,7 +626,7 @@ fn the_commit_table_is_pooled_and_retired() {
     apc_emit::emit_smooth_scroll(&mut h.stoat);
     assert!(
         drained_apc(&mut rx).contains(&Command::PoolDrop(PoolDropCommand {
-            pool: stoat::smooth_scroll::non_pane_pool::COMMIT_PICKER_LIST,
+            pool: stoat::pool_state::non_pane_pool::COMMIT_PICKER_LIST,
         })),
         "closing the picker retires its pool"
     );
@@ -681,7 +681,7 @@ fn the_graph_column_shifts_the_table_right() {
     let h = seeded_picker_harness();
     let size = h.stoat.size();
 
-    let default_split = stoat::render::picker::DEFAULT_LIST_SHARE;
+    let default_split = stoat::picker::DEFAULT_LIST_SHARE;
     let without = stoat::render::commit_picker::commit_picker_layout(size, None, 0, default_split)
         .expect("fits");
     let with = stoat::render::commit_picker::commit_picker_layout(size, Some(1), 0, default_split)
@@ -709,7 +709,7 @@ fn the_share_moves_the_table_diff_boundary_down_to_its_floor() {
         stoat::render::commit_picker::commit_picker_layout(size, None, 0, share).expect("fits")
     };
 
-    let default = layout(stoat::render::picker::DEFAULT_LIST_SHARE);
+    let default = layout(stoat::picker::DEFAULT_LIST_SHARE);
     let tall = layout(7_000);
     assert!(
         tall.list.height > default.list.height,
@@ -860,7 +860,7 @@ fn under_the_plate_the_graph_paints_the_island_surface() {
         &chrome,
         area,
         0,
-        stoat::render::picker::DEFAULT_LIST_SHARE,
+        stoat::picker::DEFAULT_LIST_SHARE,
         dials,
         &mut buf,
         &mut scene,

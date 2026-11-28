@@ -429,7 +429,7 @@ fn press_history_row(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffec
     let at = Position::new(mouse.column, mouse.row);
     let pressed = match (palette.history_body, palette.row_metrics) {
         (Some(body), Some(metrics)) => {
-            let pool = Some(crate::smooth_scroll::non_pane_pool::PALETTE);
+            let pool = Some(crate::pool_state::non_pane_pool::PALETTE);
             body.contains(at)
                 .then(|| pointer_pixel_row(stoat, pool, mouse.row - body.y, metrics))
                 .and_then(|pixel| {
@@ -1374,7 +1374,7 @@ fn chip_at(stoat: &Stoat, column: u16) -> Option<CmdId> {
             let width = u32::from(m.cell[0]);
             let reported = stoat
                 .pool_pointer
-                .filter(|&(pool, ..)| pool == crate::smooth_scroll::non_pane_pool::JOB_TRAY);
+                .filter(|&(pool, ..)| pool == crate::pool_state::non_pane_pool::JOB_TRAY);
             match reported {
                 Some((_, x, _)) => u32::from(first.cells.start) * width + u32::from(x),
                 None => u32::from(column) * width + width / 2,
@@ -2398,7 +2398,7 @@ pub fn editor_screen_to_offset(
             0
         };
         let snapshot = editor.display_map.snapshot();
-        return crate::render::editor::display_cell_to_offset(
+        return crate::editor_state::display_cell_to_offset(
             &snapshot,
             scroll_row,
             center_gutter,
@@ -2419,7 +2419,7 @@ pub fn editor_screen_to_offset(
         editor.gutter_width
     };
     let snapshot = editor.display_map.snapshot();
-    crate::render::editor::display_cell_to_offset(&snapshot, scroll_row, gutter_width, col, row)
+    crate::editor_state::display_cell_to_offset(&snapshot, scroll_row, gutter_width, col, row)
 }
 
 /// Returns the focused element's area-relative cell for the given

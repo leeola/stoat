@@ -73,10 +73,10 @@ use crate::{
     keymap_state::{
         active_modal, binding_display_desc, cursor_token, focus_flags, focused_pane_pinned,
         only_enters_primary_mode, pane_predicate, ActiveModal, AppFlags, Flags, FocusFlags,
-        StoatKeymapState,
+        StoatKeymapState, PRIMARY_MODES,
     },
     lsp::{progress::LspProgressMap, registry::LspRegistry},
-    minimap::{diff_view::DiffViewStrip, emit, EdgeClass, MinimapContent},
+    minimap::{diff_view::DiffViewStrip, emit, EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID},
     pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
     pending_chord::{
         ChordHints, FIND_HINTS, MARK_HINTS, REGISTER_HINTS, REPLACE_HINTS, SURROUND_ADD_HINTS,
@@ -124,23 +124,6 @@ use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, BATCHED_DECORATIONS_PROTOCOL,
 };
 use unicode_width::UnicodeWidthStr;
-
-/// Strip id for the single-mode minimap, reserved above every pane index (which
-/// are small and dense from zero). stoatty keys minimap strips in a namespace
-/// separate from scroll pools, so `u32::MAX` never collides.
-pub const SINGLE_MINIMAP_STRIP_ID: u32 = u32::MAX;
-
-/// The bit that sets a Coverage Rail's strip id apart from its strip's.
-///
-/// Pane indexes stay far under it, so a pane's rail sets the bit. The single
-/// band's id already sets it, so its rail clears it, and [`rail_strip_id`]
-/// flips the bit rather than setting it.
-pub(crate) const RAIL_STRIP_BIT: u32 = 1 << 31;
-
-/// The strip id of the Coverage Rail beside strip `strip_id`.
-pub fn rail_strip_id(strip_id: u32) -> u32 {
-    strip_id ^ RAIL_STRIP_BIT
-}
 
 /// The scene lane for everything a frame draws after its split panes, such as
 /// the dividers, the docks, and every overlay from a hover card to a modal.
@@ -420,7 +403,7 @@ pub struct FrameCtx<'a> {
     pub screen: Option<&'static str>,
     pub theme: &'a crate::theme::Theme,
     /// The commits screen's dragged list share of the pane body, in
-    /// [`crate::render::picker::SHARE_SCALE`] units. `None` until the reader
+    /// [`crate::picker::SHARE_SCALE`] units. `None` until the reader
     /// drags that screen's separator, which leaves the width to the renderer's
     /// own formula.
     pub commits_split: Option<u16>,
@@ -1027,8 +1010,6 @@ pub(crate) fn perf_label(seg: PerfSegment) -> String {
     )
 }
 
-pub const PRIMARY_MODES: &[&str] = &["normal", "insert", "select"];
-
 /// Reserve the `status_rows` bottom rows for the status rows of the bottom
 /// panes, so the which-key hint box, bottom-anchored over the full-window right
 /// edge, never paints over them.
@@ -1054,24 +1035,6 @@ pub(crate) fn hints_overlay_area(size: Rect, status_rows: u16) -> Rect {
 /// Which modals cover the band is [`ActiveModal::hides_minimap`].
 fn modal_overlay_open(stoat: &Stoat) -> bool {
     active_modal(stoat).is_some_and(ActiveModal::hides_minimap)
-}
-
-/// True while an open modal owns the zoom combo, so a zoom step belongs to it
-/// rather than to the panes behind it.
-///
-/// See also:
-/// - [`ActiveModal::owns_zoom`] for which modals claim a step, and why.
-pub fn zoom_context_modal(stoat: &Stoat) -> bool {
-    active_modal(stoat).is_some_and(ActiveModal::owns_zoom)
-}
-
-/// The open modal a zoom step applies to, or `None` when the open modal has no
-/// zoom of its own and when no modal is open at all.
-///
-/// See also:
-/// - [`zoom_context_modal`] to tell a zoomless modal apart from no modal.
-pub fn zoom_target_kind(stoat: &Stoat) -> Option<ModalKind> {
-    active_modal(stoat).and_then(ActiveModal::zoom_kind)
 }
 
 /// The blank cell of the window ground, which every frame starts from.

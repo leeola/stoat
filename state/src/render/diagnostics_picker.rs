@@ -194,7 +194,7 @@ fn paint_diagnostic_rows(
             true => entry
                 .path
                 .as_deref()
-                .map(|p| table::display_path(p, git_root, widths[0] as usize))
+                .map(|p| crate::paths::display_path(p, git_root, widths[0] as usize))
                 .unwrap_or_default(),
             false => String::new(),
         };

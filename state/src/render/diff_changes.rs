@@ -720,7 +720,7 @@ fn path_runs(rel_path: &str, name: Style, theme: &Theme) -> Vec<(String, Style)>
     if !dir.is_empty() {
         runs.push((dir.to_string(), muted));
     }
-    match chrome::tagged_name(Path::new(name)) {
+    match crate::file_tag::tagged_name(Path::new(name)) {
         Some(tagged) => {
             let suffix = theme.get(tagged.tag.scope).add_modifier(Modifier::BOLD);
             runs.push((tagged.stem, bold));

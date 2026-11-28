@@ -3,7 +3,7 @@ use crate::keymap;
 use crate::{
     agent_ipc::{AgentControl, AgentEvent},
     agent_status::AgentStatus,
-    apc_emit::{self, HeldStackPage, PoolOwner, TerminalPage, WindowPage},
+    apc_emit::{self},
     auto_reload::{FLASH_FADE, FLASH_HOLD},
     badge::BadgeTray,
     blame::{ParentLanding, RestKey},
@@ -31,7 +31,7 @@ use crate::{
         NoopFsWatcher,
     },
     keymap::{Keymap, ResolvedAction, StateValue},
-    keymap_state::{self, active_modal, ActiveModal, StoatKeymapState},
+    keymap_state::{self, active_modal, ActiveModal, StoatKeymapState, PRIMARY_MODES},
     lsp::{
         pending::{LabeledPending, Pending, StampedPending},
         requests::{
@@ -47,13 +47,13 @@ use crate::{
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::DisplayCache,
+    pool_state::{HeldStackPage, PoolOwner, TerminalPage, WindowPage},
     quit_all_confirm::QuitAllConfirm,
     rebase::RebasePause,
     register,
     register::MacroRecording,
     render::{
         conflict_view::ConflictHover, pane_cache::PaneCacheEntry, pixel_rows::RowMetrics, Hold,
-        PRIMARY_MODES,
     },
     review_walk::{ReviewWalk, WalkOrigin},
     run::{CmdId, PtyNotification, RunId},
@@ -855,7 +855,7 @@ impl SplitSeparator {
     }
 
     /// The list's share of the body once the separator lands at `mouse`, in
-    /// [`SHARE_SCALE`](crate::render::picker::SHARE_SCALE) units, or `None` when
+    /// [`SHARE_SCALE`](crate::picker::SHARE_SCALE) units, or `None` when
     /// the body is too narrow to hold both floors and so has no split.
     ///
     /// Clamping happens in the axis's own units rather than in shares, because a
@@ -876,8 +876,7 @@ impl SplitSeparator {
             .saturating_sub(self.body.start)
             .clamp(self.min_list, widest_list);
 
-        let share =
-            (u32::from(list) * crate::render::picker::SHARE_SCALE).div_ceil(u32::from(extent));
+        let share = (u32::from(list) * crate::picker::SHARE_SCALE).div_ceil(u32::from(extent));
         Some(u16::try_from(share).unwrap_or(u16::MAX))
     }
 }
@@ -892,6 +891,25 @@ pub const MODAL_ZOOM_MIN: i8 = -4;
 /// to reach the screen edge from any starting size.
 pub const MODAL_ZOOM_MAX: i8 = 8;
 
+/// Furthest the diff view's soften may be turned down. Lands the scale on zero,
+/// which disables softening outright and restores the paint from before it.
+pub const DIFF_SOFTEN_MIN: i8 = -2;
+
+/// Furthest the soften turns up, landing the context blend on [`SOFTEN_CAP`].
+///
+/// The largest level that still moves a context row. One step further scales
+/// past the cap, where the trim takes the excess back and the row paints
+/// exactly as it did a step earlier.
+pub const DIFF_SOFTEN_MAX: i8 = 3;
+
+/// Furthest the tint dial turns up, landing a changed char on its status color
+/// outright.
+///
+/// Two steps of a half each. The top is where the syntax color is gone
+/// entirely, which is the readable flat form the theme already tunes its
+/// `diff.*` colors for, so nothing above it would say more.
+pub const DIFF_TINT_MAX: i8 = 2;
+
 /// Zoom steps the user has applied to `kind`, zero for a kind they never zoomed.
 ///
 /// Free rather than a [`Stoat`] method because the render dispatch reads this
@@ -903,7 +921,7 @@ pub fn modal_zoom_steps(zooms: &std::collections::BTreeMap<ModalKind, i8>, kind:
 }
 
 /// Share of its body `kind`'s list pane takes, in
-/// [`SHARE_SCALE`](crate::render::picker::SHARE_SCALE) units.
+/// [`SHARE_SCALE`](crate::picker::SHARE_SCALE) units.
 ///
 /// A kind whose separator the user never dragged reads the layout family's own
 /// default. Free rather than a [`Stoat`] method for the same reason
@@ -915,7 +933,7 @@ pub fn modal_split_share(
     splits
         .get(&kind)
         .copied()
-        .unwrap_or(crate::render::picker::DEFAULT_LIST_SHARE)
+        .unwrap_or(crate::picker::DEFAULT_LIST_SHARE)
 }
 
 /// One key press's keymap lookup, derived on demand.
@@ -1110,9 +1128,9 @@ pub struct Stoat {
     /// [`Self::diff_soften`]. It answers what is on screen right now.
     pub diff_underline: bool,
     /// Share of its body each modal's list pane takes, in
-    /// [`crate::render::picker::SHARE_SCALE`] units, for the kinds whose
+    /// [`crate::picker::SHARE_SCALE`] units, for the kinds whose
     /// list/preview separator the user has dragged. An absent kind sits at
-    /// [`crate::render::picker::DEFAULT_LIST_SHARE`], except the File Finder,
+    /// [`crate::picker::DEFAULT_LIST_SHARE`], except the File Finder,
     /// whose list then fits its labels.
     ///
     /// Stored per kind and session-scoped for [`Self::modal_zoom`]'s reasons. A
@@ -1123,7 +1141,7 @@ pub struct Stoat {
     /// on screen right now.
     pub modal_split: std::collections::BTreeMap<ModalKind, u16>,
     /// Share of its body the commits screen's list pane takes, in
-    /// [`crate::render::picker::SHARE_SCALE`] units, once the reader has
+    /// [`crate::picker::SHARE_SCALE`] units, once the reader has
     /// dragged the list/detail separator.
     ///
     /// `None` until the first drag, which leaves the width to the renderer's
@@ -3575,7 +3593,7 @@ impl Stoat {
             return UpdateEffect::None;
         }
         let stepped = i32::from(self.diff_tint).saturating_add(delta);
-        self.diff_tint = stepped.clamp(0, crate::render::review::DIFF_TINT_MAX.into()) as i8;
+        self.diff_tint = stepped.clamp(0, DIFF_TINT_MAX.into()) as i8;
         UpdateEffect::Redraw
     }
 
@@ -3890,12 +3908,11 @@ impl Stoat {
     ///
     /// A terminal that draws scaled pools draws the preview at Preview Scale,
     /// so a fitted preview fits its scaled cells of text into grid columns by
-    /// this pair, as [`preview_columns`](crate::render::picker::preview_columns)
+    /// this pair, as [`preview_columns`](crate::picker::preview_columns)
     /// does.
     pub(crate) fn preview_scale(&self) -> Option<(u16, u16)> {
         self.scaled_cell().map(|[width, _]| {
-            let scaled_width =
-                command::scaled_cell_side(width, crate::render::picker::PREVIEW_SCALE);
+            let scaled_width = command::scaled_cell_side(width, crate::picker::PREVIEW_SCALE);
             (scaled_width, width)
         })
     }

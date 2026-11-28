@@ -166,7 +166,7 @@ fn paint_candidate_rows(
             },
         };
 
-        let path_text = table::display_path(&entry.path, git_root, widths[0] as usize);
+        let path_text = crate::paths::display_path(&entry.path, git_root, widths[0] as usize);
         let position = format!("{:>4}:{:<3}", entry.line, entry.column);
         let cells = [path_text.as_str(), position.as_str(), entry.text.as_str()];
 

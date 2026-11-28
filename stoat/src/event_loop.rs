@@ -27,13 +27,13 @@ use crate::{
     keymap::{self, ResolvedAction, SideButton},
     keymap_state::{
         self, active_modal, debug_assert_modal_exclusivity, modal_predicate, normalize_shift_event,
-        ActiveModal, StoatKeymapState,
+        ActiveModal, StoatKeymapState, PRIMARY_MODES,
     },
     minimap::emit::{self},
     mouse::{self, mouse_event_kind},
     pane::{FocusTarget, PaneId, PaneTree, Placement, View},
     pending_chord::SurroundReplaceStage,
-    render::{BlankedBuffer, PRIMARY_MODES},
+    render::BlankedBuffer,
     run::PtyNotification,
     ssh, term_keys,
     term_session::TermId,
@@ -2316,7 +2316,7 @@ fn handle_chord(stoat: &mut Stoat, ch: char) -> UpdateEffect {
 /// delta also brings an entry left over from a larger terminal back into
 /// range on its first press.
 fn handle_zoom_step(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
-    if let Some(kind) = crate::render::zoom_target_kind(stoat) {
+    if let Some(kind) = keymap_state::zoom_target_kind(stoat) {
         let (lo, hi) =
             mouse::modal_zoom_range(stoat, kind).unwrap_or((MODAL_ZOOM_MIN, MODAL_ZOOM_MAX));
         let level = stoat.modal_zoom.entry(kind).or_insert(0);
@@ -2324,15 +2324,15 @@ fn handle_zoom_step(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
         *level = stepped.clamp(lo.into(), hi.into()) as i8;
         return UpdateEffect::Redraw;
     }
-    if crate::render::zoom_context_modal(stoat) {
+    if keymap_state::zoom_context_modal(stoat) {
         return UpdateEffect::None;
     }
 
     if stoat.on_a_diff_surface() {
         let stepped = i32::from(stoat.diff_soften).saturating_sub(delta);
         stoat.diff_soften = stepped.clamp(
-            crate::render::review::DIFF_SOFTEN_MIN.into(),
-            crate::render::review::DIFF_SOFTEN_MAX.into(),
+            crate::app::DIFF_SOFTEN_MIN.into(),
+            crate::app::DIFF_SOFTEN_MAX.into(),
         ) as i8;
         return UpdateEffect::Redraw;
     }

@@ -55,6 +55,39 @@ const PARALLEL_SCAN_MIN: usize = 4_096;
 /// the pool paints its rows a frame later, so a shorter list stays inline.
 const INLINE_RANK_MAX: usize = 2_000;
 
+/// The 256ths of the grid cell that a cell of a preview at Preview Scale takes.
+///
+/// 154 is the step nearest the boards' 0.6, and gives a 5 by 11 pixel cell at
+/// the 9 by 18 pixel grid cell, the boards' 11 px row.
+pub const PREVIEW_SCALE: u16 = 154;
+
+/// The fewest digits a preview's number column holds.
+///
+/// Four digits and the cell before the text are the board's 44 px column, so
+/// a short file's text starts where a long file's does.
+pub(crate) const PREVIEW_NUMBER_DIGITS: u16 = 4;
+
+/// Cells a scaled preview's number column takes past its digits, which hold
+/// its rule and the gap from the rule to the text.
+pub(crate) const PREVIEW_RULE_CELLS: u16 = 2;
+
+/// The units of a list pane's share of its body, which ten thousand of make
+/// the whole body.
+///
+/// A dragged separator stores the share its pointer lands on, and the layout
+/// reads it back as columns. A unit finer than one column of the widest body
+/// lets the layout recover the exact column the pointer left. A whole percent
+/// is coarser than a column on a body wider than 100 columns, so it moves the
+/// separator a column off the pointer there.
+pub(crate) const SHARE_SCALE: u32 = 10_000;
+
+/// Share of a modal's body its list pane takes, in [`SHARE_SCALE`] units,
+/// before the user drags the separator to a share of their own.
+///
+/// One value for the whole modal family, so an untouched finder, symbol list,
+/// code search, and commit picker all divide their body the same way.
+pub const DEFAULT_LIST_SHARE: u16 = 4_000;
+
 /// Source of process-unique content-version stamps, shared by every pool that
 /// versions its content by a monotonic generation instead of a content hash.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -2524,6 +2557,22 @@ struct RankOutcome {
     filtered: Vec<usize>,
     match_indices: Vec<Vec<u32>>,
     pattern: fuzzy::Pattern,
+}
+
+/// The grid columns a fitted preview of `text` columns of text takes.
+///
+/// `scaled` is the pixel width of a Preview Scale cell and of a grid cell where
+/// the preview draws at Preview Scale, or `None` where it draws at the grid
+/// size. A grid preview takes `text` columns. A scaled preview takes `text`
+/// scaled cells of text and the scaled cells of its ruled number column, and
+/// fits them into grid columns.
+pub(crate) fn preview_columns(text: u16, scaled: Option<(u16, u16)>) -> u16 {
+    let Some((scaled_width, grid_width)) = scaled else {
+        return text;
+    };
+    let cells = u32::from(text) + u32::from(PREVIEW_NUMBER_DIGITS + PREVIEW_RULE_CELLS);
+    let pixels = cells * u32::from(scaled_width);
+    u16::try_from(pixels.div_ceil(u32::from(grid_width.max(1)))).unwrap_or(u16::MAX)
 }
 
 #[cfg(test)]

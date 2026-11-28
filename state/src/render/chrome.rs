@@ -1,5 +1,4 @@
 use crate::{
-    buffer_lifecycle,
     render::{self, paint::style_rgb, pixel_rows::RowMetrics, TypeScale},
     theme::{scope, PanelRole, Theme, TypeRole},
 };
@@ -9,7 +8,6 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, StatefulWidget, Widget},
 };
-use std::path::Path;
 use stoat_widgets::{
     bar::Bar,
     panel::Panel,
@@ -153,29 +151,6 @@ pub struct IslandFit {
     /// Whether the inner rect takes one more blank row under the key line,
     /// for a plate that ends past the cell under it.
     pub(crate) extra_row: bool,
-}
-
-/// The theme scope that colors the extension of a file whose type takes a
-/// color of its own.
-///
-/// A tab, a status row, a file header of the changes view, and a finder row
-/// read such a file's extension in this scope, so the type reads the same
-/// wherever the file is named.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TypeTag {
-    pub(crate) scope: &'static str,
-    /// Whether the name ends in `.gz`. The scope is then the inner extension's.
-    pub(crate) gzip: bool,
-}
-
-/// A file name split at the extension its [`TypeTag`] names, for a label that
-/// reads the stem and then the extension in the tag's color.
-pub(crate) struct TaggedName {
-    pub(crate) stem: String,
-    /// The rest of the name after the stem, its dots included: `.rs`, or
-    /// `.md.gz` for a gzip name.
-    pub(crate) suffix: String,
-    pub(crate) tag: TypeTag,
 }
 
 /// Size and center a modal box over `area` for content of `content` cells,
@@ -816,50 +791,6 @@ pub(crate) fn popout_frame(
     }
 }
 
-/// The [`TypeTag`] of the file at `path`, or `None` for a file whose extension
-/// takes no color of its own.
-///
-/// A gzip name takes the tag of the extension inside its `.gz`, and one whose
-/// inner extension takes no tag answers `None`.
-pub(crate) fn type_tag(path: &Path) -> Option<TypeTag> {
-    let gzip = buffer_lifecycle::is_gzip_name(path);
-    let named = match gzip {
-        true => Path::new(path.file_stem()?),
-        false => path,
-    };
-    let tag_scope = match named.extension()?.to_str()? {
-        "rs" => scope::UI_TAG_RUST,
-        "md" => scope::UI_TAG_MARKDOWN,
-        "toml" | "stcfg" | "cfg" => scope::UI_TAG_CONFIG,
-        "c" | "h" => scope::UI_TAG_C,
-        _ => return None,
-    };
-    Some(TypeTag {
-        scope: tag_scope,
-        gzip,
-    })
-}
-
-/// The name of the file at `path` split at the extension its [`TypeTag`]
-/// names, or `None` for a file whose extension takes no tag.
-///
-/// A gzip name splits before both of its extensions, so `CHANGELOG.md.gz`
-/// splits as `CHANGELOG` and `.md.gz`.
-pub(crate) fn tagged_name(path: &Path) -> Option<TaggedName> {
-    let tag = type_tag(path)?;
-    let name = path.file_name()?.to_str()?;
-    let stem = match tag.gzip {
-        true => Path::new(path.file_stem()?).file_stem()?,
-        false => path.file_stem()?,
-    }
-    .to_str()?;
-    Some(TaggedName {
-        stem: stem.to_string(),
-        suffix: name[stem.len()..].to_string(),
-        tag,
-    })
-}
-
 /// Draw a horizontal separator across `width` cells at row `y`, starting at
 /// column `x`.
 ///
@@ -1158,10 +1089,11 @@ mod tests {
         edge_reach, fitted_width, hline, hline_edge, island_fit, island_pad, island_side_pad,
         list_modal_width, list_plate, modal_box, modal_frame, modal_frame_above_pools,
         modal_frame_anchored, modal_island, modal_plate, plate_colors, popout_frame, selected_row,
-        tagged_name, text, toggle_mark, type_tag, vline, IslandFit, TypeTag, CONFIRM_EDGES,
-        ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP,
+        text, toggle_mark, vline, IslandFit, CONFIRM_EDGES, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE,
+        ISLAND_TOP,
     };
     use crate::{
+        file_tag::{tagged_name, type_tag, TypeTag},
         render::{self, pixel_rows::RowMetrics},
         theme::{scope, PanelRole, Theme},
     };

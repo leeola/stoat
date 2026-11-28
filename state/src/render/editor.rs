@@ -10,7 +10,7 @@ use crate::{
         display_width, tab_map, BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot,
         PaintVersion, TabPoint, WRAP_MARK,
     },
-    editor_state::EditorState,
+    editor_state::{display_cell_to_offset, EditorState},
     editor_view,
     minimap::color_to_rgb,
     render::{
@@ -43,7 +43,7 @@ use std::{
     sync::Arc,
 };
 use stoat_config::{LineNumbers, WrapMode};
-use stoat_text::{cursor_offset, Anchor, Bias, Point, Rope};
+use stoat_text::{cursor_offset, Anchor, Point, Rope};
 use stoat_widgets::{
     bar::Bar,
     gutter::{Diagnostic, GitMark, Gutter, GutterLine},
@@ -2722,27 +2722,6 @@ fn paint_clipped_message(
     if !fits {
         buf[(col as u16, y)].set_char('\u{2026}').set_style(style);
     }
-}
-
-/// Byte offset of the buffer position under the pane-content cell `(col, row)`,
-/// or `None` when it maps to no buffer point.
-///
-/// `col`/`row` are relative to the pane's content area. `gutter_width` is the
-/// column inset the gutter shifted the text by, subtracted so a cell over the
-/// glyph resolves to that glyph. This is the shared screen-to-offset math both
-/// mouse clicks and the diagnostic popover resolve through.
-pub fn display_cell_to_offset(
-    snapshot: &DisplaySnapshot,
-    scroll_row: u32,
-    gutter_width: u16,
-    col: u16,
-    row: u16,
-) -> Option<usize> {
-    let display_row = scroll_row + row as u32;
-    let display_col = (col as u32).saturating_sub(gutter_width as u32);
-    let clipped = snapshot.clip_point(DisplayPoint::new(display_row, display_col), Bias::Left);
-    let buffer_pt = snapshot.display_to_buffer(clipped)?;
-    Some(snapshot.buffer_snapshot().rope().point_to_offset(buffer_pt))
 }
 
 /// Place a `w`x`h` popover for a span whose start sits at cell `(anchor_col,

@@ -10,7 +10,7 @@ use crate::{
     editor_state::{EditorId, EditorState},
     host::git::FileKind,
     jobs::{self, TraySpan},
-    minimap::RAIL_MAX_COLUMNS,
+    minimap::{rail_strip_id, RAIL_MAX_COLUMNS},
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     render::{
         blame::{BlameLines, BlamePaint},
@@ -25,7 +25,7 @@ use crate::{
             paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
             wrap_popout_lines,
         },
-        rail_strip_id, review,
+        review,
         run_pane::render_run_pane,
         term_pane::render_term_pane,
         text,
@@ -2267,7 +2267,7 @@ pub fn name_segments(
                 ""
             },
         };
-        match chrome::tagged_name(Path::new(file)) {
+        match crate::file_tag::tagged_name(Path::new(file)) {
             Some(tagged) => {
                 let suffix = tinted(row_style, theme, tagged.tag.scope);
                 segments.push((format!("{lead}{}", tagged.stem), name_style));

@@ -30,7 +30,6 @@ use crate::{
     host::git::{FileKind, HunkTallies},
     multi_buffer::MultiBufferSnapshot,
     pane::{PaneId, View},
-    render,
     theme::scope,
     view_lifecycle,
     workspace::{diff::DiffBase, Workspace},
@@ -1422,7 +1421,7 @@ pub fn press_cell(
         .filter(|_| !header)
         .and_then(|text| {
             let column = column.saturating_sub(text.x);
-            render::editor::display_cell_to_offset(&snapshot, display_row, 0, column, 0)
+            crate::editor_state::display_cell_to_offset(&snapshot, display_row, 0, column, 0)
         })
         .map(|offset| snapshot.buffer_snapshot().rope().offset_to_point(offset));
     let Some(point) = cell.or_else(|| snapshot.row_start_at_or_after(display_row)) else {
@@ -3239,10 +3238,7 @@ fn gap_fold(rope: &Rope, gap: Range<u32>) -> (Range<Point>, FoldPlaceholder) {
                 },
             )
         },
-        lines => (
-            Point::new(gap.start, 0)..end,
-            render::review::fold_row_placeholder(lines),
-        ),
+        lines => (Point::new(gap.start, 0)..end, fold_row_placeholder(lines)),
     }
 }
 
@@ -3710,6 +3706,19 @@ pub fn take_down(ws: &mut Workspace, pane_id: PaneId) -> Option<DiffChangesState
         ws.panes.unwiden();
     }
     Some(state)
+}
+
+/// The placeholder of a fold row that hides `lines` unchanged lines, which
+/// names how many.
+///
+/// A changes view folds the lines far from every hunk, each fold from its first
+/// row's first column, so the fold's placeholder holds the whole row and the row
+/// stands for the lines the fold hides. The diff view paints it as a band across
+/// both sides, where any other fold's placeholder trails the text of the row it
+/// starts on.
+pub(crate) fn fold_row_placeholder(lines: u32) -> FoldPlaceholder {
+    let noun = if lines == 1 { "line" } else { "lines" };
+    FoldPlaceholder::fold_row(format!("\u{22ef} {lines} {noun}"))
 }
 
 #[cfg(test)]

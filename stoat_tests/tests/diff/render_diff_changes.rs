@@ -19,6 +19,7 @@ use stoat::{
     diff_changes::{DiffChangesState, ExcerptStats},
     editor_state::{EditorId, EditorState},
     host::{git::FileKind, FakeRepoBuilder, GitHost},
+    minimap::SINGLE_MINIMAP_STRIP_ID,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{
         commits::PreviewDials,
@@ -29,7 +30,7 @@ use stoat::{
         },
         review,
         review::{DiffColumns, DiffDials, DiffLayout},
-        surface_blank, FrameCtx, TypeScale, SINGLE_MINIMAP_STRIP_ID,
+        surface_blank, FrameCtx, TypeScale,
     },
     test_fixture::drain_apc,
     test_harness::TestHarness,
@@ -229,7 +230,7 @@ fn the_deepest_soften_keeps_an_excerpt_s_changed_base_word_readable() {
         )],
     );
     h.stoat.diff_syntax = false;
-    h.stoat.diff_soften = review::DIFF_SOFTEN_MAX;
+    h.stoat.diff_soften = stoat::app::DIFF_SOFTEN_MAX;
     let buf = h.render_composited();
     let inner = {
         let ws = h.stoat.active_workspace();

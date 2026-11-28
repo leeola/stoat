@@ -15,10 +15,9 @@ use stoat::{
             convert_minimap_runs, emit_minimap, minimap_build_window, minimap_line_tokens,
             minimap_view_window, strip_density,
         },
-        BuildWindow, RowMark, SYNC_SLICE,
+        BuildWindow, RowMark, SINGLE_MINIMAP_STRIP_ID, SYNC_SLICE,
     },
     pane::View,
-    render::SINGLE_MINIMAP_STRIP_ID,
     test_fixture::{drain_apc, focused_editor_pane_area, mouse_event},
     theme_colors, EventLoop,
 };
@@ -542,7 +541,7 @@ fn declared_strips(
 /// thumb covers the 138 rows of 11 lines the strip shows.
 #[test]
 fn a_file_past_the_cap_declares_a_rail_with_its_hunks() {
-    use stoat::{minimap::EdgeClass, render::rail_strip_id};
+    use stoat::minimap::{rail_strip_id, EdgeClass};
     use stoatty_protocol::command::{Command, MinimapRun};
 
     let (mut h, mut rx) = open_changed_in_band(6_000, 5_000);
@@ -1947,7 +1946,7 @@ fn emit_frame(
 /// neither the palette nor the rows hold a dial.
 #[test]
 fn a_diff_view_band_declares_the_syntax_palette() {
-    use stoat::{minimap::EdgeClass, render::SINGLE_MINIMAP_STRIP_ID};
+    use stoat::minimap::{EdgeClass, SINGLE_MINIMAP_STRIP_ID};
     use stoat_action::SetTheme;
     use stoatty_protocol::command::Command;
 

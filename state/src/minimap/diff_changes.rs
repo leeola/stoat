@@ -39,11 +39,9 @@ use crate::{
     diff_map::{DiffHunkStatus, DiffMap, DiffStatus},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
+    minimap::rail_strip_id,
     pane::View,
-    render::{
-        rail_strip_id,
-        review::{self, DiffRowKind},
-    },
+    render::review::{self, DiffRowKind},
     smooth_scroll::non_pane_pool,
     workspace::{Workspace, WorkspaceId},
 };

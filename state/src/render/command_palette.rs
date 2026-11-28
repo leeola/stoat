@@ -1,8 +1,8 @@
 use crate::{
     command_palette::{
-        is_action_row, split_head, typed_head, ArgList, ArgPicker, Availability, CliListKind,
-        CommandPalette, HistorySpans, Namespace, PaletteCommand, PaletteScope, PickLoad, PickState,
-        ResolvedCommand, ACTION_TOKEN,
+        doc_rows, is_action_row, split_head, typed_head, ArgList, ArgPicker, Availability,
+        CliListKind, CommandPalette, HistorySpans, Namespace, PaletteCommand, PaletteScope,
+        PickLoad, PickState, ResolvedCommand, ACTION_TOKEN, DOC_ROWS,
     },
     file_finder::FinderScope,
     host::FsHost,
@@ -57,16 +57,6 @@ const RUN_BLOCK_COLS: u16 = 73;
 const RUN_BLOCK_ROWS: u16 = 16;
 
 const LIST_ROWS: u16 = 10;
-pub const DOC_ROWS: u16 = 6;
-
-/// The cell rows of the palette's doc when it lays its lines out by pixels.
-///
-/// The doc's Island stands 2 px over its first row, as [`PIXEL_DOC_EDGE`]
-/// sets it, and 4 px under its last, so 8 rows of 18 px make the board's
-/// 150 px island. The box keeps the height of [`DOC_ROWS`], so the list gives
-/// the doc its 2 rows.
-const PIXEL_DOC_ROWS: u16 = 8;
-
 /// The bottom edge of the list's Island when the doc lays its lines out by
 /// pixels, 8 px under the list's last row.
 ///
@@ -446,15 +436,6 @@ pub fn palette_filter_layout(
     })
 }
 
-/// The rows of the palette's doc, [`PIXEL_DOC_ROWS`] for a doc that lays its
-/// lines out by `pixels` and [`DOC_ROWS`] for one on whole cells.
-pub(crate) fn doc_rows(pixels: Option<RowMetrics>) -> u16 {
-    match pixels {
-        Some(_) => PIXEL_DOC_ROWS,
-        None => DOC_ROWS,
-    }
-}
-
 /// Lay out the palette's argument picker (`:o `, `:cd `, `:b `) within `area`,
 /// its plate fitted to the widest label that its list shows, or `None` when
 /// `area` is too small to host it or no argument picker is open.
@@ -496,7 +477,7 @@ pub fn palette_arg_layout(
             )
         },
     };
-    let preview = crate::render::picker::preview_columns(text, preview_scale);
+    let preview = crate::picker::preview_columns(text, preview_scale);
 
     let fitted = crate::render::picker::fitted_plate_width(list, preview);
     let base = crate::render::chrome::fitted_width(area.width, fitted, 0, 0);
@@ -1637,7 +1618,7 @@ pub fn pick_body(layout: &PaletteFilterLayout, previews: bool) -> (Rect, Option<
             body.height,
             50,
             20,
-            crate::render::picker::DEFAULT_LIST_SHARE,
+            crate::picker::DEFAULT_LIST_SHARE,
         ),
         false => (body, None),
     }
@@ -4314,13 +4295,13 @@ mod tests {
         history_age, history_window, input_spans, paint_arg_rows, paint_doc_lines,
         paint_doc_pixels, paint_history_rows, paint_palette_rows, palette_filter_layout,
         pascal_matches, pick_status, pixel_doc_last_top, source_tag, usage_line, wrap_text,
-        DocLines, HistoryEntry, DOC_ROWS, LIST_ROWS, PIXEL_DOC_ROWS,
+        DocLines, HistoryEntry, LIST_ROWS,
     };
     use crate::{
         cli_spec::{self, RG_HELP},
         command_palette::{
             action_row, ArgList, ArgRow, Availability, CliListKind, HistorySpans, Namespace,
-            PaletteCommand, PickLoad, PickState, ResolvedCommand,
+            PaletteCommand, PickLoad, PickState, ResolvedCommand, DOC_ROWS, PIXEL_DOC_ROWS,
         },
         input_history,
         keymap::ActionKeys,

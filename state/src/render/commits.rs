@@ -191,7 +191,7 @@ const LANE_BAR_WIDTH: u16 = 6;
 /// pooled region, and a press maps to the row under the pointer.
 ///
 /// `split` is the dragged share of the body, in
-/// [`SHARE_SCALE`](crate::render::picker::SHARE_SCALE) units, `None` until the
+/// [`SHARE_SCALE`](crate::picker::SHARE_SCALE) units, `None` until the
 /// reader drags the separator.
 pub fn commits_list_rect(pane_area: Rect, split: Option<u16>) -> Option<Rect> {
     let inner = pane_area;

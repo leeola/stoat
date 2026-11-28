@@ -4,7 +4,7 @@ use super::{
     text::write_str_clipped,
 };
 use crate::{
-    app::Stoat,
+    app::{Stoat, DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN, DIFF_TINT_MAX},
     auto_reload::ReloadFlash,
     diff_changes::{
         self, RevealFlash, ScopeRole, FOLD_BUTTON_GAP, FOLD_BUTTON_MARGIN, FOLD_BUTTON_WIDTH,
@@ -16,7 +16,7 @@ use crate::{
     display_map::{
         highlights::HighlightStyle, syntax_theme::DiffTheme, tab_map, BaseLineLayout, Block,
         BlockPlacement, BlockRowKind, CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot,
-        FoldPlaceholder, FoldScope, RowHighlightCursor, WrapPoint,
+        FoldScope, RowHighlightCursor, WrapPoint,
     },
     editor_state::EditorState,
     render::TypeScale,
@@ -75,17 +75,6 @@ pub const MODIFIED_ROW_SOFTEN: f32 = 0.25;
 /// out.
 pub const BASE_SIDE_SOFTEN: f32 = 0.40;
 
-/// Furthest the diff view's soften may be turned down. Lands the scale on zero,
-/// which disables softening outright and restores the paint from before it.
-pub const DIFF_SOFTEN_MIN: i8 = -2;
-
-/// Furthest the soften turns up, landing the context blend on [`SOFTEN_CAP`].
-///
-/// The largest level that still moves a context row. One step further scales
-/// past the cap, where the trim takes the excess back and the row paints
-/// exactly as it did a step earlier.
-pub const DIFF_SOFTEN_MAX: i8 = 3;
-
 /// Ceiling on a scaled soften fraction, leaving a twentieth of the syntax color.
 ///
 /// Where the top level lands, and the readability floor the dial stops at. A
@@ -106,14 +95,6 @@ pub const SOFTEN_CAP: f32 = 0.95;
 pub fn diff_soften_scale(level: i8) -> f32 {
     1.0 + 0.5 * f32::from(level.clamp(DIFF_SOFTEN_MIN, DIFF_SOFTEN_MAX))
 }
-
-/// Furthest the tint dial turns up, landing a changed char on its status color
-/// outright.
-///
-/// Two steps of a half each. The top is where the syntax color is gone
-/// entirely, which is the readable flat form the theme already tunes its
-/// `diff.*` colors for, so nothing above it would say more.
-pub const DIFF_TINT_MAX: i8 = 2;
 
 /// The sixteenths the base side's lanes stand in from its left edge, which
 /// draw the diff boards' `padding: 0 3px` on the base half.
@@ -479,19 +460,6 @@ pub(crate) fn emit_ghost_cursor(
 /// half falls under about 43 columns after its gutters, too cramped to read
 /// code, so the view collapses to a single unified column.
 pub const DIFF_TWO_COLUMN_MIN: u16 = 100;
-
-/// The placeholder of a fold row that hides `lines` unchanged lines, which
-/// names how many.
-///
-/// A changes view folds the lines far from every hunk, each fold from its first
-/// row's first column, so the fold's placeholder holds the whole row and the row
-/// stands for the lines the fold hides. The diff view paints it as a band across
-/// both sides, where any other fold's placeholder trails the text of the row it
-/// starts on.
-pub(crate) fn fold_row_placeholder(lines: u32) -> FoldPlaceholder {
-    let noun = if lines == 1 { "line" } else { "lines" };
-    FoldPlaceholder::fold_row(format!("\u{22ef} {lines} {noun}"))
-}
 
 /// What one display row is, without borrowing the snapshot it came from.
 ///
@@ -4042,9 +4010,11 @@ fn render_move_chip(
 mod tests {
     use super::*;
     use crate::{
+        app::DIFF_SOFTEN_MAX,
         buffer::{BufferId, TextBuffer},
+        diff_changes::fold_row_placeholder,
         diff_map::{self, ChangeSpan, DiffHunk, DiffHunkStatus, DiffMap, MarkKind, TokenDetail},
-        display_map::{FoldEnd, InlayKind, ScopeMark},
+        display_map::{FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
         render::paint::FAINT_CONTRAST_FLOOR,
         test_fixture::render_review::{
             buffer_text, continued, diff_editor, diff_editor_with_map, hunk_editor,

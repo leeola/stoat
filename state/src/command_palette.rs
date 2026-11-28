@@ -36,6 +36,16 @@ use stoat_language::LanguageRegistry;
 use stoat_scheduler::{Executor, Task};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+pub const DOC_ROWS: u16 = 6;
+
+/// The cell rows of the palette's doc when it lays its lines out by pixels.
+///
+/// The doc's Island stands 2 px over its first row, as [`PIXEL_DOC_EDGE`]
+/// sets it, and 4 px under its last, so 8 rows of 18 px make the board's
+/// 150 px island. The box keeps the height of [`DOC_ROWS`], so the list gives
+/// the doc its 2 rows.
+pub(crate) const PIXEL_DOC_ROWS: u16 = 8;
+
 /// The physical px rows that each pixel History entry on show takes from the
 /// top of History's list, with the index of the entry's line in the palette
 /// history.
@@ -1336,7 +1346,7 @@ impl CommandPalette {
     /// The paint, the pool, and the hit test each lay the box out, so each
     /// reads the doc's rows here and all three split the body alike.
     pub fn doc_rows(&self) -> u16 {
-        crate::render::command_palette::doc_rows(self.row_metrics)
+        doc_rows(self.row_metrics)
     }
 
     /// The bytes at the start of each listed command name that the group's
@@ -2774,6 +2784,15 @@ fn rank_entries(
                 .map(|index| index + offset as u32)
                 .collect(),
         );
+    }
+}
+
+/// The rows of the palette's doc, [`PIXEL_DOC_ROWS`] for a doc that lays its
+/// lines out by `pixels` and [`DOC_ROWS`] for one on whole cells.
+pub(crate) fn doc_rows(pixels: Option<RowMetrics>) -> u16 {
+    match pixels {
+        Some(_) => PIXEL_DOC_ROWS,
+        None => DOC_ROWS,
     }
 }
 

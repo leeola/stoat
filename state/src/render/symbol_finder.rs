@@ -363,7 +363,7 @@ fn symbol_kind_label(kind: Option<SymbolKind>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{render_doc_pane, symbol_finder_layout};
-    use crate::render::picker::DEFAULT_LIST_SHARE;
+    use crate::picker::DEFAULT_LIST_SHARE;
     use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 
     /// The doc pane used to pass no scene, so its separator fell back to dash

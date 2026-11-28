@@ -768,7 +768,7 @@ fn a_zoom_step_in_the_diff_view_tunes_the_soften_and_leaves_the_panes_alone() {
     }
     assert_eq!(
         h.stoat.diff_soften,
-        stoat::render::review::DIFF_SOFTEN_MAX,
+        app::DIFF_SOFTEN_MAX,
         "and stops where the receding stops"
     );
 
@@ -874,7 +874,7 @@ fn the_nine_and_zero_chords_step_the_tint_dial() {
     }
     assert_eq!(
         h.stoat.diff_tint,
-        stoat::render::review::DIFF_TINT_MAX,
+        app::DIFF_TINT_MAX,
         "a press reaches the top and the rest hold there",
     );
 
@@ -1436,7 +1436,7 @@ fn a_dragged_share_is_read_back_per_kind() {
 
     assert_eq!(
         modal_split_share(&h.stoat.modal_split, ModalKind::FileFinder),
-        stoat::render::picker::DEFAULT_LIST_SHARE,
+        stoat::picker::DEFAULT_LIST_SHARE,
         "an untouched kind sits at the default"
     );
 
@@ -1449,7 +1449,7 @@ fn a_dragged_share_is_read_back_per_kind() {
     );
     assert_eq!(
         modal_split_share(&h.stoat.modal_split, ModalKind::CommitPicker),
-        stoat::render::picker::DEFAULT_LIST_SHARE,
+        stoat::picker::DEFAULT_LIST_SHARE,
         "and its sibling kinds are untouched"
     );
 }
@@ -2403,7 +2403,7 @@ fn a_press_on_a_later_cell_row_of_a_wrapped_history_line_recalls_that_line() {
 fn a_history_press_lands_on_the_entry_under_the_pointer_s_pixel() {
     let pressed = |pixel_row: u16| {
         let (mut h, body) = pixel_history_harness();
-        let pool = stoat::smooth_scroll::non_pane_pool::PALETTE;
+        let pool = stoat::pool_state::non_pane_pool::PALETTE;
         let kind = MouseKind::Press(IpcMouseButton::Left);
         let grid = (body.x + 10, body.y + 3);
         h.stoat
