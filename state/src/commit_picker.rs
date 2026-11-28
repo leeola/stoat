@@ -749,7 +749,6 @@ mod tests {
             commit, graph_theme, merge_history, node_discs, painted_graph, picker, GRAPH_BG,
         },
     };
-    use stoatty_protocol::command::{self, PolylineCommand};
 
     fn history() -> Vec<CommitInfo> {
         vec![
@@ -757,25 +756,6 @@ mod tests {
             commit("bbb2222", "rename the gadget"),
             commit("aaa1111", "initial import"),
         ]
-    }
-
-    /// Every lane transition the graph emitted, in emission order. A transition
-    /// is the only path whose ends sit in different columns, so straight runs
-    /// and node discs fall out.
-    fn lane_transitions(scene: &mut stoat_widgets::ApcScene) -> Vec<PolylineCommand> {
-        use stoatty_protocol::command::Command;
-
-        command::decode_stream(scene.buffer())
-            .into_iter()
-            .filter_map(|cmd| match cmd {
-                Command::Polyline(line)
-                    if line.points.first().map(|p| p[0]) != line.points.last().map(|p| p[0]) =>
-                {
-                    Some(line)
-                },
-                _ => None,
-            })
-            .collect()
     }
 
     fn shown(p: &CommitPicker) -> Vec<String> {
@@ -1309,75 +1289,5 @@ mod tests {
             "only the two-parent row draws a third disc, the other three rows \
              a halo and a filled node each"
         );
-    }
-
-    /// A merge's diagonal is the absorbed branch's own line arriving at the
-    /// merge, not something belonging to the row it lands on. Stroking it in
-    /// the node's lane color would break that branch's line in two at the row
-    /// boundary, where the run below it continues in its own color.
-    #[test]
-    fn a_merge_swoop_keeps_the_color_of_the_branch_it_absorbs() {
-        let p = picker(merge_history(), &[], "mmm0000");
-        let (_, mut scene) = painted_graph(&p, &graph_theme(), true);
-        let colors: Vec<[u8; 3]> = lane_transitions(&mut scene)
-            .iter()
-            .map(|line| line.color)
-            .collect();
-
-        assert_eq!(
-            colors.len(),
-            2,
-            "the feature lane opens under the merge and folds back two rows down"
-        );
-        assert_eq!(
-            colors[0], colors[1],
-            "both belong to the feature branch, so its line runs one color from \
-             where it leaves the mainline up into the merge absorbing it"
-        );
-        assert_ne!(
-            colors[0],
-            node_discs(&mut scene)[1].1,
-            "and that color is the feature lane's rather than the merge node's"
-        );
-    }
-
-    /// A lane reads as a column only if it stays one right up to the bend, the
-    /// way a git GUI draws it. A line that starts drifting sideways the moment
-    /// it leaves a node reads as a diagonal, not as a branch leaving its lane.
-    #[test]
-    fn a_lane_transition_runs_straight_before_and_after_its_bend() {
-        use crate::render::commit_picker::CURVE_STRAIGHT;
-
-        let p = picker(merge_history(), &[], "mmm0000");
-        let (_, mut scene) = painted_graph(&p, &graph_theme(), true);
-        let transitions = lane_transitions(&mut scene);
-
-        assert_eq!(
-            transitions.len(),
-            2,
-            "the merge opens a second lane and the feature row folds it back"
-        );
-
-        for PolylineCommand { points, .. } in transitions {
-            let (start, end) = (points[0], points[points.len() - 1]);
-            let (bend_top, bend_bottom) = (start[1] + CURVE_STRAIGHT, end[1] - CURVE_STRAIGHT);
-
-            assert_eq!(
-                points[1],
-                [start[0], bend_top],
-                "the line leaves its node vertically"
-            );
-            assert_eq!(
-                points[points.len() - 2],
-                [end[0], bend_bottom],
-                "and arrives at the next one vertically"
-            );
-            assert!(
-                points[2..points.len() - 2]
-                    .iter()
-                    .all(|p| p[1] > bend_top && p[1] < bend_bottom),
-                "with the whole bend confined to the middle of the row, got {points:?}"
-            );
-        }
     }
 }

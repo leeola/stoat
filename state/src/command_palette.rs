@@ -8,9 +8,10 @@ use crate::{
     keymap::ActionKeys,
     pane::{FocusTarget, View},
     paths,
-    picker::{self, PathPicker, PendingScan, Preview, PreviewPolicy, RowMetrics, ScanTarget},
+    picker::{
+        self, PathPicker, PendingScan, PlateFit, Preview, PreviewPolicy, RowMetrics, ScanTarget,
+    },
     rebase::RebasePause,
-    render::picker::PlateFit,
     run::CmdId,
     user_command::{
         run, ArgKind, CommandArg, CommandSet, Output, PickSpec, RunSpec, TextDefault, UserCommand,

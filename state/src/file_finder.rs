@@ -3,9 +3,9 @@ use crate::{
     input_view::{InputView, SubmitTarget},
     paths,
     picker::{
-        BaseId, DisplayCache, PathPicker, PendingScan, PreviewPolicy, RowMetrics, Scan, ScanTarget,
+        BaseId, DisplayCache, PathPicker, PendingScan, PlateFit, PreviewPolicy, RowMetrics, Scan,
+        ScanTarget,
     },
-    render::picker::PlateFit,
     workspace::Workspace,
 };
 use globset::{Glob, GlobSet, GlobSetBuilder};

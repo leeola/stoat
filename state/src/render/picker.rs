@@ -12,7 +12,7 @@ use crate::{
     host::FsHost,
     input_view::InputView,
     picker::{
-        write_row_display, PickList, Preview, RowStart, RowTops, ScaledPreview,
+        write_row_display, PickList, PlateFit, Preview, RowStart, RowTops, ScaledPreview,
         PREVIEW_NUMBER_DIGITS, PREVIEW_RULE_CELLS, PREVIEW_SCALE, SHARE_SCALE,
     },
     render::{
@@ -2666,32 +2666,6 @@ pub(crate) fn widest_label(rows: &PathRows<'_>, list_rows: u16) -> u16 {
         .max()
         .unwrap_or(0);
     u16::try_from(widest).unwrap_or(u16::MAX)
-}
-
-/// The list columns and the preview text of a fitted plate, measured when the
-/// rows of its list change.
-///
-/// A fit holds until the list refilters or its window holds another count of
-/// results, so a selection move never moves the plate. A label that a
-/// selection scrolls into view wider than the list wraps at `/`, as a label
-/// past the plate's cap does.
-pub(crate) struct PlateFit {
-    /// The [`PickList::filter_generation`] of the rows the fit measured.
-    generation: u64,
-    /// The results of the window the fit measured.
-    list_rows: u16,
-    /// The list's columns, as [`list_columns`] gives them.
-    pub(crate) list: u16,
-    /// The columns of text the preview takes, the typical line of the widest
-    /// file in the window, from [`PREVIEW_TEXT_MIN`] to
-    /// [`PREVIEW_TEXT_COLUMNS`].
-    pub(crate) preview_text: u16,
-    /// The typical line of each file the fits of this list have sampled, by
-    /// path.
-    ///
-    /// A refit keeps these, so a filter change reads only the files that no
-    /// earlier window showed.
-    samples: HashMap<PathBuf, u16>,
 }
 
 /// The fit of a plate over `rows`, whose window shows `list_rows` results.

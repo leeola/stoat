@@ -792,6 +792,32 @@ pub(crate) struct RowStart {
     pub(crate) skip: u16,
 }
 
+/// The list columns and the preview text of a fitted plate, measured when the
+/// rows of its list change.
+///
+/// A fit holds until the list refilters or its window holds another count of
+/// results, so a selection move never moves the plate. A label that a
+/// selection scrolls into view wider than the list wraps at `/`, as a label
+/// past the plate's cap does.
+pub(crate) struct PlateFit {
+    /// The [`PickList::filter_generation`] of the rows the fit measured.
+    pub(crate) generation: u64,
+    /// The results of the window the fit measured.
+    pub(crate) list_rows: u16,
+    /// The list's columns, as render's `list_columns` gives them.
+    pub(crate) list: u16,
+    /// The columns of text the preview takes, the typical line of the widest
+    /// file in the window, from render's `PREVIEW_TEXT_MIN` to
+    /// `PREVIEW_TEXT_COLUMNS`.
+    pub(crate) preview_text: u16,
+    /// The typical line of each file the fits of this list have sampled, by
+    /// path.
+    ///
+    /// A refit keeps these, so a filter change reads only the files that no
+    /// earlier window showed.
+    pub(crate) samples: HashMap<PathBuf, u16>,
+}
+
 impl Default for PickList {
     fn default() -> Self {
         Self {
