@@ -24,7 +24,7 @@ use stoat_text::{Anchor, Bias};
 /// `end_line` are the diagnostic's LSP rows, kept so the cursor-line query stays
 /// line-based rather than reinterpreting byte ranges at line boundaries.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ResolvedDiag {
+pub struct ResolvedDiag {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) severity: DiagnosticSeverity,

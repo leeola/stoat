@@ -46,7 +46,7 @@ pub struct Density {
 
 impl Density {
     /// One line per row, the density of a strip that holds the whole file.
-    pub(crate) const LINE: Density = Density {
+    pub const LINE: Density = Density {
         lines_per_row: 1,
         tier: Tier::Line,
         fits: true,
@@ -128,7 +128,7 @@ pub(crate) fn thumb_rows_256(
 /// The strip scrolls to the row [`minimap::minimap_top`] places for the
 /// viewport's thumb, and the rail holds the whole file, so the rail's thumb
 /// covers the lines of the strip's rows from that row on, at the rail's fold.
-pub(crate) fn rail_window(
+pub fn rail_window(
     view_top: f32,
     view_lines: u32,
     file_lines: u32,

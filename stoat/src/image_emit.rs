@@ -59,7 +59,7 @@ struct SentImage {
 
 /// An image this session has sent, and the transmissions still in flight.
 #[derive(Default)]
-pub(crate) struct ImageRuntime {
+pub struct ImageRuntime {
     /// What each file was transmitted as. A path present here has had its
     /// pixels sent and needs only placing.
     sent: HashMap<PathBuf, SentImage>,
@@ -68,7 +68,7 @@ pub(crate) struct ImageRuntime {
     placed: HashMap<(u32, u32), Placement>,
     /// Files being read and converted on the pool, by path, so one file opened
     /// in two panes is read once.
-    pending: HashMap<PathBuf, PendingTransmit>,
+    pub pending: HashMap<PathBuf, PendingTransmit>,
     /// Files whose read or decode came back empty, which are not read again
     /// while a pane still shows them.
     ///
@@ -76,7 +76,7 @@ pub(crate) struct ImageRuntime {
     /// fails the same way, which reads the file at the frame rate. A path no
     /// pane wants any more leaves this set, so a pane opened on it later reads
     /// it once more.
-    failed: HashSet<PathBuf>,
+    pub failed: HashSet<PathBuf>,
     /// Ids handed out to files, counting up from one. Zero means unset on the
     /// wire, so it is never assigned.
     next_id: u32,
@@ -100,7 +100,7 @@ impl ImageRuntime {
 }
 
 /// A file being turned into a transmission on the blocking pool.
-struct PendingTransmit {
+pub struct PendingTransmit {
     /// The PNG bytes once ready, or `None` while the pool still has it. An
     /// error resolves to an empty vector, which the drain drops.
     result: Arc<Mutex<Option<Vec<u8>>>>,
@@ -569,24 +569,13 @@ pub(crate) fn fit_cells(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        emit_images, fit_cells, fit_pixels, placement_batch, ImageRuntime, Placement, SentImage,
-    };
-    use crate::{action_handlers, host::FakeFsOp, pane::View, test_harness::TestHarness};
-    use std::{
-        collections::{HashMap, HashSet},
-        io::Cursor,
-        path::{Path, PathBuf},
-    };
-    use stoat_action::OpenFile;
+    use super::{fit_cells, fit_pixels, placement_batch, ImageRuntime, Placement, SentImage};
+    use crate::test_fixture::image_emit::{actions, CELL};
+    use std::{collections::HashMap, path::PathBuf};
     use stoatty_protocol::{
         command::{decode_stream, Command},
         kitty::Action,
     };
-
-    /// An 8x16 cell, the ordinary shape, so a square image needs twice as many
-    /// columns as rows to come out square on screen.
-    const CELL: (u16, u16) = (8, 16);
 
     #[test]
     fn an_image_fits_inside_its_pane_and_centers_in_the_slack() {
@@ -624,144 +613,6 @@ mod tests {
         // A source flatter than the box keeps a pixel on its short axis, where
         // the scale rounds to none.
         assert_eq!(fit_pixels((6400, 1), (10, 10), CELL), (80, 1));
-    }
-
-    /// A file that fails to read resolves to no bytes, and the finished read
-    /// wakes the loop for the next frame. Read again there, a deleted or corrupt
-    /// file is read at the frame rate. The failure lasts while a pane shows the
-    /// file, and goes with the pane.
-    #[test]
-    fn a_file_that_fails_to_read_is_read_once_while_its_pane_shows_it() {
-        let mut h = TestHarness::with_size(40, 12);
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        h.stoat.set_apc_tx(tx);
-        h.stoat.stoatty = true;
-        h.stoat.stoatty_protocol = 2;
-        h.stoat.cell_pixels = Some(CELL);
-
-        // A header that sizes the pane, over image data cut short. The picture
-        // is larger than the pane, so the read decodes it rather than passing
-        // the file through.
-        let cut = {
-            let buffer = image::RgbaImage::from_pixel(400, 400, image::Rgba([1, 2, 3, 255]));
-            let mut out = Cursor::new(Vec::new());
-            buffer
-                .write_to(&mut out, image::ImageFormat::Png)
-                .expect("encode png");
-            let png = out.into_inner();
-            let idat = png
-                .windows(4)
-                .position(|window| window == b"IDAT")
-                .expect("an IDAT chunk");
-            png[..idat + 8].to_vec()
-        };
-        h.fake_fs().insert_file("/repo/cut.png", cut);
-        h.fake_fs().insert_file("/repo/a.txt", b"text");
-        h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
-
-        let open = |h: &mut TestHarness, name: &str| {
-            action_handlers::dispatch(
-                &mut h.stoat,
-                &OpenFile {
-                    path: PathBuf::from(format!("/repo/{name}")),
-                },
-            );
-            h.settle();
-        };
-        let showing_an_image = |h: &TestHarness| {
-            let ws = h.stoat.active_workspace();
-            matches!(ws.panes.pane(ws.panes.focus()).view, View::Image { .. })
-        };
-        let reads = |h: &TestHarness| {
-            let file = Path::new("/repo/cut.png");
-            h.fake_fs()
-                .ops()
-                .into_iter()
-                .filter(|op| matches!(op, FakeFsOp::Read { path } if path == file))
-                .count()
-        };
-
-        open(&mut h, "cut.png");
-        assert!(showing_an_image(&h), "the header opens an image pane");
-        let opened = reads(&h);
-        for _ in 0..3 {
-            emit_images(&mut h.stoat);
-            h.settle();
-        }
-        assert_eq!(
-            reads(&h) - opened,
-            1,
-            "the file is read once, however many frames draw",
-        );
-        assert_eq!(
-            h.stoat.images.pending.keys().collect::<Vec<_>>(),
-            Vec::<&PathBuf>::new(),
-            "no read is in flight once the first has landed",
-        );
-        assert_eq!(
-            h.stoat.images.failed,
-            HashSet::from([PathBuf::from("/repo/cut.png")]),
-        );
-
-        open(&mut h, "a.txt");
-        emit_images(&mut h.stoat);
-        assert_eq!(
-            h.stoat.images.failed,
-            HashSet::new(),
-            "the failure goes with the pane"
-        );
-    }
-
-    /// A split clones an image pane, so both panes show the one transmitted
-    /// image, each through a placement of its own.
-    #[test]
-    fn a_split_image_pane_places_the_image_in_both_panes() {
-        let mut h = TestHarness::with_size(80, 24);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        h.stoat.set_apc_tx(tx);
-        h.stoat.stoatty = true;
-        h.stoat.stoatty_protocol = 2;
-        h.stoat.cell_pixels = Some(CELL);
-
-        let png = {
-            let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
-            let mut out = Cursor::new(Vec::new());
-            buffer
-                .write_to(&mut out, image::ImageFormat::Png)
-                .expect("encode png");
-            out.into_inner()
-        };
-        h.fake_fs().insert_file("/repo/a.png", png);
-        h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
-        action_handlers::dispatch(
-            &mut h.stoat,
-            &OpenFile {
-                path: PathBuf::from("/repo/a.png"),
-            },
-        );
-        h.settle();
-        h.type_action("SplitRight()");
-        h.settle();
-        let size = h.stoat.size();
-        h.stoat.active_workspace_mut().layout(size);
-
-        emit_images(&mut h.stoat);
-        h.settle();
-        emit_images(&mut h.stoat);
-        let mut puts = Vec::new();
-        while let Ok(batch) = rx.try_recv() {
-            for (action, id, placement, _) in actions(&batch) {
-                if action == Action::Put {
-                    puts.push((id, placement));
-                }
-            }
-        }
-        puts.sort_unstable();
-        assert_eq!(
-            puts,
-            [(1, 1), (1, 2)],
-            "each pane puts its own placement of image 1",
-        );
     }
 
     /// An image the placement diff just deleted lost its pixels with it, so the
@@ -826,23 +677,6 @@ mod tests {
         placements
             .iter()
             .map(|held| ((held.image, held.placement), *held))
-            .collect()
-    }
-
-    /// The graphics commands in a batch, in order, as (action, id, placement,
-    /// free data).
-    fn actions(batch: &[u8]) -> Vec<(Action, u32, u32, bool)> {
-        decode_stream(batch)
-            .into_iter()
-            .filter_map(|command| match command {
-                Command::Kitty(frame) => Some((
-                    frame.control.action,
-                    frame.control.id,
-                    frame.control.placement,
-                    frame.control.delete.free_data,
-                )),
-                _ => None,
-            })
             .collect()
     }
 

@@ -2311,7 +2311,7 @@ fn paint_preview_editor(
 /// The column a picker preview numbers its lines in, which a page that glides
 /// the preview paints in place of a pane's line-number gutter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum NumberColumn {
+pub enum NumberColumn {
     /// No column. A preview of a directory listing, a terminal screen, or a
     /// picker's own text numbers nothing, and a pane's page keeps its
     /// line-number gutter.

@@ -81,7 +81,7 @@ pub(crate) enum LineBlame<'a> {
 ///
 /// The text and the blame read one commit, so the lines the blame counts are
 /// the lines of the text.
-pub(crate) struct BlameBase {
+pub struct BlameBase {
     pub(crate) text: String,
     pub(crate) blame: FileBlame,
     /// The age bucket of each commit of `blame`, by its index, as
@@ -115,7 +115,7 @@ pub(crate) struct SpanOrigin {
 ///
 /// Each run is one visual run of the Blame Column, which is a maximal group of
 /// consecutive rows with one commit, or of uncommitted rows.
-pub(crate) struct BlameRows {
+pub struct BlameRows {
     /// The rows in order, with no gap between two runs. Two adjacent runs name
     /// different commits.
     pub(crate) runs: Vec<(Range<u32>, Option<u32>)>,
@@ -346,13 +346,13 @@ impl BlameState {
 
     /// The runs of buffer `id` as [`Self::refresh_rows`] last resolved them,
     /// or `None` before a blame of the buffer lands.
-    pub(crate) fn rows(&self, id: BufferId) -> Option<&Arc<BlameRows>> {
+    pub fn rows(&self, id: BufferId) -> Option<&Arc<BlameRows>> {
         self.files.get(&id)?.rows.as_ref().map(|(_, rows)| rows)
     }
 
     /// HEAD's text and blame of buffer `id`, or `None` before a blame lands and
     /// for a file HEAD does not hold.
-    pub(crate) fn base(&self, id: BufferId) -> Option<&Arc<BlameBase>> {
+    pub fn base(&self, id: BufferId) -> Option<&Arc<BlameBase>> {
         self.files.get(&id)?.base.as_ref()
     }
 

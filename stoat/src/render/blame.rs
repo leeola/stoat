@@ -55,38 +55,38 @@ const LABEL_CELL_END: u16 = 16;
 
 /// The colors the Blame Column draws in, resolved once per theme.
 #[derive(Clone)]
-pub(crate) struct BlameColors {
-    pub(crate) surface: [u8; 3],
+pub struct BlameColors {
+    pub surface: [u8; 3],
     /// The bar and the short sha of a run, by its commit's age bucket, oldest
     /// first.
-    pub(crate) ages: [[u8; 3]; 4],
+    pub ages: [[u8; 3]; 4],
     /// The line over the first row of each run past the file's first line.
-    pub(crate) divider: [u8; 3],
-    pub(crate) author: [u8; 3],
-    pub(crate) date: [u8; 3],
+    pub divider: [u8; 3],
+    pub author: [u8; 3],
+    pub date: [u8; 3],
     /// The bar and the label of an uncommitted run.
-    pub(crate) uncommitted: [u8; 3],
+    pub uncommitted: [u8; 3],
     /// The bar and the short sha of a run of the selected commit.
-    pub(crate) selected: [u8; 3],
+    pub selected: [u8; 3],
     /// The surface beside the lines of the selected commit.
-    pub(crate) selected_surface: [u8; 3],
-    pub(crate) selected_author: [u8; 3],
-    pub(crate) selected_date: [u8; 3],
+    pub selected_surface: [u8; 3],
+    pub selected_author: [u8; 3],
+    pub selected_date: [u8; 3],
     /// The glyph size of a run's label, in 256ths of a cell.
-    pub(crate) scale: u16,
+    pub scale: u16,
 }
 
 /// The blame that the column paints its runs from.
-pub(crate) struct BlameLines<'a> {
-    pub(crate) rows: &'a BlameRows,
+pub struct BlameLines<'a> {
+    pub rows: &'a BlameRows,
     /// `None` for a file HEAD does not hold, whose runs are all uncommitted.
-    pub(crate) base: Option<&'a BlameBase>,
+    pub base: Option<&'a BlameBase>,
     /// The moment the frame paints, which a run's date measures its age
     /// against.
-    pub(crate) now_epoch: i64,
+    pub now_epoch: i64,
     /// The index of the commit under the focused pane's cursor, whose runs
     /// draw as the selection, or `None` to select nothing.
-    pub(crate) selected: Option<u32>,
+    pub selected: Option<u32>,
 }
 
 /// The colors of one line of the column.
@@ -102,10 +102,10 @@ struct LinePalette {
 
 /// What a blamed pane's Blame Column paints.
 pub struct BlamePaint<'a> {
-    pub(crate) colors: &'a BlameColors,
+    pub colors: &'a BlameColors,
     /// `None` before a blame of the buffer lands, and the column then paints
     /// its surface alone.
-    pub(crate) lines: Option<BlameLines<'a>>,
+    pub lines: Option<BlameLines<'a>>,
 }
 
 impl BlameColors {

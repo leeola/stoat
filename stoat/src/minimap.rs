@@ -33,7 +33,7 @@ use stoat_text::{
 
 mod band;
 pub mod density;
-pub(crate) mod diff_changes;
+pub mod diff_changes;
 pub(crate) mod diff_view;
 pub mod emit;
 mod row_set;
@@ -43,7 +43,7 @@ use row_set::RowSet;
 
 /// Minimap columns a line is summarized into, matching the strip's declared
 /// `max_columns`. Display columns past this are dropped.
-const MAX_COLUMNS: u32 = 120;
+pub const MAX_COLUMNS: u32 = 120;
 
 /// Display width of a tab stop.
 const TAB_WIDTH: u32 = 4;
@@ -75,7 +75,7 @@ const SYNC_BUDGET: Duration = Duration::from_millis(6);
 /// The count is small enough that the slowest rows overrun [`SYNC_BUDGET`] by a
 /// fraction of a frame. It is large enough that a file of plain lines does not
 /// pay a clock read every few rows.
-const SYNC_SLICE: u32 = 512;
+pub const SYNC_SLICE: u32 = 512;
 
 /// Changed marks in one window past which they are applied as a batch.
 ///
@@ -552,7 +552,7 @@ pub struct MinimapContent {
     content_id: u32,
     /// Time one [`Self::sync`] spends on chunked work before it leaves the rest
     /// for the next one. [`Self::new`] takes [`SYNC_BUDGET`].
-    budget: Duration,
+    pub budget: Duration,
     /// The executor whose clock measures [`Self::budget`], so a test scheduler
     /// decides when the budget ends a sync.
     executor: Executor,
@@ -723,7 +723,7 @@ impl MinimapContent {
 
     /// The content id of the Coverage Rail this content holds, `None` while its
     /// strip fits and so shows no rail.
-    pub(crate) fn held_rail_id(&self) -> Option<u32> {
+    pub fn held_rail_id(&self) -> Option<u32> {
         self.rail.and(self.rail_id)
     }
 
@@ -2122,7 +2122,7 @@ pub(crate) fn frame_row(content: LineRuns, mark: RowMark, tint_weight: u8) -> Li
 ///
 /// No mark drops for want of room. While the text and the marks overflow the
 /// row's [`MAX_RUNS`], the narrowest gap of the text closes.
-pub(crate) fn grey_row(text: LineRuns, marks: &LineRuns, table: &ClassTable) -> LineRuns {
+pub fn grey_row(text: LineRuns, marks: &LineRuns, table: &ClassTable) -> LineRuns {
     let mut row = text;
     let class = table.edge_class(EdgeClass::DiffText);
     for run in &mut row.runs[..usize::from(row.len)] {

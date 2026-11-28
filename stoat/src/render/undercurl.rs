@@ -61,7 +61,7 @@ pub struct UndercurlBatch {
 
 impl UndercurlBatch {
     /// Retire the previous frame's spans, keeping their records' allocations.
-    pub(crate) fn begin(&mut self) {
+    pub fn begin(&mut self) {
         self.live = 0;
     }
 
@@ -94,7 +94,7 @@ impl UndercurlBatch {
         &self.spans[..self.live]
     }
 
-    pub(crate) fn spans_mut(&mut self) -> &mut [UndercurlSpan] {
+    pub fn spans_mut(&mut self) -> &mut [UndercurlSpan] {
         &mut self.spans[..self.live]
     }
 }
@@ -149,7 +149,7 @@ impl UndercurlStamp {
 ///
 /// Each record is replaced rather than appended to, so a span carrying one from
 /// an earlier frame comes out sized to its current run.
-pub(crate) fn snapshot_cells(buf: &Buffer, spans: &mut [UndercurlSpan]) {
+pub fn snapshot_cells(buf: &Buffer, spans: &mut [UndercurlSpan]) {
     for span in spans {
         span.cells.clear();
         span.cells
@@ -173,7 +173,7 @@ pub(crate) fn snapshot_cells(buf: &Buffer, spans: &mut [UndercurlSpan]) {
 /// by an overlay contributes nothing, and a frame with no surviving cell returns
 /// an empty vec so no bare DECSC/DECRC pair is emitted. The batch is wrapped in
 /// DECSC/DECRC so the terminal cursor returns to wherever the grid draw left it.
-pub(crate) fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
+pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
     let mut body = String::new();
 
     for span in spans {

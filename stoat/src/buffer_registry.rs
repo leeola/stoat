@@ -32,7 +32,7 @@ pub(crate) type LspSymbolKindIndex = Arc<[(Range<Anchor>, LspSymbolKind)]>;
 /// every token end, which is milliseconds on a large file. It carries the
 /// anchored spans and the style table they name.
 #[derive(Clone)]
-pub(crate) struct RetainedLspTokens {
+pub struct RetainedLspTokens {
     pub version: u64,
     pub channel: BufferSemanticTokens,
 }
@@ -718,7 +718,7 @@ impl BufferRegistry {
     /// that swap a preview buffer's content -- the new content's
     /// syntax must be parsed from scratch, not merged into stale
     /// state.
-    pub(crate) fn clear_syntax(&mut self, id: BufferId) {
+    pub fn clear_syntax(&mut self, id: BufferId) {
         if let Some(entry) = self.buffers.get_mut(&id) {
             drop_syntax_in_background(entry.syntax.take(), entry.syntax_map.take());
             entry.token_spans = None;
@@ -729,7 +729,7 @@ impl BufferRegistry {
         }
     }
 
-    pub(crate) fn syntax_version(&self, id: BufferId) -> Option<u64> {
+    pub fn syntax_version(&self, id: BufferId) -> Option<u64> {
         self.buffers.get(&id)?.syntax.as_ref().map(|s| s.version)
     }
 
@@ -741,7 +741,7 @@ impl BufferRegistry {
     /// for tokens arriving must treat `None` and `Some(0)` as different states --
     /// a freshly opened buffer sits at version 0, so the first response for it
     /// stores 0.
-    pub(crate) fn lsp_token_version(&self, id: BufferId) -> Option<u64> {
+    pub fn lsp_token_version(&self, id: BufferId) -> Option<u64> {
         self.buffers
             .get(&id)?
             .lsp_tokens
@@ -786,7 +786,7 @@ impl BufferRegistry {
     /// Retain the LSP semantic tokens computed for `id` at buffer `version`, so
     /// a fresh editor can be seeded and the trigger can skip a re-request while
     /// the version still matches.
-    pub(crate) fn store_lsp_tokens(&mut self, id: BufferId, retained: RetainedLspTokens) {
+    pub fn store_lsp_tokens(&mut self, id: BufferId, retained: RetainedLspTokens) {
         if let Some(entry) = self.buffers.get_mut(&id) {
             entry.lsp_tokens = Some(retained);
         }

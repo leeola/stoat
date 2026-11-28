@@ -1338,7 +1338,7 @@ pub struct Stoat {
     /// Held for the session because the protocol has no way to ask the terminal
     /// what it already holds. An editor that forgot would re-transmit a file on
     /// every frame that shows it.
-    pub(crate) images: crate::image_emit::ImageRuntime,
+    pub images: crate::image_emit::ImageRuntime,
     /// Carries [`Self::cell_pixels`] from the ui thread, which owns the tty this
     /// is read from.
     cell_pixels_rx: UnboundedReceiver<Option<(u16, u16)>>,
@@ -1462,7 +1462,7 @@ pub struct Stoat {
     /// Session-wide toggle for tree-sitter syntax coloring, applied to every
     /// editor at paint time. Not a [`crate::config::Settings`] field:
     /// persistence can come later. Defaults to on.
-    pub(crate) syntax_highlight: bool,
+    pub syntax_highlight: bool,
     /// Runtime override for the minimap strip's visibility, set by
     /// `ToggleMinimap`. `None` follows the `editor.minimap` setting; `Some`
     /// wins for the session. Not persisted.
@@ -2691,7 +2691,7 @@ pub struct Stoat {
     /// Whether any visible strip's chunked build has lines left to summarize,
     /// recomputed by [`Self::emit_minimap`]. Keeps the run loop's frame timer
     /// firing so idle frames drive the build to completion.
-    pub(crate) minimap_build_pending: bool,
+    pub minimap_build_pending: bool,
     /// The minimap strip of each workspace's changes view, kept in step with
     /// that workspace's changes view document.
     ///
@@ -2705,7 +2705,7 @@ pub struct Stoat {
     ///
     /// It exists while its editor is in the diff view, from the first frame
     /// that shows the editor there.
-    pub(crate) diff_view_strips: std::collections::HashMap<
+    pub diff_view_strips: std::collections::HashMap<
         (WorkspaceId, EditorId),
         crate::minimap::diff_view::DiffViewStrip,
     >,
@@ -4034,7 +4034,7 @@ impl Stoat {
     ///
     /// It caps the lines one strip row stands for at the viewport's lines over
     /// it, so a lower value fits more of a long file at a smaller thumb.
-    pub(crate) fn minimap_thumb_min_rows(&self) -> u32 {
+    pub fn minimap_thumb_min_rows(&self) -> u32 {
         self.settings.editor_minimap_thumb_min_rows.unwrap_or(2)
     }
 

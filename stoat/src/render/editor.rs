@@ -1253,7 +1253,7 @@ pub struct GutterSeverityCache {
     /// A pooled page renders off the run loop, where the anchored
     /// [`DiagnosticSpanCache`](crate::diagnostic_spans::DiagnosticSpanCache) does
     /// not reach, so the page paints its diagnostic spans from this list.
-    pub(crate) spans: Arc<[ResolvedDiag]>,
+    pub spans: Arc<[ResolvedDiag]>,
 }
 
 /// Cached gutter geometry for one set of drawn-gutter inputs, in three layers.
@@ -1587,7 +1587,7 @@ pub fn mark_state_scope(theme: &Theme, state: MarkState) -> &'static str {
 
 /// The resolved colors the rich sub-cell page gutter needs.
 #[derive(Clone)]
-pub(crate) struct RichGutterColors {
+pub struct RichGutterColors {
     pub(crate) colors: SeverityColors,
     pub(crate) diff: DiffMarkColors,
     pub(crate) number_fg: [u8; 3],
@@ -1618,10 +1618,7 @@ impl RichGutterColors {
 ///
 /// Mirrors the live gutter's rich gate so an off-run-loop page render and the
 /// live render agree on rich versus fallback for the same theme.
-pub(crate) fn resolve_rich_gutter(
-    theme: &Theme,
-    fallback_style: Style,
-) -> Option<RichGutterColors> {
+pub fn resolve_rich_gutter(theme: &Theme, fallback_style: Style) -> Option<RichGutterColors> {
     use crate::theme::scope as s;
     let colors = severity_colors(theme)?;
     let diff = DiffMarkColors::resolve(theme);
@@ -1661,15 +1658,15 @@ pub(crate) fn resolve_rich_gutter(
 pub struct ResolvedChrome {
     /// `None` when a gutter color is not RGB, which drops the pane to the
     /// fallback glyph gutter rather than mixing the two.
-    pub(crate) rich_gutter: Option<RichGutterColors>,
+    pub rich_gutter: Option<RichGutterColors>,
     /// `None` when a diagnostic color is missing or not RGB.
-    pub(crate) severity: Option<SeverityColors>,
+    pub severity: Option<SeverityColors>,
     pub diff_marks: DiffMarkColors,
     /// Background the rich gutter fills, and what its foregrounds dim toward.
     pub gutter_bg: Option<[u8; 3]>,
     /// The Blame Column's colors. `None` when the theme holds no RGB surface,
     /// and then a blamed pane shows no column.
-    pub(crate) blame: Option<BlameColors>,
+    pub blame: Option<BlameColors>,
     /// The fill behind the focused plain editor's cursor line, or `None` when
     /// the theme gives `ui.cursorline` no background and the line takes none.
     pub(crate) cursor_line: Option<Color>,
@@ -2626,7 +2623,7 @@ fn push_undercurl_runs(
 /// the diagnostic that the popover shows prints on no line. One value carries
 /// these, so [`paint_line_diagnostics`] reads no cache.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct EolCursor {
+pub struct EolCursor {
     /// The buffer row the cursor sits on.
     pub(crate) line: u32,
     /// The diagnostic that the cursor's line reads out.

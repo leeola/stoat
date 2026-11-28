@@ -1,6 +1,6 @@
 pub(crate) mod badges;
 pub(crate) mod banner;
-pub(crate) mod blame;
+pub mod blame;
 pub mod blame_card;
 pub(crate) mod checkout_confirm;
 pub mod chrome;
@@ -140,7 +140,7 @@ pub const SINGLE_MINIMAP_STRIP_ID: u32 = u32::MAX;
 pub(crate) const RAIL_STRIP_BIT: u32 = 1 << 31;
 
 /// The strip id of the Coverage Rail beside strip `strip_id`.
-pub(crate) fn rail_strip_id(strip_id: u32) -> u32 {
+pub fn rail_strip_id(strip_id: u32) -> u32 {
     strip_id ^ RAIL_STRIP_BIT
 }
 

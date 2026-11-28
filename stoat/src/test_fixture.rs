@@ -1145,3 +1145,50 @@ pub mod render_command_palette {
         scale: 1.0,
     };
 }
+
+/// The cell shape, placements, and command readers that the tests of `image_emit` in `stoat` and in
+/// The cell shape and command reader that the tests of `image_emit` in `stoat` and in `stoat_tests`
+/// share.
+pub mod image_emit {
+    use stoatty_protocol::{
+        command::{decode_stream, Command},
+        kitty::Action,
+    };
+
+    /// An 8x16 cell, the ordinary shape, so a square image needs twice as many
+    /// columns as rows to come out square on screen.
+    pub const CELL: (u16, u16) = (8, 16);
+
+    /// The graphics commands in a batch, in order, as (action, id, placement,
+    /// free data).
+    pub fn actions(batch: &[u8]) -> Vec<(Action, u32, u32, bool)> {
+        decode_stream(batch)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Kitty(frame) => Some((
+                    frame.control.action,
+                    frame.control.id,
+                    frame.control.placement,
+                    frame.control.delete.free_data,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The per-page endpoints that the tests of `smooth_scroll` in `stoat` and in `stoat_tests` share.
+pub mod smooth_scroll {
+    use crate::display_map::{highlights::HighlightEndpoints, DisplaySnapshot};
+    use std::sync::Arc;
+
+    /// The endpoints a page resolved for itself before a refill began sharing
+    /// one set across its pages, which is the behavior these tests pin.
+    pub fn page_endpoints(
+        snapshot: &DisplaySnapshot,
+        top_row: u32,
+        height: u16,
+    ) -> Arc<HighlightEndpoints> {
+        snapshot.highlighted_endpoints(top_row..top_row + height as u32)
+    }
+}
