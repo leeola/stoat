@@ -13,10 +13,11 @@ use crate::{
         ChangeKind, DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkState,
         ProseChange,
     },
+    diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{
-        highlights::HighlightStyle, syntax_theme::DiffTheme, tab_map, BaseLineLayout, Block,
-        BlockPlacement, BlockRowKind, CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot,
-        FoldScope, RowHighlightCursor, WrapPoint,
+        highlights::HighlightStyle, syntax_theme::DiffTheme, tab_map, BaseLineLayout,
+        CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot, FoldScope, RowHighlightCursor,
+        WrapPoint,
     },
     editor_state::EditorState,
     render::TypeScale,
@@ -28,13 +29,8 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
-use std::{
-    cmp::Ordering,
-    collections::BTreeMap,
-    fmt::Write,
-    hash::{DefaultHasher, Hash, Hasher},
-};
-use stoat_text::{patch::Patch, Point};
+use std::{collections::BTreeMap, fmt::Write};
+use stoat_text::Point;
 use stoat_widgets::{
     bar::{Bar, BarBatch},
     gutter::Gutter,
@@ -411,7 +407,8 @@ fn ghost_cursor_cell(
     let (x, y) = editor::screen_cell(display, editor.scroll_row, end_row, text)?;
 
     let scroll_row = editor.scroll_row;
-    let states = diff_row_states(snapshot, scroll_row..end_row, &mut editor.diff_row_cache);
+    let states =
+        diff_rows::diff_row_states(snapshot, scroll_row..end_row, &mut editor.diff_row_cache);
     let state = states.get((display.row - scroll_row) as usize)?;
     let DiffRowKind::BufferRow { buffer_row } = state.kind else {
         return None;
@@ -461,33 +458,6 @@ pub(crate) fn emit_ghost_cursor(
 /// code, so the view collapses to a single unified column.
 pub const DIFF_TWO_COLUMN_MIN: u16 = 100;
 
-/// What one display row is, without borrowing the snapshot it came from.
-///
-/// [`BlockRowKind`] holds a reference to the block a row belongs to, which ties
-/// it to one snapshot and keeps it out of a cache that spans frames. Neither the
-/// diff body nor the conflict body reads that block, so only the discriminant,
-/// the block row's offset, the row the block follows, and the buffer row survive
-/// here.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum DiffRowKind {
-    /// A row of a spliced block. A deleted base line is a block of its own, so
-    /// `segment` is which of its wrapped rows this is, zero for the first. A
-    /// paired base line's overflow block carries on past the segments its live
-    /// line showed, so its rows start past zero.
-    ///
-    /// `after_row` is the buffer row a `Below` block sits below, and `None` for
-    /// any other placement, which no base-line block takes. When a fold hides
-    /// that row, the block paints after the fold's placeholder, so the walk
-    /// counts the hidden rows up to it before the block's own base lines.
-    Block {
-        segment: u32,
-        after_row: Option<u32>,
-    },
-    BufferRow {
-        buffer_row: u32,
-    },
-}
-
 /// What the buffer column of a diff view numbers each row by.
 ///
 /// The base column always numbers the base file, because the cursor never
@@ -509,231 +479,6 @@ pub enum BufferNumbering {
     /// row adds none. The row whose count is zero is the cursor's, and it
     /// paints its buffer line.
     FromSteps { origin: i64 },
-}
-
-/// One display row's derived state, as the diff and conflict bodies read it.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct DiffRowState {
-    pub(crate) kind: DiffRowKind,
-    pub(crate) status: DiffStatus,
-    /// The status bars a live row paints, `None` for a row no hunk covers.
-    pub(crate) mark: Option<GutterMark>,
-    /// Whether a base row sits beside this one in the left column.
-    ///
-    /// A modified hunk pairs base row i with live row i as far as its base text
-    /// reaches, so its first rows carry one and its last do not. False for
-    /// every other status: an unchanged row mirrors its own base line by a
-    /// different route, and an added one has no base row at all.
-    pub(crate) paired: bool,
-    /// Whether this row is a soft-wrap continuation of the buffer row above.
-    ///
-    /// A continuation carries the row's text and nothing else: no line number,
-    /// no status glyph, and no base line of its own.
-    pub(crate) continuation: bool,
-    /// Whether a `Modified` hunk with token detail covers this `Modified` row,
-    /// so the chars outside its change spans are unchanged text.
-    ///
-    /// An empty detail counts, so a whitespace-only row reads as text whole.
-    /// The test is the hunk and not a non-empty [`Self::change_spans`]. A wrap
-    /// continuation of a refined line holds no span when the change falls on
-    /// another of its rows, and its chars are still unchanged text. False for a
-    /// block row.
-    pub(crate) refined: bool,
-    /// Whether the right column marks this block row with a removal tick.
-    ///
-    /// Only the first row of a pure removal ticks, and only when the live rows
-    /// beside the gap carry no bar. False for every live row.
-    pub(crate) removal_tick: bool,
-    /// Display-column ranges to mark, each with its kind and its
-    /// [`ProseChange`]. Empty for a row no hunk refines.
-    ///
-    /// Only the part of each span that falls on this display row, so a wrapped
-    /// line's rows each mark their own cells.
-    pub(crate) change_spans: Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
-}
-
-/// The visible rows' derived state, held across repaints.
-///
-/// Every entry costs a block-tree descent to classify the row and a hunk-tree
-/// seek for its status, its staged flag and its change spans, and the diff and
-/// conflict bodies asked for all of that per row per frame. None of it moves
-/// while the buffer, the display map, the diff and the painted window stand
-/// still, which is the ordinary case between two frames.
-pub struct DiffRowCache {
-    key: u64,
-    rows: Vec<DiffRowState>,
-}
-
-/// Hash what the cached rows are derived from.
-///
-/// A change to any of these misses and rebuilds. The theme, the tints and the
-/// column geometry are deliberately absent, none of them reaching the state
-/// being cached.
-///
-/// The wrap version is separate from the map version because a width change
-/// moves no fold, yet it moves which rows are continuations and where each
-/// change span falls.
-fn diff_row_key(
-    scroll_row: u32,
-    visible: u32,
-    buffer_version: u64,
-    map_version: usize,
-    wrap_version: u64,
-    diff_version: usize,
-    paired: bool,
-) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    scroll_row.hash(&mut hasher);
-    visible.hash(&mut hasher);
-    buffer_version.hash(&mut hasher);
-    map_version.hash(&mut hasher);
-    wrap_version.hash(&mut hasher);
-    diff_version.hash(&mut hasher);
-    paired.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The derived state of `rows`, rebuilding into `cache` only when its key moved.
-///
-/// The rows are borrowed from the cache rather than handed back by value, a
-/// copy per frame being the cost this exists to avoid. A caller with no cache of
-/// its own passes a local one, which builds once and drops with the paint.
-pub(crate) fn diff_row_states<'c>(
-    snapshot: &DisplaySnapshot,
-    rows: std::ops::Range<u32>,
-    cache: &'c mut Option<DiffRowCache>,
-) -> &'c [DiffRowState] {
-    let key = diff_row_key(
-        rows.start,
-        rows.end - rows.start,
-        snapshot.buffer_snapshot().version(),
-        snapshot.version(),
-        snapshot.wrap_snapshot().version(),
-        snapshot.diff_map().map_or(0, |dm| dm.version()),
-        snapshot.pairs_modified_hunks(),
-    );
-    if cache.as_ref().is_none_or(|c| c.key != key) {
-        *cache = Some(DiffRowCache {
-            key,
-            rows: build_diff_row_states(snapshot, rows),
-        });
-    }
-    &cache.as_ref().expect("filled just above").rows
-}
-
-fn build_diff_row_states(
-    snapshot: &DisplaySnapshot,
-    rows: std::ops::Range<u32>,
-) -> Vec<DiffRowState> {
-    let mut hunk_scratch: Vec<&DiffHunk> = Vec::new();
-    let drift = snapshot
-        .diff_map()
-        .and_then(|dm| dm.span_drift(snapshot.buffer_snapshot()));
-    rows.map(|display_row| {
-        let buffer_row = match snapshot.classify_row(display_row) {
-            BlockRowKind::BufferRow { buffer_row } => buffer_row,
-            BlockRowKind::Block { block, line_index } => {
-                let segment = block.0.first_segment + line_index;
-                let after_row = match block.0.placement {
-                    BlockPlacement::Below(row) => Some(row),
-                    _ => None,
-                };
-                return DiffRowState {
-                    kind: DiffRowKind::Block { segment, after_row },
-                    status: DiffStatus::Unchanged,
-                    mark: None,
-                    paired: false,
-                    continuation: segment > 0,
-                    refined: false,
-                    removal_tick: takes_removal_tick(snapshot, display_row, block),
-                    change_spans: Vec::new(),
-                };
-            },
-        };
-        let mut change_spans = Vec::new();
-        write_buffer_row_change_spans(
-            snapshot,
-            display_row,
-            buffer_row,
-            drift.as_ref(),
-            &mut hunk_scratch,
-            &mut change_spans,
-        );
-        let status = snapshot.line_diff_status(buffer_row);
-        // Read before `paired_with_base`, which refills the scratch.
-        let refined = status == DiffStatus::Modified
-            && hunk_scratch
-                .iter()
-                .any(|hunk| hunk.status == DiffHunkStatus::Modified && hunk.token_detail.is_some());
-        // Every row a hunk covers bars its status. The row below a removal and a
-        // row only a staged mark holds stay bare, since the left column marks
-        // those beside their base lines.
-        let covered = hunk_scratch
-            .iter()
-            .any(|hunk| hunk.buffer_line_range.contains(&buffer_row));
-        DiffRowState {
-            kind: DiffRowKind::BufferRow { buffer_row },
-            status,
-            continuation: snapshot.is_wrap_continuation(display_row),
-            refined,
-            removal_tick: false,
-            paired: status == DiffStatus::Modified
-                && paired_with_base(snapshot, buffer_row, &mut hunk_scratch),
-            mark: covered
-                .then(|| snapshot.diff_map()?.gutter_mark_for_line(buffer_row))
-                .flatten(),
-            change_spans,
-        }
-    })
-    .collect()
-}
-
-/// Whether `display_row`, a row of `block`, is where the right column ticks a
-/// pure removal.
-///
-/// Each removed base line is a block of its own. The blocks of one removal sit
-/// together below one live row, so only the first row of the run ticks. The
-/// tick marks a gap that the right column leaves blank. It stays off when the
-/// live row above or below the gap carries a bar, because that bar already
-/// marks the spot.
-fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Block) -> bool {
-    if block.0.diff_status != Some(DiffHunkStatus::Deleted) {
-        return false;
-    }
-    let opens_run = display_row == 0
-        || matches!(
-            snapshot.classify_row(display_row - 1),
-            BlockRowKind::BufferRow { .. }
-        );
-    let above = block.0.placement.start();
-    opens_run
-        && snapshot.line_diff_status(above) == DiffStatus::Unchanged
-        && snapshot.line_diff_status(above + 1) == DiffStatus::Unchanged
-}
-
-/// Whether the modified row `buffer_row` has a base row beside it.
-///
-/// A modified hunk's base rows pair with its live rows one for one from the
-/// hunk's start, so a row is paired while its offset into the hunk is inside the
-/// base text the hunk removed. Past that the live side outruns the base and the
-/// left column is blank; the base rows past the live side block after the hunk
-/// instead.
-fn paired_with_base<'a>(
-    snapshot: &'a DisplaySnapshot,
-    buffer_row: u32,
-    hunk_scratch: &mut Vec<&'a DiffHunk>,
-) -> bool {
-    if !snapshot.pairs_modified_hunks() {
-        return false;
-    }
-    let Some(dm) = snapshot.diff_map() else {
-        return false;
-    };
-    dm.hunks_in_range_into(buffer_row..buffer_row + 1, hunk_scratch);
-    hunk_scratch.iter().any(|hunk| {
-        hunk.status == DiffHunkStatus::Modified
-            && buffer_row.saturating_sub(hunk.buffer_start_line) < dm.base_line_count(hunk)
-    })
 }
 
 /// The digit count a diff-view gutter sizes its number field for.
@@ -1150,7 +895,7 @@ pub(crate) fn paint_diff_rows(
         snapshot.row_highlight_cursor(row_endpoints)
     });
     let mut local_row_cache = None;
-    let row_states = diff_row_states(
+    let row_states = diff_rows::diff_row_states(
         snapshot,
         scroll_row..end_row,
         row_cache.unwrap_or(&mut local_row_cache),
@@ -3548,90 +3293,6 @@ pub(crate) fn paint_highlighted_row(
     }
 }
 
-/// Write into `out` the display-column ranges to wash on `display_row`, one of
-/// the rows buffer `buffer_row` shows in the diff view's right column, each
-/// tagged with its [`ChangeKind`], taken from the buffer spans of any hunk
-/// covering the row.
-///
-/// The token detail's byte ranges are offsets into the text the diff ran
-/// against. `drift` carries each one to the live text first, so a span stays on
-/// its text while the reader types before the next diff lands. Each is then
-/// clamped to the row and mapped through [`DisplaySnapshot::buffer_to_display`],
-/// so tab expansion in the painted chunks stays aligned.
-///
-/// A soft-wrapped line spreads a span over several display rows, so each row
-/// takes only its own part of it. A part that continues from the row above
-/// starts past the continuation's indent, and one that runs on below ends at
-/// the row's end.
-///
-/// Both vectors belong to the caller and are reused across the rows of one
-/// paint, so each is cleared before being filled. A row no hunk refines leaves
-/// `out` empty rather than carrying the previous row's spans.
-fn write_buffer_row_change_spans<'a>(
-    snapshot: &'a DisplaySnapshot,
-    display_row: u32,
-    buffer_row: u32,
-    drift: Option<&Patch<usize>>,
-    hunks: &mut Vec<&'a DiffHunk>,
-    out: &mut Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
-) {
-    out.clear();
-    hunks.clear();
-
-    let Some(diff_map) = snapshot.diff_map() else {
-        return;
-    };
-    diff_map.hunks_in_range_into(buffer_row..buffer_row + 1, hunks);
-    if hunks.is_empty() {
-        return;
-    }
-
-    let buffer_snapshot = snapshot.buffer_snapshot();
-    let rope = buffer_snapshot.rope();
-    let line_start = rope.point_to_offset(Point::new(buffer_row, 0));
-    let line_end = line_start + rope.line_len(buffer_row) as usize;
-    let row_start = snapshot.soft_wrap_indent(display_row) as usize;
-    let row_end = snapshot.line_len(display_row) as usize;
-
-    for hunk in hunks.iter() {
-        let Some(detail) = &hunk.token_detail else {
-            continue;
-        };
-        for span in &detail.buffer_spans {
-            let (span_start, span_end) = match drift {
-                Some(patch) => (
-                    patch.old_to_new(span.byte_range.start),
-                    patch.old_to_new(span.byte_range.end),
-                ),
-                None => (span.byte_range.start, span.byte_range.end),
-            };
-            let start = span_start.max(line_start);
-            let end = span_end.min(line_end);
-            if start >= end {
-                continue;
-            }
-            let start = snapshot.buffer_to_display(rope.offset_to_point(start));
-            let end = snapshot.buffer_to_display(rope.offset_to_point(end));
-            let from = match start.row.cmp(&display_row) {
-                Ordering::Less => row_start,
-                Ordering::Equal => start.column as usize,
-                Ordering::Greater => continue,
-            };
-            let to = match end.row.cmp(&display_row) {
-                Ordering::Less => continue,
-                Ordering::Equal => end.column as usize,
-                Ordering::Greater => row_end,
-            };
-            if from < to {
-                out.push((from..to, span.kind.clone(), span.prose));
-            }
-        }
-    }
-    // Spans arrive per hunk and are not otherwise ordered. Start-sorting them
-    // makes the painter's monotonic span cursor correct.
-    out.sort_by_key(|(range, ..)| range.start);
-}
-
 /// The origin of a moved buffer row, for the diff view's move chip.
 ///
 /// Scans the hunks covering `buffer_row` for the first move span and returns its
@@ -4014,7 +3675,7 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         diff_changes::fold_row_placeholder,
         diff_map::{self, ChangeSpan, DiffHunk, DiffHunkStatus, DiffMap, MarkKind, TokenDetail},
-        display_map::{FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
+        display_map::{BlockRowKind, FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
         render::paint::FAINT_CONTRAST_FLOOR,
         test_fixture::render_review::{
             buffer_text, continued, diff_editor, diff_editor_with_map, hunk_editor,
@@ -4181,60 +3842,6 @@ mod tests {
             [[2 + 4, widget(2)], [4 + 4, widget(4)]],
             "two and four digits, cell then rich",
         );
-    }
-
-    /// A repaint that changed nothing reuses the derived rows, and a change to
-    /// anything they were derived from rebuilds them.
-    ///
-    /// Reuse is what the cache is for, and every input in the key is there
-    /// because the rows would otherwise be stale against it. A key missing one
-    /// of them shows as a diff view that keeps painting the state before the
-    /// edit, so each is moved on its own and checked to rebuild.
-    #[test]
-    fn row_states_are_reused_until_something_they_read_moves() {
-        let mut editor = diff_editor("a\nb\nc\nd\n", "a\nB\nc\nD\n");
-        let snapshot = editor.display_map.snapshot();
-        let rows = 0..snapshot.line_count();
-
-        let mut cache = None;
-        diff_row_states(&snapshot, rows.clone(), &mut cache);
-        let key = cache.as_ref().expect("built").key;
-
-        // Marking the held entry with a status this text cannot produce for row
-        // zero is what distinguishes reuse from a rebuild that lands on the same
-        // answer. Comparing the rows alone would pass either way.
-        cache.as_mut().expect("built").rows[0].status = DiffStatus::Moved;
-        assert_eq!(
-            diff_row_states(&snapshot, rows.clone(), &mut cache)[0].status,
-            DiffStatus::Moved,
-            "a repeat paint rebuilt the entry instead of reusing it",
-        );
-        assert_eq!(cache.as_ref().expect("held").key, key, "under the same key");
-
-        // A narrower window is a different set of rows, so it must not be served
-        // from the entry built for the wider one.
-        diff_row_states(&snapshot, rows.start..rows.end - 1, &mut cache);
-        assert_ne!(
-            cache.as_ref().expect("held").key,
-            key,
-            "a shorter viewport rebuilds",
-        );
-
-        // The versions cannot be moved through the snapshot without rebuilding
-        // one, so they are checked where the key is formed. Each is in it
-        // because the rows go stale against it, and a key that dropped one would
-        // keep painting the state from before that change.
-        let base = diff_row_key(3, 20, 7, 11, 17, 13, true);
-        for moved in [
-            diff_row_key(4, 20, 7, 11, 17, 13, true),
-            diff_row_key(3, 21, 7, 11, 17, 13, true),
-            diff_row_key(3, 20, 8, 11, 17, 13, true),
-            diff_row_key(3, 20, 7, 12, 17, 13, true),
-            diff_row_key(3, 20, 7, 11, 18, 13, true),
-            diff_row_key(3, 20, 7, 11, 17, 14, true),
-        ] {
-            assert_ne!(moved, base, "an input moved without changing the key");
-        }
     }
 
     #[test]
@@ -7412,119 +7019,6 @@ mod tests {
         assert!(
             (rx..area.width).all(|x| buf[(x, 1)].bg == buf[(x, 0)].bg),
             "and every cell of it carries what an unchanged row carries",
-        );
-    }
-
-    #[test]
-    fn a_row_without_spans_clears_what_the_row_before_it_left() {
-        let detail = Arc::new(TokenDetail {
-            buffer_spans: vec![ChangeSpan {
-                byte_range: 3..5,
-                kind: ChangeKind::Replaced,
-                move_metadata: None,
-                prose: ProseChange::None,
-            }],
-            base_spans: Vec::new(),
-            tree: false,
-        });
-        let dm = DiffMap::from_hunks(
-            [DiffHunk {
-                status: DiffHunkStatus::Modified,
-                unstaged_lines: std::iter::once(1..2).collect(),
-                marked_rows: Vec::new(),
-                relocated_rows: Vec::new(),
-                buffer_start_line: 1,
-                buffer_line_range: 1..2,
-                base_byte_range: 0..0,
-                anchor_range: None,
-                token_detail: Some(detail),
-            }],
-            None,
-        );
-        let mut editor = diff_editor_with_map("aa\nbb\ncc\n", dm);
-        let snapshot = editor.display_map.snapshot();
-
-        let mut hunks = Vec::new();
-        let mut spans = Vec::new();
-
-        write_buffer_row_change_spans(&snapshot, 1, 1, None, &mut hunks, &mut spans);
-        assert_eq!(
-            spans,
-            vec![(0..2, ChangeKind::Replaced, ProseChange::None)],
-            "the modified row reports the span covering its changed bytes",
-        );
-
-        write_buffer_row_change_spans(&snapshot, 2, 2, None, &mut hunks, &mut spans);
-        assert_eq!(
-            spans,
-            Vec::new(),
-            "the unmodified row after it reports nothing of its own",
-        );
-    }
-
-    /// A changed span stays on its text while the reader types, before the
-    /// next diff lands.
-    #[test]
-    fn a_span_stays_on_its_text_while_text_is_typed_before_it() {
-        let mut tb = TextBuffer::with_text(BufferId::new(0), "aa\nbb::cc\n");
-        let mut dm = DiffMap::from_hunks(
-            [DiffHunk {
-                status: DiffHunkStatus::Modified,
-                unstaged_lines: std::iter::once(1..2).collect(),
-                marked_rows: Vec::new(),
-                relocated_rows: Vec::new(),
-                buffer_start_line: 1,
-                buffer_line_range: 1..2,
-                base_byte_range: 0..0,
-                anchor_range: None,
-                token_detail: Some(Arc::new(TokenDetail {
-                    buffer_spans: vec![ChangeSpan {
-                        byte_range: 7..9,
-                        kind: ChangeKind::Replaced,
-                        move_metadata: None,
-                        prose: ProseChange::None,
-                    }],
-                    base_spans: Vec::new(),
-                    tree: false,
-                })),
-            }],
-            None,
-        );
-        dm.anchor_hunks(&tb.snapshot);
-        tb.diff_map = Some(dm);
-        let shared = Arc::new(RwLock::new(tb));
-        let executor = Executor::new(Arc::new(TestScheduler::new()));
-        let mut editor = EditorState::new(
-            BufferId::new(0),
-            shared.clone(),
-            executor,
-            crate::test_notify(),
-        );
-        editor.set_diff_view(true);
-
-        let mut row_spans = || {
-            let snapshot = editor.display_map.snapshot();
-            let drift = snapshot
-                .diff_map()
-                .and_then(|dm| dm.span_drift(snapshot.buffer_snapshot()));
-            let (mut hunks, mut spans) = (Vec::new(), Vec::new());
-            write_buffer_row_change_spans(&snapshot, 1, 1, drift.as_ref(), &mut hunks, &mut spans);
-            spans
-        };
-        let span = |columns| vec![(columns, ChangeKind::Replaced, ProseChange::None)];
-
-        assert_eq!(row_spans(), span(4..6), "the span covers cc");
-        shared.write().expect("poisoned").edit(0..0, "x");
-        assert_eq!(
-            row_spans(),
-            span(4..6),
-            "text typed on the row above leaves the span on cc",
-        );
-        shared.write().expect("poisoned").edit(4..4, "y");
-        assert_eq!(
-            row_spans(),
-            span(5..7),
-            "text typed before the span on its own row moves it",
         );
     }
 

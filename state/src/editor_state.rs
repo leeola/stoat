@@ -205,7 +205,7 @@ pub struct EditorState {
     /// buffer, display-map and diff versions and the painted window. Spares
     /// those loops a block-tree descent and a hunk-tree seek per row per frame.
     /// Transient render state, not persisted.
-    pub(crate) diff_row_cache: Option<crate::render::review::DiffRowCache>,
+    pub(crate) diff_row_cache: Option<crate::diff_rows::DiffRowCache>,
     /// The status bar's rendered filename, with the path, workspace root and
     /// home it was rendered from.
     ///

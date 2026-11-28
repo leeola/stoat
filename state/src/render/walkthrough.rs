@@ -24,7 +24,7 @@ use crate::{
     render::{screen, TypeScale},
     theme::{scope, TypeRole},
     walkthrough::{
-        run::{part, WalkthroughRun},
+        run::{part, SlideParts, WalkthroughRun},
         slide::{
             self, AnnotationCells, CellRange, Emphasis, Link, Mark, Route, SixteenthRect, Slide,
             SlideInput, LINK_CORNER,
@@ -465,15 +465,6 @@ struct Painter {
     /// the old scroll position, and after a jump to another file against
     /// another buffer, so the emitted form is the only honest record.
     declared: SlideParts,
-}
-
-/// One slide's emitted parts, as they went on the wire.
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct SlideParts {
-    pub marks: Vec<SketchCommand>,
-    /// The label text, which fades with the box it follows rather than
-    /// vanishing the moment the box starts to go.
-    pub runs: Vec<TextRunCommand>,
 }
 
 /// One part's stroke: which mark it is, in what color, at what weight, and

@@ -14,12 +14,13 @@
 use super::{ConflictHover, GridPaint, BAND_TINT};
 use crate::{
     conflict_session::{ConflictDerived, ConflictLabels, ConflictPosition},
+    diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{CachedHighlightEndpoints, DisplaySnapshot},
     merge_view::{AlignRow, ChunkState, MergeDoc, MergeRow, Side},
     render::{
         diff_changes, editor,
         paint::{dim_rgb, fill_line_tint, render_side_text, style_rgb},
-        review::{self, paint_highlighted_row, DiffDials, DiffRowCache, DiffRowKind},
+        review::{paint_highlighted_row, DiffDials},
         TypeScale,
     },
     review::ReviewSide,
@@ -960,7 +961,7 @@ pub(super) fn paint_rows(
     // One replay for the loop, since the rows ascend.
     let mut row_cursor = snapshot.row_highlight_cursor(endpoints);
     let mut local_row_cache = None;
-    let row_states = review::diff_row_states(
+    let row_states = diff_rows::diff_row_states(
         snapshot,
         scroll_row..end_row,
         row_cache.unwrap_or(&mut local_row_cache),

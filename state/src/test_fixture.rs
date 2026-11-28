@@ -1148,6 +1148,66 @@ pub mod commit_picker {
     }
 }
 
+/// The patch document that the tests of `commit_preview` and of `render::commit_patch` share.
+pub mod commit_preview {
+    use crate::{
+        display_map::{FoldEnd, FoldScope, ScopeMark},
+        review::ReviewFileInput,
+        review_session::DiffDocument,
+    };
+    use std::{path::PathBuf, sync::Arc};
+    use stoat_language::ScopeSegment;
+
+    /// A document of `a.txt`, whose 40 lines change at line 5, gain a line
+    /// after it, and change at line 32, and `b.txt`, a new file of one line.
+    /// The first hunk of `a.txt` carries [`alpha_scope`].
+    pub fn two_files() -> DiffDocument {
+        let base: String = (1..=40).map(|n| format!("l{n}\n")).collect();
+        let buffer: String = (1..=40)
+            .map(|n| match n {
+                5 => "L5\nnew\n".to_string(),
+                32 => "L32\n".to_string(),
+                _ => format!("l{n}\n"),
+            })
+            .collect();
+        let mut doc = DiffDocument::default();
+        doc.add_files(vec![
+            input("a.txt", &base, &buffer),
+            input("b.txt", "", "new\n"),
+        ]);
+        let first = doc.files[0].chunks[0];
+        if let Some(chunk) = doc.chunks.get_mut(&first) {
+            chunk.scope = Some(Arc::new(alpha_scope()));
+        }
+        doc
+    }
+
+    /// The Scope of a hunk inside `fn alpha`.
+    pub fn alpha_scope() -> FoldScope {
+        FoldScope {
+            segments: vec![ScopeSegment {
+                keyword: Some("fn".to_string()),
+                name: "alpha".to_string(),
+                item_range: 0..0,
+                name_range: 0..0,
+            }],
+            split: None,
+            end: FoldEnd::None,
+            mark: ScopeMark::None,
+        }
+    }
+
+    fn input(path: &str, base: &str, buffer: &str) -> ReviewFileInput {
+        ReviewFileInput {
+            path: PathBuf::from(path),
+            rel_path: path.to_string(),
+            language: None,
+            base_text: Arc::new(base.to_string()),
+            buffer_text: Arc::new(buffer.to_string()),
+        }
+    }
+}
+
 /// The shell outputs and invocation reader that the tests of `user_command::run` and
 /// `action_handlers::user_command`, in `stoat` and in `stoat_tests`, share.
 pub mod user_command_run {

@@ -36,6 +36,7 @@ pub mod diagnostic_spans;
 pub mod diagnostics;
 pub mod diagnostics_picker;
 pub mod diff_changes;
+pub mod diff_rows;
 pub mod diff_warm;
 pub mod dump;
 pub mod editor_state;

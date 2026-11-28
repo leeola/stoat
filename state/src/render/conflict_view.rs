@@ -453,7 +453,7 @@ pub fn render_conflict_rows(
     theme: &crate::theme::Theme,
     buf: &mut Buffer,
     endpoint_cache: Option<&mut Option<CachedHighlightEndpoints>>,
-    row_cache: Option<&mut Option<crate::render::review::DiffRowCache>>,
+    row_cache: Option<&mut Option<crate::diff_rows::DiffRowCache>>,
     paint: Option<GridPaint<'_>>,
 ) {
     if let Some(paint) = paint
@@ -519,7 +519,7 @@ fn paint_conflict_rows(
     theme: &crate::theme::Theme,
     buf: &mut Buffer,
     endpoint_cache: Option<&mut Option<CachedHighlightEndpoints>>,
-    row_cache: Option<&mut Option<crate::render::review::DiffRowCache>>,
+    row_cache: Option<&mut Option<crate::diff_rows::DiffRowCache>>,
 ) {
     use crate::theme::scope as s;
     let dim = theme.get(s::UI_TEXT_MUTED);
@@ -551,7 +551,7 @@ fn paint_conflict_rows(
     // stream around the separators and numbers painted between them.
     let mut row_cursor = snapshot.row_highlight_cursor(endpoints);
     let mut local_row_cache = None;
-    let row_states = crate::render::review::diff_row_states(
+    let row_states = crate::diff_rows::diff_row_states(
         snapshot,
         scroll_row..end_row,
         row_cache.unwrap_or(&mut local_row_cache),
@@ -581,7 +581,7 @@ fn paint_conflict_rows(
         }
 
         match row_states[(display_row - scroll_row) as usize].kind {
-            crate::render::review::DiffRowKind::BufferRow { buffer_row } => {
+            crate::diff_rows::DiffRowKind::BufferRow { buffer_row } => {
                 render_side_num(
                     buf,
                     &mut num_text,
@@ -616,7 +616,7 @@ fn paint_conflict_rows(
                     &mut row_cursor,
                 );
             },
-            crate::render::review::DiffRowKind::Block { .. } => {
+            crate::diff_rows::DiffRowKind::Block { .. } => {
                 render_empty_num(buf, cols.center_num_x, y, dim);
             },
         }

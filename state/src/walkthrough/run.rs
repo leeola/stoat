@@ -1,12 +1,21 @@
 use crate::{
     badge::{Anchor, Badge, BadgeSource, BadgeState},
-    render::walkthrough::SlideParts,
     walkthrough::{
         slide::{self, Slide, SlideInput},
         Annotation, Stop, Walkthrough,
     },
 };
 use std::{collections::HashMap, time::Instant};
+use stoatty_protocol::command::{SketchCommand, TextRunCommand};
+
+/// One slide's emitted parts, as they went on the wire.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct SlideParts {
+    pub marks: Vec<SketchCommand>,
+    /// The label text, which fades with the box it follows rather than
+    /// vanishing the moment the box starts to go.
+    pub runs: Vec<TextRunCommand>,
+}
 
 /// A stored walkthrough being played, and where in it the reader is.
 ///

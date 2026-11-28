@@ -13,12 +13,12 @@ use crate::{
     host::CommitInfo,
     render::{
         hover::{HoverFrame, HoverPopup},
-        walkthrough::{SlideParts, EXIT_MS},
+        walkthrough::EXIT_MS,
     },
     review_walk::{WalkOrigin, WalkSpan},
     walkthrough::{
         self, frame_lines,
-        run::{part, WalkthroughRun},
+        run::{part, SlideParts, WalkthroughRun},
         store,
     },
 };

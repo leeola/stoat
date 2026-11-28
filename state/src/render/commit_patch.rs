@@ -7,8 +7,9 @@
 //! tint. The rows build from a [`DiffDocument`] alone, so the overlay needs no
 //! editor, no buffer, and no pool.
 
+pub(crate) use crate::commit_preview::PatchRow;
 use crate::{
-    diff_changes::ExcerptStats,
+    commit_preview::{self, PatchLine},
     display_map::{FoldEnd, FoldScope, ScopeMark, DEFAULT_TAB_SIZE},
     render::{
         chrome,
@@ -18,11 +19,11 @@ use crate::{
         text, TypeScale,
     },
     review::{ReviewRow, ReviewSide},
-    review_session::{DiffDocument, ReviewChunkId},
+    review_session::DiffDocument,
     theme::{scope, Theme, TypeRole},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
-use std::{fmt::Write, path::Path, sync::Arc};
+use std::fmt::Write;
 use stoat_widgets::{
     text_run::{self, TextRun, TextRunBatch},
     ApcScene,
@@ -51,124 +52,6 @@ static NO_SCOPE: FoldScope = FoldScope {
     end: FoldEnd::None,
     mark: ScopeMark::None,
 };
-
-/// One row of a commit's patch, as the Commit Preview shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PatchRow {
-    /// The File Header of file `file` of the document.
-    Header { file: usize },
-    /// The fold row over the `hidden` unchanged lines above a hunk, which
-    /// names the hunk's Scope.
-    Fold {
-        hidden: u32,
-        scope: Option<Arc<FoldScope>>,
-    },
-    /// One line of a hunk.
-    Line(PatchLine),
-}
-
-/// One line of a hunk in a commit's patch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PatchLine {
-    /// The index of the line's file in the document.
-    pub(crate) file: usize,
-    /// The line's 1-based number in the parent's text, or `None` for an added
-    /// line.
-    pub(crate) old: Option<u32>,
-    /// The line's 1-based number in the commit's text, or `None` for a
-    /// removed line.
-    pub(crate) new: Option<u32>,
-    pub(crate) kind: LineKind,
-    /// The chunk the line comes from.
-    pub(crate) chunk: ReviewChunkId,
-    /// The index in the chunk's hunk of the [`ReviewRow`] the line comes from.
-    /// A removed line shows the row's left side, and any other line its right
-    /// side.
-    pub(crate) row: usize,
-}
-
-/// The rows of `doc`'s patch, file by file.
-///
-/// Each file opens with its [`PatchRow::Header`]. A [`PatchRow::Fold`] goes
-/// before each hunk that unchanged lines part from the file's top or from the
-/// hunk before it, and none follows the last hunk. A run of changed rows lists
-/// its removed lines and then its added lines, as a unified diff does.
-pub(crate) fn patch_rows(doc: &DiffDocument) -> Vec<PatchRow> {
-    let mut rows = Vec::new();
-    for (file, entry) in doc.files.iter().enumerate() {
-        rows.push(PatchRow::Header { file });
-
-        // The last line of the commit's text that a hunk before this one shows.
-        let mut shown = 0;
-        for &id in &entry.chunks {
-            let Some(chunk) = doc.chunks.get(&id) else {
-                continue;
-            };
-            let new_lines = || chunk.hunk.rows.iter().filter_map(new_line);
-            let hidden = new_lines()
-                .min()
-                .map_or(0, |first| first.saturating_sub(shown + 1));
-            if hidden > 0 {
-                rows.push(PatchRow::Fold {
-                    hidden,
-                    scope: chunk.scope.clone(),
-                });
-            }
-            shown = new_lines().max().unwrap_or(shown);
-            push_lines(&mut rows, file, id, &chunk.hunk.rows);
-        }
-    }
-    rows
-}
-
-/// The index in `rows` of the row that holds line `line`, 0-based, of the
-/// commit's version of the file at `path`, or `None` when no hunk shows that
-/// line.
-pub(crate) fn origin_row(
-    doc: &DiffDocument,
-    rows: &[PatchRow],
-    path: &Path,
-    line: u32,
-) -> Option<usize> {
-    let file = doc
-        .files
-        .iter()
-        .position(|file| Path::new(&file.rel_path) == path)?;
-    rows.iter().position(|row| {
-        matches!(row, PatchRow::Line(shown) if shown.file == file && shown.new == Some(line + 1))
-    })
-}
-
-/// The first scroll of a patch whose origin is row `origin`, for a body of
-/// `body_rows` rows.
-///
-/// The scroll puts the File Header of the origin's file at the top when the
-/// origin then shows, and otherwise puts the origin one third down the body.
-pub(crate) fn origin_scroll(rows: &[PatchRow], origin: usize, body_rows: usize) -> usize {
-    let header = rows.get(..=origin).and_then(|above| {
-        above
-            .iter()
-            .rposition(|row| matches!(row, PatchRow::Header { .. }))
-    });
-    match header {
-        Some(header) if origin - header < body_rows => header,
-        _ => origin.saturating_sub(body_rows / 3),
-    }
-}
-
-/// The file count and the added and removed lines of `doc`, as its File
-/// Headers count them.
-///
-/// The Commit Preview's meta line reads this for a patch whose build carries
-/// no change summary, which is the patch of a merge against a parent other
-/// than the first.
-pub(crate) fn patch_summary(doc: &DiffDocument) -> (usize, u32, u32) {
-    (0..doc.files.len())
-        .map(|file| file_stats(doc, file))
-        .fold((doc.files.len(), 0, 0), |(files, added, removed), stats| {
-            (files, added + stats.added, removed + stats.removed)
-        })
-}
 
 /// Paint `rows`, the rows of `doc`'s patch from the scroll on, into `area`,
 /// one row per screen row from its top.
@@ -205,9 +88,10 @@ pub(crate) fn render_commit_patch(
         let rect = row_rect(index);
         match row {
             PatchRow::Header { file } => {
-                let counts = diff_changes::header_counts(file_stats(doc, *file), theme)
-                    .into_iter()
-                    .map(|(text, style)| (format!(" {text}"), style));
+                let counts =
+                    diff_changes::header_counts(commit_preview::file_stats(doc, *file), theme)
+                        .into_iter()
+                        .map(|(text, style)| (format!(" {text}"), style));
                 let runs: Vec<_> = diff_changes::header_path(&doc.files[*file].rel_path, theme)
                     .into_iter()
                     .chain(counts)
@@ -392,74 +276,6 @@ impl<'a> LinePainter<'a> {
     }
 }
 
-/// The commit's number of `row`, or `None` for a removed line.
-fn new_line(row: &ReviewRow) -> Option<u32> {
-    match row {
-        ReviewRow::Context { right, .. } => Some(right.line_num),
-        ReviewRow::Changed { right, .. } => right.as_ref().map(|side| side.line_num),
-    }
-}
-
-/// Push a [`PatchRow::Line`] for each line of `hunk`, a run of changed rows as
-/// its removed lines and then its added lines.
-fn push_lines(rows: &mut Vec<PatchRow>, file: usize, chunk: ReviewChunkId, hunk: &[ReviewRow]) {
-    let changed = |row: &ReviewRow| matches!(row, ReviewRow::Changed { .. });
-    let mut start = 0;
-    for run in hunk.chunk_by(|a, b| changed(a) && changed(b)) {
-        let line = |offset: usize, old, new, kind| {
-            PatchRow::Line(PatchLine {
-                file,
-                old,
-                new,
-                kind,
-                chunk,
-                row: start + offset,
-            })
-        };
-        for (offset, review_row) in run.iter().enumerate() {
-            if let ReviewRow::Changed {
-                left: Some(side), ..
-            } = review_row
-            {
-                rows.push(line(offset, Some(side.line_num), None, LineKind::Removed));
-            }
-        }
-        for (offset, review_row) in run.iter().enumerate() {
-            match review_row {
-                ReviewRow::Context { left, right } => rows.push(line(
-                    offset,
-                    Some(left.line_num),
-                    Some(right.line_num),
-                    LineKind::Context,
-                )),
-                ReviewRow::Changed {
-                    right: Some(side), ..
-                } => {
-                    rows.push(line(offset, None, Some(side.line_num), LineKind::Added));
-                },
-                ReviewRow::Changed { right: None, .. } => {},
-            }
-        }
-        start += run.len();
-    }
-}
-
-/// The lines file `file` of `doc` adds and removes, which its header counts.
-fn file_stats(doc: &DiffDocument, file: usize) -> ExcerptStats {
-    doc.files[file]
-        .chunks
-        .iter()
-        .filter_map(|id| doc.chunks.get(id))
-        .flat_map(|chunk| &chunk.hunk.rows)
-        .fold(ExcerptStats::default(), |mut stats, row| {
-            if let ReviewRow::Changed { left, right } = row {
-                stats.added += u32::from(right.is_some());
-                stats.removed += u32::from(left.is_some());
-            }
-            stats
-        })
-}
-
 /// Paint a fold row over `hidden` lines into `rect`, with `hunk_scope` after
 /// its count.
 ///
@@ -521,87 +337,13 @@ fn is_line(row: &PatchRow) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{origin_row, origin_scroll, patch_rows, render_commit_patch, PatchLine, PatchRow};
+    use super::render_commit_patch;
     use crate::{
-        display_map::{FoldEnd, FoldScope, ScopeMark},
-        render::commits::{LineKind, PreviewDials},
-        review::ReviewFileInput,
-        review_session::{DiffDocument, ReviewChunkId},
-        theme::Theme,
+        commit_preview::patch_rows, render::commits::PreviewDials,
+        test_fixture::commit_preview::two_files, theme::Theme,
     };
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
-    use std::{
-        iter,
-        path::{Path, PathBuf},
-        sync::Arc,
-    };
-    use stoat_language::ScopeSegment;
     use stoat_widgets::ApcScene;
-
-    /// The rows of a document of two files, the first with two hunks 20 lines
-    /// apart and the second a new file. Each file opens with its header, a fold
-    /// counts the lines above each hunk of the first file and carries the
-    /// hunk's Scope, and a changed line lists its removed side above its added
-    /// sides.
-    #[test]
-    fn patch_rows_lay_out_each_file_as_a_unified_diff() {
-        let doc = two_files();
-        let [first, second] = [doc.files[0].chunks[0], doc.files[0].chunks[1]];
-        let new_file = doc.files[1].chunks[0];
-        let lines = |chunk, rows: &[(Option<u32>, Option<u32>, LineKind, usize)]| {
-            rows.iter()
-                .map(|&(old, new, kind, row)| line(0, chunk, row, old, new, kind))
-                .collect::<Vec<_>>()
-        };
-        use LineKind::{Added, Context, Removed};
-
-        let want = [
-            vec![
-                PatchRow::Header { file: 0 },
-                PatchRow::Fold {
-                    hidden: 1,
-                    scope: Some(Arc::new(alpha_scope())),
-                },
-            ],
-            lines(
-                first,
-                &[
-                    (Some(2), Some(2), Context, 0),
-                    (Some(3), Some(3), Context, 1),
-                    (Some(4), Some(4), Context, 2),
-                    (Some(5), None, Removed, 3),
-                    (None, Some(5), Added, 3),
-                    (None, Some(6), Added, 4),
-                    (Some(6), Some(7), Context, 5),
-                    (Some(7), Some(8), Context, 6),
-                    (Some(8), Some(9), Context, 7),
-                ],
-            ),
-            vec![PatchRow::Fold {
-                hidden: 20,
-                scope: None,
-            }],
-            lines(
-                second,
-                &[
-                    (Some(29), Some(30), Context, 0),
-                    (Some(30), Some(31), Context, 1),
-                    (Some(31), Some(32), Context, 2),
-                    (Some(32), None, Removed, 3),
-                    (None, Some(33), Added, 3),
-                    (Some(33), Some(34), Context, 4),
-                    (Some(34), Some(35), Context, 5),
-                    (Some(35), Some(36), Context, 6),
-                ],
-            ),
-            vec![
-                PatchRow::Header { file: 1 },
-                line(1, new_file, 0, None, Some(1), Added),
-            ],
-        ]
-        .concat();
-        assert_eq!(patch_rows(&doc), want);
-    }
 
     /// Without a live scene the rows are cells. Each File Header centers its
     /// file's name and counts, and the fold row reads its count from its second
@@ -664,118 +406,5 @@ mod tests {
                 ],
             ),
         );
-    }
-
-    /// The origin row is the line row of the origin's file whose commit number
-    /// is the origin's line plus one. A line that no hunk shows has none.
-    #[test]
-    fn origin_row_finds_the_line_by_its_commit_number() {
-        let doc = two_files();
-        let rows = patch_rows(&doc);
-        let find = |path: &str, line| origin_row(&doc, &rows, Path::new(path), line);
-        assert_eq!(
-            [
-                find("a.txt", 5),
-                find("b.txt", 0),
-                find("a.txt", 20),
-                find("b.txt", 4)
-            ],
-            [Some(7), Some(21), None, None],
-        );
-    }
-
-    /// The first scroll tops the body with the nearest header above the origin
-    /// when the origin then shows, and otherwise puts the origin a third of the
-    /// way down the body.
-    #[test]
-    fn origin_scroll_tops_the_header_or_thirds_the_origin() {
-        let fold = || PatchRow::Fold {
-            hidden: 1,
-            scope: None,
-        };
-        let rows: Vec<PatchRow> = [
-            PatchRow::Header { file: 0 },
-            fold(),
-            PatchRow::Header { file: 1 },
-        ]
-        .into_iter()
-        .chain(iter::repeat_with(fold).take(70))
-        .collect();
-        assert_eq!(
-            [
-                origin_scroll(&rows, 11, 40),
-                origin_scroll(&rows, 41, 40),
-                origin_scroll(&rows, 42, 40),
-                origin_scroll(&rows, 62, 40),
-            ],
-            [2, 2, 29, 49],
-        );
-    }
-
-    /// A document of `a.txt`, whose 40 lines change at line 5, gain a line
-    /// after it, and change at line 32, and `b.txt`, a new file of one line.
-    /// The first hunk of `a.txt` carries [`alpha_scope`].
-    fn two_files() -> DiffDocument {
-        let base: String = (1..=40).map(|n| format!("l{n}\n")).collect();
-        let buffer: String = (1..=40)
-            .map(|n| match n {
-                5 => "L5\nnew\n".to_string(),
-                32 => "L32\n".to_string(),
-                _ => format!("l{n}\n"),
-            })
-            .collect();
-        let mut doc = DiffDocument::default();
-        doc.add_files(vec![
-            input("a.txt", &base, &buffer),
-            input("b.txt", "", "new\n"),
-        ]);
-        let first = doc.files[0].chunks[0];
-        if let Some(chunk) = doc.chunks.get_mut(&first) {
-            chunk.scope = Some(Arc::new(alpha_scope()));
-        }
-        doc
-    }
-
-    /// The Scope of a hunk inside `fn alpha`.
-    fn alpha_scope() -> FoldScope {
-        FoldScope {
-            segments: vec![ScopeSegment {
-                keyword: Some("fn".to_string()),
-                name: "alpha".to_string(),
-                item_range: 0..0,
-                name_range: 0..0,
-            }],
-            split: None,
-            end: FoldEnd::None,
-            mark: ScopeMark::None,
-        }
-    }
-
-    fn input(path: &str, base: &str, buffer: &str) -> ReviewFileInput {
-        ReviewFileInput {
-            path: PathBuf::from(path),
-            rel_path: path.to_string(),
-            language: None,
-            base_text: Arc::new(base.to_string()),
-            buffer_text: Arc::new(buffer.to_string()),
-        }
-    }
-
-    fn line(
-        file: usize,
-        chunk: ReviewChunkId,
-        row: usize,
-        old: Option<u32>,
-        new: Option<u32>,
-        kind: LineKind,
-    ) -> PatchRow {
-        PatchRow::Line(PatchLine {
-            file,
-            old,
-            new,
-            kind,
-            chunk,
-            row,
-        })
     }
 }

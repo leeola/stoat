@@ -11,7 +11,7 @@
 
 use crate::{
     blame,
-    commit_preview::CommitPreview,
+    commit_preview::{self, CommitPreview},
     render::{
         chrome::{self, ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
         commit_patch,
@@ -257,7 +257,7 @@ fn paint_body(
             if mem::take(&mut preview.seek)
                 && let Some(origin) = preview.origin_row
             {
-                preview.scroll = commit_patch::origin_scroll(&preview.rows, origin, height);
+                preview.scroll = commit_preview::origin_scroll(&preview.rows, origin, height);
             }
             let last_page = preview.rows.len().saturating_sub(height);
             preview.scroll = preview.scroll.min(last_page);

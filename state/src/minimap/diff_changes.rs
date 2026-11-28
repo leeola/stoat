@@ -37,11 +37,11 @@ use crate::{
     buffer_registry::BufferRegistry,
     diff_changes::{self, DiffChangesId, DiffChangesState},
     diff_map::{DiffHunkStatus, DiffMap, DiffStatus},
+    diff_rows::{self, DiffRowKind},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
     minimap::rail_strip_id,
     pane::View,
-    render::review::{self, DiffRowKind},
     smooth_scroll::non_pane_pool,
     workspace::{Workspace, WorkspaceId},
 };
@@ -1171,7 +1171,7 @@ pub fn row_changes(
     table: &ClassTable,
 ) -> Vec<LineRuns> {
     let mut cache = None;
-    let states = review::diff_row_states(snapshot, rows.clone(), &mut cache);
+    let states = diff_rows::diff_row_states(snapshot, rows.clone(), &mut cache);
     let across_text = |row: u32, class: EdgeClass| text_mark(snapshot, row, kept, class, table);
 
     rows.zip(states)

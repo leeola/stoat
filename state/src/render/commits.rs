@@ -1,3 +1,4 @@
+pub(crate) use crate::commit_preview::LineKind;
 use crate::{
     app::{SeparatorAxis, SplitSeparator},
     commit_list::{CommitListState, CommitRefs, Preview},
@@ -1454,20 +1455,6 @@ pub(crate) fn paint_lane(
             buf[(cell.x, cell.y)].set_char('\u{258e}').set_style(mark);
         },
     }
-}
-
-/// What one row of a commit's unified preview shows, which decides its lane
-/// mark, its background, and how its text paints.
-///
-/// The commits view's preview and the Commit Preview's patch both read it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LineKind {
-    /// A line both sides hold, shown as its live line.
-    Context,
-    /// A base line the commit removed.
-    Removed,
-    /// A live line the commit added.
-    Added,
 }
 
 /// The lines of file `file` of `doc`, in the order the commits view's preview

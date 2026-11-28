@@ -21,12 +21,13 @@ use std::{path::PathBuf, sync::Arc};
 use stoat_action::{OpenFile, OpenFileFinder};
 use stoat_config::MinimapMode;
 pub use stoat_state::test_fixture::{
-    action, apply_minimap, column_rules, command_palette, commit_picker, completion_request,
-    corner_badge, diag, diff_changes, drain_apc, fake_term_session, field, flat_symbol, image_emit,
-    lsp_semantic_tokens, lsp_util, mark, marked_rows, minimap_declarations, mouse_event, picker,
-    plate_islands, rail_mark, render_command_palette, render_completion, render_conflict_view_grid,
-    render_job_glance, render_job_list, render_picker, render_review, render_run_pane, resolved,
-    row_rules, smooth_scroll, user_command_run, watched_files_registration, workspace_diff,
+    action, apply_minimap, column_rules, command_palette, commit_picker, commit_preview,
+    completion_request, corner_badge, diag, diff_changes, drain_apc, fake_term_session, field,
+    flat_symbol, image_emit, lsp_semantic_tokens, lsp_util, mark, marked_rows,
+    minimap_declarations, mouse_event, picker, plate_islands, rail_mark, render_command_palette,
+    render_completion, render_conflict_view_grid, render_job_glance, render_job_list,
+    render_picker, render_review, render_run_pane, resolved, row_rules, smooth_scroll,
+    user_command_run, watched_files_registration, workspace_diff,
 };
 
 /// The open help modal's layout, sized from the same content and zoom the
