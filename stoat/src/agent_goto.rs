@@ -13,6 +13,7 @@ use crate::{
     buffer_registry::OpenOrigin,
     jumplist::JumpEntry,
     pane::{Axis, PaneId, View},
+    walkthrough,
     walkthrough::{Point, Range, RangeSpec},
     workspace::Workspace,
 };
@@ -88,7 +89,7 @@ pub(crate) fn goto(stoat: &mut Stoat, path: &Path, spec: RangeSpec) -> Value {
         false,
         SelectionGoal::None,
     );
-    action_handlers::walkthrough::frame_lines(editor, selected, scrolloff, false);
+    walkthrough::frame_lines(editor, selected, scrolloff, false);
 
     json!({
         "reply": "goto",

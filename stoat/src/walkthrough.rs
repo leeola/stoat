@@ -21,6 +21,7 @@
 //! a commit and a path, so the whole module is exercised against in-memory
 //! content and the store layer owns the IO, git included.
 
+use crate::editor_state::EditorState;
 use serde::{Deserialize, Serialize};
 use snafu::{Location as ErrorLocation, Snafu};
 use std::{
@@ -728,6 +729,26 @@ fn parse_line(text: &str) -> Result<u32, String> {
         Ok(value) => Ok(value),
         Err(_) => Err(format!("'{text}' is not a number")),
     }
+}
+
+/// Frame `range`'s lines in `editor`, as a jump to a declaration frames its
+/// block.
+///
+/// The end column is one-based and inclusive, so the block runs to the start
+/// of the line after the last and frames that last line whole. The frame
+/// works from the editor's cursor, so a caller that moves the selection does
+/// that first.
+pub(crate) fn frame_lines(editor: &mut EditorState, range: Range, scrolloff: u32, glide: bool) {
+    let block = {
+        let snapshot = editor.display_map.snapshot();
+        let rope = snapshot.buffer_snapshot().rope();
+        let line_start = |row: u32| match row > rope.max_point().row {
+            true => rope.len(),
+            false => rope.point_to_offset(stoat_text::Point::new(row, 0)),
+        };
+        line_start(range.start.line.saturating_sub(1))..line_start(range.end.line)
+    };
+    crate::editor_view::frame_jump_on_block(editor, block, scrolloff, glide);
 }
 
 #[cfg(test)]

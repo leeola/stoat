@@ -1,14 +1,12 @@
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
-    action_handlers::{
-        search::{LastSearch, SearchDirection},
-        view,
-    },
+    action_handlers::search::{LastSearch, SearchDirection},
     buffer::BufferId,
     diff_changes,
     diff_changes::DiffChangesState,
     display_map::DisplayPoint,
     editor_state::ScrollGlide,
+    editor_view,
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
 };
@@ -1453,7 +1451,7 @@ fn shown(h: &mut TestHarness) -> (Option<u32>, usize) {
         .expect("a focused excerpt")
         .editor_id;
     let editor = ws.editors.get_mut(editor_id).expect("an excerpt editor");
-    let row = view::cursor_display_row(editor);
+    let row = editor_view::cursor_display_row(editor);
     let shown = editor
         .display_map
         .snapshot()

@@ -1,5 +1,4 @@
 use crate::{
-    action_handlers::view,
     auto_reload::ReloadFlash,
     buffer::BufferId,
     diagnostic_spans::{
@@ -12,6 +11,7 @@ use crate::{
         PaintVersion, TabPoint, WRAP_MARK,
     },
     editor_state::EditorState,
+    editor_view,
     minimap::color_to_rgb,
     render::{
         blame::{self, BlameColors, BlamePaint},
@@ -221,8 +221,8 @@ pub fn render_editor_with_overlay(
         let digits = review::diff_gutter_digits_for(editor);
         let rich = review::diff_rich_gutter_scale(scene.is_some(), theme, fallback_style);
         fit_diff_view(editor, inner, wrap, wrap_column, digits, rich);
-        view::apply_held_screen_row(editor);
-        view::clamp_scroll_to_display(editor, scrolloff);
+        editor_view::apply_held_screen_row(editor);
+        editor_view::clamp_scroll_to_display(editor, scrolloff);
         // A changes view excerpt counts the steps across its stack. Any other
         // diff view counts from the cursor line on the same condition the plain
         // gutter below counts from it.
@@ -312,7 +312,7 @@ pub fn render_editor_with_overlay(
         u32::from(text_width),
         wrap_column,
     ));
-    view::apply_held_screen_row(editor);
+    editor_view::apply_held_screen_row(editor);
 
     let snapshot = editor.display_map.snapshot();
     let visible_rows = inner.height as u32;

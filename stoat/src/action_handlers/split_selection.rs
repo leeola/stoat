@@ -1,10 +1,8 @@
 use crate::{
-    action_handlers::{
-        search::{self, CursorRegex},
-        view,
-    },
+    action_handlers::search::{self, CursorRegex},
     app::{Stoat, UpdateEffect},
     editor_state::EditorState,
+    editor_view,
     input_view::{InputView, SubmitTarget},
     jumplist,
     jumplist::JumpEntry,
@@ -169,7 +167,7 @@ fn show_again(
     };
     if let Some(editor) = search::pane_editor(stoat) {
         editor.selections.restore(selections);
-        view::follow_jump(editor, scrolloff);
+        editor_view::follow_jump(editor, scrolloff);
     }
     true
 }
@@ -291,7 +289,7 @@ fn apply_kind(
         RegexSelectKind::Select => select_on_matches(editor, regex),
     };
     if applied {
-        view::follow_jump(editor, scrolloff);
+        editor_view::follow_jump(editor, scrolloff);
     }
     applied
 }

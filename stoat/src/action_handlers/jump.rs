@@ -11,6 +11,7 @@
 pub(crate) use crate::jumplist::push_jump;
 use crate::{
     app::{Stoat, UpdateEffect},
+    editor_view,
     jumplist::{live_entry, JumpEntry},
     pane::{FocusTarget, View},
 };
@@ -85,7 +86,7 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
     if swapped_buffer {
         editor.pending_center = Some(scrolloff);
     } else {
-        super::view::land_jump(editor, scrolloff);
+        editor_view::land_jump(editor, scrolloff);
     }
 }
 

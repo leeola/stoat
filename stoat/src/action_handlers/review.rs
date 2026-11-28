@@ -11,6 +11,7 @@ use crate::{
     diff_map::{hunk_base_lines, line_starts},
     display_map::{syntax_theme::SyntaxStyles, DisplaySnapshot, FoldEnd, FoldScope, ScopeMark},
     editor_state::EditorId,
+    editor_view,
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::GitRepo,
     jumplist,
@@ -703,7 +704,7 @@ pub(super) fn land_toggle_jump(stoat: &mut Stoat, origin: Option<JumpEntry>) {
     if jumped {
         let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
         if let Some(editor) = super::focused_editor_mut(stoat) {
-            super::view::ensure_cursor_in_view(editor, scrolloff);
+            editor_view::ensure_cursor_in_view(editor, scrolloff);
         }
     }
 

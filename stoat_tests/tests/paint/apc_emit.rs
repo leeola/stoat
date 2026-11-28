@@ -1,7 +1,6 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::sync::Arc;
 use stoat::{
-    action_handlers::view,
     apc_emit::{
         composited_pages, composited_stacks, diff_changes_pool_panes, editor_pool_panes,
         emit_apc_scene, emit_reset_default_colors, emit_smooth_scroll, emit_windows,
@@ -12,6 +11,7 @@ use stoat::{
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
     editor_state::{EditorId, ScrollGlide},
+    editor_view,
     pane::{Placement, View},
     render::{hover::HoverFrame, TypeScale},
     term_session::TermId,
@@ -1305,7 +1305,7 @@ fn a_wheel_glide_holds_the_blame_selection_until_it_settles() {
         h.stoat.active_workspace().blame.commit_index(id, line - 1)
     };
 
-    view::wheel_scroll(
+    editor_view::wheel_scroll(
         app::focused_editor_mut(&mut h.stoat).expect("focused editor"),
         true,
     );
@@ -9232,7 +9232,7 @@ fn emit_smooth_scroll_anchors_the_cursor_during_a_wheel_glide() {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.scroll_glide = ScrollGlide::Wheel;
         editor.cursor_screen_cell = Some((7, 3));
-        view::cursor_display_row(editor) as u64
+        editor_view::cursor_display_row(editor) as u64
     };
     assert_eq!(expected_row, 15, "the cursor sits on display row 15");
 
@@ -9461,7 +9461,7 @@ fn a_jump_ships_the_cursor_anchor_at_the_landed_row() {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         editor.cursor_screen_cell = Some((4, 2));
-        view::ensure_cursor_in_view(editor, 3);
+        editor_view::ensure_cursor_in_view(editor, 3);
         editor.scroll_glide = ScrollGlide::None;
     }
 
@@ -9527,7 +9527,7 @@ fn wheel_glide_defers_the_relative_line_refill_to_settle() {
     // the relative-number content version every tick without the held line.
     {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-        view::wheel_scroll(editor, true);
+        editor_view::wheel_scroll(editor, true);
     }
     app::tick_animation(&mut h.stoat, 0.016);
     assert!(app::animating(&h.stoat), "the wheel glide is still easing");
@@ -9933,7 +9933,10 @@ fn page_glide_redecorations(start: usize, landing: usize) -> (u64, Vec<u64>, Vec
     h.stoat.collapse_focused_cursor_to(line(landing));
     {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-        assert!(view::follow_jump(editor, 3), "the jump moves the view");
+        assert!(
+            editor_view::follow_jump(editor, 3),
+            "the jump moves the view"
+        );
         assert_eq!(editor.scroll_glide, ScrollGlide::Page);
     }
 

@@ -19,6 +19,7 @@ use crate::{
     diff_changes::{self, DiffChangesId, DiffChangesState},
     display_map::DisplaySnapshot,
     editor_state::{EditorId, EditorState, ScrollGlide},
+    editor_view,
     host::ClipboardKind,
     jobs,
     keymap::WheelDirection,
@@ -2305,7 +2306,7 @@ fn scroll_modal_preview(stoat: &mut Stoat, down: bool) -> UpdateEffect {
         return UpdateEffect::None;
     };
     if let Some(editor) = stoat.active_workspace_mut().editors.get_mut(editor_id) {
-        action_handlers::view::wheel_scroll(editor, down);
+        editor_view::wheel_scroll(editor, down);
     }
     UpdateEffect::None
 }
@@ -2490,7 +2491,7 @@ pub(crate) fn scroll_view_at(
             let Some(editor) = stoat.active_workspace_mut().editors.get_mut(id) else {
                 return UpdateEffect::None;
             };
-            action_handlers::view::wheel_scroll_by(editor, lines);
+            editor_view::wheel_scroll_by(editor, lines);
             UpdateEffect::None
         },
         View::Run(id) => {

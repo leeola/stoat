@@ -4,6 +4,7 @@ use crate::{
     buffer::BufferId,
     diff_changes,
     editor_state::{EditorId, EditorState, ScrollGlide},
+    editor_view,
     input_history::InputHistory,
     input_view::{InputView, SubmitTarget},
     jumplist,
@@ -342,7 +343,7 @@ pub(super) fn restore_origin_view(stoat: &mut Stoat, view: (u32, f32)) {
 /// A no-op when no prompt is open, or when the query has not changed since the
 /// last sync. Otherwise the jump runs again from the selections captured at
 /// open, so the preview shown is always the one that query alone produces. The
-/// view lands as [`super::view::land_jump`] lands a jump, so a keystroke that
+/// view lands as [`editor_view::land_jump`] lands a jump, so a keystroke that
 /// keeps its match inside the padding band moves nothing on screen.
 ///
 /// Over a changes view, the preview opens the fold that hides its cursor and
@@ -403,7 +404,7 @@ pub fn sync_search_preview(stoat: &mut Stoat) {
     if !outcome.moved() {
         restore_origin_view(stoat, view);
     } else if !over_stack && let Some(editor) = pane_editor(stoat) {
-        super::view::land_jump(editor, scrolloff);
+        editor_view::land_jump(editor, scrolloff);
     }
 
     // The key epilogue opens the fold over a changes view's cursor and scrolls

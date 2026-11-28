@@ -11,7 +11,7 @@ use stoat::{
             diff_changes_jump, diff_changes_scroll, diff_changes_step, respawn_diff_changes_panes,
             viewport_rows,
         },
-        dispatch, pane, view,
+        dispatch, pane,
     },
     apc_emit,
     app::{focused_editor_mut, UpdateEffect},
@@ -21,6 +21,7 @@ use stoat::{
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     display_map::{DisplayPoint, InlayPoint},
     editor_state::EditorId,
+    editor_view,
     host::NoopLsp,
     jumplist,
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
@@ -849,7 +850,7 @@ fn cursor_screen_row(h: &mut TestHarness) -> Option<u16> {
 /// hides answers that row and not its own.
 fn cursor_shown_row(h: &mut TestHarness) -> Option<u32> {
     let editor = focused_editor_mut(&mut h.stoat)?;
-    let row = view::cursor_display_row(editor);
+    let row = editor_view::cursor_display_row(editor);
     editor
         .display_map
         .snapshot()
@@ -1862,10 +1863,10 @@ fn frame_view(h: &mut TestHarness) -> (u32, u32, u32, u32) {
 fn view_bounds(h: &mut TestHarness) -> (u32, u32, u32, u32) {
     let editor = focused_editor_mut(&mut h.stoat).expect("a focused editor");
     let viewport = editor.viewport_rows.expect("a painted view");
-    let max_scroll = view::max_scroll_offset(editor) as u32;
+    let max_scroll = editor_view::max_scroll_offset(editor) as u32;
     (
         editor.scroll_row,
-        view::cursor_display_row(editor),
+        editor_view::cursor_display_row(editor),
         viewport,
         max_scroll,
     )

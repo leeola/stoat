@@ -8,7 +8,7 @@ use super::{
     conflict_view,
     movement::{self, ChangeDir, ChangeUnit},
     pane, review,
-    view::{self, PageDir, ViewAlign},
+    view::{PageDir, ViewAlign},
 };
 use crate::{
     app::{Stoat, UpdateEffect},
@@ -18,7 +18,7 @@ use crate::{
     diff_changes::{self, DiffChangesState, ExpandDir, Landing, ScopeParse},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
-    jumplist,
+    editor_view, jumplist,
     pane::{PaneId, View},
     workspace::{diff::DiffLanding, Workspace},
 };
@@ -417,7 +417,7 @@ pub fn diff_changes_jump(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
         return UpdateEffect::None;
     }
 
-    let start = view::cursor_display_row(editor);
+    let start = editor_view::cursor_display_row(editor);
     let taken = walk_rows(&editor.display_map.snapshot(), start, steps, down).0;
     if taken == steps {
         walk_cursors(editor, steps, down);
@@ -800,7 +800,7 @@ fn editor_landing(stoat: &mut Stoat) -> Option<Landing> {
     };
     let editor = super::focused_editor_mut(stoat)?;
     let point = diff_changes::cursor_point(editor);
-    let screen_row = view::cursor_display_row(editor)
+    let screen_row = editor_view::cursor_display_row(editor)
         .checked_sub(editor.scroll_row)
         .and_then(|row| u16::try_from(row).ok());
     Some(Landing {
@@ -1021,7 +1021,7 @@ fn step_place(stoat: &mut Stoat) -> Option<(usize, u32)> {
         return None;
     }
     let editor = ws.editors.get_mut(excerpt.editor_id)?;
-    Some((state.focused, view::cursor_display_row(editor)))
+    Some((state.focused, editor_view::cursor_display_row(editor)))
 }
 
 /// Focus the nearest excerpt past the focused one that paints rows, with the

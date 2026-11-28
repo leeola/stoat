@@ -16,7 +16,7 @@
 //! - [`layout_stack`] for the rows the paint lays the excerpts on.
 
 use crate::{
-    action_handlers::{review, view},
+    action_handlers::review,
     app::Stoat,
     buffer::{BufferId, SharedBuffer},
     buffer_lifecycle,
@@ -27,6 +27,7 @@ use crate::{
         FoldSnapshot, InlayPoint, InlaySnapshot, ScopeMark,
     },
     editor_state::{EditorId, EditorState},
+    editor_view,
     host::git::{FileKind, HunkTallies},
     multi_buffer::MultiBufferSnapshot,
     pane::View,
@@ -1307,7 +1308,7 @@ pub fn cursor_stack_row(
         return None;
     }
     let editor = editors.get_mut(excerpt.editor_id)?;
-    Some(excerpt.top + header_rows(excerpt) + view::cursor_display_row(editor) as usize)
+    Some(excerpt.top + header_rows(excerpt) + editor_view::cursor_display_row(editor) as usize)
 }
 
 /// The signed `j` or `k` steps from the focused excerpt's cursor to the row
@@ -1329,7 +1330,7 @@ pub(crate) fn step_origins(
     }
     let through_cursor = {
         let editor = editors.get_mut(focused.editor_id)?;
-        let cursor_row = view::cursor_display_row(editor);
+        let cursor_row = editor_view::cursor_display_row(editor);
         editor
             .display_map
             .snapshot()
@@ -1977,10 +1978,10 @@ pub(crate) fn collapse_at_cursor(stoat: &mut Stoat) -> bool {
 ///
 /// `span` is the landed chunk's display rows in the focused excerpt, with an
 /// exclusive end. The stack takes the band and the bias of
-/// [`view::centered_scroll`], so the key epilogue's [`follow_cursor`] and the
+/// [`editor_view::centered_scroll`], so the key epilogue's [`follow_cursor`] and the
 /// paint's follow find the landing inside the band and leave it. A span taller
 /// than the view centers the cursor's row alone, as
-/// [`view::center_jump_on_span`] does.
+/// [`editor_view::center_jump_on_span`] does.
 ///
 /// Before the first paint the stack has no height to center in, and a focused
 /// excerpt that shows no rows has none to center. Either answers `false`, and
@@ -2018,7 +2019,7 @@ pub(crate) fn center_jump(
         top + span.start as usize..top + span.end as usize
     };
 
-    let Some(scroll) = view::centered_scroll(
+    let Some(scroll) = editor_view::centered_scroll(
         rows.start as u32..rows.end as u32,
         viewport as u32,
         state.scroll as u32,

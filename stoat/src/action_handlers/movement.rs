@@ -1,4 +1,4 @@
-use super::{split_selection, surround, view, LastMotion};
+use super::{split_selection, surround, LastMotion};
 use crate::{
     action_handlers::{
         focused_editor_mut, input_target_editor_mut, pane_editor_ids, with_focused_editor,
@@ -12,6 +12,7 @@ use crate::{
     diff_map,
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
+    editor_view,
     host::{FsHost, GitHost, GitRepo},
     jumplist,
     jumplist::JumpEntry,
@@ -4024,11 +4025,11 @@ pub fn goto_change_impl(
     let landed = focused_editor_mut(stoat).map(|editor| {
         let span = landed_display_span(editor, &landings);
         match span.clone() {
-            Some(span) => view::center_jump_on_span(editor, span, down, center_off),
-            None => view::center_jump_on_cursor(editor, down, center_off),
+            Some(span) => editor_view::center_jump_on_span(editor, span, down, center_off),
+            None => editor_view::center_jump_on_cursor(editor, down, center_off),
         };
         span.unwrap_or_else(|| {
-            let row = view::cursor_display_row(editor);
+            let row = editor_view::cursor_display_row(editor);
             row..row + 1
         })
     });
@@ -4935,7 +4936,7 @@ pub fn land_file_hop(
         // hop centers its landing the way the in-file walk does, biased toward
         // the file the reader crossed from.
         let span = stop_display_span(&editor.display_map.snapshot(), &rows);
-        view::center_jump_on_span(editor, span.clone(), down, center_off);
+        editor_view::center_jump_on_span(editor, span.clone(), down, center_off);
         Some(span)
     } else {
         None
@@ -5797,7 +5798,7 @@ fn arm_word_labels(stoat: &mut Stoat, extend_from: Option<(usize, usize)>) -> Up
     };
     let viewport = editor
         .viewport_rows
-        .unwrap_or(view::DEFAULT_VIEWPORT_ROWS)
+        .unwrap_or(editor_view::DEFAULT_VIEWPORT_ROWS)
         .max(1);
     let scroll_row = editor.scroll_row;
 

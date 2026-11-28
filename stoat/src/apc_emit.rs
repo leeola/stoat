@@ -12,7 +12,6 @@
 //! the pages that moved.
 
 use crate::{
-    action_handlers::view,
     app::{modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat},
     buffer_registry::BufferRegistry,
     commit_list::Preview,
@@ -20,6 +19,7 @@ use crate::{
     diff_changes::{self, DiffChangesId, DiffChangesState},
     display_map::{highlights::HighlightEndpoints, DisplayPoint, DisplaySnapshot, PaintVersion},
     editor_state::{EditorId, EditorState, ScrollGlide},
+    editor_view,
     input_view::InputView,
     minimap::{density, diff_view::diff_view_window, emit::minimap_view_window, LINES_PER_CELL},
     pane::{FocusTarget, PaneId, Placement, View},
@@ -1713,7 +1713,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             && (editor.scroll_glide != ScrollGlide::None || editor.scroll_frac != 0.0)
             && let Some((col, _)) = editor.cursor_screen_cell
         {
-            let row = view::cursor_display_row(editor) as u64;
+            let row = editor_view::cursor_display_row(editor) as u64;
             stoatty_protocol::command::encode_pool_cursor_into(
                 &mut out,
                 &stoatty_protocol::command::PoolCursorCommand {
@@ -1729,7 +1729,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // live paint records its screen cell, so derive the display cell
         // directly. The actual emit is change-gated after the loop.
         if region.window != 0 && focused_editor == Some(*editor_id) {
-            let (row, column) = view::cursor_display_cell(editor);
+            let (row, column) = editor_view::cursor_display_cell(editor);
             let col = region.left + editor.gutter_width + column as u16;
             detached_cursor = Some((region.pool, row as u64, col));
         }
@@ -4307,7 +4307,7 @@ fn painted_selection(
         && frame.goto_word_labels.is_none()
         && crate::render::pane_cache::bare_cursor(editor));
     let relative = frame.line_numbers == LineNumbers::Relative && frame.mode != "insert";
-    let row = relative.then(|| view::cursor_display_row(editor));
+    let row = relative.then(|| editor_view::cursor_display_row(editor));
     let numbers_in_cells = row.is_some() && !split_gutter;
 
     let cells = (paints_cells || numbers_in_cells).then(|| {

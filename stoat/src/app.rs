@@ -20,7 +20,7 @@ use crate::{
     diff_changes::{REVEAL_FADE, REVEAL_HOLD},
     display_map::syntax_theme::{self, SyntaxStyles},
     editor_state::{EditorId, EditorState, ScrollGlide},
-    emoji_expand,
+    editor_view, emoji_expand,
     file_finder::{FileFinder, FinderPathCache},
     git_jobs::{self, GitJobs},
     git_status::GitStatusPanel,
@@ -5209,7 +5209,7 @@ impl Stoat {
             let target = editor.scroll_row as f32 + editor.scroll_frac;
             let viewport = editor
                 .viewport_rows
-                .unwrap_or(action_handlers::view::DEFAULT_VIEWPORT_ROWS)
+                .unwrap_or(editor_view::DEFAULT_VIEWPORT_ROWS)
                 .max(1);
             let mut closed = 0.0;
             if (target - editor.scroll_offset).abs() > viewport as f32 * 3.0 {
@@ -5217,7 +5217,7 @@ impl Stoat {
                 editor.scroll_glide = ScrollGlide::None;
             } else {
                 let (offset, settled) =
-                    action_handlers::view::step_scroll_ease(editor.scroll_offset, target, dt, ease);
+                    editor_view::step_scroll_ease(editor.scroll_offset, target, dt, ease);
                 closed = (offset - editor.scroll_offset).abs();
                 editor.scroll_offset = offset;
                 if settled {
@@ -5227,7 +5227,7 @@ impl Stoat {
             // A wheel glide defers its cursor follow to the settle, so when it
             // just cleared, clamp the anchored cursor into the landing band.
             if was == ScrollGlide::Wheel && editor.scroll_glide == ScrollGlide::None {
-                action_handlers::view::clamp_cursor_to_view(editor, scrolloff);
+                editor_view::clamp_cursor_to_view(editor, scrolloff);
             }
             // While the glide is still in flight but has slowed below the re-home
             // velocity, land the cursor in the band now rather than at the settle.
@@ -5237,7 +5237,7 @@ impl Stoat {
                 && editor.scroll_glide == ScrollGlide::Wheel
                 && closed / dt.max(1e-6) <= WHEEL_REHOME_MAX_VELOCITY
             {
-                action_handlers::view::clamp_cursor_to_view(editor, scrolloff);
+                editor_view::clamp_cursor_to_view(editor, scrolloff);
             }
             animating |= editor.scroll_glide != ScrollGlide::None;
         }
@@ -6171,7 +6171,7 @@ impl Stoat {
                 if let Some(editor) = focused_editor_mut(self)
                     && editor.scroll_glide == ScrollGlide::Wheel
                 {
-                    action_handlers::view::clamp_cursor_to_view(editor, scrolloff);
+                    editor_view::clamp_cursor_to_view(editor, scrolloff);
                 }
 
                 let before = self.focused_cursor_pos();
@@ -6203,9 +6203,7 @@ impl Stoat {
                     revealed || scrolled
                 } else {
                     match focused_editor_mut(self) {
-                        Some(editor) => {
-                            cursor_moved && action_handlers::view::follow_jump(editor, scrolloff)
-                        },
+                        Some(editor) => cursor_moved && editor_view::follow_jump(editor, scrolloff),
                         None => false,
                     }
                 };

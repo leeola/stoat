@@ -3,17 +3,17 @@ use std::sync::Arc;
 use stoat::{
     action_handlers::{
         dispatch, movement,
-        view::{
-            align_view, center_jump_on_cursor, center_jump_on_span, clamp_cursor_to_view,
-            cursor_display_row, ensure_cursor_in_view, follow_jump, frame_jump_on_block,
-            goto_window, land_jump, max_scroll_offset, max_scroll_row, page_motion, scroll_editor,
-            wheel_scroll, wheel_scroll_by, PageDir, ViewAlign, WindowAlign,
-        },
+        view::{align_view, goto_window, page_motion, PageDir, ViewAlign, WindowAlign},
     },
     app::{focused_editor_mut, Stoat, UpdateEffect},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap},
     display_map::DisplayPoint,
     editor_state::{EditorState, ScrollGlide},
+    editor_view::{
+        center_jump_on_cursor, center_jump_on_span, clamp_cursor_to_view, cursor_display_row,
+        ensure_cursor_in_view, follow_jump, frame_jump_on_block, land_jump, max_scroll_offset,
+        max_scroll_row, scroll_editor, wheel_scroll, wheel_scroll_by,
+    },
     pane::View,
     test_harness::{
         editor,

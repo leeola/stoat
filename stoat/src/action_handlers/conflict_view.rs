@@ -6,6 +6,7 @@ use crate::{
     },
     display_map::{BlockPlacement, BlockProperties, BlockStyle},
     editor_state::{EditorId, EditorState},
+    editor_view,
     git_jobs::{self, GitJob, GitLanding, GitWork},
     git_status::Note,
     host::{
@@ -1304,7 +1305,7 @@ fn land_cursor(stoat: &mut Stoat, editor_id: EditorId, offset: usize) {
 fn scroll_cursor_into_view(stoat: &mut Stoat, editor_id: EditorId) {
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     if let Some(editor) = stoat.active_workspace_mut().editors.get_mut(editor_id) {
-        super::view::ensure_cursor_in_view(editor, scrolloff);
+        editor_view::ensure_cursor_in_view(editor, scrolloff);
     }
 }
 
@@ -1356,7 +1357,7 @@ fn land_first_chunk(stoat: &mut Stoat, offset: Option<usize>, origin: Option<Jum
     if jumped {
         let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
         if let Some(editor) = focused_editor_mut(stoat) {
-            super::view::ensure_cursor_in_view(editor, scrolloff);
+            editor_view::ensure_cursor_in_view(editor, scrolloff);
         }
         if let Some(entry) = origin {
             jumplist::push_entry(stoat, entry);

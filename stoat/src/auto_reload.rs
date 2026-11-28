@@ -18,11 +18,7 @@
 //! auto-reload tick.
 
 use crate::{
-    action_handlers::{
-        file::open_file,
-        movement, review,
-        view::{self, ensure_cursor_in_view},
-    },
+    action_handlers::{file::open_file, movement, review},
     app::{focused_editor_mut, Stoat, UpdateEffect},
     buffer::{BufferId, SharedBuffer},
     buffer_lifecycle,
@@ -31,6 +27,7 @@ use crate::{
     diff_changes::{self, DiffChangesId, Landing},
     display_map::DisplayPoint,
     editor_state::{EditorId, EditorState, ViewHold},
+    editor_view::{self, ensure_cursor_in_view},
     file_content::read_text_via_host,
     jumplist, keymap_state,
     lsp::sync,
@@ -1066,7 +1063,7 @@ fn seat_views(
             let viewport = editor.viewport_rows?;
             let top = editor.scroll_row;
             let rows = top..top.saturating_add(viewport);
-            let cursor_row = view::cursor_display_row(editor);
+            let cursor_row = editor_view::cursor_display_row(editor);
             if rows.contains(&cursor_row) {
                 return Some((editor_id, None, cursor_row - top));
             }
@@ -1094,7 +1091,7 @@ fn hold_views(stoat: &mut Stoat, seats: Vec<(EditorId, Option<Anchor>, u32)>) {
         let Some(editor) = ws.editors.get_mut(editor_id) else {
             continue;
         };
-        let anchor = anchor.unwrap_or_else(|| view::cursor_anchor(editor));
+        let anchor = anchor.unwrap_or_else(|| editor_view::cursor_anchor(editor));
         editor.view_hold = Some(ViewHold {
             anchor,
             screen_row,

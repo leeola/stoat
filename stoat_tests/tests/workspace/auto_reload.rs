@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    action_handlers::{dispatch, view},
+    action_handlers::dispatch,
     app,
     app::{focused_editor_mut, UpdateEffect},
     auto_reload::{
@@ -21,6 +21,7 @@ use stoat::{
     debounce::FS_WATCH_DEBOUNCE,
     diff_map::DiffMap,
     editor_state::{EditorState, ScrollGlide},
+    editor_view,
     host::{FsEventKind, FsHost},
     pane::View,
     test_harness,
@@ -836,7 +837,7 @@ fn a_reload_through_its_key_starts_no_glide() {
     h.type_keys("space r");
     let _ = h.stoat.render();
     let editor = focused_editor_mut(&mut h.stoat).expect("editor");
-    let screen_row = view::cursor_display_row(editor) - editor.scroll_row;
+    let screen_row = editor_view::cursor_display_row(editor) - editor.scroll_row;
 
     assert_eq!(
         (screen_row, editor.scroll_glide),

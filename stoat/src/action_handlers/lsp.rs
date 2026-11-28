@@ -16,6 +16,7 @@ use crate::{
     cursor_motion,
     display_map::InlayKind,
     editor_state::{EditorState, ScrollGlide},
+    editor_view,
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},
     input_view::{InputView, SubmitTarget},
     location_picker::{line_text, location_haystack, LocationEntry, LocationPicker},
@@ -2443,8 +2444,8 @@ pub(crate) fn pump_lsp_jumps(stoat: &mut Stoat) -> bool {
 /// buffer.
 ///
 /// A `block` of bytes, the declaration a link names, frames in the pane per
-/// [`super::view::frame_jump_on_block`]. A jump with no block lands per
-/// [`super::view::land_jump`], centered when the cursor leaves the padding
+/// [`editor_view::frame_jump_on_block`]. A jump with no block lands per
+/// [`editor_view::land_jump`], centered when the cursor leaves the padding
 /// band.
 pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<ops::Range<usize>>) {
     super::jump::push_jump(stoat);
@@ -2470,10 +2471,10 @@ pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<o
     let same_buffer = Some(editor.buffer_id) == buffer_before;
     match (block, same_buffer) {
         (Some(block), _) => {
-            super::view::frame_jump_on_block(editor, block, scrolloff, same_buffer);
+            editor_view::frame_jump_on_block(editor, block, scrolloff, same_buffer);
         },
         (None, true) => {
-            super::view::land_jump(editor, scrolloff);
+            editor_view::land_jump(editor, scrolloff);
         },
         (None, false) => {
             editor.pending_center = Some(scrolloff);

@@ -41,6 +41,7 @@ use stoat::{
     diff_changes::{DiffChangesState, Excerpt, RevealFlash},
     display_map::DisplayPoint,
     editor_state::{EditorId, EditorState, ScrollGlide},
+    editor_view,
     host::{FsEventKind, FsHost, LspNotification},
     input_parse::{self, InputStep},
     input_view::{InputView, SubmitTarget},
@@ -1621,7 +1622,7 @@ fn a_side_button_jump_glides_the_view_back_to_the_entry() {
     let away = {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
-        action_handlers::view::ensure_cursor_in_view(editor, 3);
+        editor_view::ensure_cursor_in_view(editor, 3);
         editor.scroll_glide = ScrollGlide::None;
         editor.scroll_row
     };
@@ -1664,7 +1665,7 @@ fn scroll_anim_tick_eases_offset_then_settles() {
     {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
-        action_handlers::view::wheel_scroll(editor, true);
+        editor_view::wheel_scroll(editor, true);
     }
     assert!(
         h.stoat.is_animating(),
@@ -1711,7 +1712,7 @@ fn wheel_coast_drags_cursor_into_view_no_key_snapback() {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..4 {
-            action_handlers::view::wheel_scroll(editor, true);
+            editor_view::wheel_scroll(editor, true);
         }
     }
     for _ in 0..1000 {
@@ -1773,7 +1774,7 @@ fn wheel_glide_keeps_cursor_planted_then_a_mid_glide_key_clamps_it() {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..4 {
-            action_handlers::view::wheel_scroll(editor, true);
+            editor_view::wheel_scroll(editor, true);
         }
     }
     // One tick keeps the glide in flight. The selection has not moved.
@@ -1828,7 +1829,7 @@ fn wheel_glide_rehomes_the_cursor_when_velocity_drops() {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..4 {
-            action_handlers::view::wheel_scroll(editor, true);
+            editor_view::wheel_scroll(editor, true);
         }
     }
 
@@ -1867,7 +1868,7 @@ fn wheel_glide_rehomes_the_cursor_when_velocity_drops() {
     // time mid-glide rather than freezing until the settle.
     {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-        action_handlers::view::wheel_scroll(editor, true);
+        editor_view::wheel_scroll(editor, true);
     }
     let mut ticks = 0;
     while head_row(&mut h) == landed {
@@ -4947,7 +4948,7 @@ fn wheel_glide_tick(stoatty: bool) -> (UpdateEffect, bool) {
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     editor.viewport_rows = Some(10);
     for _ in 0..4 {
-        action_handlers::view::wheel_scroll(editor, true);
+        editor_view::wheel_scroll(editor, true);
     }
     assert!(h.stoat.is_animating(), "the wheel armed a glide");
 
@@ -10414,7 +10415,7 @@ fn a_wheel_glide_requests_inlay_hints_once_at_the_settle() {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         editor.viewport_rows = Some(10);
         for _ in 0..5 {
-            action_handlers::view::wheel_scroll(editor, true);
+            editor_view::wheel_scroll(editor, true);
         }
     }
     // The trigger every one of those notches ran through, had the glide not
@@ -12327,7 +12328,7 @@ fn opening_diff_view_scrolls_a_far_first_hunk_into_the_viewport() {
 
     let editor = app::focused_editor_mut(&mut h.stoat).expect("editor");
     let scroll_row = editor.scroll_row;
-    let cursor_row = action_handlers::view::cursor_display_row(editor);
+    let cursor_row = editor_view::cursor_display_row(editor);
     assert!(
         scroll_row > 0,
         "opening the diff view scrolled away from the top"

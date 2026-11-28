@@ -1,8 +1,8 @@
 use crate::{
-    action_handlers::view,
     conflict_session::{ConflictDerived, ConflictFrame},
     display_map::{CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot},
     editor_state::EditorState,
+    editor_view,
     merge_view::{AlignRow, ChunkState, MergeDoc, Side},
     render::{
         editor::wrap_mark_style,
@@ -218,7 +218,7 @@ pub fn render_conflict_view(
         },
     };
     editor.viewport_rows = Some(u32::from(body.height));
-    view::apply_held_screen_row(editor);
+    editor_view::apply_held_screen_row(editor);
     editor.text_rect = Some(Rect {
         x: text.start,
         y: body.y,

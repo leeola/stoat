@@ -17,7 +17,7 @@ use crate::{
     },
     review_walk::{WalkOrigin, WalkSpan},
     walkthrough::{
-        self,
+        self, frame_lines,
         run::{part, WalkthroughRun},
         store,
     },
@@ -758,31 +758,6 @@ fn frame_range(stoat: &mut Stoat, range: walkthrough::Range, glide: bool) {
     if let Some(editor) = action_handlers::focused_editor_mut(stoat) {
         frame_lines(editor, range, scrolloff, glide);
     }
-}
-
-/// Frame `range`'s lines in `editor`, as a jump to a declaration frames its
-/// block.
-///
-/// The end column is one-based and inclusive, so the block runs to the start
-/// of the line after the last and frames that last line whole. The frame
-/// works from the editor's cursor, so a caller that moves the selection does
-/// that first.
-pub(crate) fn frame_lines(
-    editor: &mut EditorState,
-    range: walkthrough::Range,
-    scrolloff: u32,
-    glide: bool,
-) {
-    let block = {
-        let snapshot = editor.display_map.snapshot();
-        let rope = snapshot.buffer_snapshot().rope();
-        let line_start = |row: u32| match row > rope.max_point().row {
-            true => rope.len(),
-            false => rope.point_to_offset(stoat_text::Point::new(row, 0)),
-        };
-        line_start(range.start.line.saturating_sub(1))..line_start(range.end.line)
-    };
-    action_handlers::view::frame_jump_on_block(editor, block, scrolloff, glide);
 }
 
 /// What to call the current stop, being its own title or the tour's.
