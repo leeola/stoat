@@ -4727,9 +4727,6 @@ mod tests {
         );
     }
 
-    /// Kinds read their share independently, so one modal's dragged separator
-    /// must not move another's, and a kind never dragged keeps the layout's own
-    /// default.
     /// A dragged separator lands on the column its pointer left at any body width.
     /// The share of every column that a 134-column body lets the list take reads
     /// back as that column, where a whole percent, 1.34 columns wide, skips a third

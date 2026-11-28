@@ -29,9 +29,8 @@ pub fn plate_islands(theme: &Theme, scene: &ApcScene) -> Vec<(Rect, [command::Ed
         .collect()
 }
 
-/// The diff editors, cell readers, and RGB diff themes that the tests of `render::review` in
-/// The diff editors, cell readers, and RGB diff themes that the tests of `render::review` in
-/// `stoat` and in `stoat_tests` share.
+/// The diff editors, cell readers, and RGB diff themes that the tests of `render::review` and of
+/// `stoat_tests` share.
 pub mod render_review {
     use crate::render::review::{
         render_diff_view, BufferNumbering, DiffColumns, DiffDials, DiffLayout,
@@ -213,10 +212,7 @@ pub mod render_review {
     }
 }
 
-/// The palette rows, layouts, and cell metrics that the tests of `render::command_palette` in
-/// The plate palette, runs, and row readers that the tests of `render::picker` in `stoat` and in
-/// The plate palette, runs, and row readers that the tests of `render::picker` in `stoat` and in
-/// The plate palette, runs, and row readers that the tests of `render::picker` in `stoat` and in
+/// The plate palette, runs, and row readers that the tests of `render::picker` and of
 /// `stoat_tests` share.
 pub mod render_picker {
     use crate::render::picker::{plate_header, FilterHeader, PlateHeader, FILTER_PROMPT};
@@ -370,8 +366,8 @@ pub mod render_picker {
     }
 }
 
-/// The palette layouts and cell metrics that the tests of `render::command_palette` in `stoat` and
-/// in `stoat_tests` share.
+/// The palette layouts and cell metrics that the tests of `render::command_palette` and of
+/// `stoat_tests` share.
 pub mod render_command_palette {
     use crate::render::command_palette::palette_filter_layout;
     use ratatui::layout::Rect;
@@ -432,7 +428,7 @@ pub mod render_commit_picker {
     }
 }
 
-/// The Cmds, status theme, and status reader that the tests of `render::run_pane` in `stoat` and in
+/// The Cmds, status theme, and status reader that the tests of `render::run_pane` and of
 /// `stoat_tests` share.
 pub mod render_run_pane {
     use crate::render::run_pane::status_parts;

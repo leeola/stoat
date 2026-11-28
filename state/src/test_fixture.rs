@@ -284,7 +284,7 @@ pub mod diff_rows {
     }
 }
 
-/// The span prose that the tests of `workspace::diff` in `stoat` and in `stoat_tests` share.
+/// The span prose that the tests of `workspace::diff` and of `stoat_tests` share.
 pub mod workspace_diff {
     use crate::diff_map::{DiffMap, ProseChange};
 
@@ -302,10 +302,7 @@ pub mod workspace_diff {
     }
 }
 
-/// The diff maps and scope text that the tests of `diff_changes` in `stoat` and in `stoat_tests`
-/// The diff maps and scope text that the tests of `diff_changes` in `stoat` and in `stoat_tests`
-/// The diff maps and scope text that the tests of `diff_changes` in `stoat` and in `stoat_tests`
-/// share.
+/// The diff maps and scope text that the tests of `diff_changes` and of `stoat_tests` share.
 pub mod diff_changes {
     use crate::{
         diff_changes::scope_parts, diff_map::DiffMap, display_map::FoldScope,
@@ -337,9 +334,8 @@ pub mod diff_changes {
     }
 }
 
-/// The palette, area, and bar shape that the tests of `render::conflict_view::grid` in `stoat` and
-/// The palette and area that the tests of `render::conflict_view::grid` in `stoat` and in
-/// `stoat_tests` draw with.
+/// The palette and area that the tests of `render::conflict_view::grid` and of `stoat_tests`
+/// draw with.
 pub mod render_conflict_view_grid {
     use ratatui::{layout::Rect, style::Color};
 
@@ -363,8 +359,8 @@ pub mod render_conflict_view_grid {
     }
 }
 
-/// The palette entries and names that the tests of `command_palette` in `stoat` and in
-/// `stoat_tests` share.
+/// The palette entries and names that the tests of `command_palette` and of `stoat_tests`
+/// share.
 pub mod command_palette {
     use crate::{
         command_palette::{input_group, refilter, Availability, PaletteCommand, PaletteScope},
@@ -417,8 +413,7 @@ pub mod command_palette {
         r#"command greet { arg who = text; run = shell("echo hello {who}"); output = notify; }"#;
 }
 
-/// The paths and narrowing candidates that the tests of `picker` in `stoat` and in `stoat_tests`
-/// share.
+/// The paths and narrowing candidates that the tests of `picker` and of `stoat_tests` share.
 pub mod picker {
     use std::path::PathBuf;
 
@@ -441,9 +436,7 @@ pub mod picker {
     }
 }
 
-/// The cell shape, placements, and command readers that the tests of `image_emit` in `stoat` and in
-/// The cell shape and command reader that the tests of `image_emit` in `stoat` and in `stoat_tests`
-/// share.
+/// The cell shape and command reader that the tests of `image_emit` and of `stoat_tests` share.
 pub mod image_emit {
     use stoatty_protocol::{
         command::{decode_stream, Command},
@@ -472,7 +465,7 @@ pub mod image_emit {
     }
 }
 
-/// The per-page endpoints that the tests of `smooth_scroll` in `stoat` and in `stoat_tests` share.
+/// The per-page endpoints that the tests of `smooth_scroll` and of `stoat_tests` share.
 pub mod smooth_scroll {
     use crate::display_map::{highlights::HighlightEndpoints, DisplaySnapshot};
     use std::sync::Arc;
@@ -488,8 +481,8 @@ pub mod smooth_scroll {
     }
 }
 
-/// The completion items and popups that the tests of `completion::request` in `stoat` and in
-/// `stoat_tests` share.
+/// The completion items and popups that the tests of `completion::request` and of `stoat_tests`
+/// share.
 pub mod completion_request {
     use crate::completion::{CompletionItem, CompletionPopup, CompletionSource};
     use std::sync::Arc;
@@ -540,8 +533,7 @@ pub mod completion_request {
     }
 }
 
-/// The tokens and edits that the tests of `lsp::semantic_tokens` in `stoat` and in `stoat_tests`
-/// share.
+/// The tokens and edits that the tests of `lsp::semantic_tokens` and of `stoat_tests` share.
 pub mod lsp_semantic_tokens {
     use lsp_types::{SemanticToken, SemanticTokensEdit};
 
@@ -568,7 +560,7 @@ pub mod lsp_semantic_tokens {
     }
 }
 
-/// The protocol positions that the tests of `lsp::util` in `stoat` and in `stoat_tests` share.
+/// The protocol positions that the tests of `lsp::util` and of `stoat_tests` share.
 pub mod lsp_util {
     use lsp_types::Position;
 
@@ -577,8 +569,7 @@ pub mod lsp_util {
     }
 }
 
-/// The completion item that the tests of `render::completion` in `stoat` and in `stoat_tests` build
-/// on.
+/// The completion item that the tests of `render::completion` and of `stoat_tests` build on.
 pub mod render_completion {
     use crate::completion::{CompletionItem, CompletionSource};
 
@@ -598,8 +589,8 @@ pub mod render_completion {
     }
 }
 
-/// The commits, pickers, graph themes, and graph paint readers that the tests of `commit_picker` in
-/// `stoat` and in `stoat_tests` share.
+/// The commits, pickers, graph themes, and graph paint readers that the tests of `commit_picker`,
+/// of `render::commit_picker`, and of `stoat_tests` share.
 pub mod commit_picker {
     use crate::{
         buffer::BufferId,
@@ -802,8 +793,8 @@ pub mod commit_preview {
     }
 }
 
-/// The shell outputs and invocation reader that the tests of `user_command::run` and
-/// `action_handlers::user_command`, in `stoat` and in `stoat_tests`, share.
+/// The shell outputs and invocation reader that the tests of `user_command::run`, of
+/// `action_handlers::user_command`, and of `stoat_tests` share.
 pub mod user_command_run {
     use crate::host::ShellOutput;
     use stoat_host::FakeShell;
@@ -822,7 +813,7 @@ pub mod user_command_run {
     }
 }
 
-/// The cell metrics that the tests of `render::job_list` in `stoat` and in `stoat_tests` share.
+/// The cell metrics that the tests of `render::job_list` and of `stoat_tests` share.
 pub mod render_job_list {
     use crate::picker::RowMetrics;
 
@@ -839,7 +830,7 @@ pub mod render_job_list {
     };
 }
 
-/// The cell metrics that the tests of `render::job_glance` in `stoat` and in `stoat_tests` share.
+/// The cell metrics that the tests of `render::job_glance` and of `stoat_tests` share.
 pub mod render_job_glance {
     use crate::picker::RowMetrics;
 
