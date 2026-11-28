@@ -14,6 +14,7 @@ use crate::{
     blame::BlameState,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     buffer_registry::BufferRegistry,
+    cell_text,
     code_index::{
         build::{indexable, reindex_buffer, Extraction, IndexUpdate, ReindexTarget},
         files::IndexedFiles,
@@ -34,7 +35,7 @@ use crate::{
     input_history::InputHistory,
     pane::{DockId, DockPanel, DockSide, FocusTarget, PaneId, PaneTree, Placement, View},
     rebase::{ActiveRebase, RebaseState},
-    render::{chrome, text, walkthrough::SlideParts},
+    render::{chrome, walkthrough::SlideParts},
     review_approval::ApprovedRows,
     run::{Cmd, CmdId, RunId, RunState},
     search_state::LastSearch,
@@ -1100,7 +1101,7 @@ impl Workspace {
         self.terms
             .get(id)
             .and_then(TermSession::display_title)
-            .map(|title| text::truncate_to_cols(title, TAB_TITLE_MAX_COLS))
+            .map(|title| cell_text::truncate_to_cols(title, TAB_TITLE_MAX_COLS))
             .unwrap_or_else(|| kind.to_string())
     }
 

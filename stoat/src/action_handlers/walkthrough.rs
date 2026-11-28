@@ -5,6 +5,7 @@ use crate::{
     },
     app::{Stoat, UpdateEffect},
     buffer_registry::OpenOrigin,
+    cell_text::text_width,
     code_index::{build, nav},
     cursor_motion,
     editor_state::EditorState,
@@ -12,7 +13,6 @@ use crate::{
     host::CommitInfo,
     render::{
         hover::{HoverFrame, HoverPopup},
-        text::text_width,
         walkthrough::{SlideParts, EXIT_MS},
     },
     review_walk::{WalkOrigin, WalkSpan},
@@ -837,7 +837,7 @@ fn raise_card(stoat: &mut Stoat, heading: String, markdown: &str, offset: usize)
     let inner_width = usize::from(width.saturating_sub(2));
     let wrapped: Vec<Vec<(String, Style)>> = lines
         .iter()
-        .flat_map(|line| crate::render::text::wrap_styled(line, inner_width))
+        .flat_map(|line| crate::cell_text::wrap_styled(line, inner_width))
         .collect();
     let height = (wrapped.len() as u16 + 2)
         .min(frame.height.saturating_sub(2))

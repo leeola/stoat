@@ -595,11 +595,12 @@ fn live_and_page_bytes(
         app,
         render::{
             editor::{render_editor_with_overlay, ResolvedChrome},
-            serialize_buffer, undercurl,
-            undercurl::UndercurlBatch,
+            serialize_buffer,
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot, PageDiagnostics},
         theme::scope,
+        undercurl,
+        undercurl::UndercurlBatch,
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;

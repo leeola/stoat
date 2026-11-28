@@ -19,7 +19,7 @@
 //! Nothing here reads a `Stoat`, a theme, or a config. The caller supplies the
 //! geometry it already has and applies the colors it already resolved.
 
-use crate::render::text::text_width;
+use crate::cell_text::text_width;
 use ratatui::layout::Rect;
 use std::ops::{Range, RangeInclusive};
 

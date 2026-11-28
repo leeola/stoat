@@ -17,9 +17,11 @@
 mod flush;
 
 use crate::{
-    render::{undercurl::UndercurlStamp, Hold},
+    render::Hold,
     ssh::{PassthroughSlot, SlotState, UiControl},
-    tty, vt_input,
+    tty,
+    undercurl::UndercurlStamp,
+    vt_input,
 };
 use crossterm::{
     cursor::Show,
@@ -91,7 +93,7 @@ pub struct RenderFrame {
     /// Raw VT that re-stamps diagnostic curly underlines over `buffer` after it
     /// is drawn, empty outside stoatty or when no diagnostic span is visible.
     /// Written to stdout right after the grid draw so it decorates the exact
-    /// frame it was built for. See [`crate::render::undercurl`].
+    /// frame it was built for. See [`crate::undercurl`].
     pub undercurl: Vec<u8>,
     /// The rects resident pools composite over, where the UI thread's row diff
     /// writes no cell of `buffer`.

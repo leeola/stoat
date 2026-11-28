@@ -33,15 +33,12 @@ use crate::{
     mouse::{self, mouse_event_kind},
     pane::{FocusTarget, PaneId, PaneTree, Placement, View},
     pending_chord::SurroundReplaceStage,
-    render::{
-        undercurl::{self},
-        BlankedBuffer, PRIMARY_MODES,
-    },
+    render::{BlankedBuffer, PRIMARY_MODES},
     run::PtyNotification,
     ssh, term_keys,
     term_session::TermId,
     ui::{FrameBatches, RenderFrame},
-    view_lifecycle,
+    undercurl, view_lifecycle,
     workspace::{BridgeWaiter, Workspace, WorkspaceId},
 };
 use crossterm::event::{

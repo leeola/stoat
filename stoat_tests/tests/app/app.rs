@@ -61,7 +61,6 @@ use stoat::{
         picker::test_support::{rounded_row_boxes, row_boxes, RowBox},
         pixel_rows::RowMetrics,
         review::{DiffColumns, DiffDials, DiffLayout},
-        undercurl::UnderlineKind,
         BlankedBuffer, Hold, TypeScale, STATUS_LANE,
     },
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin},
@@ -80,6 +79,7 @@ use stoat::{
         stoat_rooted,
     },
     ui::StoattyPeer,
+    undercurl::UnderlineKind,
     workspace::{diff::DiffBase, Workspace, WorkspaceId, WorkspaceUid},
     EventLoop,
 };

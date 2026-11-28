@@ -14,9 +14,9 @@ use stoat::{
         editor::RowSeverity,
         review,
         review::{DiffColumns, DiffDials, DiffLayout},
-        undercurl::UnderlineKind,
     },
     theme::scope as s,
+    undercurl::UnderlineKind,
     Stoat,
 };
 use stoat_action::{Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder};

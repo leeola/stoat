@@ -10,7 +10,7 @@ pub mod mouse;
 pub use event_loop::EventLoop;
 #[cfg(feature = "perf")]
 pub use stoat_state::perf;
-pub(crate) use stoat_state::{agent_goto, goto_word, markdown, walkthrough_picker};
+pub(crate) use stoat_state::{agent_goto, cell_text, goto_word, markdown, walkthrough_picker};
 pub use stoat_state::{
     agent_ipc, agent_status, alloc_trim, apc_emit, app, attach, auto_reload, badge, blame, buffer,
     buffer_lifecycle, buffer_registry, claude_plugin, cli_spec, code_index, code_search,
@@ -24,11 +24,11 @@ pub use stoat_state::{
     project_env, quit_all_confirm, rebase, register, render, resolve_mouse_captured,
     review_session, review_walk, run, search_state, selection, session_log, session_report,
     smooth_scroll, ssh, symbol_finder, term_screen, term_session, theme, toggle, tty, ui,
-    user_command, user_config_path, user_themes_dir, view_lifecycle, walkthrough, workspace,
-    workspace_picker, Anchor, Axis, BadgeId, BadgeSource, BadgeState, BlockMap, BlockPoint,
-    BlockRow, BlockRowKind, BlockSnapshot, BufferId, ChangeKind, ChangeSpan, Chunk, ChunkRenderer,
-    ChunkRendererId, ChunkReplacement, Crease, CreaseId, CreaseMap, CreaseSnapshot, DiffHunk,
-    DiffHunkStatus, DiffMap, DiffStatus, Direction, DisplayMap, DisplayPoint, DisplayRow,
+    undercurl, user_command, user_config_path, user_themes_dir, view_lifecycle, walkthrough,
+    workspace, workspace_picker, Anchor, Axis, BadgeId, BadgeSource, BadgeState, BlockMap,
+    BlockPoint, BlockRow, BlockRowKind, BlockSnapshot, BufferId, ChangeKind, ChangeSpan, Chunk,
+    ChunkRenderer, ChunkRendererId, ChunkReplacement, Crease, CreaseId, CreaseMap, CreaseSnapshot,
+    DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, Direction, DisplayMap, DisplayPoint, DisplayRow,
     DisplaySnapshot, DockId, DockPanel, DockSide, DockVisibility, FocusTarget, FoldMap,
     FoldPlaceholder, FoldPoint, FoldSnapshot, HighlightKey, HighlightLayer, HighlightStyle,
     HighlightStyleId, HighlightStyleInterner, HighlightedChunk, Highlights, InlayHighlight,

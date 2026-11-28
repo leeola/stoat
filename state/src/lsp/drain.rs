@@ -20,7 +20,7 @@ use crate::{
     buffer_registry::ReadOnly,
     host::LspHost,
     lsp::{util, watched_files},
-    render::sanitize,
+    sanitize,
 };
 use lsp_types::{Registration, Unregistration};
 use std::{

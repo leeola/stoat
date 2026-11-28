@@ -43,15 +43,12 @@ pub(crate) mod rename_input;
 pub mod review;
 pub(crate) mod reword;
 pub mod run_pane;
-pub(crate) mod sanitize;
 pub mod screen;
 pub(crate) mod signature_help;
 pub mod symbol_finder;
 pub mod symbol_picker;
 pub(crate) mod table;
 pub mod term_pane;
-pub mod text;
-pub mod undercurl;
 pub mod walkthrough;
 pub(crate) mod walkthrough_picker;
 pub mod workspace_picker;
@@ -96,6 +93,7 @@ use crate::{
         Workspace, WorkspaceId,
     },
 };
+pub(crate) use crate::{cell_text as text, undercurl};
 use crossterm::{
     queue,
     style::{Attribute, Color as CrosstermColor, Colored, SetAttribute},

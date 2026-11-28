@@ -53,10 +53,11 @@ use crate::{
     register::MacroRecording,
     render::{
         conflict_view::ConflictHover, paint, pane_cache::PaneCacheEntry, pixel_rows::RowMetrics,
-        sanitize, undercurl::UndercurlBatch, Hold, PRIMARY_MODES,
+        Hold, PRIMARY_MODES,
     },
     review_walk::{ReviewWalk, WalkOrigin},
     run::{CmdId, PtyNotification, RunId},
+    sanitize,
     search_state::{
         FilterSelectionsInputState, SearchInputState, SearchText, ShellInputState,
         SplitSelectionInputState,
@@ -69,6 +70,7 @@ use crate::{
     theme::PanelRole,
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatchesHold, StoattyPeer},
+    undercurl::UndercurlBatch,
     workspace::{diff::PendingChangedFileJump, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid},
     workspace_picker::WorkspacePicker,
 };

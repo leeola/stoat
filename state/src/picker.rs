@@ -6,8 +6,7 @@ use crate::{
     fuzzy,
     host::FsHost,
     input_view::InputView,
-    paths,
-    render::sanitize,
+    paths, sanitize,
     term_session::TermId,
     workspace::Workspace,
 };
