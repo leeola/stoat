@@ -52,7 +52,7 @@ pub struct RegistryEntry {
 
 /// The sidecar path for a `<uid>.ron` state file, its path with a `.meta`
 /// extension.
-pub(crate) fn meta_path_for(state_path: &Path) -> PathBuf {
+pub fn meta_path_for(state_path: &Path) -> PathBuf {
     state_path.with_extension("meta")
 }
 

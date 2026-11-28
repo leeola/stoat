@@ -1,0 +1,15 @@
+mod action_handlers_agent;
+mod action_handlers_file;
+mod action_handlers_workspace;
+mod agent_goto;
+mod agent_ipc;
+mod auto_reload;
+mod buffer_lifecycle;
+mod completion_e2e;
+mod dump;
+mod dump_save;
+mod lsp_edit_apply;
+mod quit_all_confirm;
+mod session_log;
+mod session_report;
+mod workspace;

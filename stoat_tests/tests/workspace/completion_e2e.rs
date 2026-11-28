@@ -1,25 +1,22 @@
 //! End-to-end tests for the completion pipeline.
 //!
 //! Drives the full user-visible flow -- key input, debounce, source
-//! fetch, popup render -- via [`crate::test_harness::TestHarness`]
-//! with [`crate::host::FakeFs`] / [`crate::host::FakeLsp`]. Snapshots
+//! fetch, popup render -- via [`stoat::test_harness::TestHarness`]
+//! with [`stoat::host::FakeFs`] / [`stoat::host::FakeLsp`]. Snapshots
 //! the rendered terminal frame via [`TestHarness::assert_snapshot`]
 //! so any regression in the pipeline surfaces visually.
 //!
-//! Sibling test modules cover narrower seams:
-//! - [`crate::render::completion::tests`] -- renderer with synthetic popup state.
-//! - [`crate::completion::request::harness_tests`] -- trigger / debounce / cancellation
-//!   programmatic asserts.
-//! - [`crate::completion::accept::tests`] -- acceptance, buffer text + cursor programmatic asserts.
+//! The tests of sibling modules cover single stages of the pipeline:
+//! - `render::completion` -- renderer with synthetic popup state.
+//! - `completion::request` -- trigger / debounce / cancellation programmatic asserts.
+//! - `completion::accept` -- acceptance, buffer text + cursor programmatic asserts.
 
-#![cfg(test)]
-
-use crate::{
+use lsp_types::{CompletionOptions, ServerCapabilities};
+use std::path::PathBuf;
+use stoat::{
     completion::request::COMPLETION_DEBOUNCE, test_fixture::open_scratch_at,
     test_harness::TestHarness,
 };
-use lsp_types::{CompletionOptions, ServerCapabilities};
-use std::path::PathBuf;
 
 fn enable_lsp_completion(h: &TestHarness) {
     h.fake_lsp().set_capabilities(ServerCapabilities {
@@ -67,7 +64,7 @@ fn snapshot_completion_word_buffer() {
     let mut h = TestHarness::with_size(60, 16);
     open_scratch(&mut h, "alpha beta alphanumeric alphabet\n\n");
     let end_offset = focused_buffer_len(&mut h);
-    crate::action_handlers::movement::jump_to_offset(&mut h.stoat, end_offset);
+    stoat::action_handlers::movement::jump_to_offset(&mut h.stoat, end_offset);
     h.type_keys("i");
     h.type_text("al");
     h.advance_clock(COMPLETION_DEBOUNCE);
@@ -77,17 +74,17 @@ fn snapshot_completion_word_buffer() {
 
 fn focused_buffer_len(h: &mut TestHarness) -> usize {
     let ws = h.stoat.active_workspace_mut();
-    let crate::pane::FocusTarget::SplitPane = ws.focus else {
+    let stoat::pane::FocusTarget::SplitPane = ws.focus else {
         panic!("not a split pane");
     };
     let pane_id = ws.panes.focus();
-    let crate::pane::View::Editor(editor_id) = ws.panes.pane(pane_id).view else {
+    let stoat::pane::View::Editor(editor_id) = ws.panes.pane(pane_id).view else {
         panic!("not an editor pane");
     };
-    let buffer_id = ws.editors.get(editor_id).unwrap().buffer_id;
-    let buffer = ws.buffers.get(buffer_id).unwrap();
+    let buffer_id = ws.editors.get(editor_id).expect("editor").buffer_id;
+    let buffer = ws.buffers.get(buffer_id).expect("buffer");
 
-    buffer.read().unwrap().rope().len()
+    buffer.read().expect("buffer poisoned").rope().len()
 }
 
 #[test]
@@ -109,11 +106,11 @@ fn whitespace_prefix_does_not_open_popup() {
 
 #[test]
 fn completion_merges_items_from_every_server() {
-    use crate::lsp::registry::ServerSelector;
+    use stoat::lsp::registry::ServerSelector;
 
     let mut h = TestHarness::with_size(60, 16);
-    let server_a = std::sync::Arc::new(crate::host::FakeLsp::new());
-    let server_b = std::sync::Arc::new(crate::host::FakeLsp::new());
+    let server_a = std::sync::Arc::new(stoat::host::FakeLsp::new());
+    let server_b = std::sync::Arc::new(stoat::host::FakeLsp::new());
     for server in [&server_a, &server_b] {
         server.set_capabilities(ServerCapabilities {
             completion_provider: Some(CompletionOptions::default()),

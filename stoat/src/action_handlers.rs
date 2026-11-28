@@ -9,7 +9,7 @@ pub(crate) mod conflict;
 pub mod conflict_view;
 pub mod diff_changes;
 pub mod diff_nav;
-pub(crate) mod file;
+pub mod file;
 pub mod file_finder;
 pub(crate) mod filter_selections;
 pub(crate) mod git_commit;
@@ -1856,7 +1856,7 @@ pub fn focused_pane_jumplist(stoat: &mut Stoat) -> Option<&mut JumpList> {
 ///
 /// Every editor-swapping site calls this on the editor it displaced, so a pane
 /// never leaves a dangling editor behind.
-pub(crate) fn gc_editor_if_unreferenced(ws: &mut crate::workspace::Workspace, editor_id: EditorId) {
+pub fn gc_editor_if_unreferenced(ws: &mut crate::workspace::Workspace, editor_id: EditorId) {
     if ws.editor_referenced(editor_id) {
         return;
     }

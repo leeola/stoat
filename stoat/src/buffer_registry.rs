@@ -48,7 +48,7 @@ pub struct DirtyBuffer {
 /// One entry surfaced by [`BufferRegistry::summaries`], with the state a
 /// client listing the open buffers reports.
 #[derive(Clone, Debug)]
-pub(crate) struct BufferSummary {
+pub struct BufferSummary {
     pub id: BufferId,
     pub path: Option<PathBuf>,
     pub dirty: bool,
@@ -247,7 +247,7 @@ impl BufferRegistry {
     /// A lone newline counts too. [`Self::new_scratch`] seeded one for a time,
     /// so workspaces persisted during that period still read as fresh rather
     /// than being kept forever over a character nobody typed.
-    pub(crate) fn is_untouched_scratch(&self, id: BufferId) -> bool {
+    pub fn is_untouched_scratch(&self, id: BufferId) -> bool {
         if !self.path_to_id.is_empty() {
             return false;
         }
@@ -470,7 +470,7 @@ impl BufferRegistry {
 
     /// The on-disk mtime recorded at the last open or save, or `None` for a
     /// scratch buffer, an unknown id, or a file whose metadata never read.
-    pub(crate) fn disk_mtime(&self, id: BufferId) -> Option<SystemTime> {
+    pub fn disk_mtime(&self, id: BufferId) -> Option<SystemTime> {
         self.buffers.get(&id).and_then(|e| e.disk_mtime)
     }
 
@@ -485,7 +485,7 @@ impl BufferRegistry {
     /// The file's byte length on disk as the open or the last reload read it,
     /// or `None` for a scratch buffer, an unknown id, a file whose metadata
     /// never read, or a buffer a state file restored without it.
-    pub(crate) fn disk_len(&self, id: BufferId) -> Option<u64> {
+    pub fn disk_len(&self, id: BufferId) -> Option<u64> {
         self.buffers.get(&id).and_then(|e| e.disk_len)
     }
 
@@ -499,7 +499,7 @@ impl BufferRegistry {
 
     /// Why `id` must not write back to its file, or `None` for a buffer that
     /// writes back and for an unknown id.
-    pub(crate) fn read_only(&self, id: BufferId) -> Option<ReadOnly> {
+    pub fn read_only(&self, id: BufferId) -> Option<ReadOnly> {
         self.buffers.get(&id).and_then(|e| e.read_only)
     }
 
@@ -519,7 +519,7 @@ impl BufferRegistry {
 
     /// The line terminator `id`'s file uses. A scratch buffer or unknown id
     /// answers [`LineEnding::Lf`], which is what an unread file writes as.
-    pub(crate) fn line_ending(&self, id: BufferId) -> LineEnding {
+    pub fn line_ending(&self, id: BufferId) -> LineEnding {
         self.buffers
             .get(&id)
             .map(|e| e.line_ending)
@@ -550,7 +550,7 @@ impl BufferRegistry {
     /// The `(id, path, mode)` of every non-[`AutoReloadMode::Off`], path-bound
     /// buffer, for the auto-reload pump to poll. Scratch buffers are skipped
     /// since they have no file to re-read.
-    pub(crate) fn auto_reload_paths(&self) -> Vec<(BufferId, PathBuf, AutoReloadMode)> {
+    pub fn auto_reload_paths(&self) -> Vec<(BufferId, PathBuf, AutoReloadMode)> {
         self.buffers
             .iter()
             .filter(|(_, e)| e.auto_reload != AutoReloadMode::Off)
@@ -628,7 +628,7 @@ impl BufferRegistry {
     /// [`Self::dirty_buffers`] uses the same order. Unlike the buffer picker's
     /// list, this keeps the buffers a navigation only passed through, since
     /// they still hold state.
-    pub(crate) fn summaries(&self) -> Vec<BufferSummary> {
+    pub fn summaries(&self) -> Vec<BufferSummary> {
         let mut out: Vec<BufferSummary> = self
             .buffers
             .iter()
@@ -1087,13 +1087,13 @@ impl BufferRegistry {
 /// log was compacted and only text and dirty state survive. Syntax and diff
 /// caches are regenerable and deliberately not persisted.
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct BufferRegistrySnapshot {
+pub struct BufferRegistrySnapshot {
     pub entries: Vec<BufferEntrySnap>,
     pub next_id: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct BufferEntrySnap {
+pub struct BufferEntrySnap {
     pub id: BufferId,
     pub path: Option<PathBuf>,
     pub history: BufferHistory,

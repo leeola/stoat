@@ -27,7 +27,7 @@ const JUMP_LIST_CAPACITY: usize = 30;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JumpEntry {
     pub(crate) buffer_id: BufferId,
-    pub(crate) selections: Vec<Selection<Anchor>>,
+    pub selections: Vec<Selection<Anchor>>,
 }
 
 /// The selection set a change walk landed on, and the jumplist's push count at

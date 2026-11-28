@@ -1,0 +1,758 @@
+use futures::channel::oneshot;
+use ratatui::layout::Rect;
+use std::{
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc},
+};
+use stoat::{
+    action_handlers::dispatch,
+    alloc_trim,
+    buffer::BufferId,
+    commit_list::CommitListId,
+    diff_changes::DiffChangesId,
+    editor_state::EditorId,
+    pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
+    run::RunId,
+    term_session::{TermId, ViewLocation},
+    test_fixture::fake_term_session,
+    test_harness::TestHarness,
+    theme::scope,
+    workspace::{BridgeWaiter, ParseJob, TabConflictMark, Workspace},
+};
+use stoat_action::{Conflict, NewTab, OpenRun};
+use tokio::sync::mpsc;
+
+/// A closed buffer's parses ran on the pool, so its release asks the run
+/// loop to return the pages their trees held.
+#[test]
+fn a_buffer_release_asks_for_a_trim() {
+    let mut h = TestHarness::with_size(80, 24);
+    alloc_trim::run_pending();
+    let before = alloc_trim::pending();
+
+    h.stoat
+        .active_workspace_mut()
+        .release_buffer(BufferId::new(0), None);
+
+    assert_eq!((before, alloc_trim::pending()), (false, true));
+}
+
+/// A run keeps its place while a new tab parks the tab that shows it, and
+/// a view no surface shows has no place.
+#[test]
+fn view_location_finds_a_run_in_a_parked_tab() {
+    let mut h = TestHarness::with_size(80, 24);
+    dispatch(&mut h.stoat, &OpenRun);
+    let (view, pane) = {
+        let ws = h.stoat.active_workspace();
+        let pane = ws.panes.focus();
+        (ws.panes.pane(pane).view.clone(), pane)
+    };
+    assert!(matches!(view, View::Run(_)), "OpenRun shows a run");
+    dispatch(&mut h.stoat, &NewTab);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.view_location(&view),
+            ws.view_location(&View::Label("x".into()))
+        ),
+        (Some(ViewLocation::Pane { tab: 0, pane }), None),
+    );
+}
+
+/// Insert a session with a fake PTY into `ws`, newer than every session
+/// inserted before it.
+fn insert_session(ws: &mut Workspace) -> TermId {
+    ws.terms.insert(fake_term_session(4, 10).0)
+}
+
+/// A terminal that both halves of a split show keeps the size the first
+/// layout gave it, rather than a resize for each half on every layout.
+#[test]
+fn a_terminal_two_panes_show_is_fit_once_per_layout() {
+    let mut h = TestHarness::with_size(80, 24);
+    let ws = h.stoat.active_workspace_mut();
+    let id = insert_session(ws);
+    let focus = ws.panes.focus();
+    ws.panes.pane_mut(focus).view = View::Terminal(id);
+    ws.panes.split(Axis::Vertical);
+    let size = |ws: &Workspace| {
+        let term = &ws.terms[id].term;
+        (term.rows(), term.cols(), term.generation())
+    };
+
+    ws.layout(Rect::new(0, 0, 80, 24));
+    let first = size(ws);
+    ws.layout(Rect::new(0, 0, 80, 24));
+
+    assert_eq!(
+        size(ws),
+        first,
+        "(rows, cols, generation) after a second layout"
+    );
+}
+
+/// The status line names the first command that waits on a buffer, and the
+/// next one takes over the name when the first goes away.
+#[test]
+fn a_held_buffer_is_labelled_for_its_first_waiter() {
+    let mut h = TestHarness::with_size(80, 24);
+    let ws = h.stoat.active_workspace_mut();
+    let buffer = BufferId::new(1);
+    let (done, _outcomes) = mpsc::unbounded_channel();
+    for (client, label) in [(1, "git"), (2, "stoat")] {
+        let label = label.to_string();
+        let done = done.clone();
+        ws.hold_buffer(
+            buffer,
+            BridgeWaiter {
+                client,
+                label,
+                done,
+            },
+        );
+    }
+    let first = ws.held_buffer_labels();
+
+    ws.drop_client_waiters(1);
+
+    assert_eq!(
+        (first, ws.held_buffer_labels()),
+        (
+            vec![(buffer, "git".to_string())],
+            vec![(buffer, "stoat".to_string())],
+        ),
+    );
+}
+
+#[test]
+fn focused_editor_follows_a_dock() {
+    let mut h = TestHarness::with_size(80, 24);
+    let ws = h.stoat.active_workspace_mut();
+    let editor = ws
+        .focused_editor()
+        .expect("the scratch pane shows an editor");
+
+    let pane = ws.panes.pane_mut(ws.panes.focus());
+    let view = pane.view.clone();
+    pane.view = View::Label("pane".into());
+    let dock = ws.docks.insert(DockPanel {
+        view,
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        area: Default::default(),
+    });
+    assert_eq!(ws.focused_editor(), None, "the focused pane shows a label");
+
+    ws.focus = FocusTarget::Dock(dock);
+    assert_eq!(ws.focused_editor(), Some(editor));
+}
+
+/// Default ids name no editor and no terminal, so each view falls back to
+/// the name its kind reads as.
+#[test]
+fn view_title_names_each_view_kind() {
+    let h = TestHarness::with_size(80, 24);
+    let ws = h.stoat.active_workspace();
+
+    let titles: Vec<String> = [
+        View::Label("x".into()),
+        View::Editor(EditorId::default()),
+        View::Image {
+            path: PathBuf::from("/art/cat.png"),
+            px: (1, 1),
+        },
+        View::Run(RunId::default()),
+        View::Agent(TermId::default()),
+        View::Terminal(TermId::default()),
+        View::Commits(CommitListId::default()),
+        View::DiffChanges(DiffChangesId::default()),
+    ]
+    .iter()
+    .map(|view| ws.view_title(view))
+    .collect();
+    assert_eq!(
+        titles,
+        [
+            "pane",
+            "scratch",
+            "cat.png",
+            "run",
+            "agent",
+            "term",
+            "commits",
+            "diff-changes"
+        ]
+    );
+}
+
+#[test]
+fn new_tab_parks_the_old_tree_and_opens_a_scratch_pane() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let first_editor = ws
+        .focused_editor()
+        .map(|(id, _)| id)
+        .expect("first tab shows an editor");
+
+    ws.new_tab(&executor);
+
+    assert_eq!(ws.tabs.len(), 2);
+    assert_eq!(ws.active_tab, 1);
+    assert!(
+        ws.tabs[0].parked.is_some(),
+        "the outgoing tree parks in its own slot"
+    );
+    assert!(
+        ws.tabs[1].parked.is_none(),
+        "the active tab parks nothing, its tree is in ws.panes"
+    );
+    assert_ne!(
+        ws.focused_editor().map(|(id, _)| id),
+        Some(first_editor),
+        "the new tab shows its own scratch editor"
+    );
+}
+
+#[test]
+fn switch_tab_round_trips_the_editor_and_its_cursor() {
+    let mut h = TestHarness::with_size(80, 24);
+    stoat::test_harness::editor::seed_focused_buffer(&mut h.stoat, "alpha\nbeta\ngamma\n");
+    h.type_keys("j l l");
+    let cursor = stoat::test_harness::editor::primary_head_offset(&mut h.stoat);
+
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let first_editor = ws
+        .focused_editor()
+        .map(|(id, _)| id)
+        .expect("editor in the first tab");
+    let first_buffer = ws.editors[first_editor].buffer_id;
+
+    ws.new_tab(&executor);
+    assert!(ws.switch_tab(0), "switching back to the first tab");
+
+    assert_eq!(ws.active_tab, 0);
+    assert_eq!(
+        ws.focused_editor().map(|(id, _)| id),
+        Some(first_editor),
+        "same editor id"
+    );
+    assert_eq!(
+        ws.editors[first_editor].buffer_id, first_buffer,
+        "same buffer"
+    );
+    assert_eq!(
+        stoat::test_harness::editor::primary_head_offset(&mut h.stoat),
+        cursor,
+        "the cursor is where it was left"
+    );
+}
+
+#[test]
+fn toggle_tab_alternates_between_the_last_two() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+
+    assert!(!ws.toggle_tab(), "nothing to toggle back to yet");
+
+    ws.new_tab(&executor);
+    ws.new_tab(&executor);
+    assert_eq!(ws.active_tab, 2);
+
+    assert!(ws.toggle_tab());
+    assert_eq!(ws.active_tab, 1, "back to the previously active tab");
+    assert!(ws.toggle_tab());
+    assert_eq!(ws.active_tab, 2, "and forward again");
+}
+
+#[test]
+fn close_tab_lands_on_the_most_recent_and_fixes_indices() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.new_tab(&executor);
+    ws.new_tab(&executor);
+
+    // Tab 0 was visited most recently before landing on 2.
+    assert!(ws.switch_tab(0));
+    assert!(ws.switch_tab(2));
+    assert_eq!(ws.last_tab, Some(0));
+
+    assert!(ws.close_tab(2).is_some(), "the closed tree is handed back");
+    assert_eq!(ws.tabs.len(), 2);
+    assert_eq!(ws.active_tab, 0, "closing the active tab lands on the MRU");
+    assert_eq!(
+        ws.last_tab, None,
+        "the toggle target named the tab we just left, which no longer exists"
+    );
+    assert!(
+        ws.tabs[0].parked.is_none(),
+        "the surviving active tab parks nothing"
+    );
+}
+
+/// The active tab trades places with the tab at the target and stays
+/// active. The parked tree and the name move with their tab, and the
+/// toggle target follows the tab it names.
+#[test]
+fn move_tab_swaps_the_slots_and_follows_the_active_and_toggle_indices() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.new_tab(&executor);
+    ws.new_tab(&executor);
+    ws.tabs[0].name = Some("first".into());
+    assert!(ws.switch_tab(0));
+    assert!(ws.switch_tab(2));
+    assert_eq!(ws.last_tab, Some(0));
+
+    assert!(ws.move_tab(0));
+    assert_eq!(
+        (
+            ws.active_tab,
+            ws.last_tab,
+            ws.tabs[0].parked.is_none(),
+            ws.tabs[2].parked.is_some(),
+            ws.tabs[2].name.as_deref(),
+        ),
+        (0, Some(2), true, true, Some("first")),
+    );
+    assert_eq!(
+        (ws.move_tab(0), ws.move_tab(9)),
+        (false, false),
+        "the active tab's own place and a place past the end move nothing"
+    );
+}
+
+#[test]
+fn close_tab_refuses_to_remove_the_last_one() {
+    let mut h = TestHarness::with_size(80, 24);
+    let ws = h.stoat.active_workspace_mut();
+    assert!(ws.close_tab(0).is_none(), "a workspace keeps one tab");
+    assert_eq!(ws.tabs.len(), 1);
+}
+
+/// An editor visible only in a parked tab is still in use. Collecting it
+/// would leave that tab pointing at a dangling id the moment it is shown
+/// again.
+#[test]
+fn an_editor_shown_only_in_a_parked_tab_survives_gc() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let parked_editor = ws
+        .focused_editor()
+        .map(|(id, _)| id)
+        .expect("editor in the first tab");
+
+    ws.new_tab(&executor);
+    assert_ne!(ws.focused_editor().map(|(id, _)| id), Some(parked_editor));
+
+    stoat::action_handlers::gc_editor_if_unreferenced(
+        h.stoat.active_workspace_mut(),
+        parked_editor,
+    );
+
+    assert!(
+        h.stoat
+            .active_workspace()
+            .editors
+            .contains_key(parked_editor),
+        "the parked tab still references it"
+    );
+}
+
+#[test]
+fn tab_title_prefers_a_rename_over_the_derived_name_and_clears_back() {
+    let mut h = TestHarness::with_size(80, 24);
+    let ws = h.stoat.active_workspace_mut();
+    let derived = ws.tab_title(0);
+
+    ws.tabs[0].name = Some("notes".to_string());
+    assert_eq!(ws.tab_title(0), "notes", "the override wins");
+
+    ws.tabs[0].name = None;
+    assert_eq!(
+        ws.tab_title(0),
+        derived,
+        "clearing falls back to the derived title"
+    );
+}
+
+/// A changes view's tab counts the files its stack holds, with one file in
+/// the singular and an empty stack at zero.
+#[test]
+fn a_changes_view_s_tab_counts_its_files() {
+    let title = |files: &[(&str, &str, &str)]| {
+        let mut h = TestHarness::with_size(120, 24);
+        if let Some((first, _, _)) = files.first() {
+            h.stage_review_scenario("/repo", files);
+            h.open_file(&Path::new("/repo").join(first));
+        }
+        h.cover_with_diff_changes(false);
+        h.settle();
+        h.stoat.active_workspace().tab_title(0)
+    };
+
+    assert_eq!(
+        [
+            title(&[("a.txt", "a\n", "A\n"), ("b.txt", "b\n", "B\n")]),
+            title(&[("a.txt", "a\n", "A\n")]),
+            title(&[]),
+        ],
+        [
+            "\u{b1} changes \u{b7} 2 files",
+            "\u{b1} changes \u{b7} 1 file",
+            "\u{b1} changes \u{b7} 0 files",
+        ],
+    );
+}
+
+/// The conflict view's tab counts the files its session resolves, while it
+/// is the active tab and once a new tab parks it. It takes no extension of
+/// the tagged file it shows, and it keeps the conflict mark while the view
+/// is open.
+#[test]
+fn the_conflict_view_s_tab_counts_its_files() {
+    let mut h = TestHarness::with_size(120, 24);
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    let mut repo = h.fake_git().add_repo(git_root);
+    for file in ["a.rs", "b.rs"] {
+        repo.conflicted_file(file, Some("base\n"), Some("ours\n"), Some("theirs\n"));
+    }
+    dispatch(&mut h.stoat, &Conflict);
+    h.settle();
+    let tab = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        (ws.tab_title(0), ws.tab_label(0).1, ws.tab_conflict_mark(0))
+    };
+
+    let active = tab(&h);
+    dispatch(&mut h.stoat, &NewTab);
+    let parked = tab(&h);
+
+    let counted = (
+        "conflicts \u{b7} 2 files".to_string(),
+        None,
+        Some(TabConflictMark::Conflicted),
+    );
+    assert_eq!(
+        (active, parked, h.stoat.active_workspace().active_tab),
+        (counted.clone(), counted, 1),
+    );
+}
+
+/// A tagged file's tab splits its name at the extension, which follows as a
+/// suffix in the tag's scope. An untagged file keeps its whole name, and so
+/// does a renamed tab, whose name is the user's.
+#[test]
+fn tab_label_splits_a_tagged_name_at_its_extension() {
+    let mut h = TestHarness::with_size(80, 24);
+    let label = |h: &TestHarness| h.stoat.active_workspace().tab_label(0);
+
+    let rust = h.write_file("lib.rs", "fn main() {}\n");
+    h.open_file(&rust);
+    let tagged = label(&h);
+
+    let text = h.write_file("notes.txt", "notes\n");
+    h.open_file(&text);
+    let untagged = label(&h);
+
+    h.stoat.active_workspace_mut().tabs[0].name = Some("plan.rs".to_string());
+    let renamed = label(&h);
+
+    assert_eq!(
+        [tagged, untagged, renamed],
+        [
+            (
+                "lib".to_string(),
+                Some((".rs".to_string(), scope::UI_TAG_RUST)),
+            ),
+            ("notes.txt".to_string(), None),
+            ("plan.rs".to_string(), None),
+        ],
+    );
+}
+
+/// A parse that lands after a drive polled its job wakes the parse notify,
+/// so the next pass installs it.
+///
+/// A job's own task wakes the notify before it stores its result, and that
+/// wake sometimes goes to the drive that finds the job still running. The
+/// job here has no wake of its own, so only the drive's poll asks again.
+#[test]
+fn a_parse_polled_before_it_lands_wakes_the_pass_that_installs_it() {
+    let mut h = TestHarness::with_size(40, 10);
+    let id = h.stoat.focused_editor_ids().expect("focused editor").1;
+    let (tx, rx) = oneshot::channel();
+    let task = h
+        .stoat
+        .executor
+        .spawn(async move { rx.await.ok().flatten() });
+    let cancel = Arc::new(AtomicBool::new(false));
+    h.stoat
+        .active_workspace_mut()
+        .parse_jobs
+        .insert(id, ParseJob { task, cancel });
+    h.stoat.drive_background();
+    assert!(
+        h.stoat.active_workspace().parse_jobs.contains_key(&id),
+        "the drive finds the parse still running",
+    );
+
+    assert!(tx.send(None).is_ok(), "the job awaits its result");
+    let asked = h.wakes_when_parked(h.stoat.parse_notify.clone());
+    h.stoat.drive_background();
+    assert_eq!(
+        (
+            asked,
+            h.stoat.active_workspace().parse_jobs.contains_key(&id)
+        ),
+        (true, false),
+        "the landed parse wakes the parse notify, and the next drive takes it",
+    );
+}
+
+/// The parse driver runs for every visible buffer on every redraw, and in
+/// the steady state none of them needs parsing. A snapshot cloned before
+/// the version is consulted is two rope clones per buffer per frame, thrown
+/// away for an answer the version already gave.
+///
+/// The stale buffer still clones, which is what says the count is measuring
+/// something.
+#[test]
+fn a_settled_buffer_clones_no_snapshot_to_decide_it_is_settled() {
+    use stoat::action_handlers::dispatch;
+    use stoat_action::OpenFile;
+
+    let mut h = TestHarness::with_size(24, 4);
+    let root = PathBuf::from("/settled");
+    h.fake_fs()
+        .insert_file(root.join("settled.rs"), b"fn f() {}\n");
+    h.stoat.active_workspace_mut().git_root = root.clone();
+
+    dispatch(
+        &mut h.stoat,
+        &OpenFile {
+            path: root.join("settled.rs"),
+        },
+    );
+
+    // The open leaves the buffer unparsed, so the first pass has to clone.
+    let before = h.stoat.active_workspace().parse_snapshot_clones.get();
+    h.stoat.drive_background();
+    assert!(
+        h.stoat.active_workspace().parse_snapshot_clones.get() > before,
+        "a buffer with no syntax yet is parsed, which needs its snapshot"
+    );
+
+    // Let the job land so the recorded syntax version catches up.
+    for _ in 0..8 {
+        h.tick();
+        h.stoat.drive_background();
+    }
+    let ws = h.stoat.active_workspace();
+    let id = ws
+        .buffers
+        .id_for_path(&root.join("settled.rs"))
+        .expect("the buffer opened");
+    assert!(
+        ws.buffers.syntax_version(id).is_some(),
+        "the parse landed, so the buffer is settled"
+    );
+
+    let settled = h.stoat.active_workspace().parse_snapshot_clones.get();
+    for _ in 0..4 {
+        h.stoat.drive_background();
+    }
+    assert_eq!(
+        h.stoat.active_workspace().parse_snapshot_clones.get(),
+        settled,
+        "four redraws over a settled buffer clone nothing"
+    );
+}
+
+/// A just-opened buffer parses on the blocking pool however small it is, so
+/// the run loop never waits on tree-sitter.
+///
+/// Driving once without ticking the scheduler is what separates the two
+/// paths. A spawned job does not land before the scheduler ticks, so a
+/// buffer settled at this point parsed on the run loop.
+#[test]
+fn a_small_buffer_parses_on_the_pool() {
+    let (mut h, id) = harness_with_file("/small", "small.rs", b"fn f() {}\n");
+    h.stoat.drive_background();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.parse_jobs.contains_key(&id),
+            ws.buffers.syntax_version(id)
+        ),
+        (true, None),
+        "the buffer's first parse is a job, and nothing is installed yet",
+    );
+}
+
+/// An edit to a ten-line buffer parses on the pool too, and its tokens
+/// install on the drive after the job lands.
+///
+/// Until then the registry keeps the last landed parse, which is what the
+/// highlight readers answer from while the job runs.
+#[test]
+fn an_edit_to_a_small_buffer_parses_on_the_pool() {
+    let source = "fn f() { let a = 1; }\n".repeat(10);
+    let (mut h, id) = harness_with_file("/edit", "edit.rs", source.as_bytes());
+    let parse_state = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        (
+            ws.parse_jobs.contains_key(&id),
+            ws.buffers.syntax_version(id),
+        )
+    };
+    h.stoat.drive_background();
+    h.settle();
+    h.stoat.drive_background();
+    let opened = parse_state(&h);
+
+    // Written through the registry rather than through the harness, whose
+    // edit helper renders a frame and drives the parse with it.
+    let (before, after) = {
+        let buffer = h.stoat.active_workspace().buffers.get(id).expect("buffer");
+        let mut guard = buffer.write().expect("buffer poisoned");
+        let before = guard.snapshot.version;
+        guard.edit(0..0, "// x\n");
+        (before, guard.snapshot.version)
+    };
+    h.stoat.drive_background();
+    let in_flight = parse_state(&h);
+
+    h.settle();
+    h.stoat.drive_background();
+
+    assert_eq!(
+        [opened, in_flight, parse_state(&h)],
+        [
+            (false, Some(before)),
+            (true, Some(before)),
+            (false, Some(after))
+        ],
+        "the edit's parse runs on the pool over the last landed parse, then installs",
+    );
+}
+
+/// A language's first parse sends its action queries to the pool to
+/// compile, and a second buffer in that language sends nothing more.
+///
+/// The scheduler counts work only when it reaches the pool. Each pass also
+/// sends its buffer's parse there, so the warm is the one call that the
+/// first pass makes beyond the second.
+#[test]
+fn a_language_warms_its_queries_at_its_first_parse_only() {
+    use stoat::action_handlers::dispatch;
+    use stoat_action::OpenFile;
+
+    let (mut h, _) = harness_with_file("/warm", "a.rs", b"fn f() {}\n");
+    let blocking_calls_of_a_pass = |h: &mut TestHarness| {
+        let before = h.blocking_calls();
+        h.stoat.drive_background();
+        h.blocking_calls() - before
+    };
+    let first = blocking_calls_of_a_pass(&mut h);
+
+    h.fake_fs().insert_file("/warm/b.rs", b"fn g() {}\n");
+    dispatch(
+        &mut h.stoat,
+        &OpenFile {
+            path: PathBuf::from("/warm/b.rs"),
+        },
+    );
+    let second = blocking_calls_of_a_pass(&mut h);
+
+    assert_eq!(
+        (
+            first,
+            second,
+            h.stoat.active_workspace().warmed_languages.clone()
+        ),
+        (2, 1, std::collections::HashSet::from(["rust"])),
+        "the first rust buffer warms rust once, and the second finds it warm"
+    );
+}
+
+/// Open `name` under `root` with `contents` and return the harness beside
+/// the buffer id it opened.
+fn harness_with_file(root: &str, name: &str, contents: &[u8]) -> (TestHarness, BufferId) {
+    use stoat::action_handlers::dispatch;
+    use stoat_action::OpenFile;
+
+    let mut h = TestHarness::with_size(24, 4);
+    let root = PathBuf::from(root);
+    h.fake_fs().insert_file(root.join(name), contents);
+    h.stoat.active_workspace_mut().git_root = root.clone();
+
+    dispatch(
+        &mut h.stoat,
+        &OpenFile {
+            path: root.join(name),
+        },
+    );
+
+    let id = h
+        .stoat
+        .active_workspace()
+        .buffers
+        .id_for_path(&root.join(name))
+        .expect("the buffer opened");
+    (h, id)
+}
+
+#[test]
+fn highlight_retention_evicts_least_recently_shown() {
+    use stoat::action_handlers::dispatch;
+    use stoat_action::OpenFile;
+
+    let mut h = TestHarness::with_size(24, 4);
+    h.stoat.settings.highlight_retention = Some(1);
+    let root = PathBuf::from("/retention");
+    h.stoat.active_workspace_mut().git_root = root.clone();
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        h.fake_fs().insert_file(root.join(name), b"fn f() {}\n");
+    }
+
+    // Open and render each so its syntax parses. The last render also runs
+    // the eviction that caps retention once a and b are both hidden.
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        dispatch(
+            &mut h.stoat,
+            &OpenFile {
+                path: root.join(name),
+            },
+        );
+        h.snapshot();
+    }
+
+    let ws = h.stoat.active_workspace();
+    let syntax_of = |name: &str| {
+        ws.buffers
+            .id_for_path(&root.join(name))
+            .and_then(|id| ws.buffers.syntax_version(id))
+    };
+    assert!(
+        syntax_of("a.rs").is_none(),
+        "the least-recently-shown hidden buffer is evicted"
+    );
+    assert!(
+        syntax_of("b.rs").is_some(),
+        "the newest hidden buffer stays within the cap"
+    );
+    assert!(
+        syntax_of("c.rs").is_some(),
+        "the visible buffer is never evicted"
+    );
+}

@@ -27,7 +27,7 @@ pub struct DumpMeta {
     /// "reset to default on load".
     pub dropped_fields: Vec<String>,
     #[serde(default)]
-    pub(crate) workspace: WorkspaceSnapshot,
+    pub workspace: WorkspaceSnapshot,
 }
 
 impl DumpMeta {

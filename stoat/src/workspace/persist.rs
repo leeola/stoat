@@ -55,7 +55,7 @@ use stoat_text::{Anchor, Bias, LineEnding, Point};
 /// id is re-materialized here from [`PaneTree::focus`] on save and discarded on
 /// load, since the loaded [`PaneTree`] already carries the real focus.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum FocusTargetSnap {
+pub enum FocusTargetSnap {
     SplitPane(PaneId),
     Dock(DockId),
 }
@@ -65,7 +65,7 @@ pub(crate) enum FocusTargetSnap {
 /// The compiled regex stays out. A restore compiles it on the first repeat,
 /// under the smart-case setting of the restored session.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct LastSearchSnap {
+pub struct LastSearchSnap {
     pub query: String,
     pub direction: SearchDirection,
 }
@@ -73,7 +73,7 @@ pub(crate) struct LastSearchSnap {
 /// Versioned on-disk representation of a [`Workspace`]. Fields not covered
 /// by this struct are regenerated from defaults on load.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct WorkspaceStateV1 {
+pub struct WorkspaceStateV1 {
     /// Stable workspace identifier preserved across saves; doubles as the
     /// on-disk filename. Defaults to zero for pre-field on-disk files; the
     /// loader will treat that as a legacy file (still readable, but its
@@ -208,11 +208,7 @@ pub(crate) fn anchor_state_dir(state_dir: &Path, anchor: &Path, fs: &dyn FsHost)
 }
 
 /// Resolve the on-disk state file path for a specific workspace.
-pub(crate) fn state_path_for(
-    git_root: &Path,
-    uid: WorkspaceUid,
-    fs: &dyn FsHost,
-) -> io::Result<PathBuf> {
+pub fn state_path_for(git_root: &Path, uid: WorkspaceUid, fs: &dyn FsHost) -> io::Result<PathBuf> {
     Ok(workspace_dir_for(git_root, fs)?.join(format!("{uid}.ron")))
 }
 
@@ -369,7 +365,7 @@ impl WorkspaceStateV1 {
 impl Workspace {
     /// Build a serializable snapshot of everything the workspace currently
     /// knows how to round-trip.
-    pub(crate) fn to_state(&self) -> WorkspaceStateV1 {
+    pub fn to_state(&self) -> WorkspaceStateV1 {
         let editors: Vec<(EditorId, EditorStateSnapshot)> = self
             .editors
             .iter()
@@ -452,7 +448,7 @@ impl Workspace {
     }
 
     /// The registry entry describing this workspace, as it stands.
-    pub(crate) fn meta(&self) -> super::registry::WorkspaceMeta {
+    pub fn meta(&self) -> super::registry::WorkspaceMeta {
         super::registry::WorkspaceMeta {
             uid: self.uid,
             name: self.name.clone(),
@@ -757,7 +753,7 @@ pub(crate) fn rename_saved_session(
 /// See also:
 /// - [`write_state_gated`] for the write that reads the gate.
 #[derive(Default)]
-pub(crate) struct SaveGate {
+pub struct SaveGate {
     issued: AtomicU64,
     state: Mutex<GateState>,
 }
@@ -771,7 +767,7 @@ struct GateState {
 
 impl SaveGate {
     /// Take the sequence number of a snapshot about to be taken.
-    pub(crate) fn issue(&self) -> u64 {
+    pub fn issue(&self) -> u64 {
         self.issued.fetch_add(1, Ordering::Relaxed) + 1
     }
 
@@ -809,7 +805,7 @@ impl SaveGate {
 ///
 /// Holds `gate`'s state for the whole write, so two writes of one workspace
 /// never overlap. Returns whether the write ran.
-pub(crate) fn write_state_gated(
+pub fn write_state_gated(
     gate: &SaveGate,
     seq: u64,
     state: &WorkspaceStateV1,

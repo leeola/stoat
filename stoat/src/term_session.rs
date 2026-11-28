@@ -33,7 +33,7 @@ new_key_type! {
 /// The pane arm carries a tab index, because the view sits in a parked tab at
 /// times. The index is good only against the workspace that gave it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ViewLocation {
+pub enum ViewLocation {
     Pane { tab: usize, pane: PaneId },
     Dock(DockId),
 }

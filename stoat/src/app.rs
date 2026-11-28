@@ -119,7 +119,7 @@ pub const DEFAULT_KEYMAP: &str = include_str!("../../config.stcfg");
 /// user config layers over [`DEFAULT_KEYMAP`], and a copy of that pins every
 /// binding of the release that wrote it. A later release that drops a verb
 /// then leaves the user's file binding it.
-pub(crate) const USER_CONFIG_SEED: &str = r#"# This is your stoat config. It layers over the config stoat ships and does
+pub const USER_CONFIG_SEED: &str = r#"# This is your stoat config. It layers over the config stoat ships and does
 # not replace it.
 #
 # Only what this file states changes. Every key it never binds, every setting
@@ -157,7 +157,7 @@ pub(crate) const USER_CONFIG_SEED: &str = r#"# This is your stoat config. It lay
 /// over the `stoatty.toml` it ships, and a copy of that pins every value of
 /// the release that wrote it. A default that a later release changes then
 /// never reaches the user.
-pub(crate) const STOATTY_CONFIG_SEED: &str = r#"# This is your stoatty config. It layers over the config stoatty ships and
+pub const STOATTY_CONFIG_SEED: &str = r#"# This is your stoatty config. It layers over the config stoatty ships and
 # does not replace it.
 #
 # Only what this file sets changes. A value it sets replaces the shipped value.
@@ -1418,7 +1418,7 @@ pub struct Stoat {
     /// restyle what a pane or a minimap strip shows. A keystroke inside a
     /// comment parses to the tokens already on screen, and a wake through
     /// [`Self::redraw_notify`] repaints every pane on the buffer for nothing.
-    pub(crate) parse_notify: Arc<tokio::sync::Notify>,
+    pub parse_notify: Arc<tokio::sync::Notify>,
     /// Notified once to make [`Self::run`] quit at the next loop turn,
     /// regardless of editor state. The `--timeout` self-driver uses it to
     /// auto-close a scripted session after a fixed delay. A notification
@@ -1568,7 +1568,7 @@ pub struct Stoat {
     >,
     /// Buffer version the pull-diagnostic trigger last requested for, per buffer,
     /// so an unchanged tick does not re-request.
-    pub(crate) last_pull_diagnostic_key: std::collections::HashMap<BufferId, u64>,
+    pub last_pull_diagnostic_key: std::collections::HashMap<BufferId, u64>,
     /// In-flight semantic-token request for the focused editor, armed by
     /// [`crate::lsp::semantic_tokens::semantic_tokens_trigger`] behind a
     /// debounce and applied by
@@ -1677,7 +1677,7 @@ pub struct Stoat {
     /// [`Anchor`]. Anchors resolve to the current byte offset through
     /// the fragment tree, so edits before a mark move it with the
     /// surrounding content.
-    pub(crate) marks: std::collections::HashMap<(BufferId, char), Anchor>,
+    pub marks: std::collections::HashMap<(BufferId, char), Anchor>,
     /// Global marks keyed by uppercase char -> `(path, byte offset)`.
     /// Cross-buffer: `goto` opens the file in the focused pane and
     /// seeks to the stored offset. Offsets are not anchor-tracked --
@@ -1931,7 +1931,7 @@ pub struct Stoat {
     /// least one buffer is flagged. Dropping the task cancels its timer loop, so
     /// [`crate::auto_reload::pump_auto_reload`] clears this field to
     /// disarm the poll once no buffer wants following.
-    pub(crate) auto_reload_poll: Option<stoat_scheduler::Task<()>>,
+    pub auto_reload_poll: Option<stoat_scheduler::Task<()>>,
     /// Poll ticks from [`Self::auto_reload_poll`]'s timer, one per interval.
     ///
     /// The run loop receives them on its own select arm so a tick wakes it
@@ -1945,7 +1945,7 @@ pub struct Stoat {
     /// `did_open` and increments at `did_change` spawn time. Gaps
     /// (e.g. the prior task was cancelled before fire) are allowed
     /// per LSP spec which only requires monotonicity.
-    pub(crate) lsp_doc_versions: std::collections::HashMap<BufferId, i32>,
+    pub lsp_doc_versions: std::collections::HashMap<BufferId, i32>,
     /// Full document text the server most recently received via a
     /// successful `did_open` or `did_change`. Used by the
     /// Incremental-mode dispatch path to compute LSP positions for
@@ -2008,7 +2008,7 @@ pub struct Stoat {
     /// [`crate::buffer_lifecycle::install_pending_opens`] in
     /// [`Self::drive_background`]. Holding the task here keeps the read alive;
     /// dropping it (on quit) cancels it.
-    pub(crate) pending_file_opens: Vec<crate::buffer_lifecycle::PendingFileOpen>,
+    pub pending_file_opens: Vec<crate::buffer_lifecycle::PendingFileOpen>,
     /// Followed files reading on the blocking pool, awaiting the edit they
     /// describe from [`crate::auto_reload::pump_auto_reload_install`].
     ///
@@ -2056,28 +2056,28 @@ pub struct Stoat {
     ///
     /// The slot also holds a write whose window closed while no editor pane had
     /// focus, until one takes focus.
-    pub(crate) follow_pending: Option<PathBuf>,
+    pub follow_pending: Option<PathBuf>,
     /// The debounce timer covering [`Self::follow_pending`].
     ///
     /// Armed when the slot fills from empty, so the window closes a fixed
     /// [`debounce::FS_WATCH_DEBOUNCE`] after a burst starts, for the reason
     /// [`Self::index_external_edit_timer`] gives.
-    pub(crate) follow_timer: Option<stoat_scheduler::Task<()>>,
+    pub follow_timer: Option<stoat_scheduler::Task<()>>,
     /// Channel [`Self::follow_timer`] signals when its window closes, waking
     /// [`crate::auto_reload::drain_followed_change`].
-    pub(crate) follow_tx: Sender<()>,
+    pub follow_tx: Sender<()>,
     pub(crate) follow_rx: Receiver<()>,
     /// The paths of open buffers written while [`Self::live_reload`] is on,
     /// waiting for [`Self::live_reload_timer`] to close their window.
     ///
     /// A set where [`Self::follow_pending`] is one slot, because every written
     /// buffer reloads.
-    pub(crate) live_reload_pending: std::collections::HashSet<PathBuf>,
+    pub live_reload_pending: std::collections::HashSet<PathBuf>,
     /// The debounce timer covering [`Self::live_reload_pending`].
     ///
     /// Armed when the set fills from empty, for the reason
     /// [`Self::index_external_edit_timer`] gives.
-    pub(crate) live_reload_timer: Option<stoat_scheduler::Task<()>>,
+    pub live_reload_timer: Option<stoat_scheduler::Task<()>>,
     /// Channel [`Self::live_reload_timer`] signals when its window closes,
     /// waking [`crate::auto_reload::drain_live_reload`].
     pub(crate) live_reload_tx: Sender<()>,
@@ -2175,7 +2175,7 @@ pub struct Stoat {
     /// `None` by default, which is what a test and a `--log-stderr` run have.
     /// The binary sets it via [`Self::set_session_log`]. The session renames
     /// the file as the active workspace's name changes.
-    pub(crate) session_log: Option<SessionLog>,
+    pub session_log: Option<SessionLog>,
     /// The hook server of each workspace whose socket is served.
     ///
     /// The key lets the spawn paths call [`Self::serve_term_session`] freely
@@ -2397,7 +2397,7 @@ pub struct Stoat {
     /// applies any edits and writes the buffer. While an entry names a buffer,
     /// further saves of that buffer are dropped so a burst does not queue
     /// duplicate writes. A save of any other buffer goes ahead.
-    pub(crate) pending_format_on_save: Vec<action_handlers::file::PendingFormatOnSave>,
+    pub pending_format_on_save: Vec<action_handlers::file::PendingFormatOnSave>,
     /// In-flight writes of buffers to disk, one per buffer.
     ///
     /// The bytes stream from a clone of the rope on a blocking thread, so a
@@ -2417,12 +2417,12 @@ pub struct Stoat {
     /// lands saves again first, so the quit waits for its latest text. A
     /// failed write or a pane that is gone drops the quit and leaves the
     /// buffer for the user.
-    pub(crate) quit_after_save: Option<(WorkspaceId, PaneId, BufferId, bool)>,
+    pub quit_after_save: Option<(WorkspaceId, PaneId, BufferId, bool)>,
     /// Set once a `:wq`-driven write has landed and the pane it closes is the
     /// last, as [`Self::quit_after_save`] describes. The run loop takes it right
     /// after [`Self::drive_background`] and quits, so a quit deferred behind a
     /// write happens on the frame it completes.
-    pub(crate) quit_requested: bool,
+    pub quit_requested: bool,
 
     /// Editor autocomplete popup waiting to be painted. Set by the
     /// trigger pipeline (item 83) when a completion request resolves;
@@ -6025,7 +6025,7 @@ impl Stoat {
     /// workspace deletes the files this writes. A deferred write would lose the
     /// race in the first case and win it in the second, resurrecting the state
     /// of a workspace that was just closed.
-    pub(crate) fn save_workspace_now(&self, ws: &Workspace) {
+    pub fn save_workspace_now(&self, ws: &Workspace) {
         let Some(path) = self.workspace_save_path(ws) else {
             return;
         };
@@ -6324,7 +6324,7 @@ impl Stoat {
     /// sometimes finds the task still pending. A pump that polls the task with
     /// [`stoat_scheduler::notify_waker`] of the same notify gets another pass when
     /// the value lands.
-    pub(crate) fn spawn_woken<F>(&self, future: F) -> stoat_scheduler::Task<F::Output>
+    pub fn spawn_woken<F>(&self, future: F) -> stoat_scheduler::Task<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,

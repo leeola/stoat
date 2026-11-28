@@ -152,7 +152,7 @@ impl WorkspacePicker {
     /// The `input` is built by the caller because listing borrows every
     /// workspace immutably, while creating the input needs the active workspace
     /// mutably.
-    pub(crate) fn new(
+    pub fn new(
         workspaces: &SlotMap<WorkspaceId, Workspace>,
         active: WorkspaceId,
         inactive: Vec<RegistryEntry>,
@@ -423,7 +423,7 @@ impl WorkspacePicker {
 
     /// Whether the input holds a new name for a row instead of the filter
     /// query.
-    pub(crate) fn renaming(&self) -> bool {
+    pub fn renaming(&self) -> bool {
         self.renaming.is_some()
     }
 

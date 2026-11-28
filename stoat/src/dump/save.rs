@@ -103,7 +103,7 @@ fn write_bundle(
         })
 }
 
-fn dropped_fields_for(workspace: &Workspace) -> Vec<String> {
+pub fn dropped_fields_for(workspace: &Workspace) -> Vec<String> {
     let mut dropped = Vec::new();
     if !workspace.runs.is_empty() {
         dropped.push("runs".to_string());
@@ -136,22 +136,4 @@ fn build_snapshot(workspace: &Workspace, mode: &str) -> (WorkspaceSnapshot, Vec<
         mode: mode.to_string(),
     };
     (snapshot, dropped)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::dropped_fields_for;
-    use crate::{diff_changes::DiffChangesState, test_harness::TestHarness};
-
-    #[test]
-    fn an_open_changes_view_counts_among_the_dropped_fields() {
-        let mut h = TestHarness::with_size(80, 24);
-        let mut expected = dropped_fields_for(h.stoat.active_workspace());
-        expected.push("diff_changes".to_string());
-        h.stoat
-            .active_workspace_mut()
-            .diff_changes_views
-            .insert(DiffChangesState::default());
-        assert_eq!(dropped_fields_for(h.stoat.active_workspace()), expected);
-    }
 }

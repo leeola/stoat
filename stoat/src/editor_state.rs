@@ -41,7 +41,7 @@ pub enum ScrollGlide {
 /// that lands later each move the anchor's display row, and the paint after
 /// each one scrolls to match. The hold ends at the reader's next input, and
 /// when another writer moved the scroll from where the last paint left it.
-pub(crate) struct ViewHold {
+pub struct ViewHold {
     pub(crate) anchor: Anchor,
     pub(crate) screen_row: u32,
     /// The `scroll_row` the last paint left, `None` before the first one.
@@ -150,7 +150,7 @@ pub struct EditorState {
     pub pending_center: Option<u32>,
     /// The text a reload keeps on a row of the text area until the reader
     /// next acts. Transient, not persisted.
-    pub(crate) view_hold: Option<ViewHold>,
+    pub view_hold: Option<ViewHold>,
     /// Per-editor soft-wrap override, toggled by `ToggleWrap`. `Some` forces this
     /// editor's wrap mode regardless of the global `editor.wrap` setting; `None`
     /// follows the setting. Transient, not persisted.
@@ -324,7 +324,7 @@ pub struct EditorState {
 /// replays its op log on load, reassigning the same sequential timestamps.
 /// `display_map` is omitted, because it rebuilds from the restored buffer.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct EditorStateSnapshot {
+pub struct EditorStateSnapshot {
     pub(crate) buffer_id: BufferId,
     pub(crate) scroll_row: u32,
     pub(crate) selections: SelectionsCollection,

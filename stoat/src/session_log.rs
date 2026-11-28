@@ -14,12 +14,12 @@ const SLUG_MAX_CHARS: usize = 40;
 ///
 /// The session renames the file to carry the active workspace's name, and
 /// `path` follows each rename.
-pub(crate) struct SessionLog {
+pub struct SessionLog {
     /// The file as the binary opened it, which every later name derives from,
     /// so a second rename never stacks one slug on another.
     base: PathBuf,
     /// Where the file is, which is what `:logs` opens.
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
     /// The workspace name `path` was last derived from, empty until the first
     /// rename, so a frame with no name change costs one comparison.
     named_for: String,
@@ -41,7 +41,7 @@ impl SessionLog {
 /// bare stem.
 ///
 /// A failed rename is logged and not repeated until the name changes again.
-pub(crate) fn sync(stoat: &mut Stoat) {
+pub fn sync(stoat: &mut Stoat) {
     let Some(mut log) = stoat.session_log.take() else {
         return;
     };
@@ -125,14 +125,7 @@ fn name_slug(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{name_slug, named_path, sync};
-    use crate::{
-        auto_reload,
-        buffer::BufferId,
-        host::{FakeFsOp, FsHost},
-        test_harness::TestHarness,
-        Stoat,
-    };
+    use super::{name_slug, named_path};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -174,96 +167,5 @@ mod tests {
                 base.to_path_buf()
             ],
         );
-    }
-
-    #[test]
-    fn sync_renames_the_log_as_the_workspace_name_changes() {
-        let mut h = Stoat::test();
-        let base = PathBuf::from("/logs/headless-stoat-1.log");
-        h.fake_fs().insert_file(&base, b"line\n");
-        h.stoat.active_workspace_mut().git_root = PathBuf::from("/logs");
-        h.stoat.set_session_log(base.clone());
-        h.stoat.active_workspace_mut().name = "brave otter".to_string();
-        sync(&mut h.stoat);
-        assert_eq!(
-            log_names(&h),
-            ["headless-stoat-1.log"],
-            "a fresh workspace renames nothing"
-        );
-
-        auto_reload::open_log_buffer(&mut h.stoat, &base);
-        let id = h.stoat.focused_editor_ids().expect("the log is open").1;
-        sync(&mut h.stoat);
-        let renamed = Path::new("/logs/headless-stoat-1-brave-otter.log");
-        assert_eq!(
-            log_state(&h, renamed),
-            (
-                vec!["headless-stoat-1-brave-otter.log".to_string()],
-                Some(renamed.to_path_buf()),
-                Some(id)
-            ),
-        );
-
-        h.stoat.active_workspace_mut().name = "fix/login bug!".to_string();
-        sync(&mut h.stoat);
-        let renamed = Path::new("/logs/headless-stoat-1-fix-login-bug.log");
-        assert_eq!(
-            log_state(&h, renamed),
-            (
-                vec!["headless-stoat-1-fix-login-bug.log".to_string()],
-                Some(renamed.to_path_buf()),
-                Some(id)
-            ),
-            "the second name derives from the base, not from the first name",
-        );
-    }
-
-    #[test]
-    fn sync_keeps_the_path_when_the_rename_fails() {
-        let mut h = Stoat::test();
-        h.fake_fs().insert_file("/logs/notes.txt", b"notes\n");
-        h.stoat.active_workspace_mut().git_root = PathBuf::from("/logs");
-        h.open_file(Path::new("/logs/notes.txt"));
-        let base = PathBuf::from("/logs/headless-stoat-1.log");
-        h.stoat.set_session_log(base.clone());
-        h.stoat.active_workspace_mut().name = "brave otter".to_string();
-
-        sync(&mut h.stoat);
-        sync(&mut h.stoat);
-
-        let renames = h
-            .fake_fs()
-            .ops()
-            .iter()
-            .filter(|op| matches!(op, FakeFsOp::Rename { .. }))
-            .count();
-        assert_eq!(
-            (
-                h.stoat.session_log.as_ref().map(|log| log.path.clone()),
-                renames
-            ),
-            (Some(base), 1),
-            "the failed rename keeps the path and is not tried again",
-        );
-    }
-
-    /// The names of the files in `/logs`.
-    fn log_names(h: &TestHarness) -> Vec<String> {
-        h.fake_fs()
-            .list_dir(Path::new("/logs"))
-            .expect("the log directory exists")
-            .into_iter()
-            .map(|entry| entry.name.to_string())
-            .collect()
-    }
-
-    /// The log directory's file names, the session log's path, and the buffer
-    /// open on `path`.
-    fn log_state(h: &TestHarness, path: &Path) -> (Vec<String>, Option<PathBuf>, Option<BufferId>) {
-        (
-            log_names(h),
-            h.stoat.session_log.as_ref().map(|log| log.path.clone()),
-            h.stoat.active_workspace().buffers.id_for_path(path),
-        )
     }
 }

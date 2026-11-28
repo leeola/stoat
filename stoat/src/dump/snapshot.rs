@@ -13,7 +13,7 @@ use std::{
 /// active rebase, UI mode). Expands as more workspace state becomes
 /// serializable.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct WorkspaceSnapshot {
+pub struct WorkspaceSnapshot {
     pub rebase: Option<RebaseState>,
     pub rebase_active: Option<ActiveRebaseSnap>,
     /// UI mode string at capture time (`"rebase"`, `"rebase_conflict"`,
@@ -25,7 +25,7 @@ pub(crate) struct WorkspaceSnapshot {
 /// Snapshot counterpart of [`ActiveRebase`]. Identical shape except
 /// [`Self::pause`] uses the serializable [`RebasePauseSnap`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ActiveRebaseSnap {
+pub struct ActiveRebaseSnap {
     pub workdir: PathBuf,
     pub onto: String,
     pub remaining: VecDeque<RebaseEntry>,
@@ -50,7 +50,7 @@ pub(crate) struct ActiveRebaseSnap {
 /// encounter a live `Reword` pause should record it in
 /// `DumpMeta.dropped_fields` and set the snapshot `pause` to `None`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) enum RebasePauseSnap {
+pub enum RebasePauseSnap {
     Edit {
         cherry_picked_commit: String,
     },
@@ -65,7 +65,7 @@ pub(crate) enum RebasePauseSnap {
 /// Conversion outcome for [`ActiveRebaseSnap::from_active`]: the
 /// snapshot plus any dropped-field markers the caller should propagate
 /// up into [`crate::dump::DumpMeta::dropped_fields`].
-pub(crate) struct ActiveRebaseCapture {
+pub struct ActiveRebaseCapture {
     pub snap: ActiveRebaseSnap,
     pub dropped: Vec<String>,
 }

@@ -147,7 +147,7 @@ impl ReviewWalk {
 /// its walk. A walk of the commit list keeps its lists and its cursor in state
 /// the session does not hold, and a blame checkout's walk is one commit.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct BlameCheckoutSnap {
+pub struct BlameCheckoutSnap {
     pub workdir: PathBuf,
     pub commit: CommitInfo,
     pub return_ref: ReturnRef,

@@ -248,7 +248,7 @@ pub struct Pane {
     /// into every later save. A file written before the field reads as an
     /// empty history.
     #[serde(default)]
-    pub(crate) buffer_history: Vec<BufferId>,
+    pub buffer_history: Vec<BufferId>,
 }
 
 impl Pane {

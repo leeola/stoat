@@ -4305,6 +4305,7 @@ dependencies = [
  "image",
  "lsp-types",
  "ratatui",
+ "ron",
  "serde_json",
  "slotmap",
  "stoat",
@@ -4316,6 +4317,7 @@ dependencies = [
  "stoat_text",
  "stoat_widgets",
  "stoatty_protocol",
+ "time",
  "tokio",
 ]
 
