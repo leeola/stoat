@@ -1234,12 +1234,11 @@ pub struct Stoat {
     /// Active input modal for typing the regex passed to
     /// [`stoat_action::SplitSelection`]. `Some` while the user
     /// composes the pattern; cleared on submit or cancel.
-    pub(crate) split_selection_input:
-        Option<action_handlers::split_selection::SplitSelectionInputState>,
+    pub split_selection_input: Option<action_handlers::split_selection::SplitSelectionInputState>,
     /// Active input modal for typing the keep- / remove-selections
     /// regex. `Some` while the user composes the pattern; cleared
     /// on submit or cancel.
-    pub(crate) filter_selections_input:
+    pub filter_selections_input:
         Option<action_handlers::filter_selections::FilterSelectionsInputState>,
     /// Active macro recording. `Some` between two `Q` presses;
     /// every key dispatched in the meantime is appended via
@@ -1256,7 +1255,7 @@ pub struct Stoat {
     /// dispatch that arms the chord clears that one before the register char
     /// arrives, and a count typed for the replay belongs to the whole macro
     /// rather than to whichever key the macro happens to start with.
-    pub(crate) pending_macro_replay: Option<u32>,
+    pub pending_macro_replay: Option<u32>,
     /// Active input modal for typing a shell command. `Some` while
     /// the user composes the command; cleared on submit or cancel.
     pub(crate) shell_input: Option<action_handlers::shell::ShellInputState>,
@@ -1656,7 +1655,7 @@ pub struct Stoat {
     /// The `ChangeWalkWrap` action is the only writer. Session-scoped and on at
     /// start, never persisted, because it answers how the reader reads the
     /// diff now.
-    pub(crate) change_walk_wrap: bool,
+    pub change_walk_wrap: bool,
     /// Accumulated digit prefix for the next motion (Vim-style
     /// `<count>j` etc.). Filled by `handle_key` when a digit press
     /// hits an unbound key in normal or select mode, or in the held review
@@ -1668,12 +1667,12 @@ pub struct Stoat {
     /// find on the focused editor and clears this field. The
     /// trailing `u32` is the count captured from `pending_count`
     /// at the time the chord was armed; defaults to 1.
-    pub(crate) pending_find: Option<(action_handlers::movement::FindKind, bool, u32)>,
+    pub pending_find: Option<(action_handlers::movement::FindKind, bool, u32)>,
     /// Pending mark chord (`m`/`'`/`` ` ``). When `Some`, the next
     /// printable char keypress in normal mode either stores or jumps
     /// to the named mark per [`action_handlers::marks::execute_mark`]
     /// and clears this field. A non-char keypress also clears it.
-    pub(crate) pending_mark: Option<action_handlers::marks::MarkRequest>,
+    pub pending_mark: Option<action_handlers::marks::MarkRequest>,
     /// Buffer-local marks keyed by `(BufferId, char)` -> stable
     /// [`Anchor`]. Anchors resolve to the current byte offset through
     /// the fragment tree, so edits before a mark move it with the
@@ -1708,21 +1707,21 @@ pub struct Stoat {
     /// every non-empty selection with that char's surround pair via
     /// [`action_handlers::surround::execute_surround_add`] and clears
     /// the flag. Non-char keypresses also clear the flag.
-    pub(crate) pending_surround_add: bool,
+    pub pending_surround_add: bool,
     /// Two-step capture state for `SurroundReplace`: the action arms
     /// `AwaitFrom`; the next char keypress transitions to
     /// `AwaitTo(from)`; the following char keypress applies the edit
     /// via [`action_handlers::surround::execute_surround_replace`]
     /// and clears the state. Non-char keypresses also clear the
     /// state.
-    pub(crate) pending_surround_replace: action_handlers::surround::SurroundReplaceStage,
+    pub pending_surround_replace: action_handlers::surround::SurroundReplaceStage,
     /// Set after a `SurroundDelete` action arms the chord. While
     /// true, the next printable char keypress in normal/select mode
     /// finds the enclosing surround pair for that char around every
     /// cursor and removes it via
     /// [`action_handlers::surround::execute_surround_delete`].
     /// Non-char keypresses also clear the flag.
-    pub(crate) pending_surround_delete: bool,
+    pub pending_surround_delete: bool,
     /// How far out the armed surround chord reaches, as the count typed
     /// in front of it. One means the pair nearest each cursor.
     ///
@@ -1751,7 +1750,7 @@ pub struct Stoat {
     /// The texts of the buffers a search last scanned, held across the
     /// prompt's keystrokes and each `n` and `N`. See
     /// [`SearchText`](action_handlers::search::SearchText).
-    pub(crate) search_text: Vec<action_handlers::search::SearchText>,
+    pub search_text: Vec<action_handlers::search::SearchText>,
     /// Buffer accumulating text typed during the current
     /// insert-mode session. `Some` while `mode == "insert"` (or
     /// equivalent), `None` outside.
@@ -1795,7 +1794,7 @@ pub struct Stoat {
     /// Set after `SelectRegister` arms the chord. The next
     /// printable char in normal/select mode is captured as the
     /// register name and stored in [`Self::selected_register`].
-    pub(crate) pending_register_select: bool,
+    pub pending_register_select: bool,
     /// Register named by `SelectRegister`, waiting for the command that spends
     /// it. `None` means the unnamed register is the implicit target.
     ///
@@ -1812,7 +1811,7 @@ pub struct Stoat {
     /// The next char keypress is captured as the register name;
     /// that register's content is inserted at the cursor and the
     /// flag clears. Non-char keypresses also clear the flag.
-    pub(crate) pending_insert_register: bool,
+    pub pending_insert_register: bool,
     /// Registers whose macros are being replayed right now, innermost last.
     ///
     /// A replay re-feeds its keys through the same path a real keypress takes,
@@ -2731,7 +2730,7 @@ impl Stoat {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn active_keys_for_mode(
+    pub fn active_keys_for_mode(
         &self,
         mode: &str,
     ) -> Vec<(&keymap::CompiledKey, &[ResolvedAction])> {
@@ -4507,7 +4506,7 @@ impl Stoat {
     /// no fade. Otherwise the setting answers, clamped to `0.0..=1.0` and
     /// `0.25` when unset. `Some(true)` over a setting of `0.0` answers `0.25`,
     /// so turning the fade on fades the panes.
-    pub(crate) fn inactive_dim(&self) -> f32 {
+    pub fn inactive_dim(&self) -> f32 {
         let setting = self
             .settings
             .ui_inactive_dim
@@ -4614,7 +4613,7 @@ impl Stoat {
     /// The `:relative-numbers` override and the setting both pass through this
     /// rule. [`Self::relative_numbers_enabled`] and `:relative-numbers` read
     /// the mode before the rule, so a toggle in the background still flips it.
-    pub(crate) fn painted_line_numbers(&self) -> LineNumbers {
+    pub fn painted_line_numbers(&self) -> LineNumbers {
         let configured = self.line_numbers();
         let follows_focus = self
             .settings
@@ -7051,7 +7050,7 @@ impl Stoat {
     /// A mode binds Esc to an action, so it never reaches the plain-key branch
     /// while that mode is active, and a pinned card would survive the one key
     /// meant to take it down. The caller knows which key it was; this does not.
-    pub(crate) fn run_bound_actions(
+    pub fn run_bound_actions(
         &mut self,
         actions: &Arc<[ResolvedAction]>,
         captured_digit: Option<f64>,
@@ -7865,7 +7864,7 @@ impl Stoat {
     /// A focused terminal, or nothing focused at all, reports `false`. Only an
     /// editor's bindings chain a mode switch onto real work, so only an editor
     /// carries a pin.
-    pub(crate) fn focused_editor_pinned(&self) -> bool {
+    pub fn focused_editor_pinned(&self) -> bool {
         self.focused_editor_ids()
             .and_then(|(editor_id, _)| self.active_workspace().editors.get(editor_id))
             .is_some_and(|editor| editor.pinned)

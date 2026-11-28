@@ -1,0 +1,204 @@
+use std::path::PathBuf;
+use stoat::{
+    action_handlers::marks::MarkRequest, test_fixture::open_scratch_at, test_harness::TestHarness,
+};
+use stoat_action as action;
+use stoat_action::OpenFile;
+
+fn seed(h: &mut TestHarness, contents: &str) -> PathBuf {
+    open_scratch_at(h, "/marks-test/main.rs", contents)
+}
+
+fn focused_path(h: &TestHarness) -> PathBuf {
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    let stoat::pane::View::Editor(eid) = pane.view else {
+        panic!("not an editor");
+    };
+    let buffer_id = ws.editors.get(eid).expect("editor").buffer_id;
+    ws.buffers
+        .path_for(buffer_id)
+        .expect("buffer path")
+        .to_path_buf()
+}
+
+fn seed_two_files(h: &mut TestHarness) -> (PathBuf, PathBuf) {
+    let root = PathBuf::from("/marks-global-test");
+    let a = root.join("a.rs");
+    let b = root.join("b.rs");
+    h.fake_fs()
+        .insert_files([(a.clone(), b"abc\ndef\n" as &[u8]), (b.clone(), b"xyz\n")]);
+    h.stoat.active_workspace_mut().git_root = root;
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path: a.clone() });
+    h.settle();
+    (a, b)
+}
+
+#[test]
+fn set_mark_then_goto_mark_jumps_to_line_start() {
+    let mut h = TestHarness::with_size(40, 10);
+    seed(&mut h, "abc\ndef\n");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveDown);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveRight);
+    assert_eq!(h.primary_head_offset(), 5);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("a");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoFileStart);
+    assert_eq!(h.primary_head_offset(), 0);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMark);
+    h.type_keys("a");
+    assert_eq!(h.primary_head_offset(), 4);
+    assert!(h.stoat.pending_mark.is_none());
+}
+
+#[test]
+fn set_mark_then_goto_mark_exact_jumps_to_offset() {
+    let mut h = TestHarness::with_size(40, 10);
+    seed(&mut h, "abc\ndef\n");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveDown);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveRight);
+    assert_eq!(h.primary_head_offset(), 5);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("a");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoFileStart);
+    assert_eq!(h.primary_head_offset(), 0);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMarkExact);
+    h.type_keys("a");
+    assert_eq!(h.primary_head_offset(), 5);
+    assert!(h.stoat.pending_mark.is_none());
+}
+
+#[test]
+fn goto_mark_unset_is_noop() {
+    let mut h = TestHarness::with_size(40, 10);
+    seed(&mut h, "abc\n");
+    let before = h.primary_head_offset();
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMark);
+    h.type_keys("z");
+    assert_eq!(h.primary_head_offset(), before);
+    assert!(h.stoat.pending_mark.is_none());
+}
+
+#[test]
+fn pending_mark_clears_on_non_char() {
+    let mut h = TestHarness::with_size(40, 10);
+    seed(&mut h, "abc\n");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    assert_eq!(h.stoat.pending_mark, Some(MarkRequest::Set));
+    h.type_keys("escape");
+    assert!(h.stoat.pending_mark.is_none());
+}
+
+#[test]
+fn set_uppercase_mark_then_goto_jumps_across_files() {
+    let mut h = TestHarness::with_size(40, 10);
+    let (a, b) = seed_two_files(&mut h);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveDown);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveRight);
+    assert_eq!(h.primary_head_offset(), 5);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("A");
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path: b.clone() });
+    h.settle();
+    assert_eq!(focused_path(&h), b);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMarkExact);
+    h.type_keys("A");
+    assert_eq!(focused_path(&h), a);
+    assert_eq!(h.primary_head_offset(), 5);
+}
+
+#[test]
+fn lowercase_mark_remains_buffer_local() {
+    let mut h = TestHarness::with_size(40, 10);
+    let (_a, b) = seed_two_files(&mut h);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveDown);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveRight);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("a");
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path: b.clone() });
+    h.settle();
+    assert_eq!(focused_path(&h), b);
+    let before = h.primary_head_offset();
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMark);
+    h.type_keys("a");
+    assert_eq!(focused_path(&h), b);
+    assert_eq!(h.primary_head_offset(), before);
+}
+
+/// An uppercase mark moves with the text like a lowercase one, for as long
+/// as its buffer stays open.
+///
+/// The global map stores a raw offset so a mark outlives its buffer, but
+/// that offset says nothing about edits made while the buffer is still
+/// there. This mirrors [`mark_survives_edit_before_position`], the
+/// buffer-local equivalent.
+#[test]
+fn uppercase_mark_survives_edit_before_position() {
+    let mut h = TestHarness::with_size(40, 10);
+    seed(&mut h, "abc\ndef\n");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveDown);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveRight);
+    assert_eq!(h.primary_head_offset(), 5);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("A");
+
+    h.edit_focused(0..0, "// ");
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMarkExact);
+    h.type_keys("A");
+    assert_eq!(h.primary_head_offset(), 8);
+}
+
+/// Coming back to a marked file from another one lands on the marked text,
+/// not the offset it sat at before the edit.
+#[test]
+fn uppercase_mark_tracks_an_edit_made_before_leaving_the_file() {
+    let mut h = TestHarness::with_size(40, 10);
+    let (a, b) = seed_two_files(&mut h);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveDown);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveRight);
+    assert_eq!(h.primary_head_offset(), 5);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("A");
+
+    h.edit_focused(0..0, "// ");
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path: b.clone() });
+    h.settle();
+    assert_eq!(focused_path(&h), b);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMarkExact);
+    h.type_keys("A");
+    assert_eq!(focused_path(&h), a);
+    assert_eq!(h.primary_head_offset(), 8);
+}
+
+#[test]
+fn mark_survives_edit_before_position() {
+    let mut h = TestHarness::with_size(40, 10);
+    seed(&mut h, "abc\ndef\n");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveDown);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::MoveRight);
+    assert_eq!(h.primary_head_offset(), 5);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("a");
+
+    h.edit_focused(0..0, "// ");
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMarkExact);
+    h.type_keys("a");
+    assert_eq!(h.primary_head_offset(), 8);
+}

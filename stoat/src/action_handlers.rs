@@ -21,7 +21,7 @@ pub(crate) mod jobs;
 pub mod jump;
 pub mod lsp;
 pub(crate) mod macro_recording;
-pub(crate) mod marks;
+pub mod marks;
 pub(crate) mod move_nav;
 pub mod movement;
 mod palette;
@@ -33,10 +33,10 @@ pub mod review;
 pub mod review_walk;
 mod reword;
 pub(crate) mod run;
-pub(crate) mod search;
+pub mod search;
 pub(crate) mod shell;
-pub(crate) mod split_selection;
-pub(crate) mod surround;
+pub mod split_selection;
+pub mod surround;
 pub(crate) mod tab;
 mod terminal;
 pub mod textobject;
@@ -1840,7 +1840,7 @@ pub(crate) fn input_target_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorSt
 /// `EditorState` swap a cross-file open performs. Resolves the same pane
 /// [`focused_editor_mut`] reads, so a recorded jump matches the editor it was
 /// taken from.
-pub(crate) fn focused_pane_jumplist(stoat: &mut Stoat) -> Option<&mut JumpList> {
+pub fn focused_pane_jumplist(stoat: &mut Stoat) -> Option<&mut JumpList> {
     let ws = stoat.active_workspace_mut();
     match ws.focus {
         FocusTarget::SplitPane => {

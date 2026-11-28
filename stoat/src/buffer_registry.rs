@@ -958,7 +958,7 @@ impl BufferRegistry {
     /// Borrow the multi-layer [`SyntaxMap`] for `id`, if one has been
     /// installed by the parse pipeline. Read by the capture-merging highlight
     /// path, textobject selection, and sibling navigation.
-    pub(crate) fn syntax_map(&self, id: BufferId) -> Option<&SyntaxMap> {
+    pub fn syntax_map(&self, id: BufferId) -> Option<&SyntaxMap> {
         self.buffers.get(&id)?.syntax_map.as_ref()
     }
 

@@ -1977,7 +1977,7 @@ pub(crate) fn gutter_display_number(absolute: u32, current_line: Option<u32>) ->
 
 /// Map each folded row a diff hunk marks to its [`GutterMark`], for the
 /// gutter's git bar. Rows outside any hunk are absent from the result.
-pub(crate) fn gutter_diff_marks(
+pub fn gutter_diff_marks(
     snapshot: &DisplaySnapshot,
     folded: &[(u32, u16)],
 ) -> BTreeMap<u32, GutterMark> {

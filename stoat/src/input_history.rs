@@ -77,7 +77,7 @@ impl InputHistory {
 
     /// Record an executed `entry` as the newest, with no time, as
     /// [`Self::push_at`] records it.
-    pub(crate) fn push(&mut self, entry: String) {
+    pub fn push(&mut self, entry: String) {
         self.push_at(entry, None);
     }
 

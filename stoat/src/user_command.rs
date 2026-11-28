@@ -29,7 +29,7 @@ pub struct CommandSet {
 /// checks it.
 #[derive(Debug, PartialEq)]
 pub struct UserCommand {
-    pub(crate) name: String,
+    pub name: String,
     /// The text of the `doc` statement, empty for a command with none.
     pub(crate) doc: String,
     /// The line of the `command` keyword in the source that declares the

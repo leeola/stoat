@@ -127,7 +127,7 @@ pub struct Tab {
     /// A user-set title overriding the one derived from the tab's focused pane.
     /// `None` falls back to [`Workspace::tab_title`]'s derived name. Set and
     /// cleared by the `RenameTab` action and persisted with the workspace.
-    pub(crate) name: Option<String>,
+    pub name: Option<String>,
 }
 
 /// A self-contained editing context: its own buffers, editors, pane layout, and
@@ -237,7 +237,7 @@ pub struct Workspace {
     ///
     /// One list serves both directions. A pattern is worth recalling wherever
     /// it was typed, and the prompt that recalls it decides which way to run.
-    pub(crate) search_history: InputHistory,
+    pub search_history: InputHistory,
     /// Fish-style recall history of submitted code-search queries, walked by
     /// Alt-Up/Alt-Down in the code-search modal. Persisted per workspace.
     ///
@@ -249,7 +249,7 @@ pub struct Workspace {
     /// Each session keeps its own, so a repeat never searches for a pattern
     /// typed in another session. The state file carries it, so a repeat after a
     /// restart searches for the same pattern.
-    pub(crate) last_search: Option<LastSearch>,
+    pub last_search: Option<LastSearch>,
     /// The active tab's pane layout. Every render, focus, and navigation site
     /// reads this and never sees the parked tabs.
     pub panes: PaneTree,

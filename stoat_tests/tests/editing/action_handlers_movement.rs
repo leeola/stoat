@@ -1,17 +1,28 @@
-use super::*;
-use crate::{
-    action_handlers::{dispatch, review},
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use stoat::{
+    action_handlers::{
+        dispatch, focused_editor_mut,
+        movement::{
+            goto_change, goto_first_change, jump_to_offset, land_file_hop, move_vertical,
+            move_vertical_by_line, set_cursor_row, ChangeDir, ChangeUnit,
+        },
+        review,
+    },
+    app::{Stoat, UpdateEffect},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     keymap::{ResolvedAction, ResolvedArg},
-    pane::{DockPanel, DockSide, DockVisibility, View},
+    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     test_harness::{
         editor,
         editor::{focused_buffer_path, focused_cursor_point, focused_head_row, place_cursor},
         stoat, TestHarness,
     },
-    workspace::diff::WorktreeBase,
+    workspace::diff::{DiffBase, WorktreeBase},
 };
-use std::sync::Arc;
 use stoat_action::{
     Action, AddSelectionBelow, CollapseSelection, ExtendDown, ExtendGotoLineNumber, ExtendLeft,
     ExtendNextWordEnd, ExtendNextWordStart, ExtendPrevWordEnd, ExtendPrevWordStart, ExtendRight,
@@ -20,11 +31,7 @@ use stoat_action::{
     MoveUp, PinMode, SelectAll,
 };
 use stoat_config::{Settings, Value};
-
-/// A rope whose rows all hold text, so every stop lands on its first row.
-fn text_rows() -> Rope {
-    Rope::from("x\n".repeat(32).as_str())
-}
+use stoat_text::{Bias, Point, Selection, SelectionGoal};
 
 /// Seed a repo with two changed files, each carrying one hunk at line 1.
 /// `changed_files` sorts by path, so a.rs is index 0 and b.rs is index 1.
@@ -39,169 +46,6 @@ fn stage_two_changed_files(h: &mut TestHarness) -> PathBuf {
     );
     h.stoat.set_diff_warm_auto(true);
     workdir
-}
-
-/// The walk advances the outer list only when it is certain no later inner
-/// range needs it, so an inner range straddling two outer ones has to be
-/// refused rather than matched against whichever it reaches first.
-#[test]
-fn shrink_containment_refuses_interleaved_ranges() {
-    let outer = [0..4, 8..12];
-    assert!(
-        ranges_contain(&outer, &[1..3, 9..11]),
-        "each inner range sits inside one outer range",
-    );
-    let straddling = 2..9;
-    assert!(
-        !ranges_contain(&outer, std::slice::from_ref(&straddling)),
-        "an inner range spanning the gap between two outer ones is in neither",
-    );
-    assert!(
-        !ranges_contain(&outer, &[1..3, 5..6, 9..11]),
-        "an inner range in the gap is refused however many around it fit",
-    );
-    assert!(
-        !ranges_contain(&outer, &[1..3, 9..13]),
-        "and one reaching past its outer range's end is refused",
-    );
-
-    let cursor = 4..4;
-    assert!(
-        ranges_contain(&[0..4, 4..4], std::slice::from_ref(&cursor)),
-        "an empty inner range is inside an empty outer one at its offset",
-    );
-    assert!(
-        ranges_contain(&outer, &[]),
-        "nothing to contain is contained",
-    );
-    let one = 1..2;
-    assert!(
-        !ranges_contain(&[], std::slice::from_ref(&one)),
-        "and nothing contains something",
-    );
-}
-
-/// A deletion holds no rows, so a plain walk lands it on its seam row, the
-/// first row after the removed lines. The step forward reads that row as
-/// occupied and passes over the deletion, and the step back from the row below
-/// reads it as behind and lands on it, which is the pair a split of the list
-/// has to answer the same way a scan of every stop did.
-#[test]
-fn a_change_step_lands_the_stop_the_count_reaches() {
-    let stops = [2..5, 7..7, 9..12, 15..16, 20..24];
-    let rope = text_rows();
-    let next = |row, count| nth_hunk_rows(&rope, &stops, row, ChangeDir::Next, count, false);
-    let prev = |row, count| nth_hunk_rows(&rope, &stops, row, ChangeDir::Prev, count, false);
-
-    assert_eq!(next(0, 1), Some(2..5), "a step from above lands the first");
-    assert_eq!(
-        next(3, 1),
-        Some(7..7),
-        "a step out of a hunk takes the next"
-    );
-    assert_eq!(
-        next(6, 1),
-        Some(7..7),
-        "a step from the row above a deletion lands it",
-    );
-    assert_eq!(
-        next(7, 1),
-        Some(9..12),
-        "a step off a deletion's own row passes over it",
-    );
-    assert_eq!(next(3, 3), Some(15..16), "a count skips two stops");
-    assert_eq!(next(3, 9), Some(20..24), "a count past the end holds there");
-    assert_eq!(next(21, 1), None, "a step past the last lands nothing");
-
-    assert_eq!(prev(22, 1), Some(15..16), "a step back leaves its own hunk");
-    assert_eq!(
-        prev(7, 1),
-        Some(2..5),
-        "a step back from a deletion's own row leaves it",
-    );
-    assert_eq!(
-        prev(8, 1),
-        Some(7..7),
-        "a step back from below the seam lands it"
-    );
-    assert_eq!(prev(20, 3), Some(7..7), "a count back reaches the deletion");
-    assert_eq!(prev(0, 1), None, "a step back from the first lands nothing");
-
-    let top_deletion = 0..0;
-    assert_eq!(
-        nth_hunk_rows(
-            &rope,
-            std::slice::from_ref(&top_deletion),
-            0,
-            ChangeDir::Prev,
-            1,
-            false,
-        ),
-        None,
-        "a deletion at the top is not behind a cursor on its own row",
-    );
-}
-
-/// Row 6 sits four rows from the first stop's last row and four from the
-/// second stop's first row, so it is the tie that goes below.
-#[test]
-fn nearest_hunk_rows_picks_by_row_distance() {
-    let stops = [2..3, 10..12, 20..20];
-    let rope = text_rows();
-    let nearest = |row| nearest_hunk_rows(&rope, &stops, row, false);
-
-    assert_eq!(
-        [0, 2, 5, 6, 7, 11, 16, 20, 40].map(nearest),
-        [
-            Some((2..3, false)),
-            Some((2..3, true)),
-            Some((2..3, false)),
-            Some((10..12, false)),
-            Some((10..12, false)),
-            Some((10..12, true)),
-            Some((20..20, false)),
-            Some((20..20, true)),
-            Some((20..20, false)),
-        ],
-    );
-    assert_eq!(
-        nearest_hunk_rows(&rope, &[], 4, false),
-        None,
-        "no stop, no landing"
-    );
-
-    let diff_nearest = |row| nearest_hunk_rows(&rope, &stops, row, true);
-    assert_eq!(
-        [18, 19, 20].map(diff_nearest),
-        [
-            Some((20..20, false)),
-            Some((20..20, true)),
-            Some((20..20, false)),
-        ],
-        "the diff walk holds the deletion on the row above its seam",
-    );
-
-    let stops = [2..3, 9..9, 12..12, 17..18];
-    assert_eq!(
-        [5, 14].map(|row| nearest_hunk_rows(&rope, &stops, row, true)),
-        [Some((9..9, false)), Some((17..18, false))],
-        "a deletion's distance counts from the row above its seam, so each row ties \
-         and goes below",
-    );
-}
-
-/// Rows 1 and 2 are blank, so the stop lands on row 3. A cursor on either
-/// blank row still sits on the stop, which keeps a diff toggle in place.
-#[test]
-fn nearest_hunk_rows_holds_a_cursor_on_a_blank_leading_row() {
-    let rope = Rope::from("x\n\n\nx\n");
-    let stop = 1..4;
-    let nearest = |row| nearest_hunk_rows(&rope, std::slice::from_ref(&stop), row, false);
-
-    assert_eq!(
-        [0, 1, 2].map(nearest),
-        [Some((1..4, false)), Some((1..4, true)), Some((1..4, true))],
-    );
 }
 
 /// The changed list groups staged files before unstaged ones, so a staged file
@@ -2524,65 +2368,8 @@ fn alt_j_joins_selections_in_select_mode() {
     assert_ne!(h.selection_spans(), vec![(2, 3, false)]);
 }
 
-/// `(` then `filler` then `)`, so a scan from either bracket has the whole
-/// filler to cross before reaching its partner.
-fn spaced_brackets(filler: usize) -> (Rope, usize) {
-    let text = format!("({})", "x".repeat(filler));
-    let len = text.len();
-    (Rope::from(text.as_str()), len)
-}
-
-#[test]
-fn a_bracket_partner_beyond_the_cap_is_not_matched() {
-    let (rope, len) = spaced_brackets(MAX_PAIR_SCAN + 100);
-
-    assert_eq!(
-        scan_bracket_match(&rope, 0, '(', '(', ')', true, &PairScan::around(None, 0)),
-        None,
-        "scanning forward, the close is past where the scan gives up"
-    );
-    assert_eq!(
-        scan_bracket_match(
-            &rope,
-            len - 1,
-            ')',
-            '(',
-            ')',
-            false,
-            &PairScan::around(None, 0)
-        ),
-        None,
-        "and scanning back, so is the open"
-    );
-}
-
-#[test]
-fn a_bracket_partner_within_the_cap_is_still_matched() {
-    let filler = MAX_PAIR_SCAN - 100;
-    let (rope, len) = spaced_brackets(filler);
-
-    assert_eq!(
-        scan_bracket_match(&rope, 0, '(', '(', ')', true, &PairScan::around(None, 0)),
-        Some(1 + filler),
-        "a close inside the cap is where it always was"
-    );
-    assert_eq!(
-        scan_bracket_match(
-            &rope,
-            len - 1,
-            ')',
-            '(',
-            ')',
-            false,
-            &PairScan::around(None, 0)
-        ),
-        Some(0),
-        "and so is the open"
-    );
-}
-
 /// The recorded ops of the focused buffer, newest last.
-fn focused_buffer_ops(h: &TestHarness) -> Vec<crate::buffer::BufferOp> {
+fn focused_buffer_ops(h: &TestHarness) -> Vec<stoat::buffer::BufferOp> {
     let ws = h.stoat.active_workspace();
     let View::Editor(editor_id) = ws.panes.pane(ws.panes.focus()).view else {
         panic!("focused pane is not an editor");
@@ -2599,7 +2386,7 @@ fn focused_buffer_ops(h: &TestHarness) -> Vec<crate::buffer::BufferOp> {
 /// replacements in the same back-to-front order.
 #[test]
 fn switch_case_over_three_selections_records_what_three_edits_would() {
-    use crate::buffer::BufferOp;
+    use stoat::buffer::BufferOp;
 
     let mut h = TestHarness::with_size(20, 6);
     let path = h.write_file("s.txt", "ab\ncd\nef\n");
@@ -6777,6 +6564,7 @@ fn goto_edge_change_lands_on_the_outer_marked_runs() {
         "and one step from the first edge reaches the last"
     );
 }
+
 /// The ends of the list are taken whatever the cursor is near, so a cursor on
 /// the first hunk still reaches the last.
 #[test]
@@ -6977,7 +6765,7 @@ fn goto_next_change_lands_on_the_gutter_row_after_an_insert_above() {
         let editor = focused_editor_mut(&mut h.stoat).expect("editor");
         let snapshot = editor.display_map.snapshot();
         let folded: Vec<(u32, u16)> = (1..=10).map(|number| (number, 1)).collect();
-        crate::render::editor::gutter_diff_marks(&snapshot, &folded)
+        stoat::render::editor::gutter_diff_marks(&snapshot, &folded)
             .into_keys()
             .collect()
     };
@@ -7490,18 +7278,6 @@ fn select_mode_next_change_extends_to_the_hunk() {
 
     h.type_keys("v ] g");
     assert_eq!(h.selection_spans(), vec![(0, 11, false)]);
-}
-
-#[test]
-fn extend_span_holds_the_anchor_and_reaches_the_target() {
-    let rope = Rope::from("abcdefghij");
-    assert_eq!(extend_span(&rope, 2, &(5..8)), (2, 8, false), "forward");
-    assert_eq!(extend_span(&rope, 8, &(1..4)), (1, 8, true), "backward");
-    assert_eq!(
-        extend_span(&rope, 5, &(2..5)),
-        (5, 6, false),
-        "a target ending on the anchor widens rather than emptying",
-    );
 }
 
 /// The anchor of a reversed selection is its right end, so extending forward

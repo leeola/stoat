@@ -149,7 +149,7 @@ impl RegisterStore {
     /// blackhole, selection index, selection contents) are filtered by the
     /// action layer before reaching this store and silently no-op when
     /// passed through.
-    pub(crate) fn write(&mut self, register: Register, fragments: Vec<String>) {
+    pub fn write(&mut self, register: Register, fragments: Vec<String>) {
         match register {
             Register::Unnamed => self.unnamed = Some(fragments),
             Register::Named(c) => {
