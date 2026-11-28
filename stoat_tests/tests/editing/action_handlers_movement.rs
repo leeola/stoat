@@ -8,7 +8,7 @@ use stoat::{
         dispatch,
         movement::{
             goto_change, goto_first_change, land_file_hop, move_vertical, move_vertical_by_line,
-            set_cursor_row, ChangeDir, ChangeUnit,
+            set_cursor_row,
         },
         review,
     },
@@ -22,7 +22,7 @@ use stoat::{
         editor::{focused_buffer_path, focused_cursor_point, focused_head_row, place_cursor},
         stoat, TestHarness,
     },
-    workspace::diff::{DiffBase, WorktreeBase},
+    workspace::diff::{ChangeDir, ChangeUnit, DiffBase, WorktreeBase},
 };
 use stoat_action::{
     Action, AddSelectionBelow, CollapseSelection, ExtendDown, ExtendGotoLineNumber, ExtendLeft,

@@ -1,11 +1,12 @@
 use crate::{
-    action_handlers::search::{self, CursorRegex},
+    action_handlers::search,
     app::{Stoat, UpdateEffect},
     editor_state::EditorState,
     editor_view,
     input_view::{InputView, SubmitTarget},
     jumplist,
     jumplist::JumpEntry,
+    search_state::{self, CursorRegex},
 };
 use std::{collections::VecDeque, sync::Arc};
 use stoat_text::{next_char_boundary, Anchor, Bias, Rope, Selection};
@@ -183,7 +184,7 @@ fn preview_from_origin(
     scrolloff: u32,
 ) -> bool {
     let regex = (!pattern.is_empty())
-        .then(|| search::compile_cursor_regex(&pattern, search::smart_case(stoat)))
+        .then(|| search_state::compile_cursor_regex(&pattern, search_state::smart_case(stoat)))
         .flatten();
     restore_origin_if_moved(stoat, origin);
 
@@ -235,8 +236,8 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
         search::restore_origin_view(stoat, state.origin_view);
         return true;
     }
-    let smart_case = search::smart_case(stoat);
-    let Some(regex) = search::compile_cursor_regex(&query, smart_case) else {
+    let smart_case = search_state::smart_case(stoat);
+    let Some(regex) = search_state::compile_cursor_regex(&query, smart_case) else {
         search::restore_origin_view(stoat, state.origin_view);
         stoat.set_status(format!("invalid regex: {query}"));
         return true;

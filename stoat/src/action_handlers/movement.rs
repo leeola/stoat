@@ -1,4 +1,5 @@
 use super::{split_selection, surround, LastMotion};
+pub(crate) use crate::workspace::diff::{ChangeDir, ChangeUnit};
 use crate::{
     action_handlers::{
         focused_editor_mut, input_target_editor_mut, pane_editor_ids, with_focused_editor,
@@ -2913,22 +2914,6 @@ fn trim_whitespace(rope: &Rope, start: usize, end: usize) -> Option<(usize, usiz
         cursor = next_cursor;
     }
     Some((new_start?, last_non_ws_end?))
-}
-
-#[derive(Copy, Clone, Debug)]
-pub enum ChangeDir {
-    Next,
-    Prev,
-}
-
-/// Which differ's stops a change walk reads.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ChangeUnit {
-    /// The changes the tree pass marked. A refined hunk offers a stop per run,
-    /// and a hunk the tree pass found nothing in offers none.
-    Tree,
-    /// The line pass's hunks, one stop per hunk.
-    Git,
 }
 
 /// Expand each selection to the next syntax node out, one level per press.

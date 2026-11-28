@@ -79,6 +79,7 @@ pub mod rebase;
 pub mod register;
 pub mod render;
 pub mod run;
+pub mod search_state;
 pub mod session_log;
 pub mod session_report;
 pub mod smooth_scroll;

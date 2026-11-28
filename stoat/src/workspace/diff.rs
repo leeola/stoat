@@ -13,7 +13,6 @@
 
 use super::Workspace;
 use crate::{
-    action_handlers::movement::{ChangeDir, ChangeUnit},
     buffer::{BufferId, TextBufferSnapshot},
     buffer_registry::BufferRegistry,
     code_index::build::file_id,
@@ -1369,6 +1368,22 @@ pub struct DiffWant {
     /// The job is the drive's, with the tree pass, the colors, and anchors, so
     /// its map counts as current once it lands.
     pub whole: bool,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub enum ChangeDir {
+    Next,
+    Prev,
+}
+
+/// Which differ's stops a change walk reads.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ChangeUnit {
+    /// The changes the tree pass marked. A refined hunk offers a stop per run,
+    /// and a hunk the tree pass found nothing in offers none.
+    Tree,
+    /// The line pass's hunks, one stop per hunk.
+    Git,
 }
 
 /// What a caller that wanted a buffer's hunks does once they land.

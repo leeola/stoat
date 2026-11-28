@@ -19,8 +19,9 @@ use stoat::{
     test_harness::TestHarness,
     workspace::{
         diff::{
-            diff_sides, repo_hunk_position, resolve_base, scan_changed_ranges, DiffBase, DiffJob,
-            DiffLanding, DiffState, HunkPosition, WorktreeBase, DIFF_SETTLE,
+            diff_sides, repo_hunk_position, resolve_base, scan_changed_ranges, ChangeDir,
+            ChangeUnit, DiffBase, DiffJob, DiffLanding, DiffState, HunkPosition, WorktreeBase,
+            DIFF_SETTLE,
         },
         Workspace,
     },
@@ -263,12 +264,7 @@ fn a_landing_on_a_trailing_removal_has_a_position() {
         .active_workspace_mut()
         .install_test_diff_map(buffer_id, DiffMap::from_hunks([deleted_hunk(3)], None));
 
-    movement::goto_change_impl(
-        &mut h.stoat,
-        movement::ChangeDir::Next,
-        1,
-        movement::ChangeUnit::Tree,
-    );
+    movement::goto_change_impl(&mut h.stoat, ChangeDir::Next, 1, ChangeUnit::Tree);
     assert_eq!(
         repo_hunk_position(h.stoat.active_workspace()),
         Some(HunkPosition {
@@ -970,8 +966,8 @@ fn a_second_want_at_the_same_version_adds_its_landing_and_no_job() {
 
 fn file_hop() -> DiffLanding {
     DiffLanding::FileHop {
-        dir: movement::ChangeDir::Next,
-        unit: movement::ChangeUnit::Tree,
+        dir: ChangeDir::Next,
+        unit: ChangeUnit::Tree,
         origin: None,
         wrapped: false,
         fallback: (0, 0..1),

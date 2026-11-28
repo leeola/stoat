@@ -58,11 +58,7 @@ pub mod workspace_picker;
 
 use self::{review::DiffDials, undercurl::UndercurlBatch};
 use crate::{
-    action_handlers::{
-        marks, movement,
-        search::{self, StatusPrompt},
-        surround, textobject, yank,
-    },
+    action_handlers::{marks, movement, search, surround, textobject, yank},
     apc_emit,
     app::{
         self, modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat, STATUS_ROW_PAD,
@@ -88,6 +84,7 @@ use crate::{
     pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
     rebase::RebasePause,
     run::{Cmd, CmdId, RunId, RunState},
+    search_state::StatusPrompt,
     term_session::{TermId, TermSession},
     toggle::{self, Toggle, ToggleStates},
     workspace::{

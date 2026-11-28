@@ -368,9 +368,11 @@ pub fn spawn_code_search(
 
     let task = match finder.mode {
         SearchMode::Regex => {
-            let regex =
-                super::search::compile_search_regex(query, super::search::smart_case(stoat))
-                    .ok()?;
+            let regex = crate::search_state::compile_search_regex(
+                query,
+                crate::search_state::smart_case(stoat),
+            )
+            .ok()?;
             stoat.executor.spawn_blocking(move || {
                 let overlaid_seen: Mutex<HashSet<PathBuf>> = Mutex::new(HashSet::new());
 

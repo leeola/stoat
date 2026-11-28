@@ -6,7 +6,6 @@ pub mod registry;
 #[cfg(any(test, feature = "test-support"))]
 use crate::diff_map::DiffMap;
 use crate::{
-    action_handlers::search::LastSearch,
     agent_ipc::BridgeOutcome,
     agent_status::AgentStatus,
     alloc_trim,
@@ -38,6 +37,7 @@ use crate::{
     render::{chrome, text, walkthrough::SlideParts},
     review_approval::ApprovedRows,
     run::{Cmd, CmdId, RunId, RunState},
+    search_state::LastSearch,
     ssh::RemoteTarget,
     syntax_parse::{parse_buffer_step, ParseJobOutput},
     term_session::{TermId, TermSession, ViewLocation},

@@ -2,12 +2,12 @@ use stoat::{
     action_handlers::{
         diff_nav::{back, forward},
         movement,
-        movement::{ChangeDir, ChangeUnit},
     },
     app::{focused_editor_mut, Stoat, UpdateEffect},
     cursor_motion, jumplist,
     test_fixture::open_scratch_file,
     test_harness::TestHarness,
+    workspace::diff::{ChangeDir, ChangeUnit},
 };
 use stoat_text::Point;
 

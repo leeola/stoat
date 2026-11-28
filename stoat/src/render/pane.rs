@@ -1,5 +1,4 @@
 use crate::{
-    action_handlers::search::StatusPrompt,
     app::{MessageKind, SPINNER_FRAMES, STATUS_ROW_PAD, TAB_BAR_PAD},
     blame::{self, LineBlame},
     buffer::BufferId,
@@ -34,6 +33,7 @@ use crate::{
         FrameCtx, MinimapChrome, PaneCtx, TypeScale,
     },
     run::{Cmd, CmdId, RunId, RunState},
+    search_state::StatusPrompt,
     term_session::{TermId, TermSession},
     theme::{PanelRole, TypeRole, FULL_CELL_SCALE},
     workspace::{

@@ -1,12 +1,12 @@
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
-    action_handlers::search::{LastSearch, SearchDirection},
     buffer::BufferId,
     diff_changes,
     diff_changes::DiffChangesState,
     display_map::DisplayPoint,
     editor_state::ScrollGlide,
     editor_view,
+    search_state::{LastSearch, SearchDirection},
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
 };

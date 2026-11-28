@@ -1504,12 +1504,11 @@ fn yank_blackhole_register_swallows_content() {
 fn paste_search_register_pastes_last_search_query() {
     let mut h = TestHarness::with_size(40, 10);
     let path = seed(&mut h, "abc\n");
-    h.stoat.active_workspace_mut().last_search =
-        Some(stoat::action_handlers::search::LastSearch::new(
-            "needle".into(),
-            stoat::action_handlers::search::SearchDirection::Forward,
-            true,
-        ));
+    h.stoat.active_workspace_mut().last_search = Some(stoat::search_state::LastSearch::new(
+        "needle".into(),
+        stoat::search_state::SearchDirection::Forward,
+        true,
+    ));
     h.type_keys("escape");
     h.type_keys("\" / p");
     stoat::action_handlers::dispatch(&mut h.stoat, &action::PasteAfter);

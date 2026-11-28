@@ -17,7 +17,6 @@
 //! by design.
 
 use crate::{
-    action_handlers::search::{LastSearch, SearchDirection},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, BufferOp, TextBuffer},
     buffer_registry::{BufferRegistry, BufferRegistrySnapshot},
@@ -30,6 +29,7 @@ use crate::{
     pane::{self, DockId, DockPanel, FocusTarget, PaneId, PaneTree, View},
     rebase::RebaseState,
     review_walk::BlameCheckoutSnap,
+    search_state::{LastSearch, SearchDirection},
     ssh::RemoteTarget,
     workspace::{diff::DiffBase, Tab, Workspace, WorkspaceUid},
 };
