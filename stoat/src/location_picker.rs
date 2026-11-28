@@ -7,7 +7,7 @@
 //! path a single-location goto uses.
 
 use crate::{
-    action_handlers,
+    file_content,
     host::{FsHost, OffsetEncoding},
     lsp::util,
     picker::{PreviewSource, TargetPicker},
@@ -18,7 +18,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
-use stoat_text::{LineEnding, Rope};
+use stoat_text::{LineEnding, Point, Rope};
 
 /// The most entries that one run of tool output opens, so a search that
 /// matches every line of a large tree keeps the picker responsive.
@@ -126,7 +126,7 @@ pub(crate) fn resolve_locations(
             Some(rope) => rope,
             None => {
                 let file = read.entry(path.clone()).or_insert_with(|| {
-                    let text = action_handlers::read_string_via_host(fs, &path).ok()?;
+                    let text = file_content::read_string_via_host(fs, &path).ok()?;
                     Some(Rope::from(LineEnding::normalize(&text).as_ref()))
                 });
                 let Some(rope) = file else {
@@ -139,7 +139,7 @@ pub(crate) fn resolve_locations(
         let row = location.line - 1;
         let position = Position::new(row, location.column - 1);
         let text = match location.text.is_empty() {
-            true => action_handlers::lsp::line_text(rope, row),
+            true => line_text(rope, row),
             false => location.text,
         };
         entries.push(LocationEntry {
@@ -152,6 +152,17 @@ pub(crate) fn resolve_locations(
         });
     }
     entries
+}
+
+/// The trimmed text of `line` (0-based) in `rope`, for display in the
+/// location picker. Returns an empty string when the line is out of
+/// range so a stale position never panics.
+pub(crate) fn line_text(rope: &Rope, line: u32) -> String {
+    let start = rope.point_to_offset(Point::new(line, 0));
+    let end = rope
+        .point_to_offset(Point::new(line + 1, 0))
+        .min(rope.len());
+    rope.slice(start..end).to_string().trim().to_string()
 }
 
 /// The count of ASCII digits at the start of `text`.

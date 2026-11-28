@@ -4033,7 +4033,7 @@ fn pane_status_info(
                 .and_then(TermSession::display_title)
                 .unwrap_or("[term]"),
         ),
-        View::Image { path, .. } => owned(&crate::action_handlers::file::display_name(path)),
+        View::Image { path, .. } => owned(&crate::paths::display_name(path)),
         View::Commits(_) => owned("[commits]"),
         View::DiffChanges(id) => match changes.get(*id).and_then(|state| state.focused_excerpt()) {
             Some(excerpt) => {
@@ -4182,10 +4182,7 @@ fn render_image_pane(
 ) {
     let (width, height) = px;
     let mut lines = vec![Line::styled(
-        format!(
-            "{} - {width}x{height} px",
-            crate::action_handlers::file::display_name(path),
-        ),
+        format!("{} - {width}x{height} px", crate::paths::display_name(path),),
         text_style,
     )];
     if !capable {

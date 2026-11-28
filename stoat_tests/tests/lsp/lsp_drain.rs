@@ -299,7 +299,7 @@ fn incoming_apply_edit_mutates_buffer_and_replies_applied() {
         .buffers
         .open(&path, "abcde\n");
 
-    let uri = stoat::action_handlers::lsp::path_to_uri(&path).expect("uri");
+    let uri = stoat::lsp::util::path_to_uri(&path).expect("uri");
     let edit = WorkspaceEdit {
         changes: None,
         document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {

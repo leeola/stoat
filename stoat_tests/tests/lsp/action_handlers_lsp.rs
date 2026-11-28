@@ -273,7 +273,7 @@ fn drive_background_applies_pushed_diagnostics() {
     let mut h = TestHarness::with_size(80, 24);
     let root = seed(&mut h, &[("main.rs", "abc\ndef\n")]);
     let path = root.join("main.rs");
-    let uri = stoat::action_handlers::lsp::path_to_uri(&path).expect("file uri");
+    let uri = stoat::lsp::util::path_to_uri(&path).expect("file uri");
     h.fake_lsp()
         .push_notification(LspNotification::Diagnostics {
             uri,

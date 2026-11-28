@@ -352,7 +352,7 @@ fn queue_commit(stoat: &mut Stoat, draft: CommitDraft) {
 /// A refused commit writes the cleaned message back above git's template, so
 /// the file that opens again holds it.
 fn commit_draft(fs: &dyn FsHost, repo: &dyn GitRepo, draft: &CommitDraft) -> Committed {
-    let text = match super::read_string_via_host(fs, &draft.path) {
+    let text = match crate::file_content::read_string_via_host(fs, &draft.path) {
         Ok(text) => text,
         Err(err) => return Committed::Unread(err.to_string()),
     };

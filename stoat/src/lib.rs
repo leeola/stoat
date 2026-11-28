@@ -32,6 +32,7 @@ pub mod diff_warm;
 pub mod dump;
 pub mod editor_state;
 pub(crate) mod emoji_expand;
+pub mod file_content;
 pub mod file_finder;
 pub mod image_emit;
 mod reload_landing;

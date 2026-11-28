@@ -9,8 +9,14 @@
 //! collects the reply, both of them background work the user never asks for.
 
 use crate::{
-    action_handlers, app::Stoat, buffer::BufferId, display_map::FoldingRanges,
-    editor_state::EditorState, lsp, lsp::hosts, multi_buffer::MultiBufferSnapshot,
+    action_handlers,
+    app::Stoat,
+    buffer::BufferId,
+    display_map::FoldingRanges,
+    editor_state::EditorState,
+    lsp,
+    lsp::{hosts, util},
+    multi_buffer::MultiBufferSnapshot,
 };
 use lsp_types::{FoldingRange, FoldingRangeParams, TextDocumentIdentifier};
 use std::{path::Path, time::Duration};
@@ -91,7 +97,7 @@ fn build_folding_range_request(
         .buffers
         .path_for(buffer_id)
         .map(Path::to_path_buf)?;
-    let uri = action_handlers::lsp::path_to_uri(&path)?;
+    let uri = util::path_to_uri(&path)?;
     let params = FoldingRangeParams {
         text_document: TextDocumentIdentifier { uri },
         work_done_progress_params: Default::default(),

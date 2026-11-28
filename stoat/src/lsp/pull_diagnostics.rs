@@ -13,9 +13,7 @@
 //! No key reaches this. A trigger fires from the post-event fan-out, and a pump
 //! collects the replies, both of them background work the user never asks for.
 
-use crate::{
-    action_handlers, app::Stoat, buffer::BufferId, host::LanguageServerFeature, lsp::util,
-};
+use crate::{app::Stoat, buffer::BufferId, host::LanguageServerFeature, lsp::util};
 use lsp_types::{
     Diagnostic, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
     TextDocumentIdentifier, Uri,
@@ -127,7 +125,7 @@ fn build_pull_plan(stoat: &Stoat, id: BufferId) -> Option<PullPlan> {
         return None;
     }
     let path = workspace.buffers.path_for(id)?.to_path_buf();
-    let uri = action_handlers::lsp::path_to_uri(&path)?;
+    let uri = util::path_to_uri(&path)?;
     Some(PullPlan {
         id,
         version,

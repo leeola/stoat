@@ -178,7 +178,7 @@ pub(crate) fn request_signature_help(stoat: &mut Stoat) {
         };
         (path, focused_rope, anchor_offset)
     };
-    let Some(source_uri) = action_handlers::lsp::path_to_uri(&source_path) else {
+    let Some(source_uri) = util::path_to_uri(&source_path) else {
         return;
     };
 

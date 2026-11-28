@@ -985,7 +985,7 @@ fn resolve_disk_seeds(state: &mut WorkspaceStateV1, fs: &dyn FsHost) {
             // calls then leaves an mtime older than the text. The next save then
             // finds the file changed on disk and does not write over it.
             let modified = fs.metadata(path).ok().flatten().map(|meta| meta.modified);
-            let raw = crate::action_handlers::read_text_via_host(fs, path).ok()?;
+            let raw = crate::file_content::read_text_via_host(fs, path).ok()?;
             Some((raw, modified))
         });
 
@@ -1658,7 +1658,7 @@ mod tests {
         fake.insert_file(&path, "alpha\nbeta\n");
         let (id, state_path) = save_by_reference(&fake, &exec, &path, 0);
         let mut state: WorkspaceStateV1 = {
-            let body = crate::action_handlers::read_string_via_host(&fake, &state_path)
+            let body = crate::file_content::read_string_via_host(&fake, &state_path)
                 .expect("the state reads");
             ron::from_str(&body).expect("the state parses")
         };
@@ -1815,7 +1815,7 @@ mod tests {
         path: &Path,
         scroll_row: u32,
     ) -> (BufferId, PathBuf) {
-        let raw = crate::action_handlers::read_string_via_host(fake, path).expect("the file reads");
+        let raw = crate::file_content::read_string_via_host(fake, path).expect("the file reads");
         let text = LineEnding::normalize(&raw).into_owned();
 
         let ws_dir = PathBuf::from("/by-reference");
@@ -1888,7 +1888,7 @@ mod tests {
     fn saved_body(ws: &Workspace, fake: &FakeFs) -> String {
         let state_path = notes_state_path();
         ws.save_state(&state_path, fake).expect("the state saves");
-        crate::action_handlers::read_string_via_host(fake, &state_path).expect("the state reads")
+        crate::file_content::read_string_via_host(fake, &state_path).expect("the state reads")
     }
 
     /// A state file holds each buffer's history and undo tree on one line, so a

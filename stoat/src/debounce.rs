@@ -16,6 +16,7 @@ use crate::{
     app::Stoat,
     auto_reload,
     host::{FsEventKind, FsMetadata, GitRepo},
+    lsp::util,
 };
 use lsp_types::{DidChangeWatchedFilesParams, FileChangeType, FileEvent};
 use std::{
@@ -698,7 +699,7 @@ fn note_watched_file_change(
     if watching.peek().is_none() {
         return;
     }
-    let Some(uri) = action_handlers::lsp::path_to_uri(path) else {
+    let Some(uri) = util::path_to_uri(path) else {
         return;
     };
     for server in watching {
@@ -761,7 +762,7 @@ pub(crate) fn drain_watched_file_walks(stoat: &mut Stoat) -> bool {
 fn deletions(paths: &[PathBuf]) -> Vec<FileEvent> {
     paths
         .iter()
-        .filter_map(|path| action_handlers::lsp::path_to_uri(path))
+        .filter_map(|path| util::path_to_uri(path))
         .map(|uri| FileEvent {
             uri,
             typ: FileChangeType::DELETED,

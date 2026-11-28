@@ -4,7 +4,7 @@ use crate::{
     buffer::BufferId,
     buffer_registry::{OpenOrigin, ReadOnly},
     host::LanguageServerFeature,
-    lsp::sync,
+    lsp::{sync, util},
     workspace::{diff, WorkspaceId},
 };
 use lsp_types::{
@@ -293,7 +293,7 @@ fn refuse_pathless(stoat: &mut Stoat, buffer_id: BufferId) -> SaveFlow {
 /// The status a refused save of `buffer_id`, read-only as `kind`, sets, which
 /// says why its text does not write back to `path`.
 fn read_only_message(stoat: &Stoat, buffer_id: BufferId, kind: ReadOnly, path: &Path) -> String {
-    let name = display_name(path);
+    let name = crate::paths::display_name(path);
     match kind {
         ReadOnly::Permission => "Path is read only".to_string(),
         ReadOnly::Compressed => format!("{name} is read only: decompressed from gzip in memory"),
@@ -385,7 +385,7 @@ fn arm_format_on_save(
     path: PathBuf,
     force: bool,
 ) {
-    let Some(uri) = super::lsp::path_to_uri(&path) else {
+    let Some(uri) = util::path_to_uri(&path) else {
         write_buffer_to_disk(stoat, buffer_id, &path, force);
         return;
     };
@@ -647,7 +647,7 @@ fn notify_did_save(stoat: &Stoat, buffer_id: BufferId, path: &Path, text: &Rope)
     if stoat.active_workspace != stoat.lsp_workspace {
         return;
     }
-    let Some(uri) = super::lsp::path_to_uri(path) else {
+    let Some(uri) = util::path_to_uri(path) else {
         return;
     };
     for lsp in crate::lsp::hosts::hosts_for_buffer(stoat, buffer_id) {
@@ -954,18 +954,6 @@ pub(crate) fn font_size_step(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
 
     apc_emit::emit_font_step(stoat, delta);
     UpdateEffect::None
-}
-
-/// How a path is named in a status message.
-///
-/// The bare file name, since the status row is one line shared with everything
-/// else and the directory is rarely what distinguishes the file the user just
-/// acted on. A path with no file name component falls back to all of it.
-pub(crate) fn display_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// True when the file at `path` has an on-disk mtime newer than the baseline

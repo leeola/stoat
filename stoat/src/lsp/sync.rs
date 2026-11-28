@@ -254,7 +254,7 @@ fn capture_dispatch_target(stoat: &Stoat, id: BufferId) -> Option<(Uri, TextBuff
     }
 
     let path = workspace.buffers.path_for(id)?.to_path_buf();
-    let uri = crate::action_handlers::lsp::path_to_uri(&path)?;
+    let uri = util::path_to_uri(&path)?;
     Some((uri, guard.snapshot.clone()))
 }
 

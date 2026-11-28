@@ -1108,7 +1108,7 @@ fn build_lsp_params(
     context: Option<LspCompletionContext>,
 ) -> Option<CompletionParams> {
     let path = source_path?;
-    let uri = crate::action_handlers::lsp::path_to_uri(path)?;
+    let uri = util::path_to_uri(path)?;
     let position = util::byte_offset_to_lsp_pos(rope, cursor_offset, encoding);
     Some(CompletionParams {
         text_document_position: TextDocumentPositionParams {

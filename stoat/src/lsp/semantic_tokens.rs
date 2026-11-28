@@ -365,7 +365,7 @@ fn build_semantic_tokens_request(
         .buffers
         .path_for(buffer_id)
         .map(Path::to_path_buf)?;
-    let uri = action_handlers::lsp::path_to_uri(&path)?;
+    let uri = util::path_to_uri(&path)?;
     let params = SemanticTokensParams {
         work_done_progress_params: Default::default(),
         partial_result_params: Default::default(),

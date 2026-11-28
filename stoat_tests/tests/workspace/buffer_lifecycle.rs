@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use stoat::{
-    action_handlers::{commits, dispatch, focused_editor_mut, OpenContent},
+    action_handlers::{commits, dispatch, focused_editor_mut},
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_lifecycle::{
@@ -9,6 +9,7 @@ use stoat::{
     },
     buffer_registry::{OpenOrigin, ReadOnly},
     diff_changes::DiffChangesState,
+    file_content::OpenContent,
     host::FsHost,
     pane::View,
     test_harness,

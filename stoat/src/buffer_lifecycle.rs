@@ -11,9 +11,8 @@
 
 use crate::{
     action_handlers::{
-        dispose_view, file::display_name, focused_editor_mut, gc_editor_if_unreferenced, jump,
-        read_open_content, restore_covered_terminal, search::SearchText, EditorDisposal,
-        OpenContent,
+        dispose_view, focused_editor_mut, gc_editor_if_unreferenced, jump,
+        restore_covered_terminal, search::SearchText, EditorDisposal,
     },
     app::{self, Stoat, UpdateEffect},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
@@ -21,8 +20,10 @@ use crate::{
     buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
     diff_changes::{self, DiffChangesId},
     editor_state::{EditorId, EditorState},
+    file_content::{read_open_content, OpenContent},
     host::FsMetadata,
     pane::{FocusTarget, PaneId, View},
+    paths::display_name,
     workspace::{diff::DiffLanding, BridgeWaiter, Workspace, WorkspaceId},
 };
 use lsp_types::{DidCloseTextDocumentParams, TextDocumentIdentifier};
@@ -1297,7 +1298,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     stoat.last_pull_diagnostic_key.remove(&buffer_id);
 
     if let Some(path) = path
-        && let Some(uri) = crate::action_handlers::lsp::path_to_uri(&path)
+        && let Some(uri) = crate::lsp::util::path_to_uri(&path)
     {
         let params = DidCloseTextDocumentParams {
             text_document: TextDocumentIdentifier { uri },

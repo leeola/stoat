@@ -784,7 +784,7 @@ pub fn answer_agent_query(
                 let _ = reply.send(json!({ "error": "not open" }));
                 return;
             };
-            let Some(uri) = crate::action_handlers::lsp::path_to_uri(&path) else {
+            let Some(uri) = crate::lsp::util::path_to_uri(&path) else {
                 let _ = reply.send(json!({ "error": "invalid path" }));
                 return;
             };

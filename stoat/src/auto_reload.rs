@@ -19,8 +19,8 @@
 
 use crate::{
     action_handlers::{
-        file::{display_name, open_file},
-        focused_editor_mut, jump, movement, read_text_via_host, review,
+        file::open_file,
+        focused_editor_mut, jump, movement, review,
         view::{self, ensure_cursor_in_view},
     },
     app::{Stoat, UpdateEffect},
@@ -31,9 +31,11 @@ use crate::{
     diff_changes::{self, DiffChangesId, Landing},
     display_map::DisplayPoint,
     editor_state::{EditorId, EditorState, ViewHold},
+    file_content::read_text_via_host,
     keymap_state,
     lsp::sync,
     pane::{FocusTarget, PaneId, View},
+    paths::display_name,
     reload_landing,
     workspace::WorkspaceId,
 };

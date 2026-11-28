@@ -1,11 +1,10 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::{path::Path, sync::Arc, time::Duration};
 use stoat::{
-    action_handlers::{
-        dispatch, focused_editor_mut, read_open_content, read_text_via_host, workspace, OpenContent,
-    },
+    action_handlers::{dispatch, focused_editor_mut, workspace},
     app::{Stoat, UpdateEffect},
     buffer::OPS_COMPACT_THRESHOLD,
+    file_content::{read_open_content, read_text_via_host, OpenContent},
     host::FsHost,
     multi_buffer::MultiBuffer,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},

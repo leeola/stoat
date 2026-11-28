@@ -115,6 +115,18 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     Xdg::new().ok().map(|x| x.home_dir().to_path_buf())
 }
 
+/// How a path is named in a status message.
+///
+/// The bare file name, since the status row is one line shared with everything
+/// else and the directory is rarely what distinguishes the file the user just
+/// acted on. A path with no file name component falls back to all of it.
+pub(crate) fn display_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

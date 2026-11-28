@@ -21,6 +21,7 @@ use percent_encoding::{percent_decode_str, percent_encode, AsciiSet, CONTROLS};
 use std::{
     ops::Range as ByteRange,
     path::{Path, PathBuf},
+    str::FromStr,
 };
 use stoat_text::{Bias, Point, PointUtf16, Rope};
 
@@ -64,6 +65,15 @@ const MAX_STEPPED_ROWS: u32 = 20;
 /// server at all.
 pub(crate) fn percent_encode_path(path: &str) -> String {
     percent_encode(path.as_bytes(), URI_PATH_ILLEGAL).to_string()
+}
+
+/// Convert an absolute filesystem path to an `lsp_types::Uri`. Returns
+/// `None` for paths that cannot be encoded as a `file://` URI (e.g.
+/// non-UTF-8 paths). Mirrors the production behaviour Helix uses
+/// internally; LSP servers expect `file:` URIs for local files.
+pub fn path_to_uri(path: &Path) -> Option<Uri> {
+    let encoded = percent_encode_path(path.to_str()?);
+    Uri::from_str(&format!("file://{encoded}")).ok()
 }
 
 /// The filesystem path `uri`'s path component names, undoing
@@ -334,8 +344,7 @@ mod tests {
     /// The path a URI built from `path` reads back as, which is the whole round
     /// trip a buffer's identity depends on.
     fn round_trip(path: &str) -> PathBuf {
-        let uri = crate::action_handlers::lsp::path_to_uri(Path::new(path))
-            .expect("path makes a valid uri");
+        let uri = path_to_uri(Path::new(path)).expect("path makes a valid uri");
         percent_decode_path(&uri)
     }
 
@@ -358,8 +367,7 @@ mod tests {
         // Every one of these is a pchar, so the uri stoat sends for them is
         // unchanged and a server matching what it sent still recognizes it.
         let path = "/ws/a:b@c!d$e&f'g(h)i*j+k,l;m=n-o.p_q~r.rs";
-        let uri = crate::action_handlers::lsp::path_to_uri(Path::new(path))
-            .expect("path makes a valid uri");
+        let uri = path_to_uri(Path::new(path)).expect("path makes a valid uri");
         assert_eq!(uri.as_str(), format!("file://{path}"));
     }
 

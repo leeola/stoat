@@ -1,8 +1,8 @@
 use crate::{
-    action_handlers::GZIP_MAGIC,
     alloc_trim,
     buffer::BufferId,
     editor_state::{EditorId, EditorState, ScrollGlide},
+    file_content::GZIP_MAGIC,
     fuzzy,
     host::FsHost,
     input_view::InputView,

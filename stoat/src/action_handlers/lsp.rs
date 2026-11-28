@@ -17,8 +17,8 @@ use crate::{
     editor_state::{EditorState, ScrollGlide},
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},
     input_view::{InputView, SubmitTarget},
-    location_picker::{location_haystack, LocationEntry, LocationPicker},
-    lsp::stamp::DocumentStamp,
+    location_picker::{line_text, location_haystack, LocationEntry, LocationPicker},
+    lsp::{stamp::DocumentStamp, util::path_to_uri},
     render::editor,
     symbol_finder::{SymbolFinder, SymbolFinderEntry, SymbolFinderScope, SymbolTarget},
 };
@@ -38,13 +38,12 @@ use std::{
     ops,
     path::{Path, PathBuf},
     pin::Pin,
-    str::FromStr,
     sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
 use stoat_scheduler::Task;
-use stoat_text::{Anchor, Bias, LineEnding, Point, Rope, SelectionGoal};
+use stoat_text::{Anchor, Bias, LineEnding, Rope, SelectionGoal};
 use tracing::field;
 
 /// Which diagnostic [`goto_diagnostic`] goes to.
@@ -532,7 +531,7 @@ fn resolve_goto_targets(
         } else if let Some(rope) = open.get(&path) {
             rope
         } else {
-            match super::read_string_via_host(fs, &path) {
+            match crate::file_content::read_string_via_host(fs, &path) {
                 Ok(text) => file_rope = Rope::from(LineEnding::normalize(&text).as_ref()),
                 Err(err) => {
                     tracing::warn!(
@@ -596,17 +595,6 @@ fn goto_candidates(response: GotoDefinitionResponse) -> Vec<(Uri, Position, Opti
             })
             .collect(),
     }
-}
-
-/// The trimmed text of `line` (0-based) in `rope`, for display in the
-/// location picker. Returns an empty string when the line is out of
-/// range so a stale position never panics.
-pub(crate) fn line_text(rope: &Rope, line: u32) -> String {
-    let start = rope.point_to_offset(Point::new(line, 0));
-    let end = rope
-        .point_to_offset(Point::new(line + 1, 0))
-        .min(rope.len());
-    rope.slice(start..end).to_string().trim().to_string()
 }
 
 /// Debounce before requesting inlay hints, so a burst of edits or scrolls
@@ -2515,15 +2503,6 @@ pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<o
             editor.pending_center = Some(scrolloff);
         },
     }
-}
-
-/// Convert an absolute filesystem path to an `lsp_types::Uri`. Returns
-/// `None` for paths that cannot be encoded as a `file://` URI (e.g.
-/// non-UTF-8 paths). Mirrors the production behaviour Helix uses
-/// internally; LSP servers expect `file:` URIs for local files.
-pub fn path_to_uri(path: &Path) -> Option<Uri> {
-    let encoded = crate::lsp::util::percent_encode_path(path.to_str()?);
-    Uri::from_str(&format!("file://{encoded}")).ok()
 }
 
 #[cfg(test)]

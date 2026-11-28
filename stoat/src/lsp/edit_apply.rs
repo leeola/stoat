@@ -22,7 +22,7 @@
 //! the buffer remains addressable by its new path.
 
 use crate::{
-    action_handlers::OpenContent, app::Stoat, buffer::BufferId, buffer_registry::ReadOnly,
+    app::Stoat, buffer::BufferId, buffer_registry::ReadOnly, file_content::OpenContent,
     lsp::util::lsp_range_to_byte_range,
 };
 use lsp_types::{
@@ -342,7 +342,7 @@ fn ensure_open(stoat: &mut Stoat, path: &Path) -> Result<BufferId, WorkspaceEdit
         return Ok(id);
     }
     let content =
-        crate::action_handlers::read_open_content(&*stoat.fs_host, path).with_context(|_| {
+        crate::file_content::read_open_content(&*stoat.fs_host, path).with_context(|_| {
             PathReadFailedSnafu {
                 path: path.to_path_buf(),
             }

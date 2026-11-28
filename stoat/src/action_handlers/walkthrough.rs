@@ -1,12 +1,13 @@
 use crate::{
     action_handlers::{
-        self, read_string_via_host,
+        self,
         review_walk::{WalkEntry, WalkLandingKind},
     },
     app::{Stoat, UpdateEffect},
     buffer_registry::OpenOrigin,
     code_index::{build, nav},
     editor_state::EditorState,
+    file_content::read_string_via_host,
     host::CommitInfo,
     render::{
         hover::{HoverFrame, HoverPopup},

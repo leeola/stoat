@@ -541,7 +541,7 @@ fn a_format_answer_polled_before_it_lands_asks_for_the_pass_that_writes() {
     let outcome = stoat::action_handlers::file::FormatOnSaveOutcome {
         workspace,
         buffer_id,
-        uri: stoat::action_handlers::lsp::path_to_uri(&path).expect("a file uri"),
+        uri: stoat::lsp::util::path_to_uri(&path).expect("a file uri"),
         path,
         edits: None,
         version: stoat::action_handlers::file::buffer_version(&h.stoat, buffer_id)

@@ -141,7 +141,7 @@ fn build_document_highlight_request(
         .buffers
         .path_for(buffer_id)
         .map(Path::to_path_buf)?;
-    let uri = action_handlers::lsp::path_to_uri(&path)?;
+    let uri = util::path_to_uri(&path)?;
     let position = util::byte_offset_to_lsp_pos(&rope, offset, encoding);
     let params = DocumentHighlightParams {
         text_document_position_params: TextDocumentPositionParams {

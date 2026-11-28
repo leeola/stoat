@@ -12,12 +12,11 @@
 //! to say, lands in the status bar rather than only the log.
 
 use crate::{
-    action_handlers,
     app::{PendingSpawn, SpawnScope, Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_registry::BufferRegistry,
     host::{LocalLsp, LspHost, LspTranscript},
-    lsp::{hosts, servers::ServerSource},
+    lsp::{hosts, servers::ServerSource, util},
     workspace::WorkspaceId,
 };
 use lsp_types::{
@@ -76,7 +75,7 @@ pub(crate) fn notify_buffer_opened(
     if !stoat.lsp_opened.insert(buffer_id) {
         return;
     }
-    let Some(uri) = action_handlers::lsp::path_to_uri(path) else {
+    let Some(uri) = util::path_to_uri(path) else {
         return;
     };
     let language_id = lsp_language_name(&stoat.workspaces[workspace].buffers, buffer_id)
@@ -122,7 +121,7 @@ pub(crate) fn open_on_host(
     buffer_id: BufferId,
     path: &Path,
 ) -> bool {
-    let Some(uri) = action_handlers::lsp::path_to_uri(path) else {
+    let Some(uri) = util::path_to_uri(path) else {
         return false;
     };
     let Some(&version) = stoat.lsp_doc_versions.get(&buffer_id) else {
@@ -188,11 +187,7 @@ pub(crate) fn release_documents(stoat: &mut Stoat) {
     let opened: Vec<BufferId> = stoat.lsp_opened.drain().collect();
     if let Some(ws) = stoat.workspaces.get(stoat.lsp_workspace) {
         for id in opened {
-            let Some(uri) = ws
-                .buffers
-                .path_for(id)
-                .and_then(action_handlers::lsp::path_to_uri)
-            else {
+            let Some(uri) = ws.buffers.path_for(id).and_then(util::path_to_uri) else {
                 continue;
             };
             let language = lsp_language_name(&ws.buffers, id).unwrap_or_default();
@@ -349,7 +344,7 @@ fn spawn_server(stoat: &mut Stoat, server: crate::lsp::servers::ResolvedServer, 
 fn spawn_command_server(stoat: &mut Stoat, command: String, argv: Vec<String>, scope: SpawnScope) {
     let git_root = stoat.active_workspace().git_root.clone();
     let env = stoat.active_workspace().env.diff.clone();
-    let root_uri = action_handlers::lsp::path_to_uri(&git_root);
+    let root_uri = util::path_to_uri(&git_root);
     let slot = stoat.pending_lsp_host.clone();
     let wake = stoat.redraw_notify.clone();
     let transcript = if stoat.settings.text_proto_log == Some(true) {
