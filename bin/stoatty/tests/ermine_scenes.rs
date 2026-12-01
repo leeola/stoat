@@ -744,9 +744,11 @@ fn the_changes_view_pins_the_file_header_over_its_scrolling_stack() {
 /// The changes view folds the unchanged lines between two hunks into a fold
 /// row under the boards' hatch, and the divide's hairline runs through it.
 ///
-/// The diff-kinds stack lists hunks.txt fourth, after the two deleted files,
-/// which fold to their headers. Its fold row is row 14, under the row of its
-/// line 6 on the base surface. The fold hides seven
+/// The view opens on hunks.txt's line 1, which the editor held on its first
+/// row. The pinned File Header covers that row, so the stack shows hunks.txt's
+/// header in place on row 2 and line 1 under it on row 3, past the files the
+/// stack lists above it. Its fold row is row 9, under the row of its line 6 on
+/// the base surface. The fold hides seven
 /// lines, so the row carries one Fold Button, whose box covers most of columns
 /// 1 and 2. The count and the range end against the divide, so the count's
 /// muted text shows in the cells from column 61 to column 74. The divide takes
@@ -763,28 +765,28 @@ fn the_changes_view_folds_unchanged_lines_into_a_hatched_row() {
     expect_region(
         &shot,
         &mut home,
-        cell_rect(2, 13, 30, 1),
+        cell_rect(2, 8, 30, 1),
         BASE,
         "changes_row_above_fold",
     );
     expect_region(
         &shot,
         &mut home,
-        cell_rect(1, 14, 2, 1),
+        cell_rect(1, 9, 2, 1),
         FOLD_BUTTON,
         "changes_fold_button",
     );
     for (rect, what) in [
-        (cell_rect(4, 14, 57, 1), "changes_fold_row"),
-        (cell_rect(77, 14, 72, 1), "changes_fold_row_right"),
+        (cell_rect(4, 9, 57, 1), "changes_fold_row"),
+        (cell_rect(77, 9, 72, 1), "changes_fold_row_right"),
     ] {
         expect_hatch(&shot, &mut home, rect, (BASE, HATCH), what);
     }
 
-    let (_, y, _, height) = cell_rect(0, 14, 1, 1);
-    let count = pixels_of(&shot, cell_rect(61, 14, 14, 1), MUTED);
+    let (_, y, _, height) = cell_rect(0, 9, 1, 1);
+    let count = pixels_of(&shot, cell_rect(61, 9, 14, 1), MUTED);
     let divide = {
-        let (cell_x, _, cell_width, _) = cell_rect(75, 14, 1, 1);
+        let (cell_x, _, cell_width, _) = cell_rect(75, 9, 1, 1);
         bar_columns(&shot, (y, height), HAIRLINE)
             .into_iter()
             .filter(|column| (cell_x..cell_x + cell_width).contains(column))

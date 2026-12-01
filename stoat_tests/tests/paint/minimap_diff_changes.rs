@@ -814,6 +814,111 @@ fn the_first_frame_fills_the_strip_and_places_its_thumb() {
     );
 }
 
+/// A landing near the stack's top pads the stack above its first excerpt,
+/// and the strip holds the excerpt's rows alone. The first frame fills the
+/// strip from the excerpt's header bar, and the thumb starts on that line,
+/// over the excerpt rows the view shows under the pad.
+#[test]
+fn the_strip_holds_no_line_for_a_lead_pad() {
+    let (mut h, mut rx) = lead_padded_stack(1);
+    let frames = strip_frames(&frame(&mut h, &mut rx));
+    let (lead, content, rows) = {
+        let state = h
+            .stoat
+            .active_workspace()
+            .focused_diff_changes()
+            .expect("a focused changes view");
+        (state.lead_rows, state.content_rows(), state.viewport_rows)
+    };
+    let (pane, _) = focused_strip(&h);
+    assert_eq!(
+        (lead > 0, frames),
+        (
+            true,
+            (
+                vec![(strip_id(&h), 0, 0, wire_lines(&mut h, content))],
+                vec![(pane, 0, (rows - lead) as u32 * 256)],
+            ),
+        ),
+    );
+}
+
+/// A strip of bands folds the excerpts' rows alone, so its first band holds
+/// the first excerpt's header past the lead pad rows and draws the header
+/// bar.
+#[test]
+fn a_banded_strip_starts_at_the_header_past_a_lead_pad() {
+    let (mut h, mut rx) = lead_padded_stack(16);
+    let (splices, _) = strip_frames(&frame(&mut h, &mut rx));
+    let lead = h
+        .stoat
+        .active_workspace()
+        .focused_diff_changes()
+        .map(|state| state.lead_rows);
+    let per_row = h.stoat.diff_changes_strips[&h.stoat.active_workspace]
+        .density
+        .lines_per_row;
+    let first = splices.first().map(|splice| splice.3[0].clone());
+    let bar = convert_minimap_runs(header_bar(&h.stoat.minimap_class_table));
+    assert_eq!(
+        (lead.is_some_and(|lead| lead > 0), per_row > 1, first),
+        (true, true, Some(bar)),
+    );
+}
+
+/// A press on the strip lands on the excerpt row its line shows, past the
+/// lead pad rows that hold no line. Cell 0's middle is line 3, the
+/// excerpt's fourth row.
+#[test]
+fn a_press_past_a_lead_pad_lands_on_its_excerpt_row() {
+    let (mut h, mut rx) = lead_padded_stack(1);
+    frame(&mut h, &mut rx);
+    let (_, strip) = focused_strip(&h);
+    h.stoat.update(mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        strip.x + 1,
+        strip.y,
+    ));
+
+    let Workspace {
+        diff_changes_views,
+        editors,
+        ..
+    } = h.stoat.active_workspace_mut();
+    let state = diff_changes_views
+        .values_mut()
+        .next()
+        .expect("a changes view");
+    let lead = state.lead_rows;
+    assert_eq!(
+        (lead > 0, diff_changes::cursor_stack_row(state, editors)),
+        (true, Some(lead + 3)),
+    );
+}
+
+/// A changes view with the per-pane strip over `count` copies of a 60-line
+/// file changed at line 41, landed from line 41 of the first copy at the foot
+/// of a 24-row window. The stack holds fewer rows above that line than the
+/// editor did, so it pads its top to keep the line's screen row.
+fn lead_padded_stack(count: usize) -> (TestHarness, UnboundedReceiver<Vec<u8>>) {
+    let (mut h, rx) = strip_terminal();
+    h.resize(120, 24);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    let base: String = (1..=60).map(|n| format!("{n}\n")).collect();
+    let working = base.replace("\n41\n", "\nFORTY-ONE\n");
+    let names: Vec<String> = (0..count).map(|k| format!("f{k:02}.txt")).collect();
+    let files: Vec<(&str, &str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), base.as_str(), working.as_str()))
+        .collect();
+    h.stage_review_scenario("/repo", &files);
+    h.open_file(Path::new("/repo/f00.txt"));
+    h.type_keys("4 1 G");
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+    h.settle();
+    (h, rx)
+}
+
 /// A scroll moves the thumb alone, and a dial step sends neither lines nor
 /// a thumb.
 #[test]

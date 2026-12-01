@@ -109,9 +109,19 @@ pub struct DiffChangesState {
     pub focused: usize,
     /// The first stack row on screen.
     ///
-    /// A stack row is a header row or a display row of an excerpt, in the
-    /// order [`layout_stack`] lays them out.
+    /// A stack row is a pad row, a header row, or a display row of an
+    /// excerpt, in the order [`layout_stack`] lays them out.
     pub scroll: usize,
+    /// Blank stack rows above the first excerpt, which a hold adds so a row
+    /// near the stack's top can sit on its held screen row.
+    ///
+    /// They leave once the view shows none of them, per [`trim_pads`].
+    pub lead_rows: usize,
+    /// Blank stack rows under the last excerpt, which a hold adds so a row
+    /// near the stack's end can sit on its held screen row.
+    ///
+    /// They leave once the view shows none of them, per [`trim_pads`].
+    pub tail_rows: usize,
     /// The stack's row count as of the last [`layout_stack`].
     pub rows: usize,
     /// The workspace stamp the excerpts were listed at, or `None` before the
@@ -215,17 +225,25 @@ pub struct CursorScope {
 pub struct StackHold {
     pub(crate) seat: StackSeat,
     pub(crate) screen_row: usize,
+    /// Whether the hold pads the stack's ends so its seat sits on
+    /// [`Self::screen_row`] exactly, rather than stopping at the stack's first
+    /// and last pages.
+    ///
+    /// A landing pads, so the line keeps the row it held in the editor. A
+    /// reload does not, since its seat already sat on a row the stack showed.
+    pub(crate) pads: bool,
     /// The scroll the last paint left, `None` before the first one.
     pub rested: Option<usize>,
 }
 
 impl StackHold {
     /// A hold that keeps the focused excerpt's cursor on view row
-    /// `screen_row`.
+    /// `screen_row`, padding the stack's ends as that row needs.
     pub fn on_cursor(screen_row: usize) -> Self {
         Self {
             seat: StackSeat::Cursor,
             screen_row,
+            pads: true,
             rested: None,
         }
     }
@@ -830,6 +848,15 @@ impl DiffChangesState {
         self.excerpts.get(self.focused)
     }
 
+    /// The stack rows that hold the excerpts, between the lead and the tail
+    /// pad rows, as of the last [`layout_stack`].
+    ///
+    /// The minimap strip holds these rows alone, so a strip row counts from
+    /// the first excerpt's header.
+    pub fn content_rows(&self) -> Range<usize> {
+        self.lead_rows..self.rows.saturating_sub(self.tail_rows)
+    }
+
     /// The lines the stack's hunks add and remove, as `(added, removed)`.
     ///
     /// Each count is the sum of [`ExcerptStats`] over the excerpts, so the
@@ -909,6 +936,8 @@ impl Default for DiffChangesState {
             excerpts: Vec::new(),
             focused: 0,
             scroll: 0,
+            lead_rows: 0,
+            tail_rows: 0,
             rows: 0,
             synced: None,
             listed_focus: None,
@@ -1059,15 +1088,19 @@ pub fn toggle_file(
 /// [`Excerpt::top`] records its header's row. An excerpt that waits on its
 /// diff map takes its header row alone, so the stack never shows a whole
 /// unfolded file.
+///
+/// The stack opens with [`DiffChangesState::lead_rows`] blank rows and closes
+/// with [`DiffChangesState::tail_rows`], which belong to no excerpt.
 pub fn layout_stack(
     state: &mut DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
 ) -> usize {
-    let mut row = 0;
+    let mut row = state.lead_rows;
     for excerpt in &mut state.excerpts {
         excerpt.top = row;
         row += header_rows(excerpt) + excerpt_rows(excerpt, editors);
     }
+    row += state.tail_rows;
     state.rows = row;
     row
 }
@@ -1135,7 +1168,7 @@ pub fn pinned_header(
     let end = state
         .excerpts
         .get(index + 1)
-        .map_or(state.rows, |next| next.top);
+        .map_or(state.content_rows().end, |next| next.top);
     if top >= scroll || scroll + 1 >= end {
         return PinnedHeader::default();
     }
@@ -1563,6 +1596,7 @@ fn stack_seat(
     let hold = |seat, row: usize| StackHold {
         seat,
         screen_row: row - state.scroll,
+        pads: false,
         rested: None,
     };
     if let Some(row) = cursor_stack_row(state, editors).filter(|row| view.contains(row)) {
@@ -1591,18 +1625,19 @@ fn stack_seat(
 }
 
 /// Scroll `state` so the text its hold keeps sits on its screen row, as of the
-/// last [`layout_stack`] of `total` rows.
+/// last [`layout_stack`].
 ///
 /// A pending landing drops the hold, since it is a deliberate move. So do a
 /// scroll that another writer moved since the last paint and a seat whose text
-/// left the stack. The scroll stops at the last page, and a hold on the cursor
-/// keeps it clear of the pinned rows, per [`DiffChangesState::uncover_row`].
-/// The move marks the stack's pool for a swap and records the cursor as
-/// followed, so the paint scrolls to it no further.
+/// left the stack. A hold that pads sizes the stack's lead and tail rows so
+/// its seat sits on its screen row exactly, and any other hold stops at the
+/// stack's first and last pages. A hold on the cursor keeps it clear of the
+/// pinned rows, per [`DiffChangesState::uncover_row`]. The move marks the
+/// stack's pool for a swap and records the cursor as followed, so the paint
+/// scrolls to it no further.
 pub fn apply_stack_hold(
     state: &mut DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
-    total: usize,
 ) {
     if state.pending_landing.is_some() {
         state.view_hold = None;
@@ -1618,9 +1653,15 @@ pub fn apply_stack_hold(
         return;
     };
 
-    state.scroll = row
-        .saturating_sub(hold.screen_row)
-        .min(total.saturating_sub(state.viewport_rows));
+    let row = match hold.pads {
+        true => pad_to(state, editors, row, hold.screen_row),
+        false => {
+            state.scroll = row
+                .saturating_sub(hold.screen_row)
+                .min(state.rows.saturating_sub(state.viewport_rows));
+            row
+        },
+    };
     if matches!(hold.seat, StackSeat::Cursor) {
         state.uncover_row(editors, row);
     }
@@ -1628,6 +1669,59 @@ pub fn apply_stack_hold(
     state.followed_cursor = focused_cursor(state, editors);
     hold.rested = Some(state.scroll);
     state.view_hold = Some(hold);
+}
+
+/// Size the stack's lead and tail rows so stack row `row` sits on view row
+/// `screen_row`, scroll there, and answer the row's place in the new layout.
+///
+/// The lead gives a row near the stack's top the rows above it that the
+/// screen row needs, and the tail fills the view under the stack's last row.
+fn pad_to(
+    state: &mut DiffChangesState,
+    editors: &mut SlotMap<EditorId, EditorState>,
+    row: usize,
+    screen_row: usize,
+) -> usize {
+    let content = state.content_rows().len();
+    let content_row = row.saturating_sub(state.lead_rows);
+    let lead = screen_row.saturating_sub(content_row);
+    let scroll = content_row + lead - screen_row;
+    let tail = (scroll + state.viewport_rows).saturating_sub(lead + content);
+    if (lead, tail) != (state.lead_rows, state.tail_rows) {
+        state.lead_rows = lead;
+        state.tail_rows = tail;
+        layout_stack(state, editors);
+    }
+    state.scroll = scroll;
+    content_row + lead
+}
+
+/// Drop the pad rows a hold added, once the view shows none of them.
+///
+/// The pads stay while a hold keeps a row, since each paint sizes them again.
+/// A lead the view scrolled past leaves with the scroll moved up by as many
+/// rows, so the text holds still on screen, and the stack's pool takes the
+/// moved target with no glide. A tail shrinks to the rows of it the view
+/// still shows.
+pub fn trim_pads(state: &mut DiffChangesState, editors: &mut SlotMap<EditorId, EditorState>) {
+    if state.view_hold.is_some() {
+        return;
+    }
+    let pads = (state.lead_rows, state.tail_rows);
+    // Bounded before the lead goes, since the lead's rows still stand in
+    // `rows` and in the scroll until the next layout.
+    let content_end = state.content_rows().end;
+    state.tail_rows = state
+        .tail_rows
+        .min((state.scroll + state.viewport_rows).saturating_sub(content_end));
+    if state.lead_rows > 0 && state.scroll >= state.lead_rows {
+        state.scroll -= state.lead_rows;
+        state.lead_rows = 0;
+        state.pool_swap = true;
+    }
+    if (state.lead_rows, state.tail_rows) != pads {
+        layout_stack(state, editors);
+    }
 }
 
 /// The stack row of the text `hold` keeps, as of the last [`layout_stack`].

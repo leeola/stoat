@@ -2799,6 +2799,130 @@ fn a_landing_keeps_its_screen_row_while_the_stack_above_it_changes() {
     assert_eq!((plain.is_some(), screen_row(&mut h)), (true, plain));
 }
 
+/// The focused changes view's lead and tail pad rows.
+fn pads(h: &TestHarness) -> (usize, usize) {
+    let state = h
+        .stoat
+        .active_workspace()
+        .focused_diff_changes()
+        .expect("a changes view");
+    (state.lead_rows, state.tail_rows)
+}
+
+/// Opens `/repo/a.txt` of [`long_files`] at its changed line, then a
+/// changes view over it, and answers the line's screen row in the editor.
+fn landed_near_the_top(h: &mut TestHarness) -> Option<u16> {
+    h.open_file(Path::new("/repo/a.txt"));
+    h.type_keys("4 1 G");
+    let plain = screen_row(h);
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+    h.settle();
+    plain
+}
+
+/// Closes or opens the changes view and answers the cursor's screen row.
+fn toggled(h: &mut TestHarness) -> Option<u16> {
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+    h.settle();
+    screen_row(h)
+}
+
+/// A line near the stack's top has fewer stack rows above it than editor
+/// rows, so the stack pads its top, and the line keeps its screen row in,
+/// out, and in again.
+#[test]
+fn a_landing_near_the_stacks_top_holds_its_screen_row() {
+    let mut h = long_files(24);
+    let plain = landed_near_the_top(&mut h);
+    let landed = (place(&mut h), screen_row(&mut h), pads(&h).0 > 0);
+    let (closed, reopened) = (toggled(&mut h), toggled(&mut h));
+
+    assert_eq!(
+        (plain.is_some(), landed, closed, reopened),
+        (true, (at("a.txt", 40), plain, true), plain, plain),
+    );
+}
+
+/// A line near the stack's end has fewer stack rows under it than the view
+/// holds, so the stack pads its end, and the line keeps its screen row in,
+/// out, and in again.
+#[test]
+fn a_landing_near_the_stacks_end_holds_its_screen_row() {
+    let mut h = long_files(24);
+    let plain = landed_near_the_end(&mut h);
+    let landed = (place(&mut h), screen_row(&mut h), pads(&h).1 > 0);
+    let (closed, reopened) = (toggled(&mut h), toggled(&mut h));
+
+    assert_eq!(
+        (plain, landed, closed, reopened),
+        (Some(4), (at("b.txt", 40), plain, true), plain, plain),
+    );
+}
+
+/// Opens `/repo/b.txt` of [`long_files`] at its changed line on the editor's
+/// fifth row, then a changes view over it, and answers the line's screen row
+/// in the editor.
+fn landed_near_the_end(h: &mut TestHarness) -> Option<u16> {
+    h.open_file(Path::new("/repo/b.txt"));
+    h.type_keys("4 1 G");
+    if let Some(editor) = focused_editor_mut(&mut h.stoat) {
+        editor.scroll_row = 36;
+        editor.scroll_offset = 36.0;
+    }
+    let plain = screen_row(h);
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+    h.settle();
+    plain
+}
+
+/// The last excerpt ends where the tail pad starts, so its last row at the
+/// view's top shows in place under no pinned header, as on a stack with no
+/// tail. The row above it still pins the header.
+#[test]
+fn a_tail_pins_no_header_over_the_last_row() {
+    let mut h = long_files(24);
+    landed_near_the_end(&mut h);
+    let _ = screen_row(&mut h);
+
+    let ws = h.stoat.active_workspace_mut();
+    let id = ws.focused_diff_changes_id().expect("a changes view");
+    let Workspace {
+        diff_changes_views,
+        editors,
+        ..
+    } = ws;
+    let state = &diff_changes_views[id];
+    let last = state.content_rows().end - 1;
+    let pinned =
+        [last - 1, last].map(|scroll| diff_changes::pinned_header(state, editors, scroll).file);
+    assert_eq!((state.tail_rows > 0, pinned), (true, [Some(1), None]));
+}
+
+/// Once the hold is gone, a scroll past the lead drops it and moves the
+/// scroll up by its rows, so the text holds still on screen.
+///
+/// The stack stands taller than this view, so the stack's last page lies past
+/// the lead and the scroll past it is one a reader can take.
+#[test]
+fn a_scroll_past_the_lead_drops_it() {
+    let mut h = long_files(16);
+    landed_near_the_top(&mut h);
+    let _ = screen_row(&mut h);
+    let lead = pads(&h).0;
+    h.stoat.drop_view_holds();
+    if let Some(state) = h.stoat.active_workspace_mut().focused_diff_changes_mut() {
+        state.scroll = lead + 1;
+    }
+    let _ = screen_row(&mut h);
+    let scroll = h
+        .stoat
+        .active_workspace()
+        .focused_diff_changes()
+        .map(|state| state.scroll);
+
+    assert_eq!((lead > 0, pads(&h).0, scroll), (true, 0, Some(1)));
+}
+
 /// A landing on a file with no change lands on the first excerpt's first
 /// shown row once the list shows that the file has none.
 #[test]

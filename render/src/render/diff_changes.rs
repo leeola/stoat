@@ -227,12 +227,13 @@ pub(crate) fn render_diff_changes(
             );
         }
     }
-    let total = diff_changes::layout_stack(state, editors);
+    diff_changes::layout_stack(state, editors);
     if let Some(row) = state.held_screen_row.take() {
         let last = state.viewport_rows.saturating_sub(1);
         state.view_hold = Some(StackHold::on_cursor(usize::from(row).min(last)));
     }
-    diff_changes::apply_stack_hold(state, editors, total);
+    diff_changes::apply_stack_hold(state, editors);
+    diff_changes::trim_pads(state, editors);
     let cursor = diff_changes::focused_cursor(state, editors);
     if let Some(row) = diff_changes::cursor_stack_row(state, editors) {
         if cursor != state.followed_cursor {
@@ -240,7 +241,9 @@ pub(crate) fn render_diff_changes(
         }
         state.followed_cursor = cursor;
     }
-    state.scroll = state.scroll.min(total.saturating_sub(state.viewport_rows));
+    state.scroll = state
+        .scroll
+        .min(state.rows.saturating_sub(state.viewport_rows));
 
     let first_row = state.scroll;
     // The stack row under a pinned header paints nothing. If it painted, its

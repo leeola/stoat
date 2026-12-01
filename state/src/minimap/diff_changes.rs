@@ -64,6 +64,10 @@ use stoatty_protocol::command::{self, MinimapLinesCommand};
 /// The terminal holds the lines already sent, which `held` mirrors excerpt by
 /// excerpt. A sync splices the lines that changed since the last one and
 /// leaves the rest, since the lines above an excerpt place it.
+///
+/// The strip holds the stack's [`DiffChangesState::content_rows`] alone. The
+/// pad rows that a hold adds around the excerpts take no line, so a pad that
+/// comes or goes moves no line of the strip.
 pub struct DiffChangesStrip {
     content_id: u32,
     /// Time one sync spends sending slices before it leaves the rest for the
@@ -505,6 +509,9 @@ pub fn summarize_rows(
 /// A band that holds an excerpt's header row is the header bar, so each file
 /// of the stack still reads as one mark at any fold. Every other band is
 /// [`band::change_band_row`] of its stack rows.
+///
+/// The bands fold the stack's [`DiffChangesState::content_rows`], so band 0
+/// starts at the first excerpt's header past any lead pad rows.
 fn band_lines(
     state: &DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
@@ -513,13 +520,16 @@ fn band_lines(
     density: Density,
     table: &ClassTable,
 ) -> (Vec<LineRuns>, Vec<RowMark>) {
-    let total = state.rows as u32;
+    let content = state.content_rows();
+    let (lead, total) = (content.start as u32, content.len() as u32);
     let per_row = density.lines_per_row;
-    let rows = (bands.start * per_row) as usize..(bands.end * per_row).min(total) as usize;
+    let rows =
+        (lead + bands.start * per_row) as usize..(lead + (bands.end * per_row).min(total)) as usize;
     let source = StackRows::new(state, editors, buffers, rows, table);
     let lines = bands
         .map(|at| {
             let band = density::band(at, per_row, total);
+            let band = lead + band.start..lead + band.end;
             let header = state
                 .excerpts
                 .iter()
@@ -711,7 +721,14 @@ pub(crate) fn sync_diff_changes_strip(stoat: &mut Stoat, ws_id: WorkspaceId, out
         let first = top + step.skip;
         let rows = first..first + (run - step.skip).min(SYNC_SLICE as usize);
         let lines = state.map_or_else(Vec::new, |state| {
-            summarize_rows(state, editors, rows.clone(), minimap_class_table)
+            // Strip rows count from the first excerpt's header, past the lead.
+            let lead = state.lead_rows;
+            summarize_rows(
+                state,
+                editors,
+                rows.start + lead..rows.end + lead,
+                minimap_class_table,
+            )
         });
         send(out, first, step.removed, lines);
         hold(&mut strip.held, &target, &target_hunks, &step, rows.len());
@@ -758,9 +775,8 @@ pub(crate) fn emit_diff_changes_thumb(
     else {
         return;
     };
-    let top = state.scroll as f32;
-    let rows = state.viewport_rows.max(1) as u32;
-    let total = state.rows as u32;
+    let (top, rows) = diff_changes_window(state);
+    let total = state.content_rows().len() as u32;
     let strip = match single {
         true => single_band,
         false => state.minimap_rect,
@@ -813,6 +829,19 @@ pub(crate) fn emit_diff_changes_thumb(
     );
 }
 
+/// The viewport's top and span in strip rows, for the thumb of a changes
+/// view's strip and a press on it.
+///
+/// The strip holds the stack's [`DiffChangesState::content_rows`] alone, so a
+/// view that shows lead pad rows starts its span at the strip's first row,
+/// short by the pad rows it shows. The span is at least 1.
+pub fn diff_changes_window(state: &DiffChangesState) -> (f32, u32) {
+    let content = state.content_rows();
+    let first = state.scroll.max(content.start);
+    let span = (state.scroll + state.viewport_rows).saturating_sub(first);
+    ((first - content.start) as f32, span.max(1) as u32)
+}
+
 /// The changes view whose stack `ws`'s strip follows, which is the focused
 /// one, else the one the single band tracks, else the first one in pane order.
 fn followed_view(ws: &Workspace) -> Option<DiffChangesId> {
@@ -846,13 +875,13 @@ fn excerpt_keys(
     let Some(state) = diff_changes_views.get_mut(id) else {
         return Default::default();
     };
-    let total = diff_changes::layout_stack(state, editors);
+    diff_changes::layout_stack(state, editors);
     let ends = state
         .excerpts
         .iter()
         .skip(1)
         .map(|excerpt| excerpt.top)
-        .chain([total]);
+        .chain([state.content_rows().end]);
 
     let mut keys = Vec::with_capacity(state.excerpts.len());
     let mut hunks = Vec::with_capacity(state.excerpts.len());

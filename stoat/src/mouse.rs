@@ -32,6 +32,7 @@ use crate::{
     minimap::{
         density,
         density::{Density, Tier},
+        diff_changes::diff_changes_window,
         diff_view::diff_view_window,
         emit::minimap_view_window,
         MinimapDrag, LINES_PER_CELL,
@@ -1223,11 +1224,12 @@ fn scrub_to_display_row(
 /// Put changes view `id`'s cursor on the stack row that the `strip` cell under
 /// `screen_row` points at, and scroll that row to the middle of the view.
 ///
-/// The strip holds one line per stack row, or one per band of stack rows past
-/// the strip's fit, so the row resolves with the math the strip renders with,
-/// and a band lands on its middle stack row. The scroll stops at the last page,
-/// as an editor's scrub does, and a stack with no rows leaves the changes view
-/// as it is.
+/// The strip holds one line per stack row of the excerpts, or one per band of
+/// them past the strip's fit, so the row resolves with the math the strip
+/// renders with, and a band lands on its middle stack row. The pad rows around
+/// the excerpts hold no line. The scroll stops at the last page, as an
+/// editor's scrub does, and a stack with no excerpt rows leaves the changes
+/// view as it is.
 fn scrub_minimap_diff_changes(stoat: &mut Stoat, id: DiffChangesId, strip: Rect, screen_row: u16) {
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
     let density = stoat
@@ -1243,18 +1245,19 @@ fn scrub_minimap_diff_changes(stoat: &mut Stoat, id: DiffChangesId, strip: Rect,
         return;
     };
     let total = diff_changes::layout_stack(state, editors);
-    if total == 0 {
+    let content = state.content_rows();
+    if content.is_empty() {
         return;
     }
 
     let cell = screen_row.saturating_sub(strip.y);
-    let (top, visible) = (state.scroll as f32, state.viewport_rows.max(1) as u32);
+    let (top, visible) = diff_changes_window(state);
     let target = match density.tier {
         Tier::Line => minimap::click_target_line(
             strip.height,
             LINES_PER_CELL,
             cell,
-            total as f32,
+            content.len() as f32,
             top,
             visible as f32,
         ) as usize,
@@ -1266,14 +1269,15 @@ fn scrub_minimap_diff_changes(stoat: &mut Stoat, id: DiffChangesId, strip: Rect,
                 strip.height,
                 LINES_PER_CELL,
                 cell,
-                density::rows(total as u32, per_row) as f32,
+                density::rows(content.len() as u32, per_row) as f32,
                 top_256 as f32 / 256.0,
                 visible_256 as f32 / 256.0,
             );
-            (density::band(band, per_row, total as u32).start + per_row / 2) as usize
+            (density::band(band, per_row, content.len() as u32).start + per_row / 2) as usize
         },
     };
-    land_on_stack_row(state, editors, target.min(total - 1), total);
+    let row = content.start + target.min(content.len() - 1);
+    land_on_stack_row(state, editors, row, total);
 }
 
 /// Put changes view `id`'s cursor on the stack row its Coverage Rail shows
@@ -1300,12 +1304,14 @@ fn scrub_minimap_diff_changes_rail(
         return;
     };
     let total = diff_changes::layout_stack(state, editors);
-    if total == 0 {
+    let content = state.content_rows();
+    if content.is_empty() {
         return;
     }
 
     let target = rail_target(strip, screen_row, density.whole_lines_per_row) as usize;
-    land_on_stack_row(state, editors, target.min(total - 1), total);
+    let row = content.start + target.min(content.len() - 1);
+    land_on_stack_row(state, editors, row, total);
 }
 
 /// Put `state`'s cursor on stack row `row` of its `total` rows, and scroll
