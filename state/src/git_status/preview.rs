@@ -5,20 +5,27 @@
 //! the read whose rows it was built from and to the row it was built for, and a
 //! patch shows only while both still hold.
 
-use super::{GitStatusPanel, RowKind, SectionKind};
+use super::{GitStatusPanel, Note, RowKind, SectionKind};
 use crate::{
     app::Stoat,
     commit_list::Preview,
     commit_preview::{build_document_from_changes, PreviewHighlights},
     file_content,
+    host::ConflictedFile,
     lsp::pending::Pending,
+    rebase::RebasePause,
     review_session::DiffDocument,
 };
-use std::{fmt, path::Path, sync::Arc};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use stoat_language::LanguageRegistry;
 use stoat_scheduler::Task;
 use stoat_text::LineEnding;
 
-/// One side of a row's patch, the text the row's section compares.
+/// One side of a row's patch, a text the row compares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchSide {
     /// The file as HEAD holds it.
@@ -29,6 +36,10 @@ pub enum PatchSide {
     WorkingTree,
     /// No text, the base of a file git does not track.
     Empty,
+    /// Our side of a file that a rebase's conflict pause holds.
+    Ours,
+    /// Their side of a file that a rebase's conflict pause holds.
+    Theirs,
 }
 
 /// The selected row's patch and the build that makes it.
@@ -79,8 +90,17 @@ impl GitStatusPanel {
 
     /// The base side and the new side of the selected row's patch, or `None`
     /// with no row selected.
+    ///
+    /// A row of a rebase's conflict pause diffs our side against theirs, which
+    /// is what its resolution weighs, whatever section lists it. Once it took
+    /// ours, the patch reads our side against itself and holds no change.
     pub fn preview_sides(&self) -> Option<(PatchSide, PatchSide)> {
-        self.selected_row().map(|(kind, _)| kind.patch_sides())
+        let (kind, row) = self.selected_row()?;
+        Some(match (row.from_pause, row.note) {
+            (false, _) => kind.patch_sides(),
+            (true, Note::TookOurs) => (PatchSide::Ours, PatchSide::Ours),
+            (true, _) => (PatchSide::Ours, PatchSide::Theirs),
+        })
     }
 
     /// The selected row's patch, [`Preview::Unbuilt`] until a build for the
@@ -153,17 +173,45 @@ pub fn pump_preview(stoat: &mut Stoat) -> bool {
 /// A renamed row reads its base at its rename source, since its own path holds
 /// no blob there. A side that cannot be read is empty, and a repository that
 /// cannot be found builds no patch.
+///
+/// A row of a rebase's conflict pause reads its two sides off the pause before
+/// the build starts, since the pause holds them in memory where no repository
+/// read finds them. A pause that holds no such file starts no build.
 fn start_load(stoat: &Stoat) -> Option<Task<Option<DiffDocument>>> {
-    let (kind, row) = stoat.git_status.as_ref()?.selected_row()?;
-    let (base_side, new_side) = kind.patch_sides();
+    let panel = stoat.git_status.as_ref()?;
+    let (_, row) = panel.selected_row()?;
+    let (base_side, new_side) = panel.preview_sides()?;
+    let registry = stoat.language_registry.clone();
+    let highlights = PreviewHighlights::from_stoat(stoat);
+
+    if row.from_pause {
+        let root = &panel.model.as_ref()?.root;
+        let file = pause_file(stoat, root, &row.path)?;
+        let text = |side: PatchSide| {
+            let held = match side {
+                PatchSide::Ours => file.ours.as_deref(),
+                PatchSide::Theirs => file.theirs.as_deref(),
+                PatchSide::Head | PatchSide::Index | PatchSide::WorkingTree | PatchSide::Empty => {
+                    None
+                },
+            };
+            held.map(|text| LineEnding::normalize(text).into_owned())
+                .unwrap_or_default()
+        };
+        let change = (file.path.clone(), text(base_side), text(new_side));
+        let workdir = root.clone();
+        return Some(
+            stoat
+                .executor
+                .spawn_blocking(move || build_patch(&registry, &workdir, change, &highlights)),
+        );
+    }
+
     let path = row.path.clone();
     let renamed = row.kind == RowKind::Renamed;
     let git = stoat.git_host.clone();
     let root = stoat.active_workspace().git_root.clone();
     let fs = stoat.fs_host.clone();
-    let registry = stoat.language_registry.clone();
-    let highlights = PreviewHighlights::from_stoat(stoat);
-
     Some(stoat.executor.spawn_blocking(move || {
         let repo = git.discover(&root)?;
         let workdir = repo.workdir()?;
@@ -178,7 +226,7 @@ fn start_load(stoat: &Stoat) -> Option<Task<Option<DiffDocument>>> {
                 PatchSide::WorkingTree => file_content::read_string_via_host(&*fs, at)
                     .ok()
                     .map(|text| LineEnding::normalize(&text).into_owned()),
-                PatchSide::Empty => None,
+                PatchSide::Empty | PatchSide::Ours | PatchSide::Theirs => None,
             }
             .unwrap_or_default()
         };
@@ -186,13 +234,40 @@ fn start_load(stoat: &Stoat) -> Option<Task<Option<DiffDocument>>> {
         let new = read(new_side, &path);
 
         let rel = path.strip_prefix(&workdir).unwrap_or(&path).to_path_buf();
-        build_document_from_changes(&registry, &workdir, vec![(rel, base, new)]).map(
-            |mut document| {
-                highlights.attach(&mut document);
-                document
-            },
-        )
+        build_patch(&registry, &workdir, (rel, base, new), &highlights)
     }))
+}
+
+/// The patch of `change`, its repository-relative path, its base text, and its
+/// new text, with the theme's syntax colors attached, or `None` when the two
+/// texts are equal.
+fn build_patch(
+    registry: &LanguageRegistry,
+    workdir: &Path,
+    change: (PathBuf, String, String),
+    highlights: &PreviewHighlights,
+) -> Option<DiffDocument> {
+    let mut document = build_document_from_changes(registry, workdir, vec![change])?;
+    highlights.attach(&mut document);
+    Some(document)
+}
+
+/// The file of the rebase's conflict pause that a row at `path` lists, or
+/// `None` once the pause holds no such file.
+///
+/// The pause names its files relative to the repository, and the panel's read
+/// joined each pause row's path to the model's `root`.
+fn pause_file<'a>(stoat: &'a Stoat, root: &Path, path: &Path) -> Option<&'a ConflictedFile> {
+    let pause = stoat
+        .active_workspace()
+        .rebase_active
+        .as_ref()?
+        .pause
+        .as_ref()?;
+    let RebasePause::Conflict { files, .. } = pause else {
+        return None;
+    };
+    files.iter().find(|file| root.join(&file.path) == path)
 }
 
 #[cfg(test)]
@@ -208,22 +283,67 @@ mod tests {
     };
     use std::path::PathBuf;
 
+    /// A model of one `kind` section holding `rows`.
+    fn model(kind: SectionKind, rows: Vec<FileRow>) -> GitStatusModel {
+        GitStatusModel {
+            root: PathBuf::from("/repo"),
+            branch: None,
+            divergence: Divergence::Unknown,
+            upstream: String::new(),
+            op: None,
+            sections: vec![Section { kind, rows }],
+        }
+    }
+
+    /// A modified row of `name` with `note`, which `from_pause` lists off a
+    /// rebase's conflict pause.
+    fn row(name: &str, note: Note, from_pause: bool) -> FileRow {
+        FileRow {
+            path: PathBuf::from("/repo").join(name),
+            kind: RowKind::Modified,
+            note,
+            from_pause,
+        }
+    }
+
+    /// A row diffs its section's two sides. A row of a rebase's conflict pause
+    /// diffs our side against theirs in either section, and our side against
+    /// itself once it took ours.
     #[test]
     fn each_section_names_the_two_sides_its_patch_compares() {
+        let pause = |kind, note| {
+            let mut panel = GitStatusPanel::default();
+            panel.land(model(kind, vec![row("a.rs", note, true)]));
+            panel.preview_sides()
+        };
         assert_eq!(
-            [
-                SectionKind::Conflicted,
-                SectionKind::Staged,
-                SectionKind::Unstaged,
-                SectionKind::Untracked,
-            ]
-            .map(SectionKind::patch_sides),
-            [
-                (PatchSide::Head, PatchSide::WorkingTree),
-                (PatchSide::Head, PatchSide::Index),
-                (PatchSide::Index, PatchSide::WorkingTree),
-                (PatchSide::Empty, PatchSide::WorkingTree),
-            ],
+            (
+                [
+                    SectionKind::Conflicted,
+                    SectionKind::Staged,
+                    SectionKind::Unstaged,
+                    SectionKind::Untracked,
+                ]
+                .map(SectionKind::patch_sides),
+                [
+                    pause(SectionKind::Conflicted, Note::Open { open: 1, total: 1 }),
+                    pause(SectionKind::Staged, Note::TookOurs),
+                    pause(SectionKind::Staged, Note::TookTheirs),
+                ],
+            ),
+            (
+                [
+                    (PatchSide::Head, PatchSide::WorkingTree),
+                    (PatchSide::Head, PatchSide::Index),
+                    (PatchSide::Index, PatchSide::WorkingTree),
+                    (PatchSide::Empty, PatchSide::WorkingTree),
+                ],
+                [
+                    Some((PatchSide::Ours, PatchSide::Theirs)),
+                    Some((PatchSide::Ours, PatchSide::Ours)),
+                    Some((PatchSide::Ours, PatchSide::Theirs)),
+                ],
+            ),
         );
     }
 
@@ -231,24 +351,13 @@ mod tests {
     /// once the selection leaves the row or another read lands.
     #[test]
     fn a_patch_shows_only_for_the_read_and_the_row_it_was_built_for() {
-        let model = GitStatusModel {
-            root: PathBuf::from("/repo"),
-            branch: None,
-            divergence: Divergence::Unknown,
-            upstream: String::new(),
-            op: None,
-            sections: vec![Section {
-                kind: SectionKind::Unstaged,
-                rows: ["a.rs", "b.rs"]
-                    .map(|name| FileRow {
-                        path: PathBuf::from("/repo").join(name),
-                        kind: RowKind::Modified,
-                        note: Note::None,
-                        from_pause: false,
-                    })
-                    .to_vec(),
-            }],
-        };
+        let model = model(
+            SectionKind::Unstaged,
+            vec![
+                row("a.rs", Note::None, false),
+                row("b.rs", Note::None, false),
+            ],
+        );
         let shown = |panel: &GitStatusPanel| match panel.preview() {
             Preview::Unbuilt => "unbuilt",
             Preview::Empty => "empty",

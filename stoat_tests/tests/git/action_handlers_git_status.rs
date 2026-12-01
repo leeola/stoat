@@ -693,3 +693,37 @@ fn a_theme_switch_builds_the_patch_again() {
         ),
     );
 }
+
+/// A row of a rebase's conflict pause diffs our side of its file against
+/// theirs, as the pause holds them. Once it took ours, its patch holds no
+/// change.
+///
+/// Our side of `a.rs` lists it under staged, so `j` selects it below `b.rs`.
+#[test]
+fn a_pause_row_previews_the_sides_the_pause_holds() {
+    let mut h = paused_harness();
+    let held = {
+        let active = h
+            .stoat
+            .active_workspace()
+            .rebase_active
+            .as_ref()
+            .expect("a rebase runs");
+        let Some(RebasePause::Conflict { files, .. }) = &active.pause else {
+            panic!("the rebase stopped on a conflict");
+        };
+        let a = files
+            .iter()
+            .find(|file| file.path == Path::new("a.rs"))
+            .expect("the pause holds a.rs");
+        Shown::Sides(
+            a.ours.clone().unwrap_or_default(),
+            a.theirs.clone().unwrap_or_default(),
+        )
+    };
+    let paused = shown(&h);
+    press(&mut h, "o");
+    press(&mut h, "j");
+
+    assert_eq!((paused, shown(&h)), (held, Shown::NoChanges));
+}
