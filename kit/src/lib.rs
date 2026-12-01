@@ -22,5 +22,7 @@
 //! The crate depends on nothing in the editor, and it never reads the
 //! environment or the file system. Its callers hand it text.
 
+pub mod diag;
 pub mod span;
 pub mod syntax;
+pub mod temporal;

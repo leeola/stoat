@@ -130,6 +130,7 @@ image = { version = "0.25", default-features = false, features = [
   "bmp",
 ] }
 flate2 = "1"
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
 
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]

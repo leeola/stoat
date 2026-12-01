@@ -1,0 +1,166 @@
+use crate::span::Span;
+
+/// Whether a diagnostic refuses the query or only flags it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    /// The query, or the step the diagnostic names, cannot run as written.
+    Error,
+    /// The query runs, but something about it deserves attention, such as its
+    /// cost.
+    Warning,
+}
+
+/// The stable name of a diagnostic, such as `E-multi`.
+///
+/// Codes let tests and settings refer to a problem without matching its
+/// message. A code spelled with `E-` is an error and one spelled with `W-` a
+/// warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Code {
+    /// `E-syntax`: text that does not parse.
+    Syntax,
+    /// `E-name`: an unknown function, alias, or binding.
+    Name,
+    /// `E-arg`: a wrong argument count or kind.
+    Arg,
+    /// `E-order`: a step or a function in a place that does not allow it.
+    Order,
+    /// `E-source`: a source that cannot be read or parsed.
+    Source,
+    /// `E-unsupported`: a step that the source or the engine cannot run.
+    Unsupported,
+    /// `E-multi`: a `set`, `unset`, `rename`, or `delete` that matches more
+    /// than one record without `many:true`.
+    Multi,
+    /// `E-stale`: the source changed between the preview and the apply.
+    Stale,
+    /// `E-conflict`: two writes hit one path, or a write lands under a deleted
+    /// record.
+    Conflict,
+    /// `E-provenance`: a mutation follows `group`, `aggregate`, or `join`.
+    Provenance,
+    /// `E-derived`: a write targets a field that `derive` made.
+    Derived,
+    /// `E-shape`: a table would lose its uniform columns, through a filtered
+    /// `unset` or `rename`, or an `insert` with an unknown column.
+    Shape,
+    /// `E-type`: a value does not fit a typed column.
+    Type,
+    /// `E-insert-filter`: an `insert` directly follows a `filter` at the same
+    /// level.
+    InsertFilter,
+    /// `E-alias`: a write goes through a YAML alias.
+    Alias,
+    /// `E-readonly-source`: the target cannot be written, such as a compressed
+    /// file, a view, a query result, or an adapter that is not writable.
+    ReadonlySource,
+    /// `E-json-null`: an explicit null cannot be stored through a JSON merge on
+    /// DuckDB.
+    JsonNull,
+    /// `E-key-not-unique`: an `upsert` key matches several target records.
+    KeyNotUnique,
+    /// `E-key-collision`: keys that differ only by case meet on import to a
+    /// table.
+    KeyCollision,
+    /// `E-ambiguous-source`: a bare source name has several matches.
+    AmbiguousSource,
+    /// `E-unknown-source`: a bare source name has no match.
+    UnknownSource,
+    /// `E-option`: an adapter rejects an option's name or value.
+    Option,
+    /// `W-descent-scan`: an unbounded `..` runs over a large source or JSON
+    /// column.
+    DescentScan,
+    /// `W-descent-fanout`: a descent produced far more records than its input.
+    DescentFanout,
+    /// `W-buffer`: a buffering step holds a large input in memory.
+    Buffer,
+    /// `W-json-rewrite`: a mutation rewrites many large JSON values.
+    JsonRewrite,
+    /// `W-large-write`: a `many:true` mutation touches a large number of
+    /// records.
+    LargeWrite,
+    /// `W-slow-step`: one step took most of a slow query's time.
+    SlowStep,
+    /// `W-source-slow`: the source itself is slow, because it is compressed,
+    /// remote, or cold.
+    SourceSlow,
+    /// `W-chain-slow`: lookup steps multiply into a projected time past the
+    /// threshold.
+    ChainSlow,
+    /// `W-missing-null`: a query depends on the difference between null and
+    /// missing, which a SQL table cannot keep.
+    MissingNull,
+}
+
+impl Code {
+    /// The code's spelling, such as `E-multi`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::Syntax => "E-syntax",
+            Code::Name => "E-name",
+            Code::Arg => "E-arg",
+            Code::Order => "E-order",
+            Code::Source => "E-source",
+            Code::Unsupported => "E-unsupported",
+            Code::Multi => "E-multi",
+            Code::Stale => "E-stale",
+            Code::Conflict => "E-conflict",
+            Code::Provenance => "E-provenance",
+            Code::Derived => "E-derived",
+            Code::Shape => "E-shape",
+            Code::Type => "E-type",
+            Code::InsertFilter => "E-insert-filter",
+            Code::Alias => "E-alias",
+            Code::ReadonlySource => "E-readonly-source",
+            Code::JsonNull => "E-json-null",
+            Code::KeyNotUnique => "E-key-not-unique",
+            Code::KeyCollision => "E-key-collision",
+            Code::AmbiguousSource => "E-ambiguous-source",
+            Code::UnknownSource => "E-unknown-source",
+            Code::Option => "E-option",
+            Code::DescentScan => "W-descent-scan",
+            Code::DescentFanout => "W-descent-fanout",
+            Code::Buffer => "W-buffer",
+            Code::JsonRewrite => "W-json-rewrite",
+            Code::LargeWrite => "W-large-write",
+            Code::SlowStep => "W-slow-step",
+            Code::SourceSlow => "W-source-slow",
+            Code::ChainSlow => "W-chain-slow",
+            Code::MissingNull => "W-missing-null",
+        }
+    }
+
+    /// Whether the code refuses the query or only flags it.
+    pub fn severity(self) -> Severity {
+        if self.as_str().starts_with("W-") {
+            Severity::Warning
+        } else {
+            Severity::Error
+        }
+    }
+}
+
+/// A problem found in a query, pinned to the text it concerns.
+///
+/// The editor marks `span` and shows `message`. `fix`, when present, suggests
+/// how to resolve the problem, such as adding `depth:` to a descent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub code: Code,
+    pub span: Span,
+    pub message: String,
+    pub fix: Option<String>,
+}
+
+impl Diagnostic {
+    /// A diagnostic with no suggested fix.
+    pub fn new(code: Code, span: Span, message: impl Into<String>) -> Diagnostic {
+        Diagnostic {
+            code,
+            span,
+            message: message.into(),
+            fix: None,
+        }
+    }
+}

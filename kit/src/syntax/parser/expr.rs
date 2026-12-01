@@ -1,0 +1,957 @@
+use crate::{
+    span::Span,
+    syntax::{
+        ast::{
+            BinaryOp, DurationUnit, Expr, ExprKind, Ident, Item, Lit, MetaField, Path, Segment,
+            SegmentKind, UnaryOp,
+        },
+        parser::Parser,
+        token::{Token, TokenKind},
+    },
+    temporal::Temporal,
+};
+use rust_decimal::Decimal;
+use std::{ops::Range, str::CharIndices};
+
+/// The deepest nesting the parser reads, past which an expression becomes an
+/// `Error` node, so deep text cannot overflow the stack of the thread parsing
+/// it.
+const MAX_DEPTH: u32 = 128;
+
+/// The binding power of prefix `!`, looser than the comparisons and tighter
+/// than `&&`, so `!a == b` negates the comparison.
+const NOT: u8 = 4;
+
+/// The binding power of prefix `-`, tighter than every infix operator, so
+/// `-a * b` negates only `a`.
+const NEG: u8 = 12;
+
+impl Parser<'_> {
+    /// Reads one expression.
+    pub(super) fn expr(&mut self) -> Expr {
+        self.expr_at(0)
+    }
+
+    /// Reads an expression whose infix operators bind at `min` or tighter.
+    fn expr_at(&mut self, min: u8) -> Expr {
+        if self.depth >= MAX_DEPTH {
+            let token = self.peek();
+            self.error(token.span, "this expression nests too deeply");
+            return error_at(token.span.start);
+        }
+
+        self.depth += 1;
+        let expr = self.climb(min);
+        self.depth -= 1;
+        expr
+    }
+
+    /// Reads infix operators from the loosest that binds at `min` up, so each
+    /// operand holds only tighter ones.
+    ///
+    /// Comparisons, `in`, and `~=` do not chain. A second one at the same level
+    /// gets a diagnostic, and the two then group left to right.
+    fn climb(&mut self, min: u8) -> Expr {
+        let mut left = self.prefix(min);
+        let mut last = None;
+
+        while let Some(op) = self.infix() {
+            let power = power(op);
+            if power < min {
+                break;
+            }
+            let token = self.bump();
+            if !chains(op) && last == Some(power) {
+                let message = format!(
+                    "`{}` does not chain, so group the two with parentheses",
+                    self.text(token)
+                );
+                self.error(token.span, message);
+            }
+
+            // `??` groups to the right, so its right side may hold another `??`.
+            let right_min = if op == BinaryOp::Coalesce {
+                power
+            } else {
+                power + 1
+            };
+            let right = self.expr_at(right_min);
+            left = binary(op, left, right);
+            last = Some(power);
+        }
+        left
+    }
+
+    /// The infix operator at the next token, with the word `in` read as one.
+    fn infix(&self) -> Option<BinaryOp> {
+        let token = self.peek();
+        Some(match token.kind {
+            TokenKind::Coalesce => BinaryOp::Coalesce,
+            TokenKind::OrOr => BinaryOp::Or,
+            TokenKind::AndAnd => BinaryOp::And,
+            TokenKind::EqEq => BinaryOp::Eq,
+            TokenKind::NotEq => BinaryOp::NotEq,
+            TokenKind::Lt => BinaryOp::Lt,
+            TokenKind::LtEq => BinaryOp::LtEq,
+            TokenKind::Gt => BinaryOp::Gt,
+            TokenKind::GtEq => BinaryOp::GtEq,
+            TokenKind::Ident if self.text(token) == "in" => BinaryOp::In,
+            TokenKind::Match => BinaryOp::Match,
+            TokenKind::Concat => BinaryOp::Concat,
+            TokenKind::Plus => BinaryOp::Add,
+            TokenKind::Minus => BinaryOp::Sub,
+            TokenKind::Star => BinaryOp::Mul,
+            TokenKind::Slash => BinaryOp::Div,
+            _ => return None,
+        })
+    }
+
+    /// Reads a prefix `!` or `-` and its operand, or else an application.
+    ///
+    /// `!` binds looser than the comparisons. Where only a tighter operand
+    /// fits, as in `a == !b`, it gets a diagnostic and negates that operand.
+    fn prefix(&mut self, min: u8) -> Expr {
+        let op = match self.peek().kind {
+            TokenKind::Bang => UnaryOp::Not,
+            TokenKind::Minus => UnaryOp::Neg,
+            _ => return self.application(),
+        };
+        let token = self.bump();
+        let power = match op {
+            UnaryOp::Neg => NEG,
+            UnaryOp::Not if min > NOT => {
+                self.error(
+                    token.span,
+                    "`!` binds looser than comparisons, so it needs parentheses here",
+                );
+                min
+            },
+            UnaryOp::Not => NOT,
+        };
+
+        let operand = self.expr_at(power);
+        Expr {
+            span: token.span.to(operand.span),
+            kind: ExprKind::Unary {
+                op,
+                expr: Box::new(operand),
+            },
+        }
+    }
+
+    /// Reads a primary, and the call that applies it when it is a plain path
+    /// followed by an argument.
+    fn application(&mut self) -> Expr {
+        let head = self.primary();
+        match head.kind {
+            ExprKind::Path(func) if is_plain(&func) && self.starts_argument() => {
+                let args = self.arguments();
+                let end = args.last().map_or(func.span, |arg| arg.span);
+                Expr {
+                    span: head.span.to(end),
+                    kind: ExprKind::Call { func, args },
+                }
+            },
+            kind => Expr {
+                kind,
+                span: head.span,
+            },
+        }
+    }
+
+    /// Reads the arguments of a call, each a primary, while the next token can
+    /// start one.
+    fn arguments(&mut self) -> Vec<Expr> {
+        let mut args = Vec::new();
+        while self.starts_argument() {
+            args.push(self.primary());
+        }
+        args
+    }
+
+    /// Whether the next token can start an argument.
+    ///
+    /// The word `in` cannot, so `x in xs` stays a membership test. Nor can a
+    /// `[` that touches the token before it, which keeps `x[0]` an index while
+    /// `tag "Drop" [8, 24]` passes a list.
+    fn starts_argument(&self) -> bool {
+        let token = self.peek();
+        match token.kind {
+            TokenKind::Ident => self.text(token) != "in",
+            TokenKind::LBracket => !self.touching(),
+            TokenKind::Quoted
+            | TokenKind::Meta
+            | TokenKind::Int
+            | TokenKind::Float
+            | TokenKind::Decimal
+            | TokenKind::Duration
+            | TokenKind::Date
+            | TokenKind::Str
+            | TokenKind::DotDot
+            | TokenKind::LParen
+            | TokenKind::LBrace => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the next token can start an expression.
+    fn starts_expr(&self) -> bool {
+        matches!(
+            self.peek().kind,
+            TokenKind::Ident
+                | TokenKind::Quoted
+                | TokenKind::Meta
+                | TokenKind::Int
+                | TokenKind::Float
+                | TokenKind::Decimal
+                | TokenKind::Duration
+                | TokenKind::Date
+                | TokenKind::Str
+                | TokenKind::DotDot
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::Bang
+                | TokenKind::Minus
+                | TokenKind::Error
+        )
+    }
+
+    /// Reads a literal, a range, a path, a lambda, or a bracketed expression.
+    fn primary(&mut self) -> Expr {
+        let token = self.peek();
+        match token.kind {
+            TokenKind::Ident => match self.text(token) {
+                "true" => self.literal(Lit::Bool(true)),
+                "false" => self.literal(Lit::Bool(false)),
+                "null" => self.literal(Lit::Null),
+                _ if self.nth(1).kind == TokenKind::Arrow => self.lambda(),
+                _ => self.path(),
+            },
+            TokenKind::Quoted | TokenKind::Meta | TokenKind::DotDot => self.path(),
+            TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date => {
+                self.scalar_or_range()
+            },
+            TokenKind::Duration => self.scalar(),
+            TokenKind::Str => self.string(),
+            TokenKind::LParen => self.paren(),
+            TokenKind::LBracket => self.list(),
+            TokenKind::LBrace => self.record(),
+            TokenKind::Error => {
+                self.bump();
+                self.error(token.span, unreadable(self.text(token)));
+                Expr {
+                    kind: ExprKind::Error,
+                    span: token.span,
+                }
+            },
+            _ => {
+                self.error(token.span, "expected an expression");
+                error_at(token.span.start)
+            },
+        }
+    }
+
+    fn literal(&mut self, lit: Lit) -> Expr {
+        let token = self.bump();
+        Expr {
+            kind: ExprKind::Lit(lit),
+            span: token.span,
+        }
+    }
+
+    /// Reads a number or a date, and the range it starts when `..` and another
+    /// one follow.
+    fn scalar_or_range(&mut self) -> Expr {
+        let low = self.scalar();
+        if !self.at(TokenKind::DotDot) || !is_bound(self.nth(1).kind) {
+            return low;
+        }
+
+        self.bump();
+        let high = self.scalar();
+        Expr {
+            span: low.span.to(high.span),
+            kind: ExprKind::Range {
+                low: Box::new(low),
+                high: Box::new(high),
+            },
+        }
+    }
+
+    /// Reads a number, a date, or a duration into its value.
+    ///
+    /// A value that does not fit, or a date that names no real day or time,
+    /// becomes an `Error` node with a diagnostic.
+    fn scalar(&mut self) -> Expr {
+        let token = self.bump();
+        let text = self.text(token);
+        let read = match token.kind {
+            TokenKind::Int => int(text)
+                .map(Lit::Int)
+                .ok_or("this number does not fit in 64 bits"),
+            TokenKind::Float => text
+                .replace('_', "")
+                .parse::<f64>()
+                .ok()
+                .map(|value| Lit::Float {
+                    value,
+                    text: text.to_string(),
+                })
+                .ok_or("this number cannot be read"),
+            TokenKind::Decimal => decimal(text)
+                .map(Lit::Decimal)
+                .ok_or("this decimal does not fit in 28 digits"),
+            TokenKind::Date => Temporal::parse(&text[1..])
+                .map(|value| Lit::Date {
+                    value,
+                    text: text.to_string(),
+                })
+                .ok_or("this is not a real date, time, or timestamp"),
+            TokenKind::Duration => duration(text).ok_or("this duration does not fit in 64 bits"),
+            _ => Err("expected a literal"),
+        };
+
+        match read {
+            Ok(lit) => Expr {
+                kind: ExprKind::Lit(lit),
+                span: token.span,
+            },
+            Err(message) => {
+                self.error(token.span, message);
+                Expr {
+                    kind: ExprKind::Error,
+                    span: token.span,
+                }
+            },
+        }
+    }
+
+    /// Reads a string and its escapes.
+    ///
+    /// An unknown escape makes the string an `Error` node, with a diagnostic on
+    /// the escape.
+    fn string(&mut self) -> Expr {
+        let token = self.bump();
+        let text = self.text(token);
+        let body = &text[1..text.len() - 1];
+        match unescape(body) {
+            Ok(value) => Expr {
+                kind: ExprKind::Lit(Lit::Str(value)),
+                span: token.span,
+            },
+            Err(bad) => {
+                let message = match &body[bad.clone()] {
+                    "\\u" => {
+                        "a `\\u{...}` escape takes one to six hex digits that name a character"
+                            .to_string()
+                    },
+                    escape => format!("`{escape}` is not an escape"),
+                };
+                let start = token.span.range().start + 1;
+                self.error(Span::new(start + bad.start, start + bad.end), message);
+                Expr {
+                    kind: ExprKind::Error,
+                    span: token.span,
+                }
+            },
+        }
+    }
+
+    /// Reads a path, its first segment and then each `.`, `..`, or `[` that
+    /// touches the token before it.
+    ///
+    /// A segment that cannot be read makes the whole path an `Error` node, since
+    /// the path without it would name another field.
+    fn path(&mut self) -> Expr {
+        let start = self.peek().span;
+        let descent = self.eat(TokenKind::DotDot);
+        let first = self.segment(true, descent);
+        let mut readable = first.is_some();
+        let mut segments: Vec<Segment> = first.into_iter().collect();
+
+        while self.touching() {
+            let segment = match self.peek().kind {
+                TokenKind::Dot => {
+                    self.bump();
+                    self.segment(false, false)
+                },
+                TokenKind::DotDot => {
+                    self.bump();
+                    self.segment(false, true)
+                },
+                TokenKind::LBracket => self.index_segment(),
+                _ => break,
+            };
+            match segment {
+                Some(segment) => segments.push(segment),
+                None => readable = false,
+            }
+        }
+
+        let span = start.to(self.last());
+        if !readable {
+            return Expr {
+                kind: ExprKind::Error,
+                span,
+            };
+        }
+        Expr {
+            kind: ExprKind::Path(Path { segments, span }),
+            span,
+        }
+    }
+
+    /// Reads one segment, which is a name, a backtick name, or a meta field.
+    ///
+    /// A `*` is a segment after `.` or `..`, and `this` only at the start of a
+    /// path.
+    fn segment(&mut self, first: bool, descent: bool) -> Option<Segment> {
+        let token = self.peek();
+        let text = self.text(token);
+        let kind = match token.kind {
+            TokenKind::Ident if first && !descent && text == "this" => SegmentKind::This,
+            TokenKind::Ident => SegmentKind::Field(ident(text, false, token.span)),
+            TokenKind::Quoted => {
+                SegmentKind::Field(ident(&text[1..text.len() - 1], true, token.span))
+            },
+            TokenKind::Meta => match MetaField::parse(&text[1..]) {
+                Some(field) => SegmentKind::Meta(field),
+                None => {
+                    self.bump();
+                    self.error(token.span, format!("`{text}` is not a meta field"));
+                    return None;
+                },
+            },
+            TokenKind::Star if !first || descent => SegmentKind::Wildcard,
+            _ => {
+                self.error(token.span, "expected a field name");
+                return None;
+            },
+        };
+
+        self.bump();
+        Some(Segment {
+            kind,
+            descent,
+            span: token.span,
+        })
+    }
+
+    /// Reads an index segment, `[n]`, `[-n]`, or `[*]`.
+    fn index_segment(&mut self) -> Option<Segment> {
+        let open = self.bump();
+        let token = self.peek();
+        let kind = match token.kind {
+            TokenKind::Star => {
+                self.bump();
+                Some(SegmentKind::Spread)
+            },
+            TokenKind::Int => {
+                self.bump();
+                self.position(token, false)
+            },
+            TokenKind::Minus if self.nth(1).kind == TokenKind::Int => {
+                self.bump();
+                let digits = self.bump();
+                self.position(digits, true)
+            },
+            _ => {
+                self.error(token.span, "expected an index or `*`");
+                None
+            },
+        };
+
+        let close = self.close(open);
+        Some(Segment {
+            kind: kind?,
+            descent: false,
+            span: open.span.to(close),
+        })
+    }
+
+    /// The index an integer token names, counted from the back when `back` is
+    /// set.
+    fn position(&mut self, token: Token, back: bool) -> Option<SegmentKind> {
+        let Some(value) = int(self.text(token)) else {
+            self.error(token.span, "this index does not fit in 64 bits");
+            return None;
+        };
+        Some(SegmentKind::Index(if back { -value } else { value }))
+    }
+
+    /// Reads a lambda, whose body after the `->` runs as far as an expression
+    /// can.
+    fn lambda(&mut self) -> Expr {
+        let token = self.bump();
+        self.bump();
+        let param = ident(self.text(token), false, token.span);
+        let body = self.expr();
+        Expr {
+            span: token.span.to(body.span),
+            kind: ExprKind::Lambda {
+                param,
+                body: Box::new(body),
+            },
+        }
+    }
+
+    /// Reads `( expr )`, where each `| head args` before the `)` pipes the
+    /// value so far into a call.
+    fn paren(&mut self) -> Expr {
+        let open = self.bump();
+        self.quiet += 1;
+        let mut inner = self.expr();
+        while self.eat(TokenKind::Pipe) {
+            inner = self.pipe(inner);
+        }
+        let close = self.close(open);
+        self.quiet -= 1;
+
+        Expr {
+            span: open.span.to(close),
+            kind: ExprKind::Paren(Box::new(inner)),
+        }
+    }
+
+    /// Reads the `head args` after a `|` as a call of `head` with `value` as
+    /// its last argument.
+    ///
+    /// A value that would not read back as one argument is wrapped in a
+    /// [`ExprKind::Paren`], so the call prints as text that parses to the same
+    /// tree.
+    fn pipe(&mut self, value: Expr) -> Expr {
+        let token = self.peek();
+        let head = match token.kind {
+            TokenKind::Ident | TokenKind::Quoted => self.primary(),
+            _ => error_at(token.span.start),
+        };
+        let func = match head.kind {
+            ExprKind::Path(func) if is_plain(&func) => func,
+            _ => {
+                self.error(token.span, "expected a function name after `|`");
+                return value;
+            },
+        };
+
+        let mut args = self.arguments();
+        let span = value.span.to(args.last().map_or(func.span, |arg| arg.span));
+        args.push(argument(value));
+        Expr {
+            span,
+            kind: ExprKind::Call { func, args },
+        }
+    }
+
+    fn list(&mut self) -> Expr {
+        let open = self.bump();
+        let (elements, close) = self.delimited(open, Self::expr);
+        Expr {
+            span: open.span.to(close),
+            kind: ExprKind::List(elements),
+        }
+    }
+
+    fn record(&mut self) -> Expr {
+        let open = self.bump();
+        let (items, close) = self.delimited(open, Self::item);
+        Expr {
+            span: open.span.to(close),
+            kind: ExprKind::Record(items),
+        }
+    }
+
+    /// Reads the comma-separated elements of the bracket `open` started, a
+    /// trailing comma allowed, and returns them with the span of the closer.
+    fn delimited<T>(
+        &mut self,
+        open: Token,
+        mut element: impl FnMut(&mut Self) -> T,
+    ) -> (Vec<T>, Span) {
+        self.quiet += 1;
+        let mut elements = Vec::new();
+        while self.starts_expr() {
+            elements.push(element(self));
+            if !self.eat(TokenKind::Comma) {
+                break;
+            }
+        }
+        let close = self.close(open);
+        self.quiet -= 1;
+        (elements, close)
+    }
+
+    /// Reads a record entry, which names its value when it starts with a path
+    /// and `=`.
+    fn item(&mut self) -> Item {
+        let expr = self.expr();
+        match expr.kind {
+            ExprKind::Path(name) if self.at(TokenKind::Eq) => {
+                self.bump();
+                let value = self.expr();
+                Item {
+                    span: name.span.to(value.span),
+                    name: Some(name),
+                    value,
+                }
+            },
+            kind => Item {
+                name: None,
+                value: Expr {
+                    kind,
+                    span: expr.span,
+                },
+                span: expr.span,
+            },
+        }
+    }
+}
+
+/// The binding power of an infix operator, from 1 for `??` to 11 for `*`
+/// and `/`.
+fn power(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Coalesce => 1,
+        BinaryOp::Or => 2,
+        BinaryOp::And => 3,
+        BinaryOp::Eq | BinaryOp::NotEq => 5,
+        BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => 6,
+        BinaryOp::In => 7,
+        BinaryOp::Match => 8,
+        BinaryOp::Concat => 9,
+        BinaryOp::Add | BinaryOp::Sub => 10,
+        BinaryOp::Mul | BinaryOp::Div => 11,
+    }
+}
+
+/// Whether two of these operators in a row group left to right with no
+/// diagnostic.
+fn chains(op: BinaryOp) -> bool {
+    !matches!(
+        op,
+        BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::Lt
+            | BinaryOp::LtEq
+            | BinaryOp::Gt
+            | BinaryOp::GtEq
+            | BinaryOp::In
+            | BinaryOp::Match
+    )
+}
+
+fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
+    Expr {
+        span: left.span.to(right.span),
+        kind: ExprKind::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
+    }
+}
+
+/// An `Error` node of empty span, for an expression missing at `offset`.
+fn error_at(offset: u32) -> Expr {
+    Expr {
+        kind: ExprKind::Error,
+        span: Span {
+            start: offset,
+            end: offset,
+        },
+    }
+}
+
+/// Whether a path can name a function, which takes named fields only, none
+/// reached through `..`.
+fn is_plain(path: &Path) -> bool {
+    path.segments
+        .iter()
+        .all(|segment| !segment.descent && matches!(segment.kind, SegmentKind::Field(_)))
+}
+
+/// Whether a token can end a range, as `10` ends `3..10`.
+fn is_bound(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date
+    )
+}
+
+/// Wraps `value` in a [`ExprKind::Paren`] unless it reads back as one argument
+/// on its own.
+fn argument(value: Expr) -> Expr {
+    let alone = matches!(
+        value.kind,
+        ExprKind::Lit(_)
+            | ExprKind::Path(_)
+            | ExprKind::Range { .. }
+            | ExprKind::List(_)
+            | ExprKind::Record(_)
+            | ExprKind::Paren(_)
+            | ExprKind::Error
+    );
+    if alone {
+        return value;
+    }
+    Expr {
+        span: value.span,
+        kind: ExprKind::Paren(Box::new(value)),
+    }
+}
+
+fn ident(name: &str, quoted: bool, span: Span) -> Ident {
+    Ident {
+        name: name.to_string(),
+        quoted,
+        span,
+    }
+}
+
+/// The message for a token the lexer could not read.
+fn unreadable(text: &str) -> String {
+    match text.chars().next() {
+        Some('"' | '\'') => "this string is never closed".to_string(),
+        Some('`') => "this name is never closed".to_string(),
+        _ => format!("`{text}` cannot be read"),
+    }
+}
+
+/// The value of an integer's digits, `_` skipped, or `None` past `i64::MAX`.
+fn int(digits: &str) -> Option<i64> {
+    digits
+        .chars()
+        .filter(|&c| c != '_')
+        .try_fold(0i64, |value, c| {
+            value
+                .checked_mul(10)?
+                .checked_add(i64::from(c.to_digit(10)?))
+        })
+}
+
+/// The value of a decimal token, `_` skipped, or `None` when it needs more
+/// than 28 digits.
+fn decimal(text: &str) -> Option<Decimal> {
+    let digits = text.strip_suffix('d')?.replace('_', "");
+    if digits.contains(['e', 'E']) {
+        Decimal::from_scientific(&digits).ok()
+    } else {
+        Decimal::from_str_exact(&digits).ok()
+    }
+}
+
+/// The amount and unit of a duration token, or `None` when the amount
+/// overflows.
+fn duration(text: &str) -> Option<Lit> {
+    let (amount, unit) = text.split_at(text.find(|c: char| c.is_ascii_alphabetic())?);
+    Some(Lit::Duration {
+        amount: int(amount)?,
+        unit: DurationUnit::parse(unit)?,
+    })
+}
+
+/// Reads the escapes of a string's body.
+///
+/// An escape that names no character is an error, given as its byte range in
+/// `body`.
+fn unescape(body: &str) -> Result<String, Range<usize>> {
+    let mut value = String::with_capacity(body.len());
+    let mut chars = body.char_indices();
+    while let Some((start, c)) = chars.next() {
+        if c != '\\' {
+            value.push(c);
+            continue;
+        }
+
+        let escaped = match chars.next() {
+            Some((_, 'n')) => '\n',
+            Some((_, 'r')) => '\r',
+            Some((_, 't')) => '\t',
+            Some((_, '0')) => '\0',
+            Some((_, c @ ('\\' | '"' | '\''))) => c,
+            Some((_, 'u')) => unicode(&mut chars).ok_or(start..chars.offset())?,
+            Some((at, other)) => return Err(start..at + other.len_utf8()),
+            None => return Err(start..body.len()),
+        };
+        value.push(escaped);
+    }
+    Ok(value)
+}
+
+/// Reads the `{hex}` of a `\u{hex}` escape, one to six hex digits that name a
+/// character.
+fn unicode(chars: &mut CharIndices<'_>) -> Option<char> {
+    let (hex, _) = chars.as_str().strip_prefix('{')?.split_once('}')?;
+    if hex.is_empty() || hex.len() > 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+
+    let c = char::from_u32(u32::from_str_radix(hex, 16).ok()?)?;
+    chars.nth(hex.len() + 1);
+    Some(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        diag::Code,
+        syntax::{ast::ExprKind, parser::parse_expr, print},
+    };
+
+    /// Prints the tree of a text that parses clean, with every operator and
+    /// call in parentheses.
+    fn grouped(text: &str) -> String {
+        let parse = parse_expr(text);
+        assert!(
+            parse.diagnostics.is_empty(),
+            "{text:?}: {:?}",
+            parse.diagnostics
+        );
+        print::grouped(&parse.node)
+    }
+
+    /// Prints a text that parses clean, in canonical form.
+    fn printed(text: &str) -> String {
+        let parse = parse_expr(text);
+        assert!(
+            parse.diagnostics.is_empty(),
+            "{text:?}: {:?}",
+            parse.diagnostics
+        );
+        parse.node.to_string()
+    }
+
+    #[test]
+    fn operators_bind_loosest_to_tightest() {
+        for (text, expected) in [
+            ("a ?? b ?? c", "(a ?? (b ?? c))"),
+            ("a || b && c", "(a || (b && c))"),
+            ("!a == b", "(!(a == b))"),
+            ("!a && b", "((!a) && b)"),
+            ("a == b < c", "(a == (b < c))"),
+            ("a < b in c", "(a < (b in c))"),
+            ("x in a ++ b", "(x in (a ++ b))"),
+            ("a ~= b ++ c", "(a ~= (b ++ c))"),
+            ("a ++ b + c", "(a ++ (b + c))"),
+            ("a + b * c", "(a + (b * c))"),
+            ("-a * b", "((-a) * b)"),
+            ("has tags \"gift\" && x", "((has tags \"gift\") && x)"),
+        ] {
+            assert_eq!(grouped(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn paths_print_as_written() {
+        for text in [
+            "customer.tier",
+            "items[0]",
+            "items[*].sku",
+            "meta.`odd key`",
+            "this",
+            "..timeout",
+            "jobs..timeout",
+            "..*",
+            "items[-1]",
+            "shadow.@tag",
+            "@doc",
+        ] {
+            assert_eq!(printed(text), text);
+            assert!(
+                matches!(parse_expr(text).node.kind, ExprKind::Path(_)),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gap_ends_a_path() {
+        for (text, expected) in [
+            ("has ..sku \"lamp\"", "(has ..sku \"lamp\")"),
+            ("tag \"Drop\" [8, 24]", "(tag \"Drop\" [8, 24])"),
+            ("items[0]", "items[0]"),
+            ("items [0]", "(items [0])"),
+            ("count > 3", "(count > 3)"),
+        ] {
+            assert_eq!(grouped(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn literals_print_canonically() {
+        assert_eq!(printed("'west'"), "\"west\"");
+        for text in [
+            "null",
+            "true",
+            "false",
+            "3",
+            "0.36",
+            "59.00d",
+            "@2026-10-31",
+            "10seconds",
+            "[1, 2]",
+            "{sku = \"mug\", qty = 1}",
+            "3..10",
+        ] {
+            assert_eq!(printed(text), text);
+        }
+    }
+
+    #[test]
+    fn a_pipe_feeds_the_last_argument() {
+        assert_eq!(printed("(total | as decimal)"), "(as decimal total)");
+        assert_eq!(printed("(a + b | f | g x)"), "(g x (f (a + b)))");
+    }
+
+    #[test]
+    fn a_lambda_reads_to_the_end_of_its_parentheses() {
+        assert_eq!(
+            grouped("any items (i -> i.sku == \"lamp\" && i.qty >= 2)"),
+            "(any items (i -> ((i.sku == \"lamp\") && (i.qty >= 2))))"
+        );
+    }
+
+    #[test]
+    fn line_breaks_and_comments_inside_brackets_are_blank() {
+        assert_eq!(grouped("(a # note\n  + b)"), "((a + b))");
+        assert_eq!(
+            grouped("{sku = \"mug\",\n qty = 1}"),
+            "{sku = \"mug\", qty = 1}"
+        );
+    }
+
+    #[test]
+    fn broken_text_leaves_a_tree_and_a_diagnostic() {
+        for (text, tree, expected) in [
+            ("a +", "(a + <error>)", [(Code::Syntax, 3..3)]),
+            ("(a", "(a)", [(Code::Syntax, 0..1)]),
+            ("a < b < c", "((a < b) < c)", [(Code::Syntax, 6..7)]),
+            ("\"\\q\"", "<error>", [(Code::Syntax, 1..3)]),
+            ("99999999999999999999", "<error>", [(Code::Syntax, 0..20)]),
+            ("@2026-13-45", "<error>", [(Code::Syntax, 0..11)]),
+            ("x.@nope", "<error>", [(Code::Syntax, 2..7)]),
+            ("[a, (b]", "[a, (b)]", [(Code::Syntax, 4..5)]),
+            ("a\n+ b", "a", [(Code::Syntax, 2..3)]),
+        ] {
+            let parse = parse_expr(text);
+            let diagnostics: Vec<_> = parse
+                .diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.code, diagnostic.span.range()))
+                .collect();
+            assert_eq!(print::grouped(&parse.node), tree, "{text:?}");
+            assert_eq!(diagnostics, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn deep_nesting_ends_in_a_diagnostic() {
+        for text in ["(".repeat(1000), "!".repeat(1000), "-".repeat(1000)] {
+            let first = parse_expr(&text)
+                .diagnostics
+                .first()
+                .map(|diagnostic| (diagnostic.code, diagnostic.span.range()));
+            assert_eq!(first, Some((Code::Syntax, 128..129)), "{:?}", &text[..1]);
+        }
+    }
+}

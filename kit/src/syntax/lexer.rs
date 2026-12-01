@@ -1,22 +1,11 @@
 use crate::{
     span::Span,
-    syntax::token::{Token, TokenKind},
+    syntax::{
+        ast::DurationUnit,
+        token::{Token, TokenKind},
+    },
 };
 use std::str::CharIndices;
-
-/// The unit words that make a whole number a [`TokenKind::Duration`], as in
-/// `10seconds`.
-const DURATION_UNITS: [&str; 9] = [
-    "microseconds",
-    "milliseconds",
-    "seconds",
-    "minutes",
-    "hours",
-    "days",
-    "weeks",
-    "months",
-    "years",
-];
 
 /// Splits a query text into tokens, ending in one [`TokenKind::Eof`] of empty
 /// span.
@@ -142,7 +131,7 @@ impl Lexer<'_> {
             "" if float => TokenKind::Float,
             "" => TokenKind::Int,
             "d" => TokenKind::Decimal,
-            unit if !float && DURATION_UNITS.contains(&unit) => TokenKind::Duration,
+            unit if !float && DurationUnit::parse(unit).is_some() => TokenKind::Duration,
             _ => TokenKind::Error,
         }
     }
