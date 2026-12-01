@@ -101,11 +101,6 @@ impl LspProgressMap {
         self.entries.values().max_by_key(|e| e.sequence)
     }
 
-    /// Whether `server` has any work-done operation in flight.
-    pub(crate) fn server_busy(&self, server: &str) -> bool {
-        self.entries.keys().any(|(name, _)| name == server)
-    }
-
     /// Every in-flight entry across servers, freshest (most recently updated)
     /// first, for the detailed status popout to list.
     pub fn entries_by_freshness(&self) -> Vec<&LspProgressEntry> {

@@ -1166,15 +1166,11 @@ pub(crate) fn render_pane_status(
 
 /// The segments of one pane's status, laid out in its status row.
 ///
-/// The frame builds it once, after the panes paint or replay, and reads the LSP
-/// badge's hover rect back from it.
+/// The frame builds it once, after the panes paint or replay.
 #[derive(Default)]
 pub(crate) struct StatusRow {
     /// The row's runs from left to right, none for a pane that paints no row.
     runs: Vec<StatusRun>,
-    /// The hover rect of the LSP badge the row shows, which the frame reads
-    /// back for hit tests.
-    pub(crate) badge: Option<Rect>,
 }
 
 /// One stretch of a status row, in one fill, with segments packed in from
@@ -1334,12 +1330,10 @@ pub(crate) fn status_row(
             .and_then(|editor| editor.conflict_layout.clone()),
         _ => None,
     };
-    let mut badge = None;
     let runs = status_segments(
-        &pane.view, is_focused, blame, area, sides, layout, frame, editors, buffers, terms,
-        changes, &mut badge,
+        &pane.view, is_focused, blame, area, sides, layout, frame, editors, buffers, terms, changes,
     );
-    StatusRow { runs, badge }
+    StatusRow { runs }
 }
 
 /// The directory a run's next Cmd starts in, the workspace root `root`, while
@@ -1479,7 +1473,6 @@ pub(crate) fn pane_status_cells(
     let sides = sides_layout(view, content, frame, editors);
     let mut runs = status_segments(
         view, is_focused, blame, area, sides, None, frame, editors, buffers, terms, changes,
-        &mut None,
     );
 
     if let (Some(digit), Some(first)) = (badge, runs.first_mut()) {
@@ -2352,7 +2345,6 @@ fn status_segments(
     buffers: &BufferRegistry,
     terms: &SlotMap<TermId, TermSession>,
     changes: &mut SlotMap<DiffChangesId, DiffChangesState>,
-    badge_rect: &mut Option<Rect>,
 ) -> Vec<StatusRun> {
     let theme = frame.theme;
     let bar_style = if is_focused {
@@ -2650,51 +2642,6 @@ fn status_segments(
         }
     }
     if is_focused {
-        let badge_right = right_anchor;
-        let muted = muted_tint(bar_style, theme);
-        // The block reads left to right as the servers and then the sources the
-        // file's diagnostics name, and right segments push leftward, so the
-        // sources push first. The first piece that fits ends the block with a
-        // space, and each piece left of it ends with the dot that joins it to
-        // the next.
-        let sources = focused_diagnostic_sources(view, editors, buffers, frame.diagnostics);
-        let sources = (!sources.is_empty()).then(|| sources.join(" \u{b7} "));
-        let spinner = SPINNER_FRAMES[frame.spinner_phase as usize];
-        let servers = frame
-            .lsp_servers
-            .iter()
-            .rev()
-            .map(|server| (server.busy.then_some(spinner), server.name.as_str()));
-        let mut joined = false;
-        for (spinner, name) in sources
-            .as_deref()
-            .map(|sources| (None, sources))
-            .into_iter()
-            .chain(servers)
-        {
-            let end = if joined { " \u{b7}" } else { " " };
-            let text = match spinner {
-                Some(spinner) => format!(" {spinner} {name}{end}"),
-                None => format!(" {name}{end}"),
-            };
-            let width = text.chars().count() as u16;
-            let start = right_anchor.saturating_sub(width);
-            if start >= cursor {
-                right.push((text, muted));
-                right_anchor = start;
-                joined = true;
-            }
-        }
-        if right_anchor < badge_right {
-            // The bar paints the badge glyphs at its Ui scale, right-anchored at
-            // badge_right, so they cover fewer cells than their char count.
-            // Record the hover rect over that scaled extent (dropping the leftmost
-            // pad space, which carries no glyph) so hover matches the drawn glyphs.
-            let chars = u32::from(badge_right - right_anchor);
-            let width = ((chars - 1) * u32::from(theme.type_scale(TypeRole::Ui)))
-                .div_ceil(u32::from(FULL_CELL_SCALE)) as u16;
-            *badge_rect = Some(Rect::new(badge_right - width, area.y, width, area.height));
-        }
         if frame.diff_warm_busy {
             let text = format!(" {} diff ", SPINNER_FRAMES[frame.spinner_phase as usize]);
             let width = text.chars().count() as u16;
@@ -3544,30 +3491,6 @@ fn focused_diagnostic_label(
         segments.push((" ".to_string(), base_style));
     }
     segments
-}
-
-/// The distinct sources the focused pane's diagnostics name, such as a
-/// compiler and a linter, in the order they first appear.
-fn focused_diagnostic_sources<'a>(
-    view: &View,
-    editors: &SlotMap<EditorId, EditorState>,
-    buffers: &BufferRegistry,
-    diagnostics: &'a stoat_state::diagnostics::DiagnosticSet,
-) -> Vec<&'a str> {
-    let Some(path) = focused_editor_path(view, editors, buffers) else {
-        return Vec::new();
-    };
-    let mut sources: Vec<&str> = Vec::new();
-    for source in diagnostics
-        .get(path)
-        .iter()
-        .filter_map(|diag| diag.source.as_deref())
-    {
-        if !sources.contains(&source) {
-            sources.push(source);
-        }
-    }
-    sources
 }
 
 /// The file the editor in `view` shows, or `None` for a pane that is no editor

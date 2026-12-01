@@ -2,7 +2,6 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use futures::FutureExt;
-use lsp_types::{NumberOrString, WorkDoneProgress, WorkDoneProgressBegin};
 use ratatui::{
     buffer::{Buffer, Cell},
     layout::Rect,
@@ -42,7 +41,7 @@ use stoat::{
     display_map::DisplayPoint,
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
-    host::{FsEventKind, FsHost, LspNotification},
+    host::{FsEventKind, FsHost},
     input_parse,
     input_parse::InputStep,
     input_view::{InputView, SubmitTarget},
@@ -7810,26 +7809,18 @@ fn a_status_row_change_replays_the_focused_pane_content() {
     }
 }
 
-/// A busy server's spinner sits on the focused status row, so each tick moves
-/// that row alone. The tick's frame replays the pane's content under the next
-/// glyph and matches a repaint.
+/// A running diff warm's spinner sits on the focused status row, so each tick
+/// moves that row alone. The tick's frame replays the pane's content under the
+/// next glyph and matches a repaint.
 #[test]
 fn a_spinner_tick_replays_the_focused_pane_content() {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty = true;
-    let server = h.install_lsp_server("rust", "rust-analyzer");
     let path = h.write_file("a.rs", "fn main() {}\n");
     h.open_file(&path);
-    server.push_notification(LspNotification::Progress {
-        token: NumberOrString::Number(1),
-        value: WorkDoneProgress::Begin(WorkDoneProgressBegin {
-            title: "indexing".into(),
-            cancellable: None,
-            message: None,
-            percentage: None,
-        }),
-    });
-    h.drain_lsp();
+    h.stoat.set_diff_warm_auto(true);
+    h.stoat.settings.review_precompute = Some(true);
+    stoat::diff_warm::ensure_diff_warm(&mut h.stoat);
     // The first paint installs the wrap width, which moves the paint version
     // past the key it captured. The second captures the settled key.
     let _ = h.stoat.render();

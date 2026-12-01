@@ -2035,10 +2035,9 @@ fn resolve_hover_diagnostic(stoat: &mut Stoat, column: u16, row: u16) -> Option<
 /// resolving again. That answer only drives the redraw decision, and the
 /// paint recomputes the hovered diagnostic from the cell every frame, so a
 /// diagnostic set arriving from a server still reaches the screen through
-/// its own redraw. The badge hit test is two comparisons and reruns
-/// regardless, since the badge rect moves under a pointer that has not. The
-/// conflict side resolves on every event too, since `modifiers` decides
-/// whether it names one line, and Alt changes inside one cell.
+/// its own redraw. The conflict side resolves on every event, since
+/// `modifiers` decides whether it names one line, and Alt changes inside one
+/// cell.
 pub fn handle_hover(
     stoat: &mut Stoat,
     column: u16,
@@ -2052,21 +2051,11 @@ pub fn handle_hover(
     } else {
         stoat.hover_diag
     };
-    let badge_hovered = stoat.lsp_badge_rect.is_some_and(|rect| {
-        column >= rect.x
-            && column < rect.x + rect.width
-            && row >= rect.y
-            && row < rect.y + rect.height
-    });
     let conflict_hover = conflict_hover_at(stoat, column, row, modifiers);
-    if stoat.hover_diag == resolved
-        && stoat.lsp_badge_hovered == badge_hovered
-        && stoat.conflict_hover == conflict_hover
-    {
+    if stoat.hover_diag == resolved && stoat.conflict_hover == conflict_hover {
         return UpdateEffect::None;
     }
     stoat.hover_diag = resolved;
-    stoat.lsp_badge_hovered = badge_hovered;
     stoat.conflict_hover = conflict_hover;
     UpdateEffect::Redraw
 }

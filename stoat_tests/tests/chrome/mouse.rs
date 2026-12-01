@@ -476,50 +476,6 @@ fn a_repeat_hover_on_the_same_cell_resolves_nothing() {
 }
 
 #[test]
-fn hovering_the_lsp_badge_rect_opens_and_closes() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    h.stoat.lsp_badge_rect = Some(Rect::new(10, 5, 6, 1));
-
-    assert_eq!(
-        handle_hover(&mut h.stoat, 12, 5, KeyModifiers::NONE),
-        UpdateEffect::Redraw,
-        "hovering onto the badge redraws"
-    );
-    assert!(h.stoat.lsp_badge_hovered, "hovering sets the flag");
-
-    assert_eq!(
-        handle_hover(&mut h.stoat, 11, 5, KeyModifiers::NONE),
-        UpdateEffect::None,
-        "still inside the badge is a no-op"
-    );
-    assert!(h.stoat.lsp_badge_hovered);
-
-    assert_eq!(
-        handle_hover(&mut h.stoat, 0, 0, KeyModifiers::NONE),
-        UpdateEffect::Redraw,
-        "moving off the badge redraws"
-    );
-    assert!(!h.stoat.lsp_badge_hovered, "moving off clears the flag");
-}
-
-#[test]
-fn badge_disappearing_clears_the_hover_flag() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    h.stoat.lsp_badge_rect = Some(Rect::new(10, 5, 6, 1));
-    handle_hover(&mut h.stoat, 12, 5, KeyModifiers::NONE);
-    assert!(h.stoat.lsp_badge_hovered);
-
-    // The scratch buffer has no language server, so the next paint stamps no
-    // badge rect.
-    let _ = h.stoat.render();
-    assert!(h.stoat.lsp_badge_rect.is_none(), "no badge painted");
-    assert!(
-        !h.stoat.lsp_badge_hovered,
-        "the hover flag clears when the badge vanishes"
-    );
-}
-
-#[test]
 fn diff_view_click_maps_into_the_right_column() {
     let mut h = stoat::test_harness::TestHarness::with_size(120, 10);
     h.stoat.minimap_override = Some(false);

@@ -386,9 +386,8 @@ pub struct FrameCtx<'a> {
     /// Braille spinner glyph index for the [`lsp_progress`](Self::lsp_progress)
     /// popout, advanced by the frame tick so the spinner animates.
     pub spinner_phase: u8,
-    /// The focused buffer's running language servers, painted as compact badges
-    /// at the focused pane's bar right edge. Empty for an unfocused pane or a
-    /// buffer with no named server.
+    /// The focused buffer's language servers, which the pinned status card
+    /// lists as idle rows when no progress is in flight.
     pub lsp_servers: &'a [StatusServer],
     /// True while a background diff warm runs, driving the focused pane's
     /// transient ` <spinner> diff ` status-bar segment. False when idle.
@@ -1410,18 +1409,16 @@ pub fn frame(
             _ => None,
         }
     };
-    let lsp_servers = stoat.lsp_server_list.refresh(
-        focused_buffer,
-        &ws.buffers,
-        &stoat.lsp_registry,
-        &stoat.lsp_progress,
-    );
+    let lsp_servers =
+        stoat
+            .lsp_server_list
+            .refresh(focused_buffer, &ws.buffers, &stoat.lsp_registry);
 
     // The status card is the only reader, so a closed one collects nothing.
     // Otherwise every frame sorts the in-flight entries for a card that is not
     // painting. Both read one value so the gate cannot drift off the card's own
     // condition.
-    let lsp_status_open = stoat.lsp_status_pinned || stoat.lsp_badge_hovered;
+    let lsp_status_open = stoat.lsp_status_pinned;
     let lsp_progress_entries = match lsp_status_open {
         true => stoat.lsp_progress.entries_by_freshness(),
         false => Vec::new(),
@@ -1859,14 +1856,13 @@ pub fn frame(
     if chrome_bands {
         scene.nudge([0, -i16::from(STATUS_ROW_PAD)]);
     }
-    let mut lsp_badge_rect = None;
     for (id, pane) in ws.panes.split_panes() {
         let Some(row) = pane_status_row(pane.area, single_minimap_rect, full, status_rows)
             .filter(|_| !status_covered)
         else {
             continue;
         };
-        let badge = render_split_status(
+        render_split_status(
             pane,
             matches!(ws.focus, FocusTarget::SplitPane) && split_focused == id,
             overlay_pane == Some(id),
@@ -1885,16 +1881,11 @@ pub fn frame(
             buf,
             scene,
         );
-        lsp_badge_rect = lsp_badge_rect.or(badge);
     }
     if chrome_bands {
         scene.nudge([0, 0]);
     }
     scene.set_lane(OVERLAY_LANE);
-    stoat.lsp_badge_rect = lsp_badge_rect;
-    if lsp_badge_rect.is_none() {
-        stoat.lsp_badge_hovered = false;
-    }
 
     for (dock_id, dock) in &ws.docks {
         if matches!(dock.visibility, DockVisibility::Hidden) {
@@ -2928,8 +2919,7 @@ pub fn pane_status_row(area: Rect, band: Option<Rect>, window: Rect, rows: u16) 
     })
 }
 
-/// Paint the status row of the split pane `pane`, `row`, and return the hover
-/// rect of the LSP badge the row shows.
+/// Paint the status row of the split pane `pane`, `row`.
 ///
 /// With `screen_over` set, a rebase, reword, or conflict screen covers the
 /// pane, and the row names that screen. A commits view's row names the commits
@@ -2944,7 +2934,7 @@ fn render_split_status(
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) -> Option<Rect> {
+) {
     let PaneCtx {
         editors,
         buffers,
@@ -2955,7 +2945,7 @@ fn render_split_status(
     } = ctx;
     if screen_over {
         pane::render_overlay_status(row, is_focused, frame.screen, None, frame, buf, scene);
-        return None;
+        return;
     }
     if let View::Commits(id) = pane.view {
         let subject = commit_lists.get(id).and_then(commits::status_subject);
@@ -2968,7 +2958,7 @@ fn render_split_status(
             buf,
             scene,
         );
-        return None;
+        return;
     }
 
     let status = pane::status_row(
@@ -2982,7 +2972,6 @@ fn render_split_status(
         diff_changes_views,
     );
     pane::render_pane_status(pane, frame, editors, &status, buf, scene);
-    status.badge
 }
 
 /// The scene lane of a pane's content, which holds its gutter, its minimap

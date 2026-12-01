@@ -3794,9 +3794,8 @@ fn the_help_detail_draws_on_the_editor_surface() {
 /// A hover ends in a footer row on the raised surface, inside the overlay box.
 ///
 /// The server loads the crate before it answers, so the hover key plays again
-/// until a raised row shows. The server's progress spinner keeps the screen
-/// moving, so each try waits a fixed time in place of a settle. The raised
-/// cells form one run in one row, and the box's fill surrounds that run.
+/// until a raised row shows, each try waiting a fixed time. The raised cells
+/// form one run in one row, and the box's fill surrounds that run.
 #[test]
 fn a_hover_ends_in_a_footer_on_the_raised_surface() {
     let mut home = support::scratch_home();

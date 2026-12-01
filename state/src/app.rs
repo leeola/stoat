@@ -1461,17 +1461,9 @@ pub struct Stoat {
     /// on a wide-enough window while a split pane shows an editor or a changes
     /// view, and `None` in per-pane and off modes.
     pub single_minimap_rect: Option<Rect>,
-    /// The focused pane's status-bar LSP badge group, in cells, stamped every
-    /// paint. `Some` only when a badge painted, `None` when the focused bar shows
-    /// no server badge. The badge-hover hit test consumes it.
-    pub lsp_badge_rect: Option<Rect>,
     /// Whether the detailed LSP status popout is pinned open, toggled by
     /// `ToggleLspStatus`. Off by default. A runtime session flag, not persisted.
     pub lsp_status_pinned: bool,
-    /// Whether the pointer currently rests on the LSP badge, which opens the
-    /// status popout for as long as it does. Set from [`Self::lsp_badge_rect`] by
-    /// the hover handler and cleared when no badge paints.
-    pub lsp_badge_hovered: bool,
     /// Whether the keybinding hints overlay is force-shown in a primary mode,
     /// toggled by `ToggleKeyHints`, off by default. A runtime session flag like
     /// [`Self::syntax_highlight`], not persisted. Contexts that already
@@ -2959,9 +2951,7 @@ impl Stoat {
             tab_bar_spans: Vec::new(),
             tray_spans: Vec::new(),
             single_minimap_rect: None,
-            lsp_badge_rect: None,
             lsp_status_pinned: false,
-            lsp_badge_hovered: false,
             key_hints_visible: false,
             screen_hints_hidden: false,
             hints_cache: None,

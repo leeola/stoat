@@ -494,8 +494,7 @@ fn bar_before_and_after_a_title(view: SessionView, label: Option<&str>) -> (Stri
     (before, bar_row(&h.render_composited()))
 }
 
-/// Push a work-done progress begin so `fake`'s server reads as busy, painting
-/// its bar badge.
+/// Push a work-done progress begin so `fake`'s server reads as busy.
 fn mark_busy(h: &mut stoat::test_harness::TestHarness, fake: &stoat::host::FakeLsp) {
     use lsp_types::{NumberOrString, WorkDoneProgress, WorkDoneProgressBegin};
     use stoat::host::LspNotification;
@@ -512,12 +511,11 @@ fn mark_busy(h: &mut stoat::test_harness::TestHarness, fake: &stoat::host::FakeL
     h.drain_lsp();
 }
 
-/// After the servers, the bar names each source the file's diagnostics come
-/// from, once, in the order they first appear.
+/// The bar counts the file's diagnostics and names none of the sources they
+/// come from.
 #[test]
-fn the_status_row_names_each_diagnostic_source_once() {
+fn the_status_row_names_no_diagnostic_source() {
     let mut h = stoat::test_harness::TestHarness::default();
-    h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
     let sourced = |source: &str| Diagnostic {
         source: Some(source.to_string()),
@@ -529,45 +527,34 @@ fn the_status_row_names_each_diagnostic_source_once() {
     );
 
     let bar = bar_row(&h.render_composited());
-    assert!(
-        bar.contains(" rust-analyzer \u{b7} rustc \u{b7} clippy "),
-        "the server, then each source once:\n{bar}"
-    );
-}
-
-/// An attached server shows its name while idle, with no spinner, and
-/// stamps the hover rect that opens its status.
-#[test]
-fn lsp_badge_names_an_idle_server() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    h.install_lsp_server("rust", "rust-analyzer");
-    open_rust(&mut h);
-
-    let buf = h.render_composited();
-    let bar = bar_row(&buf);
     assert_eq!(
-        (
-            bar.contains(" rust-analyzer "),
-            bar.contains('⠋'),
-            h.stoat.lsp_badge_rect.is_some(),
-        ),
-        (true, false, true),
-        "the name, no spinner, and the hover rect:\n{bar}"
+        [
+            bar.contains(" \u{25b2} 3"),
+            bar.contains("rustc"),
+            bar.contains("clippy"),
+        ],
+        [true, false, false],
+        "the warning count and no source:\n{bar}"
     );
 }
 
+/// The bar names no language server, idle or busy.
 #[test]
-fn lsp_badge_shows_spinner_when_busy() {
+fn the_status_row_names_no_server() {
     let mut h = stoat::test_harness::TestHarness::default();
     let fake = h.install_lsp_server("rust", "rust-analyzer");
     open_rust(&mut h);
+    let idle = bar_row(&h.render_composited());
     mark_busy(&mut h, &fake);
+    let busy = bar_row(&h.render_composited());
 
-    let buf = h.render_composited();
-    let bar = bar_row(&buf);
-    assert!(
-        bar.contains("⠋ rust-analyzer "),
-        "a busy server shows the spinner before its name:\n{bar}"
+    assert_eq!(
+        [
+            idle.contains("rust-analyzer"),
+            busy.contains("rust-analyzer")
+        ],
+        [false, false],
+        "no server name on the idle bar or the busy one:\n{idle}\n{busy}"
     );
 }
 
@@ -602,135 +589,23 @@ fn diff_warm_shows_spinner_segment_while_busy() {
 }
 
 /// The server list is held across frames, so installing a server has to
-/// invalidate it. Without that the bar would keep painting the list it
-/// derived before the server existed.
+/// invalidate it. Without that the pinned status card would keep listing the
+/// servers it derived before the server existed.
 #[test]
-fn a_server_installed_after_a_paint_reaches_the_bar() {
+fn a_server_installed_after_a_paint_reaches_the_status_card() {
     let mut h = stoat::test_harness::TestHarness::default();
     open_rust(&mut h);
+    h.stoat.lsp_status_pinned = true;
+    let before = full_render(&mut h);
 
-    let bar = bar_row(&h.render_composited());
-    assert!(
-        !bar.contains("rust-analyzer"),
-        "no server is up yet:\n{bar}"
-    );
-
-    let fake = h.install_lsp_server("rust", "rust-analyzer");
-    mark_busy(&mut h, &fake);
-    let bar = bar_row(&h.render_composited());
-    assert!(
-        bar.contains("rust-analyzer"),
-        "the newly installed server badges on the next paint:\n{bar}"
-    );
-}
-
-/// The names are held across frames but the busy flags are not, since only
-/// they can move without the focus or the registry moving.
-#[test]
-fn a_server_going_busy_after_a_paint_shows_its_spinner() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let fake = h.install_lsp_server("rust", "rust-analyzer");
-    open_rust(&mut h);
-
-    let bar = bar_row(&h.render_composited());
-    assert!(
-        bar.contains(" rust-analyzer ") && !bar.contains('⠋'),
-        "an idle server paints its name with no spinner:\n{bar}"
-    );
-
-    mark_busy(&mut h, &fake);
-    let bar = bar_row(&h.render_composited());
-    assert!(
-        bar.contains("⠋ rust-analyzer "),
-        "the flag refreshes without the names being rebuilt:\n{bar}"
-    );
-}
-
-#[test]
-fn lsp_badge_one_per_server() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let ra = h.install_lsp_server("rust", "rust-analyzer");
-    let ss = h.install_lsp_server("rust", "second-server");
-    open_rust(&mut h);
-    mark_busy(&mut h, &ra);
-    mark_busy(&mut h, &ss);
-
-    let buf = h.render_composited();
-    let bar = bar_row(&buf);
-    assert!(
-        bar.contains("rust-analyzer") && bar.contains("second-server"),
-        "each running server gets its own badge:\n{bar}"
-    );
-}
-
-/// The badge's hover rect comes from the status row, which a replayed
-/// focused pane still builds, so a hover over the badge still finds it.
-#[test]
-fn a_replayed_focused_pane_keeps_the_lsp_badge_rect() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let fake = h.install_lsp_server("rust", "rust-analyzer");
-    open_rust(&mut h);
-    mark_busy(&mut h, &fake);
-    // The first paint installs the wrap width, which moves the paint
-    // version past the key it captured. The second captures the settled
-    // key.
-    let _ = h.stoat.render();
-    let _ = h.stoat.render();
-    let badge = h.stoat.lsp_badge_rect;
-    assert!(badge.is_some(), "the busy server raises the badge");
-
-    let painted_before = h.stoat.pane_paints;
-    let _ = h.stoat.render();
+    h.install_lsp_server("rust", "rust-analyzer");
     assert_eq!(
-        (h.stoat.pane_paints - painted_before, h.stoat.lsp_badge_rect),
-        (0, badge),
-        "the replayed pane hands back the badge rect"
-    );
-}
-
-#[test]
-fn lsp_badge_hidden_on_unfocused_pane() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let fake = h.install_lsp_server("rust", "rust-analyzer");
-    open_rust(&mut h);
-    mark_busy(&mut h, &fake);
-    h.type_action("SplitRight()");
-    h.settle();
-
-    let buf = h.render_composited();
-    let rendered: String = (buf.area.y..buf.area.y + buf.area.height)
-        .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
-        .map(|(x, y)| buf[(x, y)].symbol().to_string())
-        .collect();
-    assert_eq!(
-        rendered.matches("rust-analyzer").count(),
-        1,
-        "only the focused pane paints a badge:\n{rendered}"
-    );
-}
-
-#[test]
-fn lsp_badge_rect_records_painted_columns() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let fake = h.install_lsp_server("rust", "rust-analyzer");
-    open_rust(&mut h);
-    mark_busy(&mut h, &fake);
-
-    let buf = h.render_composited();
-    let rect = h.stoat.lsp_badge_rect.expect("badge rect stamped");
-    let span: String = (rect.x..rect.x + rect.width)
-        .map(|x| buf[(x, rect.y)].symbol())
-        .collect();
-    // Under cfg(test) every type role is a full cell, so the busy badge
-    // (" ⠋ rust-analyzer ", 17 chars) covers 16 cells. The leftmost pad
-    // space carries no glyph and is dropped.
-    assert_eq!(
-        rect.width, 16,
-        "the rect is the scaled extent of the drawn glyphs, not their full char span"
-    );
-    assert!(
-        span.contains("rust-analyzer"),
-        "and covers the drawn badge glyph columns:\n{span}"
+        [
+            before.contains("RA idle"),
+            full_render(&mut h).contains("RA idle"),
+        ],
+        [false, true],
+        "the newly installed server lists on the next paint"
     );
 }
 
@@ -847,36 +722,6 @@ fn a_multi_line_server_error_paints_as_one_line() {
         h.rendered_text()
             .contains("failed to fetch workspace no Cargo.toml"),
         "the error card joins the lines with one space",
-    );
-}
-
-#[test]
-fn badge_hover_opens_the_status_card() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    h.install_lsp_server("rust", "rust-analyzer");
-    open_rust(&mut h);
-
-    assert!(
-        !full_render(&mut h).contains("RA idle"),
-        "no card without hover or pin"
-    );
-
-    h.stoat.lsp_badge_hovered = true;
-    assert!(
-        full_render(&mut h).contains("RA idle"),
-        "hovering the badge opens the idle card"
-    );
-
-    h.stoat.lsp_badge_hovered = false;
-    assert!(
-        !full_render(&mut h).contains("RA idle"),
-        "un-hovering closes the card"
-    );
-
-    h.stoat.lsp_status_pinned = true;
-    assert!(
-        full_render(&mut h).contains("RA idle"),
-        "pinning keeps the card open regardless of hover"
     );
 }
 
