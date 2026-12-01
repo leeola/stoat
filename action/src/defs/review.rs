@@ -116,36 +116,6 @@ define_action!(
 );
 
 define_action!(
-    DiffTintDownDef,
-    DiffTintDown,
-    "DiffTintDown",
-    ActionKind::DiffTintDown,
-    "lower the diff tint",
-    "Lower the diff tint by one level in the diff view and on the commits \
-     screen. The tint shifts a changed row toward its status color and \
-     drains the color out of the rows around it. Level 0 is off, and a step \
-     below it holds there. The level lasts for the session and starts off. \
-     The shipped chord is Ctrl-9, or Cmd-9 on macOS.",
-    ActionPriority::Normal,
-    command_name = "diff-tint-down"
-);
-
-define_action!(
-    DiffTintUpDef,
-    DiffTintUp,
-    "DiffTintUp",
-    ActionKind::DiffTintUp,
-    "raise the diff tint",
-    "Raise the diff tint by one level in the diff view and on the commits \
-     screen. The tint shifts a changed row toward its status color and \
-     drains the color out of the rows around it. A step past the top level \
-     holds there. The level lasts for the session and starts off. The \
-     shipped chord is Ctrl-0, or Cmd-0 on macOS.",
-    ActionPriority::Normal,
-    command_name = "diff-tint-up"
-);
-
-define_action!(
     DiffAgainstIndexDef,
     DiffAgainstIndex,
     "DiffAgainstIndex",

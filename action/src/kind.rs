@@ -99,8 +99,6 @@ action_kinds! {
     DiffUnderline,
     DiffBold,
     DiffSyntax,
-    DiffTintDown,
-    DiffTintUp,
     DiffAgainstIndex,
     DiffAgainstHead,
     GitDiff,

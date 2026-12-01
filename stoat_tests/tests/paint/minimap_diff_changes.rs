@@ -824,7 +824,7 @@ fn a_scroll_moves_the_thumb_and_a_dial_step_sends_nothing() {
     dispatch(&mut h.stoat, &stoat_action::DiffChangesLast);
     let scrolled = strip_frames(&frame(&mut h, &mut rx));
     let (top, rows) = view_of(&h);
-    dispatch(&mut h.stoat, &stoat_action::DiffTintUp);
+    h.stoat.diff_soften = 1;
     let dialed = strip_frames(&frame(&mut h, &mut rx));
     assert_eq!(
         (top > 0, scrolled, dialed),

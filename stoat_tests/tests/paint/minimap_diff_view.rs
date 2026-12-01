@@ -16,7 +16,7 @@ use stoat::{
     workspace::diff::enter_diff_view,
     EventLoop,
 };
-use stoat_action::{Conflict, ConflictPickOurs, DiffSyntax, DiffTintUp};
+use stoat_action::{Conflict, ConflictPickOurs, DiffSyntax};
 use stoat_config::MinimapMode;
 use stoatty_protocol::{
     command::{Command, LineSummary},
@@ -214,7 +214,7 @@ fn a_conflict_view_strip_marks_its_open_chunk_alone() {
     );
 }
 
-/// A step of the tint dial or of the syntax toggle sends no row, since the
+/// A step of the soften dial or of the syntax toggle sends no row, since the
 /// strip draws its text in the diff gray and its marks at full weight at
 /// every setting of the two.
 #[test]
@@ -223,7 +223,7 @@ fn a_dial_step_sends_no_row() {
     frame(&mut h, &mut rx);
     let content_id = strip_id(&h);
 
-    dispatch(&mut h.stoat, &DiffTintUp);
+    h.stoat.diff_soften = 1;
     dispatch(&mut h.stoat, &DiffSyntax);
     let sent = frame(&mut h, &mut rx)
         .into_iter()
@@ -234,8 +234,8 @@ fn a_dial_step_sends_no_row() {
         })
         .count();
     assert_eq!(
-        (h.stoat.diff_tint, h.stoat.diff_syntax, sent),
-        (2, false, 0)
+        (h.stoat.diff_soften, h.stoat.diff_syntax, sent),
+        (1, false, 0)
     );
 }
 

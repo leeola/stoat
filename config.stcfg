@@ -1565,8 +1565,6 @@ on key {
         Cmd-6 -> DiffUnderline();
         Cmd-7 -> DiffBold();
         Cmd-8 -> DiffSyntax();
-        Cmd-9 -> DiffTintDown();
-        Cmd-0 -> DiffTintUp();
     }
     view == commits && mode == normal {
         Escape -> CloseCommits();
@@ -1670,8 +1668,6 @@ on key {
         Cmd-6 -> DiffUnderline() "underline changes";
         Cmd-7 -> DiffBold() "bold changes";
         Cmd-8 -> DiffSyntax() "syntax colors";
-        Cmd-9 -> DiffTintDown() "tint down";
-        Cmd-0 -> DiffTintUp() "tint up";
     }
     # Two atoms against the normal block's one, so the diff view walks changes
     # where a plain buffer walks functions.
@@ -1706,8 +1702,6 @@ on key {
         Cmd-6 -> DiffUnderline() "underline changes";
         Cmd-7 -> DiffBold() "bold changes";
         Cmd-8 -> DiffSyntax() "syntax colors";
-        Cmd-9 -> DiffTintDown() "tint down";
-        Cmd-0 -> DiffTintUp() "tint up";
     }
     # The focused excerpt is an editor, so a normal-mode key that this block
     # leaves out acts on the excerpt's file. p pastes there, as in any

@@ -706,8 +706,6 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::DiffUnderline => stoat.handle_diff_underline_toggle(),
         ActionKind::DiffBold => stoat.handle_diff_bold_toggle(),
         ActionKind::DiffSyntax => stoat.handle_diff_syntax_toggle(),
-        ActionKind::DiffTintDown => stoat.handle_diff_tint_step(-1),
-        ActionKind::DiffTintUp => stoat.handle_diff_tint_step(1),
         ActionKind::DiffBack => diff_nav::back(stoat),
         ActionKind::DiffForward => diff_nav::forward(stoat),
         ActionKind::DiffAgainstIndex => review::diff_against(stoat, WorktreeBase::Index),

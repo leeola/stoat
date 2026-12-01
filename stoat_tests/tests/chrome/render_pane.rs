@@ -2095,6 +2095,9 @@ fn the_previewed_match_keeps_its_cursor_block_while_the_prompt_is_open() {
 #[test]
 fn a_diff_view_match_keeps_its_cursor_block_while_the_prompt_is_open() {
     let mut h = stoat::test_harness::TestHarness::with_size(80, 6);
+    // The diff view keeps its hints box up, and an 80 by 6 frame gives it the
+    // whole pane, over the match this test reads.
+    h.stoat.screen_hints_hidden = true;
     h.seed_focused_buffer("abc def");
     focused_editor_mut(&mut h.stoat)
         .expect("editor")

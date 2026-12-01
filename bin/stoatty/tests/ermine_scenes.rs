@@ -3368,7 +3368,7 @@ fn the_commits_view_selects_its_first_row_beside_the_lane_graph() {
 /// The diff view keeps the which-key box docked as the same card with no key
 /// held, so the cell in the card's footer row is still on the raised surface.
 ///
-/// The card's cells take columns 107 to 159 and rows 39 to 47, above the two
+/// The card's cells take columns 128 to 159 and rows 36 to 47, above the two
 /// rows of the status band, and the card takes the HintBox board's docked
 /// shape. Its fill reaches into row 48, the band's spare row, and stops 6 px
 /// above the status row, on the band's ground. Its top-left corner alone
@@ -3398,8 +3398,8 @@ fn the_diff_view_keeps_its_box_docked_on_the_raised_surface() {
         let at = ((y * shot.width + x) * 4) as usize;
         [shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]]
     };
-    let (left, top, _, _) = cell_rect(107, 39, 1, 1);
-    let (right, _, width, _) = cell_rect(159, 39, 1, 1);
+    let (left, top, _, _) = cell_rect(128, 36, 1, 1);
+    let (right, _, width, _) = cell_rect(159, 36, 1, 1);
     let (_, status_top, ..) = cell_rect(0, ROWS - 1, 1, 1);
     let bottom = status_top - 2 * STATUS_ROW_PAD;
     let corners = [

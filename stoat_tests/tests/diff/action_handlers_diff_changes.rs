@@ -187,7 +187,7 @@ fn shell_over_a_changes_view() -> (TestHarness, TermId) {
 }
 
 /// The changes view's keys read its focused excerpt's mode, which starts at
-/// normal whatever chord the covered editor held, and the diff dials step
+/// normal whatever chord the covered editor held, and the diff dials turn
 /// on it as on the diff view.
 #[test]
 fn a_changes_view_takes_its_focused_excerpts_mode_and_answers_the_dials() {
@@ -198,7 +198,7 @@ fn a_changes_view_takes_its_focused_excerpts_mode_and_answers_the_dials() {
     let fresh = h.stoat.focused_mode().to_string();
     h.stoat.set_focused_mode("space".to_string());
     let mode = h.stoat.focused_mode().to_string();
-    h.stoat.handle_diff_tint_step(1);
+    h.stoat.handle_diff_bold_toggle();
     let excerpt_mode = {
         let ws = h.stoat.active_workspace();
         ws.focused_diff_changes()
@@ -211,14 +211,14 @@ fn a_changes_view_takes_its_focused_excerpts_mode_and_answers_the_dials() {
             fresh,
             mode,
             excerpt_mode,
-            h.stoat.diff_tint
+            h.stoat.diff_bold
         ),
         (
             Some("diff_changes"),
             "normal".to_string(),
             "space".to_string(),
             Some("space".to_string()),
-            2
+            true
         ),
     );
 }

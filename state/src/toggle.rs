@@ -225,8 +225,7 @@ mod tests {
     }
 
     /// The underline, bold, and syntax dials each flip a flag, so their rows
-    /// carry a mark. A tint step moves a level of three states, so it flips no
-    /// toggle.
+    /// carry a mark.
     #[test]
     fn a_diff_dial_binding_reads_as_its_toggle() {
         assert_eq!(
@@ -234,15 +233,11 @@ mod tests {
                 binding_toggle(&[action("DiffUnderline")]),
                 binding_toggle(&[action("DiffBold")]),
                 binding_toggle(&[action("DiffSyntax")]),
-                binding_toggle(&[action("DiffTintDown")]),
-                binding_toggle(&[action("DiffTintUp")]),
             ],
             [
                 Some(Toggle::DiffUnderline),
                 Some(Toggle::DiffBold),
                 Some(Toggle::DiffSyntax),
-                None,
-                None,
             ],
         );
     }

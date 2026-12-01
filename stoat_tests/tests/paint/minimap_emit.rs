@@ -1942,7 +1942,7 @@ fn emit_frame(
 /// names the class table's first Change Mark class, and the strip's rows
 /// draw their text in the diff gray under their Change Marks.
 ///
-/// Neither a tint step nor a syntax toggle sends a band or a row, since
+/// Neither a soften step nor a syntax toggle sends a band or a row, since
 /// neither the palette nor the rows hold a dial.
 #[test]
 fn a_diff_view_band_declares_the_syntax_palette() {
@@ -1966,14 +1966,14 @@ fn a_diff_view_band_declares_the_syntax_palette() {
 
     let (mut h, mut rx, _) = modified_line_fixture();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.diff_tint = 2;
+    h.stoat.diff_soften = 1;
     // The diff view's hints box shares the overlay lane with the band, so a
     // toggle mark that the box repaints sends the band again.
     h.stoat.screen_hints_hidden = true;
     h.resize(120, 24);
     stoat::workspace::diff::enter_diff_view(&mut h.stoat);
     let diff = emit_frame(&mut h, &mut rx);
-    h.stoat.diff_tint = 1;
+    h.stoat.diff_soften = 0;
     let stepped = emit_frame(&mut h, &mut rx);
     h.stoat.diff_syntax = false;
     let flat = emit_frame(&mut h, &mut rx);
@@ -2001,7 +2001,7 @@ fn a_diff_view_band_declares_the_syntax_palette() {
             (0, 0),
         ),
         "the band declares the diff view strip in the class table's palette over its \
-         synced rows, and neither a tint step nor a syntax toggle sends a row",
+         synced rows, and neither a soften step nor a syntax toggle sends a row",
     );
 
     action_handlers::dispatch(

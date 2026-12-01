@@ -1242,8 +1242,6 @@ mod lsp_filter_tests {
             ["C-6", "underline changes"],
             ["C-7", "bold changes"],
             ["C-8", "syntax colors"],
-            ["C-9", "tint down"],
-            ["C-0", "tint up"],
         ];
         let walk = [["MBk", "next change"], ["MFw", "prev change"]];
         let hunks = [["S-MBk", "next hunk"], ["S-MFw", "prev hunk"]];

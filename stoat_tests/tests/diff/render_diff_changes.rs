@@ -2616,7 +2616,7 @@ fn a_dial_step_leaves_the_single_band_over_a_changes_view() {
     let (mut h, mut rx) = strip_harness(MinimapMode::Single);
     let (_, _, before) = paint_strips(&mut h, &mut rx);
     let before_width = band_width(&h);
-    h.stoat.diff_tint = 2;
+    h.stoat.diff_soften = 1;
     let (_, _, stepped) = paint_strips(&mut h, &mut rx);
     assert_eq!(
         (before, [before_width, band_width(&h)], stepped),

@@ -896,14 +896,6 @@ pub const DIFF_SOFTEN_MIN: i8 = -2;
 /// exactly as it did a step earlier.
 pub const DIFF_SOFTEN_MAX: i8 = 3;
 
-/// Furthest the tint dial turns up, landing a changed char on its status color
-/// outright.
-///
-/// Two steps of a half each. The top is where the syntax color is gone
-/// entirely, which is the readable flat form the theme already tunes its
-/// `diff.*` colors for, so nothing above it would say more.
-pub const DIFF_TINT_MAX: i8 = 2;
-
 /// Zoom steps the user has applied to `kind`, zero for a kind they never zoomed.
 ///
 /// Free rather than a [`Stoat`] method because the render dispatch reads this
@@ -1057,28 +1049,6 @@ pub struct Stoat {
     /// whole session rather than one per editor, because how hard to recede is
     /// a reading preference rather than a property of any one file.
     pub diff_soften: i8,
-    /// How far the diff view shifts a changed row toward its status color, as
-    /// a level render's `diff_tint_amount` turns into a
-    /// fraction. Level 0 is off, and [`stoat_action::DiffTintDown`] and
-    /// [`stoat_action::DiffTintUp`] step it. A session starts at level
-    /// 1, as render's `DiffDials::shipped`
-    /// paints.
-    ///
-    /// The whole row moves, not only the chars the refinement matched, so an
-    /// unchanged token on an added line reads added rather than keeping the
-    /// syntax color the theme gave it.
-    ///
-    /// The same level drains the color out of the unchanged rows around it, so
-    /// raising the dial concentrates color on the change rather than adding
-    /// more of it to the screen.
-    ///
-    /// Color is the cue the soften leaves free. The soften says where a change
-    /// is, and this says what kind it is, so added, deleted, modified, and
-    /// moved read apart without the gutter.
-    ///
-    /// Session-scoped and deliberately not persisted, for [`Self::diff_soften`]'s
-    /// reason: the level answers what is on screen right now.
-    pub diff_tint: i8,
     /// Whether the diff view paints syntax color, in both of its columns.
     ///
     /// The diff view marks a change by contrast: the chars around it recede and
@@ -1097,8 +1067,7 @@ pub struct Stoat {
     ///
     /// Off, only a prose replacement bolds, because there the receding alone
     /// does not show which char changed. On, every span of any kind bolds on
-    /// any theme, so weight marks each change as well as the receding and the
-    /// tint do.
+    /// any theme, so weight marks each change as the receding does.
     ///
     /// [`stoat_action::DiffBold`] is the only writer, and it answers only on a
     /// diff surface.
@@ -2897,7 +2866,6 @@ impl Stoat {
             imported_themes,
             modal_zoom: std::collections::BTreeMap::new(),
             diff_soften: 0,
-            diff_tint: 1,
             diff_syntax: true,
             diff_bold: false,
             diff_underline: false,
@@ -3505,24 +3473,6 @@ impl Stoat {
             keymap_state::view_predicate(self.active_workspace()),
             Some("diff" | "commits" | "diff_changes")
         )
-    }
-
-    /// Step the tint dial by `delta` levels on whichever diff surface is on
-    /// screen, or do nothing where none is.
-    ///
-    /// Backs [`stoat_action::DiffTintDown`] and [`stoat_action::DiffTintUp`].
-    /// Off a diff surface there is no tint to step, so the level holds and the
-    /// frame is left alone, exactly as [`Self::handle_diff_syntax_toggle`]
-    /// answers there. The level is clamped rather than saturated, so a press
-    /// past either end is remembered as the end itself and the next press the
-    /// other way moves the paint immediately.
-    pub fn handle_diff_tint_step(&mut self, delta: i32) -> UpdateEffect {
-        if !self.on_a_diff_surface() {
-            return UpdateEffect::None;
-        }
-        let stepped = i32::from(self.diff_tint).saturating_add(delta);
-        self.diff_tint = stepped.clamp(0, DIFF_TINT_MAX.into()) as i8;
-        UpdateEffect::Redraw
     }
 
     /// Inject the version string the `ShowVersion` action reports. The binary

@@ -12,7 +12,7 @@ use ratatui::{
 };
 use std::{collections::BTreeMap, fmt::Write};
 use stoat_state::{
-    app::{Stoat, DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN, DIFF_TINT_MAX},
+    app::{Stoat, DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN},
     auto_reload::ReloadFlash,
     diff_changes::{
         self, RevealFlash, ScopeRole, FOLD_BUTTON_GAP, FOLD_BUTTON_MARGIN, FOLD_BUTTON_WIDTH,
@@ -154,20 +154,6 @@ const CELL_SPACING: FoldSpacing = FoldSpacing {
 /// board writes `U+22EF {n} lines U+00B7 {lo}U+2013{hi}`.
 const FOLD_SEPARATOR: &str = " \u{b7} ";
 
-/// Fraction a changed char's foreground shifts toward its status color at
-/// `level`.
-///
-/// Level 0 is off and paints exactly the colors from before the dial. Level 1
-/// leans the syntax color halfway toward the status hue, which is where a
-/// session starts, and level 2 replaces it. A level below zero is the same as
-/// off, so the dial's bottom needs no separate floor.
-///
-/// The same fraction drains the color out of an unchanged row, so one dial
-/// trades color between the two populations rather than only adding it.
-pub(crate) fn diff_tint_amount(level: i8) -> f32 {
-    0.5 * f32::from(level.clamp(0, DIFF_TINT_MAX))
-}
-
 /// The diff view's paint dials, resolved from their session levels for one
 /// paint.
 ///
@@ -180,9 +166,11 @@ pub struct DiffDials {
     /// [`diff_soften_scale`]. `1.0` paints the shipped fractions and `0.0`
     /// turns softening off.
     pub soften_scale: f32,
-    /// Fraction a changed row shifts toward its status color, per
-    /// [`diff_tint_amount`]. `0.0` paints the syntax color untouched and `1.0`
-    /// replaces it.
+    /// Fraction a changed row shifts toward its status color. `0.0` paints the
+    /// syntax color untouched and `1.0` replaces it.
+    ///
+    /// Every session paints at `0.0`, so only a test that builds its own dials
+    /// moves it.
     pub tint_amount: f32,
     /// Whether every change span bolds, whatever its kind. Off leaves bold to a
     /// prose replacement alone, per [`mark_span`].
@@ -194,13 +182,12 @@ pub struct DiffDials {
 }
 
 impl DiffDials {
-    /// Resolves the dials from the session's [`Stoat::diff_soften`] and
-    /// [`Stoat::diff_tint`] levels and its [`Stoat::diff_bold`] and
-    /// [`Stoat::diff_underline`] flags.
+    /// Resolves the dials from the session's [`Stoat::diff_soften`] level and
+    /// its [`Stoat::diff_bold`] and [`Stoat::diff_underline`] flags.
     pub fn from_stoat(stoat: &Stoat) -> Self {
         Self {
             soften_scale: diff_soften_scale(stoat.diff_soften),
-            tint_amount: diff_tint_amount(stoat.diff_tint),
+            tint_amount: 0.0,
             bold: stoat.diff_bold,
             underline: stoat.diff_underline,
         }
@@ -213,7 +200,7 @@ impl DiffDials {
     pub fn shipped() -> Self {
         Self {
             soften_scale: 1.0,
-            tint_amount: diff_tint_amount(1),
+            tint_amount: 0.0,
             bold: false,
             underline: false,
         }

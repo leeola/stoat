@@ -136,11 +136,10 @@ use crate::{
         },
         review::{
             ChangeWalkWrap, DiffAgainstHead, DiffAgainstIndex, DiffBack, DiffBaseEdit,
-            DiffBaseToggle, DiffBold, DiffFiles, DiffForward, DiffPair, DiffSyntax, DiffTintDown,
-            DiffTintUp, DiffUnderline, GitDiff, GitDiffCached, GitReview, JumpToMoveSource,
-            JumpToMoveTarget, JumpToNextMoveSource, JumpToPrevMoveSource, QueryMoveRelationships,
-            Review, ReviewDone, ReviewNextCommit, ReviewPrevCommit, ToggleStageHunk,
-            ToggleStageLine,
+            DiffBaseToggle, DiffBold, DiffFiles, DiffForward, DiffPair, DiffSyntax, DiffUnderline,
+            GitDiff, GitDiffCached, GitReview, JumpToMoveSource, JumpToMoveTarget,
+            JumpToNextMoveSource, JumpToPrevMoveSource, QueryMoveRelationships, Review, ReviewDone,
+            ReviewNextCommit, ReviewPrevCommit, ToggleStageHunk, ToggleStageLine,
         },
         run::{
             OpenRun, Run, RunAgain, RunBlockToPane, RunHistoryNext, RunHistoryPrev, RunInterrupt,
@@ -428,8 +427,6 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(DiffUnderline::DEF, |_| Ok(Box::new(DiffUnderline)));
     add(DiffBold::DEF, |_| Ok(Box::new(DiffBold)));
     add(DiffSyntax::DEF, |_| Ok(Box::new(DiffSyntax)));
-    add(DiffTintDown::DEF, |_| Ok(Box::new(DiffTintDown)));
-    add(DiffTintUp::DEF, |_| Ok(Box::new(DiffTintUp)));
     add(DiffAgainstIndex::DEF, |_| Ok(Box::new(DiffAgainstIndex)));
     add(DiffAgainstHead::DEF, |_| Ok(Box::new(DiffAgainstHead)));
     add(GitDiff::DEF, |_| Ok(Box::new(GitDiff)));
@@ -1741,8 +1738,6 @@ mod tests {
         "DiffUnderline",
         "DiffBold",
         "DiffSyntax",
-        "DiffTintDown",
-        "DiffTintUp",
         "DiffAgainstIndex",
         "DiffAgainstHead",
         "GitDiff",
@@ -2414,7 +2409,7 @@ mod tests {
         // + 1 DiffBaseToggle.
         // + 1 DiffBaseEdit.
         // + 1 DiffPair.
-        // + 5 the diff styling dials.
+        // + 3 the diff styling dials.
         // + 15 the changes view actions.
         // + 3 the git status panel actions.
         // + 7 the git status panel's row and banner keys.
@@ -2438,7 +2433,7 @@ mod tests {
         // + 1 PaletteRefresh.
         // + 1 RunToggleView.
         // + 2 RunAgain/RunBlockToPane.
-        assert_eq!(all().count(), 538);
+        assert_eq!(all().count(), 536);
     }
 
     #[test]

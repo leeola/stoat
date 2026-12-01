@@ -2751,7 +2751,6 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 .hash(&mut hasher);
             crate::render::commits::preview_row_count(&session).hash(&mut hasher);
             stoat.diff_soften.hash(&mut hasher);
-            stoat.diff_tint.hash(&mut hasher);
             stoat.diff_syntax.hash(&mut hasher);
             stoat.diff_bold.hash(&mut hasher);
             stoat.diff_underline.hash(&mut hasher);

@@ -227,16 +227,6 @@ fn diff_harness(base: &str, buffer: &str) -> stoat::test_harness::TestHarness {
     diff_harness_sized(120, base, buffer)
 }
 
-/// [`diff_harness`] with the tint dial off, for a soften check. The tint
-/// drains the color out of unchanged rows, which recolors what the check
-/// reads.
-fn untinted_diff_harness(base: &str, buffer: &str) -> stoat::test_harness::TestHarness {
-    let mut h = diff_harness(base, buffer);
-    h.stoat.diff_tint = 0;
-    h.snapshot();
-    h
-}
-
 /// [`diff_harness`] at `width` columns. Below [`DIFF_TWO_COLUMN_MIN`] both
 /// sides share one column.
 fn diff_harness_sized(width: u16, base: &str, buffer: &str) -> stoat::test_harness::TestHarness {
@@ -1163,7 +1153,7 @@ fn diff_view_softens_the_unchanged_gaps_of_a_refined_row() {
     // `main` becomes `other` on the first line, so that line is refined.
     // The second is a pure insertion, which nothing refines, so its
     // identical `fn` keyword stays at full strength to compare against.
-    let h = untinted_diff_harness("fn main() {}\n", "fn other() {}\nfn extra() {}\n");
+    let h = diff_harness("fn main() {}\n", "fn other() {}\nfn extra() {}\n");
 
     let bg = style_rgb(
         h.stoat
@@ -1531,7 +1521,7 @@ fn diff_view_softens_context_row_foregrounds() {
     // The first line is untouched, so it renders as a context row. The
     // second is a pure insertion, which nothing softens, so its identical
     // `fn` keyword is the full-strength reference.
-    let h = untinted_diff_harness("fn keep() {}\n", "fn keep() {}\nfn add() {}\n");
+    let h = diff_harness("fn keep() {}\n", "fn keep() {}\nfn add() {}\n");
 
     let bg = style_rgb(
         h.stoat
@@ -1726,7 +1716,7 @@ fn a_unified_removed_row_takes_no_absent_tint() {
 /// makes it a knob rather than a field.
 #[test]
 fn the_soften_level_scales_how_far_a_context_row_recedes() {
-    let mut h = untinted_diff_harness("fn keep() {}\n", "fn keep() {}\nfn add() {}\n");
+    let mut h = diff_harness("fn keep() {}\n", "fn keep() {}\nfn add() {}\n");
 
     let bg = style_rgb(
         h.stoat
