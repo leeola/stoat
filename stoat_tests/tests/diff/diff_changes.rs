@@ -558,24 +558,17 @@ fn a_file_with_no_change_folds_whole_under_content_unchanged() {
     );
 }
 
-/// A long untracked file shows its first eleven rows and one fold row over
-/// the rest, whose Scope reads `rest of the new file` where a parse of the
-/// file reads the end of the file.
+/// A long untracked file shows every row, its sixty-four lines and the empty
+/// row after the final newline, under no fold row, since all of it is the
+/// change.
 #[test]
-fn a_long_untracked_file_folds_its_rest_under_a_label() {
+fn a_long_untracked_file_shows_every_row() {
     let mut h = TestHarness::with_size(100, 24);
     let text: String = (1..=64).map(|n| format!("line {n}\n")).collect();
     repo(&mut h).untracked("notes.md");
     h.fake_fs()
         .insert_file(Path::new("/repo/notes.md"), text.as_bytes());
     stacked(&mut h);
-    // The paint asks for the excerpt's parse, and the refold after it lands
-    // reads the Scope.
-    h.render_composited();
-    for _ in 0..2 {
-        h.stoat.drive_background();
-        h.settle();
-    }
 
     let rows = {
         let Workspace {
@@ -586,10 +579,7 @@ fn a_long_untracked_file_folds_its_rest_under_a_label() {
         let state = diff_changes_views.values().next().expect("a changes view");
         excerpt_rows(&state.excerpts[0], editors)
     };
-    assert_eq!(
-        (rows, fold_rows_of(&mut h, "notes.md")),
-        (12, vec![(11..65, "rest of the new file".to_string())]),
-    );
+    assert_eq!((rows, fold_rows_of(&mut h, "notes.md")), (65, Vec::new()));
 }
 
 /// The fold rows of the excerpt of `rel_path`, each as the buffer rows it

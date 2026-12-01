@@ -57,10 +57,6 @@ use stoat_widgets::text_run;
 /// of a marked run of a refined hunk.
 const CONTEXT_ROWS: u32 = 3;
 
-/// The rows a file with no base shows before its fold row, the count the
-/// DiffKindsChanges board draws.
-const NEW_FILE_ROWS: u32 = 11;
-
 /// Lines one expand opens of a fold. A fold of this many lines or fewer opens
 /// whole.
 const EXPAND_STEP: u32 = 10;
@@ -573,8 +569,6 @@ pub enum ScopeRole {
     Added,
     /// The mark of a removed item, in `diff.deleted`.
     Removed,
-    /// A label the boards draw in the muted text color, in `ui.text.muted`.
-    Note,
 }
 
 impl ScopePart {
@@ -595,7 +589,6 @@ impl ScopeRole {
             Self::Separator => scope::DIFF_SCOPE_SEPARATOR,
             Self::Added => scope::DIFF_ADDED,
             Self::Removed => scope::DIFF_DELETED,
-            Self::Note => scope::UI_TEXT_MUTED,
         }
     }
 }
@@ -1086,8 +1079,8 @@ pub fn toggle_file(
 ///
 /// Each excerpt takes a header row and then its display rows, and
 /// [`Excerpt::top`] records its header's row. An excerpt that waits on its
-/// diff map takes its header row alone, so the stack never shows a whole
-/// unfolded file.
+/// diff map takes its header row alone, so it shows no row before its folds
+/// are cut.
 ///
 /// The stack opens with [`DiffChangesState::lead_rows`] blank rows and closes
 /// with [`DiffChangesState::tail_rows`], which belong to no excerpt.
@@ -3092,14 +3085,9 @@ fn fold_excerpt(
                             .and_then(|reader| reader.gap_scope(&gap, line_count))
                             .map(Arc::new),
                     };
-                    // No chain names the rest of a file with no base or a file
-                    // with no change, so its label needs no parse, and a
-                    // language with no outline query reads it.
-                    let label = match (no_base(map), map.is_empty()) {
-                        (true, _) => Some(FoldEnd::NewFile),
-                        (false, true) => Some(FoldEnd::Unchanged),
-                        (false, false) => None,
-                    };
+                    // No chain names a file with no change, so its label needs
+                    // no parse, and a language with no outline query reads it.
+                    let label = map.is_empty().then_some(FoldEnd::Unchanged);
                     if let Some(end) = label.filter(|_| gap.end >= line_count) {
                         placeholder.scope = Some(Arc::new(FoldScope {
                             segments: Vec::new(),
@@ -3209,20 +3197,11 @@ fn held_scope<'a>(
 /// A `cursor` row keeps its context as a hunk's rows do, so a cursor outside
 /// every hunk's run shows with the rows around it.
 ///
-/// A file with no base is one added hunk, so it keeps its first
-/// [`NEW_FILE_ROWS`] rows and the cursor's run alone, and the rest of the file
-/// folds. A file of that many rows or fewer shows whole.
+/// A file with no base is one added hunk, so it keeps every row, with a cursor
+/// or without, since all of it is the change.
 fn kept_runs(map: &DiffMap, line_count: u32, cursor: Option<u32>) -> Vec<Range<u32>> {
     if no_base(map) {
-        let mut runs = Vec::with_capacity(2);
-        runs.push(0..NEW_FILE_ROWS.min(line_count));
-        runs.extend(
-            cursor.map(|row| {
-                row.saturating_sub(CONTEXT_ROWS)..(row + 1 + CONTEXT_ROWS).min(line_count)
-            }),
-        );
-        runs.retain(|run| !run.is_empty());
-        return merge_runs(runs);
+        return std::iter::once(0..line_count).collect();
     }
 
     let mut wanted: Vec<Range<u32>> = Vec::new();
@@ -3493,15 +3472,12 @@ fn parts_advance(parts: &[ScopePart], scale: u16) -> u16 {
 ///
 /// A fold that runs to the end of its file reads as one label item. The lines
 /// after the last change read `end of file` and a file with no change reads
-/// `content unchanged`, both in the separator's color. The rest of a file with
-/// no base reads `rest of the new file` in the muted text color, as the boards
-/// draw it.
+/// `content unchanged`, both in the separator's color.
 fn scope_items(scope: &FoldScope) -> Vec<Vec<ScopePart>> {
     let label = match scope.end {
         FoldEnd::None => None,
         FoldEnd::EndOfFile => Some(("end of file", ScopeRole::Separator)),
         FoldEnd::Unchanged => Some(("content unchanged", ScopeRole::Separator)),
-        FoldEnd::NewFile => Some(("rest of the new file", ScopeRole::Note)),
     };
     if let Some((text, role)) = label {
         return vec![vec![ScopePart::new(text, role)]];
@@ -3956,11 +3932,10 @@ mod tests {
         );
     }
 
-    /// A file with no base keeps its first eleven rows, and a cursor past them
-    /// keeps its own row with its context. A file of eleven rows or fewer
-    /// shows whole.
+    /// A file with no base keeps every row, with a cursor or without, since
+    /// all of it is the change.
     #[test]
-    fn kept_runs_keep_the_first_rows_of_a_file_with_no_base() {
+    fn kept_runs_keep_every_row_of_a_file_with_no_base() {
         let runs = |map: &DiffMap, line_count, cursor| -> Vec<(u32, u32)> {
             kept_runs(map, line_count, cursor)
                 .into_iter()
@@ -3974,7 +3949,7 @@ mod tests {
                 runs(&long, 65, Some(40)),
                 runs(&map_of("", &numbered(5)), 6, None),
             ],
-            [vec![(0, 11)], vec![(0, 11), (37, 44)], vec![(0, 6)]],
+            [vec![(0, 65)], vec![(0, 65)], vec![(0, 6)]],
             "the runs as start and end rows",
         );
     }
@@ -4299,8 +4274,7 @@ fn hint_width() -> u32 {
     /// A chain too wide for its room drops items from its middle for one
     /// ellipsis, the outermost item last, and keeps the innermost. Nothing
     /// shows where even the innermost does not fit or where a Scope names no
-    /// item. Each end of a file reads as its label, and the rest of a new file
-    /// takes the muted note role.
+    /// item. Each end of a file reads as its label.
     #[test]
     fn a_scope_drops_middle_items_until_it_fits() {
         let item = |keyword: &str, name: &str| ScopeSegment {
@@ -4336,7 +4310,7 @@ fn hint_width() -> u32 {
                     fit(&chain, 7),
                     fit(&scope(Vec::new(), FoldEnd::None), 21),
                 ],
-                [FoldEnd::EndOfFile, FoldEnd::Unchanged, FoldEnd::NewFile].map(label),
+                [FoldEnd::EndOfFile, FoldEnd::Unchanged].map(label),
             ),
             (
                 [
@@ -4350,7 +4324,6 @@ fn hint_width() -> u32 {
                 [
                     vec![ScopePart::new("end of file", ScopeRole::Separator)],
                     vec![ScopePart::new("content unchanged", ScopeRole::Separator)],
-                    vec![ScopePart::new("rest of the new file", ScopeRole::Note)],
                 ],
             ),
         );

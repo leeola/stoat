@@ -129,8 +129,6 @@ pub enum FoldEnd {
     /// Every line of a file with no change, such as one that moved with no
     /// edit.
     Unchanged,
-    /// The lines of a file with no base past the rows the stack shows.
-    NewFile,
 }
 
 /// How a fold row's Scope marks a hunk that adds, removes, or renames a whole

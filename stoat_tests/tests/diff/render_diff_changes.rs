@@ -1149,7 +1149,7 @@ fn no_base_cells(h: &TestHarness, buf: &Buffer) -> Vec<(u16, u16)> {
 /// row, centered in the base half left of the divider. A stack scrolled
 /// past that row reads the label nowhere.
 ///
-/// The view is shorter than the stack's thirteen rows, so the scroll holds.
+/// The view is shorter than the stack, so the scroll holds.
 #[test]
 fn a_file_with_no_base_reads_no_base_on_its_first_row() {
     let mut h = untracked_stack(10, 30);
