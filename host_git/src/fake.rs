@@ -564,6 +564,10 @@ impl<'a> FakeRepoBuilder<'a> {
     /// theirs blobs (each `None` for an absent stage). Read back via
     /// [`GitRepo::conflicted_paths`] and [`GitRepo::conflict_stages`].
     ///
+    /// The path has no stage 0 entry, as in a real conflicted index, so
+    /// [`GitRepo::index_content`] answers `None` for it until the conflict
+    /// resolves.
+    ///
     /// Does not write a working copy to any attached [`FakeFs`]. A conflict's
     /// marker-bearing working file is the caller's to seed when a test needs
     /// one.
@@ -1676,6 +1680,10 @@ impl GitRepo for FakeGitRepo {
         state.blob_reads += 1;
         let rel = path.strip_prefix(&self.workdir).ok()?;
         if state.removed_index_entries.contains(rel) {
+            return None;
+        }
+        // An unmerged path holds stages 1 to 3 and no stage 0 entry.
+        if state.conflicts.iter().any(|conflict| conflict.path == path) {
             return None;
         }
         let text = state
@@ -3139,6 +3147,25 @@ mod tests {
             repo.index_content(&workdir().join("b.rs")).as_deref(),
             Some("only-head"),
             "an unseeded index falls back to HEAD content"
+        );
+    }
+
+    /// A conflicted path has no stage 0 entry, so it has no index content
+    /// until the conflict resolves, and then it reads HEAD's text again.
+    #[test]
+    fn a_conflicted_path_has_no_index_content() {
+        let host = FakeGit::new();
+        host.add_repo(workdir())
+            .head_file("f.txt", "head\n")
+            .conflicted_file("f.txt", Some("base\n"), Some("ours\n"), Some("theirs\n"));
+        let repo = host.discover(&workdir()).unwrap();
+        let path = workdir().join("f.txt");
+
+        let conflicted = repo.index_content(&path);
+        repo.mark_resolved(&path).expect("resolves");
+        assert_eq!(
+            (conflicted, repo.index_content(&path).as_deref()),
+            (None, Some("head\n")),
         );
     }
 

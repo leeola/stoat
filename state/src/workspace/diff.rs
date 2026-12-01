@@ -54,7 +54,7 @@ use stoat_language::{
     HighlightId, Language, LanguageRegistry, SyntaxMap, Tree,
 };
 use stoat_scheduler::{Executor, Task};
-use stoat_text::Rope;
+use stoat_text::{LineEnding, Rope};
 use tokio::sync::Notify;
 use tracing::field;
 
@@ -2462,6 +2462,12 @@ fn index_base(repo: &dyn GitRepo, path: &Path) -> Option<DiffBaseText> {
 /// A side with no blob reads as empty text. A tracked file with no index entry
 /// is staged for deletion, and a file added to the index has no HEAD blob yet.
 ///
+/// An unmerged path has no stage 0 entry either, but the index holds its
+/// conflict stages until the path is staged. Its index side reads the ours
+/// stage, the text HEAD brought to the merge, so the diff shows what the
+/// other side and the resolution changed. Read as a deletion, the whole file
+/// would show as one added hunk before and after the reader resolves it.
+///
 /// A file with no HEAD blob is looked up as the new side of a move before it
 /// reads as added. `git mv` also puts the new path in the index, and a read of
 /// that alone shows every line as a staged addition.
@@ -2470,14 +2476,23 @@ fn index_base(repo: &dyn GitRepo, path: &Path) -> Option<DiffBaseText> {
 /// as empty text on both sides, so every line is an added, unstaged hunk.
 /// [`None`] only for a path outside the workdir or one the repo ignores.
 fn working_tree_texts(repo: &dyn GitRepo, path: &Path) -> Option<(Arc<String>, Arc<String>)> {
+    let index_text = || {
+        repo.index_content(path).or_else(|| {
+            // A stage blob comes as git stores it, where the index read
+            // normalizes line endings.
+            repo.conflict_stages(path)
+                .and_then(|conflict| conflict.ours)
+                .map(|ours| LineEnding::normalize(&ours).into_owned())
+        })
+    };
     if let Some(head) = repo.head_content(path) {
-        let index = repo.index_content(path).unwrap_or_default();
+        let index = index_text().unwrap_or_default();
         return Some((Arc::new(head), Arc::new(index)));
     }
     if let Some(moved) = moved_base(repo, path) {
         return Some(moved);
     }
-    if let Some(index) = repo.index_content(path) {
+    if let Some(index) = index_text() {
         return Some((Arc::default(), Arc::new(index)));
     }
     untracked_in_tree(repo, path).then(|| (Arc::default(), Arc::default()))

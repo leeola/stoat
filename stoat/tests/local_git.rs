@@ -7,9 +7,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
-use stoat::host::{
-    git::{DeletedBy, FileChange, FileKind, HunkTallies},
-    CommitFileChangeKind, GitApplyError, GitHost, GitRepo, LocalGit, RebaseTodo, RebaseTodoOp,
+use stoat::{
+    host::{
+        git::{DeletedBy, FileChange, FileKind, HunkTallies},
+        CommitFileChangeKind, GitApplyError, GitHost, GitRepo, LocalGit, RebaseTodo, RebaseTodoOp,
+    },
+    workspace::diff,
 };
 
 /// On-disk git repo for integration-testing [`LocalGit`].
@@ -1589,26 +1592,7 @@ fn apply_to_index_rejects_double_apply() {
 
 #[test]
 fn conflicted_paths_and_stages_read_on_disk_index_conflicts() {
-    let tr = TestRepo::new();
-    tr.commit_file("f.txt", "base\n");
-    let base = tr.head_sha();
-
-    let theirs = tr.commit_flat_tree_on(
-        "refs/heads/theirs",
-        &base,
-        &[("f.txt", "theirs\n")],
-        "theirs",
-    );
-    tr.commit_file("f.txt", "ours\n");
-
-    let annotated = tr
-        .repo
-        .find_annotated_commit(Oid::from_str(&theirs).unwrap())
-        .unwrap();
-    tr.repo.merge(&[&annotated], None, None).unwrap();
-    // Flush the merged index to disk for the fresh discover handle below.
-    tr.repo.index().unwrap().write().unwrap();
-
+    let tr = merge_conflict_on_f("\n");
     let repo = LocalGit::new().discover(tr.path()).unwrap();
     let f = tr.join("f.txt");
     assert_eq!(repo.conflicted_paths(), vec![f.clone()]);
@@ -1622,6 +1606,76 @@ fn conflicted_paths_and_stages_read_on_disk_index_conflicts() {
     repo.mark_resolved(&f).expect("mark resolved");
     assert!(repo.conflicted_paths().is_empty());
     assert_eq!(staged_blob(tr.path(), "f.txt").as_deref(), Some("merged\n"));
+}
+
+/// An unmerged file has no stage 0 entry, so its base reads the ours stage,
+/// the text HEAD brought to the merge, rather than an empty index. The read
+/// holds while the working file is resolved but not staged, and a stage with
+/// CRLF endings reads with the LF endings the buffer holds.
+#[test]
+fn an_unmerged_file_diffs_against_its_ours_stage() {
+    let read = |eol: &str| {
+        let tr = merge_conflict_on_f(eol);
+        let repo = LocalGit::new().discover(tr.path()).unwrap();
+        let f = tr.join("f.txt");
+        let texts = || {
+            let base = diff::base_texts(&*repo, &f, None).expect("a base for the unmerged file");
+            (
+                base.base.to_string(),
+                base.staged_text.to_string(),
+                base.staged_from.map(|from| from.to_string()),
+            )
+        };
+
+        let conflicted = texts();
+        tr.write("f.txt", "merged\n");
+        [conflicted, texts()]
+    };
+
+    let ours = || {
+        (
+            "ours\n".to_string(),
+            "ours\n".to_string(),
+            Some("ours\n".to_string()),
+        )
+    };
+    assert_eq!(
+        [read("\n"), read("\r\n")],
+        [[ours(), ours()], [ours(), ours()]]
+    );
+}
+
+/// A repo whose f.txt is unmerged after a merge of a `theirs` branch into an
+/// `ours` HEAD over a `base` commit, each one line ending in `eol`, with the
+/// merged index on disk for a fresh discover handle.
+fn merge_conflict_on_f(eol: &str) -> TestRepo {
+    let tr = TestRepo::new();
+    tr.commit_file("f.txt", &format!("base{eol}"));
+    let base = tr.head_sha();
+
+    let theirs = tr.commit_flat_tree_on(
+        "refs/heads/theirs",
+        &base,
+        &[("f.txt", &format!("theirs{eol}"))],
+        "theirs",
+    );
+    tr.commit_file("f.txt", &format!("ours{eol}"));
+
+    {
+        let oid = Oid::from_str(&theirs).expect("a commit sha");
+        let annotated = tr
+            .repo
+            .find_annotated_commit(oid)
+            .expect("the theirs commit");
+        tr.repo
+            .merge(&[&annotated], None, None)
+            .expect("the merge runs");
+    }
+    tr.repo
+        .index()
+        .and_then(|mut index| index.write())
+        .expect("the merged index writes");
+    tr
 }
 
 /// The stage read is per file, so a set with more than one conflict has to
