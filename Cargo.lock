@@ -4191,6 +4191,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "stoat_kit"
+version = "0.1.0"
+
+[[package]]
 name = "stoat_language"
 version = "0.1.0"
 dependencies = [
