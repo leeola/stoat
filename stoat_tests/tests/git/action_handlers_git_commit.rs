@@ -205,6 +205,36 @@ fn git_add_with_no_tracked_change_badges_nothing_to_stage() {
     );
 }
 
+/// `:git add <path>` stages that one file, an untracked one included, and
+/// leaves every other change out of the index.
+#[test]
+fn git_add_with_a_path_stages_that_file_alone() {
+    let added = |command: &str| {
+        let mut h = harness(&[]);
+        h.fake_git()
+            .add_repo("/repo")
+            .unstaged_file("c.rs", "edit")
+            .unstaged_file("e.rs", "edit")
+            .untracked("d.rs");
+        submit(&mut h, command);
+        let mut flags = staged_flags(&h);
+        flags.sort();
+        (flags, h.stoat.pending_message.clone())
+    };
+    let flags = |staged: &str| -> Vec<(PathBuf, bool)> {
+        ["c.rs", "d.rs", "e.rs"]
+            .map(|name| (PathBuf::from(name), name == staged))
+            .to_vec()
+    };
+    assert_eq!(
+        [added(":git add c.rs"), added(":git au d.rs")],
+        [
+            (flags("c.rs"), Some("staged c.rs".to_string())),
+            (flags("d.rs"), Some("staged d.rs".to_string())),
+        ],
+    );
+}
+
 /// A stage the repository refuses badges the failure and leaves the change
 /// unstaged.
 #[test]

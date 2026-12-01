@@ -1186,7 +1186,23 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(GitBranch::DEF, |_| Ok(Box::new(GitBranch)));
     add(GitCommit::DEF, |_| Ok(Box::new(GitCommit)));
     add(GitAmend::DEF, |_| Ok(Box::new(GitAmend)));
-    add(GitAdd::DEF, |_| Ok(Box::new(GitAdd)));
+    add(GitAdd::DEF, |params| {
+        // The palette autospaces a submitted command, so a bare `git add`
+        // arrives with an empty argument. That stages every tracked change,
+        // not a file literally named "".
+        let path = params
+            .first()
+            .map(|param| {
+                param.as_string().context(WrongKindSnafu {
+                    name: "path",
+                    expected: ParamKind::String,
+                })
+            })
+            .transpose()?
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        Ok(Box::new(GitAdd { path }))
+    });
     add(GitStash::DEF, |_| Ok(Box::new(GitStash)));
     add(GitStashPush::DEF, |params| {
         let message = params
@@ -2074,6 +2090,32 @@ mod tests {
                 built(&[ParamValue::String("stoatty".into())]),
             ),
             (None, None, Some("stoatty".to_string())),
+        );
+    }
+
+    /// `:git add` reaches here as a path or as nothing, and an autospaced bare
+    /// command arrives as an empty argument. Both of the last two stage every
+    /// tracked change, never a file named "".
+    #[test]
+    fn git_add_factory_reads_an_optional_path() {
+        let entry = lookup("GitAdd").expect("GitAdd");
+        let built = |params: &[ParamValue]| {
+            (entry.create)(params)
+                .expect("create")
+                .as_any()
+                .downcast_ref::<GitAdd>()
+                .expect("downcast")
+                .path
+                .clone()
+        };
+
+        assert_eq!(
+            (
+                built(&[]),
+                built(&[ParamValue::String("".into())]),
+                built(&[ParamValue::String("c.rs".into())]),
+            ),
+            (None, None, Some(PathBuf::from("c.rs"))),
         );
     }
 

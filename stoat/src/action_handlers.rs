@@ -83,10 +83,10 @@ pub use pane::close_pane_by_id;
 pub(crate) use pane::{restore_pane_after_term_exit, retire_parked_pane};
 use std::sync::Arc;
 use stoat_action::{
-    Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitCheckout,
-    GitLs, GitMerge, GitRebase, GitReview, GitStashPush, GotoTab, Mosh, Notify, OpenBuffer,
-    OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab, RenameWorkspace, Review, Run,
-    SetCwd, SetTheme, Ssh, WalkthroughOpen,
+    Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
+    GitCheckout, GitLs, GitMerge, GitRebase, GitReview, GitStashPush, GotoTab, Mosh, Notify,
+    OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab, RenameWorkspace,
+    Review, Run, SetCwd, SetTheme, Ssh, WalkthroughOpen,
 };
 use stoat_text::BufferId;
 pub use terminal::respawn_terminal_panes;
@@ -810,7 +810,13 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::GitBranch => palette::open_palette_seeded(stoat, "git checkout "),
         ActionKind::GitCommit => git_commit::git_commit(stoat),
         ActionKind::GitAmend => git_commit::git_amend(stoat),
-        ActionKind::GitAdd => git_commit::git_add(stoat),
+        ActionKind::GitAdd => {
+            let action = action
+                .as_any()
+                .downcast_ref::<GitAdd>()
+                .expect("GitAdd action downcast");
+            git_commit::git_add(stoat, action.path.clone())
+        },
         ActionKind::GitStash => git_stash::git_stash(stoat, None),
         ActionKind::GitStashPush => {
             let action = action

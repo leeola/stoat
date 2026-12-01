@@ -2,7 +2,7 @@ use crate::{
     action::{define_action, define_action_def},
     Action, ActionDef, ActionKind, ActionPriority, ParamDef, ParamKind, ValueSource,
 };
-use std::any::Any;
+use std::{any::Any, path::PathBuf};
 
 define_action!(
     OpenCommitsDef,
@@ -330,19 +330,51 @@ define_action!(
     command_name = "git amend"
 );
 
-define_action!(
+const GIT_ADD_PARAMS: &[ParamDef] = &[ParamDef {
+    name: "path",
+    kind: ParamKind::String,
+    value_source: ValueSource::Files,
+    required: false,
+    description:
+        "File to stage as the working tree holds it. Omit it to stage every tracked change.",
+}];
+
+define_action_def!(
     GitAddDef,
-    GitAdd,
     "GitAdd",
     ActionKind::GitAdd,
     "stage every tracked change",
-    "Stage every change to a tracked file, as `git add -u` does, so edits and \
-     deletions reach the index. Untracked files stay out of it. Refuses while \
-     a review walk or a rebase holds HEAD.",
+    "Stage one file as the working tree holds it, as `git add <path>` does, \
+     an untracked file included. With no path, stage every change to a \
+     tracked file, as `git add -u` does, so edits and deletions reach the \
+     index while untracked files stay out of it. Refuses while a review walk \
+     or a rebase holds HEAD.",
     ActionPriority::Common,
     aliases = &["git au"],
-    command_name = "git add"
+    command_name = "git add",
+    params = GIT_ADD_PARAMS
 );
+
+#[derive(Debug)]
+pub struct GitAdd {
+    /// File to stage, absolute or relative to the repository, or `None` to
+    /// stage every tracked change.
+    pub path: Option<PathBuf>,
+}
+
+impl GitAdd {
+    pub const DEF: &GitAddDef = &GitAddDef;
+}
+
+impl Action for GitAdd {
+    fn def(&self) -> &'static dyn ActionDef {
+        Self::DEF
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
 
 define_action!(
     GitStashDef,

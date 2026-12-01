@@ -8,6 +8,7 @@ use crate::{
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{FsHost, GitApplyError, GitRepo},
     pane::{Axis, FocusTarget},
+    paths,
     workspace::BridgeWaiter,
 };
 use std::{
@@ -89,23 +90,38 @@ pub(crate) fn pump_commit_wait(stoat: &mut Stoat) -> bool {
     true
 }
 
-/// Stage every tracked change in the working tree, as `git add -u` does.
+/// Stage `path` as `git add <path>` does, or with no path, every tracked change
+/// as `git add -u` does.
 ///
 /// The stage waits its turn in the git queue behind every git write queued
 /// before the press. A review walk or a rebase owns HEAD until it ends, so
-/// either one refuses the command at its turn. Untracked files stay out of the
-/// index.
-pub(super) fn git_add(stoat: &mut Stoat) -> UpdateEffect {
-    let job = GitJob::new("stage tracked", None, |stoat: &mut Stoat| {
-        let (repo, _) = commit_repo(stoat)?;
-        Some(Box::new(move || {
-            let staged = match repo.stage_tracked() {
-                Ok(count) => Ok(count),
-                Err(GitApplyError::Backend { reason, .. }) => Err(reason),
-            };
-            Box::new(move |stoat: &mut Stoat| land_stage(stoat, staged)) as GitLanding
-        }) as GitWork)
-    });
+/// either one refuses the command at its turn. A path is absolute or relative
+/// to the repository, and an untracked file it names joins the index. With no
+/// path, untracked files stay out of it.
+pub(super) fn git_add(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffect {
+    let job = match path {
+        None => GitJob::new("stage tracked", None, |stoat: &mut Stoat| {
+            let (repo, _) = commit_repo(stoat)?;
+            Some(Box::new(move || {
+                let staged = match repo.stage_tracked() {
+                    Ok(count) => Ok(count),
+                    Err(GitApplyError::Backend { reason, .. }) => Err(reason),
+                };
+                Box::new(move |stoat: &mut Stoat| land_stage(stoat, staged)) as GitLanding
+            }) as GitWork)
+        }),
+        Some(path) => GitJob::new("stage file", None, move |stoat: &mut Stoat| {
+            let (repo, _) = commit_repo(stoat)?;
+            Some(Box::new(move || {
+                let written = repo
+                    .mark_resolved(&path)
+                    .map_err(|GitApplyError::Backend { reason, .. }| reason);
+                Box::new(move |stoat: &mut Stoat| {
+                    land_file_write(stoat, &path, "staged", "stage failed", written)
+                }) as GitLanding
+            }) as GitWork)
+        }),
+    };
     git_jobs::enqueue(stoat, job);
     UpdateEffect::Redraw
 }
@@ -124,6 +140,27 @@ fn land_stage(stoat: &mut Stoat, staged: Result<usize, String>) {
         },
         Err(reason) => emit_review_error_badge(stoat, "stage failed", Some(reason)),
     }
+}
+
+/// Name the file a landed index write changed, and rediff every buffer against
+/// the index.
+///
+/// The status reads `done` and `path` within the workspace. A write the
+/// repository refused badges `failed` with its reason instead.
+fn land_file_write(
+    stoat: &mut Stoat,
+    path: &Path,
+    done: &str,
+    failed: &str,
+    written: Result<(), String>,
+) {
+    if let Err(reason) = written {
+        emit_review_error_badge(stoat, failed, Some(reason));
+        return;
+    }
+    stoat.active_workspace_mut().invalidate_all_diffs();
+    let name = paths::display_relative(path, &stoat.active_workspace().git_root);
+    stoat.set_status(format!("{done} {name}"));
 }
 
 /// The repository and working tree a git write acts on at the job's turn, or
