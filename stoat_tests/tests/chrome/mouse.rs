@@ -2468,22 +2468,30 @@ fn git_status_selected(h: &stoat::test_harness::TestHarness) -> Option<usize> {
     h.stoat.git_status.as_ref().map(|panel| panel.selected)
 }
 
+/// The rows the git status modal's list paints in, as the pointer reads them.
+fn git_status_list(h: &stoat::test_harness::TestHarness) -> Rect {
+    boxed_modal_surfaces(&h.stoat)
+        .expect("the git status modal is open")
+        .list
+}
+
 /// A press beside the box or on a section head selects nothing, a press on
 /// a file row selects it, and a second press on that row opens its diff.
 ///
-/// At 80 by 24 the box's inner rect starts at column 29 and row 3. Row 3
-/// holds the header, row 4 heads the unstaged section, and rows 5 and 6
-/// hold its two files.
+/// The list's first row heads the unstaged section, and the two rows under
+/// it hold its two files. Column 0 lies beside the box.
 #[test]
 fn presses_on_a_git_status_row_select_it_then_open_it() {
     let mut h = git_status_harness(80, 24, 2);
-    left_press(&mut h, 5, 6);
+    let list = git_status_list(&h);
+    let (x, head) = (list.x + 4, list.y);
+    left_press(&mut h, 0, head + 2);
     let beside = git_status_selected(&h);
-    left_press(&mut h, 33, 4);
+    left_press(&mut h, x, head);
     let on_head = git_status_selected(&h);
-    left_press(&mut h, 33, 6);
+    left_press(&mut h, x, head + 2);
     let on_row = git_status_selected(&h);
-    left_press(&mut h, 33, 6);
+    left_press(&mut h, x, head + 2);
     h.settle();
 
     assert_eq!(
@@ -2500,42 +2508,37 @@ fn presses_on_a_git_status_row_select_it_then_open_it() {
 
 /// A press in a scrolled body names the row drawn under it.
 ///
-/// At 80 by 14 the body holds eight lines. Selecting the last of twelve
-/// files scrolls the body to start at the sixth, which row 5 shows under
-/// the head on row 4.
+/// At 80 by 26 the list holds eight lines. Selecting the last of twelve
+/// files scrolls the body to start at the sixth, which the row under the
+/// section's head shows.
 #[test]
 fn a_press_in_a_scrolled_git_status_body_names_the_row_drawn_there() {
-    let mut h = git_status_harness(80, 14, 12);
+    let mut h = git_status_harness(80, 26, 12);
     for _ in 0..11 {
         h.type_keys("j");
     }
     h.snapshot();
-    left_press(&mut h, 33, 5);
+    let list = git_status_list(&h);
+    left_press(&mut h, list.x + 4, list.y + 1);
 
     assert_eq!(git_status_selected(&h), Some(5));
 }
 
-/// Under the checkout banner the box hangs a row lower, so its body holds a
-/// line less, and a press names the row drawn under it there.
-///
-/// At 80 by 14 the banner takes row 0, and the body holds seven lines.
-/// Selecting the last of twelve files scrolls the body to start at the
-/// seventh, which row 6 shows under the head on row 5.
+/// The checkout banner draws in rows of its own at the window's top, and the
+/// modal sits a third of the way down the window, so the banner leaves the
+/// list where it was.
 #[test]
-fn a_press_under_the_checkout_banner_names_the_git_status_row_drawn_there() {
+fn the_checkout_banner_leaves_the_git_status_list_in_place() {
     let mut h = git_status_harness(80, 14, 12);
+    let before = git_status_list(&h);
     h.stoat.active_workspace_mut().review_walk = Some(ReviewWalk::blame_checkout(
         "c1",
         ReturnRef::Branch("main".into()),
         None,
     ));
-    for _ in 0..11 {
-        h.type_keys("j");
-    }
     h.snapshot();
-    left_press(&mut h, 33, 6);
 
-    assert_eq!(git_status_selected(&h), Some(6));
+    assert_eq!(git_status_list(&h), before);
 }
 
 /// The wheel walks the selection one row per line of travel and stops at
@@ -2543,6 +2546,7 @@ fn a_press_under_the_checkout_banner_names_the_git_status_row_drawn_there() {
 #[test]
 fn the_wheel_walks_the_git_status_selection_by_its_travel() {
     let mut h = git_status_harness(80, 24, 4);
+    let list = git_status_list(&h);
     let walk = [2.0, 3.0, -1.0, -5.0].map(|lines: f32| {
         let kind = match lines > 0.0 {
             true => MouseEventKind::ScrollDown,
@@ -2550,8 +2554,8 @@ fn the_wheel_walks_the_git_status_selection_by_its_travel() {
         };
         let over_first_row = MouseEvent {
             kind,
-            column: 33,
-            row: 5,
+            column: list.x + 4,
+            row: list.y + 1,
             modifiers: KeyModifiers::NONE,
         };
         handle_mouse_scroll(&mut h.stoat, over_first_row, lines);

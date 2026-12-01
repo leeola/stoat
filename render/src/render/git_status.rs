@@ -1,20 +1,28 @@
-//! The git status panel, painted as the VcsStatus board draws it.
+//! The git status modal, its rows painted as the VcsStatus board draws them.
 //!
-//! The panel is a popout box at the window's top right. A header row names the
-//! branch and how far it has moved, a banner names a merge or a rebase in
-//! progress, and each section lists its files under a head row.
+//! The modal is the session finder's box on the Modal Plate, a third of the way
+//! down the window. Its header names the branch, how far it has moved, and how
+//! many files changed, and a key line ends it. Between them a banner names a
+//! merge or a rebase in progress, and each section lists its files under a head
+//! row.
 //!
 //! Under a live scene the bars, the rules, the tag chip, and the small text are
 //! scene components placed in sixteenths of a cell, as the board places them
 //! in pixels. Without a scene each one falls back to cells. A bar becomes a
 //! `▎`, the chip becomes plain text, and the small text draws at full size.
 
-use crate::render::{chrome, clear_modal, paint::style_rgb, text::write_str, TypeScale};
+use crate::render::{
+    chrome,
+    paint::style_rgb,
+    picker::{self, Footer, PlateHeader, FOOTER_ROWS},
+    text::write_str,
+    workspace_picker, TypeScale,
+};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
     style::{Modifier, Style},
-    widgets::{Block, Borders, StatefulWidget},
+    widgets::StatefulWidget,
 };
 use std::path::Path;
 use stoat_state::{
@@ -31,18 +39,21 @@ use stoat_widgets::{
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
-/// The box's width in cells, the board's 460 px.
-const BOX_WIDTH: u16 = 51;
+/// Rows the header takes inside the border above the list, the title row and
+/// the row under it, as [`picker::plate_header`] claims them.
+const HEADER_ROWS: u16 = 2;
 
-/// The rows between the window's top rows and the box's top edge.
-///
-/// The boards hang the box 36 px under the top bar, past a 24 px banner, its
-/// 4 px margin, and an 8 px gap. That is two whole rows. The window draws its
-/// checkout banner in rows of its own above them, so the two rows stay blank.
-const BOX_GAP: u16 = 2;
+/// The modal's name, which leads the header.
+const LABEL: &str = "Status";
 
-/// Cells between the box's right edge and the window's right edge.
-const BOX_MARGIN: u16 = 1;
+/// The key line's hints, each a bound key and the word for what it does.
+const GIT_STATUS_HINTS: [(&str, &str); 5] = [
+    ("Enter", "open"),
+    ("s", "stage"),
+    ("u", "unstage"),
+    ("C", "commit"),
+    ("Esc", "close"),
+];
 
 /// Rows the operation banner takes, which hold the tag and the head, then the
 /// detail, then the keys.
@@ -72,79 +83,98 @@ const ROW_BAR_WIDTH: u16 = 3;
 /// in sixteenths.
 const KIND_X: u16 = 15;
 
-/// The cell a row's text starts in, after the row bar and the kind letter,
-/// and after the header's branch glyph.
+/// The cell a row's text starts in, after the row bar and the kind letter.
 const TEXT_CELL: u16 = 2;
 
 /// The glyph a cell paint draws in place of a scene bar.
 const BAR_GLYPH: &str = "\u{258e}";
 
-/// Lay the panel out within `area`, returning its box and the box's inner
-/// rect, or [`None`] when `area` is too small to hold one row of it.
-///
-/// The box hangs [`BOX_GAP`] rows under the `top_rows` that the tab bar and the
-/// checkout banner take, at the window's right, and its height fits its rows.
-/// It stops above the bottom `status_rows`, which the status rows hold, and
-/// rows past that are clipped.
-pub(crate) fn git_status_layout(
-    area: Rect,
-    model: Option<&GitStatusModel>,
-    top_rows: u16,
-    status_rows: u16,
-) -> Option<(Rect, Rect)> {
-    if area.width < BOX_WIDTH + BOX_MARGIN {
-        return None;
-    }
-    let top = top_rows + BOX_GAP;
-    let height = (content_rows(model) + 2).min(area.height.saturating_sub(top + status_rows));
-    if height < 3 {
-        return None;
-    }
-
-    let rect = Rect::new(
-        area.right() - BOX_MARGIN - BOX_WIDTH,
-        area.y + top,
-        BOX_WIDTH,
-        height,
-    );
-    Some((rect, Block::default().borders(Borders::ALL).inner(rect)))
+/// Where the modal's parts go in a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GitStatusLayout {
+    /// The cells of the box, with its border rows and columns.
+    pub(crate) modal: Rect,
+    /// The rows inside the border.
+    pub(crate) inner: Rect,
+    /// The rows under the header and above the key line, which the banner, the
+    /// clean mark, and the body paint in.
+    pub list: Rect,
+    /// The key line's rows, the inner rect's last row and the border row under
+    /// it.
+    pub(crate) footer: Rect,
 }
 
-/// Paint the panel over `area`, the window, clear of the `top_rows` of the tab
-/// bar and the checkout banner at its top and the `status_rows` at its bottom.
+/// Lay the modal out within `area`, the window, or [`None`] when `area` is too
+/// small to host its box.
 ///
-/// The panel's top moves first, so the selected row shows in the box at the
-/// height the window leaves it. Until the first read lands, the box holds one
+/// The box is the session finder's: 80 columns, or the window less four
+/// under 84, with its top a third of the way down the rows it leaves. The
+/// list holds every row up to half `area`'s height less the box's other rows,
+/// past which the body scrolls. Until the first read lands, the list is one
 /// blank row.
+pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<GitStatusLayout> {
+    let rows = list_rows(model).min(max_list_rows(area));
+    let (modal, inner) = workspace_picker::picker_box(area, 1 + HEADER_ROWS + rows + FOOTER_ROWS)?;
+    let footer = picker::footer_rect(modal);
+    let top = inner.y + HEADER_ROWS;
+    let list = Rect::new(inner.x, top, inner.width, footer.y.saturating_sub(top));
+    Some(GitStatusLayout {
+        modal,
+        inner,
+        list,
+        footer,
+    })
+}
+
+/// Paint the modal over `area`, the window.
+///
+/// The panel's top moves first, so the selected row shows in the list at the
+/// height the window leaves it. Until the first read lands, the header names
+/// the modal alone and the list holds one blank row.
 pub(crate) fn render_git_status(
     panel: &mut GitStatusPanel,
     theme: &Theme,
     area: Rect,
-    top_rows: u16,
-    status_rows: u16,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let Some((rect, inner)) = git_status_layout(area, panel.model.as_ref(), top_rows, status_rows)
-    else {
+    let Some(layout) = git_status_layout(area, panel.model.as_ref()) else {
         return;
     };
-    let body_top = body_top(inner, panel.model.as_ref());
-    panel.scroll_into_view(usize::from(inner.bottom().saturating_sub(body_top)));
+    let list = layout.list;
+    let body_top = body_top(list, panel.model.as_ref());
+    panel.scroll_into_view(usize::from(list.bottom().saturating_sub(body_top)));
     let panel = &*panel;
     let model = panel.model.as_ref();
 
-    clear_modal(rect, buf, theme, theme.get(scope::UI_BACKGROUND));
-    let border = Style {
-        fg: theme.get(scope::UI_MODAL_PICKER).fg,
-        ..Style::default()
+    let style = theme.get(scope::UI_MODAL_PICKER);
+    chrome::list_plate(buf, layout.modal, style, theme, scene);
+    let plate = chrome::plate_colors(theme, scene);
+    if let Some(plate) = plate {
+        chrome::list_islands(list, None, plate, theme, buf, scene);
+    }
+
+    let title = model
+        .map(|model| format!("\u{2387} {}", model.branch.as_deref().unwrap_or("HEAD")))
+        .unwrap_or_default();
+    let meta = model.map_or_else(Vec::new, |model| header_meta(model, theme));
+    let header = PlateHeader {
+        label: LABEL,
+        title: &title,
+        meta: &meta,
+        chip: None,
     };
-    chrome::modal_frame_above_pools(buf, rect, None, border, theme, scene);
+    picker::plate_header(buf, layout.inner, &header, theme, scene);
+    let footer = Footer {
+        hints: &GIT_STATUS_HINTS,
+        ..Footer::default()
+    };
+    picker::modal_footer(buf, layout.footer, &footer, plate, theme, scene);
     let Some(model) = model else {
         return;
     };
 
-    let live = scene.live() && style_rgb(border.fg).is_some();
+    let live = scene.live() && style_rgb(style.fg).is_some();
     let mut painter = Painter {
         theme,
         buf,
@@ -153,29 +183,27 @@ pub(crate) fn render_git_status(
         caption: theme.type_scale(TypeRole::Caption),
         small: theme.type_scale(TypeRole::Small),
     };
-    let row = |y: u16| Rect::new(inner.x, y, inner.width, 1);
+    let row = |y: u16| Rect::new(list.x, y, list.width, 1);
 
-    let mut y = inner.y;
-    painter.header(row(y), model);
-    y += 1;
+    let mut y = list.y;
     if let Some(op) = &model.op {
-        if y < inner.bottom() {
+        if y < list.bottom() {
             painter.banner(
-                Rect::new(inner.x, y, inner.width, BANNER_ROWS.min(inner.bottom() - y)),
+                Rect::new(list.x, y, list.width, BANNER_ROWS.min(list.bottom() - y)),
                 op,
             );
         }
         y += BANNER_ROWS;
     }
     if model.sections.is_empty() {
-        if y < inner.bottom() {
+        if y < list.bottom() {
             painter.clean(row(y));
         }
         return;
     }
 
     for line in panel.body_lines() {
-        if y >= inner.bottom() {
+        if y >= list.bottom() {
             return;
         }
         match line {
@@ -193,58 +221,61 @@ pub(crate) fn render_git_status(
 ///
 /// The answer reads the layout and the panel's [`GitStatusPanel::top`] that
 /// the last paint drew with, so a press names the row drawn under it. A
-/// section head, the header, and the banner name no row.
+/// section head, the header, the banner, and the key line name no row.
 pub fn git_status_row_at(
     panel: &GitStatusPanel,
     area: Rect,
-    top_rows: u16,
-    status_rows: u16,
     column: u16,
     row: u16,
 ) -> Option<usize> {
     let model = panel.model.as_ref()?;
-    let (_, inner) = git_status_layout(area, Some(model), top_rows, status_rows)?;
-    if !inner.contains(Position::new(column, row)) {
+    let list = git_status_layout(area, Some(model))?.list;
+    if !list.contains(Position::new(column, row)) {
         return None;
     }
-    let line = usize::from(row.checked_sub(body_top(inner, Some(model)))?);
+    let line = usize::from(row.checked_sub(body_top(list, Some(model)))?);
     match panel.body_lines().nth(line)? {
         BodyLine::Row(_, index, _) => Some(index),
         BodyLine::Head(_) => None,
     }
 }
 
-/// The first row of the body inside `inner`, under the header and any
-/// banner.
-fn body_top(inner: Rect, model: Option<&GitStatusModel>) -> u16 {
+/// The most list rows the box over `area` shows, half `area`'s height less the
+/// box's other rows, past which the body scrolls.
+fn max_list_rows(area: Rect) -> u16 {
+    (area.height / 2)
+        .saturating_sub(1 + HEADER_ROWS + FOOTER_ROWS)
+        .max(1)
+}
+
+/// The first row of the body inside `list`, under any banner.
+fn body_top(list: Rect, model: Option<&GitStatusModel>) -> u16 {
     let banner = if model.is_some_and(|model| model.op.is_some()) {
         BANNER_ROWS
     } else {
         0
     };
-    inner.y + 1 + banner
+    list.y + banner
 }
 
-/// Rows the panel's content takes, before the box clips it.
+/// Rows the list's content takes, before the box clips it.
 ///
-/// Before the first read lands the content is one blank row, so the box opens
-/// at once rather than when the read lands.
-fn content_rows(model: Option<&GitStatusModel>) -> u16 {
+/// Before the first read lands the list is one blank row, so the box opens at
+/// once rather than when the read lands.
+fn list_rows(model: Option<&GitStatusModel>) -> u16 {
     let Some(model) = model else {
         return 1;
     };
     let banner = if model.op.is_some() { BANNER_ROWS } else { 0 };
-    let body = match model.sections.len() {
-        0 => 1,
-        _ => model
-            .sections
-            .iter()
-            .map(|section| 1 + section.rows.len())
-            .sum(),
-    };
+    let body = model
+        .sections
+        .iter()
+        .map(|section| 1 + section.rows.len())
+        .sum::<usize>()
+        .max(1);
     u16::try_from(body)
         .unwrap_or(u16::MAX)
-        .saturating_add(1 + banner)
+        .saturating_add(banner)
 }
 
 /// The painting context of one frame of the panel.
@@ -259,37 +290,6 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    /// The branch glyph, the branch, its divergence, and the upstream at the
-    /// right, over a rule.
-    fn header(&mut self, row: Rect, model: &GitStatusModel) {
-        let branch = model.branch.as_deref().unwrap_or("HEAD");
-        let muted = self.theme.get(scope::UI_TEXT_MUTED);
-        write_str(
-            self.buf,
-            row.x,
-            row.y,
-            "\u{2387}",
-            self.theme.get(scope::UI_TEXT_DIM),
-        );
-        write_str(
-            self.buf,
-            row.x + TEXT_CELL,
-            row.y,
-            branch,
-            self.theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD),
-        );
-
-        let after_branch = (TEXT_CELL + char_count(branch)) * 16 + PAD;
-        self.caption(
-            row,
-            after_branch,
-            &divergence_text(&model.divergence),
-            muted,
-        );
-        self.caption_right(row, &model.upstream, muted);
-        self.rule(row);
-    }
-
     /// The operation's tag chip, head, and message, then its detail, then its
     /// keys, on the banner's tint behind its bar, over a rule.
     fn banner(&mut self, rect: Rect, op: &OpBanner) {
@@ -561,6 +561,40 @@ impl Painter<'_> {
         }
         .render(row, self.buf, self.scene);
     }
+}
+
+/// The header's meta, which names how far the branch has moved, what it is
+/// measured from, and how many file rows the sections list.
+///
+/// A part with no text, such as the divergence of a branch with nothing to
+/// measure from, is left out with its separator.
+fn header_meta(model: &GitStatusModel, theme: &Theme) -> Vec<(String, Style)> {
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    let files: usize = model
+        .sections
+        .iter()
+        .map(|section| section.rows.len())
+        .sum();
+    let count = match files {
+        1 => "1 file".to_owned(),
+        files => format!("{files} files"),
+    };
+
+    let mut meta = Vec::new();
+    for part in [
+        divergence_text(&model.divergence),
+        model.upstream.clone(),
+        count,
+    ] {
+        if part.is_empty() {
+            continue;
+        }
+        if !meta.is_empty() {
+            meta.push((" \u{b7} ".to_owned(), muted));
+        }
+        meta.push((part, muted));
+    }
+    meta
 }
 
 /// The header's account of `divergence`, such as `↑7 ↓2` or `= origin/main`.

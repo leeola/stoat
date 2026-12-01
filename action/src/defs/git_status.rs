@@ -6,11 +6,11 @@ define_action!(
     "GitStatus",
     ActionKind::GitStatus,
     "show the git status panel",
-    "Open the git status panel at the window's top right. The panel names the \
-     branch and how far it has moved from its upstream, or from main when it \
-     has no upstream. A banner names a merge or a rebase in progress. Then the \
+    "Open the git status modal over the window. Its header names the branch \
+     and how far it has moved from its upstream, or from main when it has no \
+     upstream. A banner names a merge or a rebase in progress. Then the \
      changed files list in the sections conflicted, staged, unstaged, and \
-     untracked. Outside a git repository the panel does not open.",
+     untracked. Outside a git repository the modal does not open.",
     ActionPriority::Common,
     aliases = &["git st"],
     command_name = "git status"

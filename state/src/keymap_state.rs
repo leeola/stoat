@@ -869,11 +869,10 @@ impl ActiveModal {
     /// Whether this modal's docked key hints box waits for the hints toggle,
     /// rather than showing whenever the modal opens.
     ///
-    /// Every filter modal and the Commit Preview end in a key line of their own
-    /// keys, and the box repeats those keys over the modal's lower right. The
-    /// checkout confirm lists its keys in its last row. The git status panel
-    /// names its keys in its section heads and its banner, and in a short
-    /// window the box covers its rows.
+    /// Every filter modal, the Commit Preview, and the git status modal end in
+    /// a key line of their own keys, and the box repeats those keys over the
+    /// modal's lower right. The checkout confirm lists its keys in its last
+    /// row.
     pub fn hints_on_request(self) -> bool {
         matches!(
             self,

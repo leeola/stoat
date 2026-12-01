@@ -1,4 +1,8 @@
 use super::{divergence_text, git_status_layout, note_text, render_git_status};
+use crate::render::{
+    chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
+    test_fixture,
+};
 use ratatui::{buffer::Buffer, layout::Rect};
 use std::path::PathBuf;
 use stoat_state::{
@@ -34,51 +38,79 @@ fn model(rows: usize) -> GitStatusModel {
     }
 }
 
-/// The box hangs two rows under the tab bar's rows, one cell in from the
-/// window's right edge, and fits the header, the section head, and its rows.
-/// A plain bar takes one row, a band two, and a hidden bar none.
+/// The theme of `theme t { }`, which styles nothing.
+fn bare_theme() -> Theme {
+    let (config, _) = stoat_config::parse("theme t { }");
+    Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+}
+
+/// The shipped `ermine_night` theme, which gives the plate its ground.
+fn ermine_night() -> Theme {
+    let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
+    Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
+        .expect("ermine_night loads")
+}
+
+/// The modal opens a third of the way down the window at the S width, and its
+/// height fits the header, the list, and the key line. Before the first read
+/// the list is one blank row, and under 84 columns the box is the window less
+/// four.
 #[test]
-fn the_box_hangs_from_the_top_right_and_fits_its_rows() {
-    let layout = |tab_bar_rows: u16| {
-        git_status_layout(Rect::new(0, 0, 160, 50), Some(&model(2)), tab_bar_rows, 1)
-            .expect("the box fits")
+fn the_modal_opens_a_third_down_at_the_s_width_and_fits_its_rows() {
+    let parts = |area: Rect, model: Option<&GitStatusModel>| {
+        let layout = git_status_layout(area, model).expect("the box fits");
+        (layout.modal, layout.inner, layout.list, layout.footer)
     };
     assert_eq!(
-        [layout(1), layout(2), layout(0)],
         [
-            (Rect::new(108, 3, 51, 6), Rect::new(109, 4, 49, 4)),
-            (Rect::new(108, 4, 51, 6), Rect::new(109, 5, 49, 4)),
-            (Rect::new(108, 2, 51, 6), Rect::new(109, 3, 49, 4)),
+            parts(Rect::new(0, 0, 160, 50), None),
+            parts(Rect::new(0, 0, 70, 50), Some(&model(2))),
+        ],
+        [
+            (
+                Rect::new(40, 14, 80, 6),
+                Rect::new(41, 15, 78, 4),
+                Rect::new(41, 17, 78, 1),
+                Rect::new(41, 18, 78, 2),
+            ),
+            (
+                Rect::new(2, 14, 66, 8),
+                Rect::new(3, 15, 64, 6),
+                Rect::new(3, 17, 64, 3),
+                Rect::new(3, 20, 64, 2),
+            ),
         ],
     );
 }
 
-/// A list longer than the window stops above the window's bottom rows, which
-/// the status rows hold. A plain row takes one, and a band two under a band's
-/// two-row bar.
+/// A list longer than the window stops at half the window's height less the
+/// box's other rows, past which the body scrolls.
 #[test]
-fn a_long_list_clips_above_the_status_bar() {
-    let rect = |rows: u16| {
-        git_status_layout(Rect::new(0, 0, 80, 20), Some(&model(40)), rows, rows)
-            .expect("the box fits")
-            .0
+fn a_long_list_stops_at_half_the_window() {
+    let parts = |height: u16| {
+        let layout =
+            git_status_layout(Rect::new(0, 0, 70, height), Some(&model(40))).expect("the box fits");
+        (layout.modal, layout.list)
     };
     assert_eq!(
-        [rect(1), rect(2)],
-        [Rect::new(28, 3, 51, 16), Rect::new(28, 4, 51, 14)],
+        [parts(20), parts(40)],
+        [
+            (Rect::new(2, 3, 66, 10), Rect::new(3, 6, 64, 5)),
+            (Rect::new(2, 6, 66, 20), Rect::new(3, 9, 64, 15)),
+        ],
     );
 }
 
-/// The box opens with one blank row before the first read lands, and a
-/// window narrower than the box holds none.
+/// The modal opens with one blank list row before the first read lands, and a
+/// window with no room for the box's least 60 columns holds none.
 #[test]
-fn the_box_opens_before_the_read_and_not_in_a_narrow_window() {
+fn the_modal_opens_before_the_read_and_not_in_a_narrow_window() {
     assert_eq!(
         (
-            git_status_layout(Rect::new(0, 0, 80, 20), None, 0, 1).map(|(rect, _)| rect),
-            git_status_layout(Rect::new(0, 0, 51, 20), Some(&model(1)), 0, 1),
+            git_status_layout(Rect::new(0, 0, 80, 20), None).map(|layout| layout.modal),
+            git_status_layout(Rect::new(0, 0, 61, 20), Some(&model(1))),
         ),
-        (Some(Rect::new(28, 2, 51, 3)), None),
+        (Some(Rect::new(2, 4, 76, 6)), None),
     );
 }
 
@@ -154,25 +186,20 @@ fn each_note_reads_as_the_board_draws_it() {
 
 /// The banner's rows come out of the body, so with a banner the paint scrolls
 /// further to keep the same row in view.
+///
+/// At 70 by 30 the list holds ten rows. With no banner the section's head
+/// and nine files show the last of twelve from the fourth on, and the banner
+/// leaves the head and six files, from the seventh on.
 #[test]
 fn the_banner_rows_come_out_of_the_body_the_scroll_keeps() {
-    let (config, _) = stoat_config::parse("theme t { }");
-    let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+    let theme = bare_theme();
     let top = |op: Option<OpBanner>| {
         let mut panel = GitStatusPanel::default();
         panel.land(GitStatusModel { op, ..model(12) });
         panel.selected = 11;
-        let area = Rect::new(0, 0, 80, 14);
+        let area = Rect::new(0, 0, 70, 30);
         let mut buf = Buffer::empty(area);
-        render_git_status(
-            &mut panel,
-            &theme,
-            area,
-            0,
-            1,
-            &mut buf,
-            &mut ApcScene::new(),
-        );
+        render_git_status(&mut panel, &theme, area, &mut buf, &mut ApcScene::new());
         panel.top
     };
     let banner = OpBanner {
@@ -183,16 +210,14 @@ fn the_banner_rows_come_out_of_the_body_the_scroll_keeps() {
         keys: Vec::new(),
     };
 
-    assert_eq!((top(None), top(Some(banner))), (5, 8));
+    assert_eq!((top(None), top(Some(banner))), (3, 6));
 }
 
 /// The banner's tag chip and each row's kind letter draw bold, as the
 /// VcsStatus board draws them, and no other run of the panel does.
 #[test]
 fn the_tag_chip_and_the_kind_letters_draw_bold() {
-    let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
-    let theme = Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
-        .expect("ermine_night loads");
+    let theme = ermine_night();
     let mut panel = GitStatusPanel::default();
     panel.land(GitStatusModel {
         op: Some(OpBanner {
@@ -204,14 +229,12 @@ fn the_tag_chip_and_the_kind_letters_draw_bold() {
         }),
         ..model(2)
     });
-    let area = Rect::new(0, 0, 80, 14);
+    let area = Rect::new(0, 0, 70, 40);
     let mut scene = ApcScene::new();
     render_git_status(
         &mut panel,
         &theme,
         area,
-        0,
-        1,
         &mut Buffer::empty(area),
         &mut scene,
     );
@@ -224,4 +247,80 @@ fn the_tag_chip_and_the_kind_letters_draw_bold() {
         })
         .collect();
     assert_eq!(bold, ["MERGE", "M", "M"]);
+}
+
+/// The header names the modal, the branch, how far it has moved, what it is
+/// measured from, and the file count, and the key line names the modal's keys.
+#[test]
+fn the_header_and_the_key_line_frame_the_rows() {
+    let theme = bare_theme();
+    let area = Rect::new(0, 0, 80, 40);
+    let mut panel = GitStatusPanel::default();
+    panel.land(GitStatusModel {
+        divergence: Divergence::AheadBehind(1, 0),
+        upstream: "vs main".to_string(),
+        ..model(2)
+    });
+    let mut buf = Buffer::empty(area);
+    let mut scene = ApcScene::new();
+    scene.set_live(false);
+    render_git_status(&mut panel, &theme, area, &mut buf, &mut scene);
+
+    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    let words = |row: Rect| -> Vec<String> {
+        let text: String = (row.left()..row.right())
+            .map(|x| buf[(x, row.y)].symbol())
+            .collect();
+        text.split_whitespace().map(String::from).collect()
+    };
+    assert_eq!(
+        (words(layout.inner), words(layout.footer)),
+        (
+            [
+                "Status",
+                "\u{2387}",
+                "main",
+                "\u{2191}1",
+                "\u{b7}",
+                "vs",
+                "main",
+                "\u{b7}",
+                "2",
+                "files",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ["Enter", "open", "s", "stage", "u", "unstage", "C", "commit", "Esc", "close"]
+                .map(String::from)
+                .to_vec(),
+        ),
+    );
+}
+
+/// Under the plate look the list's rows stand on one Island, in from the
+/// plate on both sides.
+#[test]
+fn under_the_plate_the_rows_stand_on_one_island() {
+    let theme = ermine_night();
+    let area = Rect::new(0, 0, 80, 40);
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let mut scene = ApcScene::new();
+    scene.set_nudge_protocol(true);
+    render_git_status(
+        &mut panel,
+        &theme,
+        area,
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+
+    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    assert_eq!(
+        test_fixture::plate_islands(&theme, &scene),
+        [(
+            layout.list,
+            [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_SIDE]
+        )],
+    );
 }

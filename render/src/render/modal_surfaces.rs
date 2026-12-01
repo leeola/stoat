@@ -511,16 +511,21 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
         },
         // The panel's rows interleave its section heads, so no list of one
         // row per line maps a press to its file, and `press_git_status_row`
-        // maps it instead. It owns the pointer all the same, so a press never
-        // reaches the panes it covers.
-        ActiveModal::GitStatus => Some(ModalSurfaces {
-            list: Rect::new(0, 0, 0, 0),
-            preview: None,
-            len: 0,
-            selected: 0,
-            rows: ListRows::OnePerResult,
-            pool: None,
-        }),
+        // maps it instead. The surfaces stand while the window is too small
+        // for the box, so a press never reaches the panes under the modal.
+        ActiveModal::GitStatus => {
+            let layout = stoat.git_status.as_ref().and_then(|panel| {
+                crate::render::git_status::git_status_layout(size, panel.model.as_ref())
+            });
+            Some(ModalSurfaces {
+                list: layout.map_or(Rect::default(), |layout| layout.list),
+                preview: None,
+                len: 0,
+                selected: 0,
+                rows: ListRows::OnePerResult,
+                pool: None,
+            })
+        },
         // The patch is the one surface the preview scrolls. The box has no list,
         // so a press or a wheel off the patch does nothing.
         ActiveModal::CommitPreview => Some(ModalSurfaces {

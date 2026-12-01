@@ -491,7 +491,8 @@ fn snapshot_git_status_scrolled() {
     h.assert_snapshot("git_status_scrolled");
 }
 
-/// The board's dirty state at 80 by 20, as the cells hold it.
+/// The board's dirty state at 80 by 24, where the list's seven lines fit, as
+/// the cells hold it.
 #[test]
 fn snapshot_git_status_dirty() {
     let mut h = repo_harness(|repo| {
@@ -510,7 +511,7 @@ fn snapshot_git_status_dirty() {
             .lines("config.stcfg", 14, 2)
             .untracked("themes/ermine-night.json");
     });
-    h.resize(80, 20);
+    h.resize(80, 24);
     run(&mut h, ":git status");
     h.assert_snapshot("git_status_dirty");
 }
