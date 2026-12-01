@@ -1,0 +1,272 @@
+//! The patch of the status panel's selected row, built off the run loop.
+//!
+//! A diff costs too much to build on a key press, so the panel builds it on the
+//! blocking pool, as the commit picker builds its patches. A build belongs to
+//! the read whose rows it was built from and to the row it was built for, and a
+//! patch shows only while both still hold.
+
+use super::{GitStatusPanel, RowKind, SectionKind};
+use crate::{
+    app::Stoat,
+    commit_list::Preview,
+    commit_preview::{build_document_from_changes, PreviewHighlights},
+    file_content,
+    lsp::pending::Pending,
+    review_session::DiffDocument,
+};
+use std::{fmt, path::Path, sync::Arc};
+use stoat_scheduler::Task;
+use stoat_text::LineEnding;
+
+/// One side of a row's patch, the text the row's section compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchSide {
+    /// The file as HEAD holds it.
+    Head,
+    /// The file as the index holds it.
+    Index,
+    /// The file as it sits in the working tree.
+    WorkingTree,
+    /// No text, the base of a file git does not track.
+    Empty,
+}
+
+/// The selected row's patch and the build that makes it.
+#[derive(Default)]
+pub struct StatusPreview {
+    /// The read count and the row the patch was built for, or `None` with no
+    /// row selected.
+    key: Option<(u64, usize)>,
+    /// The built patch, `None` while it builds and `Some(None)` for a row whose
+    /// two sides hold the same text.
+    document: Option<Option<Arc<DiffDocument>>>,
+    /// The rows the patch scrolls down by.
+    pub scroll: usize,
+    load: Pending<Option<DiffDocument>>,
+}
+
+impl fmt::Debug for StatusPreview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatusPreview")
+            .field("key", &self.key)
+            .field("scroll", &self.scroll)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SectionKind {
+    /// The base side and the new side that a row of this section diffs.
+    ///
+    /// A conflicted file compares HEAD with the working tree's markers, a staged
+    /// file HEAD with the index, and an unstaged file the index with the working
+    /// tree. An untracked file has no base, so all of it reads as added.
+    pub fn patch_sides(self) -> (PatchSide, PatchSide) {
+        match self {
+            Self::Conflicted => (PatchSide::Head, PatchSide::WorkingTree),
+            Self::Staged => (PatchSide::Head, PatchSide::Index),
+            Self::Unstaged => (PatchSide::Index, PatchSide::WorkingTree),
+            Self::Untracked => (PatchSide::Empty, PatchSide::WorkingTree),
+        }
+    }
+}
+
+impl GitStatusPanel {
+    /// The read count and the selected row, which the patch on show must have
+    /// been built for, or `None` with no row selected.
+    pub fn preview_key(&self) -> Option<(u64, usize)> {
+        self.selected_row().map(|_| (self.reads, self.selected))
+    }
+
+    /// The base side and the new side of the selected row's patch, or `None`
+    /// with no row selected.
+    pub fn preview_sides(&self) -> Option<(PatchSide, PatchSide)> {
+        self.selected_row().map(|(kind, _)| kind.patch_sides())
+    }
+
+    /// The selected row's patch, [`Preview::Unbuilt`] until a build for the
+    /// current read and row lands.
+    pub fn preview(&self) -> Preview<'_> {
+        if self.preview.key != self.preview_key() {
+            return Preview::Unbuilt;
+        }
+        match &self.preview.document {
+            None => Preview::Unbuilt,
+            Some(None) => Preview::Empty,
+            Some(Some(document)) => Preview::Built(document),
+        }
+    }
+
+    /// File `document` as the patch of the current read and row, as a build
+    /// that landed would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn show_patch(&mut self, document: Option<DiffDocument>) {
+        self.preview = StatusPreview {
+            key: self.preview_key(),
+            document: Some(document.map(Arc::new)),
+            ..StatusPreview::default()
+        };
+    }
+}
+
+/// Start the build of the selected row's patch once the row or the read it
+/// belongs to moves, and file the patch when its build lands.
+///
+/// Answers whether it started a build or filed a patch, which a settle reads as
+/// progress, and `false` on every other pass. A build whose row the selection
+/// left still runs to its end, and nothing reads what it built.
+pub fn pump_preview(stoat: &mut Stoat) -> bool {
+    let Some(panel) = stoat.git_status.as_ref() else {
+        return false;
+    };
+    let target = panel.preview_key();
+    let mut progress = false;
+    if panel.preview.key != target {
+        let task = start_load(stoat);
+        let Some(panel) = stoat.git_status.as_mut() else {
+            return false;
+        };
+        panel.preview = StatusPreview {
+            key: target,
+            ..StatusPreview::default()
+        };
+        match task {
+            Some(task) => panel.preview.load.arm(task),
+            None => panel.preview.document = target.map(|_| None),
+        }
+        progress = true;
+    }
+
+    let Some(panel) = stoat.git_status.as_mut() else {
+        return progress;
+    };
+    if let Some(document) = panel.preview.load.poll(&stoat.redraw_notify) {
+        panel.preview.document = Some(document.map(Arc::new));
+        progress = true;
+    }
+    progress
+}
+
+/// Spawn the build of the selected row's patch on the blocking pool, or `None`
+/// with no row selected.
+///
+/// The build reads the row's two sides off the repository and the working tree.
+/// A renamed row reads its base at its rename source, since its own path holds
+/// no blob there. A side that cannot be read is empty, and a repository that
+/// cannot be found builds no patch.
+fn start_load(stoat: &Stoat) -> Option<Task<Option<DiffDocument>>> {
+    let (kind, row) = stoat.git_status.as_ref()?.selected_row()?;
+    let (base_side, new_side) = kind.patch_sides();
+    let path = row.path.clone();
+    let renamed = row.kind == RowKind::Renamed;
+    let git = stoat.git_host.clone();
+    let root = stoat.active_workspace().git_root.clone();
+    let fs = stoat.fs_host.clone();
+    let registry = stoat.language_registry.clone();
+    let highlights = PreviewHighlights::from_stoat(stoat);
+
+    Some(stoat.executor.spawn_blocking(move || {
+        let repo = git.discover(&root)?;
+        let workdir = repo.workdir()?;
+        let base_path = match renamed {
+            true => repo.rename_source(&path).unwrap_or_else(|| path.clone()),
+            false => path.clone(),
+        };
+        let read = |side: PatchSide, at: &Path| {
+            match side {
+                PatchSide::Head => repo.head_content(at),
+                PatchSide::Index => repo.index_content(at),
+                PatchSide::WorkingTree => file_content::read_string_via_host(&*fs, at)
+                    .ok()
+                    .map(|text| LineEnding::normalize(&text).into_owned()),
+                PatchSide::Empty => None,
+            }
+            .unwrap_or_default()
+        };
+        let base = read(base_side, &base_path);
+        let new = read(new_side, &path);
+
+        let rel = path.strip_prefix(&workdir).unwrap_or(&path).to_path_buf();
+        build_document_from_changes(&registry, &workdir, vec![(rel, base, new)]).map(
+            |mut document| {
+                highlights.attach(&mut document);
+                document
+            },
+        )
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PatchSide;
+    use crate::{
+        commit_list::Preview,
+        git_status::{
+            Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, RowKind, Section,
+            SectionKind,
+        },
+        review_session::DiffDocument,
+    };
+    use std::path::PathBuf;
+
+    #[test]
+    fn each_section_names_the_two_sides_its_patch_compares() {
+        assert_eq!(
+            [
+                SectionKind::Conflicted,
+                SectionKind::Staged,
+                SectionKind::Unstaged,
+                SectionKind::Untracked,
+            ]
+            .map(SectionKind::patch_sides),
+            [
+                (PatchSide::Head, PatchSide::WorkingTree),
+                (PatchSide::Head, PatchSide::Index),
+                (PatchSide::Index, PatchSide::WorkingTree),
+                (PatchSide::Empty, PatchSide::WorkingTree),
+            ],
+        );
+    }
+
+    /// A patch shows while its read holds the row it was built for, and not
+    /// once the selection leaves the row or another read lands.
+    #[test]
+    fn a_patch_shows_only_for_the_read_and_the_row_it_was_built_for() {
+        let model = GitStatusModel {
+            root: PathBuf::from("/repo"),
+            branch: None,
+            divergence: Divergence::Unknown,
+            upstream: String::new(),
+            op: None,
+            sections: vec![Section {
+                kind: SectionKind::Unstaged,
+                rows: ["a.rs", "b.rs"]
+                    .map(|name| FileRow {
+                        path: PathBuf::from("/repo").join(name),
+                        kind: RowKind::Modified,
+                        note: Note::None,
+                        from_pause: false,
+                    })
+                    .to_vec(),
+            }],
+        };
+        let shown = |panel: &GitStatusPanel| match panel.preview() {
+            Preview::Unbuilt => "unbuilt",
+            Preview::Empty => "empty",
+            Preview::Built(_) => "built",
+        };
+        let mut panel = GitStatusPanel::default();
+        panel.land(model.clone());
+        panel.show_patch(Some(DiffDocument::default()));
+
+        let at_once = shown(&panel);
+        panel.step(1);
+        let moved = shown(&panel);
+        panel.step(-1);
+        let back = shown(&panel);
+        panel.land(model);
+        assert_eq!(
+            [at_once, moved, back, shown(&panel)],
+            ["built", "unbuilt", "built", "unbuilt"],
+        );
+    }
+}

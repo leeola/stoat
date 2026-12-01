@@ -24,6 +24,10 @@ use std::{
 };
 use stoat_language::LanguageRegistry;
 
+mod preview;
+
+pub use preview::{pump_preview, PatchSide, StatusPreview};
+
 /// The branch a branch with no upstream measures against.
 const MAIN: &str = "main";
 
@@ -198,6 +202,12 @@ pub struct GitStatusPanel {
     /// The first row the body shows, as an index into [`Self::rows`], which
     /// [`Self::scroll_into_view`] moves to keep the selected row in view.
     pub top: usize,
+    /// How many models have landed, which keys a patch to the read whose rows
+    /// it was built from.
+    reads: u64,
+    /// The selected row's patch, built off the run loop for the read and the
+    /// row it belongs to.
+    pub preview: StatusPreview,
 }
 
 /// One line of the panel's body, which lists each section's head over its
@@ -240,6 +250,7 @@ impl GitStatusPanel {
     /// before it.
     pub fn land(&mut self, model: GitStatusModel) {
         self.model = Some(model);
+        self.reads += 1;
         self.step(0);
     }
 

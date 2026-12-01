@@ -5,6 +5,7 @@ use std::{
 use stoat::{
     action_handlers::dispatch,
     badge::BadgeSource,
+    commit_list::Preview,
     git_status::{Note, SectionKind},
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
@@ -49,6 +50,10 @@ fn press(h: &mut TestHarness, key: &str) {
     h.settle();
 }
 
+/// The conflicted file of [`merging_harness`], as its markers leave it on
+/// disk.
+const MARKERS: &str = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
+
 /// A harness mid-merge with `a.rs` conflicted, its file on disk holding
 /// the conflict markers.
 fn merging_harness() -> TestHarness {
@@ -56,10 +61,7 @@ fn merging_harness() -> TestHarness {
         repo.merge_in_progress("f00dfeed", Some("feature"), "Merge")
             .conflicted_file("a.rs", Some("base\n"), Some("ours\n"), Some("theirs\n"));
     });
-    h.fake_fs().insert_file(
-        "/repo/a.rs",
-        "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n",
-    );
+    h.fake_fs().insert_file("/repo/a.rs", MARKERS);
     h
 }
 
@@ -514,4 +516,180 @@ fn snapshot_git_status_dirty() {
     h.resize(80, 24);
     run(&mut h, ":git status");
     h.assert_snapshot("git_status_dirty");
+}
+
+/// What the open panel's preview holds for the selected row.
+#[derive(Debug, PartialEq, Eq)]
+enum Shown {
+    /// The row's patch is still building.
+    Loading,
+    /// The row's two sides hold the same text.
+    NoChanges,
+    /// The base text and the new text of the patch's file.
+    Sides(String, String),
+}
+
+/// What the open panel's preview holds, read from the first file of its
+/// patch.
+fn shown(h: &TestHarness) -> Shown {
+    let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+    match panel.preview() {
+        Preview::Unbuilt => Shown::Loading,
+        Preview::Empty => Shown::NoChanges,
+        Preview::Built(document) => {
+            let file = &document.files[0];
+            Shown::Sides(file.base_text.to_string(), file.buffer_text.to_string())
+        },
+    }
+}
+
+fn sides(base: &str, new: &str) -> Shown {
+    Shown::Sides(base.to_string(), new.to_string())
+}
+
+/// A harness with `u.rs` in HEAD, the index, and the working tree, each
+/// with its own text, so its row is unstaged.
+fn half_staged_harness() -> TestHarness {
+    repo_harness(|repo| {
+        repo.head_file("u.rs", "old\n")
+            .index_file("u.rs", "staged\n")
+            .unstaged_file("u.rs", "edit\n");
+    })
+}
+
+/// Each section's patch compares the two sides that its files differ
+/// between. An unstaged file compares the index with the working tree, a
+/// staged one HEAD with the index, an untracked one nothing with the
+/// working tree, and a conflicted one HEAD with its markers.
+#[test]
+fn each_section_reads_its_two_sides() {
+    let read = |mut h: TestHarness| {
+        run(&mut h, ":git status");
+        shown(&h)
+    };
+    let staged = repo_harness(|repo| {
+        repo.head_file("s.rs", "old\n")
+            .index_file("s.rs", "new\n")
+            .staged_file("s.rs", "new\n");
+    });
+    let untracked = repo_harness(|repo| {
+        repo.untracked("n.rs");
+    });
+    untracked.fake_fs().insert_file("/repo/n.rs", "fresh\n");
+    let conflicted = merging_harness();
+    conflicted
+        .fake_git()
+        .add_repo("/repo")
+        .head_file("a.rs", "ours\n");
+
+    assert_eq!(
+        [
+            read(half_staged_harness()),
+            read(staged),
+            read(untracked),
+            read(conflicted),
+        ],
+        [
+            sides("staged\n", "edit\n"),
+            sides("old\n", "new\n"),
+            sides("", "fresh\n"),
+            sides("ours\n", MARKERS),
+        ],
+    );
+}
+
+/// A renamed row's base reads at its rename source, since its own path
+/// holds no blob in HEAD.
+#[test]
+fn a_renamed_row_reads_its_base_at_its_rename_source() {
+    let mut h = repo_harness(|repo| {
+        repo.renamed("old.rs", "new.rs", "a\n")
+            .index_file("new.rs", "b\n");
+    });
+    run(&mut h, ":git status");
+    assert_eq!(shown(&h), sides("a\n", "b\n"));
+}
+
+/// The patch follows the selection to the next row.
+#[test]
+fn the_patch_follows_the_selection() {
+    let mut h = repo_harness(|repo| {
+        repo.head_file("a.rs", "a\n")
+            .unstaged_file("a.rs", "a2\n")
+            .head_file("b.rs", "b\n")
+            .unstaged_file("b.rs", "b2\n");
+    });
+    run(&mut h, ":git status");
+    let first = shown(&h);
+    press(&mut h, "j");
+
+    assert_eq!(
+        (first, shown(&h)),
+        (sides("a\n", "a2\n"), sides("b\n", "b2\n")),
+    );
+}
+
+/// The read that lands after a stage builds the patch again, against the
+/// sides of the section the row moved into.
+#[test]
+fn a_reload_builds_the_patch_again() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let unstaged = shown(&h);
+    press(&mut h, "s");
+
+    assert_eq!(
+        (unstaged, shown(&h)),
+        (sides("staged\n", "edit\n"), sides("old\n", "staged\n")),
+    );
+}
+
+/// A patch whose row the selection left before its build landed never
+/// shows, and the patch of the row the selection rests on does.
+#[test]
+fn a_patch_for_a_row_the_selection_left_never_shows() {
+    let mut h = repo_harness(|repo| {
+        for name in ["a", "b", "c"] {
+            repo.head_file(format!("{name}.rs"), "old\n")
+                .unstaged_file(format!("{name}.rs"), &format!("{name}\n"));
+        }
+    });
+    run(&mut h, ":git status");
+    h.hold_blocking();
+    h.type_keys("j");
+    h.type_keys("j");
+    let held = shown(&h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!((held, shown(&h)), (Shown::Loading, sides("old\n", "c\n")));
+}
+
+/// A theme switch drops the built patch, whose syntax colors it baked, and
+/// builds it again.
+#[test]
+fn a_theme_switch_builds_the_patch_again() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let built = shown(&h);
+    h.hold_blocking();
+    dispatch(
+        &mut h.stoat,
+        &stoat_action::SetTheme {
+            name: "default_dark".to_string(),
+        },
+    );
+    h.settle();
+    let switched = shown(&h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (built, switched, shown(&h)),
+        (
+            sides("staged\n", "edit\n"),
+            Shown::Loading,
+            sides("staged\n", "edit\n"),
+        ),
+    );
 }

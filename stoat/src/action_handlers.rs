@@ -61,6 +61,7 @@ use crate::{
     diff_changes::ExpandDir,
     display_map::syntax_theme::SyntaxStyles,
     editor_state::EditorState,
+    git_status::StatusPreview,
     jumplist::JumpList,
     keymap_state::{self, ActiveModal, StoatKeymapState},
     merge_view::Side,
@@ -1641,6 +1642,9 @@ fn set_theme(stoat: &mut Stoat, name: &str) -> UpdateEffect {
                 picker.preview_sessions.clear();
                 picker.pending_preview = None;
                 picker.requested_preview = None;
+            }
+            if let Some(panel) = stoat.git_status.as_mut() {
+                panel.preview = StatusPreview::default();
             }
             commit_preview::reload(stoat);
 

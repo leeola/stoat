@@ -2158,6 +2158,7 @@ impl EventLoop for Stoat {
         action_handlers::code_search::sync_code_search(self);
 
         let git_jobs = git_jobs::pump(self);
+        let status_preview = crate::git_status::pump_preview(self);
         let commit_wait = action_handlers::git_commit::pump_commit_wait(self);
         let blame = {
             let Self {
@@ -2207,6 +2208,7 @@ impl EventLoop for Stoat {
             || commits
             || commit_picker
             || git_jobs
+            || status_preview
             || commit_wait
             || blame
             || blame_card
