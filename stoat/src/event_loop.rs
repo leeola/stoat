@@ -1236,7 +1236,7 @@ impl EventLoop for Stoat {
         // not, and the keymap would resolve `=` or `-` to whatever the mode
         // binds, which in insert mode is typing the character.
         //
-        // Only the five digits the shipped config binds as diff chords. Any
+        // Only the three digits the shipped config binds as diff chords. Any
         // other super-digit falls to the keymap below, the same lookup the
         // socket delivery reaches through the chord handler, so both deliveries
         // treat it alike.
@@ -1247,7 +1247,7 @@ impl EventLoop for Stoat {
             match key.code {
                 KeyCode::Char('=') => return handle_zoom_step(self, 1),
                 KeyCode::Char('-') => return handle_zoom_step(self, -1),
-                KeyCode::Char(ch @ ('6' | '7' | '8' | '9' | '0')) => return handle_chord(self, ch),
+                KeyCode::Char(ch @ ('6' | '9' | '0')) => return handle_chord(self, ch),
                 _ => {},
             }
         }

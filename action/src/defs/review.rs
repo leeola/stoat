@@ -96,7 +96,7 @@ define_action!(
     "Toggle the bold on every change span in the diff view and on the \
      commits screen. While off, only a replacement inside a string, a \
      comment, or a file with no grammar bolds. The dial lasts for the \
-     session and starts off. The shipped chord is Ctrl-7, or Cmd-7 on macOS.",
+     session and starts off. The shipped chord is Ctrl-9, or Cmd-9 on macOS.",
     ActionPriority::Normal,
     command_name = "diff-bold"
 );
@@ -110,7 +110,7 @@ define_action!(
     "Toggle the syntax colors in both columns of the diff view and on the \
      commits screen. While off, the receding and the bold are the only marks \
      of a change. The dial lasts for the session and starts on. The shipped \
-     chord is Ctrl-8, or Cmd-8 on macOS.",
+     chord is Ctrl-0, or Cmd-0 on macOS.",
     ActionPriority::Normal,
     command_name = "diff-syntax"
 );

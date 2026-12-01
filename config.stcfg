@@ -1563,8 +1563,8 @@ on key {
     # paints rows with the diff view's painter.
     view == commits {
         Cmd-6 -> DiffUnderline();
-        Cmd-7 -> DiffBold();
-        Cmd-8 -> DiffSyntax();
+        Cmd-9 -> DiffBold();
+        Cmd-0 -> DiffSyntax();
     }
     view == commits && mode == normal {
         Escape -> CloseCommits();
@@ -1666,8 +1666,8 @@ on key {
     # platform. No mode guard, because a dial acts on the screen in any mode.
     view == diff {
         Cmd-6 -> DiffUnderline() "underline changes";
-        Cmd-7 -> DiffBold() "bold changes";
-        Cmd-8 -> DiffSyntax() "syntax colors";
+        Cmd-9 -> DiffBold() "bold changes";
+        Cmd-0 -> DiffSyntax() "syntax colors";
     }
     # Two atoms against the normal block's one, so the diff view walks changes
     # where a plain buffer walks functions.
@@ -1700,8 +1700,8 @@ on key {
     # the diff styling dials act on it as they act on the per-file diff.
     view == diff_changes {
         Cmd-6 -> DiffUnderline() "underline changes";
-        Cmd-7 -> DiffBold() "bold changes";
-        Cmd-8 -> DiffSyntax() "syntax colors";
+        Cmd-9 -> DiffBold() "bold changes";
+        Cmd-0 -> DiffSyntax() "syntax colors";
     }
     # The focused excerpt is an editor, so a normal-mode key that this block
     # leaves out acts on the excerpt's file. p pastes there, as in any

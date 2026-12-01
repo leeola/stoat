@@ -8,8 +8,8 @@ use stoat::{app, keymap::CompiledKey, test_harness::TestHarness};
 fn the_hints_box_lists_the_diff_chords_on_a_diff_surface() {
     const DIALS: [(char, &str); 3] = [
         ('6', "underline changes"),
-        ('7', "bold changes"),
-        ('8', "syntax colors"),
+        ('9', "bold changes"),
+        ('0', "syntax colors"),
     ];
     let mut h = TestHarness::default();
     h.stoat.key_hints_visible = true;

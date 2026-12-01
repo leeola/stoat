@@ -185,7 +185,7 @@ fn a_diff_chord_is_found_by_its_key_label() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenHelp);
 
     let label = CompiledKey {
-        code: KeyCode::Char('8'),
+        code: KeyCode::Char('0'),
         modifiers: KeyModifiers::SUPER,
         any_digit: false,
         wheel: None,

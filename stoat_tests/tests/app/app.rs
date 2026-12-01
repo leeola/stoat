@@ -838,7 +838,7 @@ fn the_syntax_chord_drops_both_diff_columns_to_one_color() {
         "every row starts out carrying token colors"
     );
 
-    assert_eq!(h.stoat.handle_window_ipc(chord('8')), UpdateEffect::Redraw);
+    assert_eq!(h.stoat.handle_window_ipc(chord('0')), UpdateEffect::Redraw);
     h.snapshot();
     assert_eq!(
         (
@@ -853,7 +853,7 @@ fn the_syntax_chord_drops_both_diff_columns_to_one_color() {
              marking rather than syntax"
     );
 
-    h.stoat.handle_window_ipc(chord('8'));
+    h.stoat.handle_window_ipc(chord('0'));
     h.snapshot();
     assert!(
         h.stoat.diff_syntax && row_colors(&h, diff_right_text(&h), "fn keep") > 1,
@@ -871,8 +871,8 @@ fn the_syntax_chord_answers_on_the_commits_screen() {
     h.open_commits("/repo");
 
     assert!(h.stoat.diff_syntax, "a session opens with syntax on");
-    assert_eq!(h.stoat.handle_window_ipc(chord('8')), UpdateEffect::Redraw);
-    assert!(!h.stoat.diff_syntax, "ctrl-8 flips the syntax coloring");
+    assert_eq!(h.stoat.handle_window_ipc(chord('0')), UpdateEffect::Redraw);
+    assert!(!h.stoat.diff_syntax, "ctrl-0 flips the syntax coloring");
 }
 
 /// An in-band claim spells a chord as super plus the digit down the pty
@@ -883,18 +883,18 @@ fn the_in_band_super_digits_turn_the_diff_dials() {
     let mut h = diff_syntax_harness();
     assert!(h.stoat.diff_syntax, "a session opens with syntax on");
 
-    h.stoat.update(inband_chord('8'));
-    assert!(!h.stoat.diff_syntax, "super-8 flips the syntax coloring");
-    h.stoat.update(inband_chord('7'));
-    assert!(h.stoat.diff_bold, "super-7 flips the bold");
+    h.stoat.update(inband_chord('0'));
+    assert!(!h.stoat.diff_syntax, "super-0 flips the syntax coloring");
+    h.stoat.update(inband_chord('9'));
+    assert!(h.stoat.diff_bold, "super-9 flips the bold");
     h.stoat.update(inband_chord('6'));
     assert!(h.stoat.diff_underline, "super-6 flips the underline");
 
     app::focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(false);
-    h.stoat.update(inband_chord('8'));
-    h.stoat.update(inband_chord('7'));
+    h.stoat.update(inband_chord('0'));
+    h.stoat.update(inband_chord('9'));
     h.stoat.update(inband_chord('6'));
 
     assert_eq!(
@@ -924,17 +924,17 @@ fn the_syntax_chord_outside_the_diff_view_changes_nothing() {
         .set_diff_view(false);
 
     assert_eq!(
-        (h.stoat.handle_window_ipc(chord('8')), h.stoat.diff_syntax),
+        (h.stoat.handle_window_ipc(chord('0')), h.stoat.diff_syntax),
         (UpdateEffect::None, true),
         "a chord over a plain pane leaves the flag and the frame alone"
     );
 }
 
-/// Weight marks a change span without spending the color that the tint and
-/// the syntax use, so the chord bolds every span of any kind in both columns
-/// and nothing around them.
+/// Weight marks a change span without spending the color the syntax uses, so
+/// the chord bolds every span of any kind in both columns and nothing around
+/// them.
 #[test]
-fn the_seven_chord_bolds_every_change_span() {
+fn the_nine_chord_bolds_every_change_span() {
     let mut h = diff_syntax_harness();
     assert_eq!(
         (
@@ -945,7 +945,7 @@ fn the_seven_chord_bolds_every_change_span() {
         "a session opens with the bold off, and a code change carries none"
     );
 
-    assert_eq!(h.stoat.handle_window_ipc(chord('7')), UpdateEffect::Redraw);
+    assert_eq!(h.stoat.handle_window_ipc(chord('9')), UpdateEffect::Redraw);
     h.snapshot();
     assert_eq!(
         (
@@ -957,7 +957,7 @@ fn the_seven_chord_bolds_every_change_span() {
         "each column bolds its changed word, and the context row stays plain"
     );
 
-    h.stoat.handle_window_ipc(chord('7'));
+    h.stoat.handle_window_ipc(chord('9'));
     h.snapshot();
     assert_eq!(
         (
@@ -979,7 +979,7 @@ fn the_bold_chord_outside_the_diff_view_changes_nothing() {
         .set_diff_view(false);
 
     assert_eq!(
-        (h.stoat.handle_window_ipc(chord('7')), h.stoat.diff_bold),
+        (h.stoat.handle_window_ipc(chord('9')), h.stoat.diff_bold),
         (UpdateEffect::None, false),
         "a chord over a plain pane leaves the flag and the frame alone"
     );
@@ -1048,7 +1048,7 @@ fn the_underline_chord_outside_the_diff_view_changes_nothing() {
 #[test]
 fn a_plain_pane_keeps_its_color_while_the_diff_toggle_is_off() {
     let mut h = diff_syntax_harness();
-    h.stoat.handle_window_ipc(chord('8'));
+    h.stoat.handle_window_ipc(chord('0'));
     h.snapshot();
     assert!(!h.stoat.diff_syntax, "the toggle is off");
 
