@@ -35,7 +35,7 @@ define_action_def!(
      no revision, open the commits list to pick the base with i. Refuses \
      while a review walk, another plan, or a rebase is open.",
     ActionPriority::Common,
-    aliases = &["git ri"],
+    aliases = &["git ri", "git r"],
     command_name = "git rebase",
     params = GIT_REBASE_PARAMS
 );

@@ -1322,7 +1322,7 @@ fn git_rebase_plans_the_commits_above_a_revision() {
 }
 
 /// A revision with no commit above it plans nothing, and a name that
-/// resolves to nothing plans nothing either.
+/// resolves to nothing plans nothing either. Both aliases reach the plan.
 #[test]
 fn git_rebase_badges_a_revision_with_nothing_above_it_and_an_unknown_one() {
     let badge = |command: &str| {
@@ -1331,10 +1331,15 @@ fn git_rebase_badges_a_revision_with_nothing_above_it_and_an_unknown_one() {
         (h.stoat.active_workspace().rebase.is_none(), dirty_badge(&h))
     };
     assert_eq!(
-        [badge(":git ri c3"), badge(":git ri junk")],
+        [
+            badge(":git ri c3"),
+            badge(":git ri junk"),
+            badge(":git r c3")
+        ],
         [
             (true, Some("nothing to rebase".to_string())),
             (true, Some("unknown revision".to_string())),
+            (true, Some("nothing to rebase".to_string())),
         ],
     );
 }
