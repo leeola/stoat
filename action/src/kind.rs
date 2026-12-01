@@ -123,6 +123,7 @@ action_kinds! {
     ConflictApply,
     ToggleStageHunk,
     ToggleStageLine,
+    ToggleStageFile,
     AddSelectionBelow,
     AddSelectionAbove,
     MoveLeft,

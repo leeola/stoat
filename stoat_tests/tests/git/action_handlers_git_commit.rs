@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
+    action_handlers,
     badge::BadgeSource,
     buffer::BufferId,
     commit_message::{template, StagedChange},
@@ -10,6 +11,7 @@ use stoat::{
     rebase::{ActiveRebase, RebaseState},
     test_harness::TestHarness,
 };
+use stoat_action::ToggleStageFile;
 
 /// Where the fake repository at `/repo` keeps its commit message.
 const MESSAGE: &str = "/repo/.git/COMMIT_EDITMSG";
@@ -322,6 +324,119 @@ fn git_reset_unstages_both_paths_of_a_staged_rename() {
             Some("unstaged 1 file".to_string()),
         ),
     );
+}
+
+/// Open `/repo/{name}` from the fake disk.
+fn open_in_repo(h: &mut TestHarness, name: &str) {
+    let path = Path::new("/repo").join(name);
+    h.fake_fs().insert_file(&path, "edit\n");
+    h.open_file(&path);
+}
+
+/// Press the file toggle and let its git job land.
+fn press_file_toggle(h: &mut TestHarness) {
+    action_handlers::dispatch(&mut h.stoat, &ToggleStageFile);
+    h.settle();
+}
+
+/// The file toggle stages a file with unstaged work, and a second press takes
+/// it back out of the index.
+#[test]
+fn the_file_toggle_stages_then_unstages() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").unstaged_file("a.rs", "edit");
+    open_in_repo(&mut h, "a.rs");
+    let presses = [(); 2].map(|()| {
+        press_file_toggle(&mut h);
+        (sorted_flags(&h), h.stoat.pending_message.clone())
+    });
+    assert_eq!(
+        presses,
+        [
+            (flagged(&[("a.rs", true)]), Some("staged a.rs".to_string())),
+            (
+                flagged(&[("a.rs", false)]),
+                Some("unstaged a.rs".to_string())
+            ),
+        ],
+    );
+}
+
+/// The file toggle adds an untracked file to the index.
+#[test]
+fn the_file_toggle_adds_an_untracked_file() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").untracked("d.rs");
+    open_in_repo(&mut h, "d.rs");
+    press_file_toggle(&mut h);
+    assert_eq!(
+        (sorted_flags(&h), h.stoat.pending_message.clone()),
+        (flagged(&[("d.rs", true)]), Some("staged d.rs".to_string())),
+    );
+}
+
+/// An empty untracked file holds no hunk and still stages, as `git add` adds
+/// it.
+#[test]
+fn the_file_toggle_adds_an_empty_untracked_file() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").empty_untracked("e.rs");
+    open_in_repo(&mut h, "e.rs");
+    press_file_toggle(&mut h);
+    assert_eq!(
+        (
+            h.fake_git().resolved_paths(Path::new("/repo")),
+            h.stoat.pending_message.clone(),
+        ),
+        (
+            vec![PathBuf::from("/repo/e.rs")],
+            Some("staged e.rs".to_string())
+        ),
+    );
+}
+
+/// The file toggle marks a conflicted file resolved, as staging it does.
+#[test]
+fn the_file_toggle_marks_a_conflicted_file_resolved() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").conflicted_file(
+        "a.rs",
+        Some("base\n"),
+        Some("ours\n"),
+        Some("theirs\n"),
+    );
+    open_in_repo(&mut h, "a.rs");
+    press_file_toggle(&mut h);
+    assert_eq!(
+        (
+            h.fake_git().resolved_paths(Path::new("/repo")),
+            h.stoat.pending_message.clone(),
+        ),
+        (
+            vec![PathBuf::from("/repo/a.rs")],
+            Some("staged a.rs".to_string())
+        ),
+    );
+}
+
+/// A file the repository lists no change for badges and stages nothing.
+#[test]
+fn the_file_toggle_on_an_unchanged_file_badges() {
+    let mut h = harness(&[]);
+    open_in_repo(&mut h, "a.rs");
+    press_file_toggle(&mut h);
+    assert_eq!(
+        (sorted_flags(&h), review_badge(&h)),
+        (Vec::new(), Some("no changes in this file".to_string())),
+    );
+}
+
+/// A pane showing no file badges and queues nothing.
+#[test]
+fn the_file_toggle_with_no_file_badges() {
+    let mut h = harness(&[]);
+    press_file_toggle(&mut h);
+    assert_eq!(review_badge(&h), Some("no file to stage".to_string()));
 }
 
 /// A stage the repository refuses badges the failure and leaves the change

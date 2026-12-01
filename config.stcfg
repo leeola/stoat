@@ -2121,6 +2121,11 @@ on key {
     # the index, or of the commit under review. Under a range review they mark
     # the hunk or the line approved instead. A second press undoes the first.
     #
+    # `w` toggles the whole focused file in and out of the index. A file with
+    # anything left unstaged stages as the working tree holds it, so an
+    # untracked file joins the index, and a file with nothing left unstaged
+    # unstages.
+    #
     # `r` re-reads the open buffers, so an external tool's edits reach the diff
     # without leaving the chord. It spells the same verb `space r` does.
     #
@@ -2189,6 +2194,7 @@ on key {
             l -> GitLs();
             t -> [SetMode(normal), GitStatus()];
             a -> [ToggleBlame(), SetMode(normal)];
+            w -> [ToggleStageFile(), SetMode(normal)];
         }
 
         git && changes {

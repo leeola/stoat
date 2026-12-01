@@ -34,6 +34,14 @@ enum Committed {
     },
 }
 
+/// The index write a file toggle made, with how the write went.
+enum FileToggle {
+    /// The file had unstaged work, so the whole file staged.
+    Staged(Result<(), String>),
+    /// The index held all of the file's change, so it unstaged.
+    Unstaged(Result<(), String>),
+}
+
 /// Open the repository's COMMIT_EDITMSG in a new split over git's message
 /// template for the staged changes, and commit when the buffer leaves the
 /// editor clean.
@@ -177,6 +185,81 @@ fn unstage_all(repo: &dyn GitRepo) -> Result<usize, String> {
         }
     }
     Ok(staged.len())
+}
+
+/// Stage the focused file whole as `git add <path>` does, or unstage it as
+/// `git reset -- <path>` does once the index holds all of its change.
+///
+/// A file with any unstaged work stages, so an untracked file joins the index
+/// and a conflicted one is marked resolved. This is the rule the hunk toggle
+/// follows. The toggle waits its turn in the git queue, and a review walk or a
+/// rebase refuses it there. A pane showing no file badges and queues nothing.
+pub(super) fn toggle_stage_file(stoat: &mut Stoat) -> UpdateEffect {
+    let path = stoat
+        .focused_editor_ids()
+        .and_then(|(_, buffer_id)| stoat.active_workspace().buffers.path_for(buffer_id))
+        .map(Path::to_path_buf);
+    let Some(path) = path else {
+        emit_review_error_badge(stoat, "no file to stage", None);
+        return UpdateEffect::Redraw;
+    };
+
+    let job = GitJob::new("toggle file stage", None, move |stoat: &mut Stoat| {
+        let (repo, workdir) = commit_repo(stoat)?;
+        Some(Box::new(move || {
+            let toggled = toggle_file(&*repo, &workdir, &path);
+            Box::new(move |stoat: &mut Stoat| match toggled {
+                Some(FileToggle::Staged(written)) => {
+                    land_file_write(stoat, &path, "staged", "stage failed", written)
+                },
+                Some(FileToggle::Unstaged(written)) => {
+                    land_file_write(stoat, &path, "unstaged", "unstage failed", written)
+                },
+                None => emit_review_error_badge(stoat, "no changes in this file", None),
+            }) as GitLanding
+        }) as GitWork)
+    });
+    git_jobs::enqueue(stoat, job);
+    UpdateEffect::Redraw
+}
+
+/// Stage `path` when it holds unstaged work, or unstage it when the index holds
+/// all of its change, or `None` for a file `repo` lists no change for.
+///
+/// Unstaged work is an unstaged hunk, an unstaged change with no hunk, or a
+/// conflict. The tallies name files relative to `workdir`.
+fn toggle_file(repo: &dyn GitRepo, workdir: &Path, path: &Path) -> Option<FileToggle> {
+    let rel = path.strip_prefix(workdir).unwrap_or(path);
+    let tallies = repo.hunk_tallies();
+    // The hunk counts leave out an empty untracked file, which `changes` keeps.
+    // They also hold a staged edit the working tree reverted, which `changes`
+    // leaves out, since that file matches HEAD.
+    let unstaged = tallies
+        .unstaged_per_file
+        .iter()
+        .any(|(file, count)| file == rel && *count > 0)
+        || tallies
+            .changes
+            .iter()
+            .any(|change| change.unstaged && change.path == rel)
+        || tallies.conflicted.iter().any(|file| file == rel);
+    if unstaged {
+        let written = repo
+            .mark_resolved(path)
+            .map_err(|GitApplyError::Backend { reason, .. }| reason);
+        return Some(FileToggle::Staged(written));
+    }
+
+    let staged = repo
+        .changed_files()
+        .iter()
+        .any(|file| file.staged && file.path == path);
+    staged.then(|| {
+        let written = repo
+            .unstage_path(path)
+            .map_err(|GitApplyError::Backend { reason, .. }| reason);
+        FileToggle::Unstaged(written)
+    })
 }
 
 /// Name how many files a landed stage moved into the index, and rediff every

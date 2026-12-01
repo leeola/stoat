@@ -286,6 +286,21 @@ define_action!(
 );
 
 define_action!(
+    ToggleStageFileDef,
+    ToggleStageFile,
+    "ToggleStageFile",
+    ActionKind::ToggleStageFile,
+    "toggle staging of the focused file",
+    "Stage the focused file whole as the working tree holds it, as `git add \
+     <path>` does, when any of it is unstaged, so an untracked file joins \
+     the index and a conflicted file is marked resolved. A file with nothing \
+     left unstaged unstages instead, as `git reset -- <path>` does. A pane \
+     showing no file, or a file with no change, sets a status message and \
+     changes nothing.",
+    ActionPriority::Common
+);
+
+define_action!(
     JumpToMoveSourceDef,
     JumpToMoveSource,
     "JumpToMoveSource",

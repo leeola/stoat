@@ -4393,6 +4393,7 @@ mod tests {
         for (key, action) in [
             ('n', "GotoNextChange"),
             ('s', "ToggleStageHunk"),
+            ('w', "ToggleStageFile"),
             ('r', "ForceReloadAll"),
             ('b', "DiffBaseToggle"),
         ] {
