@@ -200,6 +200,23 @@ fn focused_screen(ws: &Workspace) -> Option<FullWindowScreen> {
     }
 }
 
+/// Widen the focused pane over the tab when it shows a full-window screen that
+/// is not widened, and report whether the widen took.
+///
+/// A screen widens its pane when it opens, and a focus move off the pane ends
+/// the widen. Focus that comes back, and a pane that a restored session brings
+/// back, would otherwise find the screen narrow beside the panes it covers. A
+/// layout whose edges do not align refuses the widen, so the screen stays
+/// narrow there, as at its open.
+pub(crate) fn widen_focused_screen(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace_mut();
+    let focus = ws.panes.focus();
+    if focused_screen(ws).is_none() || ws.panes.widened() == Some(focus) {
+        return false;
+    }
+    ws.panes.widen(focus)
+}
+
 /// Close the diff view in the focused pane.
 ///
 /// A diff opened from a commits list peels back to the list. Any other diff

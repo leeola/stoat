@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use stoat::{
     commit_list::{CommitListId, CommitListSnap, Preview, SavedSelection},
     host::GitHost,
-    pane::View,
+    pane::{Axis, View},
     term_session::TermId,
     test_harness::{CommitSpec, TestHarness, COMMITS_NOW_EPOCH},
     theme::scope,
@@ -371,6 +371,23 @@ fn a_restored_selection_gone_from_the_history_keeps_one_page() {
         (64, true, false, 0),
         "the wait ends with one page loaded and the rest of the history unread",
     );
+}
+
+/// A restore keeps no widen, so a restored list widens its pane over the
+/// tab once the pane holds focus, as an open widens it.
+#[test]
+fn a_restored_list_widens_its_pane() {
+    let mut h = TestHarness::default();
+    h.seed_linear_history("/repo", HISTORY);
+    let ws = h.stoat.active_workspace_mut();
+    ws.git_root = PathBuf::from("/repo");
+    let restored = ws.panes.split(Axis::Vertical);
+    ws.panes.pane_mut(restored).view = View::Commits(CommitListId::default());
+
+    stoat::action_handlers::respawn_commits_panes(&mut h.stoat);
+    h.settle();
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!((panes.focus(), panes.widened()), (restored, Some(restored)));
 }
 
 /// A harness whose focused pane shows a list as a restart brings it back,

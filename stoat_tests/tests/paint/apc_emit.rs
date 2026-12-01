@@ -4604,6 +4604,9 @@ fn a_landing_refills_the_composited_page() {
 
 /// An editor beside a changes view keeps its pool, and the pane the changes
 /// view covers trades its editor pool for the stack's.
+///
+/// Focus moves to the editor, since a focused changes view widens over the
+/// tab and covers it.
 #[test]
 fn an_editor_beside_a_changes_view_keeps_its_pool() {
     let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
@@ -4616,19 +4619,19 @@ fn an_editor_beside_a_changes_view_keeps_its_pool() {
     h.settle();
     h.stoat.render();
     emit_raw(&mut h, &mut rx);
-    let (covered, beside) = {
+    let (covered, beside, beside_id) = {
         let ws = h.stoat.active_workspace();
         let focus = ws.panes.focus();
-        let other = ws
+        let (id, other) = ws
             .panes
             .split_panes()
             .find(|(id, _)| *id != focus)
             .expect("two panes");
-        (ws.panes.pane(focus).index, other.1.index)
+        (ws.panes.pane(focus).index, other.index, id)
     };
 
     h.cover_with_diff_changes(false);
-    h.stoat.active_workspace_mut().panes.unwiden();
+    h.stoat.active_workspace_mut().panes.set_focus(beside_id);
     h.settle();
     h.stoat.render();
     let bytes = emit_raw(&mut h, &mut rx);

@@ -29,6 +29,7 @@ use stoat::{
     term_session::TermId,
     test_fixture::mouse_event,
     test_harness::{editor, keys, TestHarness},
+    view_lifecycle,
     workspace::Workspace,
     EventLoop,
 };
@@ -1313,6 +1314,71 @@ fn a_restored_changes_view_pane_gets_a_fresh_state_and_a_stack() {
             (View::DiffChanges(live_id), 2),
             Some((None, vec!["a.txt", "b.txt"]))
         ),
+    );
+}
+
+/// A restore keeps no widen, so a restored changes view pane widens over the
+/// tab once it holds focus, as an open widens it.
+#[test]
+fn a_restored_changes_view_widens_its_pane() {
+    let mut h = two_files();
+    pane::split_pane(&mut h.stoat, Axis::Vertical);
+    let ws = h.stoat.active_workspace_mut();
+    let restored = ws.panes.focus();
+    ws.panes.pane_mut(restored).view = View::DiffChanges(DiffChangesId::default());
+    respawn_diff_changes_panes(&mut h.stoat);
+    h.settle();
+
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!((panes.focus(), panes.widened()), (restored, Some(restored)));
+}
+
+/// A split of the changes view's pane takes focus and ends its widen, as a
+/// commit message pane does. The close of that split returns focus to the
+/// changes view, which widens over the tab again.
+#[test]
+fn a_changes_view_widens_again_when_a_split_of_it_closes() {
+    let mut h = two_files();
+    pane::split_pane(&mut h.stoat, Axis::Vertical);
+    h.cover_with_diff_changes(false);
+    h.settle();
+    let screen = h.stoat.active_workspace().panes.focus();
+
+    let message = {
+        let executor = h.stoat.executor.clone();
+        let ws = h.stoat.active_workspace_mut();
+        let message = ws.panes.split(Axis::Vertical);
+        let scratch = view_lifecycle::scratch_editor_view(ws, executor);
+        ws.panes.pane_mut(message).view = scratch;
+        message
+    };
+    let split = h.stoat.active_workspace().panes.widened();
+    pane::close_pane_by_id(&mut h.stoat, message);
+    h.settle();
+
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!(
+        (split, panes.focus(), panes.widened()),
+        (None, screen, Some(screen)),
+    );
+}
+
+/// The pump that widens a focused screen again reports the widen as
+/// progress, so a frame follows it, and reports none once the screen holds
+/// its widen, so a settle ends.
+#[test]
+fn a_lost_widen_returns_in_one_pump() {
+    let mut h = two_files();
+    pane::split_pane(&mut h.stoat, Axis::Vertical);
+    h.cover_with_diff_changes(false);
+    h.settle();
+
+    h.stoat.active_workspace_mut().panes.unwiden();
+    let pumped = [h.stoat.drive_pumps(), h.stoat.drive_pumps()];
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!(
+        (pumped, panes.widened()),
+        ([true, false], Some(panes.focus()))
     );
 }
 
