@@ -2102,9 +2102,9 @@ fn a_poll_reload_holds_the_stack() {
     assert_eq!(stack_screen_text(&mut h), before);
 }
 
-/// A deliberate move after the hold's first paint releases the stack.
-/// Another writer's scroll keeps its row, and a held screen row puts the
-/// cursor on screen row 3.
+/// A deliberate move after the hold's first paint ends the reload's hold.
+/// Another writer's scroll keeps its row and leaves the stack unheld, and a
+/// held screen row puts the cursor on screen row 3 and holds it there.
 #[test]
 fn a_deliberate_move_releases_the_stack() {
     let after = |deliberate: fn(&mut DiffChangesState)| {
@@ -2122,7 +2122,7 @@ fn a_deliberate_move_releases_the_stack() {
 
     assert_eq!(
         ((scrolled, scrolled_held), (cursor, held_row_held)),
-        ((10, false), (Some(3), false)),
+        ((10, false), (Some(3), true)),
     );
 }
 

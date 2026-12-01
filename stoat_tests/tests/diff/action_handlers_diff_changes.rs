@@ -2772,6 +2772,33 @@ fn a_landing_from_a_plain_editor_holds_its_screen_row() {
     );
 }
 
+/// A landing keeps its line on the screen row it held in the editor while
+/// the stack above it changes with no input, as a late diff map or a parse
+/// changes it.
+#[test]
+fn a_landing_keeps_its_screen_row_while_the_stack_above_it_changes() {
+    let mut h = long_files(12);
+    h.open_file(Path::new("/repo/b.txt"));
+    h.type_keys("4 1 G");
+    let plain = screen_row(&mut h);
+
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+    h.settle();
+    let collapse_first = |h: &mut TestHarness, collapsed: bool| {
+        let state = h
+            .stoat
+            .active_workspace_mut()
+            .focused_diff_changes_mut()
+            .expect("a changes view");
+        state.excerpts[0].collapsed = collapsed;
+    };
+    collapse_first(&mut h, true);
+    let _ = screen_row(&mut h);
+    collapse_first(&mut h, false);
+
+    assert_eq!((plain.is_some(), screen_row(&mut h)), (true, plain));
+}
+
 /// A landing on a file with no change lands on the first excerpt's first
 /// shown row once the list shows that the file has none.
 #[test]

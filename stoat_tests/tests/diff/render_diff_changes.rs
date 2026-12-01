@@ -1656,7 +1656,7 @@ fn a_cursor_under_the_pinned_header_records_no_cell() {
 }
 
 /// A held screen row under the pinned header moves to the first row under
-/// it, so the cursor shows there.
+/// it, so the cursor shows there, and the next paint keeps it there.
 #[test]
 fn a_held_screen_row_keeps_the_cursor_clear_of_the_pinned_header() {
     let mut h = two_long_files(12);
@@ -1665,11 +1665,14 @@ fn a_held_screen_row_keeps_the_cursor_clear_of_the_pinned_header() {
         diff_changes::place_cursor(&mut editors[state.excerpts[0].editor_id], Point::new(5, 0));
         state.held_screen_row = Some(0);
     }
-    h.render_composited();
-    let (state, editors) = stack(&mut h);
-    let cell = editors[state.excerpts[0].editor_id].cursor_screen_cell;
+    let mut painted = || {
+        h.render_composited();
+        let (state, editors) = stack(&mut h);
+        let cell = editors[state.excerpts[0].editor_id].cursor_screen_cell;
+        (state.scroll, cell.map(|(_, y)| y))
+    };
 
-    assert_eq!((state.scroll, cell.map(|(_, y)| y)), (5, Some(1)));
+    assert_eq!([painted(), painted()], [(5, Some(1)); 2]);
 }
 
 /// The Greeter fixture under a changes view 13 rows tall, parsed, so its

@@ -157,12 +157,13 @@ pub struct DiffChangesState {
     /// A changes view opens before its excerpts exist, so the editor position
     /// it opened from waits here.
     pub pending_landing: Option<Landing>,
-    /// The row of the view that the next paint puts the cursor's row on, in
-    /// place of the least scroll that shows it.
+    /// The row of the view that the cursor's row keeps from the next paint
+    /// until the reader acts, in place of the least scroll that shows it.
     ///
     /// A landing sets it from the screen row the cursor held in the layout the
-    /// changes view opened from. The paint applies it after it fits each
-    /// excerpt to the width, so the rows it counts are the rows it paints.
+    /// changes view opened from. The next paint turns it into a [`StackHold`]
+    /// on the cursor, which every paint applies after it fits each excerpt to
+    /// the width, so the rows it counts are the rows it paints.
     pub held_screen_row: Option<u16>,
     /// The text a reload keeps on a row of the view until the reader next
     /// acts.
@@ -199,11 +200,15 @@ pub struct CursorScope {
     scope: Arc<FoldScope>,
 }
 
-/// The text a reload pins to a row of a changes view, so the stack rows that
-/// the old and the new files share keep their screen rows.
+/// The text a reload or a landing pins to a row of a changes view, so it keeps
+/// its screen row while the stack changes around it.
+///
+/// A reload holds the stack rows that the old and the new files share. A
+/// landing's held screen row becomes a hold on the cursor at the next paint,
+/// so the line keeps the row it held in the editor while the stack fills in.
 ///
 /// Each paint finds the seat's stack row and scrolls so that row sits on
-/// [`Self::screen_row`]. The reload edit, the relist, and the refold that
+/// [`Self::screen_row`]. A reload edit, a relist, a parse, and the refold that
 /// follows a landed diff map each move that row, and the paint after each one
 /// scrolls to match. The hold ends at the reader's next input, and when
 /// another writer moved the scroll from where the last paint left it.
@@ -212,6 +217,18 @@ pub struct StackHold {
     pub(crate) screen_row: usize,
     /// The scroll the last paint left, `None` before the first one.
     pub rested: Option<usize>,
+}
+
+impl StackHold {
+    /// A hold that keeps the focused excerpt's cursor on view row
+    /// `screen_row`.
+    pub fn on_cursor(screen_row: usize) -> Self {
+        Self {
+            seat: StackSeat::Cursor,
+            screen_row,
+            rested: None,
+        }
+    }
 }
 
 /// What a [`StackHold`] keeps on its screen row.
@@ -1573,20 +1590,21 @@ fn stack_seat(
     })
 }
 
-/// Scroll `state` so the text its reload hold keeps sits on its screen row,
-/// as of the last [`layout_stack`] of `total` rows.
+/// Scroll `state` so the text its hold keeps sits on its screen row, as of the
+/// last [`layout_stack`] of `total` rows.
 ///
-/// A held screen row or a pending landing drops the hold, since each is a
-/// deliberate move. So do a scroll that another writer moved since the last
-/// paint and a seat whose text left the stack. The scroll stops at the last
-/// page, and the move marks the stack's pool for a swap and records the
-/// cursor as followed, so the paint scrolls to it no further.
+/// A pending landing drops the hold, since it is a deliberate move. So do a
+/// scroll that another writer moved since the last paint and a seat whose text
+/// left the stack. The scroll stops at the last page, and a hold on the cursor
+/// keeps it clear of the pinned rows, per [`DiffChangesState::uncover_row`].
+/// The move marks the stack's pool for a swap and records the cursor as
+/// followed, so the paint scrolls to it no further.
 pub fn apply_stack_hold(
     state: &mut DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
     total: usize,
 ) {
-    if state.held_screen_row.is_some() || state.pending_landing.is_some() {
+    if state.pending_landing.is_some() {
         state.view_hold = None;
         return;
     }
@@ -1603,6 +1621,9 @@ pub fn apply_stack_hold(
     state.scroll = row
         .saturating_sub(hold.screen_row)
         .min(total.saturating_sub(state.viewport_rows));
+    if matches!(hold.seat, StackSeat::Cursor) {
+        state.uncover_row(editors, row);
+    }
     state.pool_swap = true;
     state.followed_cursor = focused_cursor(state, editors);
     hold.rested = Some(state.scroll);

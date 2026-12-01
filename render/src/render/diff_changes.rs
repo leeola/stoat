@@ -30,7 +30,7 @@ use std::path::Path;
 use stoat_config::LineNumbers;
 use stoat_state::{
     buffer_registry::BufferRegistry,
-    diff_changes::{self, DiffChangesState, Excerpt, ExcerptStats},
+    diff_changes::{self, DiffChangesState, Excerpt, ExcerptStats, StackHold},
     editor_state::{EditorId, EditorState},
     host::git::{DeletedBy, FileKind},
     pane::Pane,
@@ -228,19 +228,15 @@ pub(crate) fn render_diff_changes(
         }
     }
     let total = diff_changes::layout_stack(state, editors);
+    if let Some(row) = state.held_screen_row.take() {
+        let last = state.viewport_rows.saturating_sub(1);
+        state.view_hold = Some(StackHold::on_cursor(usize::from(row).min(last)));
+    }
     diff_changes::apply_stack_hold(state, editors, total);
     let cursor = diff_changes::focused_cursor(state, editors);
     if let Some(row) = diff_changes::cursor_stack_row(state, editors) {
-        match state.held_screen_row.take() {
-            Some(screen_row) => {
-                let last = state.viewport_rows.saturating_sub(1);
-                state.scroll = row.saturating_sub(usize::from(screen_row).min(last));
-                state.uncover_row(editors, row);
-            },
-            None if cursor != state.followed_cursor => {
-                state.ensure_row_visible(editors, row, state.viewport_rows);
-            },
-            None => {},
+        if cursor != state.followed_cursor {
+            state.ensure_row_visible(editors, row, state.viewport_rows);
         }
         state.followed_cursor = cursor;
     }
