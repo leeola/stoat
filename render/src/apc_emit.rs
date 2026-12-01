@@ -4124,7 +4124,6 @@ pub fn editor_page_content_version(
     diff_version.hash(&mut hasher);
     ((dim * 1000.0) as u32).hash(&mut hasher);
     ((dials.soften_scale * 1000.0) as u32).hash(&mut hasher);
-    ((dials.tint_amount * 1000.0) as u32).hash(&mut hasher);
     dials.bold.hash(&mut hasher);
     dials.underline.hash(&mut hasher);
     // A typed character and a fold both change page pixels and reach nothing

@@ -3,7 +3,7 @@ use crate::render::{
     paint::{blend, render_empty_num, render_side_num, render_side_text, style_rgb},
     pane::ScreenSubject,
     picker::line_strong,
-    review::{paint_base_row, resolve_diff_tints, DiffColumns, DiffDials, DiffLayout, DiffTints},
+    review::{paint_base_row, resolve_blend_bg, DiffColumns, DiffDials, DiffLayout},
     text::{clip_to_width, truncate_to_cols, wrap_text, write_cell, write_str, write_str_clipped},
     FrameCtx, TypeScale,
 };
@@ -1315,7 +1315,7 @@ fn render_file_preview(
     let removed_text = theme.get(s::UI_TEXT_DIM);
     let added_bg = theme.get(s::VCS_COMMIT_ROW_ADDED).bg;
     let removed_bg = theme.get(s::VCS_COMMIT_ROW_REMOVED).bg;
-    let tints = resolve_diff_tints(theme);
+    let blend_bg = resolve_blend_bg(theme);
     // line_num is 1-based, and the highlight index is 0-based per line. An off
     // syntax toggle withholds the spans, as it does in the picker's preview.
     let highlights = doc.files[file]
@@ -1384,11 +1384,7 @@ fn render_file_preview(
         let (token_spans, fallback, soften_row) = match kind {
             LineKind::Removed => (&[][..], removed_text, None),
             LineKind::Added => (tokens(side), Style::default(), None),
-            LineKind::Context => (
-                tokens(side),
-                Style::default(),
-                tints.as_ref().map(|tints| tints.bg),
-            ),
+            LineKind::Context => (tokens(side), Style::default(), blend_bg),
         };
         paint_base_row(
             buf,
@@ -1400,11 +1396,11 @@ fn render_file_preview(
             token_spans,
             fallback,
             &[],
-            tints.as_ref(),
+            blend_bg,
             soften_row,
             None,
             dials.paint,
-            None,
+            false,
         );
     }
     numbers.flush(scene);
@@ -1555,26 +1551,13 @@ impl PreviewDials {
         }
     }
 
-    /// The values a session starts at with the tint off, for a test of a paint
-    /// that the tint dial recolors.
+    /// The values a fresh session paints with, for a test of a preview paint.
     #[cfg(test)]
-    pub(crate) fn untinted() -> Self {
+    pub(crate) fn shipped() -> Self {
         Self {
-            paint: DiffDials::untinted(),
+            paint: DiffDials::shipped(),
             syntax: true,
         }
-    }
-}
-
-/// The status color a base-side changed row takes whole under the tint dial.
-///
-/// A base line is gone from the working tree either way, so moved wins over
-/// deleted on the same test `:diff-files`'s own base column uses. The two agree
-/// because they read the same rule, not because they were written alike.
-fn base_row_tint(side: &ReviewSide, tints: &DiffTints) -> Color {
-    match side.moved_spans.is_empty() {
-        false => tints.moved,
-        true => tints.deleted,
     }
 }
 
@@ -1587,30 +1570,14 @@ pub(crate) fn side_is_marked(side: &ReviewSide) -> bool {
     !side.change_spans.is_empty() || !side.moved_spans.is_empty()
 }
 
-/// The status color a live-side changed row takes whole under the tint dial.
-///
-/// `no_base` marks a row with nothing beside it on the base side, which is an
-/// addition rather than a modification. Moved outranks both, matching the
-/// status family `:diff-files`'s right column resolves.
-fn live_row_tint(side: &ReviewSide, no_base: bool, tints: &DiffTints) -> Color {
-    if !side.moved_spans.is_empty() {
-        return tints.moved;
-    }
-    match no_base {
-        true => tints.added,
-        false => tints.modified,
-    }
-}
-
 /// One side of a preview row, painted the way `:diff-files`'s base column
 /// paints.
 ///
 /// Parity with `:diff-files` comes from calling its painter, not from copying
 /// its treatment, so the two surfaces cannot drift.
 ///
-/// `tint_row` is the row's own status color, which the tint dial shifts every
-/// char outside a change span toward. `None` leaves the row untinted, which is
-/// what a context row takes.
+/// A `context` row recedes into `blend_bg`, and any other row is a changed one
+/// the painter lifts off that context.
 ///
 /// `spans` is reused across rows rather than allocated per row, and is left
 /// sorted for the painter's monotonic cursor.
@@ -1622,10 +1589,9 @@ fn paint_preview_side(
     side: &ReviewSide,
     width: usize,
     highlights: Option<&BaseHighlights>,
-    tints: &DiffTints,
+    blend_bg: [u8; 3],
     context: bool,
     dials: PreviewDials,
-    tint_row: Option<Color>,
     spans: &mut Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
 ) {
     spans.clear();
@@ -1657,8 +1623,8 @@ fn paint_preview_side(
     // instead softens only the chars outside its spans, so the refinement
     // leads its own line.
     let (soften_row, soften_gaps) = match context {
-        true => (Some(tints.bg), None),
-        false => (None, Some(tints.bg)),
+        true => (Some(blend_bg), None),
+        false => (None, Some(blend_bg)),
     };
     paint_base_row(
         buf,
@@ -1670,11 +1636,11 @@ fn paint_preview_side(
         token_spans,
         Style::default(),
         spans,
-        Some(tints),
+        Some(blend_bg),
         soften_row,
         soften_gaps,
         dials.paint,
-        tint_row,
+        !context,
     );
 }
 /// Render a compact preview of a [`DiffDocument`]: each chunk's rows
@@ -1706,7 +1672,7 @@ pub fn render_commit_preview(
     let move_hl = theme.get(s::DIFF_MOVED).add_modifier(Modifier::ITALIC);
     let fallback_style = Style::default();
     // A non-RGB theme cannot blend, so it keeps the fg-span marking below.
-    let tints = resolve_diff_tints(theme);
+    let blend_bg = resolve_blend_bg(theme);
 
     // One buffer for every number this loop paints, rather than one per row.
     let mut num_text = String::new();
@@ -1790,8 +1756,8 @@ pub fn render_commit_preview(
                     ReviewRow::Context { left, right } => {
                         render_side_num(buf, &mut num_text, left_num_x, y, left.line_num, dim, 4);
                         render_side_num(buf, &mut num_text, right_num_x, y, right.line_num, dim, 4);
-                        match &tints {
-                            Some(tints) => {
+                        match blend_bg {
+                            Some(blend_bg) => {
                                 paint_preview_side(
                                     buf,
                                     left_text_x,
@@ -1799,10 +1765,9 @@ pub fn render_commit_preview(
                                     left,
                                     left_content_w,
                                     file.base_highlights.as_deref(),
-                                    tints,
+                                    blend_bg,
                                     true,
                                     dials,
-                                    None,
                                     &mut spans,
                                 );
                                 paint_preview_side(
@@ -1812,10 +1777,9 @@ pub fn render_commit_preview(
                                     right,
                                     right_content_w,
                                     file.buffer_highlights.as_deref(),
-                                    tints,
+                                    blend_bg,
                                     true,
                                     dials,
-                                    None,
                                     &mut spans,
                                 );
                             },
@@ -1859,18 +1823,17 @@ pub fn render_commit_preview(
                                     dim,
                                     4,
                                 );
-                                match &tints {
-                                    Some(tints) => paint_preview_side(
+                                match blend_bg {
+                                    Some(blend_bg) => paint_preview_side(
                                         buf,
                                         left_text_x,
                                         y,
                                         l,
                                         left_content_w,
                                         file.base_highlights.as_deref(),
-                                        tints,
+                                        blend_bg,
                                         !side_is_marked(l),
                                         dials,
-                                        side_is_marked(l).then(|| base_row_tint(l, tints)),
                                         &mut spans,
                                     ),
                                     None => render_side_text(
@@ -1900,19 +1863,17 @@ pub fn render_commit_preview(
                                     dim,
                                     4,
                                 );
-                                match &tints {
-                                    Some(tints) => paint_preview_side(
+                                match blend_bg {
+                                    Some(blend_bg) => paint_preview_side(
                                         buf,
                                         right_text_x,
                                         y,
                                         r,
                                         right_content_w,
                                         file.buffer_highlights.as_deref(),
-                                        tints,
+                                        blend_bg,
                                         !side_is_marked(r),
                                         dials,
-                                        side_is_marked(r)
-                                            .then(|| live_row_tint(r, left.is_none(), tints)),
                                         &mut spans,
                                     ),
                                     None => render_side_text(
@@ -2038,7 +1999,7 @@ mod tests {
 
     /// Render into a wide buffer so both columns fit, and hand back the grid.
     fn rendered(doc: &DiffDocument, theme: &Theme) -> Buffer {
-        rendered_with(doc, theme, PreviewDials::untinted())
+        rendered_with(doc, theme, PreviewDials::shipped())
     }
 
     /// [`rendered`] at a chosen dial setting, for the cases that step one.
@@ -2061,7 +2022,7 @@ mod tests {
             theme,
             area,
             skip_rows,
-            PreviewDials::untinted(),
+            PreviewDials::shipped(),
             &mut buf,
             &mut scene,
         );
@@ -2270,31 +2231,6 @@ mod tests {
         );
     }
 
-    /// The tint dial's other half. A context row keeps its syntax color at
-    /// rest and drains toward its own luma gray as the dial rises, so the
-    /// changed rows gaining status color lead against a graying field.
-    #[test]
-    fn a_stepped_tint_drains_the_color_out_of_a_context_token() {
-        let session = session("ctx\nold\n", "ctx\nnew\n", true);
-        let dials = PreviewDials {
-            paint: DiffDials {
-                tint_amount: 0.5,
-                ..DiffDials::untinted()
-            },
-            ..PreviewDials::untinted()
-        };
-        let buf = rendered_with(&session, &rgb_theme(), dials);
-
-        let softened = dim_rgb(TOKEN_FG, BG, CONTEXT_SOFTEN);
-        let gray = [(luma(softened) * 255.0).round() as u8; 3];
-        let drained = dim_rgb(softened, gray, 0.5);
-        assert_eq!(
-            cell_with(&buf, 1, "c").style().fg,
-            Some(Color::Rgb(drained[0], drained[1], drained[2])),
-            "the context token softens first, then drains half its color"
-        );
-    }
-
     /// The soften dial scales how far context recedes, so a step up puts the
     /// context further behind the changed rows than the shipped setting does.
     #[test]
@@ -2303,9 +2239,9 @@ mod tests {
         let dials = PreviewDials {
             paint: DiffDials {
                 soften_scale: 2.0,
-                ..DiffDials::untinted()
+                ..DiffDials::shipped()
             },
-            ..PreviewDials::untinted()
+            ..PreviewDials::shipped()
         };
         let buf = rendered_with(&session, &rgb_theme(), dials);
 
@@ -2326,7 +2262,7 @@ mod tests {
         let theme = rgb_theme();
         let off = PreviewDials {
             syntax: false,
-            ..PreviewDials::untinted()
+            ..PreviewDials::shipped()
         };
 
         let softened = dim_rgb(TOKEN_FG, BG, CONTEXT_SOFTEN);
@@ -2343,39 +2279,6 @@ mod tests {
             ),
             "the toggle trades the softened token color for the diff's own \
              fallback"
-        );
-    }
-
-    /// The tint dial takes a changed row's chars outside its refinement whole.
-    /// Each side reads its own status family, so the base side lands on
-    /// deleted and a live side with a base beside it lands on modified.
-    #[test]
-    fn a_full_tint_takes_each_changed_side_to_its_own_status_color() {
-        let session = session("ctx\nold tail\n", "ctx\nnew tail\n", true);
-        let dials = PreviewDials {
-            paint: DiffDials {
-                tint_amount: 1.0,
-                ..DiffDials::untinted()
-            },
-            ..PreviewDials::untinted()
-        };
-        let buf = rendered_with(&session, &rgb_theme(), dials);
-
-        let gap = |status: [u8; 3]| {
-            let softened = dim_rgb(status, BG, MODIFIED_ROW_SOFTEN);
-            Some(Color::Rgb(softened[0], softened[1], softened[2]))
-        };
-        // The shared " tail" sits outside the refinement, so it is what the
-        // row tint reaches. `i` appears nowhere else on the row, which keeps
-        // the search off the refined "old"/"new". One column each side of the
-        // 120-wide buffer.
-        assert_eq!(
-            (
-                cell_in(&buf, 2, "i", 0..60).style().fg,
-                cell_in(&buf, 2, "i", 60..120).style().fg,
-            ),
-            (gap([0xff, 0x00, 0x00]), gap([0xff, 0xff, 0x00])),
-            "the base side takes deleted whole and the live side modified"
         );
     }
 
@@ -2704,7 +2607,7 @@ mod tests {
             0,
             theme,
             area,
-            PreviewDials::untinted(),
+            PreviewDials::shipped(),
             &mut buf,
             &mut scene,
         );

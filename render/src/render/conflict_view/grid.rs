@@ -1076,13 +1076,13 @@ pub(super) fn paint_rows(
                 inlay_style,
                 wrap_style,
                 &[],
-                // No change span reaches a conflict row, so the span mark and
-                // the tint that rides it never engage.
+                // No change span reaches a conflict row, so the span mark never
+                // engages.
                 None,
                 None,
                 None,
                 DiffDials::shipped(),
-                None,
+                false,
                 &mut row_cursor,
             );
             if look.ghost {

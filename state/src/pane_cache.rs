@@ -80,13 +80,13 @@ pub struct PaneCacheKey {
     /// Whether the editor shows the diff view, which paints the base beside the
     /// buffer.
     pub diff_view: bool,
-    /// The diff view's dials, as the soften scale and the tint amount in bits,
-    /// then the bold and the underline flags.
+    /// The diff view's dials, as the soften scale in bits, then the bold and
+    /// the underline flags.
     ///
     /// A dial turn moves no generation, so the key holds the dials themselves.
     /// Outside the diff view nothing reads them, and they hold zeros there so a
     /// turn repaints no plain pane.
-    pub diff_dials: (u32, u32, bool, bool),
+    pub diff_dials: (u32, bool, bool),
     /// The minimap content published for this pane's buffer, which the strip
     /// paints from and which no display version covers.
     pub minimap_content_id: u32,
@@ -415,7 +415,7 @@ mod tests {
             diagnostics_version: 0,
             diff_version: 0,
             diff_view: false,
-            diff_dials: (0, 0, false, false),
+            diff_dials: (0, false, false),
             minimap_content_id: 0,
             minimap_rail_id: None,
             minimap_enabled: false,
@@ -529,7 +529,7 @@ mod tests {
             (
                 "diff_dials",
                 PaneCacheKey {
-                    diff_dials: (0, 0, false, true),
+                    diff_dials: (0, false, true),
                     ..base
                 },
             ),

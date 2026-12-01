@@ -139,8 +139,7 @@ pub fn render_editor(
         true,
         None,
         0.0,
-        // Not a pane, so it never paints the diff view the scale and the tint
-        // apply to.
+        // Not a pane, so it never paints the diff view the dials apply to.
         DiffDials::shipped(),
         WrapMode::None,
         80,

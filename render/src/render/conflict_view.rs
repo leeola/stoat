@@ -573,14 +573,14 @@ fn paint_conflict_rows(
                     wrap_style,
                     &[],
                     // No change span reaches a conflict row, so the span mark
-                    // and the tint that rides it never engage.
+                    // never engages.
                     None,
                     None,
                     None,
-                    // This row softens and tints nothing, so the dials it takes
-                    // never apply.
+                    // This row softens nothing, so the dials it takes never
+                    // apply.
                     DiffDials::shipped(),
-                    None,
+                    false,
                     &mut row_cursor,
                 );
             },

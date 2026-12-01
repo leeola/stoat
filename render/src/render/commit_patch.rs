@@ -10,9 +10,7 @@
 use crate::render::{
     chrome,
     commits::{self, LineKind, PreviewDials},
-    diff_changes, paint,
-    review::{self, DiffTints},
-    text, TypeScale,
+    diff_changes, paint, review, text, TypeScale,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use std::fmt::Write;
@@ -142,7 +140,7 @@ struct LinePainter<'a> {
     doc: &'a DiffDocument,
     theme: &'a Theme,
     dials: PreviewDials,
-    tints: Option<DiffTints>,
+    blend_bg: Option<[u8; 3]>,
     number_scale: u16,
     /// The numbers' color under a live scene, which draws them as runs, or
     /// `None` to draw them in cells.
@@ -157,7 +155,7 @@ impl<'a> LinePainter<'a> {
             doc,
             theme,
             dials,
-            tints: review::resolve_diff_tints(theme),
+            blend_bg: review::resolve_blend_bg(theme),
             number_scale: theme.type_scale(TypeRole::Small),
             number_color: paint::style_rgb(theme.get(scope::UI_TEXT_MUTED).fg).filter(|_| live),
             numbers: TextRunBatch::default(),
@@ -205,11 +203,7 @@ impl<'a> LinePainter<'a> {
         let (tokens, fallback, soften_row) = match line.kind {
             LineKind::Removed => (&[][..], self.theme.get(scope::UI_TEXT_DIM), None),
             LineKind::Added => (tokens, Style::default(), None),
-            LineKind::Context => (
-                tokens,
-                Style::default(),
-                self.tints.as_ref().map(|tints| tints.bg),
-            ),
+            LineKind::Context => (tokens, Style::default(), self.blend_bg),
         };
         review::paint_base_row(
             buf,
@@ -221,11 +215,11 @@ impl<'a> LinePainter<'a> {
             tokens,
             fallback,
             &[],
-            self.tints.as_ref(),
+            self.blend_bg,
             soften_row,
             None,
             self.dials.paint,
-            None,
+            false,
         );
     }
 
@@ -368,7 +362,7 @@ mod tests {
             &patch_rows(&doc),
             &theme,
             area,
-            PreviewDials::untinted(),
+            PreviewDials::shipped(),
             &mut buf,
             &mut ApcScene::new(),
         );

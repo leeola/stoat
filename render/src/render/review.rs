@@ -1,6 +1,6 @@
 use super::{
     editor,
-    paint::{brighten_style, dim_rgb, luma, paint_style_runs, render_side_num, style_rgb},
+    paint::{brighten_style, dim_rgb, paint_style_runs, render_side_num, style_rgb},
     text::write_str_clipped,
 };
 use crate::render::TypeScale;
@@ -23,9 +23,8 @@ use stoat_state::{
     },
     diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{
-        highlights::HighlightStyle, syntax_theme::DiffTheme, tab_map, BaseLineLayout,
-        CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot, FoldScope, RowHighlightCursor,
-        WrapPoint,
+        highlights::HighlightStyle, tab_map, BaseLineLayout, CachedHighlightEndpoints,
+        DisplayPoint, DisplaySnapshot, FoldScope, RowHighlightCursor, WrapPoint,
     },
     editor_state::EditorState,
     theme::{scope as s, TypeRole, FULL_CELL_SCALE},
@@ -166,12 +165,6 @@ pub struct DiffDials {
     /// [`diff_soften_scale`]. `1.0` paints the shipped fractions and `0.0`
     /// turns softening off.
     pub soften_scale: f32,
-    /// Fraction a changed row shifts toward its status color. `0.0` paints the
-    /// syntax color untouched and `1.0` replaces it.
-    ///
-    /// Every session paints at `0.0`, so only a test that builds its own dials
-    /// moves it.
-    pub tint_amount: f32,
     /// Whether every change span bolds, whatever its kind. Off leaves bold to a
     /// prose replacement alone, per [`mark_span`].
     pub bold: bool,
@@ -187,7 +180,6 @@ impl DiffDials {
     pub fn from_stoat(stoat: &Stoat) -> Self {
         Self {
             soften_scale: diff_soften_scale(stoat.diff_soften),
-            tint_amount: 0.0,
             bold: stoat.diff_bold,
             underline: stoat.diff_underline,
         }
@@ -200,19 +192,8 @@ impl DiffDials {
     pub fn shipped() -> Self {
         Self {
             soften_scale: 1.0,
-            tint_amount: 0.0,
             bold: false,
             underline: false,
-        }
-    }
-
-    /// The shipped dials with the tint off, for a test of a paint that the tint
-    /// dial recolors.
-    #[cfg(test)]
-    pub(crate) fn untinted() -> Self {
-        Self {
-            tint_amount: 0.0,
-            ..Self::shipped()
         }
     }
 }
@@ -726,8 +707,8 @@ fn divider_x(inner: Rect) -> u16 {
 ///
 /// A refined modified line names its changed chars, so on both sides it falls
 /// back to the status color only inside its change spans. The chars outside
-/// them are unchanged text, so they keep `fallback_style` and take no row
-/// tint. An unchanged row keeps `fallback_style` whole.
+/// them are unchanged text, so they keep `fallback_style`. An unchanged row
+/// keeps `fallback_style` whole.
 ///
 /// In the two-column layout, a row that holds a line on one side alone gives
 /// the other half `diff.absent`'s surface, gutter and all, which is hatched
@@ -845,7 +826,7 @@ pub(crate) fn paint_diff_rows(
         .cells
         .filter(|_| sep_x.is_some() && !decorations_only);
 
-    let tints = resolve_diff_tints(theme);
+    let blend_bg = resolve_blend_bg(theme);
     // A cell with no background of its own blends the mark against the row
     // background the rich gutter resolves.
     let reveal_colors = (!reveals.is_empty()).then(|| {
@@ -955,7 +936,7 @@ pub(crate) fn paint_diff_rows(
                     line_base,
                     BaseRow::segment(snapshot, text, line_base, segment, &mut base_layout),
                     &base_changes,
-                    tints.as_ref(),
+                    blend_bg,
                     (del_style, dim_style, fallback_style, moved_style),
                     theme,
                     dials,
@@ -1049,24 +1030,18 @@ pub(crate) fn paint_diff_rows(
                 let mark = row_state.mark;
                 let status = row_state.status;
                 let soften_row = match status {
-                    DiffStatus::Unchanged => tints.as_ref().map(|t| t.bg),
+                    DiffStatus::Unchanged => blend_bg,
                     _ => None,
                 };
                 let soften_gaps = match status {
-                    DiffStatus::Modified | DiffStatus::Moved => tints.as_ref().map(|t| t.bg),
+                    DiffStatus::Modified | DiffStatus::Moved => blend_bg,
                     _ => None,
                 };
-                // A changed row takes its own status color entire, and the
-                // refined spans inside it lead by their span kind. A refined
-                // row leaves its status to its spans, because the chars outside
-                // them are unchanged text, as on the base side.
-                let tint_row = match status {
-                    DiffStatus::Added => tints.as_ref().map(|t| t.added),
-                    DiffStatus::Modified if row_state.refined => None,
-                    DiffStatus::Modified => tints.as_ref().map(|t| t.modified),
-                    DiffStatus::Moved => tints.as_ref().map(|t| t.moved),
-                    DiffStatus::Unchanged => None,
-                };
+                // A changed row lifts off the context entire. A refined row
+                // leaves that to its spans, because the chars outside them are
+                // unchanged text, as on the base side.
+                let changed_whole = matches!(status, DiffStatus::Added | DiffStatus::Moved)
+                    || (status == DiffStatus::Modified && !row_state.refined);
                 let row_fallback = match status {
                     DiffStatus::Added | DiffStatus::Modified => add_style,
                     DiffStatus::Moved => moved_style,
@@ -1090,11 +1065,11 @@ pub(crate) fn paint_diff_rows(
                         inlay_style,
                         wrap_style,
                         changes,
-                        tints.as_ref(),
+                        blend_bg,
                         soften_row,
                         soften_gaps,
                         dials,
-                        tint_row,
+                        changed_whole,
                         row_cursor,
                     );
                 }
@@ -1237,12 +1212,12 @@ pub(crate) fn paint_diff_rows(
                             dim_style,
                             dim_style,
                             &[],
-                            tints.as_ref(),
+                            blend_bg,
                             soften_row,
                             None,
                             dials,
-                            None,
-                            tints.as_ref().map(|t| t.bg),
+                            false,
+                            blend_bg,
                         );
                     }
                     if !continuation {
@@ -1281,7 +1256,7 @@ pub(crate) fn paint_diff_rows(
                         line_base,
                         BaseRow::segment(snapshot, text, line_base, line_row, &mut base_layout),
                         &base_changes,
-                        tints.as_ref(),
+                        blend_bg,
                         (del_style, dim_style, fallback_style, moved_style),
                         theme,
                         dials,
@@ -2141,42 +2116,19 @@ fn rule_spans(rows: u16, breaks: &[u16]) -> Vec<(u16, u16)> {
     spans
 }
 
-/// The colors one diff paint blends toward: the editor background its softening
-/// recedes into, and the status color each changed char tints toward.
+/// The editor background one diff paint's softening recedes into, or `None`
+/// when the theme's background is not an RGB color.
 ///
 /// Resolved once per paint, and present only on an RGB theme. A theme whose
 /// background is not an RGB color has no channels to blend, so it softens
 /// nothing and marks its change spans with [`Modifier::UNDERLINED`] instead,
 /// which is what an absent value means to every caller.
-pub(crate) struct DiffTints {
-    pub(crate) bg: [u8; 3],
-    pub(crate) added: Color,
-    pub(crate) deleted: Color,
-    pub(crate) modified: Color,
-    pub(crate) moved: Color,
-}
-
-/// Resolve the colors one paint blends toward, or `None` when the theme's
-/// background is not an RGB color.
 ///
 /// A `None` turns off softening for the whole frame and puts the diff view on
 /// the underline fallback for change spans, which is how an indexed-color theme
 /// still marks what changed.
-///
-/// The status colors come from [`DiffTheme`], so a tinted char, the gutter bars
-/// and the status glyphs all read one palette. A status color the theme leaves
-/// unset takes that palette's default, which is a named color no tint can blend
-/// toward.
-pub(crate) fn resolve_diff_tints(theme: &stoat_state::theme::Theme) -> Option<DiffTints> {
-    let bg = style_rgb(theme.try_get(s::UI_BACKGROUND).and_then(|st| st.bg))?;
-    let status = DiffTheme::from_theme(theme);
-    Some(DiffTints {
-        bg,
-        added: status.added,
-        deleted: status.deleted,
-        modified: status.modified,
-        moved: status.moved,
-    })
+pub(crate) fn resolve_blend_bg(theme: &stoat_state::theme::Theme) -> Option<[u8; 3]> {
+    style_rgb(theme.try_get(s::UI_BACKGROUND).and_then(|st| st.bg))
 }
 
 /// Mark a cell `style` as inside a change span.
@@ -2199,11 +2151,6 @@ pub(crate) fn resolve_diff_tints(theme: &stoat_state::theme::Theme) -> Option<Di
 /// the span, which is the only mark left to it. With `underline` set, every
 /// theme underlines the span.
 ///
-/// `tint` carries the span's status color and the dial amount, and is `None`
-/// where the dial is off. It is what makes a changed char's own color say
-/// added, deleted, modified, or moved, rather than leaving the status to the
-/// gutter bars alone.
-///
 /// The caller lifts the result per [`brighten_style`] where softening is on, so
 /// a color this leaves too near the background still reads against it.
 fn mark_span(
@@ -2213,20 +2160,15 @@ fn mark_span(
     bold: bool,
     underline: bool,
     rgb: bool,
-    tint: Option<(Color, f32)>,
 ) -> Style {
     let replaced = matches!(kind, ChangeKind::Replaced);
     let style = match !rgb || underline || (replaced && prose == ProseChange::Part) {
         true => style.add_modifier(Modifier::UNDERLINED),
         false => style,
     };
-    let style = match bold || (replaced && prose != ProseChange::None) {
+    match bold || (replaced && prose != ProseChange::None) {
         true => style.add_modifier(Modifier::BOLD),
         false => style,
-    };
-    match tint {
-        Some((target, amount)) => tint_style(style, target, amount),
-        None => style,
     }
 }
 
@@ -2254,118 +2196,27 @@ fn fade_style(style: Style, bg: [u8; 3], amount: f32) -> Style {
     }
 }
 
-/// Shift `style`'s foreground toward `target` by `amount`, keeping its weight.
-///
-/// An amount at or under zero is the dial's off position and returns the style
-/// as it was, so an untouched session paints exactly the shipped colors. A full
-/// amount replaces the foreground outright, which is the flat form: the theme
-/// tunes its `diff.*` colors per palette, so a changed char may take one whole
-/// rather than only lean toward it.
-///
-/// A foreground or a target that is not an RGB color has no channels to
-/// interpolate, so every amount above zero snaps it to the flat form rather
-/// than leaving the char untinted.
-fn tint_style(style: Style, target: Color, amount: f32) -> Style {
-    if amount <= 0.0 {
-        return style;
-    }
-    match (style_rgb(style.fg), style_rgb(Some(target))) {
-        (Some(fg), Some(target_rgb)) => {
-            let [r, g, b] = tint_rgb(fg, target_rgb, amount);
-            style.fg(Color::Rgb(r, g, b))
-        },
-        _ => style.fg(target),
-    }
-}
-
-/// Shift `fg` toward `target` by `amount`, per [`tint_style`] on two RGB colors.
-pub(crate) fn tint_rgb(fg: [u8; 3], target: [u8; 3], amount: f32) -> [u8; 3] {
-    if amount <= 0.0 {
-        return fg;
-    }
-    if amount >= 1.0 {
-        return target;
-    }
-    dim_rgb(fg, target, amount)
-}
-
-/// Drain `amount` of the color out of `style`'s foreground, toward the gray of
-/// its own brightness.
-///
-/// The other half of the tint dial's trade. Changed content gains its status
-/// color as the dial rises, and unchanged content loses the color it had, so
-/// the top reads as status-colored rows on a gray field rather than as one more
-/// palette competing with the rest.
-///
-/// Blending toward the foreground's own luma rather than a fixed gray is what
-/// keeps a dark comment dark and a bright keyword bright, so the row still
-/// reads as code with its emphasis intact.
-///
-/// An amount at or under zero returns the style as it was, and a foreground
-/// that is not an RGB color has no channels to drain and returns unchanged.
-fn desaturate_style(style: Style, amount: f32) -> Style {
-    let Some(fg) = style_rgb(style.fg) else {
-        return style;
-    };
-    let [r, g, b] = desaturate_rgb(fg, amount);
-    style.fg(Color::Rgb(r, g, b))
-}
-
-/// Drain `amount` of the color out of `fg`, per [`desaturate_style`] on an RGB
-/// color.
-fn desaturate_rgb(fg: [u8; 3], amount: f32) -> [u8; 3] {
-    if amount <= 0.0 {
-        return fg;
-    }
-    let gray = [(luma(fg) * 255.0).round() as u8; 3];
-    dim_rgb(fg, gray, amount)
-}
-
-/// The status color a change span tints toward.
-///
-/// `base_side` splits a novel and a replaced span. The left column carries the
-/// base text, where both are text the change removed, so both read deleted. The
-/// right column carries the live text, where novel content is what the change
-/// added and replaced content is what changed. Only a moved span reads the same
-/// from both sides.
-fn span_tint_color(tints: &DiffTints, kind: &ChangeKind, base_side: bool) -> Color {
-    match kind {
-        ChangeKind::Moved => tints.moved,
-        ChangeKind::Replaced if !base_side => tints.modified,
-        ChangeKind::Novel if !base_side => tints.added,
-        ChangeKind::Replaced | ChangeKind::Novel => tints.deleted,
-    }
-}
-
 /// Resolve the style of a row cell that falls outside every change span.
-///
-/// The row tint lands here rather than on the style the span arm marks, so a
-/// changed cell blends from its syntax color straight to its span color and
-/// never through a second one.
 ///
 /// A refined row's gaps recede under `soften_gaps` and take no contrast lift.
 /// The lift exists to stand a changed cell off a receding surround, which a
-/// gap cell is not. A row with no spans keeps the tint-then-lift order that
-/// makes a wholly added or deleted line readable against the context.
+/// gap cell is not. A `changed_whole` row, one the change took entire, lifts
+/// its cells outside the spans too, which makes a wholly added or deleted line
+/// readable against the context.
 fn gap_style(
     style: Style,
-    tint_row: Option<Color>,
-    tint_amount: f32,
+    changed_whole: bool,
     soften_gaps: Option<[u8; 3]>,
     soften_scale: f32,
     lift_bg: Option<[u8; 3]>,
 ) -> Style {
-    let style = match tint_row {
-        Some(target) => tint_style(style, target, tint_amount),
-        None => style,
-    };
     match soften_gaps.filter(|_| soften_scale > 0.0) {
         Some(bg) => soften_style(
             style,
             bg,
             (MODIFIED_ROW_SOFTEN * soften_scale).min(SOFTEN_CAP),
         ),
-        None => match lift_bg.filter(|_| tint_row.is_some()) {
+        None => match lift_bg.filter(|_| changed_whole) {
             Some(bg) => brighten_style(style, bg),
             None => style,
         },
@@ -2384,9 +2235,9 @@ fn gap_style(
 ///
 /// `change_spans` mark the changed chars of a modified or moved base line, as
 /// line-local base byte ranges tagged by [`ChangeKind`]. On a theme that can
-/// blend (`tints`) a byte inside one keeps its syntax color, and the softening
-/// of everything around it is what marks it. A theme that cannot blend
-/// underlines the span instead, per [`mark_span`].
+/// blend (`blend_bg`) a byte inside one keeps its syntax color, and the
+/// softening of everything around it is what marks it. A theme that cannot
+/// blend underlines the span instead, per [`mark_span`].
 ///
 /// `soften_row` recedes the whole row behind the changed rows around it, by
 /// blending every foreground toward the given background per [`soften_style`].
@@ -2397,17 +2248,9 @@ fn gap_style(
 /// own line. An empty `change_spans` no-ops it, which keeps a row the
 /// refinement never reached at full strength.
 ///
-/// `tint_row` shifts every char outside a change span toward the row's own
-/// status color per [`tint_style`], so a whole line reads deleted or moved
-/// rather than only the chars the refinement matched. `dials.tint_amount` shifts
-/// the chars inside a change span toward their span kind's color instead, which
-/// is what keeps a replaced run legible against the row around it. An amount of
-/// zero leaves both inert, so the dial's off position paints exactly the colors
-/// from before it.
-///
-/// The same amount drains the color out of an unchanged row per
-/// [`desaturate_style`], so one dial trades color between the two populations
-/// and its top reads as status-colored rows on a gray field.
+/// `changed_whole` marks a line the change took entire rather than one the
+/// refinement reached, so its chars outside the change spans lift as a changed
+/// char does, per [`gap_style`].
 ///
 /// A changed char whose color lands too near the background is then lifted per
 /// [`brighten_style`], so a muted one still stands off the context receding
@@ -2428,11 +2271,11 @@ pub(crate) fn paint_base_row(
     token_spans: &[(std::ops::Range<usize>, HighlightStyle)],
     fallback: Style,
     change_spans: &[(std::ops::Range<usize>, ChangeKind, ProseChange)],
-    tints: Option<&DiffTints>,
+    blend_bg: Option<[u8; 3]>,
     soften_row: Option<[u8; 3]>,
     soften_gaps: Option<[u8; 3]>,
     dials: DiffDials,
-    tint_row: Option<Color>,
+    changed_whole: bool,
 ) {
     // The commits preview paints both of its columns here with no tab map to
     // cap a tab, so an uncapped stop keeps the two agreeing.
@@ -2451,11 +2294,11 @@ pub(crate) fn paint_base_row(
         fallback,
         fallback,
         change_spans,
-        tints,
+        blend_bg,
         soften_row,
         soften_gaps,
         dials,
-        tint_row,
+        changed_whole,
         None,
     );
 }
@@ -2498,11 +2341,11 @@ fn paint_base_segment(
     gap_fallback: Style,
     moved_fallback: Style,
     change_spans: &[(std::ops::Range<usize>, ChangeKind, ProseChange)],
-    tints: Option<&DiffTints>,
+    blend_bg: Option<[u8; 3]>,
     soften_row: Option<[u8; 3]>,
     soften_gaps: Option<[u8; 3]>,
     dials: DiffDials,
-    tint_row: Option<Color>,
+    changed_whole: bool,
     side_fade: Option<[u8; 3]>,
 ) {
     debug_assert!(
@@ -2516,10 +2359,9 @@ fn paint_base_segment(
 
     let soften_gaps = soften_gaps.filter(|_| !change_spans.is_empty());
     let side_amount = BASE_SIDE_SOFTEN * dials.soften_scale.min(1.0);
-    let span_tints = tints.filter(|_| dials.tint_amount > 0.0);
     // Only a changed char lifts, and only against a receding surround: with
     // softening off nothing recedes, so nothing has to stand off it.
-    let lift_bg = tints.map(|t| t.bg).filter(|_| dials.soften_scale > 0.0);
+    let lift_bg = blend_bg.filter(|_| dials.soften_scale > 0.0);
     // Each cursor starts past the spans that end before the window, where a
     // walk from the line's first byte stands at the window's first. A line's
     // spans do not overlap, so their ends ascend with their starts and the
@@ -2568,23 +2410,16 @@ fn paint_base_segment(
                 (CONTEXT_SOFTEN * dials.soften_scale).min(SOFTEN_CAP),
             );
         }
-        // Unfiltered, because the gray answers the tint dial rather than the
-        // soften one, so it holds with softening turned off.
-        if soften_row.is_some() {
-            style = desaturate_style(style, dials.tint_amount);
-        }
 
         match change_spans.get(span_cursor) {
             Some((range, kind, prose)) if range.start <= byte_idx => {
-                let tint = span_tints.map(|t| (span_tint_color(t, kind, true), dials.tint_amount));
                 style = mark_span(
                     style,
                     kind,
                     *prose,
                     dials.bold,
                     dials.underline,
-                    tints.is_some(),
-                    tint,
+                    blend_bg.is_some(),
                 );
                 if let Some(bg) = lift_bg {
                     style = brighten_style(style, bg);
@@ -2593,8 +2428,7 @@ fn paint_base_segment(
             _ => {
                 style = gap_style(
                     style,
-                    tint_row,
-                    dials.tint_amount,
+                    changed_whole,
                     soften_gaps,
                     dials.soften_scale,
                     lift_bg,
@@ -2804,7 +2638,7 @@ fn paint_base_side(
     base_line: u32,
     row: BaseRow<'_>,
     base_changes: &stoat_state::diff_map::BaseChangeSpans,
-    tints: Option<&DiffTints>,
+    blend_bg: Option<[u8; 3]>,
     styles: (Style, Style, Style, Style),
     theme: &stoat_state::theme::Theme,
     dials: DiffDials,
@@ -2840,15 +2674,9 @@ fn paint_base_side(
             .diff_map()
             .is_some_and(|dm| dm.base_line_refined(base_line));
         // A base line the change removed whole is gone from the working tree,
-        // so the row takes its status color entire. A refined line leaves that
+        // so the row lifts off the context entire. A refined line leaves that
         // to its spans, because the chars outside them are unchanged text.
-        // A relocated line takes the moved color on the same test the gutter
-        // bar below uses, which keeps the two agreeing.
-        let tint_row = match (refined, relocated) {
-            (true, _) => None,
-            (false, true) => tints.map(|t| t.moved),
-            (false, false) => tints.map(|t| t.deleted),
-        };
+        let changed_whole = !refined;
         // The tree pass left this base line unmarked, so the row is context
         // that re-indented or moved with its block. It takes the mirror arm's
         // dim fallback and row soften.
@@ -2883,12 +2711,12 @@ fn paint_base_side(
             gap_fallback,
             moved_style,
             changes,
-            tints,
-            tints.filter(|_| quiet).map(|t| t.bg),
-            tints.map(|t| t.bg),
+            blend_bg,
+            blend_bg.filter(|_| quiet),
+            blend_bg,
             dials,
-            tint_row,
-            tints.map(|t| t.bg),
+            changed_whole,
+            blend_bg,
         );
     }
 
@@ -3126,7 +2954,7 @@ fn mirror_window(
 ///
 /// `change_spans` mark the changed chars of a modified or moved row, as
 /// display-column ranges tagged by [`ChangeKind`]. On a theme that can blend
-/// (`tints`) a cell inside one keeps its syntax color, and the softening of
+/// (`blend_bg`) a cell inside one keeps its syntax color, and the softening of
 /// everything around it is what marks it. A theme that cannot blend underlines
 /// the span instead, per [`mark_span`]. Columns, not byte offsets, are used
 /// because the chunks expand tabs, so the counter tracks display cells.
@@ -3138,8 +2966,7 @@ fn mirror_window(
 ///
 /// An added hunk the tree pass relocated in part keeps its status while its
 /// moved spans say moved. Without token colors, the span's own color is then
-/// the only mark of the move at tint level 0. Above that level,
-/// [`span_tint_color`] paints it.
+/// the only mark of the move.
 ///
 /// `soften_row` recedes the whole row behind the changed rows around it, by
 /// blending every foreground toward the given background per [`soften_style`].
@@ -3150,17 +2977,9 @@ fn mirror_window(
 /// own line. An empty `change_spans` no-ops it, which keeps a row the
 /// refinement never reached at full strength.
 ///
-/// `tint_row` shifts every cell outside a change span toward the row's own
-/// status color per [`tint_style`], so a whole line reads added, modified, or
-/// moved rather than only the cells the refinement matched. `dials.tint_amount`
-/// shifts the cells inside a change span toward their span kind's color
-/// instead, which is what keeps a replaced run legible against the row around
-/// it. An amount of zero leaves both inert, so the dial's off position paints
-/// exactly the colors from before it.
-///
-/// The same amount drains the color out of an unchanged row per
-/// [`desaturate_style`], so one dial trades color between the two populations
-/// and its top reads as status-colored rows on a gray field.
+/// `changed_whole` marks a row the change took entire rather than one the
+/// refinement reached, so its cells outside the change spans lift as a changed
+/// cell does, per [`gap_style`].
 ///
 /// A changed cell whose color lands too near the background is then lifted per
 /// [`brighten_style`], so a muted one still stands off the context receding
@@ -3180,11 +2999,11 @@ pub(crate) fn paint_highlighted_row(
     inlay_style: Style,
     wrap_style: Style,
     change_spans: &[(std::ops::Range<usize>, ChangeKind, ProseChange)],
-    tints: Option<&DiffTints>,
+    blend_bg: Option<[u8; 3]>,
     soften_row: Option<[u8; 3]>,
     soften_gaps: Option<[u8; 3]>,
     dials: DiffDials,
-    tint_row: Option<Color>,
+    changed_whole: bool,
     row_cursor: &mut RowHighlightCursor,
 ) {
     debug_assert!(
@@ -3193,25 +3012,16 @@ pub(crate) fn paint_highlighted_row(
     );
 
     let soften_gaps = soften_gaps.filter(|_| !change_spans.is_empty());
-    let span_tints = tints.filter(|_| dials.tint_amount > 0.0);
     // Only a changed cell lifts, and only against a receding surround: with
     // softening off nothing recedes, so nothing has to stand off it.
-    let lift_bg = tints.map(|t| t.bg).filter(|_| dials.soften_scale > 0.0);
-    let recede = |style: Style| {
-        let style = match soften_row.filter(|_| dials.soften_scale > 0.0) {
-            Some(bg) => soften_style(
-                style,
-                bg,
-                (CONTEXT_SOFTEN * dials.soften_scale).min(SOFTEN_CAP),
-            ),
-            None => style,
-        };
-        // Unfiltered, because the gray answers the tint dial rather than the
-        // soften one, so it holds with softening turned off.
-        match soften_row.is_some() {
-            true => desaturate_style(style, dials.tint_amount),
-            false => style,
-        }
+    let lift_bg = blend_bg.filter(|_| dials.soften_scale > 0.0);
+    let recede = |style: Style| match soften_row.filter(|_| dials.soften_scale > 0.0) {
+        Some(bg) => soften_style(
+            style,
+            bg,
+            (CONTEXT_SOFTEN * dials.soften_scale).min(SOFTEN_CAP),
+        ),
+        None => style,
     };
     let mut col = 0usize;
     let mut span_cursor = 0;
@@ -3230,8 +3040,7 @@ pub(crate) fn paint_highlighted_row(
         // differ only in which side of a change span they fall on.
         let gap_style = gap_style(
             recede(token.unwrap_or(gap_fallback)),
-            tint_row,
-            dials.tint_amount,
+            changed_whole,
             soften_gaps,
             dials.soften_scale,
             lift_bg,
@@ -3253,8 +3062,6 @@ pub(crate) fn paint_highlighted_row(
             }
             let cell_style = match change_spans.get(span_cursor) {
                 Some((range, kind, prose)) if range.start <= col => {
-                    let tint =
-                        span_tints.map(|t| (span_tint_color(t, kind, false), dials.tint_amount));
                     let span_style = match kind {
                         ChangeKind::Moved => moved_style,
                         _ => style,
@@ -3265,8 +3072,7 @@ pub(crate) fn paint_highlighted_row(
                         *prose,
                         dials.bold,
                         dials.underline,
-                        tints.is_some(),
-                        tint,
+                        blend_bg.is_some(),
                     );
                     match lift_bg {
                         Some(bg) => brighten_style(marked, bg),
@@ -3659,7 +3465,7 @@ fn render_move_chip(
 mod tests {
     use super::*;
     use crate::render::{
-        paint::FAINT_CONTRAST_FLOOR,
+        paint::{luma, FAINT_CONTRAST_FLOOR},
         test_fixture::render_review::{
             buffer_text, continued, hunk_editor, hunk_fold_row_editor, left_num, left_text,
             line_text, long_line, paint_cells, rgb_diff_theme, rgb_diff_theme_with, right_text,
@@ -4526,10 +4332,10 @@ mod tests {
         diff_editor_with_map("a\nc\nd\nb\ne\n", dm)
     }
 
-    /// The tints [`rgb_diff_theme`] resolves to, for the row painters that take
-    /// them and for the status colors a tinted char lands on.
-    fn rgb_tints() -> DiffTints {
-        resolve_diff_tints(&rgb_diff_theme()).expect("an rgb theme resolves its tints")
+    /// The background [`rgb_diff_theme`] resolves for the row painters to
+    /// blend toward.
+    fn rgb_blend_bg() -> [u8; 3] {
+        resolve_blend_bg(&rgb_diff_theme()).expect("an rgb theme resolves its background")
     }
 
     /// The fold fill and the muted text color the fold row tests read.
@@ -6484,7 +6290,7 @@ mod tests {
             true,
             DiffDials {
                 soften_scale: 0.0,
-                ..DiffDials::untinted()
+                ..DiffDials::shipped()
             },
             BufferNumbering::Absolute,
             &[],
@@ -7181,11 +6987,11 @@ mod tests {
             &[],
             Style::default(),
             &change_spans,
-            Some(&rgb_tints()),
+            Some(rgb_blend_bg()),
             None,
             None,
             DiffDials::shipped(),
-            None,
+            false,
         );
 
         for x in 0..8 {
@@ -7219,7 +7025,7 @@ mod tests {
                 None,
                 None,
                 DiffDials::shipped(),
-                None,
+                false,
             );
             buf
         };
@@ -7258,8 +7064,8 @@ mod tests {
         );
     }
 
-    /// With no tints a change span underlines, so the underline shows how far
-    /// the span reaches into the segment.
+    /// With no blend background a change span underlines, so the underline
+    /// shows how far the span reaches into the segment.
     #[test]
     fn spans_that_open_on_an_earlier_segment_still_mark_this_one() {
         let token = Color::Rgb(1, 2, 3);
@@ -7289,7 +7095,7 @@ mod tests {
             None,
             None,
             DiffDials::shipped(),
-            None,
+            false,
             None,
         );
 
@@ -7319,7 +7125,7 @@ mod tests {
     /// lift is what keeps a changed char legible whatever the palette chose.
     #[test]
     fn a_faint_changed_char_lifts_toward_the_bright_pole() {
-        let tints = rgb_tints();
+        let bg = rgb_blend_bg();
         // Onedark's comment gray on its own background, the case that motivates
         // the floor, against one of its ordinary syntax colors.
         let faint = [92, 99, 112];
@@ -7337,20 +7143,20 @@ mod tests {
                 &[],
                 Style::default().fg(Color::Rgb(fg[0], fg[1], fg[2])),
                 &[(0..4, ChangeKind::Replaced, ProseChange::None)],
-                Some(&tints),
+                Some(bg),
                 None,
                 None,
                 DiffDials {
                     soften_scale,
-                    ..DiffDials::untinted()
+                    ..DiffDials::shipped()
                 },
-                None,
+                false,
             );
             buf[(0, 0)].style().fg
         };
 
         let lifted = {
-            let short = FAINT_CONTRAST_FLOOR - (luma(faint) - luma(tints.bg)).abs();
+            let short = FAINT_CONTRAST_FLOOR - (luma(faint) - luma(bg)).abs();
             let [r, g, b] = dim_rgb(faint, [255, 255, 255], short / FAINT_CONTRAST_FLOOR);
             [r, g, b]
         };
@@ -7376,12 +7182,11 @@ mod tests {
         );
     }
 
-    /// A wholly added or deleted row has no spans of its own, and its row tint
-    /// is inert until the dial turns up. The lift has to reach it there too,
-    /// since that is the row a muted palette hides most.
+    /// A wholly added or deleted row has no spans of its own, so the lift has to
+    /// reach the row itself, since that is the row a muted palette hides most.
     #[test]
-    fn a_faint_spanless_row_lifts_at_the_tint_dial_off_position() {
-        let tints = rgb_tints();
+    fn a_faint_spanless_row_lifts() {
+        let bg = rgb_blend_bg();
         let faint = [92, 99, 112];
 
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
@@ -7395,58 +7200,19 @@ mod tests {
             &[],
             Style::default().fg(Color::Rgb(faint[0], faint[1], faint[2])),
             &[],
-            Some(&tints),
+            Some(bg),
             None,
             None,
-            DiffDials::untinted(),
-            Some(tints.deleted),
+            DiffDials::shipped(),
+            true,
         );
 
-        let short = FAINT_CONTRAST_FLOOR - (luma(faint) - luma(tints.bg)).abs();
+        let short = FAINT_CONTRAST_FLOOR - (luma(faint) - luma(bg)).abs();
         let [r, g, b] = dim_rgb(faint, [255, 255, 255], short / FAINT_CONTRAST_FLOOR);
         assert_eq!(
             buf[(0, 0)].style().fg,
             Some(Color::Rgb(r, g, b)),
-            "the row lifts even though the tint amount leaves its color alone",
-        );
-    }
-
-    /// The lift measures the color the dial produced rather than the one the
-    /// theme wrote, so a status color that is itself dark lifts too. Red reads
-    /// dark by luma however saturated it is, which is why the deleted color at
-    /// the top of the dial still moves off a dark background.
-    #[test]
-    fn the_lift_reads_the_color_the_tint_dial_produced() {
-        let tints = rgb_tints();
-        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
-        paint_base_row(
-            &mut buf,
-            0,
-            0,
-            "abcd",
-            4,
-            4,
-            &[],
-            Style::default().fg(Color::Rgb(200, 100, 50)),
-            &[(0..4, ChangeKind::Novel, ProseChange::None)],
-            Some(&tints),
-            None,
-            None,
-            DiffDials {
-                tint_amount: 1.0,
-                ..DiffDials::shipped()
-            },
-            None,
-        );
-
-        let flat = style_rgb(Some(tints.deleted)).expect("an rgb status color");
-        let short = FAINT_CONTRAST_FLOOR - (luma(flat) - luma(tints.bg)).abs();
-        let [r, g, b] = dim_rgb(flat, [255, 255, 255], short / FAINT_CONTRAST_FLOOR);
-        assert_eq!(
-            buf[(0, 0)].style().fg,
-            Some(Color::Rgb(r, g, b)),
-            "the flat deleted color lifts, because the dial's output is what the \
-             floor measures",
+            "the row lifts though it carries no span",
         );
     }
 
@@ -7454,10 +7220,7 @@ mod tests {
     /// theme darkens a faint char rather than washing it out further.
     #[test]
     fn a_light_background_lifts_a_faint_char_toward_black() {
-        let tints = DiffTints {
-            bg: [250, 250, 250],
-            ..rgb_tints()
-        };
+        let bg = [250, 250, 250];
         let faint = [200, 200, 200];
 
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
@@ -7471,14 +7234,14 @@ mod tests {
             &[],
             Style::default().fg(Color::Rgb(faint[0], faint[1], faint[2])),
             &[(0..4, ChangeKind::Replaced, ProseChange::None)],
-            Some(&tints),
+            Some(bg),
             None,
             None,
-            DiffDials::untinted(),
-            None,
+            DiffDials::shipped(),
+            false,
         );
 
-        let short = FAINT_CONTRAST_FLOOR - (luma(faint) - luma(tints.bg)).abs();
+        let short = FAINT_CONTRAST_FLOOR - (luma(faint) - luma(bg)).abs();
         let [r, g, b] = dim_rgb(faint, [0, 0, 0], short / FAINT_CONTRAST_FLOOR);
         assert_eq!(
             buf[(0, 0)].style().fg,
@@ -7491,390 +7254,11 @@ mod tests {
         );
     }
 
-    /// The dial walks a changed char from its syntax color to its status color,
-    /// which is what makes the color itself say modified or deleted rather than
-    /// leaving that to the gutter bars.
-    ///
-    /// Softening is off throughout, which turns the contrast lift off with it,
-    /// so what these expectations read is the dial's own arithmetic.
-    #[test]
-    fn the_tint_amount_walks_a_change_span_toward_its_status_color() {
-        let tints = rgb_tints();
-        let fg = [200, 100, 50];
-        let change_spans = vec![
-            (0..3, ChangeKind::Replaced, ProseChange::None),
-            (3..6, ChangeKind::Novel, ProseChange::None),
-        ];
-
-        let paint = |amount: f32| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, 10, 1));
-            paint_base_row(
-                &mut buf,
-                0,
-                0,
-                "abcdefgh",
-                8,
-                4,
-                &[],
-                Style::default().fg(Color::Rgb(fg[0], fg[1], fg[2])),
-                &change_spans,
-                Some(&tints),
-                None,
-                None,
-                DiffDials {
-                    soften_scale: 0.0,
-                    tint_amount: amount,
-                    ..DiffDials::shipped()
-                },
-                None,
-            );
-            [0u16, 3, 6].map(|x| buf[(x, 0)].style().fg)
-        };
-
-        let blend = |target: Color| {
-            let target = style_rgb(Some(target)).expect("an rgb status color");
-            let [r, g, b] = dim_rgb(fg, target, 0.5);
-            Some(Color::Rgb(r, g, b))
-        };
-        let syntax = Some(Color::Rgb(fg[0], fg[1], fg[2]));
-
-        assert_eq!(
-            paint(0.0),
-            [syntax; 3],
-            "the off position leaves every char its syntax color",
-        );
-        assert_eq!(
-            paint(0.5),
-            [blend(tints.deleted), blend(tints.deleted), syntax],
-            "a mid level leans a replaced and a novel base span toward deleted, \
-             and leaves the chars outside them alone",
-        );
-        assert_eq!(
-            paint(1.0),
-            [Some(tints.deleted), Some(tints.deleted), syntax],
-            "the top level hands each base span the deleted color outright",
-        );
-    }
-
-    /// Raising the dial adds color to the changed rows, so leaving the rest of
-    /// the screen at full saturation trades one competing palette for two. The
-    /// same fraction drains the unchanged rows instead, which is what makes the
-    /// top read as status colors on a gray field.
-    ///
-    /// Softening is off throughout, which is the point. The gray answers the
-    /// tint dial, so it holds with the soften dial turned all the way down.
-    #[test]
-    fn the_tint_amount_drains_an_unchanged_row_toward_its_own_gray() {
-        let tints = rgb_tints();
-        let fg = [200, 100, 50];
-
-        let paint = |amount: f32| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
-            paint_base_row(
-                &mut buf,
-                0,
-                0,
-                "word",
-                4,
-                4,
-                &[],
-                Style::default().fg(Color::Rgb(fg[0], fg[1], fg[2])),
-                &[],
-                Some(&tints),
-                Some(tints.bg),
-                None,
-                DiffDials {
-                    soften_scale: 0.0,
-                    tint_amount: amount,
-                    ..DiffDials::shipped()
-                },
-                None,
-            );
-            buf[(0, 0)].style().fg
-        };
-
-        let gray = [(luma(fg) * 255.0).round() as u8; 3];
-        let half = dim_rgb(fg, gray, 0.5);
-
-        assert_eq!(
-            (paint(0.0), paint(0.5), paint(1.0)),
-            (
-                Some(Color::Rgb(fg[0], fg[1], fg[2])),
-                Some(Color::Rgb(half[0], half[1], half[2])),
-                Some(Color::Rgb(gray[0], gray[1], gray[2])),
-            ),
-            "the off position keeps the syntax color, a mid level drains half \
-             of it, and the top leaves the char its own brightness in gray",
-        );
-    }
-
-    /// The gray is for unchanged rows alone. A changed row carries a row tint
-    /// instead, and the two never meet on one row, so nothing the reader is
-    /// looking for loses its color.
-    #[test]
-    fn a_changed_row_takes_no_gray_from_the_tint_amount() {
-        let tints = rgb_tints();
-        let fg = [200, 100, 50];
-
-        let paint = |soften_gaps, tint_row| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
-            paint_base_row(
-                &mut buf,
-                0,
-                0,
-                "word",
-                4,
-                4,
-                &[],
-                Style::default().fg(Color::Rgb(fg[0], fg[1], fg[2])),
-                &[(0..1, ChangeKind::Replaced, ProseChange::None)],
-                Some(&tints),
-                None,
-                soften_gaps,
-                DiffDials {
-                    soften_scale: 0.0,
-                    tint_amount: 1.0,
-                    ..DiffDials::shipped()
-                },
-                tint_row,
-            );
-            buf[(2, 0)].style().fg
-        };
-
-        assert_eq!(
-            (
-                paint(Some(tints.bg), Some(tints.deleted)),
-                paint(None, Some(tints.added)),
-            ),
-            (Some(tints.deleted), Some(tints.added)),
-            "a refined row's gap cell and a span-less row both take their row \
-             status outright, with no gray between",
-        );
-    }
-
-    /// A refined line is mostly chars the refinement never matched, so the row
-    /// status has to reach them too. The spans keep their own kinds over it,
-    /// which is what proves the row tint lands beside them rather than under
-    /// them. A tint folded in first leaves a span blended through two colors.
-    ///
-    /// Softening is off throughout, which turns the contrast lift off with it,
-    /// so what these expectations read is the dial's own arithmetic.
-    #[test]
-    fn the_tint_amount_walks_a_refined_row_toward_its_row_status() {
-        let tints = rgb_tints();
-        let fg = [200, 100, 50];
-        let change_spans = vec![
-            (0..3, ChangeKind::Replaced, ProseChange::None),
-            (3..6, ChangeKind::Novel, ProseChange::None),
-        ];
-
-        let paint = |amount: f32| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, 10, 1));
-            paint_base_row(
-                &mut buf,
-                0,
-                0,
-                "abcdefgh",
-                8,
-                4,
-                &[],
-                Style::default().fg(Color::Rgb(fg[0], fg[1], fg[2])),
-                &change_spans,
-                Some(&tints),
-                None,
-                None,
-                DiffDials {
-                    soften_scale: 0.0,
-                    tint_amount: amount,
-                    ..DiffDials::shipped()
-                },
-                Some(tints.deleted),
-            );
-            [0u16, 3, 6].map(|x| buf[(x, 0)].style().fg)
-        };
-
-        let blend = |target: Color| {
-            let target = style_rgb(Some(target)).expect("an rgb status color");
-            let [r, g, b] = dim_rgb(fg, target, 0.5);
-            Some(Color::Rgb(r, g, b))
-        };
-
-        assert_eq!(
-            paint(0.5),
-            [
-                blend(tints.deleted),
-                blend(tints.deleted),
-                blend(tints.deleted)
-            ],
-            "each base span leans toward deleted from the syntax color once, and \
-             the char outside them leans toward the row's status",
-        );
-        assert_eq!(
-            paint(1.0),
-            [
-                Some(tints.deleted),
-                Some(tints.deleted),
-                Some(tints.deleted)
-            ],
-            "the top level hands each base span the deleted color and every \
-             other char the row status",
-        );
-    }
-
-    /// A wholly added or deleted line carries no change spans, so the row
-    /// itself has to take the status color. Without this the dial colors every
-    /// refined line and leaves the plainest ones -- a pure insertion or
-    /// deletion -- reading as unchanged text.
-    ///
-    /// Rendered with softening off, which turns the contrast lift off with it,
-    /// so each row reads the status color exactly rather than a lifted one.
-    #[test]
-    fn a_full_tint_paints_a_span_less_row_its_row_status_color() {
-        let tints = rgb_tints();
-        let theme = rgb_diff_theme();
-        let area = Rect::new(0, 0, 120, 6);
-        let fallback = theme.get(stoat_state::theme::scope::UI_TEXT);
-
-        let mut editor = diff_editor("keep\ntail\n", "keep\nadded\ntail\n");
-        let mut buf = Buffer::empty(area);
-        render_diff_view(
-            &mut editor,
-            area,
-            fallback,
-            &theme,
-            &mut buf,
-            true,
-            None,
-            None,
-            true,
-            DiffDials {
-                soften_scale: 0.0,
-                tint_amount: 1.0,
-                ..DiffDials::shipped()
-            },
-            BufferNumbering::Absolute,
-            &[],
-            false,
-        );
-
-        let rx = editor
-            .text_rect
-            .expect("the render records the text rect")
-            .x;
-        let row = (0..area.height)
-            .find(|&y| buffer_text(&buf, y).contains("added"))
-            .expect("the added line renders");
-        let colors: Vec<_> = (rx..rx + 5).map(|x| buf[(x, row)].style().fg).collect();
-        assert_eq!(
-            colors,
-            vec![Some(tints.added); 5],
-            "every char of a pure insertion takes the added color",
-        );
-
-        let mut editor = diff_editor("keep\ngone\ntail\n", "keep\ntail\n");
-        let mut buf = Buffer::empty(area);
-        render_diff_view(
-            &mut editor,
-            area,
-            fallback,
-            &theme,
-            &mut buf,
-            true,
-            None,
-            None,
-            true,
-            DiffDials {
-                soften_scale: 0.0,
-                tint_amount: 1.0,
-                ..DiffDials::shipped()
-            },
-            BufferNumbering::Absolute,
-            &[],
-            false,
-        );
-
-        let lx = two_digit_columns(area).left_text_x;
-        let row = (0..area.height)
-            .find(|&y| buffer_text(&buf, y).contains("gone"))
-            .expect("the deleted base line renders");
-        let colors: Vec<_> = (lx..lx + 4).map(|x| buf[(x, row)].style().fg).collect();
-        assert_eq!(
-            colors,
-            vec![Some(tints.deleted); 4],
-            "every char of a pure deletion takes the deleted color",
-        );
-    }
-
-    /// A refined modified line names its changed chars, so the tint dial
-    /// colors those alone on both sides, and the chars around them stay
-    /// unchanged text in the pane color.
-    ///
-    /// Rendered with softening off, which turns the contrast lift off with it,
-    /// so each cell reads its status color exactly rather than a lifted one.
-    #[test]
-    fn a_full_tint_leaves_the_unchanged_chars_of_a_refined_row_untinted() {
-        let tints = rgb_tints();
-        let theme = rgb_diff_theme();
-        let area = Rect::new(0, 0, 120, 6);
-        let fallback = Style::default().fg(Color::Rgb(200, 200, 200));
-
-        let mut editor = diff_editor("keep\nold mid tail\n", "keep\nnew mid tail\n");
-        let mut buf = Buffer::empty(area);
-        render_diff_view(
-            &mut editor,
-            area,
-            fallback,
-            &theme,
-            &mut buf,
-            true,
-            None,
-            None,
-            true,
-            DiffDials {
-                soften_scale: 0.0,
-                tint_amount: 1.0,
-                ..DiffDials::shipped()
-            },
-            BufferNumbering::Absolute,
-            &[],
-            false,
-        );
-
-        let row = (0..area.height)
-            .find(|&y| buffer_text(&buf, y).contains("new mid tail"))
-            .expect("the modified line renders");
-        let rx = editor
-            .text_rect
-            .expect("the render records the text rect")
-            .x;
-        let lx = two_digit_columns(area).left_text_x;
-        let colors = |x0: u16, len: u16| -> Vec<_> {
-            (x0..x0 + len).map(|x| buf[(x, row)].style().fg).collect()
-        };
-
-        assert_eq!(
-            (
-                colors(rx, 3),
-                colors(rx + 3, 9),
-                colors(lx, 3),
-                colors(lx + 3, 9),
-            ),
-            (
-                vec![Some(tints.modified); 3],
-                vec![fallback.fg; 9],
-                vec![Some(tints.deleted); 3],
-                vec![fallback.fg; 9],
-            ),
-            "the replaced word reads modified on the right and deleted on the \
-             left, and both sides keep the pane color outside it",
-        );
-    }
-
     /// The colors of 12 cells of the refined pair `old mid tail` and `new mid
     /// tail`, from the column `x0` gives for the area.
     ///
-    /// Rendered 120 wide with the tint dial and softening off, over a pane
-    /// color of `(200, 200, 200)`.
+    /// Rendered 120 wide with softening off, over a pane color of
+    /// `(200, 200, 200)`.
     fn refined_pair_colors(x0: impl Fn(Rect) -> u16) -> Vec<Option<Color>> {
         let area = Rect::new(0, 0, 120, 6);
         let mut editor = diff_editor("keep\nold mid tail\n", "keep\nnew mid tail\n");
@@ -7891,7 +7275,7 @@ mod tests {
             true,
             DiffDials {
                 soften_scale: 0.0,
-                ..DiffDials::untinted()
+                ..DiffDials::shipped()
             },
             BufferNumbering::Absolute,
             &[],
@@ -7905,9 +7289,8 @@ mod tests {
         (x0..x0 + 12).map(|x| buf[(x, row)].style().fg).collect()
     }
 
-    /// With the dial off, a refined live line marks its changed chars with the
-    /// added color and paints the rest as the unchanged text it is, as its base
-    /// side does.
+    /// A refined live line marks its changed chars with the added color and
+    /// paints the rest as the unchanged text it is, as its base side does.
     #[test]
     fn a_refined_live_row_paints_its_unchanged_chars_in_the_text_color() {
         let colors = refined_pair_colors(|area| two_digit_columns(area).right_text_x);
@@ -7922,8 +7305,8 @@ mod tests {
         );
     }
 
-    /// With the dial off, a refined base line marks its changed chars red and
-    /// paints the rest as the unchanged text it is, not as removed text.
+    /// A refined base line marks its changed chars red and paints the rest as
+    /// the unchanged text it is, not as removed text.
     #[test]
     fn a_refined_base_row_paints_its_unchanged_chars_in_the_text_color() {
         let colors = refined_pair_colors(|area| two_digit_columns(area).left_text_x);
@@ -7959,14 +7342,14 @@ mod tests {
                 &[],
                 bold,
                 &[],
-                Some(&rgb_tints()),
+                Some(rgb_blend_bg()),
                 Some(bg),
                 None,
                 DiffDials {
                     soften_scale: scale,
-                    ..DiffDials::untinted()
+                    ..DiffDials::shipped()
                 },
-                None,
+                false,
             );
             (buf[(0, 0)].style().fg, buf[(0, 0)].modifier)
         };
@@ -8006,7 +7389,7 @@ mod tests {
             None,
             None,
             DiffDials::shipped(),
-            None,
+            false,
         );
 
         for x in 0..6 {
