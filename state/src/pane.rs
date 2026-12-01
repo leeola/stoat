@@ -249,6 +249,17 @@ pub struct Pane {
     /// empty history.
     #[serde(default)]
     pub buffer_history: Vec<BufferId>,
+    /// The pane this one was split from, which takes focus back when this one
+    /// closes or moves to a window.
+    ///
+    /// A pane that nothing was split from, or whose opener has left the tree,
+    /// hands focus to the next pane in traversal order instead. The opener
+    /// stays with the slot when a swap moves the pane's content.
+    ///
+    /// A save skips it, since which pane a split came from is session history
+    /// rather than persisted layout.
+    #[serde(skip)]
+    pub opener: Option<PaneId>,
 }
 
 impl Pane {
@@ -357,6 +368,7 @@ impl PaneTree {
             diff_mode: false,
             blame: false,
             buffer_history: Vec::new(),
+            opener: None,
         });
 
         let root_id = nodes.insert(Node {
@@ -416,12 +428,14 @@ impl PaneTree {
                 diff_mode,
                 blame,
                 buffer_history: _,
+                opener,
             } = pane;
             *prev_view = None;
             *area = Rect::default();
             *change_landing = None;
             *diff_mode = false;
             *blame = false;
+            *opener = None;
         }
 
         let mut nodes = nodes.clone();
@@ -563,7 +577,8 @@ impl PaneTree {
     /// to the last buffer in it then goes to the same place as in the original
     /// pane.
     pub fn split(&mut self, axis: Axis) -> PaneId {
-        let anchor = &self.panes[self.focus_anchor()];
+        let anchor_id = self.focus_anchor();
+        let anchor = &self.panes[anchor_id];
         let from = anchor.index;
         let pane = Pane {
             view: anchor.view.clone(),
@@ -576,6 +591,7 @@ impl PaneTree {
             diff_mode: false,
             blame: false,
             buffer_history: anchor.buffer_history.clone(),
+            opener: Some(anchor_id),
         };
         let new_pane_id = self.panes.insert(pane);
         self.next_index += 1;
@@ -669,8 +685,9 @@ impl PaneTree {
 
     /// Removes a pane. Returns `false` if it's the last split pane.
     ///
-    /// Collapses single-child splits. Moves focus to a neighbor if the
-    /// closed pane was focused.
+    /// Collapses single-child splits. A focused pane hands focus to the pane
+    /// it was split from while that pane stands in the tree, and to the next
+    /// pane in traversal order otherwise.
     pub fn close(&mut self, id: PaneId) -> bool {
         if self.split_pane_count() <= 1 {
             return false;
@@ -681,7 +698,7 @@ impl PaneTree {
         };
 
         if self.focus == id {
-            let next = self.next_split_pane(id);
+            let next = self.focus_after(id);
             self.set_focus(next);
         }
 
@@ -702,8 +719,8 @@ impl PaneTree {
     ///
     /// Only the pane's placement and its standing in the tree change. Its backing
     /// view state is untouched, so a later [`Self::attach`] restores it. Focus
-    /// moves to a neighbor split pane, matching [`Self::close`], so the tree keeps
-    /// a valid focus. The caller may then refocus the detached pane.
+    /// moves as [`Self::close`] moves it, so the tree keeps a valid focus. The
+    /// caller may then refocus the detached pane.
     pub fn detach(&mut self, id: PaneId, window: u32) -> bool {
         if self.split_pane_count() <= 1 {
             return false;
@@ -714,7 +731,7 @@ impl PaneTree {
         };
 
         if self.focus == id {
-            let next = self.next_split_pane(id);
+            let next = self.focus_after(id);
             self.set_focus(next);
         }
 
@@ -813,9 +830,10 @@ impl PaneTree {
     /// Only the content moves. The view, the previous view, and the pane's
     /// navigation state (the jumplist, the change walk landing, the buffer
     /// history, and the diff latch) trade places while each slot keeps its
-    /// geometry and pane number, so the moved pane lands in the neighbour's
-    /// position rather than re-parenting the split tree. Focus follows the
-    /// content so repeated moves push the same pane.
+    /// geometry, its pane number, and the pane it was split from, so the moved
+    /// pane lands in the neighbour's position rather than re-parenting the
+    /// split tree. Focus follows the content so repeated moves push the same
+    /// pane.
     pub fn swap_view_direction(&mut self, direction: Direction) -> bool {
         let anchor = self.focus_anchor();
         let anchor_node = self.node_for_pane(anchor);
@@ -1217,6 +1235,21 @@ impl PaneTree {
                 .map(|(id, _)| id)
                 .unwrap_or(self.focus)
         }
+    }
+
+    /// The split pane that takes focus when the focused pane `closing` leaves
+    /// the tree.
+    ///
+    /// That is the pane `closing` was split from while it stands in the tree,
+    /// and the next pane in traversal order otherwise. A split lands right
+    /// after the pane it came from, so the next pane alone would send a closed
+    /// last split to the first pane, away from where the reader was working.
+    fn focus_after(&self, closing: PaneId) -> PaneId {
+        self.panes
+            .get(closing)
+            .and_then(|pane| pane.opener)
+            .filter(|&opener| opener != closing && self.leaf_node(opener).is_some())
+            .unwrap_or_else(|| self.next_split_pane(closing))
     }
 
     fn next_split_pane(&self, current: PaneId) -> PaneId {
@@ -1724,6 +1757,33 @@ mod tests {
         assert_eq!(tree.pane_count(), 1);
         assert_eq!(tree.focus(), a);
         assert_eq!(tree.pane(a).area, area());
+    }
+
+    /// A closed or detached split hands focus back to the pane it was split
+    /// from, and to the next pane once that pane is gone. The split of the
+    /// last pane lands last, so the next pane would wrap to the first.
+    #[test]
+    fn a_closed_split_returns_focus_to_its_opener() {
+        let three = || {
+            let mut tree = PaneTree::new(area());
+            let first = tree.focus();
+            let opener = tree.split(Axis::Vertical);
+            let last = tree.split(Axis::Vertical);
+            (tree, [first, opener, last])
+        };
+
+        let (mut closed, [_, closed_opener, closed_last]) = three();
+        closed.close(closed_last);
+        let (mut detached, [_, detached_opener, detached_last]) = three();
+        detached.detach(detached_last, 1);
+        let (mut orphaned, [first, gone, orphan]) = three();
+        orphaned.close(gone);
+        orphaned.close(orphan);
+
+        assert_eq!(
+            [closed.focus(), detached.focus(), orphaned.focus()],
+            [closed_opener, detached_opener, first],
+        );
     }
 
     #[test]
