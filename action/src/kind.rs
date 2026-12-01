@@ -453,6 +453,7 @@ action_kinds! {
     GitCommit,
     GitAmend,
     GitAdd,
+    GitReset,
     GitStash,
     GitStashPush,
     GitStashPop,

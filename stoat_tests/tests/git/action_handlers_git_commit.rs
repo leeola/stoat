@@ -117,6 +117,22 @@ fn staged_flags(h: &TestHarness) -> Vec<(PathBuf, bool)> {
         .collect()
 }
 
+/// [`staged_flags`] sorted by path, for a test that compares sets of changes
+/// rather than the order the repository lists them in.
+fn sorted_flags(h: &TestHarness) -> Vec<(PathBuf, bool)> {
+    let mut flags = staged_flags(h);
+    flags.sort();
+    flags
+}
+
+/// `(path, staged)` pairs in the shape [`staged_flags`] answers.
+fn flagged(pairs: &[(&str, bool)]) -> Vec<(PathBuf, bool)> {
+    pairs
+        .iter()
+        .map(|&(path, staged)| (PathBuf::from(path), staged))
+        .collect()
+}
+
 /// `:git commit` writes git's template to COMMIT_EDITMSG and opens it in a
 /// split in normal mode, and the status row names what waits on it.
 #[test]
@@ -217,21 +233,94 @@ fn git_add_with_a_path_stages_that_file_alone() {
             .unstaged_file("e.rs", "edit")
             .untracked("d.rs");
         submit(&mut h, command);
-        let mut flags = staged_flags(&h);
-        flags.sort();
-        (flags, h.stoat.pending_message.clone())
-    };
-    let flags = |staged: &str| -> Vec<(PathBuf, bool)> {
-        ["c.rs", "d.rs", "e.rs"]
-            .map(|name| (PathBuf::from(name), name == staged))
-            .to_vec()
+        (sorted_flags(&h), h.stoat.pending_message.clone())
     };
     assert_eq!(
         [added(":git add c.rs"), added(":git au d.rs")],
         [
-            (flags("c.rs"), Some("staged c.rs".to_string())),
-            (flags("d.rs"), Some("staged d.rs".to_string())),
+            (
+                flagged(&[("c.rs", true), ("d.rs", false), ("e.rs", false)]),
+                Some("staged c.rs".to_string()),
+            ),
+            (
+                flagged(&[("c.rs", false), ("d.rs", true), ("e.rs", false)]),
+                Some("staged d.rs".to_string()),
+            ),
         ],
+    );
+}
+
+/// `/repo` with staged edits of a.rs, which HEAD holds, and b.rs, which it
+/// lacks, beside an unstaged edit of c.rs.
+fn half_staged() -> TestHarness {
+    let h = harness(&[]);
+    h.fake_git()
+        .add_repo("/repo")
+        .staged_file("a.rs", "edit")
+        .staged_file("b.rs", "edit")
+        .unstaged_file("c.rs", "edit");
+    h
+}
+
+/// `:git reset` takes every staged change out of the index and leaves the
+/// unstaged one as it was.
+#[test]
+fn git_reset_unstages_every_staged_file() {
+    let mut h = half_staged();
+    submit(&mut h, ":git reset");
+    assert_eq!(
+        (sorted_flags(&h), h.stoat.pending_message.clone()),
+        (
+            flagged(&[("a.rs", false), ("b.rs", false), ("c.rs", false)]),
+            Some("unstaged 2 files".to_string()),
+        ),
+    );
+}
+
+/// `:git reset <path>` takes that one file's staged change out of the index.
+#[test]
+fn git_reset_with_a_path_unstages_that_file_alone() {
+    let mut h = half_staged();
+    submit(&mut h, ":git reset a.rs");
+    assert_eq!(
+        (sorted_flags(&h), h.stoat.pending_message.clone()),
+        (
+            flagged(&[("a.rs", false), ("b.rs", true), ("c.rs", false)]),
+            Some("unstaged a.rs".to_string()),
+        ),
+    );
+}
+
+/// A tree with nothing staged badges and unstages nothing.
+#[test]
+fn git_reset_with_nothing_staged_badges() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").unstaged_file("c.rs", "edit");
+    submit(&mut h, ":git reset");
+    assert_eq!(
+        (sorted_flags(&h), review_badge(&h)),
+        (
+            flagged(&[("c.rs", false)]),
+            Some("nothing to unstage".to_string())
+        ),
+    );
+}
+
+/// A staged rename leaves the index at both of its paths, so neither the new
+/// file nor the deletion of its source stays staged.
+#[test]
+fn git_reset_unstages_both_paths_of_a_staged_rename() {
+    let mut h = harness(&[]);
+    h.fake_git()
+        .add_repo("/repo")
+        .renamed("old.rs", "new.rs", "text\n");
+    submit(&mut h, ":git reset");
+    assert_eq!(
+        (sorted_flags(&h), h.stoat.pending_message.clone()),
+        (
+            flagged(&[("new.rs", false), ("old.rs", false)]),
+            Some("unstaged 1 file".to_string()),
+        ),
     );
 }
 

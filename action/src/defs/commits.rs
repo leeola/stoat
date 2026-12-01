@@ -376,6 +376,50 @@ impl Action for GitAdd {
     }
 }
 
+const GIT_RESET_PARAMS: &[ParamDef] = &[ParamDef {
+    name: "path",
+    kind: ParamKind::String,
+    value_source: ValueSource::Files,
+    required: false,
+    description:
+        "File whose staged change leaves the index. Omit it to unstage every staged change.",
+}];
+
+define_action_def!(
+    GitResetDef,
+    "GitReset",
+    ActionKind::GitReset,
+    "unstage staged changes",
+    "Take every staged change out of the index, as `git reset` does. A path \
+     takes only that file's staged change out, as `git reset -- <path>` \
+     does. The working tree keeps its content either way. Refuses while a \
+     review walk or a rebase holds HEAD.",
+    ActionPriority::Common,
+    command_name = "git reset",
+    params = GIT_RESET_PARAMS
+);
+
+#[derive(Debug)]
+pub struct GitReset {
+    /// File to unstage, absolute or relative to the repository, or `None` to
+    /// unstage every staged change.
+    pub path: Option<PathBuf>,
+}
+
+impl GitReset {
+    pub const DEF: &GitResetDef = &GitResetDef;
+}
+
+impl Action for GitReset {
+    fn def(&self) -> &'static dyn ActionDef {
+        Self::DEF
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 define_action!(
     GitStashDef,
     GitStash,

@@ -1186,7 +1186,7 @@ pub(crate) fn action_is_available(kind: ActionKind, ctx: &Availability) -> bool 
         ReviewNextCommit | ReviewPrevCommit | ReviewDone => ctx.review_walk_open,
 
         GitLs | GitReview | Review | GitCheckout | GitBranch | GitCommit | GitAmend | GitAdd
-        | GitRebase | GitStatus | GitDiff | GitDiffCached | GitStash | GitStashPush
+        | GitReset | GitRebase | GitStatus | GitDiff | GitDiffCached | GitStash | GitStashPush
         | GitStashPop | GitStashList | GitMerge | ToggleBlame => ctx.in_repo,
         GitMergeAbort | GitMergeContinue => ctx.in_repo && ctx.in_merge,
 
@@ -3664,6 +3664,7 @@ mod tests {
             "GitRebase",
             "GitRebaseAbort",
             "GitRebaseContinue",
+            "GitReset",
             "GitReview",
             "GitStash",
             "GitStashList",

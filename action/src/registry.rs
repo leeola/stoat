@@ -15,8 +15,8 @@ use crate::{
             CloseCommits, CommitsDetailDown, CommitsDetailUp, CommitsFirst, CommitsLast,
             CommitsNext, CommitsOpenReview, CommitsPageDown, CommitsPageUp, CommitsPrev,
             CommitsRefresh, GitAdd, GitAmend, GitBranch, GitCheckout, GitCommit, GitLs, GitMerge,
-            GitMergeAbort, GitMergeContinue, GitStash, GitStashList, GitStashPop, GitStashPush,
-            OpenCommits,
+            GitMergeAbort, GitMergeContinue, GitReset, GitStash, GitStashList, GitStashPop,
+            GitStashPush, OpenCommits,
         },
         conflict::{
             CloseConflict, Conflict, ConflictApply, ConflictNextChunk, ConflictNextFile,
@@ -1203,6 +1203,23 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
             .map(PathBuf::from);
         Ok(Box::new(GitAdd { path }))
     });
+    add(GitReset::DEF, |params| {
+        // The palette autospaces a submitted command, so a bare `git reset`
+        // arrives with an empty argument. That unstages every staged change,
+        // not a file literally named "".
+        let path = params
+            .first()
+            .map(|param| {
+                param.as_string().context(WrongKindSnafu {
+                    name: "path",
+                    expected: ParamKind::String,
+                })
+            })
+            .transpose()?
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        Ok(Box::new(GitReset { path }))
+    });
     add(GitStash::DEF, |_| Ok(Box::new(GitStash)));
     add(GitStashPush::DEF, |params| {
         let message = params
@@ -1634,6 +1651,7 @@ mod tests {
         "GitCommit",
         "GitAmend",
         "GitAdd",
+        "GitReset",
         "GitStash",
         "GitStashPush",
         "GitStashPop",
@@ -2119,6 +2137,32 @@ mod tests {
         );
     }
 
+    /// `:git reset` reaches here as a path or as nothing, and an autospaced
+    /// bare command arrives as an empty argument. Both of the last two unstage
+    /// every staged change, never a file named "".
+    #[test]
+    fn git_reset_factory_reads_an_optional_path() {
+        let entry = lookup("GitReset").expect("GitReset");
+        let built = |params: &[ParamValue]| {
+            (entry.create)(params)
+                .expect("create")
+                .as_any()
+                .downcast_ref::<GitReset>()
+                .expect("downcast")
+                .path
+                .clone()
+        };
+
+        assert_eq!(
+            (
+                built(&[]),
+                built(&[ParamValue::String("".into())]),
+                built(&[ParamValue::String("a.rs".into())]),
+            ),
+            (None, None, Some(PathBuf::from("a.rs"))),
+        );
+    }
+
     #[test]
     fn notify_factory_keeps_the_whole_text() {
         let entry = lookup("Notify").expect("Notify");
@@ -2412,6 +2456,7 @@ mod tests {
         // + 1 GitCommit.
         // + 1 GitAmend.
         // + 1 GitAdd.
+        // + 1 GitReset.
         // + 2 GitStash/GitStashPush.
         // + 1 GitStashPop.
         // + 1 GitStashList.
@@ -2475,7 +2520,7 @@ mod tests {
         // + 1 PaletteRefresh.
         // + 1 RunToggleView.
         // + 2 RunAgain/RunBlockToPane.
-        assert_eq!(all().count(), 536);
+        assert_eq!(all().count(), 537);
     }
 
     #[test]

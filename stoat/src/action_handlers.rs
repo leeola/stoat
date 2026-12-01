@@ -84,9 +84,9 @@ pub(crate) use pane::{restore_pane_after_term_exit, retire_parked_pane};
 use std::sync::Arc;
 use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
-    GitCheckout, GitLs, GitMerge, GitRebase, GitReview, GitStashPush, GotoTab, Mosh, Notify,
-    OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab, RenameWorkspace,
-    Review, Run, SetCwd, SetTheme, Ssh, WalkthroughOpen,
+    GitCheckout, GitLs, GitMerge, GitRebase, GitReset, GitReview, GitStashPush, GotoTab, Mosh,
+    Notify, OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab,
+    RenameWorkspace, Review, Run, SetCwd, SetTheme, Ssh, WalkthroughOpen,
 };
 use stoat_text::BufferId;
 pub use terminal::respawn_terminal_panes;
@@ -816,6 +816,13 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .downcast_ref::<GitAdd>()
                 .expect("GitAdd action downcast");
             git_commit::git_add(stoat, action.path.clone())
+        },
+        ActionKind::GitReset => {
+            let action = action
+                .as_any()
+                .downcast_ref::<GitReset>()
+                .expect("GitReset action downcast");
+            git_commit::git_reset(stoat, action.path.clone())
         },
         ActionKind::GitStash => git_stash::git_stash(stoat, None),
         ActionKind::GitStashPush => {

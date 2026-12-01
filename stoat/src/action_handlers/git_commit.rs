@@ -12,7 +12,7 @@ use crate::{
     workspace::BridgeWaiter,
 };
 use std::{
-    io,
+    io, iter,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -126,6 +126,59 @@ pub(super) fn git_add(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffect 
     UpdateEffect::Redraw
 }
 
+/// Unstage `path` as `git reset -- <path>` does, or with no path, every staged
+/// change as `git reset` does.
+///
+/// The unstage waits its turn in the git queue behind every git write queued
+/// before the press. A review walk or a rebase owns HEAD until it ends, so
+/// either one refuses the command at its turn. A path is absolute or relative
+/// to the repository. The working tree keeps its content.
+pub(super) fn git_reset(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffect {
+    let job = match path {
+        None => GitJob::new("unstage all", None, |stoat: &mut Stoat| {
+            let (repo, _) = commit_repo(stoat)?;
+            Some(Box::new(move || {
+                let unstaged = unstage_all(&*repo);
+                Box::new(move |stoat: &mut Stoat| land_unstage(stoat, unstaged)) as GitLanding
+            }) as GitWork)
+        }),
+        Some(path) => GitJob::new("unstage file", None, move |stoat: &mut Stoat| {
+            let (repo, _) = commit_repo(stoat)?;
+            Some(Box::new(move || {
+                let written = repo
+                    .unstage_path(&path)
+                    .map_err(|GitApplyError::Backend { reason, .. }| reason);
+                Box::new(move |stoat: &mut Stoat| {
+                    land_file_write(stoat, &path, "unstaged", "unstage failed", written)
+                }) as GitLanding
+            }) as GitWork)
+        }),
+    };
+    git_jobs::enqueue(stoat, job);
+    UpdateEffect::Redraw
+}
+
+/// Take every staged change out of `repo`'s index, as `git reset` does, and
+/// answer how many it took out, or the reason of the first unstage the
+/// repository refused.
+///
+/// A staged rename unstages at its source too. Its new path alone would leave
+/// the source staged as deleted.
+fn unstage_all(repo: &dyn GitRepo) -> Result<usize, String> {
+    let staged: Vec<_> = repo
+        .changed_files()
+        .into_iter()
+        .filter(|file| file.staged)
+        .collect();
+    for file in &staged {
+        for path in iter::once(&file.path).chain(&file.renamed_from) {
+            repo.unstage_path(path)
+                .map_err(|GitApplyError::Backend { reason, .. }| reason)?;
+        }
+    }
+    Ok(staged.len())
+}
+
 /// Name how many files a landed stage moved into the index, and rediff every
 /// buffer against the index it changed.
 ///
@@ -139,6 +192,28 @@ fn land_stage(stoat: &mut Stoat, staged: Result<usize, String>) {
             stoat.set_status(format!("staged {count} {noun}"));
         },
         Err(reason) => emit_review_error_badge(stoat, "stage failed", Some(reason)),
+    }
+}
+
+/// Name how many staged changes a landed unstage took out of the index, and
+/// rediff every buffer against the index it changed.
+///
+/// An unstage that took nothing out, or that the repository refused, badges
+/// instead.
+fn land_unstage(stoat: &mut Stoat, unstaged: Result<usize, String>) {
+    match unstaged {
+        Ok(0) => emit_review_error_badge(stoat, "nothing to unstage", None),
+        Ok(count) => {
+            stoat.active_workspace_mut().invalidate_all_diffs();
+            let noun = if count == 1 { "file" } else { "files" };
+            stoat.set_status(format!("unstaged {count} {noun}"));
+        },
+        Err(reason) => {
+            // A refusal can follow unstages that already took files out of the
+            // index.
+            stoat.active_workspace_mut().invalidate_all_diffs();
+            emit_review_error_badge(stoat, "unstage failed", Some(reason));
+        },
     }
 }
 
