@@ -34,12 +34,16 @@ enum Committed {
     },
 }
 
-/// The index write a file toggle made, with how the write went.
-enum FileToggle {
-    /// The file had unstaged work, so the whole file staged.
-    Staged(Result<(), String>),
-    /// The index held all of the file's change, so it unstaged.
-    Unstaged(Result<(), String>),
+/// Which way a stage toggle moved the index, holding the result `W` of its
+/// write.
+///
+/// A toggle stages while it finds unstaged work, and unstages once the index
+/// holds every change. The file toggle and the repository toggle share it.
+enum IndexToggle<W> {
+    /// Unstaged work was left, so the toggle staged.
+    Staged(W),
+    /// The index held every change, so the toggle unstaged.
+    Unstaged(W),
 }
 
 /// Open the repository's COMMIT_EDITMSG in a new split over git's message
@@ -209,10 +213,10 @@ pub(super) fn toggle_stage_file(stoat: &mut Stoat) -> UpdateEffect {
         Some(Box::new(move || {
             let toggled = toggle_file(&*repo, &workdir, &path);
             Box::new(move |stoat: &mut Stoat| match toggled {
-                Some(FileToggle::Staged(written)) => {
+                Some(IndexToggle::Staged(written)) => {
                     land_file_write(stoat, &path, "staged", "stage failed", written)
                 },
-                Some(FileToggle::Unstaged(written)) => {
+                Some(IndexToggle::Unstaged(written)) => {
                     land_file_write(stoat, &path, "unstaged", "unstage failed", written)
                 },
                 None => emit_review_error_badge(stoat, "no changes in this file", None),
@@ -228,7 +232,11 @@ pub(super) fn toggle_stage_file(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// Unstaged work is an unstaged hunk, an unstaged change with no hunk, or a
 /// conflict. The tallies name files relative to `workdir`.
-fn toggle_file(repo: &dyn GitRepo, workdir: &Path, path: &Path) -> Option<FileToggle> {
+fn toggle_file(
+    repo: &dyn GitRepo,
+    workdir: &Path,
+    path: &Path,
+) -> Option<IndexToggle<Result<(), String>>> {
     let rel = path.strip_prefix(workdir).unwrap_or(path);
     let tallies = repo.hunk_tallies();
     // The hunk counts leave out an empty untracked file, which `changes` keeps.
@@ -247,7 +255,7 @@ fn toggle_file(repo: &dyn GitRepo, workdir: &Path, path: &Path) -> Option<FileTo
         let written = repo
             .mark_resolved(path)
             .map_err(|GitApplyError::Backend { reason, .. }| reason);
-        return Some(FileToggle::Staged(written));
+        return Some(IndexToggle::Staged(written));
     }
 
     let staged = repo
@@ -258,8 +266,37 @@ fn toggle_file(repo: &dyn GitRepo, workdir: &Path, path: &Path) -> Option<FileTo
         let written = repo
             .unstage_path(path)
             .map_err(|GitApplyError::Backend { reason, .. }| reason);
-        FileToggle::Unstaged(written)
+        IndexToggle::Unstaged(written)
     })
+}
+
+/// Stage every tracked change as `git add -u` does, or unstage every staged
+/// file as `git reset` does once nothing tracked is left unstaged.
+///
+/// This is the file toggle's rule across the repository. Untracked files stay
+/// as they are either way. The toggle waits its turn in the git queue, and a
+/// review walk or a rebase refuses it there.
+pub(super) fn toggle_stage_all(stoat: &mut Stoat) -> UpdateEffect {
+    let job = GitJob::new("toggle repo stage", None, |stoat: &mut Stoat| {
+        let (repo, _) = commit_repo(stoat)?;
+        Some(Box::new(move || {
+            let toggled = match repo.stage_tracked() {
+                Ok(0) => IndexToggle::Unstaged(unstage_all(&*repo)),
+                staged => IndexToggle::Staged(
+                    staged.map_err(|GitApplyError::Backend { reason, .. }| reason),
+                ),
+            };
+            Box::new(move |stoat: &mut Stoat| match toggled {
+                IndexToggle::Staged(staged) => land_stage(stoat, staged),
+                IndexToggle::Unstaged(Ok(0)) => {
+                    emit_review_error_badge(stoat, "nothing to stage or unstage", None)
+                },
+                IndexToggle::Unstaged(unstaged) => land_unstage(stoat, unstaged),
+            }) as GitLanding
+        }) as GitWork)
+    });
+    git_jobs::enqueue(stoat, job);
+    UpdateEffect::Redraw
 }
 
 /// Name how many files a landed stage moved into the index, and rediff every

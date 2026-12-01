@@ -301,6 +301,19 @@ define_action!(
 );
 
 define_action!(
+    ToggleStageAllDef,
+    ToggleStageAll,
+    "ToggleStageAll",
+    ActionKind::ToggleStageAll,
+    "toggle staging of every tracked change",
+    "Stage every tracked change, as `git add -u` does, when any is left \
+     unstaged. A repository with none left unstages every staged file \
+     instead, as `git reset` does. Untracked files stay as they are, and a \
+     tree with nothing to stage or unstage sets a status message.",
+    ActionPriority::Common
+);
+
+define_action!(
     JumpToMoveSourceDef,
     JumpToMoveSource,
     "JumpToMoveSource",

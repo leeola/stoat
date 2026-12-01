@@ -495,6 +495,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::ToggleStageHunk => review::stage_hunk(stoat),
         ActionKind::ToggleStageLine => review::stage_line(stoat),
         ActionKind::ToggleStageFile => git_commit::toggle_stage_file(stoat),
+        ActionKind::ToggleStageAll => git_commit::toggle_stage_all(stoat),
         ActionKind::AddSelectionBelow => movement::add_selection_below(stoat),
         ActionKind::AddSelectionAbove => movement::add_selection_above(stoat),
         ActionKind::SplitSelectionOnNewline => {

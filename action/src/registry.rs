@@ -139,7 +139,8 @@ use crate::{
             DiffBaseToggle, DiffBold, DiffFiles, DiffForward, DiffPair, DiffSyntax, DiffUnderline,
             GitDiff, GitDiffCached, GitReview, JumpToMoveSource, JumpToMoveTarget,
             JumpToNextMoveSource, JumpToPrevMoveSource, QueryMoveRelationships, Review, ReviewDone,
-            ReviewNextCommit, ReviewPrevCommit, ToggleStageFile, ToggleStageHunk, ToggleStageLine,
+            ReviewNextCommit, ReviewPrevCommit, ToggleStageAll, ToggleStageFile, ToggleStageHunk,
+            ToggleStageLine,
         },
         run::{
             OpenRun, Run, RunAgain, RunBlockToPane, RunHistoryNext, RunHistoryPrev, RunInterrupt,
@@ -460,6 +461,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ToggleStageHunk::DEF, |_| Ok(Box::new(ToggleStageHunk)));
     add(ToggleStageLine::DEF, |_| Ok(Box::new(ToggleStageLine)));
     add(ToggleStageFile::DEF, |_| Ok(Box::new(ToggleStageFile)));
+    add(ToggleStageAll::DEF, |_| Ok(Box::new(ToggleStageAll)));
     add(JumpToMoveSource::DEF, |_| Ok(Box::new(JumpToMoveSource)));
     add(JumpToMoveTarget::DEF, |_| Ok(Box::new(JumpToMoveTarget)));
     add(JumpToNextMoveSource::DEF, |_| {
@@ -2403,6 +2405,7 @@ mod tests {
         // + 1 ToggleStageHunk.
         // + 1 ToggleStageLine.
         // + 1 ToggleStageFile.
+        // + 1 ToggleStageAll.
         // + 1 OpenConfig.
         // + 1 ToggleMinimap.
         // + 1 ToggleWrap.
@@ -2522,7 +2525,7 @@ mod tests {
         // + 1 PaletteRefresh.
         // + 1 RunToggleView.
         // + 2 RunAgain/RunBlockToPane.
-        assert_eq!(all().count(), 538);
+        assert_eq!(all().count(), 539);
     }
 
     #[test]

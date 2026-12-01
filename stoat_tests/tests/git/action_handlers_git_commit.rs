@@ -11,7 +11,7 @@ use stoat::{
     rebase::{ActiveRebase, RebaseState},
     test_harness::TestHarness,
 };
-use stoat_action::ToggleStageFile;
+use stoat_action::{ToggleStageAll, ToggleStageFile};
 
 /// Where the fake repository at `/repo` keeps its commit message.
 const MESSAGE: &str = "/repo/.git/COMMIT_EDITMSG";
@@ -437,6 +437,58 @@ fn the_file_toggle_with_no_file_badges() {
     let mut h = harness(&[]);
     press_file_toggle(&mut h);
     assert_eq!(review_badge(&h), Some("no file to stage".to_string()));
+}
+
+/// Press the repository toggle and let its git job land.
+fn press_repo_toggle(h: &mut TestHarness) {
+    action_handlers::dispatch(&mut h.stoat, &ToggleStageAll);
+    h.settle();
+}
+
+/// The repository toggle stages every tracked change and leaves the untracked
+/// file out. A second press finds nothing tracked left unstaged and takes every
+/// staged change back out of the index.
+#[test]
+fn the_repo_toggle_stages_tracked_changes_then_unstages_them() {
+    let mut h = harness(&[]);
+    h.fake_git()
+        .add_repo("/repo")
+        .unstaged_file("c.rs", "edit")
+        .staged_file("a.rs", "edit")
+        .untracked("d.rs");
+    let presses = [(); 2].map(|()| {
+        press_repo_toggle(&mut h);
+        (sorted_flags(&h), h.stoat.pending_message.clone())
+    });
+    assert_eq!(
+        presses,
+        [
+            (
+                flagged(&[("a.rs", true), ("c.rs", true), ("d.rs", false)]),
+                Some("staged 1 file".to_string()),
+            ),
+            (
+                flagged(&[("a.rs", false), ("c.rs", false), ("d.rs", false)]),
+                Some("unstaged 2 files".to_string()),
+            ),
+        ],
+    );
+}
+
+/// A tree with nothing tracked to stage or unstage badges, and its untracked
+/// file stays out of the index.
+#[test]
+fn the_repo_toggle_on_a_clean_tree_badges() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").untracked("d.rs");
+    press_repo_toggle(&mut h);
+    assert_eq!(
+        (sorted_flags(&h), review_badge(&h)),
+        (
+            flagged(&[("d.rs", false)]),
+            Some("nothing to stage or unstage".to_string())
+        ),
+    );
 }
 
 /// A stage the repository refuses badges the failure and leaves the change

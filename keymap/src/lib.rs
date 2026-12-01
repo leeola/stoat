@@ -4394,6 +4394,7 @@ mod tests {
             ('n', "GotoNextChange"),
             ('s', "ToggleStageHunk"),
             ('w', "ToggleStageFile"),
+            ('W', "ToggleStageAll"),
             ('r', "ForceReloadAll"),
             ('b', "DiffBaseToggle"),
         ] {

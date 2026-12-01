@@ -124,6 +124,7 @@ action_kinds! {
     ToggleStageHunk,
     ToggleStageLine,
     ToggleStageFile,
+    ToggleStageAll,
     AddSelectionBelow,
     AddSelectionAbove,
     MoveLeft,

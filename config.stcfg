@@ -2124,7 +2124,8 @@ on key {
     # `w` toggles the whole focused file in and out of the index. A file with
     # anything left unstaged stages as the working tree holds it, so an
     # untracked file joins the index, and a file with nothing left unstaged
-    # unstages.
+    # unstages. `W` does the same for every tracked file of the repository,
+    # and leaves untracked files as they are.
     #
     # `r` re-reads the open buffers, so an external tool's edits reach the diff
     # without leaving the chord. It spells the same verb `space r` does.
@@ -2195,6 +2196,7 @@ on key {
             t -> [SetMode(normal), GitStatus()];
             a -> [ToggleBlame(), SetMode(normal)];
             w -> [ToggleStageFile(), SetMode(normal)];
+            W -> [ToggleStageAll(), SetMode(normal)];
         }
 
         git && changes {
