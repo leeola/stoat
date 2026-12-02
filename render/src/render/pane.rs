@@ -242,12 +242,9 @@ pub(crate) fn render_pane(
                     && let Some(text_area) = editor.text_rect
                     && commit_message::is_message(buffers, editor.buffer_id)
                 {
-                    commit_message::render_rulers(
-                        text_area,
-                        frame.pane_dim(is_focused),
-                        theme,
-                        scene,
-                    );
+                    let dim = frame.pane_dim(is_focused);
+                    commit_message::render_rulers(text_area, dim, theme, scene);
+                    commit_message::render_subject_count(editor, text_area, dim, theme, buf, scene);
                 }
 
                 if let (Some(strip), Some(chrome)) = (editor.minimap_rect, frame.minimap_chrome)
