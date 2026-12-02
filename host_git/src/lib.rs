@@ -679,6 +679,17 @@ pub trait GitRepo: Send + Sync {
     /// `None` in each case where [`Self::upstream_divergence`] is `None`.
     fn upstream_name(&self) -> Option<String>;
 
+    /// When HEAD's branch was last pushed to its upstream, in unix epoch
+    /// seconds.
+    ///
+    /// The answer is the time of the newest entry of the upstream ref's reflog
+    /// whose message starts with `update by push`. A fetch or a pull moves the
+    /// upstream and writes no such entry, so neither counts as a push.
+    ///
+    /// `None` in each case where [`Self::upstream_name`] is `None`, and for an
+    /// upstream this repository never pushed to.
+    fn last_push_time(&self) -> Option<i64>;
+
     /// How far `from` and `to` have moved apart, as the commits `from` holds
     /// that `to` lacks and the commits `to` holds that `from` lacks.
     ///

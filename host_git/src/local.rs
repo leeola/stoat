@@ -67,6 +67,10 @@ const UNSTAGED: Status = Status::WT_NEW
 /// pushing the rest of the message out of view.
 const QUOTED_LINE_MAX: usize = 80;
 
+/// The start of the message git gives the reflog entry a push writes to a
+/// remote-tracking ref.
+const PUSH_REFLOG_PREFIX: &[u8] = b"update by push";
+
 impl GitRepo for LocalGitRepo {
     fn workdir(&self) -> Option<PathBuf> {
         let repo = self.repo.lock().expect("git repo lock");
@@ -933,6 +937,27 @@ impl GitRepo for LocalGitRepo {
             .ok()?;
         let upstream = branch.upstream().ok()?;
         upstream.name().ok().flatten().map(str::to_string)
+    }
+
+    fn last_push_time(&self) -> Option<i64> {
+        let repo = self.repo.lock().expect("git repo lock");
+        let head = repo.head().ok()?;
+        if !head.is_branch() {
+            return None;
+        }
+        let upstream = repo.branch_upstream_name(head.name().ok()?).ok()?;
+        let reflog = repo.reflog(upstream.as_str().ok()?).ok()?;
+
+        // libgit2 lists a reflog newest first, so the first push entry is the
+        // latest push.
+        reflog
+            .iter()
+            .find(|entry| {
+                entry
+                    .message_bytes()
+                    .is_some_and(|message| message.starts_with(PUSH_REFLOG_PREFIX))
+            })
+            .map(|entry| entry.committer().when().seconds())
     }
 
     fn divergence(&self, from: &str, to: &str) -> Option<(usize, usize)> {
@@ -2270,7 +2295,7 @@ mod tests {
     };
     use git2::{
         build::CheckoutBuilder, Commit, Oid, Repository, RepositoryInitOptions, RepositoryState,
-        Signature,
+        Signature, Time,
     };
     use std::{
         collections::BTreeMap,
@@ -3083,6 +3108,45 @@ mod tests {
         assert_eq!(
             (untracked, tracked, discover(&dir).upstream_name()),
             (None, Some("origin/main".to_string()), None),
+        );
+    }
+
+    /// The last push is the newest push entry of the upstream's reflog. A
+    /// later fetch entry is no push, and a branch with no upstream, an
+    /// upstream never pushed to, and a detached HEAD have no last push.
+    #[test]
+    fn last_push_time_reads_the_newest_push_entry_of_the_upstream_reflog() {
+        let (dir, repo, shas) = seeded_repo();
+        let no_upstream = discover(&dir).last_push_time();
+        track_forked_upstream(&repo, &shas);
+        let never_pushed = discover(&dir).last_push_time();
+
+        let tip = repo.refname_to_id("refs/remotes/origin/main").unwrap();
+        let at = |seconds| Signature::new("test", "t@t", &Time::new(seconds, 0)).unwrap();
+        let mut reflog = repo.reflog("refs/remotes/origin/main").unwrap();
+        reflog
+            .append(tip, &at(1_700_000_000), Some("update by push"))
+            .unwrap();
+        reflog
+            .append(tip, &at(1_700_000_500), Some("update by push"))
+            .unwrap();
+        reflog
+            .append(tip, &at(1_700_000_900), Some("fetch origin: fast-forward"))
+            .unwrap();
+        reflog.write().unwrap();
+        let pushed = discover(&dir).last_push_time();
+
+        repo.set_head_detached(Oid::from_str(&shas[2]).unwrap())
+            .unwrap();
+
+        assert_eq!(
+            (
+                no_upstream,
+                never_pushed,
+                pushed,
+                discover(&dir).last_push_time()
+            ),
+            (None, None, Some(1_700_000_500), None),
         );
     }
 

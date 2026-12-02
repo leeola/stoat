@@ -828,6 +828,14 @@ impl<'a> FakeRepoBuilder<'a> {
         self
     }
 
+    /// Record that HEAD's branch was last pushed at `time`, in unix epoch
+    /// seconds, as [`GitRepo::last_push_time`] reports it once
+    /// [`Self::upstream`] seeds an upstream.
+    pub fn last_push(&mut self, time: i64) -> &mut Self {
+        self.mutate_repo(|state| state.last_push = Some(time));
+        self
+    }
+
     /// Program the repo to return `Err(GitApplyError::Backend(message))`
     /// for every subsequent call to [`GitRepo::apply_to_index`] until
     /// [`Self::clear_apply_failure`] is called. The failing calls still
@@ -1083,6 +1091,9 @@ struct FakeRepoState {
     /// by [`FakeRepoBuilder::upstream`]. `None` models a branch with no
     /// upstream.
     upstream: Option<(String, usize, usize)>,
+    /// The push time [`GitRepo::last_push_time`] reports while an upstream is
+    /// seeded, set by [`FakeRepoBuilder::last_push`].
+    last_push: Option<i64>,
     /// When set, rewrite/rebase calls that touch this sha return a
     /// conflict error without mutating state. Used by error-path tests.
     conflict_at: Option<String>,
@@ -1973,6 +1984,11 @@ impl GitRepo for FakeGitRepo {
     fn upstream_name(&self) -> Option<String> {
         let state = self.state.lock().expect("FakeGitRepo lock poisoned");
         state.upstream.as_ref().map(|(name, ..)| name.clone())
+    }
+
+    fn last_push_time(&self) -> Option<i64> {
+        let state = self.state.lock().expect("FakeGitRepo lock poisoned");
+        state.upstream.as_ref().and(state.last_push)
     }
 
     /// The seeded upstream answers against `HEAD` with its seeded counts,
@@ -3775,6 +3791,29 @@ mod tests {
                 ),
                 (None, None, None, None),
             ),
+        );
+    }
+
+    /// A repo reports the push time its builder seeds while an upstream is
+    /// seeded, and none for an upstream with no push or a push with no
+    /// upstream.
+    #[test]
+    fn last_push_time_reports_the_seeded_time_under_an_upstream() {
+        let host = FakeGit::new();
+        host.add_repo(workdir())
+            .upstream("origin/main", 2, 1)
+            .last_push(1_700_000_000);
+        host.add_repo("/bare").upstream("origin/main", 0, 0);
+        host.add_repo("/alone").last_push(1_700_000_000);
+        let read = |path: &Path| host.discover(path).unwrap().last_push_time();
+
+        assert_eq!(
+            (
+                read(&workdir()),
+                read(Path::new("/bare")),
+                read(Path::new("/alone"))
+            ),
+            (Some(1_700_000_000), None, None),
         );
     }
 
