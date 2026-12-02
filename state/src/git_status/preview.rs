@@ -44,12 +44,16 @@ pub enum PatchSide {
 
 impl PatchSide {
     /// The side's word in the caption over the patch, such as `HEAD` or
-    /// `working tree`.
+    /// `tree`.
+    ///
+    /// The working tree reads `tree`, so an unstaged row's sides, `index` and
+    /// `tree`, take no more cells than a staged row's `HEAD` and `index`. The
+    /// narrowest patch then keeps room in its caption for the file's name.
     pub fn label(self) -> &'static str {
         match self {
             Self::Head => "HEAD",
             Self::Index => "index",
-            Self::WorkingTree => "working tree",
+            Self::WorkingTree => "tree",
             Self::Empty => "empty",
             Self::Ours => "ours",
             Self::Theirs => "theirs",

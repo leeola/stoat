@@ -145,7 +145,9 @@ fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
 
 /// The caption over the patch shows the selected row's path and the two
 /// sides its patch compares. A path too long for the room the sides leave
-/// keeps its tail behind an ellipsis.
+/// keeps its tail behind an ellipsis. An unstaged row's sides, `index` and
+/// `tree`, take no more room than a staged row's, so the narrowest patch
+/// keeps the same tail of the path.
 #[test]
 fn the_caption_shows_the_file_and_its_two_sides() {
     let caption_words = |model: GitStatusModel, area: Rect| {
@@ -169,15 +171,19 @@ fn the_caption_shows_the_file_and_its_two_sides() {
     };
     let mut deep = model(1);
     deep.sections[0].rows[0].path = PathBuf::from("/repo/stoat/src/theme.rs");
+    let mut unstaged = deep.clone();
+    unstaged.sections[0].kind = SectionKind::Unstaged;
 
     assert_eq!(
         [
             caption_words(model(1), Rect::new(0, 0, 160, 50)),
             caption_words(deep, Rect::new(0, 0, 80, 50)),
+            caption_words(unstaged, Rect::new(0, 0, 80, 50)),
         ],
         [
             ["0.rs", "HEAD", "\u{2192}", "index"],
             ["\u{2026}theme.rs", "HEAD", "\u{2192}", "index"],
+            ["\u{2026}theme.rs", "index", "\u{2192}", "tree"],
         ],
     );
 }
