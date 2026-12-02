@@ -893,7 +893,7 @@ pub(crate) fn render_patch_preview(
                 area.y,
                 "no changes",
                 theme.get(scope::UI_TEXT_MUTED),
-                area.width,
+                area.x + area.width,
             );
         },
         Preview::Unbuilt => {

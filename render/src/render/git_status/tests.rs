@@ -157,30 +157,10 @@ fn a_window_under_eighty_columns_keeps_the_compact_box() {
 /// selection left reads as loading.
 #[test]
 fn the_patch_pane_reads_its_build_then_its_diff() {
-    let theme = bare_theme();
     let area = Rect::new(0, 0, 160, 50);
     let mut panel = GitStatusPanel::default();
     panel.land(model(2));
-    let first_row = |panel: &mut GitStatusPanel| {
-        let mut buf = Buffer::empty(area);
-        let mut scene = ApcScene::new();
-        scene.set_live(false);
-        render_git_status(
-            panel,
-            &theme,
-            area,
-            PreviewDials::shipped(),
-            &mut buf,
-            &mut scene,
-        );
-        let preview = git_status_layout(area, panel.model.as_ref())
-            .and_then(|layout| layout.preview)
-            .expect("the largest box holds the patch");
-        let text: String = (preview.left()..preview.right())
-            .map(|x| buf[(x, preview.y)].symbol())
-            .collect();
-        text.trim().to_string()
-    };
+    let first_row = |panel: &mut GitStatusPanel| first_patch_row(panel, area);
 
     let loading = first_row(&mut panel);
     panel.show_patch(None);
@@ -197,6 +177,45 @@ fn the_patch_pane_reads_its_build_then_its_diff() {
             "loading diff...",
         ],
     );
+}
+
+/// Both placeholders show in the 24 column pane of an 80 column window,
+/// which starts past its own width.
+#[test]
+fn both_placeholders_show_in_the_narrowest_pane() {
+    let area = Rect::new(0, 0, 80, 50);
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let loading = first_patch_row(&mut panel, area);
+    panel.show_patch(None);
+
+    assert_eq!(
+        [loading, first_patch_row(&mut panel, area)],
+        ["loading diff...", "no changes"],
+    );
+}
+
+/// The first row of the patch pane that `panel` paints over `area` in a dead
+/// scene, trimmed.
+fn first_patch_row(panel: &mut GitStatusPanel, area: Rect) -> String {
+    let mut buf = Buffer::empty(area);
+    let mut scene = ApcScene::new();
+    scene.set_live(false);
+    render_git_status(
+        panel,
+        &bare_theme(),
+        area,
+        PreviewDials::shipped(),
+        &mut buf,
+        &mut scene,
+    );
+    let preview = git_status_layout(area, panel.model.as_ref())
+        .and_then(|layout| layout.preview)
+        .expect("the largest box holds the patch");
+    let text: String = (preview.left()..preview.right())
+        .map(|x| buf[(x, preview.y)].symbol())
+        .collect();
+    text.trim().to_string()
 }
 
 /// The modal opens with one blank list row before the first read lands, and a
