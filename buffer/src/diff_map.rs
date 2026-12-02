@@ -95,6 +95,13 @@ pub enum ProseChange {
     /// The span covers the changed chars inside a string, a comment, or a line
     /// run that kept some of its letters or digits.
     Part,
+    /// The span covers a whole one-line string or comment whose value changed
+    /// while every char it still holds is unchanged, since the edit only
+    /// removed text from it.
+    ///
+    /// Its side holds no changed char, so nothing marks the chars inside it.
+    /// The span stands so the literal reads as the token whose value changed.
+    Kept,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2476,7 +2483,8 @@ pub fn merge_structural_detail(
     base_text: &str,
     buffer_text: &str,
 ) {
-    use stoat_language::structural_diff::{ChangeKind as LangChangeKind, Side};
+    use std::collections::HashMap;
+    use stoat_language::structural_diff::{ChangeKind as LangChangeKind, DiffChange, Side};
 
     let buffer_starts = line_starts(buffer_text);
     let base_starts = line_starts(base_text);
@@ -2487,6 +2495,33 @@ pub fn merge_structural_detail(
         .map(|change| match change.side {
             Side::Rhs => prose_change(change, buffer_text),
             Side::Lhs => prose_change(change, base_text),
+        })
+        .collect();
+    // A working-side literal that only lost text refines to no char at all,
+    // while its base side marks what went. The base side's marks tell it from
+    // a pair that differs only in its line terminators, where both sides
+    // refine to nothing.
+    let lhs_by_pair: HashMap<u32, usize> = tree_changes
+        .iter()
+        .enumerate()
+        .filter(|(_, change)| change.side == Side::Lhs)
+        .filter_map(|(i, change)| Some((change.pair_id?, i)))
+        .collect();
+    let refined_empty = |change: &DiffChange| change.refined_spans.as_ref().map(Vec::is_empty);
+    let kept: Vec<bool> = tree_changes
+        .iter()
+        .map(|change| {
+            change.side == Side::Rhs
+                && change.prose
+                && change.kind == LangChangeKind::Replaced
+                && refined_empty(change) == Some(true)
+                && buffer_text
+                    .get(change.byte_range.clone())
+                    .is_some_and(|text| !text.contains('\n'))
+                && change
+                    .pair_id
+                    .and_then(|pair| lhs_by_pair.get(&pair))
+                    .is_some_and(|&lhs| refined_empty(&tree_changes[lhs]) == Some(false))
         })
         .collect();
     // On one side the tree changes are disjoint atom runs sorted by start, so
@@ -2571,6 +2606,17 @@ pub fn merge_structural_detail(
             // zero-width buffer anchor, so the other side overlaps nothing.
             if moved {
                 moved_ranges.extend(overlapping.clone().cloned());
+            }
+            // The kept literal refines to no range, so it stands as one span
+            // where its own ranges would, and the spans stay start-sorted.
+            if kept[i] && refining && overlaps(&change.byte_range, bounds) {
+                out.push(ChangeSpan {
+                    byte_range: change.byte_range.clone(),
+                    kind: ChangeKind::Replaced,
+                    move_metadata: None,
+                    prose: ProseChange::Kept,
+                });
+                continue;
             }
             out.extend(overlapping.map(|range| ChangeSpan {
                 byte_range: range.clone(),
@@ -4539,6 +4585,95 @@ mod tests {
                 (vec![ProseChange::Whole], vec![ProseChange::Whole]),
             ),
             "the string keeps words around its edit, the comment keeps only its marker"
+        );
+    }
+
+    /// A one-line literal that only lost text refines to no char on the working
+    /// side, so the tree pass gives it one `Kept` span over the whole literal,
+    /// beside the base side's mark of what went. A pair whose sides both refine
+    /// to nothing, as one that differs only in its line terminators, takes no
+    /// span. Neither does a comment over two lines that only lost a word, so a
+    /// block comment does not stand bright whole. A literal whose own chars
+    /// changed keeps the part spans that mark them.
+    #[test]
+    fn a_literal_that_only_lost_text_takes_one_kept_span() {
+        let (base, buffer) = ("let s = \"foo bar\";\n", "let s = \"foo\";\n");
+        let (block_base, block_buffer) = ("/* foo\nbar baz */\n", "/* foo\nbar */\n");
+        let edited = "let s = \"foo baz\";\n";
+        let at = |text: &str, needle: &str| {
+            let start = text.find(needle).expect("needle in text");
+            start..start + needle.len()
+        };
+        let pair = |side: Side, text: &str, literal: &str, refined: &[&str]| DiffChange {
+            side,
+            byte_range: at(text, literal),
+            kind: LangChangeKind::Replaced,
+            move_metadata: None,
+            pair_id: Some(0),
+            deletion_rhs_anchor: None,
+            refined_spans: Some(refined.iter().map(|changed| at(text, changed)).collect()),
+            prose: true,
+        };
+        let detail = |base: &str, buffer: &str, literals: [&str; 2], refined: [&[&str]; 2]| {
+            let tree = vec![
+                pair(Side::Lhs, base, literals[0], refined[0]),
+                pair(Side::Rhs, buffer, literals[1], refined[1]),
+            ];
+            let mut hunks = super::changes_to_hunks(
+                &stoat_language::structural_diff::diff(base, buffer).changes,
+                base,
+                buffer,
+            );
+            super::merge_structural_detail(&mut hunks, &tree, &[], base, buffer);
+            hunks[0].token_detail.as_deref().cloned()
+        };
+        let span = |byte_range, prose| ChangeSpan {
+            byte_range,
+            kind: ChangeKind::Replaced,
+            move_metadata: None,
+            prose,
+        };
+        let literals = ["\"foo bar\"", "\"foo\""];
+
+        assert_eq!(
+            [
+                detail(base, buffer, literals, [&[" bar"], &[]]),
+                detail(base, buffer, literals, [&[], &[]]),
+                detail(
+                    block_base,
+                    block_buffer,
+                    ["/* foo\nbar baz */", "/* foo\nbar */"],
+                    [&[" baz"], &[]]
+                ),
+                detail(
+                    base,
+                    edited,
+                    ["\"foo bar\"", "\"foo baz\""],
+                    [&["r"], &["z"]]
+                ),
+            ],
+            [
+                Some(TokenDetail {
+                    buffer_spans: vec![span(at(buffer, "\"foo\""), ProseChange::Kept)],
+                    base_spans: vec![span(at(base, " bar"), ProseChange::Part)],
+                    tree: true,
+                }),
+                Some(TokenDetail {
+                    buffer_spans: Vec::new(),
+                    base_spans: Vec::new(),
+                    tree: true,
+                }),
+                Some(TokenDetail {
+                    buffer_spans: Vec::new(),
+                    base_spans: vec![span(at(block_base, " baz"), ProseChange::Part)],
+                    tree: true,
+                }),
+                Some(TokenDetail {
+                    buffer_spans: vec![span(at(edited, "z"), ProseChange::Part)],
+                    base_spans: vec![span(at(base, "r"), ProseChange::Part)],
+                    tree: true,
+                }),
+            ],
         );
     }
 

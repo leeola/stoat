@@ -1362,6 +1362,17 @@ fn syntax_dial_harness(syntax_off: bool) -> stoat::test_harness::TestHarness {
 /// Each glyph of the right column's row that holds `needle`, with its
 /// foreground, skipping the cells that hold no glyph.
 fn right_row_glyphs(h: &stoat::test_harness::TestHarness, needle: &str) -> Vec<(String, Color)> {
+    right_row_cells(h, needle)
+        .into_iter()
+        .map(|(glyph, fg, _)| (glyph, fg))
+        .collect()
+}
+
+/// [`right_row_glyphs`] with each glyph's modifiers.
+fn right_row_cells(
+    h: &stoat::test_harness::TestHarness,
+    needle: &str,
+) -> Vec<(String, Color, Modifier)> {
     let buf = h.rendered_buffer();
     let cols = harness_columns(h);
     let row = (0..buf.area.height)
@@ -1370,7 +1381,7 @@ fn right_row_glyphs(h: &stoat::test_harness::TestHarness, needle: &str) -> Vec<(
     right_text(&cols)
         .map(|x| &buf[(x, row)])
         .filter(|cell| cell.symbol() != " ")
-        .map(|cell| (cell.symbol().to_string(), cell.fg))
+        .map(|cell| (cell.symbol().to_string(), cell.fg, cell.modifier))
         .collect()
 }
 
@@ -1406,21 +1417,29 @@ fn syntax_off_recedes_a_working_row_that_only_lost_text() {
 
 /// With syntax colors off, a changed row's unchanged text recedes to the
 /// context's color, and what changed on its side stays bright. The added
-/// argument keeps the added color.
+/// argument keeps the added color. The literal that only lost a word stays
+/// bright as the token whose value changed, and takes no bold, since none of
+/// its chars changed.
 #[test]
 fn syntax_off_keeps_only_the_changed_value_bright() {
     let h = syntax_dial_harness(true);
     let literal = right_row_glyphs(&h, "let s = \"foo\";");
     let call = right_row_glyphs(&h, "call(a, c, d);");
     let added = h.stoat.theme.get(s::DIFF_ADDED).fg;
+    let context = context_fg(&h);
+    let value = right_row_cells(&h, "let s = \"foo\";")
+        .into_iter()
+        .find(|(glyph, ..)| glyph == "f")
+        .map(|(_, fg, modifier)| (Some(fg) != context, modifier.contains(Modifier::BOLD)));
     assert_eq!(
         (
             glyph_fg(&literal, "l", 0),
             glyph_fg(&call, "c", 0),
             glyph_fg(&call, "d", 0),
+            value,
         ),
-        (context_fg(&h), context_fg(&h), added),
-        "the unchanged `let` and `call` recede, and the added argument takes the added color"
+        (context, context, added, Some((true, false))),
+        "the unchanged `let` and `call` recede, the added argument takes the added color, and the literal's value stays bright without bold"
     );
 }
 

@@ -2181,6 +2181,11 @@ pub(crate) fn resolve_blend_bg(theme: &stoat_state::theme::Theme) -> Option<[u8;
 /// the span, which is the only mark left to it. With `underline` set, every
 /// theme underlines the span.
 ///
+/// A [`ProseChange::Kept`] span comes back as `style` on every theme and under
+/// either dial. No char of it changed, so neither mark would point at one. It
+/// stays at full strength while the row's gaps recede, which is what shows the
+/// literal as the token whose value changed.
+///
 /// The caller lifts the result per [`brighten_style`] where softening is on, so
 /// a color this leaves too near the background still reads against it.
 fn mark_span(
@@ -2191,6 +2196,9 @@ fn mark_span(
     underline: bool,
     rgb: bool,
 ) -> Style {
+    if prose == ProseChange::Kept {
+        return style;
+    }
     let replaced = matches!(kind, ChangeKind::Replaced);
     let style = match !rgb || underline || (replaced && prose == ProseChange::Part) {
         true => style.add_modifier(Modifier::UNDERLINED),
