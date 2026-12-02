@@ -14,9 +14,9 @@ use stoat_action::ActionKind;
 use stoat_scheduler::Executor;
 
 /// Closes the focused pane and disposes its backing view state. Returns
-/// `false` when the pane tree refused to close (only one split pane
-/// remains); in that case no state is touched so callers can choose to
-/// exit the application instead.
+/// `false` when the pane tree refused to close, which it does only for the
+/// last split pane, so a float always closes. On a refusal no state is
+/// touched, so callers can choose to exit the application instead.
 pub(super) fn close_focused_pane(stoat: &mut Stoat) -> bool {
     let focused = stoat.active_workspace().panes.focus();
     close_pane_by_id(stoat, focused)
@@ -24,11 +24,15 @@ pub(super) fn close_focused_pane(stoat: &mut Stoat) -> bool {
 
 /// Detaches the focused editor pane into its own stoatty aux window.
 ///
-/// A no-op with a status message when stoat is not running under stoatty or the
-/// focused pane is not an editor, and silently when the tree refuses (the last
-/// split pane). On success the pane keeps its size as window-relative
-/// coordinates, focus stays on it, and the next aux-window id is consumed.
+/// A no-op with a status message when the focused pane floats, when stoat is
+/// not running under stoatty, or when the focused pane is not an editor, and
+/// silently when the tree refuses (the last split pane). On success the pane
+/// keeps its size as window-relative coordinates, focus stays on it, and the
+/// next aux-window id is consumed.
 pub(super) fn detach_focused_pane(stoat: &mut Stoat) {
+    if refuses_on_float(stoat, "detach") {
+        return;
+    }
     if !stoat.window_ipc_connected {
         stoat.set_status("detach needs stoatty");
         return;
@@ -63,7 +67,13 @@ pub(super) fn reattach_focused_pane(stoat: &mut Stoat) {
 /// invalidate the iteration; remaining ids stay keyed to their still-present
 /// panes. Focus never moves because [`crate::pane::PaneTree::close`] only
 /// reassigns focus when the closed pane *is* the focused one.
+///
+/// A focused float refuses with a status, since every split pane is another
+/// pane to it and the layout would lose all but one.
 pub(super) fn close_other_panes(stoat: &mut Stoat) {
+    if refuses_on_float(stoat, "close others") {
+        return;
+    }
     let ws = stoat.active_workspace();
     let focused = ws.panes.focus();
     let others: Vec<PaneId> = ws
@@ -82,8 +92,12 @@ pub(super) fn close_other_panes(stoat: &mut Stoat) {
 /// status line.
 ///
 /// Unwidens when the focused pane is already widened. Otherwise widens it, or
-/// reports that its neighbors' edges do not align to permit a clean cover.
+/// reports that its neighbors' edges do not align to permit a clean cover. A
+/// focused float holds no place in the layout to widen, and refuses.
 pub(super) fn toggle_pane_widen(stoat: &mut Stoat) {
+    if refuses_on_float(stoat, "widen") {
+        return;
+    }
     let status = {
         let panes = &mut stoat.active_workspace_mut().panes;
         let focused = panes.focus();
@@ -127,6 +141,22 @@ pub(super) fn is_layout_action(kind: ActionKind) -> bool {
             | ActionKind::OpenFileFinderHSplit
             | ActionKind::OpenFileFinderVSplit
     )
+}
+
+/// Whether the focus is on a floating pane, which a layout action `what`
+/// refuses, setting the status that says so when it does.
+///
+/// A float holds no place in the split layout, and the tree anchors a split
+/// on its first split pane when the focus has no leaf. So an action that
+/// acted anyway would change a pane the reader is not in.
+pub(super) fn refuses_on_float(stoat: &mut Stoat, what: &str) -> bool {
+    let ws = stoat.active_workspace();
+    let floats =
+        matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.is_floating(ws.panes.focus());
+    if floats {
+        stoat.set_status(format!("a floating pane does not {what}"));
+    }
+    floats
 }
 
 /// A screen that covers the whole tab through a widen of its pane.
@@ -233,8 +263,9 @@ fn close_diff_screen(stoat: &mut Stoat) {
 }
 
 /// Closes a specific pane by id and disposes its backing view state. Returns
-/// `false` when the pane tree refused to close (only one split pane
-/// remains); in that case no state is touched.
+/// `false` when the pane tree refused to close, which it does only for the
+/// last split pane, so a float always closes. On a refusal no state is
+/// touched.
 ///
 /// A shell or a Run pane that the pane covered ends with it, unless another
 /// view shows it. A commits list or a changes view the pane covered ends with
@@ -447,6 +478,9 @@ pub(crate) fn show_view_or_scratch(stoat: &mut Stoat, pane_id: PaneId, view: Opt
 }
 
 pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
+    if refuses_on_float(stoat, "split") {
+        return UpdateEffect::Redraw;
+    }
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let new_pane_id = ws.panes.split(axis);
@@ -507,6 +541,9 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
 }
 
 pub(super) fn split_pane_new(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
+    if refuses_on_float(stoat, "split") {
+        return UpdateEffect::Redraw;
+    }
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let new_pane_id = ws.panes.split(axis);
@@ -535,6 +572,11 @@ fn clear_split_source_mode(ws: &mut Workspace, editor_id: EditorId) {
 
 pub(super) fn focus_direction(stoat: &mut Stoat, direction: Direction) {
     let ws = stoat.active_workspace_mut();
+    // A float has no neighbor in the layout, and the dock arms below take a
+    // refused direction as the edge of the layout, so a float stays put.
+    if matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.is_floating(ws.panes.focus()) {
+        return;
+    }
     match (ws.focus, direction) {
         (FocusTarget::Dock(dock_id), Direction::Left)
             if ws
@@ -578,12 +620,15 @@ pub(super) fn focus_direction(stoat: &mut Stoat, direction: Direction) {
 /// Swap the focused pane's content with the split leaf in `direction`,
 /// following it there.
 ///
-/// Only a focused split pane can move. A dock focus reports instead. A widened
-/// layout is collapsed first so the neighbour search reads the real geometry
-/// rather than the collapsed neighbours a widen hides.
+/// Only a focused split pane can move. A dock focus or a float reports
+/// instead. A widened layout is collapsed first so the neighbour search reads
+/// the real geometry rather than the collapsed neighbours a widen hides.
 pub(super) fn move_pane_direction(stoat: &mut Stoat, direction: Direction) {
     if !matches!(stoat.active_workspace().focus, FocusTarget::SplitPane) {
         stoat.set_status("no pane to move");
+        return;
+    }
+    if refuses_on_float(stoat, "move") {
         return;
     }
 
@@ -596,10 +641,13 @@ pub(super) fn move_pane_direction(stoat: &mut Stoat, direction: Direction) {
 
 /// Swap the focused pane's content with the next (`forward`) or previous split
 /// leaf in traversal order, wrapping around and following it there. Reports
-/// when the workspace holds a single pane or the focus is a dock.
+/// when the workspace holds a single pane, or the focus is a dock or a float.
 pub(super) fn move_pane_rotate(stoat: &mut Stoat, forward: bool) {
     if !matches!(stoat.active_workspace().focus, FocusTarget::SplitPane) {
         stoat.set_status("no pane to move");
+        return;
+    }
+    if refuses_on_float(stoat, "move") {
         return;
     }
 

@@ -7,16 +7,18 @@ use stoat::{
     file_content::{read_open_content, read_text_via_host, OpenContent},
     host::FsHost,
     multi_buffer::MultiBuffer,
-    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
+    pane::{DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, View},
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
+    view_lifecycle::scratch_editor_view,
     EventLoop,
 };
 use stoat_action::{
-    FocusPane, ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext,
-    MovePaneRight, Quit, QuitAll, RenameWorkspace, SaveSelection, SetTheme, SplitNewRight,
-    SplitRight,
+    Action, CloseOtherPanes, ClosePane, DetachPane, FocusLeft, FocusPane, FocusRight, ForceQuit,
+    ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
+    OpenFileFinderHSplit, OpenFileFinderVSplit, Quit, QuitAll, RenameWorkspace, SaveSelection,
+    SetTheme, SplitNewRight, SplitRight, TogglePaneWiden,
 };
 use stoat_config::Settings;
 use stoat_scheduler::TestScheduler;
@@ -831,6 +833,164 @@ fn dispatch_focus_pane_by_number() {
         "an out-of-range index leaves focus unchanged",
     );
     assert_eq!(stoat.pending_message.as_deref(), Some("no pane 9"));
+}
+
+/// `Quit` on a float closes the float and hands the focus back to the split
+/// pane, and the app stays open.
+#[test]
+fn quit_closes_a_float_and_returns_the_focus_to_the_split_pane() {
+    let (mut stoat, splits, _) = floated_stoat(1);
+    let effect = dispatch(&mut stoat, &Quit);
+    let panes = &stoat.active_workspace().panes;
+
+    assert_eq!(
+        (effect, panes.pane_count(), panes.float_ids(), panes.focus()),
+        (UpdateEffect::Redraw, 1, vec![], splits[0]),
+    );
+}
+
+/// A float closes over the last split pane, which the tree refuses only to a
+/// split pane.
+#[test]
+fn close_pane_closes_a_float_over_the_last_split_pane() {
+    let (mut stoat, splits, _) = floated_stoat(1);
+    dispatch(&mut stoat, &ClosePane);
+    let panes = &stoat.active_workspace().panes;
+
+    assert_eq!(
+        (panes.shown_pane_ids(), panes.focus()),
+        (splits.clone(), splits[0]),
+    );
+}
+
+/// A split issued from a float is refused with a status, from the split
+/// actions and from the file finder's split openers, which open no finder.
+/// The layout keeps its panes.
+#[test]
+fn a_split_from_a_float_is_refused_with_a_status() {
+    let (mut stoat, splits, float) = floated_stoat(1);
+    let splitters: [&dyn Action; 4] = [
+        &SplitRight,
+        &SplitNewRight,
+        &OpenFileFinderHSplit,
+        &OpenFileFinderVSplit,
+    ];
+    for split in splitters {
+        dispatch(&mut stoat, split);
+    }
+
+    assert_eq!(
+        (
+            stoat.active_workspace().panes.shown_pane_ids(),
+            stoat.file_finder.is_none(),
+            stoat.pending_message.as_deref()
+        ),
+        (
+            [splits, vec![float]].concat(),
+            true,
+            Some("a floating pane does not split")
+        ),
+    );
+}
+
+/// A move from a float, by direction or in turn, is refused with a status,
+/// since a float holds no place in the layout to trade.
+#[test]
+fn moving_a_float_is_refused_with_a_status() {
+    let (mut stoat, splits, float) = floated_stoat(2);
+    let statuses = [&MovePaneLeft as &dyn Action, &MovePaneNext].map(|action| {
+        stoat.pending_message = None;
+        dispatch(&mut stoat, action);
+        stoat.pending_message.clone()
+    });
+
+    assert_eq!(
+        (statuses, stoat.active_workspace().panes.shown_pane_ids()),
+        (
+            [
+                Some("a floating pane does not move".to_string()),
+                Some("a floating pane does not move".to_string())
+            ],
+            [splits, vec![float]].concat(),
+        ),
+    );
+}
+
+/// Widen, close-others, and detach each refuse on a float with a status of
+/// their own, and the layout keeps both split panes after each.
+#[test]
+fn widen_close_others_and_detach_are_refused_on_a_float() {
+    let (mut stoat, splits, float) = floated_stoat(2);
+    let shown = [splits, vec![float]].concat();
+    let refused = [
+        &TogglePaneWiden as &dyn Action,
+        &CloseOtherPanes,
+        &DetachPane,
+    ]
+    .map(|action| {
+        dispatch(&mut stoat, action);
+        let panes = &stoat.active_workspace().panes;
+        (
+            stoat.pending_message.clone(),
+            panes.shown_pane_ids() == shown && panes.widened().is_none(),
+        )
+    });
+
+    assert_eq!(
+        refused,
+        [
+            "a floating pane does not widen",
+            "a floating pane does not close others",
+            "a floating pane does not detach",
+        ]
+        .map(|status| (Some(status.to_string()), true)),
+    );
+}
+
+/// A directional focus from a float stays on the float, which has no
+/// neighbor in the layout, and hops to neither open dock beside the layout.
+#[test]
+fn a_directional_focus_from_a_float_stays_on_the_float() {
+    let (mut stoat, _, float) = floated_stoat(2);
+    for side in [DockSide::Left, DockSide::Right] {
+        stoat.active_workspace_mut().docks.insert(DockPanel {
+            view: View::Label("dock".into()),
+            side,
+            visibility: DockVisibility::Open { width: 20 },
+            default_width: 20,
+            area: Default::default(),
+        });
+    }
+    let focus_after = |stoat: &mut Stoat, action: &dyn Action| {
+        dispatch(stoat, action);
+        let ws = stoat.active_workspace();
+        (ws.panes.focus(), ws.focus)
+    };
+
+    assert_eq!(
+        [
+            focus_after(&mut stoat, &FocusLeft),
+            focus_after(&mut stoat, &FocusRight)
+        ],
+        [(float, FocusTarget::SplitPane); 2],
+    );
+}
+
+/// A stoat with `splits` split panes side by side and a Medium float over
+/// them that shows a scratch editor of its own, with the focus on the float.
+/// Answers the split panes and the float.
+fn floated_stoat(splits: usize) -> (Stoat, Vec<PaneId>, PaneId) {
+    let mut stoat = stoat();
+    for _ in 1..splits {
+        dispatch(&mut stoat, &SplitRight);
+    }
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let float = ws.panes.open_float(FloatSize::Medium);
+    let view = scratch_editor_view(ws, executor);
+    ws.panes.pane_mut(float).view = view;
+    let splits = ws.panes.split_pane_ids();
+    (stoat, splits, float)
 }
 
 #[test]

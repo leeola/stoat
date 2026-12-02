@@ -381,11 +381,19 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::OpenFileFinder => {
             file_finder::open_file_finder(stoat, crate::file_finder::OpenIntent::Replace, None)
         },
-        ActionKind::OpenFileFinderHSplit => {
-            file_finder::open_file_finder(stoat, crate::file_finder::OpenIntent::HSplit, None)
+        // A split opener splits after its pick, which a float refuses, so the
+        // finder does not open over one.
+        ActionKind::OpenFileFinderHSplit => match pane::refuses_on_float(stoat, "split") {
+            true => UpdateEffect::Redraw,
+            false => {
+                file_finder::open_file_finder(stoat, crate::file_finder::OpenIntent::HSplit, None)
+            },
         },
-        ActionKind::OpenFileFinderVSplit => {
-            file_finder::open_file_finder(stoat, crate::file_finder::OpenIntent::VSplit, None)
+        ActionKind::OpenFileFinderVSplit => match pane::refuses_on_float(stoat, "split") {
+            true => UpdateEffect::Redraw,
+            false => {
+                file_finder::open_file_finder(stoat, crate::file_finder::OpenIntent::VSplit, None)
+            },
         },
         ActionKind::OpenChangedFilePicker => file_finder::open_file_finder(
             stoat,
