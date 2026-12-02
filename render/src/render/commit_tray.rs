@@ -1481,8 +1481,8 @@ fn tray_commit(commit: &RecentCommit, now_epoch: i64) -> TrayCommit {
 /// under `tray`.
 ///
 /// It names the commands that land the draft and abort it, where Tab goes,
-/// the key that stages the selected file, and the command that turns the
-/// draft's kind.
+/// the keys that stage the selected file and open its diff, and the command
+/// that turns the draft's kind.
 fn keys_of(amend: bool, tray: bool) -> Vec<(&'static str, &'static str)> {
     let (land, turn) = match amend {
         true => ((":w :q", "amend"), (":git commit", "commit instead")),
@@ -1492,7 +1492,14 @@ fn keys_of(amend: bool, tray: bool) -> Vec<(&'static str, &'static str)> {
         true => ("Tab", "message"),
         false => ("Tab", "files"),
     };
-    vec![land, (":q!", "abort"), tab, ("s", "stage file"), turn]
+    vec![
+        land,
+        (":q!", "abort"),
+        tab,
+        ("s", "stage file"),
+        ("Enter", "open diff"),
+        turn,
+    ]
 }
 
 /// A file count, as `1 file` or `4 files`.
@@ -1727,6 +1734,7 @@ mod tests {
                     (":q!", "abort"),
                     ("Tab", "files"),
                     ("s", "stage file"),
+                    ("Enter", "open diff"),
                     (":git amend", "amend instead"),
                 ],
                 pixel_rows: None,
@@ -1763,6 +1771,7 @@ mod tests {
                     (":q!", "abort"),
                     ("Tab", "files"),
                     ("s", "stage file"),
+                    ("Enter", "open diff"),
                     (":git commit", "commit instead"),
                 ],
             ),

@@ -1,15 +1,15 @@
 use crate::{
-    action_handlers::review::emit_review_error_badge,
+    action_handlers::review::{self, emit_review_error_badge},
     agent_ipc::{self, BridgeOutcome},
     app::{Stoat, UpdateEffect},
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
-    commit_context::{self, FileSide},
+    commit_context::{self, FileSide, KindTag},
     commit_message::{self, CommitDraft, CommitWait, StagedChange},
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{FsHost, GitApplyError, GitRepo},
     keymap_state,
-    pane::{FloatSize, FocusTarget},
+    pane::{FloatSize, FocusTarget, PaneId, PaneTree},
     paths,
     workspace::BridgeWaiter,
 };
@@ -130,6 +130,67 @@ pub(super) fn commit_tray_stage(stoat: &mut Stoat) -> UpdateEffect {
         Some((FileSide::LeftOut, path)) => git_add(stoat, Some(path)),
         None => UpdateEffect::None,
     }
+}
+
+/// Open the Commit Context tray's selected file in the split pane last focused
+/// and show its diff, while the tray has the keys.
+///
+/// The message stays up. A docked message's own pane is never the target,
+/// since a file opened there would release the held buffer and land the
+/// commit. The diff view is left first, so a press ends on the diff even over
+/// a pane that showed one already. An untracked file opens as it is, and a
+/// deleted file has none to open and badges.
+pub(super) fn commit_tray_open(stoat: &mut Stoat) -> UpdateEffect {
+    let selected = {
+        let ws = stoat.active_workspace();
+        let (_, tray) = keymap_state::commit_focus(ws);
+        ws.commit_wait.as_ref().filter(|_| tray).map(|wait| {
+            wait.selected_file()
+                .map(|(_, file)| (file.tag, wait.draft.workdir.join(&file.path)))
+        })
+    };
+    let Some(selected) = selected else {
+        return UpdateEffect::None;
+    };
+    let Some((tag, path)) = selected else {
+        return UpdateEffect::Redraw;
+    };
+
+    if tag == KindTag::Deleted {
+        emit_review_error_badge(stoat, "a deleted file has no diff to open", None);
+        return UpdateEffect::Redraw;
+    }
+    let Some(target) = diff_target(&stoat.active_workspace().panes) else {
+        emit_review_error_badge(stoat, "no pane to open the diff in", None);
+        return UpdateEffect::Redraw;
+    };
+
+    if buffer_lifecycle::open_file_in_pane_now(stoat, target, &path, OpenOrigin::Visited).is_none()
+    {
+        return UpdateEffect::Redraw;
+    }
+
+    stoat.active_workspace_mut().panes.set_focus(target);
+    if tag != KindTag::Untracked {
+        review::exit_diff_view(stoat);
+        review::diff(stoat, None);
+    }
+    UpdateEffect::Redraw
+}
+
+/// The split pane a file the tray opens goes to, the one last focused unless
+/// that is the focused pane, a docked message, and then the first other one.
+fn diff_target(panes: &PaneTree) -> Option<PaneId> {
+    let focused = panes.focus();
+    panes
+        .last_split_focus()
+        .filter(|&pane| pane != focused)
+        .or_else(|| {
+            panes
+                .split_pane_ids()
+                .into_iter()
+                .find(|&pane| pane != focused)
+        })
 }
 
 /// Start the commit that the held message buffer waits on once the buffer

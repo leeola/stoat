@@ -880,6 +880,7 @@ on key {
         k -> CommitTrayPrev();
         Up -> CommitTrayPrev();
         s -> CommitTrayStage();
+        Enter -> CommitTrayOpen();
         Space -> SetMode(space);
         : -> OpenCommandPalette();
     }

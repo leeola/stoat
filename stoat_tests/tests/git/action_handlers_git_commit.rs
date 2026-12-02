@@ -9,12 +9,13 @@ use stoat::{
     commit_context::{self, CommitContext, ContextFile, FileSide, KindTag, TraySelection},
     commit_message::{template, StagedChange},
     host::{FsHost, StagedKind},
-    pane::View,
+    pane::{PaneId, View},
     rebase::{ActiveRebase, RebaseState},
     test_harness::{editor, TestHarness},
 };
 use stoat_action::{
-    CommitTrayNext, CommitTrayStage, CommitTrayToggle, ToggleStageAll, ToggleStageFile,
+    CommitTrayNext, CommitTrayOpen, CommitTrayStage, CommitTrayToggle, ToggleStageAll,
+    ToggleStageFile,
 };
 
 /// Where the fake repository at `/repo` keeps its commit message.
@@ -1587,4 +1588,179 @@ fn the_stage_does_nothing_while_the_message_has_the_keys() {
     h.settle();
 
     assert_eq!((sorted_flags(&h), review_badge(&h)), (before, None));
+}
+
+/// A harness that stages `a.rs` over HEAD's text, with the file on the fake
+/// disk, so a diff of it has a hunk to show.
+fn diffable() -> TestHarness {
+    let h = harness(&[("a.rs", "3\n")]);
+    h.fake_git().add_repo("/repo").head_file("a.rs", "2\n");
+    h.fake_fs().insert_file("/repo/a.rs", "3\n");
+    h
+}
+
+/// The path of the file `pane` shows, or `None` for a pane with no editor.
+fn pane_path(h: &TestHarness, pane: PaneId) -> Option<PathBuf> {
+    let ws = h.stoat.active_workspace();
+    let View::Editor(editor) = ws.panes.pane(pane).view else {
+        return None;
+    };
+    let buffer = ws.editors.get(editor)?.buffer_id;
+    ws.buffers.path_for(buffer).map(Path::to_path_buf)
+}
+
+/// Enter in the tray opens the selected file in the split pane behind the
+/// float, focuses it on the file's diff, and leaves the message's float up
+/// and its tray holding the keys for the message's return.
+#[test]
+fn enter_opens_the_selected_file_s_diff_in_the_split_pane_and_keeps_the_float() {
+    let mut h = diffable();
+    submit(&mut h, ":git commit");
+    let split = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.type_keys("tab");
+    h.type_keys("enter");
+    h.settle();
+    let focus = h.stoat.active_workspace().panes.focus();
+
+    assert_eq!(
+        (
+            focus == split,
+            floats(&h),
+            pane_path(&h, split),
+            h.stoat.current_view(),
+            waiting(&h),
+            tray_focused(&h),
+        ),
+        (
+            true,
+            1,
+            Some(PathBuf::from("/repo/a.rs")),
+            Some("diff"),
+            true,
+            Some(true)
+        ),
+    );
+}
+
+/// A second Enter from the message over the pane that shows the diff keeps
+/// the diff open, where a toggle would close it.
+#[test]
+fn enter_again_keeps_the_diff_open() {
+    let mut h = diffable();
+    submit(&mut h, ":git commit");
+    h.type_keys("tab");
+    h.type_keys("enter");
+    h.settle();
+    // A focus key on the diff view closes the view instead of moving the focus,
+    // so the focus returns to the message through the pane tree.
+    h.stoat.active_workspace_mut().panes.focus_next();
+    h.type_keys("enter");
+    h.settle();
+
+    assert_eq!(h.stoat.current_view(), Some("diff"));
+}
+
+/// Enter on an untracked row opens the file as it is, with no diff.
+#[test]
+fn enter_on_an_untracked_row_opens_the_file_as_it_is() {
+    let mut h = diffable();
+    h.fake_git().add_repo("/repo").untracked("n.rs");
+    h.fake_fs().insert_file("/repo/n.rs", "new\n");
+    submit(&mut h, ":git commit");
+    let split = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.type_keys("tab");
+    h.type_keys("j");
+    h.type_keys("enter");
+    h.settle();
+
+    assert_eq!(
+        (pane_path(&h, split), h.stoat.current_view()),
+        (Some(PathBuf::from("/repo/n.rs")), Some("file")),
+    );
+}
+
+/// Enter on a deleted row badges, since the file is gone, and the focus stays
+/// on the message's float.
+#[test]
+fn enter_on_a_deleted_row_badges_and_opens_nothing() {
+    let mut h = diffable();
+    h.fake_git().add_repo("/repo").deleted("gone.rs", "x\n");
+    submit(&mut h, ":git commit");
+    h.type_keys("tab");
+    h.type_keys("j");
+    h.type_keys("enter");
+    h.settle();
+    let panes = &h.stoat.active_workspace().panes;
+
+    assert_eq!(
+        (review_badge(&h), panes.is_floating(panes.focus())),
+        (Some("a deleted file has no diff to open".to_string()), true),
+    );
+}
+
+/// A docked message's pane is never the target, so Enter opens the file in
+/// the other split pane and the message waits on.
+#[test]
+fn enter_from_a_docked_message_opens_in_the_other_pane() {
+    let mut h = diffable();
+    submit(&mut h, ":git commit");
+    let (other, message) = {
+        let panes = &h.stoat.active_workspace().panes;
+        (panes.split_pane_ids()[0], panes.float_ids()[0])
+    };
+    h.type_keys("space a t");
+    h.type_keys("tab");
+    h.type_keys("enter");
+    h.settle();
+
+    assert_eq!(
+        (pane_path(&h, message), waiting(&h), pane_path(&h, other)),
+        (
+            Some(PathBuf::from(MESSAGE)),
+            true,
+            Some(PathBuf::from("/repo/a.rs"))
+        ),
+    );
+}
+
+/// A docked message with no other split pane has no pane to open a file in,
+/// so Enter badges and the message waits on.
+#[test]
+fn enter_with_no_other_split_pane_badges() {
+    let mut h = diffable();
+    submit(&mut h, ":git commit");
+    let other = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.type_keys("space a t");
+    h.stoat.active_workspace_mut().panes.set_focus(other);
+    submit(&mut h, ":q");
+    h.type_keys("tab");
+    h.type_keys("enter");
+    h.settle();
+
+    assert_eq!(
+        (
+            review_badge(&h),
+            waiting(&h),
+            h.stoat.active_workspace().panes.split_pane_ids().len()
+        ),
+        (Some("no pane to open the diff in".to_string()), true, 1),
+    );
+}
+
+/// The open from the message, as the palette runs it, opens nothing, since
+/// only the tray's selection holds a file to open.
+#[test]
+fn the_open_does_nothing_while_the_message_has_the_keys() {
+    let mut h = diffable();
+    submit(&mut h, ":git commit");
+    let split = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    let before = pane_path(&h, split);
+    action_handlers::dispatch(&mut h.stoat, &CommitTrayOpen);
+    h.settle();
+    let panes = &h.stoat.active_workspace().panes;
+
+    assert_eq!(
+        (pane_path(&h, split), panes.is_floating(panes.focus())),
+        (before, true),
+    );
 }

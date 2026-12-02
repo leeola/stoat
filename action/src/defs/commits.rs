@@ -428,6 +428,19 @@ define_action!(
     ActionPriority::Rare
 );
 
+define_action!(
+    CommitTrayOpenDef,
+    CommitTrayOpen,
+    "CommitTrayOpen",
+    ActionKind::CommitTrayOpen,
+    "open the selected tray file's diff",
+    "Open the Commit Context tray's selected file in the split pane last \
+     focused and show its diff against the workspace's base, with the hunks \
+     the commit takes marked staged. The commit message stays open. An \
+     untracked file opens as it is.",
+    ActionPriority::Rare
+);
+
 const GIT_RESET_PARAMS: &[ParamDef] = &[ParamDef {
     name: "path",
     kind: ParamKind::String,
