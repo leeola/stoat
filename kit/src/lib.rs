@@ -26,3 +26,4 @@ pub mod diag;
 pub mod span;
 pub mod syntax;
 pub mod temporal;
+pub mod value;

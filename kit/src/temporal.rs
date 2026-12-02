@@ -1,4 +1,7 @@
-use std::fmt::{self, Display, Formatter};
+use std::{
+    cmp::Ordering,
+    fmt::{self, Display, Formatter},
+};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 /// A date, a time of day, or a moment, the values an `@` literal names.
@@ -40,6 +43,21 @@ impl Temporal {
         match offset {
             None => Some(Temporal::Timestamp(stamp)),
             Some(offset) => Some(Temporal::Zoned(stamp.assume_offset(parse_offset(offset)?))),
+        }
+    }
+
+    /// The order of two temporals of one kind, or `None` across kinds.
+    ///
+    /// A date and a timestamp name different things, so neither comes before
+    /// the other. Zoned timestamps order by the moment they name, whatever
+    /// their offsets.
+    pub fn compare(&self, other: &Temporal) -> Option<Ordering> {
+        match (self, other) {
+            (Temporal::Date(a), Temporal::Date(b)) => Some(a.cmp(b)),
+            (Temporal::Time(a), Temporal::Time(b)) => Some(a.cmp(b)),
+            (Temporal::Timestamp(a), Temporal::Timestamp(b)) => Some(a.cmp(b)),
+            (Temporal::Zoned(a), Temporal::Zoned(b)) => Some(a.cmp(b)),
+            _ => None,
         }
     }
 }
