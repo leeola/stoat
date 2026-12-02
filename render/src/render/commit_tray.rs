@@ -62,6 +62,9 @@ const PAD_PX: u16 = 10;
 /// The space between the parts of a tray row, the board's `gap: 8px`.
 const GAP_PX: u16 = 8;
 
+/// The space between the key line's entries, the board's `gap: 14px`.
+const KEY_GAP_PX: u16 = 14;
+
 /// How far the selected file row's box stands inside its column, as a Modal
 /// Plate's row stands inside its island.
 const SELECTED_INSET_PX: u16 = 4;
@@ -280,6 +283,8 @@ struct Inks<'a> {
     /// The rest of every older commit's subject.
     dim: [u8; 3],
     age: [u8; 3],
+    /// A command on the key line.
+    key: [u8; 3],
 }
 
 /// The colors of one file row of the tray.
@@ -333,6 +338,7 @@ impl<'a> Inks<'a> {
             summary: ink(scope::VCS_COMMIT_SUMMARY),
             dim: ink(scope::UI_TEXT_DIM),
             age: ink(scope::VCS_COMMIT_METADATA),
+            key: ink(scope::UI_KEY_LABEL),
         })
     }
 
@@ -734,10 +740,10 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
 ///
 /// In px the tray writes no cell. Its surface is one bar from its top rule to
 /// the island's foot, rounded at its bottom corners by `radius`, with its
-/// rules, its branch row, and its two columns over it, each faded toward the
-/// editor surface by `dim` as the pane's cells fade. In cells the tray's rows
-/// blank to its surface and each board row takes one cell row, which the
-/// pane's own fade then covers.
+/// rules, its branch row, its two columns, and its key line over it, each
+/// faded toward the editor surface by `dim` as the pane's cells fade. In cells
+/// the tray's rows blank to its surface and each board row takes one cell row,
+/// which the pane's own fade then covers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_tray(
     model: &TrayModel,
@@ -758,6 +764,7 @@ pub(crate) fn render_tray(
             pixel_tray(model, pixels, area, &inks, (radius, scale), buf, scene);
             pixel_files(model, &layout.files, pixels, area, &inks, buf, scene);
             pixel_commits(model, layout.commits, pixels, area, &inks, buf, scene);
+            pixel_keys(model, pixels, area, &inks, buf, scene);
         },
         // The pane fades its cells after the tray paints them, so the cells
         // take the theme's colors and fade once with the rest.
@@ -963,6 +970,44 @@ fn pixel_commits(
     column.placer.end(scene);
 }
 
+/// Draw the key line of the tray of `model` in px at `p` over `area`, under
+/// the rule over the key line.
+///
+/// Each entry is its key in the key color and, one space on, its word in the
+/// muted color, with the board's gap before the next entry. Entries drop from
+/// the end where the line would pass the row's pad.
+fn pixel_keys(
+    model: &TrayModel,
+    p: TrayPixels,
+    area: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let m = p.metrics;
+    let px = |logical| m.px(logical);
+    let col = |x: i64| u16::try_from(sixteenths(&m, x)).unwrap_or(0);
+    let scale = inks.theme.type_scale(TypeRole::Caption);
+    let (x0, x1) = (i64::from(p.left), i64::from(p.left) + i64::from(p.width));
+    let middle = px(KEY_PX).saturating_sub(u32::from(m.cell[1])) / 2;
+    let mut placer = Placer::default();
+    let y = columns_top(model, &p) + p.columns + px(RULE_PX) + middle;
+    let line = placer.line(&m, area, y, scene);
+
+    let end = col(x1 - i64::from(px(PAD_PX)));
+    let mut start = col(x0 + i64::from(px(PAD_PX)));
+    for &(key, word) in &model.keys {
+        let entry = key_spans(key, word, inks);
+        let width = text_run::advance_sixteenths(span_chars(&entry), scale);
+        if start.saturating_add(width) > end {
+            break;
+        }
+        let drawn = pixel_rows::emit_spans(&entry, start, scale, line, inks.muted, buf, scene);
+        start = drawn.saturating_add(m.cols(KEY_GAP_PX));
+    }
+    placer.end(scene);
+}
+
 /// Draw the tray of `model` in the rows `layout` keeps at the foot of `area`,
 /// each board row one cell row.
 fn cell_tray(
@@ -995,6 +1040,7 @@ fn cell_tray(
         ..column
     };
     cell_commits(model, layout.commits, column, inks, buf);
+    cell_keys(model, area, inks, buf);
     let Some(branch) = &model.branch else {
         return;
     };
@@ -1067,6 +1113,31 @@ fn cell_commits(
     for (index, commit) in model.recent.iter().take(commits).enumerate() {
         row.y += 1;
         cell_commit_row(commit, index == 0, row, inks, buf);
+    }
+}
+
+/// Draw the key line of the tray of `model` on the last row of `area` in
+/// cells.
+///
+/// One pad cell leads the line, each entry is its key, one blank, and its
+/// word, and two blanks part the entries. Entries drop from the end where the
+/// line would pass one cell inside the row.
+fn cell_keys(model: &TrayModel, area: Rect, inks: &Inks<'_>, buf: &mut Buffer) {
+    let row = Rect {
+        y: area.bottom().saturating_sub(1),
+        height: 1,
+        ..area
+    };
+    let surface = Style::default().bg(rgb_color(inks.surface));
+    let end = row.right().saturating_sub(1);
+    let mut x = row.x + 1;
+    for &(key, word) in &model.keys {
+        let entry = key_spans(key, word, inks);
+        let width = u16::try_from(span_chars(&entry)).unwrap_or(u16::MAX);
+        if x.saturating_add(width) > end {
+            break;
+        }
+        x = write_spans(&entry, x, row, surface, buf) + 2;
     }
 }
 
@@ -1260,6 +1331,16 @@ fn subject_spans(commit: &TrayCommit, first: bool, inks: &Inks<'_>) -> Vec<(Stri
     }
     spans.push((commit.subject.clone(), rest));
     spans
+}
+
+/// The spans of a key line entry, `key` in the key color and, one space on,
+/// `word` in the muted color.
+fn key_spans<'a>(key: &'a str, word: &'a str, inks: &Inks<'_>) -> [(&'a str, Style); 3] {
+    [
+        (key, in_color(inks.key)),
+        (" ", Style::default()),
+        (word, in_color(inks.muted)),
+    ]
 }
 
 /// `spans` cut to `fit` chars in all, the last kept char replaced by U+2026

@@ -50,6 +50,9 @@ const PREFIX: [u8; 3] = [0xc5, 0x9a, 0xf0];
 /// Ermine's dim text, `#a3a9b5`.
 const DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
 
+/// Ermine's key labels, its info color `#6cc7d6`.
+const KEY: [u8; 3] = [0x6c, 0xc7, 0xd6];
+
 /// The live tray's right column's left edge, s16(1 + 1024 / 2) = 912
 /// sixteenths from the body's left.
 const RIGHT_COLUMN: i16 = 912;
@@ -1191,4 +1194,125 @@ fn seed_eight_past_main(h: &mut TestHarness) -> Buffer {
         repo.branch("ermine", "c9").set_head_branch("ermine");
     }
     reread(h)
+}
+
+/// The text of the message body's last row in `buf`, where the tray's key
+/// line stands.
+fn key_line(buf: &Buffer, area: Rect) -> String {
+    (area.x..area.right())
+        .map(|x| buf[(x, area.bottom() - 1)].symbol())
+        .collect()
+}
+
+/// In cells the tray's last row names the commands of a commit draft after
+/// one pad cell, each key and its word one blank apart and two blanks before
+/// the next entry. The keys take the key label's color and the words the
+/// muted one.
+#[test]
+fn the_cell_key_line_names_the_commands_of_a_commit_draft() {
+    let mut h = tray_harness(false);
+    let buf = h.stoat.render();
+    let (area, _) = message(&h);
+    let y = area.bottom() - 1;
+    let colors = [buf[(area.x + 1, y)].fg, buf[(area.x + 7, y)].fg];
+    let line = " :w :q commit  :q! abort  :git amend amend instead";
+
+    assert_eq!(
+        (key_line(&buf, area), colors),
+        (
+            spread(line, "", usize::from(area.width)),
+            [rgb(KEY), rgb(MUTED)],
+        ),
+    );
+}
+
+/// `:git amend` over the open draft turns it into an amend, and its key line
+/// offers the commit instead.
+#[test]
+fn an_amend_draft_s_key_line_offers_commit_instead() {
+    let mut h = tray_harness(false);
+    h.type_text(":git amend");
+    h.type_keys("enter");
+    h.settle();
+    let buf = h.stoat.render();
+    let (area, _) = message(&h);
+    let line = " :w :q amend  :q! abort  :git commit commit instead";
+
+    assert_eq!(
+        key_line(&buf, area),
+        spread(line, "", usize::from(area.width)),
+    );
+}
+
+/// The key line's text stands 3 px under the body's last row's top, at
+/// 701 + 1 + 3 = 705 px, under the rule at 701 px, row 38 plus 17. The first
+/// key stands 10 px inside the island at 20, each word one space on, and
+/// each next key m.cols(14) = 25 sixteenths after the word before it.
+#[test]
+fn the_live_key_line_draws_three_px_under_its_row_s_top() {
+    let mut h = tray_harness(true);
+    h.stoat.render();
+    let (area, _) = message(&h);
+    let left = (area.x * 16) as i16;
+    let runs: Vec<_> = runs_on(&h, 39)
+        .into_iter()
+        .map(|(nudge, run)| (nudge, run.text, run.color, run.col - left))
+        .collect();
+    let rule: Vec<_> = bars_on(&h, 38)
+        .into_iter()
+        .map(|(nudge, bar)| (nudge, bar.color))
+        .collect();
+    let run = |text: &str, color, col| ([0, 3], text.to_string(), color, col);
+
+    assert_eq!(
+        (runs, rule),
+        (
+            vec![
+                run(":w :q", KEY, 20),
+                run("commit", MUTED, 116),
+                run(":q!", KEY, 237),
+                run("abort", MUTED, 301),
+                run(":git amend", KEY, 406),
+                run("amend instead", MUTED, 582),
+            ],
+            vec![([0, 17], RULE)],
+        ),
+    );
+}
+
+/// A tray too narrow for every key drops them from the end.
+///
+/// Two entries end at cell 24, so the 26 cell body of a 30 column window
+/// keeps them, the 25 cell body keeps them flush against its pad cell, and
+/// the 24 cell body keeps one. The plate look's 24 cell body keeps one in px,
+/// since `:q! abort` would end at 381, past s16(205) = 364.
+#[test]
+fn a_narrow_tray_drops_its_last_keys_first() {
+    let cells = [(30, true), (29, true), (28, false)].map(|(columns, two)| {
+        let mut h = tray_harness(false);
+        h.resize(columns, 50);
+        let buf = h.stoat.render();
+        let (area, _) = message(&h);
+        let line = match two {
+            true => " :w :q commit  :q! abort",
+            false => " :w :q commit",
+        };
+        (
+            key_line(&buf, area),
+            spread(line, "", usize::from(area.width)),
+        )
+    });
+    let cells = cells.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
+    let runs = {
+        let mut h = tray_harness(true);
+        h.resize(30, 50);
+        h.stoat.render();
+        runs_on(&h, 39)
+            .into_iter()
+            .map(|(_, run)| run.text)
+            .collect::<Vec<_>>()
+    };
+    let one = [":w :q", "commit"].map(str::to_string);
+
+    assert_eq!((cells.0, runs), (cells.1, one.to_vec()));
 }
