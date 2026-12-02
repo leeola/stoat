@@ -12,11 +12,11 @@ use crate::{
             CommitPreviewPrevFile, ToggleBlame,
         },
         commits::{
-            CloseCommits, CommitTrayToggle, CommitsDetailDown, CommitsDetailUp, CommitsFirst,
-            CommitsLast, CommitsNext, CommitsOpenReview, CommitsPageDown, CommitsPageUp,
-            CommitsPrev, CommitsRefresh, GitAdd, GitAmend, GitBranch, GitCheckout, GitCommit,
-            GitLs, GitMerge, GitMergeAbort, GitMergeContinue, GitReset, GitStash, GitStashList,
-            GitStashPop, GitStashPush, OpenCommits,
+            CloseCommits, CommitTrayNext, CommitTrayPrev, CommitTrayToggle, CommitsDetailDown,
+            CommitsDetailUp, CommitsFirst, CommitsLast, CommitsNext, CommitsOpenReview,
+            CommitsPageDown, CommitsPageUp, CommitsPrev, CommitsRefresh, GitAdd, GitAmend,
+            GitBranch, GitCheckout, GitCommit, GitLs, GitMerge, GitMergeAbort, GitMergeContinue,
+            GitReset, GitStash, GitStashList, GitStashPop, GitStashPush, OpenCommits,
         },
         conflict::{
             CloseConflict, Conflict, ConflictApply, ConflictNextChunk, ConflictNextFile,
@@ -1209,6 +1209,8 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
         Ok(Box::new(GitAdd { path }))
     });
     add(CommitTrayToggle::DEF, |_| Ok(Box::new(CommitTrayToggle)));
+    add(CommitTrayNext::DEF, |_| Ok(Box::new(CommitTrayNext)));
+    add(CommitTrayPrev::DEF, |_| Ok(Box::new(CommitTrayPrev)));
     add(GitReset::DEF, |params| {
         // The palette autospaces a submitted command, so a bare `git reset`
         // arrives with an empty argument. That unstages every staged change,
@@ -1658,6 +1660,8 @@ mod tests {
         "GitAmend",
         "GitAdd",
         "CommitTrayToggle",
+        "CommitTrayNext",
+        "CommitTrayPrev",
         "GitReset",
         "GitStash",
         "GitStashPush",
@@ -2531,7 +2535,8 @@ mod tests {
         // + 2 RunAgain/RunBlockToPane.
         // + 1 FloatToggle.
         // + 1 CommitTrayToggle.
-        assert_eq!(all().count(), 541);
+        // + 2 CommitTrayNext/CommitTrayPrev.
+        assert_eq!(all().count(), 543);
     }
 
     #[test]

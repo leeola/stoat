@@ -1413,3 +1413,60 @@ fn popovers(h: &mut TestHarness) -> usize {
         .filter(|(_, cmd)| matches!(cmd, Command::Popover(_)))
         .count()
 }
+
+/// A 17 row body gives the cell tray four file rows. Its window first holds
+/// the staged file and the first three left out, and five `j` scroll it to
+/// the files at 2 to 5 of the seven, with the Staged head over no row and the
+/// selected file the last of the four.
+#[test]
+fn the_left_column_scrolls_to_the_selected_row() {
+    let mut h = open_message(false, false);
+    {
+        let mut repo = h.fake_git().add_repo("/repo").with_fs(h.fake_fs());
+        for name in ["b", "c", "d", "e", "f", "g"] {
+            repo.unstaged_file(format!("src/{name}.rs"), "edit");
+        }
+    }
+    h.resize(120, 24);
+    reread(&mut h);
+    h.type_keys("tab");
+    let first = scrolled_column(&mut h);
+    for _ in 0..5 {
+        h.type_keys("j");
+    }
+    let width = usize::from(message(&h).0.width / 2 - 1);
+    let staged = spread(" Staged", "1 file \u{b7} +41 \u{2212}18 ", width);
+    let left_out = spread(" Not in this commit", "6 files ", width);
+    let file = |name: &str| spread(&format!(" mod src/{name}.rs"), "", width);
+
+    assert_eq!(
+        (first, scrolled_column(&mut h)),
+        (
+            (
+                vec![
+                    staged.clone(),
+                    spread(" mod src/a.rs", " +41  \u{2212}18 ", width),
+                    left_out.clone(),
+                    file("b"),
+                    file("c"),
+                    file("d"),
+                ],
+                Some(2),
+            ),
+            (
+                vec![staged, left_out, file("c"), file("d"), file("e"), file("f"),],
+                Some(6),
+            ),
+        ),
+    );
+}
+
+/// The left column's text on the tray's rows 1 to 6 on a fresh paint, and
+/// the row among them that holds the list selection's fill.
+fn scrolled_column(h: &mut TestHarness) -> (Vec<String>, Option<u16>) {
+    let buf = h.stoat.render();
+    let (area, editor) = message(h);
+    let top = area.bottom() - editor.foot_rows;
+    let selected = (1..7).find(|&row| buf[(area.x + 4, top + row)].bg == rgb(SELECTED));
+    (left_column(&buf, area, editor, 1..7), selected)
+}

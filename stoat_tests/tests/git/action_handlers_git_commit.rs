@@ -6,14 +6,14 @@ use stoat::{
     action_handlers,
     badge::BadgeSource,
     buffer::BufferId,
-    commit_context::{self, CommitContext, ContextFile, KindTag, TraySelection},
+    commit_context::{self, CommitContext, ContextFile, FileSide, KindTag, TraySelection},
     commit_message::{template, StagedChange},
     host::{FsHost, StagedKind},
     pane::View,
     rebase::{ActiveRebase, RebaseState},
-    test_harness::TestHarness,
+    test_harness::{editor, TestHarness},
 };
-use stoat_action::{CommitTrayToggle, ToggleStageAll, ToggleStageFile};
+use stoat_action::{CommitTrayNext, CommitTrayToggle, ToggleStageAll, ToggleStageFile};
 
 /// Where the fake repository at `/repo` keeps its commit message.
 const MESSAGE: &str = "/repo/.git/COMMIT_EDITMSG";
@@ -1387,4 +1387,82 @@ fn tab_on_another_buffer_changes_no_tray() {
     action_handlers::dispatch(&mut h.stoat, &CommitTrayToggle);
 
     assert_eq!(tray_focused(&h), Some(false));
+}
+
+/// The tray's selected file row and its side.
+fn selected(h: &TestHarness) -> Option<(FileSide, PathBuf)> {
+    let wait = h.stoat.active_workspace().commit_wait.as_ref()?;
+    wait.selected_file()
+        .map(|(side, file)| (side, file.path.clone()))
+}
+
+/// In the tray `j` and `k` walk the staged rows and then the rows left out,
+/// as Down and Up do, stopping at the first and the last.
+#[test]
+fn j_and_k_walk_the_staged_rows_then_the_rows_left_out() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit")
+        .unstaged_file("d.rs", "edit");
+    submit(&mut h, ":git commit");
+    h.type_keys("tab");
+    let walk: Vec<_> = ["j", "j", "j", "k", "up", "up", "down"]
+        .into_iter()
+        .map(|key| {
+            h.type_keys(key);
+            selected(&h)
+        })
+        .collect();
+    let row = |side, path: &str| Some((side, PathBuf::from(path)));
+
+    assert_eq!(
+        walk,
+        [
+            row(FileSide::LeftOut, "c.rs"),
+            row(FileSide::LeftOut, "d.rs"),
+            row(FileSide::LeftOut, "d.rs"),
+            row(FileSide::LeftOut, "c.rs"),
+            row(FileSide::Staged, "a.rs"),
+            row(FileSide::Staged, "a.rs"),
+            row(FileSide::LeftOut, "c.rs"),
+        ],
+        "j, j, j, k, up, up, down",
+    );
+}
+
+/// Without the tray, `j` moves the message's cursor down a line and leaves the
+/// tray's selection where it was.
+#[test]
+fn j_on_the_message_moves_the_cursor_and_no_selection() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit");
+    submit(&mut h, ":git commit");
+    let before = editor::cursor_buffer_positions(&mut h.stoat);
+    h.type_keys("j");
+    let after = editor::cursor_buffer_positions(&mut h.stoat);
+
+    assert_eq!(
+        (before, after, tray(&h).map(|tray| tray.selected)),
+        (vec![(0, 0)], vec![(1, 0)], Some(0)),
+    );
+}
+
+/// The walk turns no selection while the message has the keys, as a run of
+/// the action from the palette over the message would try.
+#[test]
+fn the_walk_does_nothing_while_the_message_has_the_keys() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit");
+    submit(&mut h, ":git commit");
+    action_handlers::dispatch(&mut h.stoat, &CommitTrayNext);
+
+    assert_eq!(tray(&h).map(|tray| tray.selected), Some(0));
 }

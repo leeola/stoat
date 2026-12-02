@@ -391,6 +391,30 @@ define_action!(
     ActionPriority::Rare
 );
 
+define_action!(
+    CommitTrayNextDef,
+    CommitTrayNext,
+    "CommitTrayNext",
+    ActionKind::CommitTrayNext,
+    "select the next tray file",
+    "Move the Commit Context tray's selection down one file. The selection \
+     walks the staged files and then the files left out, and stops at the \
+     last.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    CommitTrayPrevDef,
+    CommitTrayPrev,
+    "CommitTrayPrev",
+    ActionKind::CommitTrayPrev,
+    "select the previous tray file",
+    "Move the Commit Context tray's selection up one file. The selection \
+     walks the files left out and then the staged files, and stops at the \
+     first.",
+    ActionPriority::Rare
+);
+
 const GIT_RESET_PARAMS: &[ParamDef] = &[ParamDef {
     name: "path",
     kind: ParamKind::String,

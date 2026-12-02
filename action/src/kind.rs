@@ -457,6 +457,8 @@ action_kinds! {
     GitAmend,
     GitAdd,
     CommitTrayToggle,
+    CommitTrayNext,
+    CommitTrayPrev,
     GitReset,
     GitStash,
     GitStashPush,

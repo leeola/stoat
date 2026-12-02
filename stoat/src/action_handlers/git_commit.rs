@@ -90,6 +90,24 @@ pub(super) fn commit_tray_toggle(stoat: &mut Stoat) -> UpdateEffect {
     }
 }
 
+/// Move the Commit Context tray's selection `delta` file rows while the tray
+/// has the keys.
+///
+/// The selection walks the staged rows and then the rows left out, and stops
+/// at the first and the last. A press while the tray does not hold the keys
+/// does nothing.
+pub(super) fn commit_tray_step(stoat: &mut Stoat, delta: isize) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let (_, tray) = keymap_state::commit_focus(ws);
+    match ws.commit_wait.as_mut() {
+        Some(wait) if tray => {
+            wait.step_tray(delta);
+            UpdateEffect::Redraw
+        },
+        _ => UpdateEffect::None,
+    }
+}
+
 /// Start the commit that the held message buffer waits on once the buffer
 /// leaves the editor, and answer whether anything happened.
 ///

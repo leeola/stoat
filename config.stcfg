@@ -875,6 +875,10 @@ on key {
     modal == commit_tray && mode == normal {
         Tab -> CommitTrayToggle();
         Escape -> CommitTrayToggle();
+        j -> CommitTrayNext();
+        Down -> CommitTrayNext();
+        k -> CommitTrayPrev();
+        Up -> CommitTrayPrev();
         Space -> SetMode(space);
         : -> OpenCommandPalette();
     }
