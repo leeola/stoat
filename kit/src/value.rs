@@ -4,7 +4,7 @@
 //! and a value can key a group, and an order between values of different
 //! kinds does not exist, so `<` across them is false rather than unknown.
 
-use crate::temporal::Temporal;
+use crate::{doc::NodeRef, temporal::Temporal};
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use std::{
     cmp::Ordering,
@@ -61,6 +61,10 @@ impl Kind {
 /// equals NaN. A string never equals a number, since Kit reads no number out
 /// of a string. Equal values hash alike.
 ///
+/// A value read from a file is a [`Value::Node`]. It reads, compares, and
+/// hashes as an owned value of the same content does, and it remembers where
+/// in the file it came from, which [`Value::origin`] answers.
+///
 /// A compound value shares its contents through an [`Arc`], so a clone costs
 /// a reference count.
 #[derive(Clone, Debug)]
@@ -75,6 +79,7 @@ pub enum Value {
     List(Arc<[Value]>),
     Record(Arc<Record>),
     Tagged(Arc<Tagged>),
+    Node(NodeRef),
 }
 
 /// The fields of a record, in source order.
@@ -132,6 +137,7 @@ impl Value {
             Value::List(_) => Kind::List,
             Value::Record(_) => Kind::Record,
             Value::Tagged(_) => Kind::Tagged,
+            Value::Node(node) => node.kind(),
         }
     }
 
@@ -146,6 +152,7 @@ impl Value {
             Value::Decimal(value) => Scalar::Decimal(*value),
             Value::Str(text) => Scalar::Str(text),
             Value::Temporal(value) => Scalar::Temporal(*value),
+            Value::Node(node) => return node.scalar(),
             Value::List(_) | Value::Record(_) | Value::Tagged(_) => return None,
         })
     }
@@ -160,6 +167,7 @@ impl Value {
                 .find(|(field, _)| **field == *name)
                 .map(|(_, value)| value.clone()),
             Value::Tagged(tagged) => tagged.payload.as_ref()?.field(name),
+            Value::Node(node) => node.child(name).map(Value::Node),
             _ => None,
         }
     }
@@ -175,6 +183,7 @@ impl Value {
                 elements.get(usize::try_from(at).ok()?).cloned()
             },
             Value::Tagged(tagged) => tagged.payload.as_ref()?.index(index),
+            Value::Node(node) => node.at(index).map(Value::Node),
             _ => None,
         }
     }
@@ -193,6 +202,7 @@ impl Value {
                 .payload
                 .as_ref()
                 .map_or_else(Vec::new, Value::children),
+            Value::Node(node) => node.children().into_iter().map(Value::Node).collect(),
             _ => Vec::new(),
         }
     }
@@ -206,6 +216,11 @@ impl Value {
                 .payload
                 .as_ref()
                 .map_or_else(Vec::new, Value::entries),
+            Value::Node(node) => node
+                .entries()
+                .into_iter()
+                .map(|(name, child)| (name, Value::Node(child)))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -218,6 +233,7 @@ impl Value {
             Value::List(elements) => Some(elements.len()),
             Value::Record(record) => Some(record.fields.len()),
             Value::Tagged(tagged) => tagged.payload.as_ref()?.len(),
+            Value::Node(node) => node.len(),
             _ => None,
         }
     }
@@ -232,6 +248,16 @@ impl Value {
     pub fn tag(&self) -> Option<&str> {
         match self {
             Value::Tagged(tagged) => Some(&tagged.tag),
+            Value::Node(node) => node.tag(),
+            _ => None,
+        }
+    }
+
+    /// The node a value read from a file came from, or `None` for a value a
+    /// step computed.
+    pub fn origin(&self) -> Option<&NodeRef> {
+        match self {
+            Value::Node(node) => Some(node),
             _ => None,
         }
     }
@@ -244,14 +270,11 @@ impl Value {
     /// included, has no order, so a comparison of it is false. A NaN orders
     /// against nothing.
     pub fn compare(&self, other: &Value) -> Option<Ordering> {
-        match (self, other) {
-            (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
-            (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
-            (Value::Temporal(a), Value::Temporal(b)) => a.compare(b),
-            _ => match (self.number(), other.number()) {
-                (Some(a), Some(b)) => a.compare(b),
-                _ => None,
-            },
+        match (self.scalar()?, other.scalar()?) {
+            (Scalar::Bool(a), Scalar::Bool(b)) => Some(a.cmp(&b)),
+            (Scalar::Str(a), Scalar::Str(b)) => Some(a.cmp(b)),
+            (Scalar::Temporal(a), Scalar::Temporal(b)) => a.compare(&b),
+            (a, b) => Number::of(a)?.compare(Number::of(b)?),
         }
     }
 
@@ -263,44 +286,20 @@ impl Value {
     /// them, with a NaN after every other number and temporals of different
     /// variants by variant. Lists and records order element by element.
     pub fn sort_cmp(&self, other: &Value) -> Ordering {
-        rank(self)
-            .cmp(&rank(other))
-            .then_with(|| match (self, other) {
-                (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
-                (Value::Str(a), Value::Str(b)) => a.cmp(b),
-                (Value::Temporal(a), Value::Temporal(b)) => {
-                    a.compare(b).unwrap_or_else(|| variant(a).cmp(&variant(b)))
-                },
-                (Value::List(a), Value::List(b)) => sequence_cmp(a, b, Value::sort_cmp),
-                (Value::Record(a), Value::Record(b)) => {
-                    sequence_cmp(&a.fields, &b.fields, |(a_name, a), (b_name, b)| {
-                        a_name.cmp(b_name).then_with(|| a.sort_cmp(b))
-                    })
-                },
-                (Value::Tagged(a), Value::Tagged(b)) => {
-                    a.tag
-                        .cmp(&b.tag)
-                        .then_with(|| match (&a.payload, &b.payload) {
-                            (Some(a), Some(b)) => a.sort_cmp(b),
-                            (a, b) => a.is_some().cmp(&b.is_some()),
-                        })
-                },
-                _ => match (self.number(), other.number()) {
-                    (Some(a), Some(b)) => a.total_cmp(b),
-                    _ => Ordering::Equal,
-                },
-            })
+        rank(self.kind()).cmp(&rank(other.kind())).then_with(|| {
+            match (self.scalar(), other.scalar()) {
+                (Some(a), Some(b)) => scalar_sort_cmp(a, b),
+                _ => compound_sort_cmp(self, other),
+            }
+        })
     }
 
-    /// The value as a number for comparison, or `None` for every other kind.
-    fn number(&self) -> Option<Number> {
+    /// A tagged value's payload, or `None` for a unit variant or a value that
+    /// is not tagged.
+    fn payload(&self) -> Option<Value> {
         match self {
-            Value::Int(value) => Some(Number::Integer(i128::from(*value))),
-            Value::Float(value) => Some(Number::of_float(*value)),
-            Value::Decimal(value) if value.is_integer() => Some(Number::Integer(
-                value.mantissa() / 10i128.pow(value.scale()),
-            )),
-            Value::Decimal(value) => value.to_f64().map(Number::Real),
+            Value::Tagged(tagged) => tagged.payload.clone(),
+            Value::Node(node) => node.payload().map(Value::Node),
             _ => None,
         }
     }
@@ -313,18 +312,24 @@ impl Record {
     }
 }
 
+impl From<NodeRef> for Value {
+    fn from(node: NodeRef) -> Value {
+        Value::Node(node)
+    }
+}
+
+/// Compares two owned compound values directly, and every other pair through
+/// [`Value::scalar`] and the readers, so a node equals an owned value of the
+/// same content.
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {
-            (Value::Null, Value::Null) => true,
-            (Value::Bool(a), Value::Bool(b)) => a == b,
-            (Value::Str(a), Value::Str(b)) => a == b,
-            (Value::Temporal(a), Value::Temporal(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Record(a), Value::Record(b)) => a.fields == b.fields,
             (Value::Tagged(a), Value::Tagged(b)) => a.tag == b.tag && a.payload == b.payload,
-            _ => match (self.number(), other.number()) {
-                (Some(a), Some(b)) => a.equals(b),
+            _ => match (self.scalar(), other.scalar()) {
+                (Some(a), Some(b)) => scalar_eq(a, b),
+                (None, None) => compound_eq(self, other),
                 _ => false,
             },
         }
@@ -333,22 +338,21 @@ impl PartialEq for Value {
 
 impl Eq for Value {}
 
+/// Hashes an owned compound value directly, and a node through the readers,
+/// with the same bytes an owned value of the same content hashes, since a
+/// `Vec` hashes as its slice does.
 impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {
-            Value::Null => 0u8.hash(state),
-            Value::Bool(value) => (1u8, value).hash(state),
-            Value::Int(_) | Value::Float(_) | Value::Decimal(_) => {
-                2u8.hash(state);
-                if let Some(number) = self.number() {
-                    number.hash(state);
-                }
-            },
-            Value::Str(text) => (3u8, text).hash(state),
-            Value::Temporal(value) => (4u8, value).hash(state),
             Value::List(elements) => (5u8, elements).hash(state),
             Value::Record(record) => (6u8, &record.fields).hash(state),
-            Value::Tagged(tagged) => (7u8, &tagged.tag, &tagged.payload).hash(state),
+            Value::Tagged(tagged) => (7u8, &*tagged.tag, &tagged.payload).hash(state),
+            _ => match (self.scalar(), self.kind()) {
+                (Some(scalar), _) => hash_scalar(scalar, state),
+                (None, Kind::List) => (5u8, self.children()).hash(state),
+                (None, Kind::Record) => (6u8, self.entries()).hash(state),
+                (None, _) => (7u8, self.tag().unwrap_or_default(), self.payload()).hash(state),
+            },
         }
     }
 }
@@ -356,37 +360,41 @@ impl Hash for Value {
 /// Writes the plain text a grid cell shows.
 ///
 /// A string writes without quotes, a temporal in its ISO 8601 form, and a
-/// decimal with its scale, so `59.00d` shows `59.00`. A tagged value writes
-/// its tag before its payload, as `Drop(14, 32)`.
+/// decimal with its scale, so `59.00d` shows `59.00`. A number read from a
+/// file writes as the file spells it. A tagged value writes its tag before
+/// its payload, as `Drop(14, 32)`.
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Value::Null => f.write_str("null"),
-            Value::Bool(value) => write!(f, "{value}"),
-            Value::Int(value) => write!(f, "{value}"),
-            Value::Float(value) => write!(f, "{value}"),
-            Value::Decimal(value) => write!(f, "{value}"),
-            Value::Str(text) => f.write_str(text),
-            Value::Temporal(value) => write!(f, "{value}"),
-            Value::List(elements) => write_list(f, elements, ('[', ']')),
-            Value::Record(record) => write_record(f, record),
-            Value::Tagged(tagged) => {
-                f.write_str(&tagged.tag)?;
-                match &tagged.payload {
-                    None => Ok(()),
-                    Some(Value::List(elements)) => write_list(f, elements, ('(', ')')),
-                    Some(Value::Record(record)) => {
-                        f.write_char(' ')?;
-                        write_record(f, record)
-                    },
-                    Some(payload) => write!(f, "({payload})"),
-                }
-            },
+        if let Value::Node(node) = self
+            && node.kind().is_number()
+        {
+            return f.write_str(node.text());
+        }
+        if let Some(scalar) = self.scalar() {
+            return write_scalar(f, scalar);
+        }
+        match self.kind() {
+            Kind::List => write_list(f, &self.children(), ('[', ']')),
+            Kind::Record => write_entries(f, &self.entries()),
+            _ => write_tagged(f, self.tag().unwrap_or_default(), self.payload()),
         }
     }
 }
 
 impl Number {
+    /// The number a scalar reads as, or `None` for every other kind.
+    fn of(scalar: Scalar<'_>) -> Option<Number> {
+        match scalar {
+            Scalar::Int(value) => Some(Number::Integer(i128::from(value))),
+            Scalar::Float(value) => Some(Number::of_float(value)),
+            Scalar::Decimal(value) if value.is_integer() => Some(Number::Integer(
+                value.mantissa() / 10i128.pow(value.scale()),
+            )),
+            Scalar::Decimal(value) => value.to_f64().map(Number::Real),
+            _ => None,
+        }
+    }
+
     /// The number a float reads as, its integer when it is finite with no
     /// fraction and fits an `i128`.
     fn of_float(value: f64) -> Number {
@@ -443,18 +451,88 @@ impl Hash for Number {
     }
 }
 
-/// The place of a value's kind in [`Value::sort_cmp`], the three number kinds
-/// sharing one.
-fn rank(value: &Value) -> u8 {
-    match value {
-        Value::Bool(_) => 0,
-        Value::Int(_) | Value::Float(_) | Value::Decimal(_) => 1,
-        Value::Str(_) => 2,
-        Value::Temporal(_) => 3,
-        Value::List(_) => 4,
-        Value::Record(_) => 5,
-        Value::Tagged(_) => 6,
-        Value::Null => 7,
+fn scalar_eq(a: Scalar<'_>, b: Scalar<'_>) -> bool {
+    match (a, b) {
+        (Scalar::Null, Scalar::Null) => true,
+        (Scalar::Bool(a), Scalar::Bool(b)) => a == b,
+        (Scalar::Str(a), Scalar::Str(b)) => a == b,
+        (Scalar::Temporal(a), Scalar::Temporal(b)) => a == b,
+        _ => match (Number::of(a), Number::of(b)) {
+            (Some(a), Some(b)) => a.equals(b),
+            _ => false,
+        },
+    }
+}
+
+/// Whether two values that are no scalars hold equal contents, read through
+/// the readers.
+fn compound_eq(a: &Value, b: &Value) -> bool {
+    match (a.kind(), b.kind()) {
+        (Kind::List, Kind::List) => a.children() == b.children(),
+        (Kind::Record, Kind::Record) => a.entries() == b.entries(),
+        (Kind::Tagged, Kind::Tagged) => a.tag() == b.tag() && a.payload() == b.payload(),
+        _ => false,
+    }
+}
+
+fn hash_scalar<H: Hasher>(scalar: Scalar<'_>, state: &mut H) {
+    match scalar {
+        Scalar::Null => 0u8.hash(state),
+        Scalar::Bool(value) => (1u8, value).hash(state),
+        Scalar::Int(_) | Scalar::Float(_) | Scalar::Decimal(_) => {
+            (2u8, Number::of(scalar)).hash(state)
+        },
+        Scalar::Str(text) => (3u8, text).hash(state),
+        Scalar::Temporal(value) => (4u8, value).hash(state),
+    }
+}
+
+/// The place of a kind in [`Value::sort_cmp`], the three number kinds sharing
+/// one.
+fn rank(kind: Kind) -> u8 {
+    match kind {
+        Kind::Bool => 0,
+        Kind::Int | Kind::Float | Kind::Decimal => 1,
+        Kind::String => 2,
+        Kind::Date => 3,
+        Kind::List => 4,
+        Kind::Record => 5,
+        Kind::Tagged => 6,
+        Kind::Null => 7,
+    }
+}
+
+/// Orders two scalars of one rank, as [`Value::sort_cmp`] does.
+fn scalar_sort_cmp(a: Scalar<'_>, b: Scalar<'_>) -> Ordering {
+    match (a, b) {
+        (Scalar::Bool(a), Scalar::Bool(b)) => a.cmp(&b),
+        (Scalar::Str(a), Scalar::Str(b)) => a.cmp(b),
+        (Scalar::Temporal(a), Scalar::Temporal(b)) => a
+            .compare(&b)
+            .unwrap_or_else(|| variant(&a).cmp(&variant(&b))),
+        _ => match (Number::of(a), Number::of(b)) {
+            (Some(a), Some(b)) => a.total_cmp(b),
+            _ => Ordering::Equal,
+        },
+    }
+}
+
+/// Orders two compound values of one kind, as [`Value::sort_cmp`] does,
+/// element by element.
+fn compound_sort_cmp(a: &Value, b: &Value) -> Ordering {
+    match a.kind() {
+        Kind::List => sequence_cmp(&a.children(), &b.children(), Value::sort_cmp),
+        Kind::Record => sequence_cmp(&a.entries(), &b.entries(), |(a_name, a), (b_name, b)| {
+            a_name.cmp(b_name).then_with(|| a.sort_cmp(b))
+        }),
+        Kind::Tagged => a
+            .tag()
+            .cmp(&b.tag())
+            .then_with(|| match (a.payload(), b.payload()) {
+                (Some(a), Some(b)) => a.sort_cmp(&b),
+                (a, b) => a.is_some().cmp(&b.is_some()),
+            }),
+        _ => Ordering::Equal,
     }
 }
 
@@ -489,6 +567,18 @@ fn canonical(value: f64) -> f64 {
     }
 }
 
+fn write_scalar(f: &mut Formatter<'_>, scalar: Scalar<'_>) -> fmt::Result {
+    match scalar {
+        Scalar::Null => f.write_str("null"),
+        Scalar::Bool(value) => write!(f, "{value}"),
+        Scalar::Int(value) => write!(f, "{value}"),
+        Scalar::Float(value) => write!(f, "{value}"),
+        Scalar::Decimal(value) => write!(f, "{value}"),
+        Scalar::Str(text) => f.write_str(text),
+        Scalar::Temporal(value) => write!(f, "{value}"),
+    }
+}
+
 fn write_list(
     f: &mut Formatter<'_>,
     elements: &[Value],
@@ -504,15 +594,32 @@ fn write_list(
     f.write_char(close)
 }
 
-fn write_record(f: &mut Formatter<'_>, record: &Record) -> fmt::Result {
+fn write_entries(f: &mut Formatter<'_>, entries: &[(Arc<str>, Value)]) -> fmt::Result {
     f.write_char('{')?;
-    for (i, (name, value)) in record.fields.iter().enumerate() {
+    for (i, (name, value)) in entries.iter().enumerate() {
         if i > 0 {
             f.write_str(", ")?;
         }
         write!(f, "{name} = {value}")?;
     }
     f.write_char('}')
+}
+
+/// Writes a tag, then its payload, a list as `(a, b)`, a record as ` {..}`,
+/// and any other value in parentheses.
+fn write_tagged(f: &mut Formatter<'_>, tag: &str, payload: Option<Value>) -> fmt::Result {
+    f.write_str(tag)?;
+    let Some(payload) = payload else {
+        return Ok(());
+    };
+    match payload.kind() {
+        Kind::List => write_list(f, &payload.children(), ('(', ')')),
+        Kind::Record => {
+            f.write_char(' ')?;
+            write_entries(f, &payload.entries())
+        },
+        _ => write!(f, "({payload})"),
+    }
 }
 
 #[cfg(test)]

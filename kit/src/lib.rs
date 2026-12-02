@@ -23,6 +23,7 @@
 //! environment or the file system. Its callers hand it text.
 
 pub mod diag;
+pub mod doc;
 pub mod span;
 pub mod syntax;
 pub mod temporal;

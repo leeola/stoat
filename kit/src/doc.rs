@@ -1,0 +1,893 @@
+//! A parsed source file, kept as a tree of nodes that read as Kit values.
+//!
+//! A value read from a file remembers the node it came from. A step can then
+//! say where a record came from, as `@path` and `@line` do, and a mutation can
+//! check that a record still has exactly one origin before it writes back.
+//!
+//! One arena serves every raw format. A keyed node is an object, a mapping, a
+//! struct, or a row, and a list node is an array, a sequence, a tuple, or the
+//! rows of a table.
+
+use crate::{
+    temporal::Temporal,
+    value::{Kind, Scalar},
+};
+use rust_decimal::Decimal;
+use std::{
+    collections::HashMap,
+    fmt::{self, Debug, Formatter},
+    iter,
+    ops::Range,
+    sync::Arc,
+};
+
+/// A parsed file, the text it was read from and the tree of its nodes.
+///
+/// A [`DocBuilder`] makes one, and a [`NodeRef`] reads it.
+#[derive(Debug)]
+pub struct Doc {
+    name: Arc<str>,
+    text: Arc<str>,
+    nodes: Vec<Node>,
+    strings: Vec<Arc<str>>,
+    records: Vec<NodeId>,
+    columns: Vec<DocColumn>,
+    lines: Vec<u32>,
+}
+
+/// The place of a node in its [`Doc`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NodeId(u32);
+
+/// A table's header cell, with the kind the reader inferred for its column.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocColumn {
+    pub name: Arc<str>,
+    pub span: Range<usize>,
+    pub kind: Kind,
+}
+
+/// Builds a [`Doc`] node by node, in the order a reader meets them in the
+/// text.
+///
+/// Each node joins the container opened last as its next child. A reader
+/// opens a list, a record, or a tagged value, adds what it holds, and closes
+/// it at the offset where it ends.
+pub struct DocBuilder {
+    name: Arc<str>,
+    text: Arc<str>,
+    nodes: Vec<Node>,
+    strings: Vec<Arc<str>>,
+    interned: HashMap<Arc<str>, u32>,
+    records: Vec<NodeId>,
+    columns: Vec<DocColumn>,
+    /// The containers still open, innermost last, each with the last child
+    /// added to it.
+    open: Vec<(NodeId, Option<NodeId>)>,
+    /// The last node added while no container was open.
+    top: Option<NodeId>,
+}
+
+/// A node of a [`Doc`], held with the document so it reads on its own.
+///
+/// A clone costs a reference count.
+#[derive(Clone)]
+pub struct NodeRef {
+    doc: Arc<Doc>,
+    id: NodeId,
+}
+
+/// One node of the arena.
+///
+/// Siblings link from their parent's `first_child` through `next_sibling`,
+/// so a node has one size whatever it holds.
+#[derive(Debug)]
+struct Node {
+    kind: NodeKind,
+    start: u32,
+    end: u32,
+    parent: Option<NodeId>,
+    key: Option<u32>,
+    position: u32,
+    first_child: Option<NodeId>,
+    next_sibling: Option<NodeId>,
+    child_count: u32,
+}
+
+/// What a [`Node`] holds.
+#[derive(Clone, Copy, Debug)]
+enum NodeKind {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Decimal(Decimal),
+    /// A string. `None` reads it from the text at the node's span, and an id
+    /// reads it from the interned strings, for a string the text spells
+    /// otherwise, such as in quotes or with escapes.
+    Str(Option<u32>),
+    Temporal(Temporal),
+    List,
+    Record,
+    /// A tagged value and its interned tag. Its one child, when it has one, is
+    /// its payload.
+    Tagged(u32),
+}
+
+impl Doc {
+    /// The name of the file the document was read from.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// A table's header cells, empty for a format that has no header.
+    pub fn columns(&self) -> &[DocColumn] {
+        &self.columns
+    }
+
+    /// The count of the default records, the records a query reads before any
+    /// `at`.
+    pub fn record_count(&self) -> usize {
+        self.records.len()
+    }
+
+    /// The node the whole text read as.
+    pub fn root(self: &Arc<Self>) -> NodeRef {
+        self.node(NodeId(0))
+    }
+
+    /// The default records, the records a query reads before any `at`, in the
+    /// order the reader marked them.
+    pub fn records(self: &Arc<Self>) -> impl Iterator<Item = NodeRef> {
+        self.records.iter().map(|&id| self.node(id))
+    }
+
+    fn node(self: &Arc<Self>, id: NodeId) -> NodeRef {
+        NodeRef {
+            doc: Arc::clone(self),
+            id,
+        }
+    }
+}
+
+impl DocBuilder {
+    /// A builder for the document of `text`, read from the file `name`.
+    pub fn new(name: &str, text: Arc<str>) -> DocBuilder {
+        DocBuilder {
+            name: Arc::from(name),
+            text,
+            nodes: Vec::new(),
+            strings: Vec::new(),
+            interned: HashMap::new(),
+            records: Vec::new(),
+            columns: Vec::new(),
+            open: Vec::new(),
+            top: None,
+        }
+    }
+
+    /// Adds a value that holds no other value, spelled at `span` of the text,
+    /// under `key` when its container is keyed.
+    ///
+    /// A string that differs from its span's text, as a string in quotes
+    /// does, is stored once however often it repeats.
+    pub fn scalar(&mut self, key: Option<&str>, span: Range<usize>, value: Scalar<'_>) -> NodeId {
+        let kind = match value {
+            Scalar::Null => NodeKind::Null,
+            Scalar::Bool(value) => NodeKind::Bool(value),
+            Scalar::Int(value) => NodeKind::Int(value),
+            Scalar::Float(value) => NodeKind::Float(value),
+            Scalar::Decimal(value) => NodeKind::Decimal(value),
+            Scalar::Str(value) if self.text.get(span.clone()) == Some(value) => NodeKind::Str(None),
+            Scalar::Str(value) => NodeKind::Str(Some(self.intern(value))),
+            Scalar::Temporal(value) => NodeKind::Temporal(value),
+        };
+        self.push(kind, key, span)
+    }
+
+    /// Opens a list at offset `start`, the parent of each node added until
+    /// [`Self::close`].
+    pub fn open_list(&mut self, key: Option<&str>, start: usize) -> NodeId {
+        self.open(NodeKind::List, key, start)
+    }
+
+    /// Opens a record at offset `start`, the parent of each node added until
+    /// [`Self::close`].
+    pub fn open_record(&mut self, key: Option<&str>, start: usize) -> NodeId {
+        self.open(NodeKind::Record, key, start)
+    }
+
+    /// Opens a value tagged `tag` at offset `start`.
+    ///
+    /// Its one child is its payload, a list for a tuple variant, a record for
+    /// a struct, or a scalar. A unit variant has none.
+    pub fn open_tagged(&mut self, key: Option<&str>, start: usize, tag: &str) -> NodeId {
+        let tag = self.intern(tag);
+        self.open(NodeKind::Tagged(tag), key, start)
+    }
+
+    /// Closes the container opened last, at offset `end` of the text.
+    pub fn close(&mut self, end: usize) {
+        if let Some((id, _)) = self.open.pop() {
+            self.nodes[index(id)].end = offset(end);
+        }
+    }
+
+    /// Marks `id` as a default record, one a query reads before any `at`.
+    pub fn mark_record(&mut self, id: NodeId) {
+        self.records.push(id);
+    }
+
+    pub fn set_columns(&mut self, columns: Vec<DocColumn>) {
+        self.columns = columns;
+    }
+
+    /// The finished document.
+    ///
+    /// A builder that added nothing finishes with a null root, so
+    /// [`Doc::root`] always answers. A container still open ends where it
+    /// starts.
+    pub fn finish(mut self) -> Arc<Doc> {
+        if self.nodes.is_empty() {
+            self.push(NodeKind::Null, None, 0..0);
+        }
+        let lines = iter::once(0)
+            .chain(self.text.match_indices('\n').map(|(at, _)| offset(at + 1)))
+            .collect();
+        Arc::new(Doc {
+            name: self.name,
+            text: self.text,
+            nodes: self.nodes,
+            strings: self.strings,
+            records: self.records,
+            columns: self.columns,
+            lines,
+        })
+    }
+
+    fn open(&mut self, kind: NodeKind, key: Option<&str>, start: usize) -> NodeId {
+        let id = self.push(kind, key, start..start);
+        self.open.push((id, None));
+        id
+    }
+
+    /// Adds a node as the next child of the container opened last, or as the
+    /// next top-level node when none is open.
+    fn push(&mut self, kind: NodeKind, key: Option<&str>, span: Range<usize>) -> NodeId {
+        let id = NodeId(offset(self.nodes.len()));
+        let key = key.map(|key| self.intern(key));
+        let (parent, previous) = match self.open.last_mut() {
+            Some((parent, last)) => (Some(*parent), last.replace(id)),
+            None => (None, self.top.replace(id)),
+        };
+
+        let position = previous.map_or(0, |previous| self.nodes[index(previous)].position + 1);
+        match (previous, parent) {
+            (Some(previous), _) => self.nodes[index(previous)].next_sibling = Some(id),
+            (None, Some(parent)) => self.nodes[index(parent)].first_child = Some(id),
+            (None, None) => {},
+        }
+        if let Some(parent) = parent {
+            self.nodes[index(parent)].child_count += 1;
+        }
+
+        self.nodes.push(Node {
+            kind,
+            start: offset(span.start),
+            end: offset(span.end),
+            parent,
+            key,
+            position,
+            first_child: None,
+            next_sibling: None,
+            child_count: 0,
+        });
+        id
+    }
+
+    fn intern(&mut self, text: &str) -> u32 {
+        if let Some(&id) = self.interned.get(text) {
+            return id;
+        }
+        let id = offset(self.strings.len());
+        let text: Arc<str> = Arc::from(text);
+        self.strings.push(Arc::clone(&text));
+        self.interned.insert(text, id);
+        id
+    }
+}
+
+impl NodeRef {
+    pub fn kind(&self) -> Kind {
+        match self.node().kind {
+            NodeKind::Null => Kind::Null,
+            NodeKind::Bool(_) => Kind::Bool,
+            NodeKind::Int(_) => Kind::Int,
+            NodeKind::Float(_) => Kind::Float,
+            NodeKind::Decimal(_) => Kind::Decimal,
+            NodeKind::Str(_) => Kind::String,
+            NodeKind::Temporal(_) => Kind::Date,
+            NodeKind::List => Kind::List,
+            NodeKind::Record => Kind::Record,
+            NodeKind::Tagged(_) => Kind::Tagged,
+        }
+    }
+
+    /// The value the node holds when it holds no other value, or `None` for a
+    /// list, a record, or a tagged value.
+    pub fn scalar(&self) -> Option<Scalar<'_>> {
+        Some(match self.node().kind {
+            NodeKind::Null => Scalar::Null,
+            NodeKind::Bool(value) => Scalar::Bool(value),
+            NodeKind::Int(value) => Scalar::Int(value),
+            NodeKind::Float(value) => Scalar::Float(value),
+            NodeKind::Decimal(value) => Scalar::Decimal(value),
+            NodeKind::Str(interned) => Scalar::Str(self.string(interned)),
+            NodeKind::Temporal(value) => Scalar::Temporal(value),
+            NodeKind::List | NodeKind::Record | NodeKind::Tagged(_) => return None,
+        })
+    }
+
+    /// The name the node has in its record, which `@key` answers, or `None`
+    /// for a list element.
+    pub fn key(&self) -> Option<&str> {
+        self.key_of(self.id)
+    }
+
+    /// The node's place among its siblings, from 0, which `@index` answers.
+    pub fn position(&self) -> u32 {
+        self.node().position
+    }
+
+    /// The node that holds this one, or `None` for the root.
+    pub fn parent(&self) -> Option<NodeRef> {
+        self.node().parent.map(|id| self.with(id))
+    }
+
+    /// The last field named `name` of a record node, or of a tagged node's
+    /// payload.
+    pub fn child(&self, name: &str) -> Option<NodeRef> {
+        match self.node().kind {
+            NodeKind::Record => self
+                .direct_children()
+                .filter(|&id| self.key_of(id) == Some(name))
+                .last()
+                .map(|id| self.with(id)),
+            NodeKind::Tagged(_) => self.payload()?.child(name),
+            _ => None,
+        }
+    }
+
+    /// The element at `index` of a list node, or of a tagged node's payload.
+    ///
+    /// A negative index counts back from the end, so `-1` is the last element.
+    /// The read walks the list to the element, so its cost grows with the
+    /// index.
+    pub fn at(&self, index: i64) -> Option<NodeRef> {
+        match self.node().kind {
+            NodeKind::List => {
+                let len = i64::from(self.node().child_count);
+                let at = if index < 0 { len + index } else { index };
+                let at = usize::try_from(at).ok()?;
+                self.direct_children().nth(at).map(|id| self.with(id))
+            },
+            NodeKind::Tagged(_) => self.payload()?.at(index),
+            _ => None,
+        }
+    }
+
+    /// The nodes a list or a record holds, or that a tagged node's payload
+    /// holds, in order.
+    pub fn children(&self) -> Vec<NodeRef> {
+        match self.node().kind {
+            NodeKind::List | NodeKind::Record => {
+                self.direct_children().map(|id| self.with(id)).collect()
+            },
+            NodeKind::Tagged(_) => self
+                .payload()
+                .map_or_else(Vec::new, |payload| payload.children()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The fields of a record node, or of a tagged node's payload, with their
+    /// names, in order.
+    pub fn entries(&self) -> Vec<(Arc<str>, NodeRef)> {
+        match self.node().kind {
+            NodeKind::Record => self
+                .direct_children()
+                .filter_map(|id| {
+                    let key = self.doc.nodes[index(id)].key?;
+                    Some((Arc::clone(&self.doc.strings[key as usize]), self.with(id)))
+                })
+                .collect(),
+            NodeKind::Tagged(_) => self
+                .payload()
+                .map_or_else(Vec::new, |payload| payload.entries()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A tagged node's payload, or `None` for a unit variant or a node that is
+    /// not tagged.
+    pub fn payload(&self) -> Option<NodeRef> {
+        match self.node().kind {
+            NodeKind::Tagged(_) => self.node().first_child.map(|id| self.with(id)),
+            _ => None,
+        }
+    }
+
+    /// The count `len` answers, a list's elements, a record's fields, or a
+    /// string's characters.
+    pub fn len(&self) -> Option<usize> {
+        match self.node().kind {
+            NodeKind::List | NodeKind::Record => Some(self.node().child_count as usize),
+            NodeKind::Str(interned) => Some(self.string(interned).chars().count()),
+            NodeKind::Tagged(_) => self.payload()?.len(),
+            _ => None,
+        }
+    }
+
+    /// Whether [`NodeRef::len`] is zero, or `None` for a node it does not
+    /// count.
+    pub fn is_empty(&self) -> Option<bool> {
+        self.len().map(|len| len == 0)
+    }
+
+    /// The tag of a tagged node, which `@tag` answers.
+    pub fn tag(&self) -> Option<&str> {
+        match self.node().kind {
+            NodeKind::Tagged(tag) => Some(&self.doc.strings[tag as usize]),
+            _ => None,
+        }
+    }
+
+    /// The byte range of the text the node was read from.
+    pub fn span(&self) -> Range<usize> {
+        let node = self.node();
+        node.start as usize..node.end as usize
+    }
+
+    /// The node's text as the source spells it, so a number keeps its digits
+    /// and `52.00` stays `52.00`.
+    pub fn text(&self) -> &str {
+        self.doc.text.get(self.span()).unwrap_or_default()
+    }
+
+    /// The line the node starts on, from 1, which `@line` answers.
+    pub fn line(&self) -> u32 {
+        let start = self.node().start;
+        offset(self.doc.lines.partition_point(|&line| line <= start))
+    }
+
+    /// The path from the document's root to the node, which `@path` answers,
+    /// such as `$[1].customer.tier` or `$.panels.Overlay`.
+    ///
+    /// Each key adds `.name`, in backticks when it is no plain name, and each
+    /// list element adds `[n]`. A tagged value's payload adds nothing, so the
+    /// path reads through a tag as a Kit path does.
+    pub fn path(&self) -> String {
+        let mut steps = Vec::new();
+        let mut id = self.id;
+        while let Some(parent) = self.doc.nodes[index(id)].parent {
+            if !matches!(self.doc.nodes[index(parent)].kind, NodeKind::Tagged(_)) {
+                steps.push(id);
+            }
+            id = parent;
+        }
+
+        let mut path = String::from("$");
+        for &id in steps.iter().rev() {
+            let node = &self.doc.nodes[index(id)];
+            match self.key_of(id) {
+                Some(key) if is_name(key) => {
+                    path.push('.');
+                    path.push_str(key);
+                },
+                Some(key) => {
+                    path.push_str(".`");
+                    path.push_str(key);
+                    path.push('`');
+                },
+                None => {
+                    path.push('[');
+                    path.push_str(&node.position.to_string());
+                    path.push(']');
+                },
+            }
+        }
+        path
+    }
+
+    fn node(&self) -> &Node {
+        &self.doc.nodes[index(self.id)]
+    }
+
+    fn with(&self, id: NodeId) -> NodeRef {
+        NodeRef {
+            doc: Arc::clone(&self.doc),
+            id,
+        }
+    }
+
+    fn key_of(&self, id: NodeId) -> Option<&str> {
+        self.doc.nodes[index(id)]
+            .key
+            .map(|key| &*self.doc.strings[key as usize])
+    }
+
+    fn string(&self, interned: Option<u32>) -> &str {
+        match interned {
+            None => self.text(),
+            Some(id) => &self.doc.strings[id as usize],
+        }
+    }
+
+    /// The ids of the node's own children, first to last.
+    fn direct_children(&self) -> impl Iterator<Item = NodeId> {
+        iter::successors(self.node().first_child, |&id| {
+            self.doc.nodes[index(id)].next_sibling
+        })
+    }
+}
+
+/// Writes the document's name and the node's path, not the arena behind it.
+impl Debug for NodeRef {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeRef")
+            .field("doc", &self.doc.name)
+            .field("path", &self.path())
+            .finish()
+    }
+}
+
+/// Whether `key` reads as a plain name in a path, ASCII letters, digits, and
+/// `_`, not led by a digit.
+fn is_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn index(id: NodeId) -> usize {
+    id.0 as usize
+}
+
+/// A byte offset or a count as a `u32`, saturating past `u32::MAX`, which the
+/// readers refuse before they build.
+fn offset(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Doc, DocBuilder, NodeId, NodeRef};
+    use crate::value::{Kind, Record, Scalar, Tagged, Value};
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+        ops::Range,
+        sync::Arc,
+    };
+
+    const ORDERS: &str = "[{\"order_id\": 10241, \"customer\": {\"tier\": \"gold\"}, \"tags\": \
+                          [\"gift\"], \"total\": 52.00}, {\"order_id\": 10242, \"odd key\": null}]";
+
+    /// A builder that finds the span of each token in the text after the token
+    /// before it.
+    struct Build<'a> {
+        builder: DocBuilder,
+        text: &'a str,
+        at: usize,
+    }
+
+    impl Build<'_> {
+        fn new<'a>(name: &str, text: &'a str) -> Build<'a> {
+            Build {
+                builder: DocBuilder::new(name, Arc::from(text)),
+                text,
+                at: 0,
+            }
+        }
+
+        fn span(&mut self, token: &str) -> Range<usize> {
+            let start = self.at + self.text[self.at..].find(token).expect("the token");
+            self.at = start + token.len();
+            start..self.at
+        }
+
+        /// Steps past the quoted name of a field, when there is one.
+        fn key(&mut self, key: Option<&str>) {
+            if let Some(key) = key {
+                self.span(&format!("\"{key}\""));
+            }
+        }
+
+        fn scalar(&mut self, key: Option<&str>, token: &str, value: Scalar<'_>) {
+            self.key(key);
+            let span = self.span(token);
+            self.builder.scalar(key, span, value);
+        }
+
+        fn open(&mut self, key: Option<&str>, bracket: &str) -> NodeId {
+            self.key(key);
+            let start = self.span(bracket).start;
+            match bracket {
+                "[" => self.builder.open_list(key, start),
+                _ => self.builder.open_record(key, start),
+            }
+        }
+
+        fn close(&mut self, bracket: &str) {
+            let end = self.span(bracket).end;
+            self.builder.close(end);
+        }
+    }
+
+    /// The document of the orders `text` spells, over whatever lines, built as
+    /// the JSON reader builds it.
+    fn orders(text: &str) -> Arc<Doc> {
+        let mut b = Build::new("orders.json", text);
+        b.open(None, "[");
+        let first = b.open(None, "{");
+        b.scalar(Some("order_id"), "10241", Scalar::Int(10241));
+        b.open(Some("customer"), "{");
+        b.scalar(Some("tier"), "\"gold\"", Scalar::Str("gold"));
+        b.close("}");
+        b.open(Some("tags"), "[");
+        b.scalar(None, "\"gift\"", Scalar::Str("gift"));
+        b.close("]");
+        b.scalar(Some("total"), "52.00", Scalar::Float(52.0));
+        b.close("}");
+        let second = b.open(None, "{");
+        b.scalar(Some("order_id"), "10242", Scalar::Int(10242));
+        b.scalar(Some("odd key"), "null", Scalar::Null);
+        b.close("}");
+        b.close("]");
+
+        b.builder.mark_record(first);
+        b.builder.mark_record(second);
+        b.builder.finish()
+    }
+
+    fn hash_of(value: &Value) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Str(Arc::from(value))
+    }
+
+    fn list(elements: &[Value]) -> Value {
+        Value::List(Arc::from(elements))
+    }
+
+    fn record(fields: &[(&str, Value)]) -> Value {
+        let fields = fields
+            .iter()
+            .map(|(name, value)| (Arc::from(*name), value.clone()))
+            .collect();
+        Value::Record(Arc::new(Record::new(fields)))
+    }
+
+    #[test]
+    fn a_node_reads_as_the_value_it_holds() {
+        let root = Value::from(orders(ORDERS).root());
+        let first = root.index(0).expect("a first record");
+        let owned = record(&[
+            ("order_id", Value::Int(10241)),
+            ("customer", record(&[("tier", text("gold"))])),
+            ("tags", list(&[text("gift")])),
+            ("total", Value::Float(52.0)),
+        ]);
+        let fields: Vec<bool> = owned
+            .entries()
+            .iter()
+            .map(|(name, value)| first.field(name).as_ref() == Some(value))
+            .collect();
+
+        assert_eq!(
+            (
+                fields,
+                first == owned,
+                hash_of(&first) == hash_of(&owned),
+                root.index(1) == Some(first.clone()),
+                first.field("tags") == Some(list(&[text("toy")])),
+            ),
+            (vec![true; 4], true, true, false, false),
+        );
+    }
+
+    #[test]
+    fn paths_name_the_origin() {
+        let root = orders(ORDERS).root();
+        let first = root.at(0).expect("a first record");
+        let nodes = [
+            Some(root.clone()),
+            first
+                .child("customer")
+                .and_then(|customer| customer.child("tier")),
+            first.child("tags").and_then(|tags| tags.at(0)),
+            root.at(-1).and_then(|second| second.child("odd key")),
+        ];
+
+        assert_eq!(
+            nodes.map(|node| node.map(|node| node.path())),
+            [
+                Some("$".to_string()),
+                Some("$[0].customer.tier".to_string()),
+                Some("$[0].tags[0]".to_string()),
+                Some("$[1].`odd key`".to_string()),
+            ],
+        );
+    }
+
+    #[test]
+    fn children_keep_their_origin() {
+        let order_id = Value::from(orders(ORDERS).root())
+            .index(1)
+            .and_then(|record| record.field("order_id"));
+
+        assert_eq!(
+            order_id.as_ref().and_then(Value::origin).map(NodeRef::path),
+            Some("$[1].order_id".to_string()),
+        );
+    }
+
+    #[test]
+    fn text_keeps_the_source_spelling() {
+        let total = Value::from(orders(ORDERS).root())
+            .index(0)
+            .and_then(|record| record.field("total"))
+            .expect("a total");
+
+        assert_eq!(
+            (
+                total.scalar(),
+                total.origin().map(NodeRef::text),
+                total.to_string()
+            ),
+            (
+                Some(Scalar::Float(52.0)),
+                Some("52.00"),
+                "52.00".to_string()
+            ),
+        );
+    }
+
+    #[test]
+    fn lines_count_from_one() {
+        let doc = orders(
+            "[{\"order_id\": 10241, \"customer\": {\"tier\": \"gold\"}, \"tags\": [\"gift\"], \
+             \"total\": 52.00},\n {\"order_id\": 10242,\n  \"odd key\": null}]",
+        );
+        let root = doc.root();
+        let second = root.at(1).expect("a second record");
+        let nodes = [
+            Some(root.clone()),
+            root.at(0),
+            Some(second.clone()),
+            second.child("order_id"),
+            second.child("odd key"),
+        ];
+
+        assert_eq!(
+            nodes.map(|node| node.map(|node| node.line())),
+            [Some(1), Some(1), Some(2), Some(2), Some(3)],
+        );
+    }
+
+    #[test]
+    fn records_are_the_marked_nodes() {
+        let doc = orders(ORDERS);
+        let paths: Vec<String> = doc.records().map(|record| record.path()).collect();
+
+        assert_eq!(
+            (doc.name(), doc.record_count(), paths),
+            (
+                "orders.json",
+                2,
+                vec!["$[0]".to_string(), "$[1]".to_string()]
+            ),
+        );
+    }
+
+    #[test]
+    fn a_tagged_node_reads_through_its_payload() {
+        let text = "(shadow: Drop(8, 24))";
+        let mut b = Build::new("theme.ron", text);
+        b.open(None, "(");
+        b.span("shadow");
+        let start = b.span("Drop").start;
+        b.builder.open_tagged(Some("shadow"), start, "Drop");
+        let start = b.span("(").start;
+        b.builder.open_list(None, start);
+        b.scalar(None, "8", Scalar::Int(8));
+        b.scalar(None, "24", Scalar::Int(24));
+        b.close(")");
+        b.builder.close(b.at);
+        b.close(")");
+        let shadow = Value::from(b.builder.finish().root())
+            .field("shadow")
+            .expect("a shadow");
+        let drop = |blur: i64| {
+            Value::Tagged(Arc::new(Tagged {
+                tag: Arc::from("Drop"),
+                payload: Some(list(&[Value::Int(8), Value::Int(blur)])),
+            }))
+        };
+        let second = shadow.index(1);
+
+        assert_eq!(
+            (
+                shadow == drop(24),
+                shadow == drop(25),
+                hash_of(&shadow) == hash_of(&drop(24)),
+                shadow.to_string(),
+                second.as_ref().and_then(Value::origin).map(NodeRef::path),
+            ),
+            (
+                true,
+                false,
+                true,
+                "Drop(8, 24)".to_string(),
+                Some("$.shadow[1]".to_string())
+            ),
+        );
+    }
+
+    #[test]
+    fn an_empty_builder_finishes_with_a_null_root() {
+        let doc = DocBuilder::new("empty.json", Arc::from("")).finish();
+
+        assert_eq!(
+            (doc.root().kind(), doc.root().path(), doc.record_count()),
+            (Kind::Null, "$".to_string(), 0)
+        );
+    }
+
+    #[test]
+    fn a_node_knows_its_key_position_and_parent() {
+        let first = orders(ORDERS).root().at(0).expect("a first record");
+        let total = first.child("total").expect("a total");
+        let tier = first
+            .child("customer")
+            .and_then(|customer| customer.child("tier"))
+            .expect("a tier");
+
+        assert_eq!(
+            (
+                total.key(),
+                total.position(),
+                total.parent().map(|parent| parent.path()),
+                tier.len(),
+                first.key(),
+            ),
+            (Some("total"), 3, Some("$[0]".to_string()), Some(4), None),
+        );
+    }
+
+    #[test]
+    fn a_record_node_reads_its_last_duplicate_field() {
+        let text = "{\"a\": 1, \"a\": 2}";
+        let mut b = Build::new("twice.json", text);
+        b.open(None, "{");
+        b.scalar(Some("a"), "1", Scalar::Int(1));
+        b.scalar(Some("a"), "2", Scalar::Int(2));
+        b.close("}");
+        let field = b.builder.finish().root().child("a");
+
+        assert_eq!(
+            field.map(|field| field.text().to_string()),
+            Some("2".to_string())
+        );
+    }
+}
