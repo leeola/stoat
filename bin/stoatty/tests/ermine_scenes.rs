@@ -948,6 +948,202 @@ fn an_island_rounds_its_corners_against_the_ground() {
     }
 }
 
+/// The keys that split the pane and float the right one, so a Medium float
+/// stands over the one split pane left.
+///
+/// The pane tree lays out in cells (1, 2, 150, 46): a margin column, the tab
+/// bar's two rows, two status rows, and the minimap band with its gap. The
+/// float's box is cells (36, 7, 80, 36), centred in it.
+const FLOAT_KEYS: &str = "<Space>as<Space>at<Settle>";
+
+/// A float stands on a ground plate 720 by 640 px, the FloatStates board's
+/// `width: 720px; height: 640px`.
+///
+/// The plate reaches the box's side columns whole and stands 4 px inside its
+/// top and bottom rows, so it spans pixel columns 324 to 1043 and pixel rows
+/// 130 to 769. Each edge reads one pixel on each side, the ground inside and
+/// the pane under the float outside.
+#[test]
+fn a_float_draws_on_a_720_by_640_ground_plate() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", FLOAT_KEYS);
+    let edges = [
+        ("left", (323, 450), (324, 450)),
+        ("right", (1044, 450), (1043, 450)),
+        ("top", (684, 129), (684, 130)),
+        ("bottom", (800, 770), (800, 769)),
+    ];
+    for (side, (outside_x, outside_y), (inside_x, inside_y)) in edges {
+        let outside = pixel(&shot, outside_x, outside_y);
+        let inside = pixel(&shot, inside_x, inside_y);
+        if outside == GROUND || inside != GROUND {
+            let frame = keep_frame(&shot, &mut home, "float_plate");
+            panic!(
+                "the float plate's {side} edge reads {} outside and {} inside, where only the \
+                 inside belongs to the ground {}; the frame is {}",
+                hex(outside),
+                hex(inside),
+                hex(GROUND),
+                frame.display(),
+            );
+        }
+    }
+}
+
+/// A float's Island stands 8 px inside its plate's sides, the board's
+/// `padding: 0 8px`, under the header's 28 px and over the status row's 24.
+///
+/// The Island spans pixel columns 332 to 1035 and pixel rows 158 to 745. Pixel
+/// row 450 crosses no text, since the file has seven lines, and reads the
+/// ground on columns 324 to 331 and 1036 to 1043 and the base surface on 332
+/// and 1035. Pixel column 684 lies between the header's name and its keys, and
+/// reads the ground down rows 130 to 157 and the base surface on 158. Pixel
+/// column 640 lies in the gap between the status row's left segments and the
+/// ones its right end holds, and reads the base surface on row 745 and the
+/// ground down 746 to 769.
+#[test]
+fn a_floats_island_stands_eight_px_inside_its_plate_under_a_28_px_header() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", FLOAT_KEYS);
+    let row = |from: u32, to: u32| {
+        (from..=to)
+            .map(|x| pixel(&shot, x, 450))
+            .collect::<Vec<_>>()
+    };
+    let column =
+        |x: u32, from: u32, to: u32| (from..=to).map(|y| pixel(&shot, x, y)).collect::<Vec<_>>();
+    let found = [
+        row(324, 332),
+        row(1035, 1043),
+        column(684, 130, 158),
+        column(640, 745, 769),
+    ];
+    let want = [
+        [vec![GROUND; 8], vec![BASE]].concat(),
+        [vec![BASE], vec![GROUND; 8]].concat(),
+        [vec![GROUND; 28], vec![BASE]].concat(),
+        [vec![BASE], vec![GROUND; 24]].concat(),
+    ];
+
+    if found != want {
+        let frame = keep_frame(&shot, &mut home, "float_island");
+        panic!(
+            "the float's edges read {:?} on pixel row 450 at columns 324 to 332 and 1035 to \
+             1043, and {:?} down pixel columns 684 (rows 130 to 158) and 640 (rows 745 to \
+             769), not the plate's ground up to the Island 8 px in, under a 28 px header and \
+             over a 24 px status row; the frame is {}",
+            found[..2]
+                .iter()
+                .map(|run| run.iter().copied().map(hex).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            found[2..]
+                .iter()
+                .map(|run| run.iter().copied().map(hex).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            frame.display(),
+        );
+    }
+}
+
+/// A float's header draws its number on a chip in the tab wash, with its name
+/// beside it in bright text, 9 px over the header row's cells.
+///
+/// The chip is a bar, 4 px round, over pixel columns 334 to 353 and pixel
+/// rows 135 to 152, with its number in the middle. The 6 by 8 pixels of its
+/// left padding from (334, 139) lie inside its rounded corners and left of the
+/// number's run, so each one reads the tab wash. The header's first 60 px
+/// peak bright, with the number and the start of the name.
+#[test]
+fn a_floats_header_chip_draws_on_the_tab_wash() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", FLOAT_KEYS);
+    let pad = pixels_of(&shot, (334, 139, 6, 8), TAB_WASH);
+    let peak = brightest(&shot, (334, 135, 60, 18));
+
+    if pad != 48 || peak <= 0x80 {
+        let frame = keep_frame(&shot, &mut home, "float_header_chip");
+        panic!(
+            "the chip's left padding holds {pad} of its 48 pixels in the tab wash {}, and the \
+             header's start peaks at {peak:#04x}, not a chip and a bright name; the frame is {}",
+            hex(TAB_WASH),
+            frame.display(),
+        );
+    }
+}
+
+/// Nothing dims behind a float. A blank cell of the pane under it, left of its
+/// box, keeps the base surface, which a scrim would darken.
+#[test]
+fn nothing_dims_behind_a_float() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", FLOAT_KEYS);
+    expect_region(
+        &shot,
+        &mut home,
+        cell_rect(10, 30, 10, 1),
+        BASE,
+        "behind_float",
+    );
+}
+
+/// A docked float is the right pane of a split again, its Island 8 px from
+/// the left pane's, as side by side panes stand.
+///
+/// The gap column, 75, is 9 px wide. The left Island reaches its first pixel
+/// column, 675, and 676 to 683 keep the ground on pixel row 189, past the
+/// file's lines.
+#[test]
+fn a_docked_float_is_the_right_pane_of_a_split() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "basic-diff",
+        "unstaged.txt",
+        "<Space>as<Space>at<Space>at<Settle>",
+    );
+    let gap: Vec<[u8; 3]> = (675..684).map(|x| pixel(&shot, x, 189)).collect();
+
+    if gap != [vec![BASE], vec![GROUND; 8]].concat() {
+        let frame = keep_frame(&shot, &mut home, "docked_float_gap");
+        panic!(
+            "pixel row 189 reads {:?} across the gap column, not the left Island's last pixel \
+             and then the ground; the frame is {}",
+            gap.into_iter().map(hex).collect::<Vec<_>>(),
+            frame.display(),
+        );
+    }
+}
+
+/// The Pane Picker badges a float with its number in the middle of its box.
+///
+/// `<Space>aw` walks the focus from the float to the split pane, and
+/// `<Space>ae` opens the picker. The float's badge is the 9 by 6 cells at
+/// (71, 22), centred in its box, filled in the board's `#7fb0ff`. The focused
+/// split pane takes no badge, so its blank rows left of the float hold no
+/// accent pixel.
+#[test]
+fn the_pane_picker_badges_a_float_with_its_number() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "basic-diff",
+        "unstaged.txt",
+        "<Space>as<Space>at<Space>aw<Space>ae<Settle>",
+    );
+    let badge = pixels_of(&shot, cell_rect(71, 22, 9, 6), ACCENT);
+    let beside = pixels_of(&shot, cell_rect(2, 20, 30, 20), ACCENT);
+
+    if badge <= 2000 || beside > 0 {
+        let frame = keep_frame(&shot, &mut home, "float_badge");
+        panic!(
+            "the float's badge cells hold {badge} accent pixels of 8748, and the split pane's \
+             blank rows beside it {beside}, not a filled badge on the float and none on the \
+             focused pane; the frame is {}",
+            frame.display(),
+        );
+    }
+}
+
 /// Each pane's island draws no band inside its bottom edge and shades nothing
 /// on the margin beside it, as every revised board draws its panes.
 ///
