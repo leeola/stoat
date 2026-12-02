@@ -74,6 +74,16 @@ impl FloatFit {
         [1 + i16::from(self.side), i16::from(self.band) - 13]
     }
 
+    /// The logical px the status row's runs draw down of its cells.
+    ///
+    /// The row's band runs from the Island's bottom, `12 - band` px under the
+    /// body, to the plate's bottom, `18 - band` px under the row, so the band
+    /// is the boards' 24 px and its middle stands `15 - band` px under the
+    /// row's middle.
+    pub(crate) fn status_nudge(self) -> [i16; 2] {
+        [0, 15 - i16::from(self.band)]
+    }
+
     /// The plate's sides around the box's `inner` rect, in [`Edge`] order: top,
     /// right, bottom, then left.
     pub fn plate_edges(self) -> [Edge; 4] {

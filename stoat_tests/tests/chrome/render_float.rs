@@ -5,7 +5,7 @@ use stoat::{
     buffer_lifecycle::open_file_in_pane_now,
     buffer_registry::OpenOrigin,
     pane::{float_rects, FloatRects, FloatSize, PaneId},
-    render::{chrome, content_lane, FLOAT_LANE},
+    render::{chrome, content_lane, FLOAT_LANE, STATUS_LANE},
     test_harness::TestHarness,
     theme::{scope, PanelRole},
     theme_colors::style_rgb,
@@ -198,12 +198,12 @@ fn floated(size: FloatSize, protocol: u32) -> (TestHarness, FloatRects, PaneId) 
 }
 
 /// A [`floated`] Medium float showing five lines of `/float/float.txt` over a
-/// pane that shows forty lines of `/float/pane.txt`.
+/// pane that shows sixty lines of `/float/pane.txt`.
 fn floated_over_files(protocol: u32) -> (TestHarness, FloatRects, PaneId) {
     let root = PathBuf::from("/float");
     let (mut h, rects, float) = floated(FloatSize::Medium, protocol);
     h.fake_fs()
-        .insert_file(root.join("pane.txt"), "under the float\n".repeat(40));
+        .insert_file(root.join("pane.txt"), "under the float\n".repeat(60));
     h.fake_fs()
         .insert_file(root.join("float.txt"), "inside the float\n".repeat(5));
     let panes = &mut h.stoat.active_workspace_mut().panes;
@@ -403,6 +403,93 @@ fn a_narrow_float_drops_its_keys_before_its_name() {
         .map(|(width, words, flush)| {
             (width, words.into_iter().map(String::from).collect(), flush)
         }),
+    );
+}
+
+/// A focused float's status row is the last row inside its box, and reads
+/// the mode, the workspace, its file's path, and the cursor's place. The
+/// window's row under the box keeps the line of the pane the float covers.
+/// An unfocused float's row reads as any unfocused pane's.
+#[test]
+fn a_floats_status_row_is_the_last_row_inside_its_box() {
+    let (mut h, rects, float) = floated_over_files(0);
+    let unfocused = row_words(&h.stoat.render(), rects.status);
+    h.stoat.active_workspace_mut().panes.set_focus(float);
+    let buf = h.stoat.render();
+    let under = Rect::new(0, rects.outer.bottom(), buf.area.width, 1);
+
+    assert_eq!(
+        (
+            row_words(&buf, rects.status),
+            unfocused,
+            row_words(&buf, under)
+        ),
+        (
+            ["NOR", "(unnamed)", "/float/float.txt", "1:1"]
+                .map(String::from)
+                .to_vec(),
+            ["/float/float.txt", "1:1"].map(String::from).to_vec(),
+            ["43", "under", "the", "float"].map(String::from).to_vec(),
+        ),
+    );
+}
+
+/// Under the plate look a Medium float's status row draws in the float lane
+/// 11 px down of its cells, centered in the band under its Island, and no run
+/// of the status lane falls on the float's rows. A Largest float's row draws
+/// 9 px down.
+#[test]
+fn the_live_status_row_draws_eleven_px_down_in_the_float_lane() {
+    let (mut h, rects, float) = floated_over_files(PROTOCOL_VERSION);
+    h.stoat.active_workspace_mut().panes.set_focus(float);
+    h.stoat.render();
+    let lane = decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE));
+    let start = lane
+        .iter()
+        .position(|command| matches!(command, Command::Nudge([0, 11])))
+        .expect("the status row's nudge");
+    let len = lane[start..]
+        .iter()
+        .position(|command| matches!(command, Command::Nudge([0, 0])))
+        .expect("the nudge's end");
+    let row_runs: Vec<(String, i16)> = lane[start + 1..start + len]
+        .iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) => Some((run.text.clone(), run.row.div_euclid(16))),
+            _ => None,
+        })
+        .collect();
+    let float_rows = i16::try_from(rects.outer.y).expect("y fits")
+        ..i16::try_from(rects.outer.bottom()).expect("bottom fits");
+    let (on_float, elsewhere): (Vec<i16>, Vec<i16>) =
+        decode_stream(h.stoat.apc_scene.lane_bytes(STATUS_LANE))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some(run.row.div_euclid(16)),
+                _ => None,
+            })
+            .partition(|row| float_rows.contains(row));
+    let (largest, _, _) = floated(FloatSize::Largest, PROTOCOL_VERSION);
+    let largest_nudges: Vec<[i16; 2]> =
+        decode_stream(largest.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Nudge(nudge) => Some(nudge),
+                _ => None,
+            })
+            .collect();
+
+    let status_y = i16::try_from(rects.status.y).expect("y fits");
+    assert_eq!(
+        (row_runs, on_float, elsewhere.is_empty(), largest_nudges),
+        (
+            [" NOR ", " (unnamed) ", "/float/", "float.txt ", " 1:1 "]
+                .map(|text| (text.to_string(), status_y))
+                .to_vec(),
+            Vec::new(),
+            false,
+            vec![[3, -7], [0, 0], [0, 9], [0, 0]],
+        ),
     );
 }
 

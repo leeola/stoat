@@ -106,7 +106,7 @@ use stoat_state::{
     },
     lsp::status_servers::StatusServer,
     minimap::{diff_view::DiffViewStrip, emit, EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID},
-    pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
+    pane::{float_rects, Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
     pane_cache::PaintMark,
     pending_chord::{
         ChordHints, FIND_HINTS, MARK_HINTS, REGISTER_HINTS, REPLACE_HINTS, SURROUND_ADD_HINTS,
@@ -1861,7 +1861,7 @@ pub fn frame(
         else {
             continue;
         };
-        render_split_status(
+        render_pane_status_row(
             pane,
             matches!(ws.focus, FocusTarget::SplitPane) && split_focused == id,
             overlay_pane == Some(id),
@@ -1934,6 +1934,35 @@ pub fn frame(
             scene,
             undercurls,
         );
+        let status = float_rects(outer).status;
+        if !status.is_empty() && !status_covered {
+            let plate = chrome::plate_colors(frame.theme, scene).is_some();
+            if plate {
+                scene.nudge(float::float_fit(size).status_nudge());
+            }
+            render_pane_status_row(
+                pane,
+                is_focused,
+                screened,
+                status,
+                PaneCtx {
+                    editors: &mut ws.editors,
+                    buffers: &ws.buffers,
+                    runs: &mut ws.runs,
+                    cmds: &ws.cmds,
+                    terms: &ws.terms,
+                    term_pool_grids: &ws.term_pool_grids,
+                    commit_lists: &mut ws.commit_lists,
+                    diff_changes_views: &mut ws.diff_changes_views,
+                },
+                frame,
+                buf,
+                scene,
+            );
+            if plate {
+                scene.nudge([0, 0]);
+            }
+        }
         // The screen paints after the plate, whose clear would wipe it.
         if screened {
             let plate = chrome::plate_colors(frame.theme, scene).is_some();
@@ -2995,13 +3024,16 @@ pub fn pane_status_row(area: Rect, band: Option<Rect>, window: Rect, rows: u16) 
     })
 }
 
-/// Paint the status row of the split pane `pane`, `row`.
+/// Paint the status row of `pane`, `row`.
+///
+/// A split pane's row is the row the layout leaves free under its area. A
+/// floating pane's is the last row inside its box, under the Island.
 ///
 /// With `screen_over` set, a rebase, reword, or conflict screen covers the
 /// pane, and the row names that screen. A commits view's row names the commits
 /// screen and its selected commit. Every other view shows its pane status.
 #[allow(clippy::too_many_arguments)]
-fn render_split_status(
+fn render_pane_status_row(
     pane: &Pane,
     is_focused: bool,
     screen_over: bool,

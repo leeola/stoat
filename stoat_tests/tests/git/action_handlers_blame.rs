@@ -15,9 +15,9 @@ use stoat::{
     host::{ClipboardKind, GitRepo},
     keymap_state,
     lsp::hover::{HoverOutcome, HoverResponse},
-    pane::View,
+    pane::{FloatSize, View},
     register::Register,
-    render::{OVERLAY_LANE, STATUS_LANE},
+    render::{FLOAT_LANE, OVERLAY_LANE, STATUS_LANE},
     review_walk::{ReturnRef, WalkStash},
     test_fixture, test_harness,
     test_harness::{CommitSpec, TestHarness},
@@ -1166,6 +1166,38 @@ fn the_preview_covers_the_status_rows_behind_the_confirm_too() {
     assert_eq!(
         (closed > 0, open, behind, status_parts(&mut h)),
         (true, 0, true, 0),
+    );
+}
+
+/// The preview's box covers a float's status row as it covers a split
+/// pane's, so the float lane lifts no status row while the preview is open.
+#[test]
+fn the_preview_covers_a_floats_status_row() {
+    let mut h = dirty_checkout();
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+    {
+        let panes = &mut h.stoat.active_workspace_mut().panes;
+        let blamed = panes.focus();
+        panes.open_float(FloatSize::Medium);
+        panes.set_focus(blamed);
+    }
+    let status_lift = |h: &mut TestHarness| {
+        h.stoat.render();
+        decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+            .iter()
+            .any(|command| matches!(command, Command::Nudge([0, 11])))
+    };
+    let closed = status_lift(&mut h);
+    h.type_keys("j j enter");
+    h.settle();
+
+    assert_eq!(
+        (
+            closed,
+            keymap_state::modal_predicate(&h.stoat),
+            status_lift(&mut h)
+        ),
+        (true, Some("commit_preview"), false),
     );
 }
 
