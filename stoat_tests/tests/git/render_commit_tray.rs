@@ -275,6 +275,17 @@ fn reread(h: &mut TestHarness) -> Buffer {
     h.stoat.render()
 }
 
+/// Stage [`LONG_PATH`] with 26 added lines, which makes it the second staged
+/// file, read the context again, and paint.
+fn stage_long_path(h: &mut TestHarness) -> Buffer {
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .staged_file(LONG_PATH, "x\n")
+        .lines(LONG_PATH, 26, 0);
+    reread(h)
+}
+
 /// A row `width` cells wide with `left` and `right` at its two ends.
 fn spread(left: &str, right: &str, width: usize) -> String {
     let blanks = width - left.chars().count() - right.chars().count();
@@ -806,24 +817,16 @@ fn the_live_file_row_draws_its_tag_on_a_sixteen_px_box() {
 /// [`the_live_file_row_draws_its_tag_on_a_sixteen_px_box`].
 #[test]
 fn a_long_path_wraps_under_the_wrap_mark() {
-    let stage = |h: &mut TestHarness| {
-        h.fake_git()
-            .add_repo("/repo")
-            .with_fs(h.fake_fs())
-            .staged_file(LONG_PATH, "x\n")
-            .lines(LONG_PATH, 26, 0);
-        reread(h)
-    };
     let cells = {
         let mut h = tray_harness(false);
-        let buf = stage(&mut h);
+        let buf = stage_long_path(&mut h);
         let (area, editor) = message(&h);
         let width = usize::from(area.width / 2 - 1);
         (left_column(&buf, area, editor, 1..8), width)
     };
     let runs = {
         let mut h = tray_harness(true);
-        stage(&mut h);
+        stage_long_path(&mut h);
         let (area, _) = message(&h);
         let left = (area.x * 16) as i16;
         runs_on(&h, 34)
@@ -967,6 +970,11 @@ fn a_left_out_row_fades_toward_the_tray() {
 /// inside the column on the `src/mod.rs` row, and a tray without the keys
 /// draws none. In cells the row takes the selection's fill around its tag's
 /// box, with the selection bar at its first cell.
+///
+/// A selected path that wraps is selected on every row it draws. The staged
+/// [`LONG_PATH`] is file 1, its first row on row 33 in px, where its box is
+/// twice a row's height, and on the tray's rows 3 and 4 in cells, which both
+/// take the selection's fill.
 #[test]
 fn a_focused_tray_draws_its_selected_row_as_a_plate_row() {
     let plates = |h: &TestHarness| -> Vec<_> {
@@ -1013,15 +1021,38 @@ fn a_focused_tray_draws_its_selected_row_as_a_plate_row() {
         let accent = style_rgb(h.stoat.theme.get(scope::UI_BORDER_FOCUSED).fg);
         (fills, bar, accent)
     };
+    let wrapped = {
+        let mut h = tray_harness(true);
+        stage_long_path(&mut h);
+        select_row(&mut h, 1, true);
+        plates(&h)
+    };
+    let wrapped_cells = {
+        let mut h = tray_harness(false);
+        stage_long_path(&mut h);
+        let buf = select_row(&mut h, 1, true);
+        let (area, editor) = message(&h);
+        let top = area.bottom() - editor.foot_rows;
+        [3, 4].map(|row| {
+            (area.x..area.x + area.width / 2 - 1)
+                .map(|x| buf[(x, top + row)].bg)
+                .collect::<Vec<_>>()
+        })
+    };
     let mut fills = vec![rgb(SELECTED); cells.0.len()];
     fills[1..4].fill(rgb(dim_rgb([0x1f, 0x2a, 0x3d], TRAY, LEFT_OUT_FADE)));
+    let second = vec![rgb(SELECTED); cells.0.len()];
+    let mut first = second.clone();
+    first[1..4].fill(rgb([0x1d, 0x2a, 0x1f]));
 
     assert_eq!(
-        (live, cells.0, cells.1),
+        (live, cells.0, cells.1, wrapped, wrapped_cells),
         (
             (vec![([0, 13], 36, 9, 894, 16, 4)], Vec::new()),
             fills,
             cells.2.map(|accent| (0, accent)),
+            vec![([0, 3], 33, 9, 894, 32, 4)],
+            [first, second],
         ),
     );
 }

@@ -521,10 +521,10 @@ impl PixelColumn<'_> {
     /// chars past the path's start and its line [`picker::WRAP_INDENT`] chars
     /// past it.
     ///
-    /// A selected row's box stands under the first row's text, and the tag's
-    /// text stands on its own box. The path ends the gap left of the plus
-    /// column, and each count ends its column, the minus column at the row's
-    /// pad.
+    /// A selected file's box stands under the text of every row it draws,
+    /// and the tag's text stands on its own box. The path ends the gap left
+    /// of the plus column, and each count ends its column, the minus column
+    /// at the row's pad.
     fn file_row(
         &mut self,
         file: &TrayFile,
@@ -547,7 +547,7 @@ impl PixelColumn<'_> {
                 x: from,
                 y,
                 width: u16::try_from(i32::from(to) - i32::from(from)).unwrap_or(0),
-                height: 16,
+                height: u16::try_from(16 * rows).unwrap_or(u16::MAX),
                 color,
                 radius: SELECTED_ROW_RADIUS,
             };
@@ -1275,7 +1275,17 @@ fn cell_file_row(
 ) {
     let surface = Style::default().bg(rgb_color(inks.surface));
     let base = match selected {
-        true => chrome::selected_row(row, surface, false, inks.theme, buf, scene),
+        true => chrome::selected_row(
+            Rect {
+                height: rows,
+                ..row
+            },
+            surface,
+            false,
+            inks.theme,
+            buf,
+            scene,
+        ),
         false => surface,
     };
     let colors = inks.row(file, left_out);
@@ -1312,9 +1322,9 @@ fn cell_file_row(
             y: row.y + down,
             ..row
         };
-        write_spans(&mark, path_x + 2, line, surface, buf);
+        write_spans(&mark, path_x + 2, line, base, buf);
         let spans = line_spans(file, &colors, starts[at]..line_end(at));
-        write_spans(&spans, path_x + picker::WRAP_INDENT, line, surface, buf);
+        write_spans(&spans, path_x + picker::WRAP_INDENT, line, base, buf);
     }
 }
 
