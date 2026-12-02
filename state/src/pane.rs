@@ -27,6 +27,10 @@ const MIN_PANE_EXTENT: u16 = 2;
 /// small screen and a large one.
 const RESIZE_STEP_DIVISOR: u16 = 10;
 
+/// Cells a floating pane's box leaves bare around it across each dimension,
+/// one on each side, the thinnest surround a modal box keeps.
+const FLOAT_MARGIN: u16 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Axis {
     /// Children stacked top-to-bottom (horizontal divider line).
@@ -94,17 +98,17 @@ pub enum View {
 
 /// How a pane is presented on screen.
 ///
-/// Only [`Placement::Split`] is implemented now. The other variants establish
-/// the type structure for future modal, floating status, and docked panes
-/// without requiring a redesign.
+/// [`Placement::Split`], [`Placement::Float`], and [`Placement::Window`] are in
+/// use. The other variants hold places for modal and docked panes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Placement {
     /// Managed by the split tree layout.
     Split,
     /// Centered overlay that blocks input to panes underneath.
     Modal,
-    /// Small status-oriented overlay (terminal output, chat status, progress)
-    /// pinned to a corner or edge. Does not block input to split panes.
+    /// Drawn on a Float Plate over the split layout, outside the split tree.
+    /// The pane stays in the slotmap, takes focus as any pane does, and its
+    /// `area` is the body of its plate.
     Float,
     /// Pinned to a window edge.
     Dock,
@@ -114,6 +118,45 @@ pub enum Placement {
     /// stays in the slotmap and paints into its own OS window. Its `area` holds
     /// window-relative coordinates rather than a slot in the split layout.
     Window(u32),
+}
+
+/// The box a floating pane asks for, which a window too small for it
+/// shrinks to fit inside its margin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatSize {
+    /// The boards' 720 by 640 px Floating Pane.
+    Medium,
+    /// The boards' 1040 by 780 px Floating Pane.
+    Largest,
+}
+
+impl FloatSize {
+    /// The box's columns and rows, the boards' px over the 9 by 18 px cell,
+    /// each rounded up.
+    pub fn cells(self) -> (u16, u16) {
+        match self {
+            Self::Medium => (80, 36),
+            Self::Largest => (116, 44),
+        }
+    }
+}
+
+/// The rows of a floating pane's box, which the plate look and the bordered
+/// box share, so no layout reads the look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloatRects {
+    /// The whole box, its border or plate edge included.
+    pub outer: Rect,
+    /// The cells inside the border.
+    pub inner: Rect,
+    /// The first row inside the border, which holds the plate's header.
+    pub header: Rect,
+    /// The rows between the header and the status row, which the pane's view
+    /// paints in.
+    pub body: Rect,
+    /// The pane's status row, the last row inside the border, or an empty
+    /// rect at the inner bottom when the box has no room for it.
+    pub status: Rect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +393,13 @@ pub struct PaneTree {
     /// copied tree holds one until then.
     #[serde(skip, default = "one_row")]
     pub row_gap: u16,
+    /// The floating panes with the box each asks for, from the bottom of the
+    /// stack to the top.
+    ///
+    /// A save skips it, since the stacking order is session state rather than
+    /// layout.
+    #[serde(skip)]
+    floats: Vec<(PaneId, FloatSize)>,
 }
 
 impl PaneTree {
@@ -389,6 +439,7 @@ impl PaneTree {
             widened: None,
             natural: HashMap::new(),
             row_gap: one_row(),
+            floats: Vec::new(),
         }
     }
 
@@ -413,6 +464,7 @@ impl PaneTree {
             widened: _,
             natural: _,
             row_gap: _,
+            floats: _,
         } = self;
 
         let mut panes = panes.clone();
@@ -464,6 +516,7 @@ impl PaneTree {
             widened: None,
             natural: HashMap::new(),
             row_gap: one_row(),
+            floats: Vec::new(),
         }
     }
 
@@ -471,14 +524,20 @@ impl PaneTree {
         self.focus
     }
 
+    /// Focus `id`, which raises it to the top of the stack when it floats.
     pub fn set_focus(&mut self, id: PaneId) {
         if self.panes.contains_key(id) {
             // Focus leaving the widened pane restores the natural layout, so a
-            // covered pane is revealed before focus lands on it.
-            if self.widened.is_some() && self.widened != Some(id) {
+            // covered pane is revealed before focus lands on it. A float covers
+            // no layout, so focus on one keeps the widen.
+            if self.widened.is_some() && self.widened != Some(id) && !self.is_floating(id) {
                 self.unwiden();
             }
             self.focus = id;
+            if let Some(at) = self.floats.iter().position(|&(float, _)| float == id) {
+                let entry = self.floats.remove(at);
+                self.floats.push(entry);
+            }
             // Remember the split-layout focus so it can be restored after focus
             // leaves a detached pane. A windowed pane is not a valid return point.
             if self.leaf_node(id).is_some() {
@@ -510,14 +569,18 @@ impl PaneTree {
     /// Succeeds only when `id` is a live split pane whose row band contains
     /// every other split pane fully-inside or fully-outside. A partial vertical
     /// overlap would leave a covered region that is not a clean rectangle, so it
-    /// is refused and the layout is left unwidened.
+    /// is refused and the layout is left unwidened. A pane outside the tree, a
+    /// float or a windowed pane, is refused with the layout's widen left alone.
     pub fn widen(&mut self, id: PaneId) -> bool {
         if self.widened == Some(id) {
             return true;
         }
+        if self.leaf_node(id).is_none() {
+            return false;
+        }
         self.widened = None;
         self.recalculate();
-        if self.leaf_node(id).is_none() || !self.widen_legal(id) {
+        if !self.widen_legal(id) {
             return false;
         }
         self.widened = Some(id);
@@ -687,8 +750,20 @@ impl PaneTree {
     ///
     /// Collapses single-child splits. A focused pane hands focus to the pane
     /// it was split from while that pane stands in the tree, and to the next
-    /// pane in traversal order otherwise.
+    /// pane in traversal order otherwise. A float always closes, and a focused
+    /// one hands focus back to the split layout's last focus.
     pub fn close(&mut self, id: PaneId) -> bool {
+        if let Some(at) = self.floats.iter().position(|&(float, _)| float == id) {
+            self.floats.remove(at);
+            if self.focus == id
+                && let Some(split) = self.last_split_focus()
+            {
+                self.set_focus(split);
+            }
+            self.panes.remove(id);
+            return true;
+        }
+
         if self.split_pane_count() <= 1 {
             return false;
         }
@@ -741,14 +816,77 @@ impl PaneTree {
         true
     }
 
-    /// Reattaches windowed pane `id` into the split tree as a leaf beside the
-    /// current split focus, resetting its placement to [`Placement::Split`] and
-    /// focusing it.
+    /// Lifts split pane `id` out of the tree onto a Float Plate of `size` at
+    /// the top of the stack, focused. Returns `false` when it is the last split
+    /// pane or has no tree node.
+    ///
+    /// The pane keeps its view, its navigation state, and its number, and the
+    /// split layout closes over the place it held. The split layout's last
+    /// focus moves as [`Self::close`] moves the focus, so focus that leaves the
+    /// float returns there.
+    pub fn float(&mut self, id: PaneId, size: FloatSize) -> bool {
+        if self.split_pane_count() <= 1 {
+            return false;
+        }
+
+        let Some(node_id) = self.leaf_node(id) else {
+            return false;
+        };
+
+        if self.focus == id {
+            let next = self.focus_after(id);
+            self.set_focus(next);
+        }
+
+        self.detach_node(node_id);
+        self.panes[id].placement = Placement::Float;
+        self.floats.push((id, size));
+        self.set_focus(id);
+        self.recalculate();
+        true
+    }
+
+    /// Opens a new pane on a Float Plate of `size` at the top of the stack,
+    /// focused, and returns its id.
+    ///
+    /// The pane starts as a split starts, with the focused pane's view and
+    /// copies of its jumplist, change walk landing, and buffer history. No
+    /// split pane gives up room for it, so it opens over a single split pane
+    /// as well.
+    pub fn open_float(&mut self, size: FloatSize) -> PaneId {
+        let anchor = &self.panes[self.focus];
+        let pane = Pane {
+            view: anchor.view.clone(),
+            prev_view: None,
+            placement: Placement::Float,
+            area: Rect::default(),
+            index: self.next_index,
+            jumplist: anchor.jumplist.clone(),
+            change_landing: anchor.change_landing.clone(),
+            diff_mode: false,
+            blame: false,
+            buffer_history: anchor.buffer_history.clone(),
+            opener: None,
+        };
+        let id = self.panes.insert(pane);
+        self.next_index += 1;
+
+        self.floats.push((id, size));
+        self.set_focus(id);
+        self.recalculate();
+        id
+    }
+
+    /// Reattaches windowed or floating pane `id` into the split tree as a leaf
+    /// beside the current split focus, resetting its placement to
+    /// [`Placement::Split`] and focusing it.
     ///
     /// The reattached pane has no tree node, so the insertion anchors on the
-    /// focused split pane, or on any split pane when focus is the windowed pane
-    /// itself (see [`Self::focus_anchor`]). Inserts along [`Axis::Vertical`].
+    /// focused split pane, or on any split pane when focus is the reattached
+    /// pane itself (see [`Self::focus_anchor`]). Inserts along
+    /// [`Axis::Vertical`].
     pub fn attach(&mut self, id: PaneId) {
+        self.floats.retain(|&(float, _)| float != id);
         self.panes[id].placement = Placement::Split;
         self.insert_pane_leaf(id, Axis::Vertical);
         self.set_focus(id);
@@ -801,8 +939,12 @@ impl PaneTree {
     }
 
     /// Moves focus to the adjacent split pane in `direction`.
-    /// Returns whether focus actually changed.
+    /// Returns whether focus actually changed, and `false` on a float, which
+    /// sits in no direction from the split panes.
     pub fn focus_direction(&mut self, direction: Direction) -> bool {
+        if self.is_floating(self.focus) {
+            return false;
+        }
         let current_node = self.node_for_pane(self.focus_anchor());
         if let Some(target) = self.find_split_in_direction(current_node, direction)
             && let NodeContent::Leaf(pane_id) = self.nodes[target].content
@@ -814,13 +956,31 @@ impl PaneTree {
         false
     }
 
+    /// Focus the pane after the focus in [`Self::shown_pane_ids`], wrapping
+    /// past the last, or the first one when the focus is a windowed pane.
     pub fn focus_next(&mut self) {
-        let next = self.next_split_pane(self.focus);
+        let ids = self.shown_pane_ids();
+        let Some(&first) = ids.first() else {
+            return;
+        };
+        let next = match ids.iter().position(|&id| id == self.focus) {
+            Some(at) => ids.get(at + 1).copied().unwrap_or(first),
+            None => first,
+        };
         self.set_focus(next);
     }
 
+    /// Focus the pane before the focus in [`Self::shown_pane_ids`], wrapping
+    /// past the first, or the last one when the focus is a windowed pane.
     pub fn focus_prev(&mut self) {
-        let prev = self.prev_split_pane(self.focus);
+        let ids = self.shown_pane_ids();
+        let Some(&last) = ids.last() else {
+            return;
+        };
+        let prev = match ids.iter().position(|&id| id == self.focus) {
+            Some(0) | None => last,
+            Some(at) => ids[at - 1],
+        };
         self.set_focus(prev);
     }
 
@@ -833,8 +993,11 @@ impl PaneTree {
     /// geometry, its pane number, and the pane it was split from, so the moved
     /// pane lands in the neighbour's position rather than re-parenting the
     /// split tree. Focus follows the content so repeated moves push the same
-    /// pane.
+    /// pane. A focused float has no neighbour to swap with.
     pub fn swap_view_direction(&mut self, direction: Direction) -> bool {
+        if self.is_floating(self.focus) {
+            return false;
+        }
         let anchor = self.focus_anchor();
         let anchor_node = self.node_for_pane(anchor);
         if let Some(target) = self.find_split_in_direction(anchor_node, direction)
@@ -850,8 +1013,11 @@ impl PaneTree {
 
     /// Swap the focused pane's content with the next split leaf in traversal
     /// order, wrapping past the last, and follow it there. Returns false when
-    /// there is no other split pane.
+    /// there is no other split pane or the focus floats.
     pub fn swap_view_next(&mut self) -> bool {
+        if self.is_floating(self.focus) {
+            return false;
+        }
         let anchor = self.focus_anchor();
         let target = self.next_split_pane(anchor);
         self.swap_view_with(anchor, target)
@@ -859,8 +1025,11 @@ impl PaneTree {
 
     /// Swap the focused pane's content with the previous split leaf in
     /// traversal order, wrapping past the first, and follow it there. Returns
-    /// false when there is no other split pane.
+    /// false when there is no other split pane or the focus floats.
     pub fn swap_view_prev(&mut self) -> bool {
+        if self.is_floating(self.focus) {
+            return false;
+        }
         let anchor = self.focus_anchor();
         let target = self.prev_split_pane(anchor);
         self.swap_view_with(anchor, target)
@@ -947,11 +1116,57 @@ impl PaneTree {
             .collect()
     }
 
+    /// Whether `id` is a floating pane.
+    pub fn is_floating(&self, id: PaneId) -> bool {
+        self.floats.iter().any(|&(float, _)| float == id)
+    }
+
+    /// The floating panes with the box each asks for, from the bottom of the
+    /// stack to the top, the order they paint in and the reverse of the order
+    /// a press tests them in.
+    pub fn float_stack(&self) -> Vec<(PaneId, FloatSize)> {
+        self.floats.clone()
+    }
+
+    /// The floating panes in [`Pane::index`] order, the order that numbers
+    /// them, so raising a float moves no number.
+    pub fn float_ids(&self) -> Vec<PaneId> {
+        let mut ids: Vec<PaneId> = self.floats.iter().map(|&(id, _)| id).collect();
+        ids.sort_by_key(|&id| self.panes[id].index);
+        ids
+    }
+
+    /// The box floating pane `id` takes over the tree's area, its plate's edge
+    /// included, or `None` when `id` does not float.
+    ///
+    /// [`float_rects`] splits the box into its rows. The pane's `area` is the
+    /// body.
+    pub fn float_outer(&self, id: PaneId) -> Option<Rect> {
+        self.floats
+            .iter()
+            .find(|&&(float, _)| float == id)
+            .map(|&(_, size)| float_box(self.area, size))
+    }
+
+    /// The panes on screen in this window, the split panes in traversal order
+    /// and then the floats in [`Self::float_ids`] order.
+    pub fn shown_panes(&self) -> impl Iterator<Item = (PaneId, &Pane)> {
+        self.split_panes()
+            .chain(self.float_ids().into_iter().map(|id| (id, &self.panes[id])))
+    }
+
+    /// The ids of [`Self::shown_panes`], in its order.
+    pub fn shown_pane_ids(&self) -> Vec<PaneId> {
+        self.shown_panes().map(|(id, _)| id).collect()
+    }
+
     /// The panes numeric selection and pane-ID badges address, split panes in
-    /// traversal order first, then detached panes in [`Self::windowed_panes`]
-    /// order. This ordering is the badge digit sequence.
+    /// traversal order first, then floats in [`Self::float_ids`] order, then
+    /// detached panes in [`Self::windowed_panes`] order. This ordering is the
+    /// badge digit sequence.
     pub fn selectable_pane_ids(&self) -> Vec<PaneId> {
         let mut ids = self.split_pane_ids();
+        ids.extend(self.float_ids());
         ids.extend(self.windowed_panes().into_iter().map(|(id, _)| id));
         ids
     }
@@ -1328,6 +1543,9 @@ impl PaneTree {
         }
 
         self.apply_widen();
+        for &(id, size) in &self.floats {
+            self.panes[id].area = float_rects(float_box(self.area, size)).body;
+        }
     }
 
     /// Overlay the widen onto the natural areas the stack walk just computed.
@@ -1440,6 +1658,38 @@ impl PaneTree {
     }
 }
 
+/// The rows of the floating pane's box `outer`.
+///
+/// A box of three inner rows or more takes a header, a body, and a status row.
+/// A shorter box keeps its header and gives the status row no height.
+pub fn float_rects(outer: Rect) -> FloatRects {
+    let inner = Rect::new(
+        outer.x + 1,
+        outer.y + 1,
+        outer.width.saturating_sub(2),
+        outer.height.saturating_sub(2),
+    );
+    let header = Rect::new(inner.x, inner.y, inner.width, inner.height.min(1));
+    let status = match inner.height >= 3 {
+        true => Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+        false => Rect::new(inner.x, inner.bottom(), inner.width, 0),
+    };
+    let body = Rect::new(
+        inner.x,
+        header.bottom(),
+        inner.width,
+        status.y.saturating_sub(header.bottom()),
+    );
+
+    FloatRects {
+        outer,
+        inner,
+        header,
+        body,
+        status,
+    }
+}
+
 /// `docks` as a save writes them and a restore reads them back, with no area
 /// until the next layout.
 pub(crate) fn persisted_docks(docks: &SlotMap<DockId, DockPanel>) -> SlotMap<DockId, DockPanel> {
@@ -1462,6 +1712,26 @@ pub(crate) fn persisted_docks(docks: &SlotMap<DockId, DockPanel>) -> SlotMap<Doc
 /// The [`PaneTree::row_gap`] a tree holds before the frame sets it.
 fn one_row() -> u16 {
     1
+}
+
+/// The box a float of `size` takes, centered over `area`.
+///
+/// Each dimension asks for its [`FloatSize::cells`] and stops [`FLOAT_MARGIN`]
+/// short of the area. An area with no room for the margin gives the box all of
+/// itself, so a tiny window still shows the float.
+fn float_box(area: Rect, size: FloatSize) -> Rect {
+    let (want_width, want_height) = size.cells();
+    let fit = |have: u16, want: u16| match have.saturating_sub(FLOAT_MARGIN) {
+        0 => have,
+        room => want.min(room),
+    };
+    let (width, height) = (fit(area.width, want_width), fit(area.height, want_height));
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
 }
 
 /// Per-child extents (summing to `usable`) for a split of `len` children.
@@ -1593,6 +1863,11 @@ mod tests {
     #[test]
     fn a_persisted_copy_matches_a_serde_round_trip() {
         let mut tree = PaneTree::new(area());
+        let floated = tree.split(Axis::Vertical);
+        assert!(
+            tree.float(floated, FloatSize::Medium),
+            "the split pane floats"
+        );
         let pane = tree.split(Axis::Vertical);
         assert!(tree.widen(pane), "the split pane widens");
 
@@ -1848,15 +2123,283 @@ mod tests {
         assert_eq!(tree.pane(a).placement, Placement::Split);
     }
 
+    /// The selection order takes the split panes, then the floats, then the
+    /// windowed panes, whatever their numbers.
     #[test]
-    fn selectable_pane_ids_orders_split_then_windowed() {
+    fn selectable_pane_ids_orders_split_then_floats_then_windowed() {
         let mut tree = PaneTree::new(area());
         let a = tree.focus();
         let b = tree.split(Axis::Vertical);
         let c = tree.split(Axis::Vertical);
 
         assert!(tree.detach(c, 1));
-        assert_eq!(tree.selectable_pane_ids(), vec![a, b, c]);
+        let float = tree.open_float(FloatSize::Medium);
+        assert_eq!(tree.selectable_pane_ids(), vec![a, b, float, c]);
+    }
+
+    /// A floated pane leaves the split tree for the top of the stack, keeps the
+    /// focus, and takes the body of its box. The split layout closes over the
+    /// place it held and keeps the pane that focus returns to.
+    #[test]
+    fn a_floated_pane_leaves_the_tree_and_keeps_the_focus() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        assert!(
+            tree.float(b, FloatSize::Medium),
+            "the second split pane floats"
+        );
+
+        assert_eq!(
+            (
+                tree.split_pane_ids(),
+                tree.float_ids(),
+                tree.focus(),
+                tree.last_split_focus(),
+                tree.pane(b).placement.clone(),
+                tree.float_outer(b),
+                tree.pane(b).area,
+                tree.pane(a).area,
+            ),
+            (
+                vec![a],
+                vec![b],
+                b,
+                Some(a),
+                Placement::Float,
+                Some(Rect::new(20, 2, 80, 36)),
+                Rect::new(21, 4, 78, 32),
+                area(),
+            ),
+        );
+    }
+
+    #[test]
+    fn the_last_split_pane_does_not_float() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        assert_eq!(
+            (
+                tree.float(a, FloatSize::Medium),
+                tree.split_pane_ids(),
+                tree.float_ids(),
+                tree.focus(),
+                tree.pane(a).placement.clone(),
+                tree.float_outer(a),
+                tree.pane(a).area,
+            ),
+            (false, vec![a], vec![], a, Placement::Split, None, area()),
+        );
+    }
+
+    /// A float opens over a lone split pane without splitting it, with the
+    /// next pane number and the focus.
+    #[test]
+    fn open_float_adds_a_pane_over_one_split_pane() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let float = tree.open_float(FloatSize::Largest);
+        assert_eq!(
+            (
+                tree.split_pane_ids(),
+                tree.float_outer(float),
+                tree.pane(float).area,
+                tree.pane(float).index,
+                tree.focus(),
+                tree.pane(a).area,
+            ),
+            (
+                vec![a],
+                Some(Rect::new(2, 1, 116, 38)),
+                Rect::new(3, 3, 114, 34),
+                1,
+                float,
+                area(),
+            ),
+        );
+    }
+
+    /// Closing a focused float removes it and hands the focus back to the
+    /// split pane that held it last, which need not be the first.
+    #[test]
+    fn a_closed_float_returns_the_focus_to_the_split_layout() {
+        let mut tree = PaneTree::new(area());
+        tree.split(Axis::Vertical);
+        let b = tree.split(Axis::Vertical);
+        let float = tree.open_float(FloatSize::Medium);
+        assert_eq!(
+            (
+                tree.close(float),
+                tree.contains(float),
+                tree.float_ids(),
+                tree.focus(),
+            ),
+            (true, false, vec![], b),
+        );
+    }
+
+    /// Attaching a float docks it in the split tree right of the split focus,
+    /// where a vertical split of that pane puts its new pane.
+    #[test]
+    fn attach_docks_a_float_right_of_the_split_focus() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let float = tree.open_float(FloatSize::Medium);
+        tree.attach(float);
+        let mut control = PaneTree::new(area());
+        let left = control.focus();
+        let right = control.split(Axis::Vertical);
+
+        assert_eq!(
+            (
+                tree.float_ids(),
+                tree.pane(float).placement.clone(),
+                tree.focus(),
+                tree.pane(a).area,
+                tree.pane(float).area,
+            ),
+            (
+                vec![],
+                Placement::Split,
+                float,
+                control.pane(left).area,
+                control.pane(right).area,
+            ),
+        );
+    }
+
+    /// Focusing the lower of two floats raises it to the top of the stack,
+    /// and the numbers that order the floats for selection stay put.
+    #[test]
+    fn a_focused_float_rises_and_keeps_its_number() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let lower = tree.open_float(FloatSize::Medium);
+        let upper = tree.open_float(FloatSize::Largest);
+        let before = (
+            tree.float_stack(),
+            tree.float_ids(),
+            tree.selectable_pane_ids(),
+        );
+        tree.set_focus(lower);
+
+        assert_eq!(
+            [
+                before,
+                (
+                    tree.float_stack(),
+                    tree.float_ids(),
+                    tree.selectable_pane_ids()
+                ),
+            ],
+            [
+                (
+                    vec![(lower, FloatSize::Medium), (upper, FloatSize::Largest)],
+                    vec![lower, upper],
+                    vec![a, lower, upper],
+                ),
+                (
+                    vec![(upper, FloatSize::Largest), (lower, FloatSize::Medium)],
+                    vec![lower, upper],
+                    vec![a, lower, upper],
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn focus_next_walks_the_split_panes_then_the_floats() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        let float = tree.open_float(FloatSize::Medium);
+        tree.set_focus(a);
+        let next: Vec<PaneId> = (0..3)
+            .map(|_| {
+                tree.focus_next();
+                tree.focus()
+            })
+            .collect();
+        tree.focus_prev();
+
+        assert_eq!((next, tree.focus()), (vec![b, float, a], float));
+    }
+
+    /// A focused float sits in no direction from the split panes, so a
+    /// directional focus move and every swap leave the focus and the views
+    /// where they stand.
+    #[test]
+    fn directional_focus_and_a_swap_do_nothing_on_a_float() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        let float = tree.open_float(FloatSize::Medium);
+        for (id, label) in [(a, "a"), (b, "b"), (float, "float")] {
+            tree.pane_mut(id).view = View::Label(label.into());
+        }
+        let moved = [
+            tree.focus_direction(Direction::Right),
+            tree.swap_view_direction(Direction::Right),
+            tree.swap_view_next(),
+            tree.swap_view_prev(),
+        ];
+
+        assert_eq!(
+            (
+                moved,
+                tree.focus(),
+                [a, b, float].map(|id| tree.pane(id).view.clone()),
+            ),
+            (
+                [false; 4],
+                float,
+                ["a", "b", "float"].map(|label| View::Label(label.into())),
+            ),
+        );
+    }
+
+    /// A float covers no layout, so focus on one keeps the split layout's
+    /// widen, and a widen asked of the float leaves it alone.
+    #[test]
+    fn a_focused_float_keeps_the_widen() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        assert!(tree.widen(a), "the split pane widens");
+        let float = tree.open_float(FloatSize::Medium);
+        let opened = tree.widened();
+
+        assert_eq!(
+            (opened, tree.widen(float), tree.widened()),
+            (Some(a), false, Some(a)),
+        );
+    }
+
+    /// A float's box follows the tree's area, shrinking inside its margin
+    /// when the window is smaller than the box it asks for.
+    #[test]
+    fn a_float_follows_a_resize() {
+        let mut tree = PaneTree::new(area());
+        let float = tree.open_float(FloatSize::Medium);
+        tree.resize(Rect::new(0, 0, 60, 20));
+        assert_eq!(
+            (tree.float_outer(float), tree.pane(float).area),
+            (Some(Rect::new(1, 1, 58, 18)), Rect::new(2, 3, 56, 14)),
+        );
+    }
+
+    #[test]
+    fn a_three_row_box_has_a_header_and_no_body() {
+        let outer = Rect::new(0, 0, 10, 3);
+        assert_eq!(
+            float_rects(outer),
+            FloatRects {
+                outer,
+                inner: Rect::new(1, 1, 8, 1),
+                header: Rect::new(1, 1, 8, 1),
+                body: Rect::new(1, 2, 8, 0),
+                status: Rect::new(1, 2, 8, 0),
+            },
+        );
     }
 
     #[test]
