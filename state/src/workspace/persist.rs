@@ -26,7 +26,7 @@ use crate::{
     editor_state::{EditorId, EditorState, EditorStateSnapshot},
     host::FsHost,
     input_history::InputHistory,
-    pane::{self, DockId, DockPanel, FocusTarget, PaneId, PaneTree, View},
+    pane::{self, DockId, DockPanel, FocusTarget, PaneId, PaneTree, Placement, View},
     rebase::RebaseState,
     review_walk::BlameCheckoutSnap,
     search_state::{LastSearch, SearchDirection},
@@ -927,11 +927,22 @@ fn pending_reanchors(
 /// Bring a restored pane tree back into a usable state against the freshly
 /// built editor slotmap.
 ///
-/// Aux windows do not survive a restart, so every detached pane reattaches as a
-/// split first. The remap and sweep passes walk the split tree, so a pane left
-/// windowed would be skipped and orphaned in the slotmap.
+/// Aux windows do not survive a restart and a float's place in the stack is not
+/// saved, so every detached pane and every float joins the split tree first,
+/// the floats in [`Pane::index`](crate::pane::Pane::index) order. The remap and
+/// sweep passes walk the split tree, so a pane left outside it would be skipped
+/// and orphaned in the slotmap.
 fn rehydrate_tree(tree: &mut PaneTree, editor_id_map: &HashMap<EditorId, EditorId>) {
     for (id, _window) in tree.windowed_panes() {
+        tree.attach(id);
+    }
+    let mut floats: Vec<(PaneId, u32)> = tree
+        .all_panes()
+        .filter(|(_, pane)| pane.placement == Placement::Float)
+        .map(|(id, pane)| (id, pane.index))
+        .collect();
+    floats.sort_by_key(|&(_, index)| index);
+    for (id, _) in floats {
         tree.attach(id);
     }
     remap_editor_views_in_panes(tree, editor_id_map);
@@ -1097,7 +1108,7 @@ mod tests {
         host::FakeFs,
         jumplist::{JumpEntry, JumpList},
         multi_buffer::MultiBuffer,
-        pane::{Axis, DockSide, DockVisibility, Placement},
+        pane::{Axis, DockSide, DockVisibility, FloatSize, Placement},
         rebase::{ActiveRebase, RebasePause},
         review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkStash},
         selection::SelectionsCollection,
@@ -2553,6 +2564,38 @@ mod tests {
             "no pane stays windowed after restart"
         );
         assert_eq!(fresh.panes.split_pane_ids().len(), count_before);
+    }
+
+    /// A float's place in the stack is not saved, so a restore docks it in the
+    /// split tree as it reattaches a windowed pane.
+    #[test]
+    fn a_float_docks_on_restore() {
+        let fake = FakeFs::new();
+        let ws_dir = PathBuf::from("/test");
+        let exec = executor();
+
+        let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
+        ws.panes.open_float(FloatSize::Medium);
+        let state_path = ws_dir.join("state.ron");
+        ws.save_state(&state_path, &fake).unwrap();
+
+        let mut fresh = Workspace::new(ws_dir.clone(), &exec, crate::test_notify());
+        fresh.restore_state(&state_path, &fake, &exec).unwrap();
+
+        let placements: Vec<Placement> = fresh
+            .panes
+            .all_panes()
+            .map(|(_, pane)| pane.placement.clone())
+            .collect();
+        assert_eq!(
+            (
+                fresh.panes.pane_count(),
+                fresh.panes.float_ids(),
+                fresh.panes.split_pane_ids().len(),
+                placements,
+            ),
+            (2, vec![], 2, vec![Placement::Split, Placement::Split]),
+        );
     }
 
     fn buffer_text(ws: &Workspace, id: BufferId) -> String {
