@@ -1,0 +1,5 @@
+from "ci.yaml"
+filter @doc == 1
+at jobs
+filter timeout < 45
+set many:true {timeout = 45}

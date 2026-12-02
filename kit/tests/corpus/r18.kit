@@ -1,0 +1,5 @@
+from o = orders
+filter status == "paid"
+take 200
+join c = crm.customers (c.id == o.customer_id)
+select {o.order_id, o.total, c.email, c.region}

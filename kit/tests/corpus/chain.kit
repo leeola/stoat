@@ -1,0 +1,3 @@
+from o = crm.orders                               # 4,000 rows, 40 ms per page of 100
+join c = crm.customers (c.id == o.customer_id)    # lookup: 1 request per order, ~180 ms
+join s = crm.shipments (s.order == o.order_id)    # lookup: 1 request per order, ~250 ms

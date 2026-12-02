@@ -1,0 +1,3 @@
+from sales
+group rep (aggregate {total = sum revenue})
+set {total = 0}                      # E-provenance: a group has no single origin

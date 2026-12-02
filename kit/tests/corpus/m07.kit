@@ -1,0 +1,4 @@
+from "orders.json"
+filter customer.tier == "gold"
+set many:true {customer.vip = true}
+unset many:true {coupon}

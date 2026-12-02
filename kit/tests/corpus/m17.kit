@@ -1,0 +1,4 @@
+from "orders.json"
+flatten items
+select {order_id, sku = items.sku, qty = items.qty}
+into "items.csv"

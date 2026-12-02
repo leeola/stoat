@@ -1,0 +1,3 @@
+filter has tags "gift"
+filter has items[*].sku "lamp"
+filter any items (i -> i.sku == "lamp" && i.qty >= 2)

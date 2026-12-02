@@ -1,0 +1,2 @@
+from o = orders
+join s = (from crm.shipments | filter state == "delivered" | select {order, shipped_at}) (s.order == o.order_id)

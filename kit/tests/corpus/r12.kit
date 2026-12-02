@@ -1,0 +1,4 @@
+from s = "sales.csv"
+join old = "sales_last_month.csv" (s.order_id == old.order_id)
+filter s.revenue != old.revenue
+derive {delta = s.revenue - old.revenue}

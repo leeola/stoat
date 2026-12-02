@@ -1,0 +1,3 @@
+from "orders.json"
+filter status == "paid" && customer.tier in ["gold", "silver"]
+sort {-total}

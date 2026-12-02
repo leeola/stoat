@@ -1,0 +1,2 @@
+from o = orders
+join side:left s = crm.shipments timeout:10seconds page_size:200 (s.order == o.order_id)

@@ -1,0 +1,7 @@
+from s = sales
+join r = reps (s.rep == r.id)
+group {r.name, r.team} (
+  aggregate {revenue = sum s.revenue, orders = count this}
+)
+sort {-revenue}
+into rev_by_rep

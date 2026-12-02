@@ -1,0 +1,3 @@
+from s = "sales.csv"
+join side:left old = "sales_last_month.csv" (s.order_id == old.order_id)
+filter missing old.order_id
