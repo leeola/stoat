@@ -431,21 +431,32 @@ pub(crate) fn render_pane(
 ///
 /// The island reaches past its cells as [`island_edges`] sets its sides, so the
 /// strips it reaches across take the surface. Its border is the window ground,
-/// which the renderer paints over the corner arcs inside the pane's cells.
+/// which the renderer paints over the corner arcs inside the pane's cells. A
+/// floating pane's island casts no shadow, since its plate casts the box's.
 pub(crate) fn render_island(content_area: Rect, frame: FrameCtx<'_>, scene: &mut ApcScene) {
     let theme = frame.theme;
-    let inset_x = theme.panel(PanelRole::Island).inset_x;
-    if let Some(panel) = island_panel(island_edges(content_area, frame, inset_x), theme) {
+    let role = theme.panel(PanelRole::Island);
+    let shadow = match frame.float_island {
+        Some(_) => PanelShadow::None_,
+        None => role.shadow,
+    };
+    let edges = island_edges(content_area, frame, role.inset_x);
+    if let Some(panel) = island_panel(edges, theme, shadow) {
         panel.draw_components(content_area, scene);
     }
 }
 
-/// The halo of an island whose sides reach as `edges` sets them.
+/// The halo of an island whose sides reach as `edges` sets them, casting
+/// `shadow`.
 ///
 /// The fill is the editor surface and the border is the window ground, at the
-/// island role's radius and shadow. `None` under a theme with no RGB ground,
-/// which sets nothing apart from the islands.
-fn island_panel(edges: [Edge; 4], theme: &stoat_state::theme::Theme) -> Option<Panel> {
+/// island role's radius. `None` under a theme with no RGB ground, which sets
+/// nothing apart from the islands.
+fn island_panel(
+    edges: [Edge; 4],
+    theme: &stoat_state::theme::Theme,
+    shadow: PanelShadow,
+) -> Option<Panel> {
     let ground = style_rgb(crate::render::ground_surface(theme))?;
     let role = theme.panel(PanelRole::Island);
     let surface = style_rgb(
@@ -458,7 +469,7 @@ fn island_panel(edges: [Edge; 4], theme: &stoat_state::theme::Theme) -> Option<P
         border: ground,
         corner_radius: role.corner_radius,
         fill: surface,
-        shadow: role.shadow,
+        shadow,
         edges,
         corners: 0,
         fillets: 0,
@@ -488,7 +499,14 @@ fn island_panel(edges: [Edge; 4], theme: &stoat_state::theme::Theme) -> Option<P
 /// that far above the row. A top pane under a shown tab bar reaches up into
 /// the bar band's spare row the same way. It stops twice [`TAB_BAR_PAD`]
 /// below the bar's cell row, where the 32 px band ends.
+///
+/// A floating pane's island takes the sides of [`FrameCtx::float_island`]
+/// instead, which its plate sets, since the split tree's margins and gaps do
+/// not frame it.
 fn island_edges(area: Rect, frame: FrameCtx<'_>, inset_x: u8) -> [Edge; 4] {
+    if let Some(edges) = frame.float_island {
+        return edges;
+    }
     let root = frame.pane_root;
     let vertical = |x: u16| {
         frame.dividers.iter().any(|divider| {
@@ -533,8 +551,9 @@ fn island_edges(area: Rect, frame: FrameCtx<'_>, inset_x: u8) -> [Edge; 4] {
 /// the Island that [`island_edges`] sets.
 pub(crate) fn island_reach(area: Rect, frame: FrameCtx<'_>, m: RowMetrics) -> [i32; 4] {
     let theme = frame.theme;
-    let edges = island_edges(area, frame, theme.panel(PanelRole::Island).inset_x);
-    if !frame.islands || island_panel(edges, theme).is_none() {
+    let role = theme.panel(PanelRole::Island);
+    let edges = island_edges(area, frame, role.inset_x);
+    if !frame.islands || island_panel(edges, theme, role.shadow).is_none() {
         return [0; 4];
     }
 
@@ -570,7 +589,8 @@ pub(crate) fn render_band_island(band: Rect, frame: FrameCtx<'_>, scene: &mut Ap
         island_bottom(frame),
         Edge::Gap(ISLAND_SPACING),
     ];
-    if let Some(panel) = island_panel(edges, frame.theme) {
+    let shadow = frame.theme.panel(PanelRole::Island).shadow;
+    if let Some(panel) = island_panel(edges, frame.theme, shadow) {
         panel.draw_components(band, scene);
     }
 }

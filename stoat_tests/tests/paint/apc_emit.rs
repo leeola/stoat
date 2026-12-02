@@ -13,7 +13,7 @@ use stoat::{
     editor_state::{EditorId, ScrollGlide},
     editor_view,
     lsp::hover::HoverFrame,
-    pane::{Placement, View},
+    pane::{FloatSize, Placement, View},
     render::TypeScale,
     term_session::TermId,
     test_fixture::fake_term_session,
@@ -4830,6 +4830,36 @@ fn a_modal_with_a_named_border_leaves_the_mask() {
     assert_eq!(
         (named.iter().any(|rect| rect.intersects(finder)), named),
         (false, mask("#8899aa").0)
+    );
+}
+
+/// A float over a composited changes view leaves its whole box to the live
+/// grid, the plate's ring around its inner cells included, so the stack
+/// pool's composite never covers the float.
+#[test]
+fn a_float_over_a_changes_view_leaves_the_resident_mask() {
+    let (mut h, mut rx, _) = resident_stack(TWO_FILES, MinimapMode::Off);
+    emit_raw(&mut h, &mut rx);
+    let float = h
+        .stoat
+        .active_workspace_mut()
+        .panes
+        .open_float(FloatSize::Medium);
+    h.stoat.render();
+
+    let outer = h
+        .stoat
+        .active_workspace()
+        .panes
+        .float_outer(float)
+        .expect("the float's box");
+    let mask = resident_pool_rects(&h.stoat);
+    assert_eq!(
+        (
+            mask.is_empty(),
+            mask.iter().any(|rect| rect.intersects(outer))
+        ),
+        (false, false),
     );
 }
 

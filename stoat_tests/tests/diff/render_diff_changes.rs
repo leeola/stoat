@@ -1954,6 +1954,7 @@ fn live_frame(stoat: &Stoat) -> FrameCtx<'_> {
         islands: false,
         backdrop_panels: false,
         pane_root: Rect::default(),
+        float_island: None,
         dividers: &[],
         badge_cover: None,
         hover_cell: None,

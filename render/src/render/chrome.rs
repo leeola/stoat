@@ -477,10 +477,30 @@ pub(crate) fn list_plate(
 /// See also:
 /// - [`list_plate`] for a list modal's plate, or its frame without the plate look.
 /// - [`CONFIRM_EDGES`] for the edges around a confirm's text.
+/// - [`plate`] for a plate with another shadow.
 pub(crate) fn modal_plate(
     buf: &mut Buffer,
     cells: Rect,
     edges: [Edge; 4],
+    plate_colors: PlateColors,
+    theme: &Theme,
+    scene: &mut ApcScene,
+) {
+    let shadow = theme.panel(PanelRole::Overlay).shadow;
+    plate(buf, cells, edges, shadow, plate_colors, theme, scene);
+}
+
+/// Draw the ground plate of the modal boards over `cells`, as
+/// [`modal_plate`] does, casting `shadow`.
+///
+/// A floating pane's plate is a modal's, but under a modal the terminal keeps
+/// a drop-shadowed box clear of the modal's scrim, so a float there casts
+/// none and dims with the panes.
+pub(crate) fn plate(
+    buf: &mut Buffer,
+    cells: Rect,
+    edges: [Edge; 4],
+    shadow: PanelShadow,
     plate: PlateColors,
     theme: &Theme,
     scene: &mut ApcScene,
@@ -509,7 +529,6 @@ pub(crate) fn modal_plate(
     // earlier panel inside its box. Neither floats above pools, because a list
     // modal's own pool glides inside the box.
     panel(None, PanelShadow::None_, false).draw_components(cells, scene);
-    let shadow = theme.panel(PanelRole::Overlay).shadow;
     panel(Some(plate.ground), shadow, true).draw_components(cells, scene);
 }
 
@@ -648,7 +667,7 @@ pub(crate) fn island_fit(h: u16, below: u16) -> IslandFit {
 /// A margin crosses the cell and stops its px short of the far side. A gap
 /// crosses half of what that margin would, rounded down on a `near` side, the
 /// top or the left, and up on the far side, as the renderer splits it.
-fn edge_reach(edge: Edge, cell: i32, near: bool) -> i32 {
+pub(crate) fn edge_reach(edge: Edge, cell: i32, near: bool) -> i32 {
     match edge {
         Edge::Inset(px) => -i32::from(px),
         Edge::Margin(px) => cell - i32::from(px),

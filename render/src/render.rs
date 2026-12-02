@@ -21,6 +21,7 @@ pub mod diff_changes;
 pub(crate) mod dock;
 pub mod editor;
 pub mod file_finder;
+pub mod float;
 pub mod git_status;
 pub mod help;
 pub mod hints;
@@ -111,7 +112,7 @@ use stoat_state::{
         ChordHints, FIND_HINTS, MARK_HINTS, REGISTER_HINTS, REPLACE_HINTS, SURROUND_ADD_HINTS,
         SURROUND_FROM_HINTS, TEXTOBJECT_HINTS,
     },
-    rebase::RebasePause,
+    rebase::{ActiveRebase, RebasePause, RebaseState},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::{self, StatusPrompt},
     term_session::{TermId, TermSession},
@@ -127,7 +128,7 @@ pub(crate) use stoat_state::{
 };
 use stoat_widgets::{minimap::Minimap, popover::Popover, ApcScene};
 use stoatty_protocol::{
-    command::{PopoverChrome, ScrimCommand},
+    command::{Edge, PopoverChrome, ScrimCommand},
     BACKDROP_PANEL_PROTOCOL, BATCHED_DECORATIONS_PROTOCOL,
 };
 use unicode_width::UnicodeWidthStr;
@@ -144,8 +145,17 @@ pub const OVERLAY_LANE: u32 = u32::MAX;
 /// cursor move while the panes stand.
 ///
 /// Each row sits under its pane and covers none, so the lane only has to stay
-/// under [`OVERLAY_LANE`], where a card docked above a row draws.
-pub const STATUS_LANE: u32 = u32::MAX - 1;
+/// under [`FLOAT_LANE`] and [`OVERLAY_LANE`], where a float and a card docked
+/// above a row draw.
+pub const STATUS_LANE: u32 = u32::MAX - 2;
+
+/// The scene lane of every floating pane, its plate, its Island, and its
+/// content.
+///
+/// A float covers the split panes and the status rows under its box, so its
+/// lane stands above theirs, and under [`OVERLAY_LANE`], whose cards and
+/// modals cover a float.
+pub const FLOAT_LANE: u32 = u32::MAX - 1;
 
 /// The opacity of the minimap's viewport thumb, eighteen percent of 255.
 ///
@@ -235,6 +245,17 @@ pub(crate) struct PaneCtx<'a> {
     pub(crate) commit_lists: &'a mut SlotMap<CommitListId, CommitListState>,
     /// Every open changes view, which a [`View::DiffChanges`] pane paints from.
     pub(crate) diff_changes_views: &'a mut SlotMap<DiffChangesId, DiffChangesState>,
+}
+
+/// The workspace state a rebase, reword, or conflict screen paints from, as
+/// [`render_overlay_screen`] reads it.
+///
+/// The fields borrow apart from the rest of the workspace, so the frame keeps
+/// its own borrows of it while a screen paints.
+struct OverlayScreenState<'a> {
+    rebase: Option<&'a mut RebaseState>,
+    rebase_active: Option<&'a ActiveRebase>,
+    editors: &'a mut SlotMap<EditorId, EditorState>,
 }
 
 /// The lookup and colors a pane needs to declare its minimap strip.
@@ -553,6 +574,10 @@ pub struct FrameCtx<'a> {
     /// The rect the pane tree lays its panes out in. An island whose side meets
     /// it reaches out into the window's chrome margin there.
     pub pane_root: Rect,
+    /// The sides of the Island of the floating pane being painted, which take
+    /// the place of the sides the split tree gives a pane, or `None` for a
+    /// split pane.
+    pub float_island: Option<[Edge; 4]>,
     /// The gaps between sibling panes, as
     /// [`PaneTree::dividers`](stoat_state::pane::PaneTree::dividers) lays them out.
     /// An island whose side meets one reaches out into that gap.
@@ -1526,6 +1551,7 @@ pub fn frame(
         islands,
         backdrop_panels: stoat.stoatty && stoat.stoatty_protocol >= BACKDROP_PANEL_PROTOCOL,
         pane_root: ws.panes.area(),
+        float_island: None,
         dividers: &dividers,
         badge_cover,
         hover_cell: stoat.hover_cell,
@@ -1804,48 +1830,21 @@ pub fn frame(
     // capture for the UI thread. The band and the dividers above sit outside
     // every pane.
     let mut overlaid = overlay_pane.is_some();
-    if let Some(pane_id) = overlay_pane {
-        let pane = ws.panes.pane(pane_id);
+    if let Some(pane_id) = overlay_pane.filter(|&id| !ws.panes.is_floating(id)) {
         let is_focused = matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.focus() == pane_id;
-        // The screen paints over its pane in place of the pane's view, so its
-        // content clears to the editor surface and takes the pane's island, as
-        // `render_pane` does for a view.
-        let content = pane.area;
-        clear_surface(content, buf, &stoat.theme);
-        if frame.islands && scene.live() {
-            pane::render_island(content, frame, scene);
-        }
-        if screen == Some("rebase") {
-            if let Some(state) = ws.rebase.as_mut() {
-                rebase::render_rebase(pane, state, frame, buf, &mut *scene);
-            }
-        } else if screen == Some("reword") {
-            let reword_ctx = ws
-                .rebase_active
-                .as_ref()
-                .and_then(|a| a.pause.as_ref())
-                .and_then(|p| match p {
-                    RebasePause::Reword {
-                        cherry_picked_commit,
-                        original_message,
-                        input,
-                    } => Some((
-                        cherry_picked_commit.clone(),
-                        original_message.clone(),
-                        input.editor_id,
-                    )),
-                    _ => None,
-                });
-            if let Some((sha, orig, editor_id)) = reword_ctx
-                && let Some(editor) = ws.editors.get_mut(editor_id)
-            {
-                reword::render_reword(pane, is_focused, editor, &sha, &orig, frame, buf);
-            }
-        } else if screen == Some("rebase_conflict")
-            && let Some(active) = ws.rebase_active.as_ref()
-        {
-            conflict::render_conflict(pane, active, frame, buf, &mut *scene);
-        }
+        render_overlay_screen(
+            ws.panes.pane(pane_id),
+            screen,
+            is_focused,
+            OverlayScreenState {
+                rebase: ws.rebase.as_mut(),
+                rebase_active: ws.rebase_active.as_ref(),
+                editors: &mut ws.editors,
+            },
+            frame,
+            buf,
+            scene,
+        );
     }
 
     // Every split pane paints its status in the row under it. The rows share
@@ -1884,6 +1883,62 @@ pub fn frame(
     }
     if chrome_bands {
         scene.nudge([0, 0]);
+    }
+
+    // Each float paints over the split panes and the status rows under its
+    // box, from the bottom of the stack up. A float takes no pane cache entry
+    // and no hold, so it paints on every frame. It covers pane rects, so a
+    // frame with a float lists no capture for the UI thread.
+    scene.set_lane(FLOAT_LANE);
+    let under_modal = painted_modal.is_some_and(ActiveModal::dims_window);
+    for (id, size) in ws.panes.float_stack() {
+        let Some(outer) = ws.panes.float_outer(id).filter(|outer| !outer.is_empty()) else {
+            continue;
+        };
+        let pane = ws.panes.pane(id);
+        let is_focused = matches!(ws.focus, FocusTarget::SplitPane) && id == split_focused;
+        let screened = overlay_pane == Some(id);
+        float::render_float(
+            pane,
+            outer,
+            size,
+            is_focused,
+            screened,
+            under_modal,
+            PaneCtx {
+                editors: &mut ws.editors,
+                buffers: &ws.buffers,
+                runs: &mut ws.runs,
+                cmds: &ws.cmds,
+                terms: &ws.terms,
+                term_pool_grids: &ws.term_pool_grids,
+                commit_lists: &mut ws.commit_lists,
+                diff_changes_views: &mut ws.diff_changes_views,
+            },
+            frame,
+            buf,
+            scene,
+            undercurls,
+        );
+        // The screen paints after the plate, whose clear would wipe it.
+        if screened {
+            let plate = chrome::plate_colors(frame.theme, scene).is_some();
+            let content = float::content_frame(frame, float::float_fit(size), plate);
+            render_overlay_screen(
+                pane,
+                screen,
+                is_focused,
+                OverlayScreenState {
+                    rebase: ws.rebase.as_mut(),
+                    rebase_active: ws.rebase_active.as_ref(),
+                    editors: &mut ws.editors,
+                },
+                content,
+                buf,
+                scene,
+            );
+        }
+        overlaid = true;
     }
     scene.set_lane(OVERLAY_LANE);
 
@@ -2989,6 +3044,63 @@ fn render_split_status(
 /// rows sends only those rows.
 pub fn content_lane(pane_index: u32) -> u32 {
     1 + pane_index
+}
+
+/// Paint the rebase, reword, or conflict `screen` over `pane`, in place of the
+/// pane's view.
+///
+/// The screen's content clears to the editor surface and takes the pane's
+/// island, as [`pane::render_pane`] does for a view. A floating pane passes
+/// its content frame, so the island takes the float's sides.
+fn render_overlay_screen(
+    pane: &Pane,
+    screen: Option<&str>,
+    is_focused: bool,
+    state: OverlayScreenState<'_>,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let content = pane.area;
+    clear_surface(content, buf, frame.theme);
+    if frame.islands && scene.live() {
+        pane::render_island(content, frame, scene);
+    }
+    let OverlayScreenState {
+        rebase,
+        rebase_active,
+        editors,
+    } = state;
+
+    if screen == Some("rebase") {
+        if let Some(state) = rebase {
+            rebase::render_rebase(pane, state, frame, buf, &mut *scene);
+        }
+    } else if screen == Some("reword") {
+        let reword_ctx = rebase_active
+            .and_then(|a| a.pause.as_ref())
+            .and_then(|p| match p {
+                RebasePause::Reword {
+                    cherry_picked_commit,
+                    original_message,
+                    input,
+                } => Some((
+                    cherry_picked_commit.clone(),
+                    original_message.clone(),
+                    input.editor_id,
+                )),
+                _ => None,
+            });
+        if let Some((sha, orig, editor_id)) = reword_ctx
+            && let Some(editor) = editors.get_mut(editor_id)
+        {
+            reword::render_reword(pane, is_focused, editor, &sha, &orig, frame, buf);
+        }
+    } else if screen == Some("rebase_conflict")
+        && let Some(active) = rebase_active
+    {
+        conflict::render_conflict(pane, active, frame, buf, &mut *scene);
+    }
 }
 
 /// The pane that a rebase, reword, or conflict screen paints over.

@@ -862,7 +862,7 @@ impl ActiveModal {
     /// parent. The boards draw the bar and the panes at full strength around a
     /// Glance. Its box casts the Popout role's shadow, so a terminal's scrim
     /// would dim the box with the window.
-    pub(crate) fn dims_window(self) -> bool {
+    pub fn dims_window(self) -> bool {
         self.paints_own_box() && self != Self::JobGlance
     }
 
