@@ -45,6 +45,7 @@ const TAB_PILL_OUTSET: u32 = 2;
 
 const ACCENT: [u8; 3] = [0x7f, 0xb0, 0xff];
 const BASE: [u8; 3] = [0x17, 0x19, 0x1e];
+const TRAY: [u8; 3] = [0x14, 0x16, 0x19];
 const CHROME: [u8; 3] = [0x12, 0x14, 0x18];
 const GROUND: [u8; 3] = [0x0c, 0x0e, 0x11];
 const HOVER: [u8; 3] = [0x2c, 0x30, 0x39];
@@ -1139,6 +1140,193 @@ fn the_pane_picker_badges_a_float_with_its_number() {
             "the float's badge cells hold {badge} accent pixels of 8748, and the split pane's \
              blank rows beside it {beside}, not a filled badge on the float and none on the \
              focused pane; the frame is {}",
+            frame.display(),
+        );
+    }
+}
+
+/// The keys that open the commit message on the `basic-diff` fixture, in a
+/// Largest float over the one pane.
+///
+/// The pane tree lays out in cells (1, 2, 150, 46), so the float's box is
+/// cells (18, 3, 116, 44) and its body runs over cell rows 5 to 44. Its island
+/// spans pixel columns 172 to 1195, the board's 1040 px less its
+/// `padding: 0 8px`, and ends on pixel row 815, 6 px under the body's last row.
+///
+/// The fixture holds one staged and one unstaged modification over one commit,
+/// so the file column, the taller of the tray's two, makes the columns 92 px
+/// high. The tray is 141 px from its top rule on pixel row 675 to the island's
+/// foot. The branch row takes rows 676 to 697 over a rule on 698, the columns
+/// take 699 to 790, and the key line takes 792 to 815 under its rule on 791.
+const COMMIT_KEYS: &str = ":git commit<Enter><Settle>";
+
+/// The commit tray stands on the float island's foot, 141 px high, ruled off
+/// the message and between its rows in the divider color.
+///
+/// Pixel column 1100 lies right of every text on the rows it crosses. Down it,
+/// the message's base surface ends on row 674 and the tray's top rule takes
+/// row 675. The tray fills row 676 under that rule, the branch row's rule takes
+/// row 698, and the key line's rule takes 791. The tray reaches row 815 at the
+/// island's foot, and the ground starts on row 816.
+#[test]
+fn the_commit_tray_starts_on_a_divider_rule_141_px_over_the_island_s_foot() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", COMMIT_KEYS);
+    let rows = [674, 675, 676, 698, 791, 815, 816];
+    let found = rows.map(|y| pixel(&shot, 1100, y));
+    let want = [BASE, DIVIDER, TRAY, DIVIDER, DIVIDER, TRAY, GROUND];
+
+    if found != want {
+        let frame = keep_frame(&shot, &mut home, "commit_tray_rules");
+        panic!(
+            "pixel column 1100 reads {:?} at pixel rows {rows:?}, not {:?}, the message's base \
+             over the tray's top rule, its two inner rules, and the ground under its foot; the \
+             frame is {}",
+            found.map(hex),
+            want.map(hex),
+            frame.display(),
+        );
+    }
+}
+
+/// The commit tray spans the float island's width and rounds its foot with
+/// the island's 6 px corner arcs.
+///
+/// Pixel row 700 crosses the top of the columns, clear of their text. It reads
+/// the ground on column 171 and the tray on 172, the island's left edge, and
+/// the tray on 1195 and the ground on 1196, its right edge. The island's
+/// bottom-left corner pixel (172, 815) lies outside the arc and reads the
+/// ground.
+#[test]
+fn the_tray_fills_the_island_s_width_and_rounds_its_foot() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", COMMIT_KEYS);
+    let points = [(171, 700), (172, 700), (1195, 700), (1196, 700), (172, 815)];
+    let found = points.map(|(x, y)| pixel(&shot, x, y));
+    let want = [GROUND, TRAY, TRAY, GROUND, GROUND];
+
+    if found != want {
+        let frame = keep_frame(&shot, &mut home, "commit_tray_width");
+        panic!(
+            "the tray's edges read {:?} at pixels {points:?}, not {:?}, the ground outside the \
+             island's sides and its rounded corner; the frame is {}",
+            found.map(hex),
+            want.map(hex),
+            frame.display(),
+        );
+    }
+}
+
+/// The commit tray's two columns part on a 1 px rule in the divider color, on
+/// pixel column 683, 511 px in from the island's left edge.
+///
+/// Pixel row 760 crosses the columns under their heads, clear of their text.
+/// It reads the tray on column 682, the rule on 683, and the tray on 684.
+#[test]
+fn the_tray_s_columns_part_on_a_one_px_rule() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", COMMIT_KEYS);
+    let found = [682, 683, 684].map(|x| pixel(&shot, x, 760));
+    let want = [TRAY, DIVIDER, TRAY];
+
+    if found != want {
+        let frame = keep_frame(&shot, &mut home, "commit_tray_columns");
+        panic!(
+            "pixel row 760 reads {:?} on pixel columns 682 to 684, not {:?}, a 1 px rule between \
+             the tray's columns; the frame is {}",
+            found.map(hex),
+            want.map(hex),
+            frame.display(),
+        );
+    }
+}
+
+/// The staged file's row draws its kind tag in the accent on a box of
+/// `#1f2a3d`, the board's tag on a modified file.
+///
+/// The columns start on pixel row 699, and the file column's first row sits
+/// under 4 px of padding and the 20 px section head, on rows 723 to 740. The
+/// tag's box covers pixel columns 182 to 213, 10 px into the island, and rows
+/// 724 to 739.
+///
+/// The tag's text draws below the cell scale, and antialiasing leaves no pixel
+/// of it in the exact accent. So the text counts by hue, as a pixel whose blue
+/// stands more than 60 over its red, as the accent's does and the box's does
+/// not.
+#[test]
+fn the_staged_row_draws_its_tag_on_the_modified_chip() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", COMMIT_KEYS);
+    let tag = (182, 724, 32, 16);
+    let accent = |[r, _, b]: [u8; 3]| i32::from(b) - i32::from(r) > 60;
+    let fill = pixels_of(&shot, tag, FOLD_BUTTON);
+    let ink = pixels_where(&shot, tag, accent);
+
+    if fill <= 200 || ink == 0 {
+        let frame = keep_frame(&shot, &mut home, "commit_tray_tag");
+        panic!(
+            "the staged row's tag box {tag:?} holds {fill} pixels of {} and {ink} of the \
+             accent's hue, not a box of over 200 such pixels around accent text; the frame is {}",
+            hex(FOLD_BUTTON),
+            frame.display(),
+        );
+    }
+}
+
+/// The commit message's text area ends over the tray, which keeps the float
+/// body's last eight rows.
+///
+/// The tray's 141 px, less the island's 6 px under the body's last row, round
+/// up to 8 rows, cell rows 37 to 44. Cells 60 to 79 of row 36, a blank stretch
+/// of the message's last row, read the base surface, and the same cells of row
+/// 38 read the tray.
+#[test]
+fn the_message_text_ends_over_the_tray() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", COMMIT_KEYS);
+
+    expect_region(
+        &shot,
+        &mut home,
+        cell_rect(60, 36, 20, 1),
+        BASE,
+        "the message's last row",
+    );
+    expect_region(
+        &shot,
+        &mut home,
+        cell_rect(60, 38, 20, 1),
+        TRAY,
+        "the tray's branch row",
+    );
+}
+
+/// A docked commit message keeps its tray at the foot of its pane's island.
+///
+/// `<Space>at` docks the float as the right pane of a split, cell columns 76
+/// to 150. The pane's island ends 12 px into row 48, under the pane's last
+/// content row, on pixel row 875. So the tray's top rule takes pixel row 735,
+/// 141 px over the island's foot. Down pixel column 1300 the message's base
+/// reads on row 734, the rule on 735, and the tray on 736.
+#[test]
+fn a_docked_message_keeps_its_tray_at_its_island_s_foot() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "basic-diff",
+        "unstaged.txt",
+        ":git commit<Enter><Settle><Space>at<Settle>",
+    );
+    let found = [734, 735, 736].map(|y| pixel(&shot, 1300, y));
+    let want = [BASE, DIVIDER, TRAY];
+
+    if found != want {
+        let frame = keep_frame(&shot, &mut home, "docked_commit_tray");
+        panic!(
+            "pixel column 1300 reads {:?} on pixel rows 734 to 736, not {:?}, the docked \
+             message's base over the tray's top rule; the frame is {}",
+            found.map(hex),
+            want.map(hex),
             frame.display(),
         );
     }
