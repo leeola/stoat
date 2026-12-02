@@ -1428,6 +1428,14 @@ impl Workspace {
             .collect()
     }
 
+    /// The buffer of the open commit message, or `None` with no draft or while
+    /// its file is not open.
+    pub fn commit_draft_buffer(&self) -> Option<BufferId> {
+        self.commit_wait
+            .as_ref()
+            .and_then(|wait| self.buffers.id_for_path(&wait.draft.path))
+    }
+
     /// Give the first command parked on `buffer` under the label `from` the
     /// label `to`, which the status row reads.
     pub fn relabel_held_buffer(&mut self, buffer: BufferId, from: &str, to: &str) {

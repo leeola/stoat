@@ -12,6 +12,7 @@ pub(crate) mod commit_message;
 pub mod commit_patch;
 pub mod commit_picker;
 pub(crate) mod commit_preview;
+pub mod commit_tray;
 pub mod commits;
 pub mod completion;
 pub mod conflict;
