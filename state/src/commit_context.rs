@@ -79,6 +79,34 @@ pub struct ContextFile {
     pub deleted: u32,
 }
 
+/// The list a tray file row sits in, which decides what a key does to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileSide {
+    Staged,
+    LeftOut,
+}
+
+/// Where the tray's keys and selected row stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TraySelection {
+    /// Whether the tray takes the keys in place of the message.
+    pub focused: bool,
+    /// The selected file row, as an index over the staged rows followed by the
+    /// left-out rows.
+    pub selected: usize,
+}
+
+impl TraySelection {
+    /// Move the selection `delta` rows among `rows`, stopping at the first and
+    /// the last row.
+    pub fn step(&mut self, delta: isize, rows: usize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(delta)
+            .min(rows.saturating_sub(1));
+    }
+}
+
 /// The upstream a branch tracks, and where the branch stands against it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
@@ -240,6 +268,14 @@ impl CommitContext {
             (added + file.added, deleted + file.deleted)
         })
     }
+
+    /// The file rows in the order the tray's selection walks them, the staged
+    /// rows then the left-out rows, each with the list it sits in.
+    pub fn file_rows(&self) -> impl Iterator<Item = (FileSide, &ContextFile)> {
+        let staged = self.staged.iter().map(|file| (FileSide::Staged, file));
+        let left_out = self.left_out.iter().map(|file| (FileSide::LeftOut, file));
+        staged.chain(left_out)
+    }
 }
 
 /// Queue a read of the open commit draft's context behind every git write
@@ -267,7 +303,7 @@ pub fn reload(stoat: &mut Stoat) {
             let context = CommitContext::read(&*repo, &*fs);
             Box::new(move |stoat: &mut Stoat| {
                 if let Some(wait) = stoat.active_workspace_mut().commit_wait.as_mut() {
-                    wait.context = Some(context);
+                    wait.land_context(context);
                 }
             }) as GitLanding
         }) as GitWork)
@@ -371,8 +407,8 @@ fn is_commit_type(head: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        split_summary, BranchFacts, CommitContext, ContextFile, KindTag, RecentCommit, Upstream,
-        RECENT_CAP,
+        split_summary, BranchFacts, CommitContext, ContextFile, FileSide, KindTag, RecentCommit,
+        TraySelection, Upstream, RECENT_CAP,
     };
     use crate::host::{FakeFs, FakeGit, FakeRepoBuilder, FsHost, GitHost, LocalFs, LocalGit};
     use git2::{Repository, Signature};
@@ -719,6 +755,40 @@ mod tests {
                 shas.last().copied()
             ),
             (RECENT_CAP, Some(RECENT_CAP + 3), Some("k26"), Some("k03")),
+        );
+    }
+
+    #[test]
+    fn a_move_stops_at_the_first_and_the_last_row() {
+        let mut tray = TraySelection::default();
+        let selected = [(-1, 3), (5, 3), (-1, 3), (1, 0)].map(|(delta, rows)| {
+            tray.step(delta, rows);
+            tray.selected
+        });
+        assert_eq!(selected, [0, 2, 1, 0]);
+    }
+
+    #[test]
+    fn the_selection_walks_the_staged_rows_then_the_left_out_rows() {
+        let context = CommitContext {
+            staged: vec![file("a.rs", KindTag::Modified, 0, 0)],
+            left_out: vec![
+                file("b.rs", KindTag::Modified, 0, 0),
+                file("c.rs", KindTag::Untracked, 0, 0),
+            ],
+            ..CommitContext::default()
+        };
+
+        assert_eq!(
+            context
+                .file_rows()
+                .map(|(side, file)| (side, file.path.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (FileSide::Staged, PathBuf::from("a.rs")),
+                (FileSide::LeftOut, PathBuf::from("b.rs")),
+                (FileSide::LeftOut, PathBuf::from("c.rs")),
+            ],
         );
     }
 }

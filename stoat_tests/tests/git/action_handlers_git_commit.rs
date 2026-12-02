@@ -1014,3 +1014,48 @@ fn a_context_read_queued_with_no_draft_does_nothing() {
         (false, discovered),
     );
 }
+
+/// A read that shrinks the lists pulls the tray's selection back onto the
+/// last row it still has.
+#[test]
+fn a_read_that_shrinks_the_lists_pulls_the_selection_back() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit")
+        .unstaged_file("d.rs", "edit");
+    submit(&mut h, ":git commit");
+    let before = {
+        let wait = h
+            .stoat
+            .active_workspace_mut()
+            .commit_wait
+            .as_mut()
+            .expect("the draft");
+        wait.step_tray(2);
+        wait.tray.selected
+    };
+
+    h.fake_git()
+        .add_repo("/repo")
+        .clear_changes()
+        .staged_file("a.rs", "3\n");
+    h.stoat.active_workspace_mut().invalidate_all_diffs();
+    h.settle();
+    let wait = h
+        .stoat
+        .active_workspace()
+        .commit_wait
+        .as_ref()
+        .expect("the draft");
+
+    assert_eq!(
+        (
+            before,
+            wait.tray.selected,
+            wait.selected_file().map(|(_, file)| file.path.clone())
+        ),
+        (2, 0, Some(PathBuf::from("a.rs"))),
+    );
+}

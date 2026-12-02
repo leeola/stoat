@@ -1,5 +1,8 @@
 use crate::{
-    agent_ipc::BridgeOutcome, commit_context::CommitContext, host::StagedKind, theme::scope,
+    agent_ipc::BridgeOutcome,
+    commit_context::{CommitContext, ContextFile, FileSide, TraySelection},
+    host::StagedKind,
+    theme::scope,
 };
 use std::{fmt::Write, path::PathBuf};
 use stoat_text::Rope;
@@ -56,6 +59,9 @@ pub struct CommitWait {
     /// [`Self::context`], which tells [`crate::commit_context::pump`]
     /// that the repository moved since.
     pub(crate) context_stamp: u64,
+    /// Where the tray's keys and selected file row stand, kept across reads of
+    /// [`Self::context`].
+    pub tray: TraySelection,
 }
 
 impl CommitWait {
@@ -66,7 +72,31 @@ impl CommitWait {
             outcome,
             context: None,
             context_stamp: 0,
+            tray: TraySelection::default(),
         }
+    }
+
+    /// Show `context`, with the tray's selection held at its index unless the
+    /// rows end before it.
+    pub fn land_context(&mut self, context: CommitContext) {
+        self.context = Some(context);
+        self.step_tray(0);
+    }
+
+    /// Move the tray's selection `delta` file rows, stopping at the first and
+    /// the last row.
+    pub fn step_tray(&mut self, delta: isize) {
+        let rows = self
+            .context
+            .as_ref()
+            .map_or(0, |context| context.file_rows().count());
+        self.tray.step(delta, rows);
+    }
+
+    /// The tray's selected file row and the list it sits in, or `None` before
+    /// the first read lands and for a context with no file row.
+    pub fn selected_file(&self) -> Option<(FileSide, &ContextFile)> {
+        self.context.as_ref()?.file_rows().nth(self.tray.selected)
     }
 }
 
@@ -211,12 +241,17 @@ pub fn subject_label(cells: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cleanup, subject_cells, subject_label, template, StagedChange, SubjectBand, LANGUAGE,
+        cleanup, subject_cells, subject_label, template, CommitDraft, CommitWait, StagedChange,
+        SubjectBand, LANGUAGE,
     };
-    use crate::host::StagedKind;
-    use std::path::Path;
+    use crate::{
+        commit_context::{CommitContext, ContextFile, FileSide, KindTag, TraySelection},
+        host::StagedKind,
+    };
+    use std::path::{Path, PathBuf};
     use stoat_language::LanguageRegistry;
     use stoat_text::Rope;
+    use tokio::sync::mpsc;
 
     fn change(kind: StagedKind, path: &str) -> StagedChange {
         StagedChange {
@@ -362,6 +397,73 @@ mod tests {
                 ["ui.badge.complete", "ui.badge.active", "ui.badge.error"],
                 "49 / 50".to_string(),
             ),
+        );
+    }
+
+    /// A wait on a draft under `/repo` with no staged change, whose context is
+    /// still to read.
+    fn wait() -> CommitWait {
+        let draft = CommitDraft {
+            workdir: "/repo".into(),
+            path: "/repo/.git/COMMIT_EDITMSG".into(),
+            staged: Vec::new(),
+            branch: None,
+            amend: false,
+            merge: false,
+        };
+        CommitWait::new(draft, mpsc::unbounded_channel().1)
+    }
+
+    /// A context of `n` staged files, from `f0.rs` on.
+    fn files(n: usize) -> CommitContext {
+        CommitContext {
+            staged: (0..n)
+                .map(|i| ContextFile {
+                    path: format!("f{i}.rs").into(),
+                    tag: KindTag::Modified,
+                    added: 0,
+                    deleted: 0,
+                })
+                .collect(),
+            ..CommitContext::default()
+        }
+    }
+
+    /// A read with fewer rows pulls the selection back onto its last row and
+    /// leaves the tray's focus as it was.
+    #[test]
+    fn a_read_with_fewer_rows_holds_the_selection_on_the_last() {
+        let mut wait = wait();
+        wait.land_context(files(3));
+        wait.tray.focused = true;
+        wait.step_tray(2);
+        let selected = |wait: &CommitWait| {
+            wait.selected_file()
+                .map(|(side, file)| (side, file.path.clone()))
+        };
+        let stepped = selected(&wait);
+        wait.land_context(files(1));
+
+        assert_eq!(
+            (stepped, wait.tray, selected(&wait)),
+            (
+                Some((FileSide::Staged, PathBuf::from("f2.rs"))),
+                TraySelection {
+                    focused: true,
+                    selected: 0
+                },
+                Some((FileSide::Staged, PathBuf::from("f0.rs")))
+            ),
+        );
+    }
+
+    #[test]
+    fn a_draft_with_no_context_selects_no_file() {
+        let mut wait = wait();
+        wait.step_tray(1);
+        assert_eq!(
+            (wait.tray, wait.selected_file()),
+            (TraySelection::default(), None)
         );
     }
 }
