@@ -1,5 +1,6 @@
-use crate::{agent_ipc::BridgeOutcome, host::StagedKind};
+use crate::{agent_ipc::BridgeOutcome, host::StagedKind, theme::scope};
 use std::{fmt::Write, path::PathBuf};
+use stoat_text::Rope;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// The name of the language of git's message files, whose buffers draw the
@@ -55,6 +56,46 @@ pub struct StagedChange {
     pub path: PathBuf,
     /// The path a rename moved from, relative to the working tree.
     pub from: Option<PathBuf>,
+}
+
+/// How a commit subject's length stands against git's two conventions.
+///
+/// A subject that fits [`SUBJECT_LIMIT`] reads whole in a one-line log. A
+/// longer one still keeps within [`BODY_LIMIT`], the width no line of the
+/// message should pass, and one past that breaks both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubjectBand {
+    /// At most [`SUBJECT_LIMIT`] cells.
+    Fits,
+    /// Past [`SUBJECT_LIMIT`] and at most [`BODY_LIMIT`] cells.
+    Long,
+    /// Past [`BODY_LIMIT`] cells.
+    Over,
+}
+
+impl SubjectBand {
+    /// The band of a subject `cells` wide.
+    pub fn of(cells: u32) -> Self {
+        if cells <= u32::from(SUBJECT_LIMIT) {
+            Self::Fits
+        } else if cells <= u32::from(BODY_LIMIT) {
+            Self::Long
+        } else {
+            Self::Over
+        }
+    }
+
+    /// The scope whose foreground colors a subject count in this band.
+    ///
+    /// The bands borrow the badge scopes, so a theme colors the count green,
+    /// amber, and red as it colors a complete, an active, and a failed badge.
+    pub fn scope(self) -> &'static str {
+        match self {
+            Self::Fits => scope::UI_BADGE_COMPLETE,
+            Self::Long => scope::UI_BADGE_ACTIVE,
+            Self::Over => scope::UI_BADGE_ERROR,
+        }
+    }
 }
 
 /// The text git writes to COMMIT_EDITMSG before it opens the editor.
@@ -126,12 +167,35 @@ pub fn cleanup(text: &str) -> String {
     message
 }
 
+/// The display cells of a commit message's subject, the first line of `rope`.
+///
+/// The subject is line 1 whatever it holds, so a message that opens on a
+/// blank line counts 0. A wide character counts two and a combining mark
+/// none, so the count passes [`SUBJECT_LIMIT`] where the text crosses the
+/// ruler after that column. A tab counts one, though a pane draws it to its
+/// next stop, so a subject with a tab reaches the ruler before its count does.
+///
+/// The count seeks the rope's tree instead of walking the line, so a long
+/// subject costs what a short one does.
+pub fn subject_cells(rope: &Rope) -> u32 {
+    rope.offset_to_cells(rope.row_byte_range(0).end)
+}
+
+/// The label of a subject `cells` wide, read against [`SUBJECT_LIMIT`] as
+/// `49 / 50`.
+pub fn subject_label(cells: u32) -> String {
+    format!("{cells} / {SUBJECT_LIMIT}")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cleanup, template, StagedChange, LANGUAGE};
+    use super::{
+        cleanup, subject_cells, subject_label, template, StagedChange, SubjectBand, LANGUAGE,
+    };
     use crate::host::StagedKind;
     use std::path::Path;
     use stoat_language::LanguageRegistry;
+    use stoat_text::Rope;
 
     fn change(kind: StagedKind, path: &str) -> StagedChange {
         StagedChange {
@@ -233,6 +297,50 @@ mod tests {
                 cleanup("\n  \nfeat: x"),
             ],
             ["", "feat: x\n\nbody", "feat: x"],
+        );
+    }
+
+    /// Line 1 counts in cells. A wide character counts two, a combining mark
+    /// none, a tab one, and a blank first line counts 0.
+    #[test]
+    fn the_subject_counts_line_one_in_cells() {
+        assert_eq!(
+            [
+                "",
+                "\n# note\n",
+                "feat: x\n\nbody\n",
+                "fix: \u{4e16}\u{754c}e\u{301}\tx\nbody",
+            ]
+            .map(|text| subject_cells(&Rope::from(text))),
+            [0, 0, 7, 12],
+        );
+    }
+
+    #[test]
+    fn the_band_turns_after_50_and_after_72() {
+        assert_eq!(
+            [0, 50, 51, 72, 73].map(SubjectBand::of),
+            [
+                SubjectBand::Fits,
+                SubjectBand::Fits,
+                SubjectBand::Long,
+                SubjectBand::Long,
+                SubjectBand::Over,
+            ],
+        );
+    }
+
+    #[test]
+    fn each_band_names_its_scope_and_the_label_reads_against_50() {
+        assert_eq!(
+            (
+                [SubjectBand::Fits, SubjectBand::Long, SubjectBand::Over].map(SubjectBand::scope),
+                subject_label(49),
+            ),
+            (
+                ["ui.badge.complete", "ui.badge.active", "ui.badge.error"],
+                "49 / 50".to_string(),
+            ),
         );
     }
 }
