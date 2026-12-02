@@ -7,7 +7,7 @@ use crate::render::{
     text::write_str_clipped,
 };
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-use std::{array, cmp::Ordering, collections::HashMap, sync::Arc};
+use std::{array, cmp::Ordering, collections::HashMap};
 use stoat_state::{
     commit_graph::GraphRow,
     commit_list::Preview,
@@ -824,8 +824,33 @@ fn dimmed(style: ratatui::style::Style, muted: ratatui::style::Style) -> ratatui
     }
 }
 
-/// Draw the selected commit's cached diff, or a placeholder while its
-/// background build is still running.
+/// Draw the selected commit's patch preview, the cached diff of the commit
+/// under the selection, through [`render_patch_preview`].
+fn render_preview(
+    picker: &mut CommitPicker,
+    area: Rect,
+    theme: &Theme,
+    dials: crate::render::commits::PreviewDials,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let preview = match picker.selected_commit() {
+        Some(commit) => picker.preview_sessions.get(&commit.sha),
+        None => Preview::Unbuilt,
+    };
+    render_patch_preview(
+        preview,
+        &mut picker.preview_scroll,
+        area,
+        theme,
+        dials,
+        buf,
+        scene,
+    );
+}
+
+/// Draw a built patch, or a placeholder while its background build is still
+/// running.
 ///
 /// The stored scroll is clamped here, where the diff's row count is known.
 /// Stopping a page short of the end is what keeps the wheel from scrolling the
@@ -837,46 +862,31 @@ fn dimmed(style: ratatui::style::Style, muted: ratatui::style::Style) -> ratatui
 /// draws the diff. The placeholders keep the grid's cells.
 ///
 /// [`preview_grid`]: crate::render::picker::preview_grid
-fn render_preview(
-    picker: &mut CommitPicker,
+pub(crate) fn render_patch_preview(
+    preview: Preview<'_>,
+    scroll: &mut usize,
     area: Rect,
     theme: &Theme,
     dials: crate::render::commits::PreviewDials,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let preview = match picker.selected_commit() {
-        Some(commit) => match picker.preview_sessions.get(&commit.sha) {
-            Preview::Built(document) => Some(Some(Arc::clone(document))),
-            Preview::Empty => Some(None),
-            Preview::Unbuilt => None,
-        },
-        None => None,
-    };
     match preview {
-        Some(Some(document)) => {
+        Preview::Built(document) => {
             let grid = crate::render::picker::preview_grid(area, scene.scaled_cell(), [0; 4])
                 .filter(|_| scene.live());
             if let Some((rows, _)) = grid {
-                picker.preview_scroll =
-                    clamped_preview_scroll(picker.preview_scroll, &document, rows);
+                *scroll = clamped_preview_scroll(*scroll, document, rows);
                 crate::render::clear_surface(area, buf, theme);
                 return;
             }
 
-            picker.preview_scroll =
-                clamped_preview_scroll(picker.preview_scroll, &document, area.height);
+            *scroll = clamped_preview_scroll(*scroll, document, area.height);
             crate::render::commits::render_commit_preview(
-                &document,
-                theme,
-                area,
-                picker.preview_scroll,
-                dials,
-                buf,
-                scene,
+                document, theme, area, *scroll, dials, buf, scene,
             )
         },
-        Some(None) => {
+        Preview::Empty => {
             write_str_clipped(
                 buf,
                 area.x,
@@ -886,7 +896,7 @@ fn render_preview(
                 area.width,
             );
         },
-        None => {
+        Preview::Unbuilt => {
             write_str_clipped(
                 buf,
                 area.x,
