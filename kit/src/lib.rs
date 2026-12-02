@@ -27,6 +27,7 @@ pub mod doc;
 pub mod eval;
 pub mod plan;
 pub mod run;
+pub mod shape;
 pub mod source;
 pub mod span;
 pub mod syntax;
