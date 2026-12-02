@@ -22,6 +22,7 @@ use std::{
 };
 
 pub mod csv;
+pub mod json;
 
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
@@ -557,6 +558,25 @@ impl Debug for NodeRef {
     }
 }
 
+impl DocError {
+    /// The error `message` at the byte offset `at` of `text`.
+    ///
+    /// An offset inside a character counts from the character's start.
+    fn at(text: &str, at: usize, message: impl Into<String>) -> DocError {
+        let at = (0..=at.min(text.len()))
+            .rev()
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(0);
+        let before = &text[..at];
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        DocError {
+            line: offset(before.matches('\n').count() + 1),
+            column: offset(before[line_start..].chars().count() + 1),
+            message: message.into(),
+        }
+    }
+}
+
 /// Writes `line L, column C: message`.
 impl Display for DocError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -565,6 +585,19 @@ impl Display for DocError {
             "line {}, column {}: {}",
             self.line, self.column, self.message
         )
+    }
+}
+
+/// Refuses a text past `u32::MAX` bytes, which a document's offsets cannot
+/// reach.
+fn check_size(text: &str) -> Result<(), DocError> {
+    match u32::try_from(text.len()) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(DocError::at(
+            text,
+            0,
+            "the text is larger than the 4 GiB a document holds",
+        )),
     }
 }
 
@@ -590,7 +623,7 @@ fn offset(at: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Doc, DocBuilder, NodeId, NodeRef};
+    use super::{Doc, DocBuilder, DocError, NodeId, NodeRef};
     use crate::value::{Kind, Record, Scalar, Tagged, Value};
     use std::{
         collections::hash_map::DefaultHasher,
@@ -911,6 +944,18 @@ mod tests {
         assert_eq!(
             field.map(|field| field.text().to_string()),
             Some("2".to_string())
+        );
+    }
+
+    #[test]
+    fn an_error_inside_a_character_counts_from_its_start() {
+        assert_eq!(
+            DocError::at("x\n\u{e9}y", 3, "here"),
+            DocError {
+                line: 2,
+                column: 1,
+                message: "here".to_string(),
+            },
         );
     }
 }

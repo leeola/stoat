@@ -5,7 +5,7 @@
 //! string, which a numeric comparison then skips and counts.
 
 use crate::{
-    doc::{offset, Doc, DocBuilder, DocColumn, DocError},
+    doc::{check_size, Doc, DocBuilder, DocColumn, DocError},
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -100,15 +100,9 @@ impl Tally {
 /// A quote still open at the end of the text is an error at the quote. So is
 /// a text past 4 GiB, and a delimiter that is not one ASCII character.
 pub fn parse(name: &str, text: Arc<str>, options: CsvOptions) -> Result<Arc<Doc>, DocError> {
-    if u32::try_from(text.len()).is_err() {
-        return Err(error_at(
-            &text,
-            0,
-            "the text is larger than the 4 GiB a document holds",
-        ));
-    }
+    check_size(&text)?;
     if !options.delimiter.is_ascii() {
-        return Err(error_at(
+        return Err(DocError::at(
             &text,
             0,
             "the delimiter must be one ASCII character",
@@ -260,7 +254,7 @@ fn quoted(text: &str, open: usize) -> Result<(Cow<'_, str>, usize), DocError> {
             .position(|&byte| byte == b'"')
             .map(|i| piece + i)
         else {
-            return Err(error_at(text, open, "this quote is never closed"));
+            return Err(DocError::at(text, open, "this quote is never closed"));
         };
         if bytes.get(quote + 1) != Some(&b'"') {
             let content = match doubled {
@@ -382,17 +376,6 @@ fn read(text: &str) -> Option<Read> {
 
 fn is_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// A [`DocError`] at the byte offset `at` of `text`.
-fn error_at(text: &str, at: usize, message: &str) -> DocError {
-    let before = &text[..at];
-    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-    DocError {
-        line: offset(before.matches('\n').count() + 1),
-        column: offset(before[line_start..].chars().count() + 1),
-        message: message.to_string(),
-    }
 }
 
 #[cfg(test)]
