@@ -189,7 +189,7 @@ pub(crate) fn drop_unreferenced_scratch(ws: &mut Workspace, id: BufferId) {
     // A jumplist entry outliving its buffer would resolve into nothing on the
     // next walk, which is what the close path purges for the same reason.
     for tree in ws.pane_trees_mut() {
-        for pane_id in tree.split_pane_ids() {
+        for pane_id in tree.shown_pane_ids() {
             tree.pane_mut(pane_id).jumplist.remove_buffer(id);
         }
     }

@@ -512,7 +512,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
         perf: None,
     };
 
-    let split_count = ws.panes.split_panes().count();
+    let shown_count = ws.panes.shown_pane_ids().len();
     let show_badges = mode == "space_pane_display";
     let mut patch_batches = Vec::new();
 
@@ -659,7 +659,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
         }
 
         let badge = show_badges
-            .then(|| split_count + windowed_index)
+            .then(|| shown_count + windowed_index)
             .filter(|&position| position < 10)
             .filter(|_| !is_focused)
             .map(|position| (position as u32 + 1) % 10);
@@ -3223,7 +3223,7 @@ fn emit_patch_pool(
     );
 }
 
-/// The pointer region of each pane of the split tree whose Run pane last drew
+/// The pointer region of each split or floating pane whose Run pane last drew
 /// at the board's pixels, in the pane's own pool over the rect of that paint.
 ///
 /// The pane fills no page in the primary window, so its pool holds none and
@@ -3231,7 +3231,7 @@ fn emit_patch_pool(
 fn run_pointer_regions(stoat: &Stoat) -> Vec<PoolRegionCommand> {
     let ws = stoat.active_workspace();
     ws.panes
-        .split_panes()
+        .shown_panes()
         .filter_map(|(_, pane)| {
             let View::Run(id) = pane.view else {
                 return None;

@@ -954,7 +954,7 @@ impl TestHarness {
         let pane_count = ws.panes.pane_count();
         let focused_pos = ws
             .panes
-            .split_panes()
+            .shown_panes()
             .position(|(id, _)| id == focused_id)
             .map(|i| i + 1)
             .unwrap_or(0);

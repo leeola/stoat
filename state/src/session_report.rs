@@ -323,8 +323,8 @@ pub fn buffers(stoat: &Stoat, uid: WorkspaceUid) -> Value {
     json!({ "count": buffers.len(), "buffers": buffers })
 }
 
-/// Where `buffer_id` shows in `ws`, as each tab and split pane whose editor
-/// holds it, in tab order, then each dock whose editor holds it.
+/// Where `buffer_id` shows in `ws`, as each tab and split or floating pane
+/// whose editor holds it, in tab order, then each dock whose editor holds it.
 fn shown_in(ws: &Workspace, buffer_id: BufferId) -> Vec<Value> {
     let holds = |view: &View| match view {
         View::Editor(id) => ws
@@ -346,7 +346,7 @@ fn shown_in(ws: &Workspace, buffer_id: BufferId) -> Vec<Value> {
         let Some(tree) = tree else {
             continue;
         };
-        for (_, pane) in tree.split_panes() {
+        for (_, pane) in tree.shown_panes() {
             if holds(&pane.view) {
                 shown.push(json!({ "tab": tab, "pane": pane.index }));
             }
@@ -425,10 +425,10 @@ pub fn layout(stoat: &Stoat, uid: WorkspaceUid) -> Value {
     })
 }
 
-/// The split panes of `tree` in tree order, each with its kind, title, and
-/// file, and with its screen `area` when `with_area` is set.
+/// The split panes of `tree` in tree order and then its floats, each with its
+/// kind, title, and file, and with its screen `area` when `with_area` is set.
 fn pane_reports(ws: &Workspace, tree: &PaneTree, with_area: bool) -> Vec<Value> {
-    tree.split_panes()
+    tree.shown_panes()
         .map(|(pane_id, pane)| {
             let mut report = json!({
                 "index": pane.index,

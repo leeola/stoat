@@ -3142,7 +3142,7 @@ fn handle_session_notification(
             let ws = stoat.active_workspace_mut();
             let pane_ids = ws
                 .panes
-                .split_pane_ids()
+                .shown_pane_ids()
                 .into_iter()
                 .filter(|&id| matches!(ws.panes.pane(id).view, View::Terminal(t) if t == term_id))
                 .collect::<Vec<_>>();
@@ -3161,7 +3161,7 @@ fn handle_session_notification(
                 let Some(tree) = &slot.parked else {
                     continue;
                 };
-                for id in tree.split_pane_ids() {
+                for id in tree.shown_pane_ids() {
                     if matches!(tree.pane(id).view, View::Terminal(t) if t == term_id) {
                         parked.push((tab, id));
                     }
@@ -3178,7 +3178,7 @@ fn handle_session_notification(
             // to return to once the shell is gone.
             if pane_ids.is_empty() && dock_ids.is_empty() && parked.is_empty() {
                 let agent_displayed = ws.pane_trees().any(|tree| {
-                    tree.split_panes()
+                    tree.shown_panes()
                         .any(|(_, pane)| matches!(pane.view, View::Agent(t) if t == term_id))
                 }) || ws
                     .docks
@@ -3197,7 +3197,7 @@ fn handle_session_notification(
 
                 ws.terms.remove(term_id);
                 for tree in ws.pane_trees_mut() {
-                    for id in tree.split_pane_ids() {
+                    for id in tree.shown_pane_ids() {
                         let names_exited = matches!(
                             tree.pane(id).prev_view,
                             Some(View::Terminal(t) | View::Agent(t)) if t == term_id,

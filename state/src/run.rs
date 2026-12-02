@@ -799,16 +799,16 @@ pub fn append_to_run_pane(stoat: &mut Stoat, cmd: CmdId, focus: bool) -> RunId {
     run
 }
 
-/// The split pane that shows a Run pane and its run, the focused pane when it
-/// shows one and else the first such pane, or `None` with no Run pane on
-/// show.
+/// The split or floating pane that shows a Run pane and its run, the focused
+/// pane when it shows one and else the first such pane, or `None` with no Run
+/// pane on show.
 fn run_pane_on_show(ws: &Workspace) -> Option<(PaneId, RunId)> {
     let focused = ws.panes.focus();
     if let View::Run(run) = ws.panes.pane(focused).view {
         return Some((focused, run));
     }
     ws.panes
-        .split_panes()
+        .shown_panes()
         .find_map(|(pane, shown)| match shown.view {
             View::Run(run) => Some((pane, run)),
             _ => None,

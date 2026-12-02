@@ -115,11 +115,11 @@ pub(super) fn close_tab_at(stoat: &mut Stoat, index: usize) -> UpdateEffect {
     };
 
     let views: Vec<_> = closed
-        .split_panes()
+        .shown_panes()
         .map(|(_, pane)| pane.view.clone())
         .collect();
     let covered: Vec<_> = closed
-        .split_panes()
+        .shown_panes()
         .filter_map(|(_, pane)| pane.prev_view.clone())
         .collect();
     for view in views {

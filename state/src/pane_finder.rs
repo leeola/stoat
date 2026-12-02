@@ -113,9 +113,9 @@ pub enum PaneTarget {
 ///
 /// The buffers come first, in path order, under the buffer picker's rule for
 /// which buffers to list, so a buffer that no pane shows still has a row. The
-/// views follow in tab order from the first tab, with each tab's split panes
-/// before its detached panes. The docks come next, and the terminals that
-/// panes cover come last.
+/// views follow in tab order from the first tab, with each tab's split panes,
+/// then its floats, then its detached panes. The docks come next, and the
+/// terminals that panes cover come last.
 ///
 /// An editor lists through its buffer, so a scratch buffer with no path has
 /// no row. A label has no row either. A view that shows in two places lists
@@ -217,19 +217,17 @@ fn pane_haystack(row: &PaneRow) -> String {
     format!("{} {}", row.kind, row.title)
 }
 
-/// The panes of `tree`, its split panes in layout order and then its detached
-/// panes.
+/// The panes of `tree`, its split panes in layout order, then its floats, then
+/// its detached panes.
 fn tree_panes(tree: &PaneTree) -> impl Iterator<Item = &Pane> {
-    tree.split_panes().map(|(_, pane)| pane).chain(
-        tree.windowed_panes()
-            .into_iter()
-            .map(move |(id, _)| tree.pane(id)),
-    )
+    tree.selectable_pane_ids()
+        .into_iter()
+        .map(move |id| tree.pane(id))
 }
 
-/// Whether a split pane of `tree` shows an editor of buffer `id`.
+/// Whether a split or floating pane of `tree` shows an editor of buffer `id`.
 fn shows_buffer(ws: &Workspace, tree: &PaneTree, id: BufferId) -> bool {
-    tree.split_panes().any(|(_, pane)| {
+    tree.shown_panes().any(|(_, pane)| {
         matches!(pane.view, View::Editor(editor)
             if ws.editors.get(editor).is_some_and(|editor| editor.buffer_id == id))
     })

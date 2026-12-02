@@ -6961,8 +6961,8 @@ impl Stoat {
         self.view_watchers = watchers;
     }
 
-    /// The split pane showing the terminal session named by `token`, with that
-    /// session's id.
+    /// The split or floating pane showing the terminal session named by
+    /// `token`, with that session's id.
     ///
     /// `None` when no session carries the token, or when the one that does
     /// shows only in a dock, which holds no buffer to open into.
@@ -6974,7 +6974,7 @@ impl Stoat {
             .map(|(id, _)| id)?;
         let pane = ws
             .panes
-            .split_pane_ids()
+            .shown_pane_ids()
             .into_iter()
             .find(|&id| matches!(ws.panes.pane(id).view, View::Terminal(t) if t == term_id))?;
         Some((pane, term_id))
@@ -7020,11 +7020,11 @@ impl Stoat {
 
     /// Whether any visible surface shows run `run_id`.
     ///
-    /// A split pane always counts as visible. A dock counts only when not hidden.
-    /// Gates a run block's output-driven repaint.
+    /// A split or floating pane always counts as visible. A dock counts only
+    /// when not hidden. Gates a run block's output-driven repaint.
     pub fn run_visible(ws: &Workspace, run_id: RunId) -> bool {
         ws.panes
-            .split_panes()
+            .shown_panes()
             .any(|(_, pane)| matches!(pane.view, View::Run(id) if id == run_id))
             || ws.docks.values().any(|dock| {
                 dock.visibility != DockVisibility::Hidden
@@ -7035,10 +7035,10 @@ impl Stoat {
     /// Whether any visible surface shows terminal `term_id`, as either a terminal
     /// or an agent view.
     ///
-    /// A split pane always counts as visible. A dock counts only when not hidden. Gates
-    /// a terminal's output-driven repaint.
+    /// A split or floating pane always counts as visible. A dock counts only
+    /// when not hidden. Gates a terminal's output-driven repaint.
     pub fn term_visible(ws: &Workspace, term_id: TermId) -> bool {
-        ws.panes.split_panes().any(
+        ws.panes.shown_panes().any(
             |(_, pane)| matches!(pane.view, View::Agent(id) | View::Terminal(id) if id == term_id),
         ) || ws.docks.values().any(|dock| {
             dock.visibility != DockVisibility::Hidden

@@ -1560,7 +1560,7 @@ pub fn enter_diff_view(stoat: &mut Stoat) {
     }
 }
 
-/// Turn the diff off in every split pane of the tab except `keep`.
+/// Turn the diff off in every split or floating pane of the tab except `keep`.
 ///
 /// A tab holds at most one diff, because the diff view is a full-window screen.
 /// A layout action on a diff closes it, but other paths still put the focus
@@ -1571,7 +1571,7 @@ pub fn enter_diff_view(stoat: &mut Stoat) {
 /// `exit_diff_view` counts either one as on. A latch left armed also opens
 /// the next changed file that the pane shows as a diff.
 pub fn drop_other_diff_views(ws: &mut Workspace, keep: PaneId) {
-    for id in ws.panes.split_pane_ids() {
+    for id in ws.panes.shown_pane_ids() {
         if id == keep {
             continue;
         }
@@ -1657,8 +1657,8 @@ pub fn request_diff_map(
 /// change, and plain when it has none.
 ///
 /// The landing acts only while `editor` still shows `buffer_id` in a latched
-/// split pane, since the reader moves on while the hunks are on the pool.
-/// Otherwise it is dropped.
+/// split or floating pane, since the reader moves on while the hunks are on
+/// the pool. Otherwise it is dropped.
 pub fn land_latched_view(stoat: &mut Stoat, buffer_id: BufferId, editor: EditorId) {
     let ws = stoat.active_workspace();
     let shows = ws
@@ -1667,7 +1667,7 @@ pub fn land_latched_view(stoat: &mut Stoat, buffer_id: BufferId, editor: EditorI
         .is_some_and(|state| state.buffer_id == buffer_id);
     let latched = ws
         .panes
-        .split_panes()
+        .shown_panes()
         .any(|(_, pane)| pane.diff_mode && matches!(pane.view, View::Editor(id) if id == editor));
     if !shows || !latched {
         log_dropped_landing(stoat, buffer_id, DiffLanding::LatchedView { editor }.name());

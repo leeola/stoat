@@ -1211,7 +1211,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     let showing: Vec<PaneId> = {
         let ws = &stoat.workspaces[workspace];
         ws.panes
-            .split_pane_ids()
+            .shown_pane_ids()
             .into_iter()
             .filter(|&pane| match ws.panes.pane(pane).view {
                 View::Editor(eid) => ws
@@ -1261,7 +1261,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     // later switch or walk resolves a stale entry into it.
     let ws = stoat.active_workspace_mut();
     for tree in ws.pane_trees_mut() {
-        for pane_id in tree.split_pane_ids() {
+        for pane_id in tree.shown_pane_ids() {
             tree.pane_mut(pane_id).forget_buffer(buffer_id);
         }
     }

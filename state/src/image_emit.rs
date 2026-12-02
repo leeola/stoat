@@ -195,7 +195,7 @@ fn wanted_images(stoat: &Stoat) -> Vec<(PathBuf, (u32, u32), Rect, u32)> {
     stoat
         .active_workspace()
         .panes
-        .split_panes()
+        .shown_panes()
         .filter_map(|(_, pane)| match &pane.view {
             View::Image { path, px } => Some((path.clone(), *px, pane.area, pane.index + 1)),
             _ => None,

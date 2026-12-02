@@ -1161,7 +1161,7 @@ impl Workspace {
     /// it as an excerpt, the parked one included.
     pub fn editor_referenced(&self, editor_id: EditorId) -> bool {
         let in_pane = self.pane_trees().any(|tree| {
-            tree.split_panes()
+            tree.shown_panes()
                 .any(|(_, p)| matches!(p.view, View::Editor(eid) if eid == editor_id))
         });
         in_pane
@@ -1177,13 +1177,13 @@ impl Workspace {
                 })
     }
 
-    /// Whether a pane in any tab, detached into a window or not, or a dock shows
-    /// `term_id`.
+    /// Whether a pane in any tab, split, floating, or detached into a window, or
+    /// a dock shows `term_id`.
     pub fn term_shown(&self, term_id: TermId) -> bool {
         let shows =
             |view: &View| matches!(view, View::Terminal(t) | View::Agent(t) if *t == term_id);
         let in_tree = |tree: &PaneTree| {
-            tree.split_panes().any(|(_, pane)| shows(&pane.view))
+            tree.shown_panes().any(|(_, pane)| shows(&pane.view))
                 || tree
                     .windowed_panes()
                     .into_iter()
@@ -1207,10 +1207,11 @@ impl Workspace {
     /// The first place whose view `shows` accepts.
     ///
     /// The search reads the active tab's panes first, then each parked tab's,
-    /// then the docks. A tab's split panes come before its detached panes.
+    /// then the docks. A tab's split panes come first, then its floats, then
+    /// its detached panes.
     fn locate(&self, shows: impl Fn(&View) -> bool) -> Option<ViewLocation> {
         let in_tree = |tree: &PaneTree| {
-            tree.split_panes()
+            tree.shown_panes()
                 .find(|(_, pane)| shows(&pane.view))
                 .map(|(id, _)| id)
                 .or_else(|| {
@@ -1297,7 +1298,7 @@ impl Workspace {
             && self.terms.is_empty()
             && self.docks.is_empty()
             && self.tabs.len() == 1
-            && self.panes.split_panes().count() == 1
+            && self.panes.shown_panes().count() == 1
             && self.buffers.is_untouched_scratch(editor.buffer_id)
     }
 
@@ -1886,10 +1887,10 @@ impl Workspace {
         self.blame.refresh_rows(&self.buffers, &wanted);
     }
 
-    /// The buffers with a path or a revision that blamed split panes show, each
-    /// once.
+    /// The buffers with a path or a revision that blamed split or floating panes
+    /// show, each once.
     fn blamed_buffer_ids(&self, out: &mut Vec<BufferId>) {
-        for (_, pane) in self.panes.split_panes() {
+        for (_, pane) in self.panes.shown_panes() {
             let View::Editor(editor_id) = pane.view else {
                 continue;
             };
@@ -2303,12 +2304,12 @@ impl Workspace {
         (files.next().is_none() && pair[0].1 != pair[1].1).then_some(pair)
     }
 
-    /// Buffer ids currently shown in a split-pane editor or held as a preview,
-    /// deduplicated. Drives which buffers the background parse and diff jobs keep
-    /// current.
+    /// Buffer ids shown in a split or floating pane's editor or held as a
+    /// preview, deduplicated. Drives which buffers the background parse and diff
+    /// jobs keep current.
     fn collect_visible_buffer_ids(&self, visible: &mut Vec<BufferId>) {
         visible.clear();
-        for (_, pane) in self.panes.split_panes() {
+        for (_, pane) in self.panes.shown_panes() {
             match pane.view {
                 View::Editor(editor_id) => {
                     if let Some(editor) = self.editors.get(editor_id)
@@ -2550,10 +2551,12 @@ impl Workspace {
     ///
     /// A term with a grid in [`Self::term_pool_grids`] takes that grid instead,
     /// since stoatty draws it at another font size than the content area's
-    /// cells. A closed term's grid is dropped here.
+    /// cells. A floating pane's term takes the pane's own rows and columns,
+    /// because a float's terminal draws on the live grid at the cell size. A
+    /// closed term's grid is dropped here.
     ///
     /// A term that several panes show takes the size of the first of them in
-    /// [`PaneTree::split_panes`] order.
+    /// [`PaneTree::shown_panes`] order.
     fn fit_terms_to_panes(&mut self) {
         // The walk reads the pane tree while the fit writes to the terms, so
         // both fields are borrowed apart rather than the ids being collected to
@@ -2568,7 +2571,7 @@ impl Workspace {
         // One PTY has one size, so a second fit for another pane changes it
         // back on every layout, and the child repaints for each change.
         let mut fitted: Vec<TermId> = Vec::new();
-        for (_, pane) in panes.split_panes() {
+        for (_, pane) in panes.shown_panes() {
             let (View::Agent(id) | View::Terminal(id)) = pane.view else {
                 continue;
             };
@@ -2579,6 +2582,7 @@ impl Workspace {
             let (rows, cols) = term_pool_grids
                 .get(&id)
                 .copied()
+                .filter(|_| pane.placement == Placement::Split)
                 .unwrap_or((content.height, content.width));
             if let Some(agent) = terms.get_mut(id) {
                 agent.fit(rows, cols);

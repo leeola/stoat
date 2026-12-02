@@ -716,7 +716,7 @@ pub(crate) fn retire_handoff(stoat: &mut Stoat, term: TermId) -> bool {
         true => Some(&ws.panes),
         false => ws.tabs.get(tab).and_then(|slot| slot.parked.as_ref()),
     };
-    let alone = tree.is_some_and(|tree| tree.split_pane_ids() == [pane]);
+    let alone = tree.is_some_and(|tree| tree.shown_pane_ids() == [pane]);
     if !(handed_off && alone && ws.tabs.len() > 1) {
         return false;
     }
