@@ -1,9 +1,12 @@
+use futures::FutureExt;
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use stoat::{
     action_handlers,
+    app::STATUS_MESSAGE_TTL,
     badge::BadgeSource,
     buffer::BufferId,
     commit_context::{self, CommitContext, ContextFile, FileSide, KindTag, TraySelection},
@@ -620,6 +623,42 @@ fn a_quit_over_unsaved_edits_aborts_the_commit() {
             Some("commit aborted: message closed without a write".to_string())
         ),
     );
+}
+
+/// An aborted commit's badge retires once the status message's TTL passes,
+/// and the status row it covered reads as it did before the commit. The
+/// deadline wakes the run loop, so an idle screen draws the frame that takes
+/// the badge down.
+#[test]
+fn an_abort_s_badge_retires_after_the_status_ttl_and_the_status_row_returns() {
+    let row = |h: &mut TestHarness| {
+        let buf = h.render_composited();
+        let y = buf.area.height - 1;
+        (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol())
+            .collect::<String>()
+    };
+    let mut h = harness(&[("a.rs", "3\n")]);
+    let before = row(&mut h);
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":q");
+    let badged = row(&mut h);
+
+    assert_eq!(
+        (review_badge(&h), badged != before),
+        (
+            Some("commit aborted: message closed without a write".to_string()),
+            true
+        ),
+    );
+
+    let redraw = h.stoat.redraw_notify.clone();
+    h.advance_clock(STATUS_MESSAGE_TTL - Duration::from_millis(1));
+    let _ = redraw.notified().now_or_never();
+    h.advance_clock(Duration::from_millis(1));
+    let woke = redraw.notified().now_or_never().is_some();
+    assert_eq!((woke, row(&mut h), review_badge(&h)), (true, before, None));
 }
 
 /// A file that does not read at the commit's turn commits nothing and badges

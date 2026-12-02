@@ -47,11 +47,17 @@ pub(super) fn emit_review_info_badge(stoat: &mut Stoat, label: &str) {
     });
 }
 
+/// Raise the Review error badge `label`, in place of the Review badge before
+/// it.
+///
+/// The badge is a one-shot notice that retires after
+/// [`crate::app::STATUS_MESSAGE_TTL`], because its chip covers the status
+/// row's right end. `detail` goes to the log and is never drawn.
 pub(super) fn emit_review_error_badge(stoat: &mut Stoat, label: &str, detail: Option<String>) {
     use crate::badge::{Anchor, Badge, BadgeSource, BadgeState};
     let ws = stoat.active_workspace_mut();
     ws.badges.remove_by_source(BadgeSource::Review);
-    ws.badges.insert(Badge {
+    stoat.raise_notice(Badge {
         source: BadgeSource::Review,
         anchor: Anchor::BottomRight,
         state: BadgeState::Error,

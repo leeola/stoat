@@ -1279,6 +1279,9 @@ pub fn frame(
         stoat.pending_message_expiry = None;
     }
 
+    let now = stoat.executor.now();
+    stoat.active_workspace_mut().badges.retire_expired(now);
+
     let minimap_mode = stoat.minimap_mode();
     let minimap_enabled = minimap_mode != MinimapMode::Off;
     emit::ensure_minimap_content_ids(stoat);

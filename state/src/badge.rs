@@ -1,5 +1,6 @@
 use crate::run::RunId;
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{new_key_type, SecondaryMap, SlotMap};
+use std::time::Instant;
 
 new_key_type! {
     pub struct BadgeId;
@@ -101,6 +102,9 @@ pub struct Tray {
 pub struct BadgeTray {
     badges: SlotMap<BadgeId, Badge>,
     trays: [Tray; 8],
+    /// When each notice badge retires, keyed by the badge, so a badge that
+    /// takes a retired one's place carries no deadline of its own.
+    deadlines: SecondaryMap<BadgeId, Instant>,
 }
 
 impl BadgeTray {
@@ -118,6 +122,7 @@ impl BadgeTray {
         Self {
             badges: SlotMap::with_key(),
             trays,
+            deadlines: SecondaryMap::new(),
         }
     }
 
@@ -139,8 +144,32 @@ impl BadgeTray {
         self.badges.insert(badge)
     }
 
+    /// Raise `badge`, which [`Self::retire_expired`] takes down once the
+    /// clock reaches `deadline`.
+    pub fn insert_until(&mut self, badge: Badge, deadline: Instant) -> BadgeId {
+        let id = self.insert(badge);
+        self.deadlines.insert(id, deadline);
+        id
+    }
+
     pub(crate) fn remove(&mut self, id: BadgeId) -> Option<Badge> {
+        self.deadlines.remove(id);
         self.badges.remove(id)
+    }
+
+    /// Take down every badge whose deadline `now` has reached, answering
+    /// whether any went.
+    pub fn retire_expired(&mut self, now: Instant) -> bool {
+        let expired: Vec<BadgeId> = self
+            .deadlines
+            .iter()
+            .filter(|&(_, &deadline)| deadline <= now)
+            .map(|(id, _)| id)
+            .collect();
+        for &id in &expired {
+            self.remove(id);
+        }
+        !expired.is_empty()
     }
 
     pub fn get(&self, id: BadgeId) -> Option<&Badge> {
@@ -189,6 +218,7 @@ impl Default for BadgeTray {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn test_run_id() -> RunId {
         let mut map: SlotMap<RunId, ()> = SlotMap::with_key();
@@ -273,5 +303,35 @@ mod tests {
         for anchor in Anchor::ALL {
             assert_eq!(tray.tray(anchor).max_visible, 3);
         }
+    }
+
+    #[test]
+    fn a_badge_with_a_deadline_retires_once_the_clock_reaches_it() {
+        let now = Instant::now();
+        let at = |secs| now + Duration::from_secs(secs);
+        let labels = |tray: &BadgeTray| -> Vec<String> {
+            tray.at_anchor(Anchor::BottomRight)
+                .map(|(_, badge)| badge.label.clone())
+                .collect()
+        };
+        let mut tray = BadgeTray::new();
+        tray.insert(make_badge(Anchor::BottomRight, BadgeState::Error, "stays"));
+        tray.insert_until(
+            make_badge(Anchor::BottomRight, BadgeState::Error, "goes"),
+            at(4),
+        );
+
+        let early = (tray.retire_expired(at(3)), labels(&tray));
+        let due = (tray.retire_expired(at(4)), labels(&tray));
+        let again = tray.retire_expired(at(4));
+
+        assert_eq!(
+            (early, due, again),
+            (
+                (false, ["stays", "goes"].map(String::from).to_vec()),
+                (true, vec!["stays".to_string()]),
+                false
+            ),
+        );
     }
 }

@@ -1564,6 +1564,10 @@ pub struct Stoat {
     /// idle screen retires the message without waiting for input.
     /// Replacing it cancels the prior timer.
     pub pending_message_expiry: Option<stoat_scheduler::Task<()>>,
+    /// The timer task that wakes the run loop at the latest notice badge's
+    /// deadline, so an idle screen retires the badge without waiting for
+    /// input. Replacing it cancels the prior timer.
+    pub badge_expiry: Option<stoat_scheduler::Task<()>>,
     /// The timer that wakes the run loop when a retiring walkthrough slide has
     /// finished un-drawing itself, so an idle screen drops it without a key
     /// press. Replacing it cancels the prior timer.
@@ -2978,6 +2982,7 @@ impl Stoat {
             pending_message_kind: MessageKind::Alert,
             pending_message_deadline: None,
             pending_message_expiry: None,
+            badge_expiry: None,
             walkthrough_exit_timer: None,
             cmd_tick: None,
             cmd_tick_due: None,
@@ -5045,6 +5050,23 @@ impl Stoat {
     pub fn notify(&mut self, kind: MessageKind, text: impl Into<String>) {
         self.set_status(text);
         self.pending_message_kind = kind;
+    }
+
+    /// Raise `badge` in the active workspace's tray for [`STATUS_MESSAGE_TTL`],
+    /// after which the next frame takes it down.
+    ///
+    /// A timer wakes the run loop at the deadline, so an idle screen retires
+    /// the badge without waiting for input.
+    pub fn raise_notice(&mut self, badge: crate::badge::Badge) {
+        let deadline = self.executor.now() + STATUS_MESSAGE_TTL;
+        self.active_workspace_mut()
+            .badges
+            .insert_until(badge, deadline);
+
+        let timer = self.executor.timer(STATUS_MESSAGE_TTL);
+        self.badge_expiry = Some(self.spawn_woken(async move {
+            timer.await;
+        }));
     }
 
     /// Whether any background diff warm is in flight, driving the status bar's
