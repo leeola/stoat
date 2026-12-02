@@ -2464,12 +2464,12 @@ fn presses_on_a_git_status_row_select_it_then_open_it() {
 
 /// A press in a scrolled body names the row drawn under it.
 ///
-/// At 80 by 26 the list holds eight lines. Selecting the last of twelve
+/// At 80 by 17 the list holds eight lines. Selecting the last of twelve
 /// files scrolls the body to start at the sixth, which the row under the
 /// section's head shows.
 #[test]
 fn a_press_in_a_scrolled_git_status_body_names_the_row_drawn_there() {
-    let mut h = git_status_harness(80, 26, 12);
+    let mut h = git_status_harness(80, 17, 12);
     for _ in 0..11 {
         h.type_keys("j");
     }
@@ -2481,7 +2481,7 @@ fn a_press_in_a_scrolled_git_status_body_names_the_row_drawn_there() {
 }
 
 /// The checkout banner draws in rows of its own at the window's top, and the
-/// modal sits a third of the way down the window, so the banner leaves the
+/// modal lays its box out over the whole window, so the banner leaves the
 /// list where it was.
 #[test]
 fn the_checkout_banner_leaves_the_git_status_list_in_place() {

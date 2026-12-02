@@ -1,6 +1,7 @@
-use super::{divergence_text, git_status_layout, note_text, render_git_status};
+use super::{divergence_text, git_status_layout, note_text, render_git_status, GitStatusLayout};
 use crate::render::{
-    chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
+    chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
+    commits::PreviewDials,
     test_fixture,
 };
 use ratatui::{buffer::Buffer, layout::Rect};
@@ -11,10 +12,11 @@ use stoat_state::{
         Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner, OpKind, RowKind,
         Section, SectionKind,
     },
+    test_fixture::commit_preview::two_files,
     theme::{scope, Theme},
 };
 use stoat_widgets::ApcScene;
-use stoatty_protocol::command::{decode_stream, Command};
+use stoatty_protocol::command::{decode_stream, Command, Edge};
 
 /// A model with one section of `rows` files and no banner.
 fn model(rows: usize) -> GitStatusModel {
@@ -97,6 +99,102 @@ fn a_long_list_stops_at_half_the_window() {
         [
             (Rect::new(2, 3, 66, 10), Rect::new(3, 6, 64, 5)),
             (Rect::new(2, 6, 66, 20), Rect::new(3, 9, 64, 15)),
+        ],
+    );
+}
+
+/// A listed file opens the largest box, the window less two cells on each
+/// side. The list keeps its 49 columns, and the patch takes the rest past a
+/// one column gap, down to the 24 columns an 80 column window leaves it.
+#[test]
+fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
+    let parts = |width: u16| {
+        let layout =
+            git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2))).expect("the box fits");
+        (
+            layout.modal,
+            layout.inner,
+            layout.list,
+            layout.preview,
+            layout.footer,
+        )
+    };
+    assert_eq!(
+        [parts(160), parts(80)],
+        [
+            (
+                Rect::new(2, 2, 156, 46),
+                Rect::new(3, 3, 154, 44),
+                Rect::new(3, 5, 49, 41),
+                Some(Rect::new(53, 5, 104, 41)),
+                Rect::new(3, 46, 154, 2),
+            ),
+            (
+                Rect::new(2, 2, 76, 46),
+                Rect::new(3, 3, 74, 44),
+                Rect::new(3, 5, 49, 41),
+                Some(Rect::new(53, 5, 24, 41)),
+                Rect::new(3, 46, 74, 2),
+            ),
+        ],
+    );
+}
+
+/// A window under 80 columns cannot give the patch 24 columns beside the
+/// list, so a listed file keeps the compact box, which holds no patch.
+#[test]
+fn a_window_under_eighty_columns_keeps_the_compact_box() {
+    let layout = git_status_layout(Rect::new(0, 0, 79, 50), Some(&model(2))).expect("the box fits");
+    assert_eq!(
+        (layout.modal, layout.list, layout.preview),
+        (Rect::new(2, 14, 75, 8), Rect::new(3, 17, 73, 3), None),
+    );
+}
+
+/// The patch pane reads `loading diff...` until the selected row's build
+/// lands, `no changes` for a row whose two sides hold the same text, and the
+/// patch's first label row once it holds a diff. A patch built for a row the
+/// selection left reads as loading.
+#[test]
+fn the_patch_pane_reads_its_build_then_its_diff() {
+    let theme = bare_theme();
+    let area = Rect::new(0, 0, 160, 50);
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let first_row = |panel: &mut GitStatusPanel| {
+        let mut buf = Buffer::empty(area);
+        let mut scene = ApcScene::new();
+        scene.set_live(false);
+        render_git_status(
+            panel,
+            &theme,
+            area,
+            PreviewDials::shipped(),
+            &mut buf,
+            &mut scene,
+        );
+        let preview = git_status_layout(area, panel.model.as_ref())
+            .and_then(|layout| layout.preview)
+            .expect("the largest box holds the patch");
+        let text: String = (preview.left()..preview.right())
+            .map(|x| buf[(x, preview.y)].symbol())
+            .collect();
+        text.trim().to_string()
+    };
+
+    let loading = first_row(&mut panel);
+    panel.show_patch(None);
+    let empty = first_row(&mut panel);
+    panel.show_patch(Some(two_files()));
+    let built = first_row(&mut panel);
+    panel.step(1);
+    assert_eq!(
+        [loading, empty, built, first_row(&mut panel)],
+        [
+            "loading diff...",
+            "no changes",
+            "a.txt --- 1/2 ---",
+            "loading diff...",
         ],
     );
 }
@@ -199,7 +297,14 @@ fn the_banner_rows_come_out_of_the_body_the_scroll_keeps() {
         panel.selected = 11;
         let area = Rect::new(0, 0, 70, 30);
         let mut buf = Buffer::empty(area);
-        render_git_status(&mut panel, &theme, area, &mut buf, &mut ApcScene::new());
+        render_git_status(
+            &mut panel,
+            &theme,
+            area,
+            PreviewDials::shipped(),
+            &mut buf,
+            &mut ApcScene::new(),
+        );
         panel.top
     };
     let banner = OpBanner {
@@ -235,6 +340,7 @@ fn the_tag_chip_and_the_kind_letters_draw_bold() {
         &mut panel,
         &theme,
         area,
+        PreviewDials::shipped(),
         &mut Buffer::empty(area),
         &mut scene,
     );
@@ -264,7 +370,14 @@ fn the_header_and_the_key_line_frame_the_rows() {
     let mut buf = Buffer::empty(area);
     let mut scene = ApcScene::new();
     scene.set_live(false);
-    render_git_status(&mut panel, &theme, area, &mut buf, &mut scene);
+    render_git_status(
+        &mut panel,
+        &theme,
+        area,
+        PreviewDials::shipped(),
+        &mut buf,
+        &mut scene,
+    );
 
     let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
     let words = |row: Rect| -> Vec<String> {
@@ -297,12 +410,45 @@ fn the_header_and_the_key_line_frame_the_rows() {
     );
 }
 
-/// Under the plate look the list's rows stand on one Island, in from the
-/// plate on both sides.
+/// Under the plate look the compact box's rows stand on one Island, in from
+/// the plate on both sides.
 #[test]
 fn under_the_plate_the_rows_stand_on_one_island() {
+    let (layout, islands) = islands_over(Rect::new(0, 0, 70, 40));
+    assert_eq!(
+        islands,
+        [(
+            layout.list,
+            [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_SIDE]
+        )],
+    );
+}
+
+/// Under the plate look the largest box's list and patch stand on two
+/// Islands, with the gap between them on the list's right and the patch's
+/// left.
+#[test]
+fn under_the_plate_the_list_and_the_patch_stand_on_two_islands() {
+    let (layout, islands) = islands_over(Rect::new(0, 0, 160, 50));
+    assert_eq!(
+        islands,
+        [
+            (
+                layout.list,
+                [ISLAND_TOP, ISLAND_GAP, ISLAND_BOTTOM, ISLAND_SIDE]
+            ),
+            (
+                layout.preview.expect("the largest box holds the patch"),
+                [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_GAP]
+            ),
+        ],
+    );
+}
+
+/// The Islands of the plate paint of two listed files over `area`, with the
+/// layout the paint drew them in.
+fn islands_over(area: Rect) -> (GitStatusLayout, Vec<(Rect, [Edge; 4])>) {
     let theme = ermine_night();
-    let area = Rect::new(0, 0, 80, 40);
     let mut panel = GitStatusPanel::default();
     panel.land(model(2));
     let mut scene = ApcScene::new();
@@ -311,16 +457,11 @@ fn under_the_plate_the_rows_stand_on_one_island() {
         &mut panel,
         &theme,
         area,
+        PreviewDials::shipped(),
         &mut Buffer::empty(area),
         &mut scene,
     );
 
     let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
-    assert_eq!(
-        test_fixture::plate_islands(&theme, &scene),
-        [(
-            layout.list,
-            [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_SIDE]
-        )],
-    );
+    (layout, test_fixture::plate_islands(&theme, &scene))
 }

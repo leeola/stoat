@@ -1,10 +1,12 @@
 //! The git status modal, its rows painted as the VcsStatus board draws them.
 //!
-//! The modal is the session finder's box on the Modal Plate, a third of the way
-//! down the window. Its header names the branch, how far it has moved, and how
-//! many files changed, and a key line ends it. Between them a banner names a
-//! merge or a rebase in progress, and each section lists its files under a head
-//! row.
+//! A clean tree shows the session finder's box on the Modal Plate, a third of
+//! the way down the window. A tree with a changed file shows the largest box,
+//! with the selected row's patch beside the list, since a modal that shows a
+//! diff takes the room a diff needs. Its header names the branch, how far it has
+//! moved, and how many files changed, and a key line ends it. Between them a
+//! banner names a merge or a rebase in progress, and each section lists its
+//! files under a head row.
 //!
 //! Under a live scene the bars, the rules, the tag chip, and the small text are
 //! scene components placed in sixteenths of a cell, as the board places them
@@ -12,7 +14,9 @@
 //! `▎`, the chip becomes plain text, and the small text draws at full size.
 
 use crate::render::{
-    chrome,
+    chrome, commit_picker,
+    commits::PreviewDials,
+    file_finder,
     paint::style_rgb,
     picker::{self, Footer, PlateHeader, FOOTER_ROWS},
     text::write_str,
@@ -29,6 +33,7 @@ use stoat_state::{
     git_status::{
         BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner, Section,
     },
+    picker::DEFAULT_LIST_SHARE,
     theme::{scope, Theme, TypeRole},
 };
 use stoat_widgets::{
@@ -45,6 +50,12 @@ const HEADER_ROWS: u16 = 2;
 
 /// The modal's name, which leads the header.
 const LABEL: &str = "Status";
+
+/// The list's columns in the largest box.
+///
+/// The VcsStatus board draws its rows in a 51 cell box, which leaves 49 inside
+/// the border. The list keeps them when the patch takes the rest of the box.
+const LIST_COLUMNS: u16 = 49;
 
 /// The key line's hints, each a bound key and the word for what it does.
 const GIT_STATUS_HINTS: [(&str, &str); 5] = [
@@ -99,6 +110,9 @@ pub struct GitStatusLayout {
     /// The rows under the header and above the key line, which the banner, the
     /// clean mark, and the body paint in.
     pub list: Rect,
+    /// The selected row's patch, right of the list in the largest box, or
+    /// `None` in the compact box.
+    pub preview: Option<Rect>,
     /// The key line's rows, the inner rect's last row and the border row under
     /// it.
     pub(crate) footer: Rect,
@@ -107,12 +121,24 @@ pub struct GitStatusLayout {
 /// Lay the modal out within `area`, the window, or [`None`] when `area` is too
 /// small to host its box.
 ///
-/// The box is the session finder's: 80 columns, or the window less four
-/// under 84, with its top a third of the way down the rows it leaves. The
-/// list holds every row up to half `area`'s height less the box's other rows,
-/// past which the body scrolls. Until the first read lands, the list is one
-/// blank row.
+/// A model that lists a file takes the largest box, the window less its margin,
+/// as code search and the commit picker take it. The list keeps the 49 columns
+/// its rows were drawn for, and the patch takes the columns right of it past a
+/// one column gap. A window too narrow to give the patch
+/// [`picker::MIN_PANE_COLUMNS`] keeps the compact box.
+///
+/// The compact box is the session finder's: 80 columns, or the window less four
+/// under 84, with its top a third of the way down the rows it leaves. The list
+/// holds every row up to half `area`'s height less the box's other rows, past
+/// which the body scrolls. Until the first read lands, the list is one blank
+/// row. The compact box holds no patch.
 pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<GitStatusLayout> {
+    if model.is_some_and(|model| !model.sections.is_empty())
+        && let Some(layout) = large_layout(area)
+    {
+        return Some(layout);
+    }
+
     let rows = list_rows(model).min(max_list_rows(area));
     let (modal, inner) = workspace_picker::picker_box(area, 1 + HEADER_ROWS + rows + FOOTER_ROWS)?;
     let footer = picker::footer_rect(modal);
@@ -122,6 +148,7 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
         modal,
         inner,
         list,
+        preview: None,
         footer,
     })
 }
@@ -130,11 +157,13 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
 ///
 /// The panel's top moves first, so the selected row shows in the list at the
 /// height the window leaves it. Until the first read lands, the header names
-/// the modal alone and the list holds one blank row.
+/// the modal alone and the list holds one blank row. The largest box paints the
+/// selected row's patch with `dials` and clamps the patch's scroll to its rows.
 pub(crate) fn render_git_status(
     panel: &mut GitStatusPanel,
     theme: &Theme,
     area: Rect,
+    dials: PreviewDials,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
@@ -144,16 +173,30 @@ pub(crate) fn render_git_status(
     let list = layout.list;
     let body_top = body_top(list, panel.model.as_ref());
     panel.scroll_into_view(usize::from(list.bottom().saturating_sub(body_top)));
-    let panel = &*panel;
-    let model = panel.model.as_ref();
 
     let style = theme.get(scope::UI_MODAL_PICKER);
     chrome::list_plate(buf, layout.modal, style, theme, scene);
     let plate = chrome::plate_colors(theme, scene);
     if let Some(plate) = plate {
-        chrome::list_islands(list, None, plate, theme, buf, scene);
+        chrome::list_islands(list, layout.preview, plate, theme, buf, scene);
+    }
+    if let Some(preview) = layout.preview {
+        if plate.is_none() {
+            chrome::vline(
+                buf,
+                list.x + list.width,
+                list.y,
+                list.height,
+                theme.get(scope::UI_BORDER_INACTIVE),
+                scene,
+            );
+        }
+        let (patch, scroll) = panel.preview_parts();
+        commit_picker::render_patch_preview(patch, scroll, preview, theme, dials, buf, scene);
     }
 
+    let panel = &*panel;
+    let model = panel.model.as_ref();
     let title = model
         .map(|model| format!("\u{2387} {}", model.branch.as_deref().unwrap_or("HEAD")))
         .unwrap_or_default();
@@ -238,6 +281,31 @@ pub fn git_status_row_at(
         BodyLine::Row(_, index, _) => Some(index),
         BodyLine::Head(_) => None,
     }
+}
+
+/// The largest box over `area`, with the list in [`LIST_COLUMNS`] and the
+/// patch right of it, or `None` when `area` cannot give the patch
+/// [`picker::MIN_PANE_COLUMNS`].
+///
+/// A window under 80 columns cannot hold both.
+fn large_layout(area: Rect) -> Option<GitStatusLayout> {
+    let frame = file_finder::file_finder_layout(area, (u16::MAX, u16::MAX), 0, DEFAULT_LIST_SHARE)?;
+    let footer = frame.footer?;
+    let inner = frame.inner;
+    let top = inner.y + HEADER_ROWS;
+    let height = footer.y.saturating_sub(top);
+    let pane = inner
+        .width
+        .checked_sub(LIST_COLUMNS + 1)
+        .filter(|&pane| pane >= picker::MIN_PANE_COLUMNS)?;
+
+    Some(GitStatusLayout {
+        modal: frame.modal,
+        inner,
+        list: Rect::new(inner.x, top, LIST_COLUMNS, height),
+        preview: Some(Rect::new(inner.x + LIST_COLUMNS + 1, top, pane, height)),
+        footer,
+    })
 }
 
 /// The most list rows the box over `area` shows, half `area`'s height less the

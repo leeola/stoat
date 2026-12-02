@@ -4165,12 +4165,12 @@ fn the_changes_view_s_tab_bar_names_the_merge() {
 /// The git status modal names the merge in progress in its banner and leads
 /// its sections with the conflicted file.
 ///
-/// The box is the session finder's 80 columns at column 40, ten rows from row
-/// 13 a third of the way down, so its list's cells span columns 41 to 118.
-/// Row 14 is the header. Rows 16 to 18 are the banner, whose bar is the first
-/// pixel column of column 41 and whose rule is row 18's last pixel row. Row
-/// 19 heads the conflicted section on the list's Island, and row 20 holds its
-/// file, whose bar sits 4/16 into column 41. Row 21 is the key line.
+/// A listed file opens the largest box, 156 columns by 46 rows from column 2
+/// and row 2, so its list's cells span columns 3 to 51. Row 3 is the header.
+/// Rows 5 to 7 are the banner, whose bar is the first pixel column of column 3
+/// and whose rule is row 7's last pixel row. Row 8 heads the conflicted
+/// section on the list's Island, and row 9 holds its file, whose bar sits 4/16
+/// into column 3. Row 46 is the key line, which spans the box.
 #[test]
 fn the_git_status_modal_names_the_merge_in_its_banner() {
     let mut home = support::scratch_home();
@@ -4184,18 +4184,18 @@ fn the_git_status_modal_names_the_merge_in_its_banner() {
     expect_region(
         &shot,
         &mut home,
-        cell_rect(80, 19, 10, 1),
+        cell_rect(20, 8, 10, 1),
         BASE,
         "section_head_island",
     );
     expect_region(
         &shot,
         &mut home,
-        cell_rect(100, 16, 15, 3),
+        cell_rect(34, 5, 15, 3),
         TINT_MERGE,
         "banner_rows",
     );
-    let (x, y, width, _) = cell_rect(100, 18, 15, 1);
+    let (x, y, width, _) = cell_rect(34, 7, 15, 1);
     expect_region(
         &shot,
         &mut home,
@@ -4203,9 +4203,9 @@ fn the_git_status_modal_names_the_merge_in_its_banner() {
         RAISED,
         "banner_rule",
     );
-    let (x, y, _, height) = cell_rect(41, 16, 1, 3);
+    let (x, y, _, height) = cell_rect(3, 5, 1, 3);
     expect_region(&shot, &mut home, (x, y, 1, height), CONFLICT, "banner_bar");
-    let (x, y, _, height) = cell_rect(41, 20, 1, 1);
+    let (x, y, _, height) = cell_rect(3, 9, 1, 1);
     expect_region(
         &shot,
         &mut home,
@@ -4213,15 +4213,18 @@ fn the_git_status_modal_names_the_merge_in_its_banner() {
         DANGER,
         "conflicted_bar",
     );
-    expect_key_line(&shot, &mut home, 21, (41, 119), 840, "status_key_line");
+    expect_key_line(&shot, &mut home, 46, (3, 157), 840, "status_key_line");
 }
 
 /// The git status modal colors each file's bar by its section, the staged
-/// file's in info and the unstaged file's in muted.
+/// file's in info and the unstaged file's in muted, and its list and patch
+/// stand on two Islands.
 ///
-/// The box takes nine rows from row 13, with its header on row 14. With no
-/// banner, row 16 heads the staged section over its file on row 17, and row
-/// 18 heads the unstaged section over its file on row 19.
+/// The largest box has its header on row 3. With no banner, row 5 heads the
+/// staged section over its file on row 6, and row 7 heads the unstaged
+/// section over its file on row 8. The list ends before column 52, the
+/// separator column, and the patch starts at column 53. Row 40 is blank in
+/// both, and on its middle pixel row the two Islands stand 8 px apart.
 #[test]
 fn the_git_status_modal_bars_each_file_in_its_section_color() {
     let mut home = support::scratch_home();
@@ -4232,10 +4235,11 @@ fn the_git_status_modal_bars_each_file_in_its_section_color() {
         ":git status<Enter><Settle>",
     );
 
-    for (row, want, what) in [(17, INFO, "staged_bar"), (19, MUTED, "unstaged_bar")] {
-        let (x, y, _, height) = cell_rect(41, row, 1, 1);
+    for (row, want, what) in [(6, INFO, "staged_bar"), (8, MUTED, "unstaged_bar")] {
+        let (x, y, _, height) = cell_rect(3, row, 1, 1);
         expect_region(&shot, &mut home, (x + 2, y, 2, height), want, what);
     }
+    expect_islands_apart(&shot, &mut home, 52, 40, "status_islands");
 }
 
 /// The Blame Column draws its surface 158 px wide from the pane's left edge

@@ -158,6 +158,8 @@ pub mod non_pane_pool {
     /// The Job List's rows at the board's pixels, a region with no page where
     /// a press on a row reports the pointer's pixel.
     pub const JOB_LIST: u32 = BASE + 16;
+    /// The patch of the git status modal's selected row.
+    pub const GIT_STATUS_PREVIEW: u32 = BASE + 17;
     /// First id of the per-window status-bar partition. A detached pane's status
     /// row pools at `WINDOW_STATUS + pane.index`, so the partition is offset far
     /// enough above the fixed non-pane ids that pane indices never collide.

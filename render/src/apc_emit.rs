@@ -996,6 +996,19 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         })
         .and_then(|layout| layout.preview);
 
+    // The status patch pools with no overlay gate. The modal opens over the
+    // rebase conflict screen, which the gate counts as an overlay, and the
+    // gate there would retire the pool of a patch drawn on top of it. The
+    // patch waits for its build, as the commit picker's diff does.
+    let git_status_preview = stoat
+        .git_status
+        .as_ref()
+        .filter(|panel| matches!(panel.preview(), Preview::Built(_)))
+        .and_then(|panel| {
+            crate::render::git_status::git_status_layout(stoat.size(), panel.model.as_ref())
+        })
+        .and_then(|layout| layout.preview);
+
     // The completion popup is cursor-anchored: its inner list region pools
     // and moves with the cursor each frame (emit_into re-emits the region on
     // a move). The layout reads the focused editor, so it borrows stoat.
@@ -1136,6 +1149,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     }
     if commit_picker_preview.is_some() {
         active.push(crate::smooth_scroll::non_pane_pool::COMMIT_PICKER_PREVIEW);
+    }
+    if git_status_preview.is_some() {
+        active.push(crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW);
     }
     if completion.is_some() {
         active.push(crate::smooth_scroll::non_pane_pool::COMPLETION);
@@ -2730,6 +2746,29 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 picker.selected_commit().map(|c| c.sha.as_str()),
                 &session,
             ),
+        };
+        let scaled_cell = stoat.scaled_cell();
+        let dials = crate::render::commits::PreviewDials::from_stoat(stoat);
+        emit_patch_pool(
+            &mut out,
+            &mut stoat.smooth_scroll,
+            patch,
+            &session,
+            scaled_cell,
+            dials,
+            theme,
+        );
+    }
+
+    if let (Some(rect), Some(panel)) = (git_status_preview, stoat.git_status.as_ref())
+        && let Preview::Built(document) = panel.preview()
+    {
+        let session = Arc::clone(document);
+        let patch = PatchPool {
+            pool: crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW,
+            rect,
+            scroll: panel.preview.scroll,
+            content_version: patch_version(stoat, panel.preview_key(), &session),
         };
         let scaled_cell = stoat.scaled_cell();
         let dials = crate::render::commits::PreviewDials::from_stoat(stoat);

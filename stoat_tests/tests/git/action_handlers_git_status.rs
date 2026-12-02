@@ -1,17 +1,29 @@
+use ratatui::layout::Rect;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
 use stoat::{
     action_handlers::dispatch,
+    apc_emit,
     badge::BadgeSource,
     commit_list::Preview,
     git_status::{Note, SectionKind},
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
+    picker::PREVIEW_SCALE,
+    pool_state::non_pane_pool::GIT_STATUS_PREVIEW,
     rebase::{ConflictResolution, RebasePause},
+    render::{self, git_status},
     test_harness::TestHarness,
+    EventLoop,
 };
+use stoat_widgets::pool;
+use stoatty_protocol::{
+    command::{self, Command, PoolDropCommand, PoolKind, PoolRegionCommand},
+    POOL_SCALE_PROTOCOL,
+};
+use tokio::sync::mpsc;
 
 /// A harness rooted in `/repo`, with HEAD on `main` and the files
 /// `seed` registers.
@@ -505,6 +517,7 @@ fn snapshot_git_status_dirty() {
             .set_head("c2")
             .set_head_branch("ermine-tokens")
             .head_file("stoat/src/theme.rs", "a")
+            .index_file("stoat/src/theme.rs", "b")
             .staged_file("stoat/src/theme.rs", "b")
             .lines("stoat/src/theme.rs", 6, 0)
             .modified("stoat/src/render/chrome.rs", "a", "b")
@@ -726,4 +739,149 @@ fn a_pause_row_previews_the_sides_the_pause_holds() {
     press(&mut h, "j");
 
     assert_eq!((paused, shown(&h)), (held, Shown::NoChanges));
+}
+
+/// The selected row's patch pools over the layout's patch rect once its
+/// build lands, and keeps its pool while the panel stays open. Closing the
+/// panel retires the pool.
+#[test]
+fn the_status_patch_is_pooled_and_retired() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let preview = status_preview(&h);
+    let region = status_region(&emitted(&mut h));
+    let kept = !status_dropped(&emitted(&mut h));
+    h.type_keys("Escape");
+
+    assert_eq!(
+        (region, kept, status_dropped(&emitted(&mut h))),
+        (
+            Some(PoolRegionCommand {
+                pool: GIT_STATUS_PREVIEW,
+                top: preview.y,
+                left: preview.x,
+                width: preview.width,
+                height: preview.height,
+                window: 0,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident: false,
+                inset: [0, 0],
+            }),
+            true,
+            true,
+        ),
+    );
+}
+
+/// Moving the selection retires the patch's pool until the new row's patch
+/// builds, so the pages of the row it left never draw over the new row's
+/// loading text.
+#[test]
+fn moving_the_selection_retires_the_pool_until_the_patch_builds() {
+    let mut h = repo_harness(|repo| {
+        repo.head_file("a.rs", "a\n")
+            .unstaged_file("a.rs", "a2\n")
+            .head_file("b.rs", "b\n")
+            .unstaged_file("b.rs", "b2\n");
+    });
+    run(&mut h, ":git status");
+    let declared = status_region(&emitted(&mut h)).is_some();
+    h.hold_blocking();
+    h.type_keys("j");
+    let retired = status_dropped(&emitted(&mut h));
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (declared, retired, status_region(&emitted(&mut h)).is_some()),
+        (true, true, true),
+    );
+}
+
+/// Under a stoatty that draws scaled pools the patch's cells are the blank
+/// surface, and a resident pool at Preview Scale draws the patch over them.
+#[test]
+fn a_scaled_status_patch_is_a_resident_pool_over_blank_cells() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    h.stoat.stoatty_protocol = POOL_SCALE_PROTOCOL;
+    h.stoat.cell_pixels = Some((9, 18));
+    let buf = h.stoat.render();
+    let preview = status_preview(&h);
+    let blank = render::surface_blank(&h.stoat.theme);
+    let blanked = (preview.top()..preview.bottom())
+        .all(|y| (preview.left()..preview.right()).all(|x| buf[(x, y)] == blank));
+    let (rows, cols) = pool::scaled_grid(preview.width, preview.height, [9, 18], PREVIEW_SCALE);
+
+    assert_eq!(
+        (
+            blanked,
+            status_region(&emitted(&mut h)).map(|region| (region.kind, region.resident)),
+        ),
+        (
+            true,
+            Some((
+                PoolKind::Scaled {
+                    scale: PREVIEW_SCALE,
+                    rows,
+                    cols,
+                },
+                true,
+            )),
+        ),
+    );
+}
+
+/// The patch pools over the rebase conflict screen that the panel opens
+/// on, where the overlay gate retires every other modal pool.
+#[test]
+fn the_status_patch_pools_over_a_rebase_conflict_screen() {
+    let mut h = paused_harness();
+    let preview = status_preview(&h);
+    assert_eq!(
+        status_region(&emitted(&mut h)).map(|region| (
+            region.left,
+            region.top,
+            region.width,
+            region.height
+        )),
+        Some((preview.x, preview.y, preview.width, preview.height)),
+    );
+}
+
+/// The open panel's patch rect, as the layout over the harness's window
+/// places it.
+fn status_preview(h: &TestHarness) -> Rect {
+    let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+    git_status::git_status_layout(h.stoat.size(), panel.model.as_ref())
+        .and_then(|layout| layout.preview)
+        .expect("the largest box holds the patch")
+}
+
+/// Every APC command that the harness's next emit sends.
+fn emitted(h: &mut TestHarness) -> Vec<Command> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    let mut commands = Vec::new();
+    while let Ok(batch) = rx.try_recv() {
+        commands.extend(command::decode_stream(&batch));
+    }
+    commands
+}
+
+/// The status patch's pool region among `commands`.
+fn status_region(commands: &[Command]) -> Option<PoolRegionCommand> {
+    commands.iter().find_map(|sent| match sent {
+        Command::PoolRegion(region) if region.pool == GIT_STATUS_PREVIEW => Some(*region),
+        _ => None,
+    })
+}
+
+/// Whether `commands` retire the status patch's pool.
+fn status_dropped(commands: &[Command]) -> bool {
+    commands.contains(&Command::PoolDrop(PoolDropCommand {
+        pool: GIT_STATUS_PREVIEW,
+    }))
 }

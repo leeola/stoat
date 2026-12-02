@@ -2154,7 +2154,8 @@ on key {
     # `R` stops it.
     #
     # `t` opens the git status modal, which lists the changed files by section
-    # under the branch and any merge or rebase in progress.
+    # under the branch and any merge or rebase in progress, with the selected
+    # file's diff beside them.
     #
     # `a` shows or hides the Blame Column of the focused pane, which names the
     # commit that last changed each line.

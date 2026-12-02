@@ -2092,7 +2092,14 @@ pub fn frame(
         },
         Some(ActiveModal::GitStatus) => {
             if let Some(panel) = &mut stoat.git_status {
-                git_status::render_git_status(panel, &stoat.theme, full, buf, &mut *scene);
+                git_status::render_git_status(
+                    panel,
+                    &stoat.theme,
+                    full,
+                    preview_dials,
+                    buf,
+                    &mut *scene,
+                );
                 if modal_hints {
                     cached_modal_hints(
                         &mut stoat.hints_cache,

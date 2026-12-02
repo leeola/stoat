@@ -10,7 +10,8 @@ define_action!(
      and how far it has moved from its upstream, or from main when it has no \
      upstream. A banner names a merge or a rebase in progress. Then the \
      changed files list in the sections conflicted, staged, unstaged, and \
-     untracked. Outside a git repository the modal does not open.",
+     untracked, with the selected file's diff beside them. Outside a git \
+     repository the modal does not open.",
     ActionPriority::Common,
     aliases = &["git st"],
     command_name = "git status"

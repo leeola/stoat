@@ -116,6 +116,24 @@ impl GitStatusPanel {
         }
     }
 
+    /// The selected row's patch, as [`Self::preview`] answers it, and the rows
+    /// it scrolls down by.
+    ///
+    /// The two borrow apart, so a paint that clamps the scroll to the patch's
+    /// rows reads the patch while it writes the scroll.
+    pub fn preview_parts(&mut self) -> (Preview<'_>, &mut usize) {
+        let current = self.preview.key == self.preview_key();
+        let StatusPreview {
+            document, scroll, ..
+        } = &mut self.preview;
+        let preview = match document {
+            Some(Some(document)) if current => Preview::Built(document),
+            Some(None) if current => Preview::Empty,
+            _ => Preview::Unbuilt,
+        };
+        (preview, scroll)
+    }
+
     /// File `document` as the patch of the current read and row, as a build
     /// that landed would.
     #[cfg(any(test, feature = "test-support"))]
