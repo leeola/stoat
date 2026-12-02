@@ -3719,7 +3719,7 @@ fn staged_label_body<'a>(
 ) -> Option<StagedBody<'a>> {
     let file = file.filter(|&(staged, unstaged)| staged > 0 || unstaged > 0);
     let (counts, worded) = match kind {
-        MarkKind::Staged => (file, None),
+        MarkKind::Staged | MarkKind::Untracked => (file, None),
         MarkKind::Approved => (None, file),
     };
     let words = |(approved, unapproved): (usize, usize)| {
@@ -3749,7 +3749,7 @@ fn staged_label_body<'a>(
     let Some(repo) = repo else {
         let pair = file?;
         return Some(match kind {
-            MarkKind::Staged => StagedBody {
+            MarkKind::Staged | MarkKind::Untracked => StagedBody {
                 repo: None,
                 text: None,
                 counts: Some(pair),

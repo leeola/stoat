@@ -3169,6 +3169,7 @@ pub(crate) struct DiffRichColors {
     unstaged: [u8; 3],
     approved: [u8; 3],
     unapproved: [u8; 3],
+    untracked: [u8; 3],
     dim_amount: f32,
 }
 
@@ -3236,6 +3237,15 @@ pub(crate) fn resolve_diff_rich_colors(
             style_rgb(
                 theme
                     .get(theme_colors::mark_state_scope(theme, MarkState::Unapproved))
+                    .fg,
+            )?,
+            bg,
+            dim_amount,
+        ),
+        untracked: dim_rgb(
+            style_rgb(
+                theme
+                    .get(theme_colors::mark_state_scope(theme, MarkState::Untracked))
                     .fg,
             )?,
             bg,
@@ -3336,6 +3346,7 @@ fn draw_diff_status(
                 MarkState::Unstaged => rg.colors.unstaged,
                 MarkState::Approved => rg.colors.approved,
                 MarkState::Unapproved => rg.colors.unapproved,
+                MarkState::Untracked => rg.colors.untracked,
             };
             let kind_height = if seam { 6 } else { 16 };
             let lead = if base { rg.base_lead } else { 0 };

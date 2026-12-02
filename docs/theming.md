@@ -394,6 +394,10 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   the focused file's unstaged and staged hunks.
 - `ui.statusbar.clean` -- the status bar's clean mark, which its repo segment
   shows when the repository holds no staged, unstaged, or untracked change.
+- `diff.staged`, `diff.unstaged`, `diff.untracked` -- the gutter's Status Lane,
+  the bar beside each changed row that says whether the index holds the change
+  or git tracks the file at all. A theme that leaves `diff.untracked` unset
+  paints an untracked file's rows in `diff.unstaged`.
 - `ui.tabbar.toggle.active`, `ui.tabbar.toggle.inactive` -- the `files` and
   `changes` chips at the right of the tab bar while a diff view or a changes
   view has the focus, the chip of the focused view's layout active. A chip

@@ -10,7 +10,7 @@ use stoat::{
     auto_reload::ReloadFlash,
     buffer::BufferId,
     diagnostic_spans::RowSeverity,
-    diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkState, StagedMark, TokenDetail},
+    diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState, StagedMark, TokenDetail},
     render::{
         review,
         review::{DiffColumns, DiffDials, DiffLayout},
@@ -2359,14 +2359,82 @@ fn the_rich_gutter_draws_the_hunk_and_state_lanes() {
     );
 }
 
-/// A theme that styles no approval scope paints approvals in its staged
-/// scopes, so its rows keep two state colors under a review.
+/// An untracked file's rows paint their state lane in `diff.untracked` where a
+/// theme sets it, apart from an unstaged edit's `diff.unstaged`.
 #[test]
-fn approval_scopes_take_the_staged_scopes_in_a_theme_without_them() {
-    let bare = {
-        let (config, _) = stoat_config::parse(r##"theme t { diff.staged.fg = "#00ffff"; }"##);
+fn an_untracked_file_s_state_lane_paints_in_diff_untracked() {
+    use stoatty_protocol::command::{encode_bar, BarCommand};
+
+    let mut h = open_outside_a_repo("a\nb\n");
+    h.stoat.theme = {
+        let src = format!(
+            "{}\ntheme marked inherits ermine_night {{ diff.untracked.fg = \"#123456\"; }}",
+            stoat::app::DEFAULT_KEYMAP,
+        );
+        let (config, _) = stoat_config::parse(&src);
+        stoat::theme::Theme::from_config(&config.expect("the config parses"), "marked")
+            .expect("the theme loads")
+            .into()
+    };
+    let added = DiffHunk {
+        status: DiffHunkStatus::Added,
+        buffer_start_line: 0,
+        buffer_line_range: 0..2,
+        base_byte_range: 0..0,
+        anchor_range: None,
+        token_detail: None,
+        unstaged_lines: std::iter::once(0..2).collect(),
+        marked_rows: Vec::new(),
+        relocated_rows: Vec::new(),
+    };
+    install_diff_map(
+        &mut h.stoat,
+        DiffMap::from_hunks([added], Some(String::new().into()))
+            .with_mark_kind(MarkKind::Untracked),
+    );
+
+    let theme = h.stoat.theme.clone();
+    let color =
+        |scope: &str| stoat::minimap::color_to_rgb(theme.get(scope).fg.expect("the theme sets it"));
+    let frame = gutter_scene_frame(&mut h.stoat, Rect::new(0, 0, 12, 4));
+    let state_bar = |y, color| {
+        let command = encode_bar(&BarCommand {
+            x: 7,
+            y,
+            width: 6,
+            height: 16,
+            color,
+            occludes: false,
+            hatch: None,
+            radius: 0,
+            corners: 0,
+        });
+        frame.contains(String::from_utf8_lossy(&command).as_ref())
+    };
+    let (untracked, unstaged) = (color(s::DIFF_UNTRACKED), color(s::DIFF_UNSTAGED));
+    assert_eq!(
+        [
+            state_bar(0, untracked),
+            state_bar(16, untracked),
+            state_bar(0, unstaged),
+        ],
+        [true, true, false],
+        "both rows' state lanes in the untracked color: {frame:?}",
+    );
+}
+
+/// A theme that styles no approval scope paints approvals in its staged
+/// scopes, so its rows keep two state colors under a review. An untracked row
+/// takes `diff.unstaged` until a theme styles `diff.untracked`.
+#[test]
+fn state_scopes_a_theme_leaves_unset_take_the_staged_scopes() {
+    let parsed = |source: &str| {
+        let (config, _) = stoat_config::parse(source);
         stoat::theme::Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
     };
+    let bare = parsed(r##"theme t { diff.staged.fg = "#00ffff"; }"##);
+    let untracked =
+        parsed(r##"theme t { diff.staged.fg = "#00ffff"; diff.untracked.fg = "#123456"; }"##);
     let shipped = stoat::test_harness::TestHarness::default()
         .stoat
         .theme
@@ -2377,24 +2445,34 @@ fn approval_scopes_take_the_staged_scopes_in_a_theme_without_them() {
             MarkState::Unstaged,
             MarkState::Approved,
             MarkState::Unapproved,
+            MarkState::Untracked,
         ]
         .map(|state| stoat::theme_colors::mark_state_scope(theme, state))
     };
 
     assert_eq!(
-        [scopes(&bare), scopes(&shipped)],
+        [scopes(&bare), scopes(&shipped), scopes(&untracked)],
         [
             [
                 s::DIFF_STAGED,
                 s::DIFF_UNSTAGED,
                 s::DIFF_STAGED,
+                s::DIFF_UNSTAGED,
                 s::DIFF_UNSTAGED
             ],
             [
                 s::DIFF_STAGED,
                 s::DIFF_UNSTAGED,
                 s::DIFF_APPROVED,
-                s::DIFF_UNAPPROVED
+                s::DIFF_UNAPPROVED,
+                s::DIFF_UNSTAGED
+            ],
+            [
+                s::DIFF_STAGED,
+                s::DIFF_UNSTAGED,
+                s::DIFF_STAGED,
+                s::DIFF_UNSTAGED,
+                s::DIFF_UNTRACKED
             ],
         ],
     );

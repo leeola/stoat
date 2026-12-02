@@ -1142,6 +1142,9 @@ pub mod scope {
     pub const DIFF_CURRENT_HUNK: &str = "diff.current_hunk";
     pub const DIFF_STAGED: &str = "diff.staged";
     pub const DIFF_UNSTAGED: &str = "diff.unstaged";
+    /// The Status Lane of a file git does not track. A theme that leaves it
+    /// unset paints those rows in [`DIFF_UNSTAGED`].
+    pub const DIFF_UNTRACKED: &str = "diff.untracked";
     pub const DIFF_APPROVED: &str = "diff.approved";
     pub const DIFF_UNAPPROVED: &str = "diff.unapproved";
     /// The fill of a changes view's fold row, the row that stands for the

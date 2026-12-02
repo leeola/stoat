@@ -11,8 +11,8 @@ use stoat::{
     app,
     buffer::BufferId,
     diff_map::{
-        DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkState, ProseChange,
-        StagedMark,
+        DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkKind, MarkState,
+        ProseChange, StagedMark,
     },
     pane::View,
     test_fixture::workspace_diff::span_prose,
@@ -85,6 +85,31 @@ fn an_untracked_buffer_asks_for_its_base_once() {
         h.fake_git().rename_source_calls(&workdir),
         after_open,
         "and the recorded base answers every settle after it",
+    );
+}
+
+/// An untracked file's map reads untracked, so its rows paint in
+/// `diff.untracked`. A tracked file's edit reads staged as its kind.
+#[test]
+fn an_untracked_file_s_map_reads_untracked() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.stage_review_scenario("/repo", &[("e.rs", "old\n", "new\n")]);
+    h.fake_git().add_repo("/repo").untracked("d.rs");
+    h.fake_fs().insert_file("/repo/d.rs", "fresh\n");
+    h.stoat.set_diff_warm_auto(true);
+    let mut kind_of = |path: &str| {
+        h.open_file(Path::new(path));
+        h.settle_diff_jobs();
+        let (_, buffer_id) = h.stoat.focused_editor_ids().expect("an editor");
+        let ws = h.stoat.active_workspace();
+        let buffer = ws.buffers.get(buffer_id).expect("buffer");
+        let guard = buffer.read().expect("poisoned");
+        guard.diff_map.as_ref().map(DiffMap::mark_kind)
+    };
+
+    assert_eq!(
+        [kind_of("/repo/d.rs"), kind_of("/repo/e.rs")],
+        [Some(MarkKind::Untracked), Some(MarkKind::Staged)],
     );
 }
 

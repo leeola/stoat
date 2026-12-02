@@ -3103,6 +3103,7 @@ mod tests {
             unstaged: [160, 170, 180],
             approved: [190, 200, 210],
             unapproved: [220, 230, 240],
+            untracked: [250, 5, 15],
         }
     }
 

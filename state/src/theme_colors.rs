@@ -53,7 +53,7 @@ impl SeverityColors {
 /// The four status colors resolve the way the minimap edge lane resolves them.
 /// Each is `theme.get(diff.*)` under [`crate::theme::Theme::get`]'s progressive
 /// scope-broadening fallback, so a theme omitting `diff.modified` or
-/// `diff.moved` still yields a color that agrees with the minimap lane. The four
+/// `diff.moved` still yields a color that agrees with the minimap lane. The five
 /// state colors resolve through [`mark_state_scope`], as the diff view's state
 /// bar does.
 #[derive(Clone, Copy, Hash)]
@@ -66,6 +66,7 @@ pub struct DiffMarkColors {
     pub unstaged: [u8; 3],
     pub approved: [u8; 3],
     pub unapproved: [u8; 3],
+    pub untracked: [u8; 3],
 }
 
 impl DiffMarkColors {
@@ -82,6 +83,7 @@ impl DiffMarkColors {
             unstaged: state(MarkState::Unstaged),
             approved: state(MarkState::Approved),
             unapproved: state(MarkState::Unapproved),
+            untracked: state(MarkState::Untracked),
         }
     }
 
@@ -91,6 +93,7 @@ impl DiffMarkColors {
             MarkState::Unstaged => self.unstaged,
             MarkState::Approved => self.approved,
             MarkState::Unapproved => self.unapproved,
+            MarkState::Untracked => self.untracked,
         }
     }
 
@@ -115,6 +118,7 @@ impl DiffMarkColors {
             unstaged: dim_rgb(self.unstaged, bg, amount),
             approved: dim_rgb(self.approved, bg, amount),
             unapproved: dim_rgb(self.unapproved, bg, amount),
+            untracked: dim_rgb(self.untracked, bg, amount),
         }
     }
 }
@@ -388,6 +392,10 @@ pub fn ground_surface(theme: &Theme) -> Option<Color> {
 /// the same rule. A theme that sets only the staged scopes thus keeps two
 /// distinct state colors under a review, and the diff view keeps its rich
 /// gutter.
+///
+/// An untracked row takes `diff.unstaged` in a theme that sets no
+/// `diff.untracked`, as git's own status colors read an untracked file as
+/// they read an unstaged change.
 pub fn mark_state_scope(theme: &Theme, state: MarkState) -> &'static str {
     use crate::theme::scope as s;
     let (scope, fallback) = match state {
@@ -395,6 +403,7 @@ pub fn mark_state_scope(theme: &Theme, state: MarkState) -> &'static str {
         MarkState::Unstaged => return s::DIFF_UNSTAGED,
         MarkState::Approved => (s::DIFF_APPROVED, s::DIFF_STAGED),
         MarkState::Unapproved => (s::DIFF_UNAPPROVED, s::DIFF_UNSTAGED),
+        MarkState::Untracked => (s::DIFF_UNTRACKED, s::DIFF_UNSTAGED),
     };
     match theme.try_get(scope) {
         Some(_) => scope,

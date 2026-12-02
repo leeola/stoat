@@ -695,11 +695,13 @@ pub enum MarkKind {
     Staged,
     /// A range review approved the rows.
     Approved,
+    /// The file is in neither a commit nor the index, so no row is staged.
+    Untracked,
 }
 
 /// The staged state of one row, as a state bar paints it.
 ///
-/// The map's [`MarkKind`] and the row's staged flag pick one of four states. A
+/// The map's [`MarkKind`] and the row's staged flag pick one of five states. A
 /// painter then picks one color per state and never reads the kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MarkState {
@@ -711,6 +713,8 @@ pub enum MarkState {
     Approved,
     /// A range review did not approve the row.
     Unapproved,
+    /// The row belongs to a file git does not track.
+    Untracked,
 }
 
 impl MarkState {
@@ -721,6 +725,7 @@ impl MarkState {
             (MarkKind::Staged, false) => Self::Unstaged,
             (MarkKind::Approved, true) => Self::Approved,
             (MarkKind::Approved, false) => Self::Unapproved,
+            (MarkKind::Untracked, _) => Self::Untracked,
         }
     }
 }
@@ -4057,6 +4062,23 @@ mod tests {
             [read(), read()],
             [approval, approval],
             "the cached read answers as the fresh one",
+        );
+    }
+
+    /// A map of a file git does not track reads every changed row untracked,
+    /// whatever the row's staged flag says.
+    #[test]
+    fn an_untracked_map_marks_its_rows_untracked() {
+        let dm = staged_map(
+            "b0\nb1\nb2\nb3\n",
+            vec![modified_hunk(1..2, 3..5)],
+            vec![mark(DiffHunkStatus::Modified, 1..3)],
+        )
+        .with_mark_kind(MarkKind::Untracked);
+        let untracked = Some(MarkState::Untracked);
+        assert_eq!(
+            [1, 2].map(|row| dm.staged_for_line(row)),
+            [untracked, untracked],
         );
     }
 

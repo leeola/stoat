@@ -2026,6 +2026,9 @@ pub struct DiffBaseText {
     /// Attached per diff through [`Self::with_approved`] and never cached,
     /// since a press moves the rows while the blobs do not change.
     approved: Option<Arc<ApprovedRows>>,
+    /// Whether git tracks no version of the file, which the map reads as
+    /// [`MarkKind::Untracked`] so its rows paint in `diff.untracked`.
+    untracked: bool,
 }
 
 impl DiffBaseText {
@@ -2039,12 +2042,19 @@ impl DiffBaseText {
             base_hash,
             staged_hash,
             approved: None,
+            untracked: false,
         }
     }
 
     /// These texts, where `approved` marks the hunks staged.
     fn with_approved(mut self, approved: Option<Arc<ApprovedRows>>) -> Self {
         self.approved = approved;
+        self
+    }
+
+    /// These texts, for a file git does not track when `untracked`.
+    fn with_untracked(mut self, untracked: bool) -> Self {
+        self.untracked = untracked;
         self
     }
 }
@@ -2331,6 +2341,8 @@ pub(super) fn compute_diff_map(
     }
     if base.approved.is_some() {
         diff_map = diff_map.with_mark_kind(MarkKind::Approved);
+    } else if base.untracked {
+        diff_map = diff_map.with_mark_kind(MarkKind::Untracked);
     }
     Some(ComputedDiff {
         map: diff_map,
@@ -2398,8 +2410,9 @@ pub fn resolve_base(
 /// override.
 ///
 /// An untracked file reads as empty text on both sides, so every line is an
-/// added, unstaged hunk. [`None`] only for a path outside the workdir or one
-/// the repo ignores, which is what leaves such a buffer without a diff map.
+/// added hunk, and its map reads [`MarkKind::Untracked`]. [`None`] only for a
+/// path outside the workdir or one the repo ignores, which is what leaves such
+/// a buffer without a diff map.
 pub fn base_texts(
     repo: &dyn GitRepo,
     path: &Path,
@@ -2420,8 +2433,8 @@ pub fn base_texts(
             Some(DiffBaseText::new(rev, staged, None))
         },
         Some(DiffBase::Head) => {
-            let (head, index) = working_tree_texts(repo, path)?;
-            Some(DiffBaseText::new(head, index, None))
+            let (head, index, untracked) = working_tree_texts(repo, path)?;
+            Some(DiffBaseText::new(head, index, None).with_untracked(untracked))
         },
         Some(DiffBase::Memory { files }) => match files.get(path) {
             Some(text) => Some(DiffBaseText::new(text.clone(), text.clone(), None)),
@@ -2453,11 +2466,11 @@ fn pair_base(path: &Path, base_override: Option<&DiffBase>) -> Option<DiffBaseTe
 /// The base `path` diffs against with no override, the index with HEAD behind
 /// it.
 fn index_base(repo: &dyn GitRepo, path: &Path) -> Option<DiffBaseText> {
-    let (head, index) = working_tree_texts(repo, path)?;
-    Some(DiffBaseText::new(index.clone(), index, Some(head)))
+    let (head, index, untracked) = working_tree_texts(repo, path)?;
+    Some(DiffBaseText::new(index.clone(), index, Some(head)).with_untracked(untracked))
 }
 
-/// HEAD's and the index's text for `path`, as `(head, index)`.
+/// HEAD's and the index's text for `path`, as `(head, index, untracked)`.
 ///
 /// A side with no blob reads as empty text. A tracked file with no index entry
 /// is staged for deletion, and a file added to the index has no HEAD blob yet.
@@ -2473,9 +2486,10 @@ fn index_base(repo: &dyn GitRepo, path: &Path) -> Option<DiffBaseText> {
 /// that alone shows every line as a staged addition.
 ///
 /// An untracked file, which neither side carries and no move explains, reads
-/// as empty text on both sides, so every line is an added, unstaged hunk.
-/// [`None`] only for a path outside the workdir or one the repo ignores.
-fn working_tree_texts(repo: &dyn GitRepo, path: &Path) -> Option<(Arc<String>, Arc<String>)> {
+/// as empty text on both sides, so every line is an added hunk, and answers
+/// `untracked` true. Every other file answers it false. [`None`] only for a
+/// path outside the workdir or one the repo ignores.
+fn working_tree_texts(repo: &dyn GitRepo, path: &Path) -> Option<(Arc<String>, Arc<String>, bool)> {
     let index_text = || {
         repo.index_content(path).or_else(|| {
             // A stage blob comes as git stores it, where the index read
@@ -2487,15 +2501,15 @@ fn working_tree_texts(repo: &dyn GitRepo, path: &Path) -> Option<(Arc<String>, A
     };
     if let Some(head) = repo.head_content(path) {
         let index = index_text().unwrap_or_default();
-        return Some((Arc::new(head), Arc::new(index)));
+        return Some((Arc::new(head), Arc::new(index), false));
     }
-    if let Some(moved) = moved_base(repo, path) {
-        return Some(moved);
+    if let Some((head, index)) = moved_base(repo, path) {
+        return Some((head, index, false));
     }
     if let Some(index) = index_text() {
-        return Some((Arc::default(), Arc::new(index)));
+        return Some((Arc::default(), Arc::new(index), false));
     }
-    untracked_in_tree(repo, path).then(|| (Arc::default(), Arc::default()))
+    untracked_in_tree(repo, path).then(|| (Arc::default(), Arc::default(), true))
 }
 
 /// Whether `path` lies inside the repo's workdir with no ignore rule over it.
