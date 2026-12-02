@@ -61,6 +61,7 @@ action_kinds! {
     TogglePaneWiden,
     DetachPane,
     ReattachPane,
+    FloatToggle,
     OpenFile,
     OpenConfig,
     ToggleMinimap,

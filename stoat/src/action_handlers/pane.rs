@@ -3,7 +3,9 @@ use crate::{
     buffer_lifecycle,
     editor_state::EditorId,
     jumplist,
-    pane::{Axis, Direction, DockSide, DockVisibility, FocusTarget, PaneId, Placement, View},
+    pane::{
+        Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, Placement, View,
+    },
     view_lifecycle::{
         dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live, EditorDisposal,
     },
@@ -48,6 +50,34 @@ pub(super) fn detach_focused_pane(stoat: &mut Stoat) {
     ws.panes.pane_mut(focused).area = Rect::new(0, 0, old.width, old.height);
     ws.panes.set_focus(focused);
     stoat.next_aux_window += 1;
+}
+
+/// Floats the focused split pane over the layout on a Medium plate, or docks
+/// the focused float back into the split layout beside the split focus.
+///
+/// The pane keeps its view and its number either way. A dock focus, a pane
+/// detached into a window, and the last split pane report instead, since none
+/// of them has a place in the split layout to leave.
+pub(super) fn toggle_float(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace_mut();
+    let refused = match ws.focus {
+        FocusTarget::Dock(_) => Some("no pane to float"),
+        FocusTarget::SplitPane => {
+            let focused = ws.panes.focus();
+            if ws.panes.is_floating(focused) {
+                ws.panes.attach(focused);
+                None
+            } else if matches!(ws.panes.pane(focused).placement, Placement::Window(_)) {
+                Some("reattach the pane first")
+            } else {
+                (!ws.panes.float(focused, FloatSize::Medium))
+                    .then_some("the last pane does not float")
+            }
+        },
+    };
+    if let Some(status) = refused {
+        stoat.set_status(status);
+    }
 }
 
 /// Reattaches the focused detached pane back into the split layout.
@@ -140,6 +170,7 @@ pub(super) fn is_layout_action(kind: ActionKind) -> bool {
             | ActionKind::TogglePaneWiden
             | ActionKind::OpenFileFinderHSplit
             | ActionKind::OpenFileFinderVSplit
+            | ActionKind::FloatToggle
     )
 }
 

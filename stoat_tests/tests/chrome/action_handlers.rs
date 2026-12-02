@@ -7,7 +7,7 @@ use stoat::{
     file_content::{read_open_content, read_text_via_host, OpenContent},
     host::FsHost,
     multi_buffer::MultiBuffer,
-    pane::{DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, View},
+    pane::{DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, Placement, View},
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
@@ -15,8 +15,8 @@ use stoat::{
     EventLoop,
 };
 use stoat_action::{
-    Action, CloseOtherPanes, ClosePane, DetachPane, FocusLeft, FocusPane, FocusRight, ForceQuit,
-    ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
+    Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
+    ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
     OpenFileFinderHSplit, OpenFileFinderVSplit, Quit, QuitAll, RenameWorkspace, SaveSelection,
     SetTheme, SplitNewRight, SplitRight, TogglePaneWiden,
 };
@@ -974,6 +974,111 @@ fn a_directional_focus_from_a_float_stays_on_the_float() {
         ],
         [(float, FocusTarget::SplitPane); 2],
     );
+}
+
+/// `FloatToggle` lifts the focused split pane onto a Medium plate over the
+/// layout, keeping the focus on it, and a second press docks it back to the
+/// right of the split pane that stayed.
+#[test]
+fn float_toggle_floats_the_focused_split_pane_and_docks_it_back() {
+    let mut stoat = stoat();
+    dispatch(&mut stoat, &SplitRight);
+    let panes = |stoat: &Stoat| {
+        let panes = &stoat.active_workspace().panes;
+        (panes.split_pane_ids(), panes.float_ids(), panes.focus())
+    };
+    let (split, _, right) = panes(&stoat);
+    let left = split[0];
+    dispatch(&mut stoat, &FloatToggle);
+    let floated = (panes(&stoat), stoat.active_workspace().panes.float_stack());
+    dispatch(&mut stoat, &FloatToggle);
+    let docked = panes(&stoat);
+
+    assert_eq!(
+        (
+            floated,
+            docked,
+            stoat.active_workspace().panes.pane(right).placement.clone()
+        ),
+        (
+            (
+                (vec![left], vec![right], right),
+                vec![(right, FloatSize::Medium)]
+            ),
+            (vec![left, right], vec![], right),
+            Placement::Split
+        ),
+    );
+}
+
+/// `FloatToggle` on the last split pane floats nothing and says why.
+#[test]
+fn float_toggle_on_the_last_split_pane_reports_and_floats_nothing() {
+    let mut stoat = stoat();
+    dispatch(&mut stoat, &FloatToggle);
+
+    assert_eq!(
+        (
+            stoat.active_workspace().panes.float_ids(),
+            stoat.pending_message.as_deref()
+        ),
+        (vec![], Some("the last pane does not float")),
+    );
+}
+
+/// `FloatToggle` reports on a pane detached into a window, which reattaches
+/// before it floats, and on a dock focus, which holds no pane.
+#[test]
+fn float_toggle_reports_on_a_detached_pane_and_a_dock() {
+    let mut stoat = stoat();
+    dispatch(&mut stoat, &SplitRight);
+    stoat.window_ipc_connected = true;
+    dispatch(&mut stoat, &DetachPane);
+    dispatch(&mut stoat, &FloatToggle);
+    let detached = stoat.pending_message.clone();
+    let ws = stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        area: Default::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+    dispatch(&mut stoat, &FloatToggle);
+
+    assert_eq!(
+        (
+            detached.as_deref(),
+            stoat.pending_message.as_deref(),
+            stoat.active_workspace().panes.float_ids()
+        ),
+        (
+            Some("reattach the pane first"),
+            Some("no pane to float"),
+            vec![]
+        ),
+    );
+}
+
+/// A pane keeps its view and its cursor through a float and a dock.
+#[test]
+fn float_toggle_keeps_the_panes_buffer_and_cursor() {
+    let mut stoat = stoat();
+    editor::seed_focused_buffer(&mut stoat, "alpha\nbeta\ngamma\n");
+    dispatch(&mut stoat, &SplitRight);
+    dispatch(&mut stoat, &MoveDown);
+    let state = |stoat: &mut Stoat| {
+        let ws = stoat.active_workspace();
+        let view = ws.panes.pane(ws.panes.focus()).view.clone();
+        (view, editor::cursor_buffer_positions(stoat))
+    };
+    let before = state(&mut stoat);
+    dispatch(&mut stoat, &FloatToggle);
+    let floated = state(&mut stoat);
+    dispatch(&mut stoat, &FloatToggle);
+
+    assert_eq!([floated, state(&mut stoat)], [before.clone(), before]);
 }
 
 /// A stoat with `splits` split panes side by side and a Medium float over

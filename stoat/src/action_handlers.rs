@@ -319,6 +319,10 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
             pane::reattach_focused_pane(stoat);
             UpdateEffect::Redraw
         },
+        ActionKind::FloatToggle => {
+            pane::toggle_float(stoat);
+            UpdateEffect::Redraw
+        },
         ActionKind::OpenFile => {
             let open = action
                 .as_any()

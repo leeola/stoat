@@ -658,6 +658,29 @@ fn a_split_on_the_list_closes_it_and_splits_nothing() {
     );
 }
 
+/// A float toggle pressed on the list closes the list and floats nothing, as
+/// a split does, so the pane shows the editor the list covered.
+#[test]
+fn a_float_toggle_on_the_list_closes_it_and_floats_nothing() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    seed_two_commits_on_main(&mut h);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    h.open_commits("/repo");
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.panes.float_ids().len(),
+            ws.commit_lists.len(),
+            h.stoat.current_view(),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (0, 0, Some("file"), Some("commits closed")),
+    );
+}
+
 /// A layout action on a diff opened from the list returns to the list, and
 /// the next one closes the list. One layer closes per press.
 #[test]

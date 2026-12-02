@@ -110,10 +110,11 @@ use crate::{
         },
         palette::{OpenCommandPalette, PaletteRefresh},
         pane::{
-            CloseOtherPanes, ClosePane, DetachPane, FocusDown, FocusLeft, FocusNext, FocusPane,
-            FocusPrev, FocusRight, FocusUp, MovePaneDown, MovePaneLeft, MovePaneNext, MovePanePrev,
-            MovePaneRight, MovePaneUp, OpenPaneFinder, ReattachPane, SplitDown, SplitNewDown,
-            SplitNewRight, SplitRight, ToggleDockLeft, ToggleDockRight, TogglePaneWiden,
+            CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusDown, FocusLeft, FocusNext,
+            FocusPane, FocusPrev, FocusRight, FocusUp, MovePaneDown, MovePaneLeft, MovePaneNext,
+            MovePanePrev, MovePaneRight, MovePaneUp, OpenPaneFinder, ReattachPane, SplitDown,
+            SplitNewDown, SplitNewRight, SplitRight, ToggleDockLeft, ToggleDockRight,
+            TogglePaneWiden,
         },
         picker::{
             CodeSearchClose, CodeSearchModeToggle, CodeSearchSelect, CommitPickerBack,
@@ -354,6 +355,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TogglePaneWiden::DEF, |_| Ok(Box::new(TogglePaneWiden)));
     add(DetachPane::DEF, |_| Ok(Box::new(DetachPane)));
     add(ReattachPane::DEF, |_| Ok(Box::new(ReattachPane)));
+    add(FloatToggle::DEF, |_| Ok(Box::new(FloatToggle)));
     add(OpenCommandPalette::DEF, |_| {
         Ok(Box::new(OpenCommandPalette))
     });
@@ -2525,7 +2527,8 @@ mod tests {
         // + 1 PaletteRefresh.
         // + 1 RunToggleView.
         // + 2 RunAgain/RunBlockToPane.
-        assert_eq!(all().count(), 539);
+        // + 1 FloatToggle.
+        assert_eq!(all().count(), 540);
     }
 
     #[test]

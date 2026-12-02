@@ -164,6 +164,16 @@ define_action!(
     "reattach a detached pane",
     "Reattach the focused detached pane back into the split layout, closing its window."
 );
+define_action!(
+    FloatToggleDef,
+    FloatToggle,
+    "FloatToggle",
+    ActionKind::FloatToggle,
+    "float or dock the pane",
+    "Float the focused split pane over the layout on a plate, or dock the focused floating \
+     pane back into the split layout beside the split focus. The last split pane does not \
+     float."
+);
 
 const FOCUS_PANE_PARAMS: &[ParamDef] = &[ParamDef {
     name: "index",
