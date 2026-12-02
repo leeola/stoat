@@ -54,8 +54,8 @@ enum IndexToggle<W> {
 /// The status read that lists the staged paths walks the working tree, so it
 /// runs on the pool behind every git write queued before the press, and the
 /// template write runs with it. A review walk or a rebase owns HEAD until it
-/// ends, so either one refuses the command at its turn. A message buffer
-/// already held stays as it is.
+/// ends, so either one refuses the command at its turn. Over a message already
+/// open for the other kind, the draft changes kind and keeps its text.
 pub(super) fn git_commit(stoat: &mut Stoat) -> UpdateEffect {
     queue_message_open(stoat, false)
 }
@@ -66,8 +66,8 @@ pub(super) fn git_commit(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// The message opens with nothing staged too, because an amend of the message
 /// alone is valid. A review walk or a rebase owns HEAD until it ends, so
-/// either one refuses the command at its turn. A message buffer already held
-/// stays as it is.
+/// either one refuses the command at its turn. Over a message already open for
+/// the other kind, the draft changes kind and keeps its text.
 pub(super) fn git_amend(stoat: &mut Stoat) -> UpdateEffect {
     queue_message_open(stoat, true)
 }
@@ -414,7 +414,7 @@ fn staged_changes(repo: &dyn GitRepo, workdir: &Path) -> Vec<StagedChange> {
 /// or, with `amend`, for an amend of HEAD.
 fn queue_message_open(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
     if stoat.active_workspace().commit_wait.is_some() {
-        return UpdateEffect::None;
+        return turn_draft(stoat, amend);
     }
     let label = if amend {
         "amend prepare"
@@ -434,6 +434,68 @@ fn queue_message_open(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
     });
     git_jobs::enqueue(stoat, job);
     UpdateEffect::Redraw
+}
+
+/// Turn the open draft into an amend of HEAD, or with `amend` false back into
+/// a commit on HEAD, and keep the text the reader has written.
+///
+/// A draft already of that kind stays as it is. A merge's draft refuses to
+/// amend, since git amends nothing in the middle of a merge. An amend over an
+/// index with nothing staged refuses to commit, as a fresh commit refuses, and
+/// the staged files are the context's once its read lands.
+fn turn_draft(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
+    let Some((current, merge, path, empty)) =
+        stoat.active_workspace().commit_wait.as_ref().map(|wait| {
+            let empty = wait
+                .context
+                .as_ref()
+                .map_or(wait.draft.staged.is_empty(), |context| {
+                    context.staged.is_empty()
+                });
+            (
+                wait.draft.amend,
+                wait.draft.merge,
+                wait.draft.path.clone(),
+                empty,
+            )
+        })
+    else {
+        return UpdateEffect::None;
+    };
+    if current == amend {
+        return UpdateEffect::None;
+    }
+    if amend && merge {
+        emit_review_error_badge(stoat, "a merge commit does not amend", None);
+        return UpdateEffect::Redraw;
+    }
+    if !amend && empty {
+        emit_review_error_badge(stoat, "nothing staged", None);
+        return UpdateEffect::Redraw;
+    }
+
+    let ws = stoat.active_workspace_mut();
+    if let Some(wait) = ws.commit_wait.as_mut() {
+        wait.draft.amend = amend;
+    }
+    if let Some(buffer) = ws.buffers.id_for_path(&path) {
+        ws.relabel_held_buffer(buffer, held_label(!amend), held_label(amend));
+    }
+    stoat.set_status(if amend {
+        "the message amends HEAD"
+    } else {
+        "the message commits on HEAD"
+    });
+    UpdateEffect::Redraw
+}
+
+/// The label a held message buffer shows for the command that waits on it.
+fn held_label(amend: bool) -> &'static str {
+    if amend {
+        "git amend"
+    } else {
+        "git commit"
+    }
 }
 
 /// Write the message template for a commit, or with `amend` for an amend, on
@@ -546,17 +608,12 @@ fn open_message_buffer(stoat: &mut Stoat, draft: CommitDraft, written: io::Resul
     };
 
     let (done, outcome) = mpsc::unbounded_channel();
-    let label = if draft.amend {
-        "git amend"
-    } else {
-        "git commit"
-    };
     let ws = stoat.active_workspace_mut();
     ws.hold_buffer(
         buffer,
         BridgeWaiter {
             client: agent_ipc::next_client(),
-            label: label.to_string(),
+            label: held_label(draft.amend).to_string(),
             done,
         },
     );

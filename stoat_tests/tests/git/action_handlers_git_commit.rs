@@ -760,8 +760,12 @@ fn git_commit_from_a_diff_view_keeps_that_pane() {
 fn a_second_git_commit_while_the_message_is_open_changes_nothing() {
     let mut h = harness(&[("a.rs", "3\n")]);
     submit(&mut h, ":git commit");
+    let status = h.stoat.pending_message.clone();
     submit(&mut h, ":git commit");
-    assert_eq!((pane_count(&h), head(&h)), (2, Some("c2".to_string())));
+    assert_eq!(
+        (pane_count(&h), head(&h), h.stoat.pending_message == status),
+        (2, Some("c2".to_string()), true),
+    );
 }
 
 /// `:git amend` and `:git cia` write HEAD's message above the template and
@@ -1129,5 +1133,159 @@ fn a_read_that_shrinks_the_lists_pulls_the_selection_back() {
             wait.selected_file().map(|(_, file)| file.path.clone())
         ),
         (2, 0, Some(PathBuf::from("a.rs"))),
+    );
+}
+
+/// Whether the open draft amends, and the labels of the buffers held for it.
+fn draft_kind(h: &TestHarness) -> Option<(bool, Vec<String>)> {
+    let ws = h.stoat.active_workspace();
+    let amend = ws.commit_wait.as_ref()?.draft.amend;
+    let labels = ws
+        .held_buffer_labels()
+        .into_iter()
+        .map(|(_, label)| label)
+        .collect();
+    Some((amend, labels))
+}
+
+/// The first line of the open message buffer.
+fn first_line(h: &TestHarness) -> Option<String> {
+    let text = h.buffer_text(message_buffer(h)?);
+    Some(text.lines().next().unwrap_or("").to_string())
+}
+
+/// `:git amend` over an open commit message turns it into an amend that keeps
+/// the text the reader wrote, and `:wq` amends HEAD with that text.
+#[test]
+fn git_amend_over_an_open_commit_message_turns_it_into_an_amend() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.resize(120, 24);
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: y");
+    submit(&mut h, ":git amend");
+    h.snapshot();
+    let turned = (
+        draft_kind(&h),
+        first_line(&h),
+        h.stoat.pending_message.clone(),
+        h.rendered_text().contains("for git amend"),
+    );
+    submit(&mut h, ":wq");
+
+    let sha = head(&h).expect("a HEAD");
+    let amends: Vec<(String, String)> = h
+        .fake_git()
+        .amend_history(Path::new("/repo"))
+        .into_iter()
+        .map(|amend| (amend.old_head, amend.new_head))
+        .collect();
+    assert_eq!(
+        (
+            turned,
+            head_message(&h),
+            amends,
+            h.stoat.pending_message.clone()
+        ),
+        (
+            (
+                Some((true, vec!["git amend".to_string()])),
+                Some("feat: y".to_string()),
+                Some("the message amends HEAD".to_string()),
+                true,
+            ),
+            Some("feat: y".to_string()),
+            vec![("c2".to_string(), sha.clone())],
+            Some(format!("amended {} feat: y", &sha[..7])),
+        ),
+    );
+}
+
+/// `:git commit` over an open amend message turns it back into a commit, and
+/// `:wq` commits HEAD's message on HEAD and amends nothing.
+#[test]
+fn git_commit_over_an_open_amend_message_turns_it_back() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git amend");
+    submit(&mut h, ":git commit");
+    let turned = (
+        draft_kind(&h),
+        first_line(&h),
+        h.stoat.pending_message.clone(),
+    );
+    submit(&mut h, ":wq");
+
+    let sha = head(&h).expect("a HEAD");
+    let repo = h
+        .stoat
+        .git_host
+        .discover(Path::new("/repo"))
+        .expect("the repo");
+    assert_eq!(
+        (
+            turned,
+            head_message(&h),
+            repo.parent_shas(&sha),
+            h.fake_git().amend_history(Path::new("/repo")).len(),
+            h.stoat.pending_message.clone(),
+        ),
+        (
+            (
+                Some((false, vec!["git commit".to_string()])),
+                Some("two".to_string()),
+                Some("the message commits on HEAD".to_string()),
+            ),
+            Some("two".to_string()),
+            vec!["c2".to_string()],
+            0,
+            Some(format!("committed {} two", &sha[..7])),
+        ),
+    );
+}
+
+/// An amend message over an index with nothing staged stays an amend, since a
+/// commit of nothing refuses.
+#[test]
+fn an_amend_message_with_nothing_staged_stays_an_amend() {
+    let mut h = harness(&[]);
+    submit(&mut h, ":git amend");
+    submit(&mut h, ":git commit");
+    assert_eq!(
+        (draft_kind(&h).map(|(amend, _)| amend), review_badge(&h)),
+        (Some(true), Some("nothing staged".to_string())),
+    );
+}
+
+/// The staged files a turn reads are the context's, so an amend message whose
+/// index was emptied after it opened stays an amend.
+#[test]
+fn an_amend_message_over_an_unstaged_index_stays_an_amend() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git amend");
+    submit(&mut h, ":git reset");
+    submit(&mut h, ":git commit");
+    assert_eq!(
+        (draft_kind(&h).map(|(amend, _)| amend), review_badge(&h)),
+        (Some(true), Some("nothing staged".to_string())),
+    );
+}
+
+/// A merge's message refuses to turn into an amend, since git amends nothing
+/// in the middle of a merge.
+#[test]
+fn a_merge_message_does_not_turn_into_an_amend() {
+    let mut h = harness(&[]);
+    h.fake_git().add_repo("/repo").merge_in_progress(
+        "f1",
+        Some("feature"),
+        "Merge branch 'feature'\n\n#Conflicts:\n#\ta.rs\n",
+    );
+    submit(&mut h, ":git merge continue");
+    submit(&mut h, ":git amend");
+    assert_eq!(
+        (draft_kind(&h).map(|(amend, _)| amend), review_badge(&h)),
+        (
+            Some(false),
+            Some("a merge commit does not amend".to_string())
+        ),
     );
 }

@@ -306,7 +306,8 @@ define_action!(
      commit lands with the cleaned message when the written buffer closes, \
      as with `:wq`. A write alone commits nothing, and a close without a \
      write or with only comment lines commits nothing. Refuses while a \
-     review walk or a rebase holds HEAD, and when nothing is staged.",
+     review walk or a rebase holds HEAD, and when nothing is staged. While \
+     an amend message is open, turns it back into a commit.",
     ActionPriority::Common,
     aliases = &["git ci"],
     command_name = "git commit"
@@ -325,7 +326,8 @@ define_action!(
      commit --amend` does. A write alone amends nothing, and a message of \
      only comment lines amends nothing. With nothing staged, the amend \
      changes the message alone. Refuses while a review walk or a rebase \
-     holds HEAD.",
+     holds HEAD. While a commit message is open, turns that message into an \
+     amend and leaves its text as it is.",
     ActionPriority::Common,
     aliases = &["git cia"],
     command_name = "git amend"

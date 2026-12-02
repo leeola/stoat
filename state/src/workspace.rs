@@ -1428,6 +1428,18 @@ impl Workspace {
             .collect()
     }
 
+    /// Give the first command parked on `buffer` under the label `from` the
+    /// label `to`, which the status row reads.
+    pub fn relabel_held_buffer(&mut self, buffer: BufferId, from: &str, to: &str) {
+        if let Some(waiter) = self
+            .editor_bridge_waiters
+            .get_mut(&buffer)
+            .and_then(|waiters| waiters.iter_mut().find(|waiter| waiter.label == from))
+        {
+            waiter.label = to.to_string();
+        }
+    }
+
     /// Whether any state [`Self::release_buffer`] drops still exists for `id`,
     /// `path`'s cached diff base included.
     ///
