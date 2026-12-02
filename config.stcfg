@@ -722,6 +722,8 @@ on init {
 #   trail          the call-graph trail's phase, armed or path, absent with none
 #   panes          the number of split panes in the active tab
 #   detached       the focused pane is detached into its own window
+#   floating       the focused pane floats over the split layout
+#   floats         the number of floating panes in the active tab
 #   window_ipc     stoatty's aux-window link is connected
 #   tabs           the number of tabs in the active workspace
 #   prev_tab       a tab was active before the current one
@@ -2427,16 +2429,25 @@ on key {
     }
     # The layout keys bind only with a second split pane and the focus in the
     # split layout. The detach key also needs stoatty's window link, and the
-    # reattach key needs a detached pane.
+    # reattach key needs a detached pane. A floating pane holds no place in
+    # the layout, so it takes none of the keys that split, widen, detach, or
+    # move through the layout. It closes over a single split pane, and its
+    # float key docks it. The focus walk binds once a float gives it
+    # somewhere to go.
     mode == space_pane_nav {
         Escape -> SetMode(normal);
-        s -> [SplitRight(), SetMode(normal)];
-        v -> [SplitDown(), SetMode(normal)];
-        n -> SetMode(space_pane_nav_new);
         e -> SetMode(space_pane_display);
         p -> OpenPaneFinder();
 
-        window_ipc && panes > 1 && !detached {
+        !floating {
+            s -> [SplitRight(), SetMode(normal)];
+            v -> [SplitDown(), SetMode(normal)];
+            n -> SetMode(space_pane_nav_new);
+            f -> OpenFileFinderHSplit();
+            F -> OpenFileFinderVSplit();
+        }
+
+        window_ipc && panes > 1 && !detached && !floating {
             d -> [DetachPane(), SetMode(normal)];
         }
 
@@ -2444,14 +2455,10 @@ on key {
             r -> [ReattachPane(), SetMode(normal)];
         }
 
-        f -> OpenFileFinderHSplit();
-        F -> OpenFileFinderVSplit();
-
-        panes > 1 && !detached {
-            q -> [ClosePane(), SetMode(normal)];
+        panes > 1 && !detached && !floating {
+            t -> [FloatToggle(), SetMode(normal)] "float";
             o -> [CloseOtherPanes(), SetMode(normal)];
             z -> [TogglePaneWiden(), SetMode(normal)];
-            w -> [FocusNext(), SetMode(normal)];
             h -> [FocusLeft(), SetMode(normal)];
             Left -> [FocusLeft(), SetMode(normal)];
             j -> [FocusDown(), SetMode(normal)];
@@ -2460,6 +2467,18 @@ on key {
             Up -> [FocusUp(), SetMode(normal)];
             l -> [FocusRight(), SetMode(normal)];
             Right -> [FocusRight(), SetMode(normal)];
+        }
+
+        floating {
+            t -> [FloatToggle(), SetMode(normal)] "dock";
+        }
+
+        (panes > 1 && !detached) || floating {
+            q -> [ClosePane(), SetMode(normal)];
+        }
+
+        (panes > 1 || floats > 0) && !detached {
+            w -> [FocusNext(), SetMode(normal)];
         }
     }
     mode == space_pane_nav_new {
@@ -2491,13 +2510,18 @@ on key {
         # terminal sends space to its child.
         Ctrl-e -> SetMode(space_pane_display);
         # The splits of `space a v` and `space a s`, below and to the right, for
-        # the same reason.
-        Ctrl-v -> [SetMode(normal), SplitDown()];
-        Ctrl-s -> [SetMode(normal), SplitRight()];
-        # The focus moves of `space a`, for the same reason, with Ctrl-w for its
-        # w. The chord ends first, so the pane focus leaves is at rest.
-        panes > 1 && !detached {
+        # the same reason. A floating pane takes no split, as under `space a`.
+        !floating {
+            Ctrl-v -> [SetMode(normal), SplitDown()];
+            Ctrl-s -> [SetMode(normal), SplitRight()];
+        }
+        # The focus moves of `space a`, for the same reason and under the same
+        # conditions, with Ctrl-w for its w. The chord ends first, so the pane
+        # focus leaves is at rest.
+        (panes > 1 || floats > 0) && !detached {
             Ctrl-w -> [SetMode(normal), FocusNext()];
+        }
+        panes > 1 && !detached && !floating {
             h -> [SetMode(normal), FocusLeft()];
             Left -> [SetMode(normal), FocusLeft()];
             j -> [SetMode(normal), FocusDown()];
@@ -2525,7 +2549,7 @@ on key {
 
         t -> SetMode(prefix_tab);
 
-        panes > 1 && !detached {
+        panes > 1 && !detached && !floating {
             m -> SetMode(prefix_move);
         }
 
@@ -2579,7 +2603,7 @@ on key {
         Escape -> SetMode(normal);
         Ctrl-a -> SetMode(normal);
 
-        panes > 1 && !detached {
+        panes > 1 && !detached && !floating {
             h -> MovePaneLeft();
             Left -> MovePaneLeft();
             j -> MovePaneDown();
@@ -2599,14 +2623,18 @@ on key {
     # `prefix_move` holds only because the moved content keeps focus.
     #
     # The layout keys here and in `prefix_move` bind only with a second split
-    # pane and the focus in the split layout.
+    # pane and the focus in the split layout. A floating pane takes them as it
+    # takes the keys of `space a`.
     mode == prefix_pane {
         Escape -> SetMode(normal);
         Ctrl-a -> SetMode(normal);
-        d -> [SetMode(normal), SplitDown()];
-        r -> [SetMode(normal), SplitRight()];
 
-        panes > 1 && !detached {
+        !floating {
+            d -> [SetMode(normal), SplitDown()];
+            r -> [SetMode(normal), SplitRight()];
+        }
+
+        panes > 1 && !detached && !floating {
             h -> [SetMode(normal), FocusLeft()];
             Left -> [SetMode(normal), FocusLeft()];
             j -> [SetMode(normal), FocusDown()];
@@ -2615,9 +2643,15 @@ on key {
             Up -> [SetMode(normal), FocusUp()];
             l -> [SetMode(normal), FocusRight()];
             Right -> [SetMode(normal), FocusRight()];
-            Tab -> [SetMode(normal), FocusNext()];
-            x -> [SetMode(normal), ClosePane()];
             f -> [SetMode(normal), TogglePaneWiden()];
+        }
+
+        (panes > 1 || floats > 0) && !detached {
+            Tab -> [SetMode(normal), FocusNext()];
+        }
+
+        (panes > 1 && !detached) || floating {
+            x -> [SetMode(normal), ClosePane()];
         }
     }
 }

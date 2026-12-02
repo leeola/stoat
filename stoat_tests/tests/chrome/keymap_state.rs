@@ -294,6 +294,44 @@ fn panes_detached_and_window_ipc_read_the_layout_and_the_window_link() {
     );
 }
 
+/// `floating` reads whether the focused pane floats, and `floats` how many
+/// floats the active tab holds, so the split pane under a float reads the
+/// count alone.
+#[test]
+fn floating_and_floats_read_the_focus_and_the_tab() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let read = |h: &stoat::test_harness::TestHarness| {
+        let state = StoatKeymapState::from_stoat(&h.stoat);
+        ["floating", "floats"].map(|field| state.get(field).cloned())
+    };
+    let scratch = read(&h);
+
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+    let floated = read(&h);
+    let (split, float) = {
+        let panes = &h.stoat.active_workspace().panes;
+        (panes.split_pane_ids()[0], panes.float_ids()[0])
+    };
+    h.stoat.active_workspace_mut().panes.set_focus(split);
+    let beside = read(&h);
+
+    h.stoat.active_workspace_mut().panes.set_focus(float);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+    let number = |n| Some(StateValue::Number(n));
+    let flag = |on| Some(StateValue::Bool(on));
+    assert_eq!(
+        [scratch, floated, beside, read(&h)],
+        [
+            [flag(false), number(0.0)],
+            [flag(true), number(1.0)],
+            [flag(false), number(1.0)],
+            [flag(false), number(0.0)],
+        ],
+        "one pane, a float with the focus, the split pane under it, then the float docked",
+    );
+}
+
 #[test]
 fn tabs_and_prev_tab_read_the_workspace_tabs() {
     let mut h = stoat::test_harness::TestHarness::default();

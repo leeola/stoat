@@ -1633,16 +1633,105 @@ mod lsp_filter_tests {
         stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
         let detached = chord_rows(&mut h, "space a");
 
+        // A float closes and walks the focus, and takes no split, widen,
+        // detach, or close of the others. Over one split pane the focus walk
+        // binds for the float alone, and over two with the window link the
+        // float alone keeps the layout keys away.
+        let floating = |splits: usize, window_ipc: bool| {
+            let mut f = TestHarness::with_size(150, 50);
+            f.stoat.window_ipc_connected = window_ipc;
+            for _ in 1..=splits {
+                stoat::action_handlers::dispatch(&mut f.stoat, &stoat_action::SplitRight);
+            }
+            stoat::action_handlers::dispatch(&mut f.stoat, &stoat_action::FloatToggle);
+            chord_rows(&mut f, "space a")
+        };
+
         assert_eq!(
-            [one_pane, split, linked, detached].map(|rows| (ungated(&rows), gated(&rows))),
+            [
+                one_pane,
+                split,
+                linked,
+                detached,
+                floating(1, false),
+                floating(2, true)
+            ]
+            .map(|rows| (ungated(&rows), gated(&rows))),
             [
                 (true, [false, false, false, false, false, false]),
                 (true, [true, true, true, true, false, false]),
                 (true, [true, true, true, true, true, false]),
                 (true, [false, false, false, false, false, true]),
+                (false, [true, false, false, true, false, false]),
+                (false, [true, false, false, true, false, false]),
             ],
             "close, close others, widen, focus, detach, and reattach rows on one pane, \
-             a split, a split with the window link, and a detached pane",
+             a split, a split with the window link, a detached pane, a float over one \
+             split pane, and a float over two with the window link",
+        );
+    }
+
+    /// The pane keys behind `Ctrl-a` bind on a float as those of `space a`
+    /// do. The chord walks the focus off the float and takes no split, focus
+    /// move, or pane move. Its pane keys close the float and take no split,
+    /// widen, or focus move. A float over one split pane and a float over two
+    /// read the same.
+    #[test]
+    fn the_prefix_pane_keys_bind_on_a_float_as_space_a_does() {
+        let on_a_float = |splits: usize| {
+            let mut h = TestHarness::with_size(150, 50);
+            for _ in 1..=splits {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+            }
+            stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+            let lists = |rows: &[String], labels: &[&str]| {
+                labels
+                    .iter()
+                    .map(|label| rows.iter().any(|row| row == label))
+                    .collect::<Vec<_>>()
+            };
+            let prefix = chord_rows(&mut h, "ctrl-a");
+            let pane = chord_rows(&mut h, "ctrl-a e");
+            let [down, right, next, left, widen, close] = [
+                "SplitDown",
+                "SplitRight",
+                "FocusNext",
+                "FocusLeft",
+                "TogglePaneWiden",
+                "ClosePane",
+            ]
+            .map(short_desc);
+            (
+                lists(&prefix, &[down, right, next, left, "+prefix move"]),
+                lists(&pane, &[down, right, widen, left, next, close]),
+            )
+        };
+        let expected = (
+            vec![false, false, true, false, false],
+            vec![false, false, false, false, true, true],
+        );
+
+        assert_eq!([on_a_float(1), on_a_float(2)], [expected.clone(), expected]);
+    }
+
+    /// The float key reads `float` on a split pane and `dock` on a float, the
+    /// word the Float Header shows beside the key, and binds on neither with
+    /// a single split pane.
+    #[test]
+    fn the_float_key_reads_float_on_a_split_pane_and_dock_on_a_float() {
+        let mut h = TestHarness::with_size(150, 50);
+        let float_keys = |h: &mut TestHarness| {
+            let rows = chord_rows(h, "space a");
+            ["float", "dock"].map(|label| rows.iter().any(|row| row == label))
+        };
+        let one_pane = float_keys(&mut h);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        let split = float_keys(&mut h);
+        h.type_keys("space a t");
+
+        assert_eq!(
+            [one_pane, split, float_keys(&mut h)],
+            [[false, false], [true, false], [false, true]],
         );
     }
 

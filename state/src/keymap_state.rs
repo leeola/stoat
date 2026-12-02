@@ -29,6 +29,8 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "trail",
     "panes",
     "detached",
+    "floating",
+    "floats",
     "window_ipc",
     "tabs",
     "prev_tab",
@@ -80,6 +82,12 @@ pub struct Flags {
     pub(crate) panes: u32,
     /// Whether the focused pane is detached into its own window.
     pub(crate) detached: bool,
+    /// Whether the focused pane floats over the split layout, where the
+    /// layout keys have no place to act on.
+    pub(crate) floating: bool,
+    /// The number of floating panes in the active tab, which give the focus
+    /// walk somewhere to go over a single split pane.
+    pub(crate) floats: u32,
     /// Whether stoatty's aux-window link is connected, which a pane detach
     /// needs. An app value that [`Self::with_app`] copies in.
     pub(crate) window_ipc: bool,
@@ -130,6 +138,8 @@ impl Flags {
             trail: ws.trail.as_ref().and_then(|trail| trail.phase()),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             detached: matches!(focused.placement, Placement::Window(_)),
+            floating: ws.panes.is_floating(ws.panes.focus()),
+            floats: u32::try_from(ws.panes.float_ids().len()).unwrap_or(u32::MAX),
             window_ipc: false,
             tabs: u32::try_from(ws.tabs.len()).unwrap_or(u32::MAX),
             prev_tab: ws.last_tab.is_some(),
@@ -199,6 +209,10 @@ pub struct StoatKeymapState<'a> {
     panes: StateValue,
     /// Whether the focused pane is detached into its own window.
     detached: StateValue,
+    /// Whether the focused pane floats over the split layout.
+    floating: StateValue,
+    /// The number of floating panes in the active tab.
+    floats: StateValue,
     /// Whether stoatty's aux-window link is connected.
     window_ipc: StateValue,
     /// The number of tabs in the workspace.
@@ -291,6 +305,8 @@ impl<'a> StoatKeymapState<'a> {
             trail: flags.trail.map(|phase| StateValue::String(phase.into())),
             panes: StateValue::Number(f64::from(flags.panes)),
             detached: StateValue::Bool(flags.detached),
+            floating: StateValue::Bool(flags.floating),
+            floats: StateValue::Number(f64::from(flags.floats)),
             window_ipc: StateValue::Bool(flags.window_ipc),
             tabs: StateValue::Number(f64::from(flags.tabs)),
             prev_tab: StateValue::Bool(flags.prev_tab),
@@ -434,6 +450,8 @@ impl KeymapState for StoatKeymapState<'_> {
             "trail" => self.trail.as_ref(),
             "panes" => Some(&self.panes),
             "detached" => Some(&self.detached),
+            "floating" => Some(&self.floating),
+            "floats" => Some(&self.floats),
             "window_ipc" => Some(&self.window_ipc),
             "tabs" => Some(&self.tabs),
             "prev_tab" => Some(&self.prev_tab),

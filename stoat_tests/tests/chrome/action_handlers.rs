@@ -1081,6 +1081,44 @@ fn float_toggle_keeps_the_panes_buffer_and_cursor() {
     assert_eq!([floated, state(&mut stoat)], [before.clone(), before]);
 }
 
+/// `space a t` floats the focused split pane and ends the chord, and a second
+/// press docks it back beside the split pane that stayed.
+#[test]
+fn space_a_t_floats_the_pane_and_a_second_press_docks_it() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    dispatch(&mut h.stoat, &SplitRight);
+    let focused = h.stoat.active_workspace().panes.focus();
+    h.type_keys("space a t");
+    let floated = (
+        h.stoat.active_workspace().panes.float_ids(),
+        h.stoat.focused_mode().to_string(),
+    );
+    h.type_keys("space a t");
+    let panes = &h.stoat.active_workspace().panes;
+
+    assert_eq!(
+        (floated, panes.float_ids(), panes.split_pane_ids().len()),
+        ((vec![focused], "normal".to_string()), vec![], 2),
+    );
+}
+
+/// `space a q` closes a float over a single split pane and hands the focus
+/// back to the split pane.
+#[test]
+fn space_a_q_closes_a_float_over_one_split_pane() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    dispatch(&mut h.stoat, &SplitRight);
+    dispatch(&mut h.stoat, &FloatToggle);
+    let split = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.type_keys("space a q");
+    let panes = &h.stoat.active_workspace().panes;
+
+    assert_eq!(
+        (panes.pane_count(), panes.float_ids(), panes.focus()),
+        (1, vec![], split),
+    );
+}
+
 /// A stoat with `splits` split panes side by side and a Medium float over
 /// them that shows a scratch editor of its own, with the focus on the float.
 /// Answers the split panes and the float.
