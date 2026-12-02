@@ -20,10 +20,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The most commit rows a read lists.
+/// The most commits a read lists for a branch past `main`, which the tray
+/// scrolls.
 ///
-/// More than a tray shows, so the painter draws the rows that fit and never
-/// needs a longer read.
+/// The cap bounds the walk on a branch that never joined `main`.
+pub const SINCE_MAIN_CAP: usize = 300;
+
+/// The most commits a read lists for a branch that measures against no
+/// `main`, HEAD's latest.
+///
+/// Those commits are not the branch's own work, so the list stays short.
 pub const RECENT_CAP: usize = 24;
 
 /// The File Kind of a context row, drawn as a three-letter tag.
@@ -161,7 +167,8 @@ pub struct CommitContext {
     /// of the index lists here and in [`Self::staged`], once with each side's
     /// lines, as `git status` lists it twice.
     pub left_out: Vec<ContextFile>,
-    /// The newest commits first, at most [`RECENT_CAP`].
+    /// The newest commits first, at most [`SINCE_MAIN_CAP`] with
+    /// [`Self::since_main`] `Some` and [`RECENT_CAP`] otherwise.
     ///
     /// With [`Self::since_main`] `Some`, these are the first-parent commits
     /// HEAD holds that the local `main` lacks. Otherwise they are HEAD's latest
@@ -351,7 +358,9 @@ fn read_recent(repo: &dyn GitRepo, branch: Option<&str>) -> (Vec<RecentCommit>, 
             (ahead > 0).then_some((tip, ahead))
         });
     let (commits, since_main) = match (ahead, repo.resolve_rev("HEAD")) {
-        (Some((tip, ahead)), Some(head)) => (repo.log_range(&head, &tip, RECENT_CAP), Some(ahead)),
+        (Some((tip, ahead)), Some(head)) => {
+            (repo.log_range(&head, &tip, SINCE_MAIN_CAP), Some(ahead))
+        },
         _ => (repo.log_commits(None, RECENT_CAP), None),
     };
 
@@ -408,7 +417,7 @@ fn is_commit_type(head: &str) -> bool {
 mod tests {
     use super::{
         split_summary, BranchFacts, CommitContext, ContextFile, FileSide, KindTag, RecentCommit,
-        TraySelection, Upstream, RECENT_CAP,
+        TraySelection, Upstream, RECENT_CAP, SINCE_MAIN_CAP,
     };
     use crate::host::{FakeFs, FakeGit, FakeRepoBuilder, FsHost, GitHost, LocalFs, LocalGit};
     use git2::{Repository, Signature};
@@ -726,20 +735,28 @@ mod tests {
         );
     }
 
+    /// A base commit `c0` and `count` commits on it named from `k000`, each
+    /// the parent of the next, answering the last one's sha.
+    fn seed_steps(repo: &mut FakeRepoBuilder<'_>, count: usize) -> String {
+        repo.commit_with_message("c0", "base", &[]);
+        let mut parent = "c0".to_string();
+        for n in 0..count {
+            let sha = format!("k{n:03}");
+            repo.commit_with_parent_message(&sha, &parent, "step", &[]);
+            parent = sha;
+        }
+        parent
+    }
+
     /// A branch further past `main` than the cap lists the newest commits up
     /// to the cap and counts every one.
     #[test]
     fn the_recent_list_stops_at_the_cap() {
         let context = read(|repo| {
-            repo.commit_with_message("c0", "base", &[])
-                .branch("main", "c0");
-            let mut parent = "c0".to_string();
-            for n in 0..RECENT_CAP + 3 {
-                let sha = format!("k{n:02}");
-                repo.commit_with_parent_message(&sha, &parent, "step", &[]);
-                parent = sha;
-            }
-            repo.branch("ermine", &parent).set_head_branch("ermine");
+            let tip = seed_steps(repo, SINCE_MAIN_CAP + 3);
+            repo.branch("main", "c0")
+                .branch("ermine", &tip)
+                .set_head_branch("ermine");
         });
         let shas: Vec<&str> = context
             .recent
@@ -754,7 +771,27 @@ mod tests {
                 shas.first().copied(),
                 shas.last().copied()
             ),
-            (RECENT_CAP, Some(RECENT_CAP + 3), Some("k26"), Some("k03")),
+            (
+                SINCE_MAIN_CAP,
+                Some(SINCE_MAIN_CAP + 3),
+                Some("k302"),
+                Some("k003")
+            ),
+        );
+    }
+
+    /// A branch with no `main` to measure against lists HEAD's latest commits,
+    /// up to the shorter cap.
+    #[test]
+    fn a_branch_with_no_main_to_measure_lists_head_s_latest_commits_to_their_cap() {
+        let context = read(|repo| {
+            let tip = seed_steps(repo, RECENT_CAP + 3);
+            repo.branch("main", &tip).set_head_branch("main");
+        });
+
+        assert_eq!(
+            (context.recent.len(), context.since_main),
+            (RECENT_CAP, None)
         );
     }
 
