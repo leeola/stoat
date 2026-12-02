@@ -29,7 +29,7 @@ mod preview;
 pub use preview::{pump_preview, PatchSide, StatusPreview};
 
 /// The branch a branch with no upstream measures against.
-const MAIN: &str = "main";
+pub(crate) const MAIN: &str = "main";
 
 /// How many of a rebase's next entries the banner's detail names.
 const NEXT_SHOWN: usize = 4;
@@ -489,6 +489,18 @@ fn paused_conflicts(active: &ActiveRebase) -> Vec<(ConflictedFile, Option<Note>)
         .collect()
 }
 
+/// The tip of the local `main` that `branch` measures against, or `None` for
+/// `main` itself and for a repository with no local `main`.
+pub(crate) fn main_tip(repo: &dyn GitRepo, branch: &str) -> Option<String> {
+    if branch == MAIN {
+        return None;
+    }
+    repo.local_branches()
+        .into_iter()
+        .find(|(name, _)| name == MAIN)
+        .map(|(_, tip)| tip)
+}
+
 /// How far HEAD has moved from the branch it follows, and the header's name
 /// for that branch.
 ///
@@ -508,9 +520,7 @@ fn measure(repo: &dyn GitRepo, branch: Option<&str>) -> (Divergence, String) {
         return (divergence, upstream);
     }
 
-    let measures_main =
-        branch != MAIN && repo.local_branches().iter().any(|(name, _)| name == MAIN);
-    if !measures_main {
+    if main_tip(repo, branch).is_none() {
         return (Divergence::Unknown, String::new());
     }
     (

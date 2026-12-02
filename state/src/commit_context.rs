@@ -2,7 +2,7 @@
 //!
 //! A reader writing a commit message wants to see what the commit takes, what
 //! it leaves behind, and where the branch stands, without leaving the message.
-//! [`CommitContext::read`] gathers the files from the host and touches no
+//! [`CommitContext::read`] gathers all three from the host and touches no
 //! editor state, so it runs on the blocking pool.
 
 use crate::{
@@ -13,6 +13,12 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
+
+/// The most commit rows a read lists.
+///
+/// More than a tray shows, so the painter draws the rows that fit and never
+/// needs a longer read.
+pub const RECENT_CAP: usize = 24;
 
 /// The File Kind of a context row, drawn as a three-letter tag.
 ///
@@ -67,9 +73,49 @@ pub struct ContextFile {
     pub deleted: u32,
 }
 
-/// What a commit takes from the index and what it leaves behind.
+/// The upstream a branch tracks, and where the branch stands against it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    /// The upstream's short name, such as `origin/ermine-diffs`.
+    pub name: String,
+    /// The commits the branch holds that the upstream lacks.
+    pub ahead: usize,
+    /// The upstream's commits the branch lacks.
+    pub behind: usize,
+    /// When the branch was last pushed, in unix epoch seconds, or `None` for
+    /// an upstream this repository never pushed to.
+    pub last_push: Option<i64>,
+}
+
+/// HEAD's branch and the upstream it tracks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchFacts {
+    pub name: String,
+    /// `None` for a branch that tracks no upstream.
+    pub upstream: Option<Upstream>,
+}
+
+/// One of the commits a message is written after, its summary split at its
+/// conventional-commit prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentCommit {
+    pub short_sha: String,
+    /// The summary's prefix through its colon, such as `feat(stoat_kit):`, and
+    /// empty for a summary with none.
+    pub prefix: String,
+    /// The rest of the summary, after the prefix and the spaces that follow it.
+    pub subject: String,
+    /// The author time in unix epoch seconds, which
+    /// [`crate::commit_picker::age_label`] turns into an age.
+    pub time: i64,
+}
+
+/// What a commit takes from the index, what it leaves behind, and where its
+/// branch stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommitContext {
+    /// HEAD's branch, or `None` for a detached HEAD, which has no branch row.
+    pub branch: Option<BranchFacts>,
     /// The files the index changes over HEAD, sorted by path, each with the
     /// lines the index changes.
     pub staged: Vec<ContextFile>,
@@ -81,6 +127,19 @@ pub struct CommitContext {
     /// of the index lists here and in [`Self::staged`], once with each side's
     /// lines, as `git status` lists it twice.
     pub left_out: Vec<ContextFile>,
+    /// The newest commits first, at most [`RECENT_CAP`].
+    ///
+    /// With [`Self::since_main`] `Some`, these are the first-parent commits
+    /// HEAD holds that the local `main` lacks. Otherwise they are HEAD's latest
+    /// first-parent commits.
+    pub recent: Vec<RecentCommit>,
+    /// How many commits HEAD holds that the local `main` lacks, the count the
+    /// branch row and the recent list's head both show.
+    ///
+    /// `None` on `main` itself, with no local `main`, and on a detached HEAD.
+    /// `None` too for a branch with no commit past `main`, whose list since
+    /// `main` would be empty, so [`Self::recent`] lists HEAD's latest commits.
+    pub since_main: Option<usize>,
 }
 
 impl CommitContext {
@@ -153,9 +212,18 @@ impl CommitContext {
             files.sort_by(|a, b| a.path.cmp(&b.path));
         }
         tracked.append(&mut untracked);
+
+        let branch = repo.head_branch();
+        let (recent, since_main) = read_recent(repo, branch.as_deref());
         Self {
+            branch: branch.map(|name| BranchFacts {
+                name,
+                upstream: read_upstream(repo),
+            }),
             staged,
             left_out: tracked,
+            recent,
+            since_main,
         }
     }
 
@@ -168,9 +236,87 @@ impl CommitContext {
     }
 }
 
+/// The upstream HEAD's branch tracks, or `None` for a branch that tracks none.
+fn read_upstream(repo: &dyn GitRepo) -> Option<Upstream> {
+    let (name, (ahead, behind)) = repo.upstream_name().zip(repo.upstream_divergence())?;
+    Some(Upstream {
+        name,
+        ahead,
+        behind,
+        last_push: repo.last_push_time(),
+    })
+}
+
+/// The recent commits of HEAD on `branch`, and how many commits HEAD holds
+/// past the local `main`, as [`CommitContext::recent`] and
+/// [`CommitContext::since_main`] state them.
+fn read_recent(repo: &dyn GitRepo, branch: Option<&str>) -> (Vec<RecentCommit>, Option<usize>) {
+    let ahead = branch
+        .and_then(|branch| git_status::main_tip(repo, branch))
+        .and_then(|tip| {
+            let (ahead, _) = repo.divergence("HEAD", git_status::MAIN)?;
+            (ahead > 0).then_some((tip, ahead))
+        });
+    let (commits, since_main) = match (ahead, repo.resolve_rev("HEAD")) {
+        (Some((tip, ahead)), Some(head)) => (repo.log_range(&head, &tip, RECENT_CAP), Some(ahead)),
+        _ => (repo.log_commits(None, RECENT_CAP), None),
+    };
+
+    let recent = commits
+        .into_iter()
+        .map(|commit| {
+            let (prefix, subject) = split_summary(&commit.summary);
+            RecentCommit {
+                prefix: prefix.to_string(),
+                subject: subject.to_string(),
+                short_sha: commit.short_sha,
+                time: commit.time,
+            }
+        })
+        .collect();
+    (recent, since_main)
+}
+
+/// A commit summary split into its conventional-commit prefix, through the
+/// colon, and the rest with its leading spaces trimmed.
+///
+/// The prefix is a run of ASCII lowercase letters, an optional scope in
+/// parentheses, an optional `!`, and a colon that ends the summary or comes
+/// before a space. A summary with no such prefix answers an empty prefix and
+/// the whole summary.
+fn split_summary(summary: &str) -> (&str, &str) {
+    let Some((head, tail)) = summary.split_once(':') else {
+        return ("", summary);
+    };
+    if !(tail.is_empty() || tail.starts_with(' ')) || !is_commit_type(head) {
+        return ("", summary);
+    }
+    (&summary[..=head.len()], tail.trim_start_matches(' '))
+}
+
+/// Whether `head` is a conventional-commit type, with an optional scope of one
+/// or more characters in parentheses and an optional `!` after it.
+fn is_commit_type(head: &str) -> bool {
+    let head = head.strip_suffix('!').unwrap_or(head);
+    let (kind, scope) = match head.strip_suffix(')') {
+        Some(open) => match open.split_once('(') {
+            Some((kind, scope)) => (kind, Some(scope)),
+            None => return false,
+        },
+        None => (head, None),
+    };
+    let scoped = scope.is_none_or(|scope| {
+        !scope.is_empty() && !scope.contains(|c: char| c == ')' || c.is_whitespace())
+    });
+    !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_lowercase()) && scoped
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CommitContext, ContextFile, KindTag};
+    use super::{
+        split_summary, BranchFacts, CommitContext, ContextFile, KindTag, RecentCommit, Upstream,
+        RECENT_CAP,
+    };
     use crate::host::{FakeFs, FakeGit, FakeRepoBuilder, FsHost, GitHost, LocalFs, LocalGit};
     use git2::{Repository, Signature};
     use std::path::{Path, PathBuf};
@@ -331,5 +477,191 @@ mod tests {
     #[test]
     fn a_clean_tree_reads_empty() {
         assert_eq!(read(|_| {}), CommitContext::default());
+    }
+
+    /// Seed `c1`, `c2` on it, and `c3` on that, where HEAD points.
+    fn three_commits(repo: &mut FakeRepoBuilder<'_>) {
+        repo.commit_with_message("c1", "one", &[])
+            .commit_with_parent_message("c2", "c1", "feat(stoat_kit): lex Kit", &[])
+            .commit_with_parent_message("c3", "c2", "settle ends early", &[]);
+    }
+
+    fn commit(sha: &str, prefix: &str, subject: &str, time: i64) -> RecentCommit {
+        RecentCommit {
+            short_sha: sha.to_string(),
+            prefix: prefix.to_string(),
+            subject: subject.to_string(),
+            time,
+        }
+    }
+
+    #[test]
+    fn a_summary_splits_at_its_conventional_prefix() {
+        assert_eq!(
+            [
+                "feat(stoat_kit): parse Kit",
+                "fix: settle",
+                "refactor(a)!: split",
+                "feat!: drop",
+                "chore:",
+                "Merge branch 'x'",
+                "see http://x.test",
+                "Revert \"feat: x\"",
+                "WIP: thing",
+                "feat(): x",
+                "note:tight",
+                "fix(a b): x",
+                "fix(a)b): x",
+                "fix): x",
+                ": x",
+            ]
+            .map(split_summary),
+            [
+                ("feat(stoat_kit):", "parse Kit"),
+                ("fix:", "settle"),
+                ("refactor(a)!:", "split"),
+                ("feat!:", "drop"),
+                ("chore:", ""),
+                ("", "Merge branch 'x'"),
+                ("", "see http://x.test"),
+                ("", "Revert \"feat: x\""),
+                ("", "WIP: thing"),
+                ("", "feat(): x"),
+                ("", "note:tight"),
+                ("", "fix(a b): x"),
+                ("", "fix(a)b): x"),
+                ("", "fix): x"),
+                ("", ": x"),
+            ],
+        );
+    }
+
+    /// A branch reads its upstream with the counts and the last push, and the
+    /// commits HEAD holds past `main`, newest first.
+    #[test]
+    fn a_branch_reads_its_upstream_and_its_commits_since_main() {
+        let context = read(|repo| {
+            three_commits(repo);
+            repo.branch("main", "c1")
+                .branch("ermine", "c3")
+                .set_head_branch("ermine")
+                .upstream("origin/ermine", 2, 0)
+                .last_push(1_700_000_100);
+        });
+
+        assert_eq!(
+            (context.branch, context.recent, context.since_main),
+            (
+                Some(BranchFacts {
+                    name: "ermine".to_string(),
+                    upstream: Some(Upstream {
+                        name: "origin/ermine".to_string(),
+                        ahead: 2,
+                        behind: 0,
+                        last_push: Some(1_700_000_100),
+                    }),
+                }),
+                vec![
+                    commit("c3", "", "settle ends early", 1_700_000_002),
+                    commit("c2", "feat(stoat_kit):", "lex Kit", 1_700_000_001),
+                ],
+                Some(2),
+            ),
+        );
+    }
+
+    /// On `main` itself, with no local `main`, and with nothing past `main`,
+    /// the list is HEAD's latest commits and counts none past `main`.
+    #[test]
+    fn with_no_main_to_measure_the_list_is_heads_latest_commits() {
+        let on_main = read(|repo| {
+            three_commits(repo);
+            repo.branch("main", "c3").set_head_branch("main");
+        });
+        let no_main = read(|repo| {
+            three_commits(repo);
+            repo.branch("ermine", "c3").set_head_branch("ermine");
+        });
+        let at_main = read(|repo| {
+            three_commits(repo);
+            repo.branch("main", "c3")
+                .branch("ermine", "c3")
+                .set_head_branch("ermine");
+        });
+        let latest = vec![
+            commit("c3", "", "settle ends early", 1_700_000_002),
+            commit("c2", "feat(stoat_kit):", "lex Kit", 1_700_000_001),
+            commit("c1", "", "one", 1_700_000_000),
+        ];
+
+        assert_eq!(
+            [on_main, no_main, at_main].map(|context| (context.recent, context.since_main)),
+            [
+                (latest.clone(), None),
+                (latest.clone(), None),
+                (latest, None)
+            ],
+        );
+    }
+
+    #[test]
+    fn a_detached_head_has_no_branch_facts() {
+        let context = read(|repo| {
+            three_commits(repo);
+            repo.branch("main", "c1");
+        });
+        assert_eq!(
+            (context.branch, context.recent.len(), context.since_main),
+            (None, 3, None),
+        );
+    }
+
+    #[test]
+    fn a_branch_with_no_upstream_names_none() {
+        let context = read(|repo| {
+            three_commits(repo);
+            repo.branch("ermine", "c3")
+                .set_head_branch("ermine")
+                .last_push(1);
+        });
+        assert_eq!(
+            context.branch,
+            Some(BranchFacts {
+                name: "ermine".to_string(),
+                upstream: None,
+            }),
+        );
+    }
+
+    /// A branch further past `main` than the cap lists the newest commits up
+    /// to the cap and counts every one.
+    #[test]
+    fn the_recent_list_stops_at_the_cap() {
+        let context = read(|repo| {
+            repo.commit_with_message("c0", "base", &[])
+                .branch("main", "c0");
+            let mut parent = "c0".to_string();
+            for n in 0..RECENT_CAP + 3 {
+                let sha = format!("k{n:02}");
+                repo.commit_with_parent_message(&sha, &parent, "step", &[]);
+                parent = sha;
+            }
+            repo.branch("ermine", &parent).set_head_branch("ermine");
+        });
+        let shas: Vec<&str> = context
+            .recent
+            .iter()
+            .map(|commit| commit.short_sha.as_str())
+            .collect();
+
+        assert_eq!(
+            (
+                shas.len(),
+                context.since_main,
+                shas.first().copied(),
+                shas.last().copied()
+            ),
+            (RECENT_CAP, Some(RECENT_CAP + 3), Some("k26"), Some("k03")),
+        );
     }
 }
