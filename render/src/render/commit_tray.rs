@@ -64,6 +64,24 @@ const PAD_PX: u16 = 10;
 /// The space between the parts of a tray row, the board's `gap: 8px`.
 const GAP_PX: u16 = 8;
 
+/// The gutter the commit rows end short of at the column's right edge, the
+/// board's `padding-right: 8px` on the commit window.
+const SCROLL_GUTTER_PX: u16 = 8;
+
+/// The width of the commit list's track and thumb, the board's `width: 3px`.
+const THUMB_PX: u16 = 3;
+
+/// How far the track stands inside the column's right edge, the board's
+/// `right: 2px`.
+const THUMB_INSET_PX: u16 = 2;
+
+/// The corner radius of the track and the thumb, the board's
+/// `border-radius: 2px`.
+const THUMB_RADIUS: u8 = 2;
+
+/// The shortest thumb, which keeps a long list's thumb a mark one can see.
+const THUMB_MIN_PX: u16 = 8;
+
 /// The space between the key line's entries, the board's `gap: 14px`.
 const KEY_GAP_PX: u16 = 14;
 
@@ -291,6 +309,8 @@ struct Inks<'a> {
     key: [u8; 3],
     /// The Wrap Mark that opens each later line of a long path.
     wrap: [u8; 3],
+    /// The thumb of a commit list longer than its window.
+    thumb: [u8; 3],
 }
 
 /// The colors of one file row of the tray.
@@ -347,6 +367,11 @@ impl<'a> Inks<'a> {
             age: ink(scope::VCS_COMMIT_METADATA),
             key: ink(scope::UI_KEY_LABEL),
             wrap: pane(style_rgb(editor::wrap_mark_style(theme).fg).unwrap_or(text)),
+            thumb: pane(
+                fg(scope::UI_COMMIT_TRAY_THUMB)
+                    .or_else(|| fg(scope::UI_TEXT_MUTED))
+                    .unwrap_or(text),
+            ),
         })
     }
 
@@ -477,8 +502,8 @@ impl PixelColumn<'_> {
     /// `first`.
     ///
     /// The sha stands at the row's pad and the subject the gap after it. The
-    /// age ends at the row's other pad, and the subject cuts to end the gap
-    /// short of it.
+    /// age ends the scroll gutter and the pad inside the column's right edge,
+    /// and the subject cuts to end the gap short of it.
     fn commit_row(
         &mut self,
         commit: &TrayCommit,
@@ -502,7 +527,8 @@ impl PixelColumn<'_> {
 
         let gap = m.cols(GAP_PX);
         let age_width = text_run::advance_sixteenths(commit.age.chars().count(), caption);
-        let age_col = self.col(self.right - pad).saturating_sub(age_width);
+        let age_end = self.right - i64::from(m.px(SCROLL_GUTTER_PX)) - pad;
+        let age_col = self.col(age_end).saturating_sub(age_width);
         let subject_col = sha_end + gap;
         let room = age_col.saturating_sub(gap).saturating_sub(subject_col);
         let subject = cut_spans(
@@ -1028,6 +1054,12 @@ fn pixel_files(
 
 /// Draw the right column of the tray of `model` in px at `p` over `area`, a
 /// head over the window `commits` of the branch's recent commits.
+///
+/// The rows end the scroll gutter short of the column's right edge. A list
+/// longer than its window draws a track in the rule color down the window,
+/// 2 px inside that edge, and over it a thumb as long as the share of the list
+/// that shows, never under 8 px, whose place along the track follows the
+/// window's place in the list.
 fn pixel_commits(
     model: &TrayModel,
     commits: Range<usize>,
@@ -1057,10 +1089,38 @@ fn pixel_commits(
     let meta = recent_meta(model, &commits, inks);
     column.head(&model.recent_title, &meta, y, buf, scene);
     y += m.px(HEAD_PX);
-    let window = model.recent.iter().enumerate().skip(commits.start);
-    for (index, commit) in window.take(commits.len()) {
+    let top = y;
+    let rows = model.recent.iter().enumerate().skip(commits.start);
+    for (index, commit) in rows.take(commits.len()) {
         column.commit_row(commit, index == 0, y, buf, scene);
         y += u32::from(m.cell[1]);
+    }
+
+    if commits.len() < model.recent.len() {
+        let window = commits.len() as u32 * u32::from(m.cell[1]);
+        let thumb = (window * commits.len() as u32 / model.recent.len() as u32)
+            .max(m.px(THUMB_MIN_PX))
+            .min(window);
+        let travel = u64::from(window - thumb) * commits.start as u64
+            / (model.recent.len() - commits.len()) as u64;
+        let x = sixteenths(
+            &m,
+            right - i64::from(m.px(THUMB_INSET_PX)) - i64::from(m.px(THUMB_PX)),
+        );
+        let bar = |y, height, color| PixelBar {
+            x,
+            y,
+            width: m.cols(THUMB_PX).max(1),
+            height: m.px_rows16(height),
+            color,
+            radius: THUMB_RADIUS,
+        };
+        for bar in [
+            bar(top, window, inks.rule),
+            bar(top + travel as u32, thumb, inks.thumb),
+        ] {
+            pixel_rows::bar(&mut column.placer, &m, area, &bar, buf, scene);
+        }
     }
     column.placer.end(scene);
 }
@@ -2426,15 +2486,30 @@ mod tests {
         );
     }
 
+    /// The shipped theme `name`.
+    fn shipped_theme(name: &str) -> Theme {
+        let config = stoat_config::parse(DEFAULT_KEYMAP)
+            .0
+            .expect("the shipped config parses");
+        Theme::from_config(&config, name).expect("the shipped theme loads")
+    }
+
+    /// A theme that leaves the thumb's scope unset draws the thumb in the
+    /// muted text color.
+    #[test]
+    fn a_theme_without_a_thumb_color_draws_the_thumb_muted() {
+        let theme = shipped_theme("default_dark");
+        let inks = Inks::of(&theme, 0.0).expect("the theme's colors are RGB");
+
+        assert_eq!(inks.thumb, inks.muted);
+    }
+
     /// The head reads the window's range after the count since `main` while
     /// commits stand outside the window, and the range alone for a branch
     /// that measures against no `main`.
     #[test]
     fn the_head_reads_the_range_only_while_commits_stand_outside_the_window() {
-        let config = stoat_config::parse(DEFAULT_KEYMAP)
-            .0
-            .expect("the shipped config parses");
-        let theme = Theme::from_config(&config, "ermine_night").expect("the shipped theme loads");
+        let theme = shipped_theme("ermine_night");
         let inks = Inks::of(&theme, 0.0).expect("the theme's colors are RGB");
         let tray = model(&board(NOW));
         let bare = TrayModel {

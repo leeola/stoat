@@ -916,6 +916,10 @@ pub mod scope {
     ///
     /// A theme that leaves it unset draws the name in [`UI_TEXT`].
     pub const UI_COMMIT_TRAY_BRANCH: &str = "ui.commit_tray.branch";
+    /// The thumb of the Commit Context tray's commit list, its `fg`.
+    ///
+    /// A theme that leaves it unset draws the thumb in [`UI_TEXT_MUTED`].
+    pub const UI_COMMIT_TRAY_THUMB: &str = "ui.commit_tray.thumb";
     /// The rule under each block of a Run pane's stack. A theme that leaves it
     /// unset draws no rule under a block.
     pub const UI_RUN_RULE: &str = "ui.run.rule";
@@ -2069,7 +2073,8 @@ mod tests {
     }
 
     /// The ermine theme draws the Commit Context tray on the board's surface
-    /// with its branch in the info color, and default_dark leaves both unset.
+    /// with its branch in the info color and its commit list's thumb in the
+    /// board's thumb color, and default_dark leaves all three unset.
     #[test]
     fn the_ermine_theme_colors_the_commit_tray() {
         let [ermine, dark] = shipped_themes();
@@ -2081,10 +2086,21 @@ mod tests {
                 ermine
                     .try_get(scope::UI_COMMIT_TRAY_BRANCH)
                     .and_then(|style| style.fg),
+                ermine
+                    .try_get(scope::UI_COMMIT_TRAY_THUMB)
+                    .and_then(|style| style.fg),
                 dark.try_get(scope::UI_COMMIT_TRAY),
                 dark.try_get(scope::UI_COMMIT_TRAY_BRANCH),
+                dark.try_get(scope::UI_COMMIT_TRAY_THUMB),
             ),
-            (Some(rgb(0x141619)), Some(rgb(0x6cc7d6)), None, None),
+            (
+                Some(rgb(0x141619)),
+                Some(rgb(0x6cc7d6)),
+                Some(rgb(0x4a505c)),
+                None,
+                None,
+                None
+            ),
         );
     }
 

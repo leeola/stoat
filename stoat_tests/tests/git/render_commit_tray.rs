@@ -27,6 +27,9 @@ const TRAY: [u8; 3] = [0x14, 0x16, 0x19];
 /// The tray's rules in ermine, the divider color `#22252b`.
 const RULE: [u8; 3] = [0x22, 0x25, 0x2b];
 
+/// The commit list's thumb in ermine, `#4a505c`.
+const THUMB: [u8; 3] = [0x4a, 0x50, 0x5c];
+
 /// Ermine's text, `#dfe2e8`.
 const TEXT: [u8; 3] = [0xdf, 0xe2, 0xe8];
 
@@ -1237,9 +1240,9 @@ fn the_cell_tray_lists_the_recent_commits_since_main() {
 /// The first commit row stands at 621 px, row 34 plus 9 px, beside the first
 /// file row, with its head 8 px under row 33's top. A sha stands 10 px inside
 /// the right column at s16(577) = 1026 and its subject 14 sixteenths after
-/// it, and every age ends 10 px inside the island at 2000. The newest
-/// subject draws in the summary's color, an older subject's rest dim, and a
-/// prefix in the prefix's color.
+/// it, and every age ends the 8 px gutter and the 10 px pad inside the island,
+/// at 1986. The newest subject draws in the summary's color, an older
+/// subject's rest dim, and a prefix in the prefix's color.
 #[test]
 fn the_live_commit_rows_color_the_sha_the_prefix_and_the_first_subject() {
     let mut h = tray_harness(true);
@@ -1255,7 +1258,7 @@ fn the_live_commit_rows_color_the_sha_the_prefix_and_the_first_subject() {
     let run = |nudge, text: &str, color, col| (nudge, text.to_string(), color, false, col);
     let age = |seq| {
         let age = commit_age(&h, seq);
-        let col = 2000 - 16 * age.chars().count() as i16;
+        let col = 1986 - 16 * age.chars().count() as i16;
         run([0, 9], &age, MUTED, col)
     };
 
@@ -1278,9 +1281,10 @@ fn the_live_commit_rows_color_the_sha_the_prefix_and_the_first_subject() {
 /// A subject too long for its row cuts to the chars that end the gap short of
 /// its age, its last kept char an ellipsis, in px and in cells alike.
 ///
-/// In px the subject starts at 1072 and the age ends at 2000, so an age of
-/// `n` chars leaves the subject 914 - 16 * n sixteenths, 57 - n chars. In
-/// cells the 63 cell column leaves it 57 - n.
+/// In px the subject starts at 1072 and the age ends the 8 px gutter and the
+/// 10 px pad inside the island, at 1986, so an age of `n` chars leaves the
+/// subject 900 - 16 * n sixteenths, 56 - n chars. In cells the 63 cell column
+/// leaves it 57 - n.
 #[test]
 fn a_long_subject_is_cut_before_its_age() {
     let long = "x".repeat(200);
@@ -1311,8 +1315,8 @@ fn a_long_subject_is_cut_before_its_age() {
             .collect();
         let expected = vec![
             ("c3".to_string(), 1026),
-            (cut(57 - n), 1072),
-            (age, 2000 - 16 * n as i16),
+            (cut(56 - n), 1072),
+            (age, 1986 - 16 * n as i16),
         ];
         (runs, expected)
     };
@@ -1444,17 +1448,92 @@ fn a_tray_of_three_file_rows_draws_six_of_eight_commits() {
     );
 }
 
+/// A list longer than its window draws a track in the rule color 2 px inside
+/// the column's right edge and a thumb over it in its own color, as long as
+/// the share of the list that shows. A scroll moves the thumb down the track,
+/// and a list that shows whole draws neither.
+///
+/// Eight commits past `main` show six. The tray is 49 + 136 = 185 px high and
+/// the island's foot is 732 px down the body, so the tray's top is 547 px, its
+/// columns start at 571, and the window starts at 571 + 4 + 20 = 595 px, row
+/// 33 plus 1 px, and is 108 px high, 96 sixteenths of a row. The track and the
+/// thumb stand at s16(1135 - 2 - 3) = 2009, 5 sixteenths wide, and the thumb
+/// is 108 * 6 / 8 = 81 px, 72 sixteenths. A scroll of two moves it
+/// (108 - 81) * 2 / 2 = 27 px down, to row 34 plus 10 px. A hundred commits
+/// past `main` would give the thumb 108 * 6 / 100 = 6 px, so it takes the 8 px
+/// floor, 7 sixteenths.
+#[test]
+fn a_list_longer_than_its_window_draws_a_thumb_on_its_track() {
+    let bars = |h: &TestHarness| -> Vec<_> {
+        let (area, editor) = message(h);
+        let left = (area.x * 16) as i16;
+        let tray = ((area.bottom() - editor.foot_rows) * 16) as i16..(area.bottom() * 16) as i16;
+        float_commands(h)
+            .into_iter()
+            .filter_map(|(nudge, cmd)| match cmd {
+                Command::Bar(bar) if tray.contains(&bar.y) && bar.x - left >= RIGHT_COLUMN + 16 => {
+                    Some((
+                        nudge,
+                        bar.y / 16 - area.y as i16,
+                        bar.x - left,
+                        bar.width,
+                        bar.height,
+                        bar.color,
+                        bar.radius,
+                    ))
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let mut h = tray_harness(true);
+    seed_eight_past_main(&mut h);
+    let shown = bars(&h);
+    scroll_recent(&mut h, 2);
+    let scrolled = bars(&h);
+    let mut long = tray_harness(true);
+    seed_past_main(&mut long, 101);
+    let mut whole = tray_harness(true);
+    whole.stoat.render();
+
+    assert_eq!(
+        (shown, scrolled, bars(&long), bars(&whole)),
+        (
+            vec![
+                ([0, 1], 33, 2009, 5, 96, RULE, 2),
+                ([0, 1], 33, 2009, 5, 72, THUMB, 2),
+            ],
+            vec![
+                ([0, 1], 33, 2009, 5, 96, RULE, 2),
+                ([0, 10], 34, 2009, 5, 72, THUMB, 2),
+            ],
+            vec![
+                ([0, 1], 33, 2009, 5, 96, RULE, 2),
+                ([0, 1], 33, 2009, 5, 7, THUMB, 2),
+            ],
+            Vec::new(),
+        ),
+    );
+}
+
 /// Seed the six commits `c4` to `c9` on `c3`, eight in all past `main`, move
 /// `ermine` to the last, and read the draft's context again.
 fn seed_eight_past_main(h: &mut TestHarness) -> Buffer {
+    seed_past_main(h, 9)
+}
+
+/// Seed the commits `c4` to `c{last}` on `c3`, `last - 1` in all past `main`,
+/// move `ermine` to the last, and read the draft's context again.
+fn seed_past_main(h: &mut TestHarness, last: usize) -> Buffer {
     {
         let tree = [("src/a.rs", "3\n"), ("src/mod.rs", "m\n")];
         let mut repo = h.fake_git().add_repo("/repo");
-        for n in 4..10 {
+        for n in 4..=last {
             let (sha, parent) = (format!("c{n}"), format!("c{}", n - 1));
             repo.commit_with_parent_message(&sha, &parent, &format!("change {n}"), &tree);
         }
-        repo.branch("ermine", "c9").set_head_branch("ermine");
+        repo.branch("ermine", &format!("c{last}"))
+            .set_head_branch("ermine");
     }
     reread(h)
 }

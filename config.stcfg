@@ -263,6 +263,7 @@ theme ermine_night inherits default_dark {
     let cursor_secondary = "#8a909c";
     let cursor_line      = "#1b1e24";
     let divider          = "#22252b";
+    let scroll_thumb     = "#4a505c";
     let ruler_limit      = "#2b2230";
     let tray             = "#141619";
     let hatch            = "#1b1d22";
@@ -334,6 +335,7 @@ theme ermine_night inherits default_dark {
     ui.ruler.limit.fg     = ruler_limit;
     ui.commit_tray.bg     = tray;
     ui.commit_tray.branch.fg = info;
+    ui.commit_tray.thumb.fg = scroll_thumb;
     ui.run.rule.fg        = raised;
     ui.run.prompt.rule.fg = hairline;
     ui.run.kind           = { fg: info, bg: tint_internal };
