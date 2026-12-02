@@ -8,7 +8,7 @@ use crate::{
     commit_message::{self, CommitDraft, CommitWait, StagedChange},
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{FsHost, GitApplyError, GitRepo},
-    pane::{Axis, FocusTarget},
+    pane::{FloatSize, FocusTarget},
     paths,
     workspace::BridgeWaiter,
 };
@@ -47,9 +47,9 @@ enum IndexToggle<W> {
     Unstaged(W),
 }
 
-/// Open the repository's COMMIT_EDITMSG in a new split over git's message
-/// template for the staged changes, and commit when the buffer leaves the
-/// editor clean.
+/// Open the repository's COMMIT_EDITMSG, written with git's message template
+/// for the staged changes, in a Floating Pane over the layout, and commit when
+/// the buffer leaves the editor clean.
 ///
 /// The status read that lists the staged paths walks the working tree, so it
 /// runs on the pool behind every git write queued before the press, and the
@@ -60,8 +60,9 @@ pub(super) fn git_commit(stoat: &mut Stoat) -> UpdateEffect {
     queue_message_open(stoat, false)
 }
 
-/// Open the repository's COMMIT_EDITMSG in a new split over HEAD's message and
-/// git's template, and amend HEAD when the buffer leaves the editor clean.
+/// Open the repository's COMMIT_EDITMSG, written with HEAD's message and git's
+/// template, in a Floating Pane over the layout, and amend HEAD when the buffer
+/// leaves the editor clean.
 ///
 /// The message opens with nothing staged too, because an amend of the message
 /// alone is valid. A review walk or a rebase owns HEAD until it ends, so
@@ -483,8 +484,13 @@ fn write_message(fs: &dyn FsHost, draft: &CommitDraft, message: &str) -> io::Res
     fs.write(&draft.path, text.as_bytes())
 }
 
-/// Open the draft's file as a buffer in a new split and hold it, so the commit
-/// lands when the buffer leaves the editor.
+/// Open the draft's file as a buffer in a Floating Pane over the layout and
+/// hold it, so the commit lands when the buffer leaves the editor.
+///
+/// The float closes as a split pane does, releasing the held buffer and
+/// returning the focus to the split pane it opened over. A refused commit
+/// reopens the message in a new float, and a float docked into the layout
+/// keeps its buffer and its waiter, so its close commits the same way.
 ///
 /// `written` is how the write of the file went. A clean buffer already open on
 /// the file closes first, since it holds the text from before the write. A
@@ -523,8 +529,8 @@ fn open_message_buffer(stoat: &mut Stoat, draft: CommitDraft, written: io::Resul
     let pane = {
         let executor = stoat.executor.clone();
         let ws = stoat.active_workspace_mut();
-        let pane = ws.panes.split(Axis::Vertical);
-        // The split copies the focused view, so the pane takes an editor of its
+        let pane = ws.panes.open_float(FloatSize::Largest);
+        // The float copies the focused view, so the pane takes an editor of its
         // own before the open fills it.
         let scratch = crate::view_lifecycle::scratch_editor_view(ws, executor);
         ws.panes.pane_mut(pane).view = scratch;

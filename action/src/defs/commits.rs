@@ -302,11 +302,11 @@ define_action!(
     ActionKind::GitCommit,
     "commit the staged changes",
     "Write git's message template to the repository's COMMIT_EDITMSG, open \
-     it as a buffer in a new split, and hold it. The commit lands with the \
-     cleaned message when the written buffer closes, as with `:wq`. A write \
-     alone commits nothing, and a close without a write or with only comment \
-     lines commits nothing. Refuses while a review walk or a rebase holds \
-     HEAD, and when nothing is staged.",
+     it as a buffer in a floating pane over the layout, and hold it. The \
+     commit lands with the cleaned message when the written buffer closes, \
+     as with `:wq`. A write alone commits nothing, and a close without a \
+     write or with only comment lines commits nothing. Refuses while a \
+     review walk or a rebase holds HEAD, and when nothing is staged.",
     ActionPriority::Common,
     aliases = &["git ci"],
     command_name = "git commit"
@@ -319,12 +319,13 @@ define_action!(
     ActionKind::GitAmend,
     "amend HEAD with the staged changes",
     "Write HEAD's message above git's template to the repository's \
-     COMMIT_EDITMSG, open it as a buffer in a new split, and hold it. When \
-     the buffer closes with no unsaved edits, HEAD is replaced with a commit \
-     of the index and the cleaned message, as `git commit --amend` does. A \
-     write alone amends nothing, and a message of only comment lines amends \
-     nothing. With nothing staged, the amend changes the message alone. \
-     Refuses while a review walk or a rebase holds HEAD.",
+     COMMIT_EDITMSG, open it as a buffer in a floating pane over the layout, \
+     and hold it. When the buffer closes with no unsaved edits, HEAD is \
+     replaced with a commit of the index and the cleaned message, as `git \
+     commit --amend` does. A write alone amends nothing, and a message of \
+     only comment lines amends nothing. With nothing staged, the amend \
+     changes the message alone. Refuses while a review walk or a rebase \
+     holds HEAD.",
     ActionPriority::Common,
     aliases = &["git cia"],
     command_name = "git amend"

@@ -398,7 +398,14 @@ fn c_commits_the_merge_through_the_message_buffer() {
         .active_workspace()
         .buffers
         .id_for_path(Path::new("/repo/.git/COMMIT_EDITMSG"));
-    assert_eq!((active_modal(&h.stoat), message.is_some()), (None, true),);
+    assert_eq!(
+        (
+            active_modal(&h.stoat),
+            message.is_some(),
+            h.stoat.active_workspace().panes.float_ids().len()
+        ),
+        (None, true, 1),
+    );
 }
 
 /// Run `command` on the command line and let the panel's read land.

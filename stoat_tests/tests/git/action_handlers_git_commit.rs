@@ -85,8 +85,13 @@ fn message_file(h: &TestHarness) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// The split panes and the floats of the active tab.
 fn pane_count(h: &TestHarness) -> usize {
-    h.stoat.active_workspace().panes.split_pane_ids().len()
+    h.stoat.active_workspace().panes.shown_pane_ids().len()
+}
+
+fn floats(h: &TestHarness) -> usize {
+    h.stoat.active_workspace().panes.float_ids().len()
 }
 
 fn waiting(h: &TestHarness) -> bool {
@@ -137,18 +142,23 @@ fn flagged(pairs: &[(&str, bool)]) -> Vec<(PathBuf, bool)> {
 }
 
 /// `:git commit` writes git's template to COMMIT_EDITMSG and opens it in a
-/// split in normal mode, and the status row names what waits on it.
+/// float over the one split pane, in normal mode, and the status row names
+/// what waits on it.
 #[test]
-fn git_commit_opens_the_message_buffer_in_a_split() {
+fn git_commit_opens_the_message_buffer_in_a_float() {
     let mut h = harness(&[("a.rs", "3\n")]);
     h.resize(120, 24);
     submit(&mut h, ":git commit");
     h.snapshot();
 
     let focused = h.stoat.focused_editor_ids().map(|(_, buffer)| buffer);
+    let panes = &h.stoat.active_workspace().panes;
     assert_eq!(
         (
             pane_count(&h),
+            floats(&h),
+            panes.split_pane_ids().len(),
+            panes.is_floating(panes.focus()),
             focused.is_some() && focused == message_buffer(&h),
             h.stoat.focused_mode(),
             message_file(&h),
@@ -156,6 +166,9 @@ fn git_commit_opens_the_message_buffer_in_a_split() {
         ),
         (
             2,
+            1,
+            1,
+            true,
             true,
             "normal",
             Some(template("", Some("main"), &[modified("a.rs")])),
@@ -524,11 +537,12 @@ fn a_write_alone_commits_nothing() {
     );
 }
 
-/// `:wq` commits the index with the written message, closes the split, and
-/// names the commit in the status line.
+/// `:wq` commits the index with the written message, closes the float, gives
+/// the focus back to the split pane, and names the commit in the status line.
 #[test]
-fn write_quit_commits_the_cleaned_message_and_closes_the_split() {
+fn write_quit_commits_the_cleaned_message_and_closes_the_float() {
     let mut h = harness(&[("a.rs", "3\n")]);
+    let split = h.stoat.active_workspace().panes.focus();
     submit(&mut h, ":git commit");
     type_message(&mut h, "feat: x");
     submit(&mut h, ":wq");
@@ -538,6 +552,8 @@ fn write_quit_commits_the_cleaned_message_and_closes_the_split() {
         (
             head_message(&h),
             pane_count(&h),
+            floats(&h),
+            h.stoat.active_workspace().panes.focus() == split,
             h.stoat.pending_message.clone(),
             waiting(&h),
             message_buffer(&h),
@@ -545,6 +561,8 @@ fn write_quit_commits_the_cleaned_message_and_closes_the_split() {
         (
             Some("feat: x".to_string()),
             1,
+            0,
+            true,
             Some(format!("committed {} feat: x", &sha[..7])),
             false,
             None,
@@ -635,18 +653,72 @@ fn a_failed_commit_reopens_the_message() {
         text.lines().next().unwrap_or("").to_string()
     });
     assert_eq!(
-        (head(&h), review_badge(&h), first_line, waiting(&h)),
+        (
+            head(&h),
+            review_badge(&h),
+            first_line,
+            waiting(&h),
+            floats(&h)
+        ),
         (
             Some("c2".to_string()),
             Some("commit failed".to_string()),
             Some("feat: x".to_string()),
             true,
+            1,
         ),
     );
 }
 
+/// A refused commit reopens the message in a new float over the same split
+/// pane, and no split is made.
+#[test]
+fn a_refused_commit_reopens_in_a_float_over_the_same_split_pane() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git().add_repo("/repo").fail_apply_with("disk full");
+    submit(&mut h, ":git commit");
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":wq");
+    let panes = &h.stoat.active_workspace().panes;
+
+    assert_eq!(
+        (
+            panes.split_pane_ids().len(),
+            floats(&h),
+            panes.is_floating(panes.focus())
+        ),
+        (1, 1, true),
+    );
+}
+
+/// A Float Toggle docks the open message into the layout. The pane keeps its
+/// buffer and its waiter, so `:wq` from the docked pane still commits.
+#[test]
+fn float_toggle_docks_the_message_and_the_commit_still_lands() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    let message_pane = h.stoat.active_workspace().panes.focus();
+    h.type_keys("space a t");
+    let docked = {
+        let splits = h.stoat.active_workspace().panes.split_pane_ids();
+        (
+            floats(&h),
+            splits.len(),
+            waiting(&h),
+            splits.last() == Some(&message_pane),
+        )
+    };
+    type_message(&mut h, "feat: x");
+    submit(&mut h, ":wq");
+
+    assert_eq!(
+        (docked, head_message(&h), pane_count(&h), waiting(&h)),
+        ((0, 2, true, true), Some("feat: x".to_string()), 1, false),
+    );
+}
+
 /// The reader stages hunks in the diff view and commits from there, so the
-/// message opens beside that pane and the close leaves it as it was.
+/// message opens over that pane and the close leaves it as it was.
 #[test]
 fn git_commit_from_a_diff_view_keeps_that_pane() {
     let mut h = harness(&[("a.rs", "3\n")]);
