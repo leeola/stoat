@@ -1,5 +1,123 @@
-use crate::syntax::ast::{BinaryOp, Expr, ExprKind, Ident, Item, Lit, Path, SegmentKind, UnaryOp};
+use crate::syntax::ast::{
+    BinaryOp, Expr, ExprKind, Ident, Item, JoinOn, Lit, Opt, Path, Query, Rows, SegmentKind,
+    Source, SourceKind, Step, StepKind, Target, Tuple, UnaryOp,
+};
 use std::fmt::{self, Display, Formatter, Write};
+
+/// Writes the query canonically, each `let`, the source, and each step on a
+/// line of its own.
+///
+/// A query in parentheses writes on one line, its parts joined by ` | `.
+impl Display for Query {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write_query(f, self, "\n")
+    }
+}
+
+/// Writes the step's keyword, then its options, then its argument.
+impl Display for Step {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Some(keyword) = self.kind.keyword() else {
+            return f.write_str("<error>");
+        };
+        f.write_str(keyword)?;
+        for option in &self.options {
+            write!(f, " {option}")?;
+        }
+
+        match &self.kind {
+            StepKind::At(path) | StepKind::Flatten(path) => write!(f, " {path}"),
+            StepKind::Filter(expr) | StepKind::Take(expr) => write!(f, " {expr}"),
+            StepKind::Sort(tuple)
+            | StepKind::Select(tuple)
+            | StepKind::Derive(tuple)
+            | StepKind::Aggregate(tuple)
+            | StepKind::Set(tuple)
+            | StepKind::Unset(tuple)
+            | StepKind::Rename(tuple) => write!(f, " {tuple}"),
+            StepKind::Group { by, pipeline } => {
+                write!(f, " {by} ")?;
+                write_nested(f, pipeline)
+            },
+            StepKind::Join { source, on } => write!(f, " {source} ({on})"),
+            StepKind::Insert(rows) | StepKind::Upsert(rows) => write!(f, " {rows}"),
+            StepKind::Into(target) => write!(f, " {target}"),
+            StepKind::Delete | StepKind::Error => Ok(()),
+        }
+    }
+}
+
+impl Display for Source {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if let Some(alias) = &self.alias {
+            write!(f, "{alias} = ")?;
+        }
+        match &self.kind {
+            SourceKind::Name(parts) => write_dotted(f, parts)?,
+            SourceKind::File(path) => write_string(f, path)?,
+            SourceKind::Query(query) => write_nested(f, query)?,
+        }
+        for option in &self.options {
+            write!(f, " {option}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes `name:value`, with no blank around the colon.
+impl Display for Opt {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.name, self.value)
+    }
+}
+
+/// Writes the items in braces when they stood in braces.
+impl Display for Tuple {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.braced {
+            f.write_char('{')?;
+        }
+        for (i, item) in self.items.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write_item(f, item, false)?;
+        }
+        if self.braced {
+            f.write_char('}')?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes the condition without its parentheses, as `==field` for the same
+/// field on both sides.
+impl Display for JoinOn {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            JoinOn::Expr(expr) => write!(f, "{expr}"),
+            JoinOn::Same(path) => write!(f, "=={path}"),
+        }
+    }
+}
+
+impl Display for Rows {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Rows::Record(expr) | Rows::List(expr) => write!(f, "{expr}"),
+            Rows::Source(source) => write!(f, "{source}"),
+        }
+    }
+}
+
+impl Display for Target {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Target::Name(parts) => write_dotted(f, parts),
+            Target::File(path) => write_string(f, path),
+        }
+    }
+}
 
 /// Writes the expression canonically on one line, the form the formatter
 /// emits.
@@ -165,6 +283,53 @@ fn write_item(f: &mut Formatter<'_>, item: &Item, grouped: bool) -> fmt::Result 
         write!(f, "{name} = ")?;
     }
     write_expr(f, &item.value, grouped)
+}
+
+/// Writes the bindings, the source, and the steps of `query`, with
+/// `separator` between each two.
+fn write_query(f: &mut Formatter<'_>, query: &Query, separator: &str) -> fmt::Result {
+    let mut parts = 0;
+    let mut next = |f: &mut Formatter<'_>| {
+        parts += 1;
+        if parts > 1 {
+            f.write_str(separator)
+        } else {
+            Ok(())
+        }
+    };
+
+    for binding in &query.lets {
+        next(f)?;
+        write!(f, "let {} = ", binding.name)?;
+        write_nested(f, &binding.query)?;
+    }
+    if let Some(source) = &query.from {
+        next(f)?;
+        write!(f, "from {source}")?;
+    }
+    for step in &query.steps {
+        next(f)?;
+        write!(f, "{step}")?;
+    }
+    Ok(())
+}
+
+/// Writes a query in parentheses, its parts on one line joined by ` | `.
+fn write_nested(f: &mut Formatter<'_>, query: &Query) -> fmt::Result {
+    f.write_char('(')?;
+    write_query(f, query, " | ")?;
+    f.write_char(')')
+}
+
+/// Writes the parts of a dotted name, such as `crm.shipments`.
+fn write_dotted(f: &mut Formatter<'_>, parts: &[Ident]) -> fmt::Result {
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            f.write_char('.')?;
+        }
+        write!(f, "{part}")?;
+    }
+    Ok(())
 }
 
 /// Writes a string in double quotes, escaping each character that would end

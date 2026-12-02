@@ -2,23 +2,39 @@ use crate::{
     diag::{Code, Diagnostic},
     span::Span,
     syntax::{
-        ast::Expr,
+        ast::{Expr, Query},
         lexer,
         token::{Token, TokenKind},
     },
 };
 
 mod expr;
+mod step;
 
 /// What the parser read from a text, and what it could not read.
 ///
 /// Parsing never fails. A part the parser cannot read becomes an
-/// [`ExprKind::Error`](crate::syntax::ast::ExprKind::Error) node with a
+/// [`ExprKind::Error`](crate::syntax::ast::ExprKind::Error) node or a
+/// [`StepKind::Error`](crate::syntax::ast::StepKind::Error) step with a
 /// diagnostic, so the editor still colors and runs what does parse.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parse<T> {
     pub node: T,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parses a query text, its `let` bindings, its source, and its steps.
+///
+/// A line break or a `|` separates the steps. A step that cannot be read
+/// becomes an `Error` step, and the steps after it still read, so each chip of
+/// a half-typed query keeps its own text.
+pub fn parse(text: &str) -> Parse<Query> {
+    let mut parser = Parser::new(text);
+    let node = parser.query();
+    Parse {
+        node,
+        diagnostics: parser.diagnostics,
+    }
 }
 
 /// Parses a text that holds one expression.
@@ -45,14 +61,18 @@ pub fn parse_expr(text: &str) -> Parse<Expr> {
 ///
 /// Comments are invisible to every read. A line break ends a step, so reads
 /// see it, except inside brackets, where `quiet` counts the open ones and an
-/// expression may span lines. The tokens end in an `Eof` that reads never move
-/// past, so every index a read takes is in bounds.
+/// expression may span lines. A line that starts with a step word starts a
+/// step even inside brackets, so a bracket left open never swallows the steps
+/// after it. `nested` counts the parenthesized queries around the read, whose
+/// `)` ends a query. The tokens end in an `Eof` that reads never move past, so
+/// every index a read takes is in bounds.
 struct Parser<'a> {
     text: &'a str,
     tokens: Vec<Token>,
     pos: usize,
     quiet: u32,
     depth: u32,
+    nested: u32,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -64,6 +84,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             quiet: 0,
             depth: 0,
+            nested: 0,
             diagnostics: Vec::new(),
         }
     }
@@ -118,18 +139,22 @@ impl<'a> Parser<'a> {
         self.pos > 0 && self.last().touches(self.peek().span)
     }
 
-    /// Records an `E-syntax` diagnostic.
+    /// Records an `E-syntax` diagnostic, as [`Self::diagnose`] does.
+    fn error(&mut self, span: Span, message: impl Into<String>) {
+        self.diagnose(Diagnostic::new(Code::Syntax, span, message));
+    }
+
+    /// Records `diagnostic`.
     ///
     /// One that starts where the last one starts is dropped, so recovery never
     /// stacks errors on one token.
-    fn error(&mut self, span: Span, message: impl Into<String>) {
+    fn diagnose(&mut self, diagnostic: Diagnostic) {
         let repeated = self
             .diagnostics
             .last()
-            .is_some_and(|last| last.span.start == span.start);
+            .is_some_and(|last| last.span.start == diagnostic.span.start);
         if !repeated {
-            self.diagnostics
-                .push(Diagnostic::new(Code::Syntax, span, message));
+            self.diagnostics.push(diagnostic);
         }
     }
 
@@ -193,8 +218,8 @@ impl<'a> Parser<'a> {
         let mut index = self.pos;
         loop {
             let kind = self.tokens[index].kind;
-            let trivia =
-                kind == TokenKind::Comment || (kind == TokenKind::Newline && self.quiet > 0);
+            let trivia = kind == TokenKind::Comment
+                || (kind == TokenKind::Newline && self.quiet > 0 && !self.breaks_step(index));
             if kind == TokenKind::Eof || (!trivia && left == 0) {
                 return index;
             }
@@ -203,6 +228,21 @@ impl<'a> Parser<'a> {
             }
             index += 1;
         }
+    }
+
+    /// Whether the line break at `index` comes before a line that starts with
+    /// a step word.
+    fn breaks_step(&self, index: usize) -> bool {
+        self.next_word(index).is_some_and(step::spells_step)
+    }
+
+    /// The word of the first token after `index` that is no comment or line
+    /// break, when that token is a plain name.
+    fn next_word(&self, index: usize) -> Option<&'a str> {
+        let token = self.tokens[index + 1..]
+            .iter()
+            .find(|token| !matches!(token.kind, TokenKind::Comment | TokenKind::Newline))?;
+        (token.kind == TokenKind::Ident).then(|| self.text(*token))
     }
 }
 

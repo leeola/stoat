@@ -1,4 +1,5 @@
 use crate::{
+    diag::{Code, Diagnostic},
     span::Span,
     syntax::{
         ast::{
@@ -13,10 +14,10 @@ use crate::{
 use rust_decimal::Decimal;
 use std::{ops::Range, str::CharIndices};
 
-/// The deepest nesting the parser reads, past which an expression becomes an
-/// `Error` node, so deep text cannot overflow the stack of the thread parsing
-/// it.
-const MAX_DEPTH: u32 = 128;
+/// The deepest nesting the parser reads, past which an expression or a query
+/// becomes an `Error`, so deep text cannot overflow the stack of the thread
+/// parsing it.
+pub(super) const MAX_DEPTH: u32 = 128;
 
 /// The binding power of prefix `!`, looser than the comparisons and tighter
 /// than `&&`, so `!a == b` negates the comparison.
@@ -173,12 +174,14 @@ impl Parser<'_> {
     ///
     /// The word `in` cannot, so `x in xs` stays a membership test. Nor can a
     /// `[` that touches the token before it, which keeps `x[0]` an index while
-    /// `tag "Drop" [8, 24]` passes a list.
+    /// `tag "Drop" [8, 24]` passes a list. Nor can a `(` that opens a query, so
+    /// `group rep (aggregate {...})` groups by `rep` and runs the query.
     fn starts_argument(&self) -> bool {
         let token = self.peek();
         match token.kind {
             TokenKind::Ident => self.text(token) != "in",
             TokenKind::LBracket => !self.touching(),
+            TokenKind::LParen => !self.opens_query(),
             TokenKind::Quoted
             | TokenKind::Meta
             | TokenKind::Int
@@ -188,7 +191,6 @@ impl Parser<'_> {
             | TokenKind::Date
             | TokenKind::Str
             | TokenKind::DotDot
-            | TokenKind::LParen
             | TokenKind::LBrace => true,
             _ => false,
         }
@@ -218,7 +220,7 @@ impl Parser<'_> {
     }
 
     /// Reads a literal, a range, a path, a lambda, or a bracketed expression.
-    fn primary(&mut self) -> Expr {
+    pub(super) fn primary(&mut self) -> Expr {
         let token = self.peek();
         match token.kind {
             TokenKind::Ident => match self.text(token) {
@@ -234,6 +236,7 @@ impl Parser<'_> {
             },
             TokenKind::Duration => self.scalar(),
             TokenKind::Str => self.string(),
+            TokenKind::LParen if self.opens_query() => self.misplaced_query(),
             TokenKind::LParen => self.paren(),
             TokenKind::LBracket => self.list(),
             TokenKind::LBrace => self.record(),
@@ -249,6 +252,30 @@ impl Parser<'_> {
                 self.error(token.span, "expected an expression");
                 error_at(token.span.start)
             },
+        }
+    }
+
+    /// Reads a `(` that opens a query where an expression belongs, as an
+    /// `Error` node that reaches its `)`.
+    ///
+    /// A step word after `(` always opens a query, so a field that carries a
+    /// step's name needs backticks there.
+    fn misplaced_query(&mut self) -> Expr {
+        let open = self.bump();
+        let mut diagnostic = Diagnostic::new(
+            Code::Syntax,
+            open.span,
+            "a `(` before a step word opens a query, which cannot stand in an expression",
+        );
+        diagnostic.fix = Some("quote the name in backticks".to_string());
+        self.diagnose(diagnostic);
+
+        self.quiet += 1;
+        self.skip_to(TokenKind::RParen);
+        self.quiet -= 1;
+        Expr {
+            kind: ExprKind::Error,
+            span: open.span.to(self.last()),
         }
     }
 
@@ -331,7 +358,7 @@ impl Parser<'_> {
     ///
     /// An unknown escape makes the string an `Error` node, with a diagnostic on
     /// the escape.
-    fn string(&mut self) -> Expr {
+    pub(super) fn string(&mut self) -> Expr {
         let token = self.bump();
         let text = self.text(token);
         let body = &text[1..text.len() - 1];
@@ -363,7 +390,7 @@ impl Parser<'_> {
     ///
     /// A segment that cannot be read makes the whole path an `Error` node, since
     /// the path without it would name another field.
-    fn path(&mut self) -> Expr {
+    pub(super) fn path(&mut self) -> Expr {
         let start = self.peek().span;
         let descent = self.eat(TokenKind::DotDot);
         let first = self.segment(true, descent);
@@ -563,7 +590,7 @@ impl Parser<'_> {
 
     /// Reads the comma-separated elements of the bracket `open` started, a
     /// trailing comma allowed, and returns them with the span of the closer.
-    fn delimited<T>(
+    pub(super) fn delimited<T>(
         &mut self,
         open: Token,
         mut element: impl FnMut(&mut Self) -> T,
@@ -583,7 +610,7 @@ impl Parser<'_> {
 
     /// Reads a record entry, which names its value when it starts with a path
     /// and `=`.
-    fn item(&mut self) -> Item {
+    pub(super) fn item(&mut self) -> Item {
         let expr = self.expr();
         match expr.kind {
             ExprKind::Path(name) if self.at(TokenKind::Eq) => {
@@ -700,7 +727,7 @@ fn argument(value: Expr) -> Expr {
     }
 }
 
-fn ident(name: &str, quoted: bool, span: Span) -> Ident {
+pub(super) fn ident(name: &str, quoted: bool, span: Span) -> Ident {
     Ident {
         name: name.to_string(),
         quoted,

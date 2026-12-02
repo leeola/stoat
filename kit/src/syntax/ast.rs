@@ -1,6 +1,184 @@
 use crate::{span::Span, temporal::Temporal};
 use rust_decimal::Decimal;
 
+/// A whole query, with the sub-queries it binds, where its records come from,
+/// and the steps they pass through.
+///
+/// `from` is absent in a Query Editor above a grid, where the grid's own
+/// source is implied and the text starts at the first step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Query {
+    pub lets: Vec<Let>,
+    pub from: Option<Source>,
+    pub steps: Vec<Step>,
+    pub span: Span,
+}
+
+/// A `let name = (query)` binding, which names a sub-query so later sources
+/// can read it by that name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Let {
+    pub name: Ident,
+    pub query: Query,
+    pub span: Span,
+}
+
+/// A set of records a query reads, such as `from w = west timeout:10seconds`.
+///
+/// `alias` names the source's records inside the step that reads it, so a
+/// join condition can tell `s.rep` from `r.id`. The options after the source
+/// belong to it, apart from the options of the step around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub alias: Option<Ident>,
+    pub kind: SourceKind,
+    pub options: Vec<Opt>,
+    pub span: Span,
+}
+
+/// Where a [`Source`] reads its records.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceKind {
+    /// A name the catalog resolves, such as `crm.shipments`, one [`Ident`] per
+    /// dotted part.
+    Name(Vec<Ident>),
+    /// A file path in quotes, such as `"sales.csv"`.
+    File(String),
+    /// A query in parentheses that starts with `from` or `let`.
+    Query(Box<Query>),
+}
+
+/// A `name:value` option, such as `side:left` or `many:true`.
+///
+/// Position decides what an option belongs to. Options right after a step's
+/// keyword belong to the step, and options right after a source belong to the
+/// source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opt {
+    pub name: Ident,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// One step of a query, the text of one chip in the grid's chip strip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub kind: StepKind,
+    pub options: Vec<Opt>,
+    pub span: Span,
+}
+
+/// What a [`Step`] does, one variant per step keyword.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StepKind {
+    /// `at`, which moves to the records a path reaches.
+    At(Path),
+    /// `filter`, which keeps the records an expression holds for.
+    Filter(Expr),
+    /// `sort`, which orders the records by its items, `-` before an item for
+    /// descending.
+    Sort(Tuple),
+    /// `take`, which keeps a number of records or a range of them.
+    Take(Expr),
+    /// `select`, which keeps only its items.
+    Select(Tuple),
+    /// `derive`, which adds computed fields.
+    Derive(Tuple),
+    /// `flatten`, which turns each element of a list into a record of its own.
+    Flatten(Path),
+    /// `group`, which runs `pipeline` over each group of records that agree on
+    /// `by`.
+    Group { by: Tuple, pipeline: Box<Query> },
+    /// `aggregate`, which folds the records into one.
+    Aggregate(Tuple),
+    /// `join`, which pairs each record with the records of `source` that `on`
+    /// matches.
+    Join { source: Source, on: JoinOn },
+    /// `set`, which writes fields of the records.
+    Set(Tuple),
+    /// `unset`, which removes fields of the records.
+    Unset(Tuple),
+    /// `rename`, which gives fields new names, each item as `new = old`.
+    Rename(Tuple),
+    /// `delete`, which removes the records.
+    Delete,
+    /// `insert`, which adds records.
+    Insert(Rows),
+    /// `upsert`, which adds records or replaces the ones with the same key.
+    Upsert(Rows),
+    /// `into`, which writes the records to a target.
+    Into(Target),
+    /// A step the parser could not read, which a diagnostic explains.
+    Error,
+}
+
+impl StepKind {
+    /// The keyword that starts the step, such as `filter`, or `None` for an
+    /// [`StepKind::Error`] step.
+    pub fn keyword(&self) -> Option<&'static str> {
+        Some(match self {
+            StepKind::At(_) => "at",
+            StepKind::Filter(_) => "filter",
+            StepKind::Sort(_) => "sort",
+            StepKind::Take(_) => "take",
+            StepKind::Select(_) => "select",
+            StepKind::Derive(_) => "derive",
+            StepKind::Flatten(_) => "flatten",
+            StepKind::Group { .. } => "group",
+            StepKind::Aggregate(_) => "aggregate",
+            StepKind::Join { .. } => "join",
+            StepKind::Set(_) => "set",
+            StepKind::Unset(_) => "unset",
+            StepKind::Rename(_) => "rename",
+            StepKind::Delete => "delete",
+            StepKind::Insert(_) => "insert",
+            StepKind::Upsert(_) => "upsert",
+            StepKind::Into(_) => "into",
+            StepKind::Error => return None,
+        })
+    }
+}
+
+/// The items of a step such as `sort` or `select`.
+///
+/// `braced` records whether the items stood in braces, so `sort -revenue`
+/// and `sort {-revenue}` each print back as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tuple {
+    pub items: Vec<Item>,
+    pub braced: bool,
+    pub span: Span,
+}
+
+/// The condition in a join's parentheses.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JoinOn {
+    /// An expression over both sides, such as `s.rep == r.id`.
+    Expr(Expr),
+    /// `(==field)`, the same field on both sides.
+    Same(Path),
+}
+
+/// The records an `insert` or `upsert` adds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rows {
+    /// One record, such as `{sku = "mug"}`.
+    Record(Expr),
+    /// A list of records, such as `[{a = 1}, {a = 2}]`.
+    List(Expr),
+    /// The records of a source, such as `(from "fix.csv")`.
+    Source(Source),
+}
+
+/// Where `into` writes its records.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// A name the catalog resolves, one [`Ident`] per dotted part.
+    Name(Vec<Ident>),
+    /// A file path in quotes.
+    File(String),
+}
+
 /// An expression, with the span of the text it was read from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
