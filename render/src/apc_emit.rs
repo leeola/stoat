@@ -48,6 +48,7 @@ use stoat_state::{
     },
     pane::{FocusTarget, PaneId, Placement, View},
     pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage, WindowPage},
+    review_session::DiffDocument,
     term_session::{TermId, TermSession},
     workspace::{diff, Workspace},
 };
@@ -121,6 +122,19 @@ struct PathListScroll {
     selected: Range<u32>,
     /// The rows of one page in the units of `selected`.
     page_height: u16,
+}
+
+/// The rect, scroll, and content key of one patch preview's pool, as
+/// [`emit_patch_pool`] declares and fills it.
+struct PatchPool {
+    /// The pool's id, one per preview that pools.
+    pool: u32,
+    /// The rect the preview takes on the grid.
+    rect: Rect,
+    /// The preview's stored scroll, which the emit clamps as the paint does.
+    scroll: usize,
+    /// The version that refills the pages when it moves, per [`patch_version`].
+    content_version: u64,
 }
 
 impl PathListScroll {
@@ -2707,68 +2721,26 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                     Preview::Empty | Preview::Unbuilt => None,
                 })
     {
-        // A diff at Preview Scale is a resident scaled pool, as a modal's source
-        // preview is. The live cells under it are blank, so the pool draws the
-        // pane at rest as well as in a glide.
-        let grid = crate::render::picker::preview_grid(rect, stoat.scaled_cell(), [0; 4]);
-        let kind = match grid {
-            Some((rows, cols)) => PoolKind::Scaled {
-                scale: stoat_state::picker::PREVIEW_SCALE,
-                rows,
-                cols,
-            },
-            None => PoolKind::Grid,
-        };
-        let region = PoolRegionCommand {
+        let patch = PatchPool {
             pool: crate::smooth_scroll::non_pane_pool::COMMIT_PICKER_PREVIEW,
-            top: rect.y,
-            left: rect.x,
-            width: rect.width,
-            height: rect.height,
-            window: 0,
-            kind,
-            dim: 0,
-            resident: grid.is_some(),
-            inset: [0, 0],
+            rect,
+            scroll: picker.preview_scroll,
+            content_version: patch_version(
+                stoat,
+                picker.selected_commit().map(|c| c.sha.as_str()),
+                &session,
+            ),
         };
-        let (page_rows, page_cols) = (region.page_rows(), region.page_cols());
-        // Clamped through the same helper the renderer uses, so the pool
-        // scrolls to the row the diff actually lands on.
-        let scroll_row = crate::render::commit_picker::clamped_preview_scroll(
-            picker.preview_scroll,
-            &session,
-            page_rows,
-        );
-        // A different commit means a different diff, and a rebuilt session
-        // changes its length, so both refill the pages. A dial step repaints
-        // every row it reaches, so every dial rides the hash too.
-        let content_version = {
-            let mut hasher = DefaultHasher::new();
-            stoat.theme_epoch.hash(&mut hasher);
-            picker
-                .selected_commit()
-                .map(|c| c.sha.as_str())
-                .hash(&mut hasher);
-            crate::render::commits::preview_row_count(&session).hash(&mut hasher);
-            stoat.diff_soften.hash(&mut hasher);
-            stoat.diff_syntax.hash(&mut hasher);
-            stoat.diff_bold.hash(&mut hasher);
-            stoat.diff_underline.hash(&mut hasher);
-            hasher.finish()
-        };
+        let scaled_cell = stoat.scaled_cell();
         let dials = crate::render::commits::PreviewDials::from_stoat(stoat);
-        pool::emit_into(
+        emit_patch_pool(
             &mut out,
             &mut stoat.smooth_scroll,
-            region,
-            scroll_row as f32,
-            content_version,
-            false,
-            |page| {
-                crate::smooth_scroll::render_commit_picker_preview_page(
-                    &session, page, theme, dials, page_cols, page_rows,
-                )
-            },
+            patch,
+            &session,
+            scaled_cell,
+            dials,
+            theme,
         );
     }
 
@@ -3138,6 +3110,78 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             },
         }
     }
+}
+
+/// The content version of a patch preview's pool.
+///
+/// `identity` tells one patch from another, so a different patch refills the
+/// pages. A rebuilt patch whose length differs refills them too, as a theme
+/// change does. A dial step repaints every row it reaches, so every dial rides
+/// the version as well.
+fn patch_version(stoat: &Stoat, identity: impl Hash, session: &DiffDocument) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    stoat.theme_epoch.hash(&mut hasher);
+    identity.hash(&mut hasher);
+    crate::render::commits::preview_row_count(session).hash(&mut hasher);
+    stoat.diff_soften.hash(&mut hasher);
+    stoat.diff_syntax.hash(&mut hasher);
+    stoat.diff_bold.hash(&mut hasher);
+    stoat.diff_underline.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Declare `patch`'s pool and fill the pages of `session` its scroll shows.
+///
+/// A patch at Preview Scale is a resident scaled pool, as a modal's source
+/// preview is. The live cells under it are blank, so the pool draws the pane
+/// at rest as well as in a glide. The scroll clamps through the helper the
+/// paint uses, so the pool scrolls to the row the patch lands on.
+fn emit_patch_pool(
+    out: &mut Vec<u8>,
+    state: &mut SmoothScrollState,
+    patch: PatchPool,
+    session: &DiffDocument,
+    scaled_cell: Option<[u16; 2]>,
+    dials: crate::render::commits::PreviewDials,
+    theme: &stoat_state::theme::Theme,
+) {
+    let grid = crate::render::picker::preview_grid(patch.rect, scaled_cell, [0; 4]);
+    let kind = match grid {
+        Some((rows, cols)) => PoolKind::Scaled {
+            scale: stoat_state::picker::PREVIEW_SCALE,
+            rows,
+            cols,
+        },
+        None => PoolKind::Grid,
+    };
+    let region = PoolRegionCommand {
+        pool: patch.pool,
+        top: patch.rect.y,
+        left: patch.rect.x,
+        width: patch.rect.width,
+        height: patch.rect.height,
+        window: 0,
+        kind,
+        dim: 0,
+        resident: grid.is_some(),
+        inset: [0, 0],
+    };
+    let (page_rows, page_cols) = (region.page_rows(), region.page_cols());
+    let scroll_row =
+        crate::render::commit_picker::clamped_preview_scroll(patch.scroll, session, page_rows);
+    pool::emit_into(
+        out,
+        state,
+        region,
+        scroll_row as f32,
+        patch.content_version,
+        false,
+        |page| {
+            crate::smooth_scroll::render_commit_picker_preview_page(
+                session, page, theme, dials, page_cols, page_rows,
+            )
+        },
+    );
 }
 
 /// The pointer region of each pane of the split tree whose Run pane last drew
