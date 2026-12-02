@@ -7,7 +7,8 @@ use stoat::{
     pane::{float_rects, FloatRects, FloatSize, PaneId},
     render::{chrome, content_lane, FLOAT_LANE},
     test_harness::TestHarness,
-    theme::PanelRole,
+    theme::{scope, PanelRole},
+    theme_colors::style_rgb,
     EventLoop,
 };
 use stoat_action::{OpenCommandPalette, OpenFile};
@@ -276,6 +277,141 @@ fn expected_panels(
             true,
         ),
     ]
+}
+
+/// The Float Header reads the float's number, its file's name, and the pane
+/// keys, in the cells of a plain terminal.
+#[test]
+fn the_float_header_reads_its_number_its_name_and_the_pane_keys() {
+    let (mut h, rects, _) = floated_over_files(0);
+    let buf = h.stoat.render();
+    assert_eq!(
+        row_words(&buf, rects.header),
+        [
+            "2",
+            "float.txt",
+            "\u{2423}a",
+            "t",
+            "dock",
+            "\u{2423}a",
+            "e",
+            "panes"
+        ],
+    );
+}
+
+/// Under the plate look a Medium float's header draws 1 px right of its row
+/// and 9 px up, between its plate's top and its Island's, with the chip a
+/// 4 px round bar in `ui.chip`'s fill under the number, the title bold, and
+/// each key in `ui.key_label`. A Largest float's header draws 3 px right and
+/// 7 px up.
+#[test]
+fn the_live_header_draws_the_chip_as_a_bar_under_a_nine_px_lift() {
+    let (mut h, rects, _) = floated_over_files(PROTOCOL_VERSION);
+    h.stoat.render();
+    let lane = decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE));
+    let start = lane
+        .iter()
+        .position(|command| matches!(command, Command::Nudge([1, -9])))
+        .expect("the header's nudge");
+    let len = lane[start..]
+        .iter()
+        .position(|command| matches!(command, Command::Nudge([0, 0])))
+        .expect("the nudge's end");
+    let header = &lane[start + 1..start + len];
+    let bars: Vec<(i16, i16, u16, u8, [u8; 3])> = header
+        .iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) => Some((bar.x, bar.y, bar.height, bar.radius, bar.color)),
+            _ => None,
+        })
+        .collect();
+    let runs: Vec<(String, [u8; 3], bool)> = header
+        .iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) => Some((run.text.clone(), run.color, run.bold)),
+            _ => None,
+        })
+        .collect();
+    let (largest, _, _) = floated(FloatSize::Largest, PROTOCOL_VERSION);
+    let largest_lift = decode_stream(largest.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+        .into_iter()
+        .find_map(|command| match command {
+            Command::Nudge(nudge) => Some(nudge),
+            _ => None,
+        });
+
+    let rgb = |name: &str, bg: bool| {
+        let style = h.stoat.theme.get(name);
+        style_rgb(if bg { style.bg } else { style.fg }).expect("an RGB color")
+    };
+    let (chip, text) = (rgb(scope::UI_CHIP, false), rgb(scope::UI_TEXT, false));
+    let (key, muted) = (
+        rgb(scope::UI_KEY_LABEL, false),
+        rgb(scope::UI_TEXT_MUTED, false),
+    );
+    let (x, y) = (
+        i16::try_from(rects.header.x * 16).expect("x fits"),
+        i16::try_from(rects.header.y * 16).expect("y fits"),
+    );
+    assert_eq!(
+        (bars, runs, largest_lift),
+        (
+            vec![(x, y, 16, 4, rgb(scope::UI_CHIP, true))],
+            [
+                ("2", chip, false),
+                ("float.txt", text, true),
+                ("\u{2423}a t", key, false),
+                ("dock", muted, false),
+                ("\u{2423}a e", key, false),
+                ("panes", muted, false),
+            ]
+            .map(|(text, color, bold)| (text.to_string(), color, bold))
+            .to_vec(),
+            Some([3, -7]),
+        ),
+    );
+}
+
+/// A 24 column window leaves the float's row 20 cells, too few for the
+/// chip, the title's least room, and one key, so the keys drop and the row
+/// reads the number and the name alone. A 34 column window's 30 cells keep
+/// the first key, flush with the row's right, and drop the last.
+#[test]
+fn a_narrow_float_drops_its_keys_before_its_name() {
+    let (mut h, _, float) = floated_over_files(0);
+    let mut header_at = |width: u16| {
+        h.resize(width, 20);
+        let buf = h.stoat.render();
+        let rects = float_rects(
+            h.stoat
+                .active_workspace()
+                .panes
+                .float_outer(float)
+                .expect("the float's box"),
+        );
+        let flush = !row_text(&buf, rects.header).ends_with(' ');
+        (rects.header.width, row_words(&buf, rects.header), flush)
+    };
+
+    assert_eq!(
+        [header_at(24), header_at(34)],
+        [
+            (20, vec!["2", "float.txt"], false),
+            (30, vec!["2", "float.txt", "\u{2423}a", "t", "dock"], true),
+        ]
+        .map(|(width, words, flush)| {
+            (width, words.into_iter().map(String::from).collect(), flush)
+        }),
+    );
+}
+
+/// The words `buf` holds along the first row of `rect`.
+fn row_words(buf: &Buffer, rect: Rect) -> Vec<String> {
+    row_text(buf, rect)
+        .split_whitespace()
+        .map(String::from)
+        .collect()
 }
 
 /// The text `buf` holds along the first row of `rect`.

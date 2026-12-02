@@ -71,7 +71,7 @@ pub(super) const PLATE_HEADER_GAP: u16 = 14;
 ///
 /// Every chip takes it, boxed or not, so a pill keeps its place when the scope
 /// changes.
-const CHIP_PAD: u16 = 11;
+pub(super) const CHIP_PAD: u16 = 11;
 
 /// Sixteenths between two chips of a plate's header row, the boards' 2 px gap
 /// at a 9 px cell.
@@ -106,7 +106,7 @@ const PLATE_FOOTER_NUDGE: [i16; 2] = [1, 7];
 
 /// Sixteenths between two hints of a plate's key line, the boards' 14 px at a
 /// 9 px cell.
-const PLATE_HINT_GAP: u16 = 25;
+pub(super) const PLATE_HINT_GAP: u16 = 25;
 
 /// Sixteenths between the hints, the legend, and the note of a plate's key
 /// line, the boards' 10 px at a 9 px cell.

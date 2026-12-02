@@ -1898,10 +1898,24 @@ pub fn frame(
         let pane = ws.panes.pane(id);
         let is_focused = matches!(ws.focus, FocusTarget::SplitPane) && id == split_focused;
         let screened = overlay_pane == Some(id);
+        // The chip reads the digit the Pane Picker's badge gives the pane, so
+        // the float shows its number whether or not the picker is up.
+        let number = ws
+            .panes
+            .selectable_pane_ids()
+            .iter()
+            .position(|&selectable| selectable == id)
+            .filter(|&position| position < 10)
+            .and_then(|position| char::from_digit(((position + 1) % 10) as u32, 10));
+        let title = ws.view_title(&pane.view);
         float::render_float(
             pane,
             outer,
             size,
+            &float::FloatHeader {
+                number,
+                title: &title,
+            },
             is_focused,
             screened,
             under_modal,
