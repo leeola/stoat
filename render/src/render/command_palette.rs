@@ -1861,7 +1861,10 @@ fn paint_pixel_arg_rows(
         let label_chars = match shape {
             Some(CliListKind::Flags) => usize::from(FLAG_LABEL_COLUMNS),
             Some(CliListKind::Subcommands) => usize::from(name_cols),
-            None => chars_within(row_end.saturating_sub(PIXEL_FIRST_COLUMN), FULL_CELL_SCALE),
+            None => pixel_rows::chars_within(
+                row_end.saturating_sub(PIXEL_FIRST_COLUMN),
+                FULL_CELL_SCALE,
+            ),
         };
         let label = clip_to_width(&item.label, label_chars);
         let indices = list.row_indices(place, &mut derived, &mut matching);
@@ -1889,7 +1892,7 @@ fn paint_pixel_arg_rows(
                 value_col + value_width + PIXEL_COLUMN_GAP
             },
         };
-        let room = chars_within(row_end.saturating_sub(desc_col), ui);
+        let room = pixel_rows::chars_within(row_end.saturating_sub(desc_col), ui);
         let description = [(clip_to_width(&item.description, room), column(dim))];
         pixel_rows::emit_spans(&description, desc_col, ui, anchor, fallback, buf, scene);
     }
@@ -1923,7 +1926,7 @@ fn paint_pixel_arg_note(
     let fallback = style_rgb(Some(crate::render::themed_fg(theme))).unwrap_or([0xff; 3]);
     let room = arg_row_end(area, m, end).saturating_sub(PIXEL_FIRST_COLUMN);
     let note = [(
-        clip_to_width(text, chars_within(room, FULL_CELL_SCALE)),
+        clip_to_width(text, pixel_rows::chars_within(room, FULL_CELL_SCALE)),
         style,
     )];
     let mut placer = Placer::default();
@@ -3101,7 +3104,7 @@ fn paint_doc_pixels(
             continue;
         }
         let anchor = placer.line(&m, doc, top, scene);
-        let shown = clip_spans(&text.lines[index], chars_within(room, ui));
+        let shown = clip_spans(&text.lines[index], pixel_rows::chars_within(room, ui));
         pixel_rows::emit_spans(&shown, PIXEL_DOC_COLUMN, ui, anchor, fallback, buf, scene);
     }
     placer.end(scene);
@@ -3145,7 +3148,7 @@ fn paint_doc_name_line(
         let chars = spans.iter().map(|(text, _)| text.chars().count()).sum();
         text_run::advance_sixteenths(chars, scale)
     };
-    let room_from = |x: u16, scale| chars_within(room_end.saturating_sub(x), scale);
+    let room_from = |x: u16, scale| pixel_rows::chars_within(room_end.saturating_sub(x), scale);
 
     let spans = text.lines.first().map_or(&[][..], Vec::as_slice);
     let (name, aliases) = spans.split_at(spans.len().min(1));
@@ -3935,7 +3938,7 @@ fn paint_pixel_palette_rows(
                         col = col.saturating_add(width + PIXEL_COLUMN_GAP);
                     },
                     None => {
-                        let room = chars_within(desc_end.saturating_sub(col), scale);
+                        let room = pixel_rows::chars_within(desc_end.saturating_sub(col), scale);
                         let shown = clip_spans(spans, room);
                         pixel_rows::emit_spans(&shown, col, scale, anchor, fallback, buf, scene);
                     },
@@ -4027,16 +4030,10 @@ fn doc_chars(
                 .width
                 .saturating_mul(16)
                 .saturating_sub(2 * PIXEL_DOC_COLUMN);
-            chars_within(room, theme.type_scale(TypeRole::Ui))
+            pixel_rows::chars_within(room, theme.type_scale(TypeRole::Ui))
         },
         false => usize::from(layout.inner.width.saturating_sub(1)),
     }
-}
-
-/// The most chars whose advance at `scale` fits in `room` sixteenths, as
-/// [`text_run::advance_sixteenths`] rounds an advance.
-fn chars_within(room: u16, scale: u16) -> usize {
-    (usize::from(room) * 16 + 7) / usize::from(scale.max(1))
 }
 
 /// The physical px over row `index`'s box of `filtered` that the `action`

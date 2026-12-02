@@ -211,6 +211,12 @@ pub(crate) fn emit_spans<S: AsRef<str>>(
     col.saturating_add(text_run::advance_sixteenths(chars, scale))
 }
 
+/// The most chars whose advance at `scale` fits in `room` sixteenths, as
+/// [`text_run::advance_sixteenths`] rounds an advance.
+pub(crate) fn chars_within(room: u16, scale: u16) -> usize {
+    (usize::from(room) * 16 + 7) / usize::from(scale.max(1))
+}
+
 /// Draw `bar` on the line of `area` that holds its top pixel row, under the
 /// nudge that sets its top there.
 pub(crate) fn bar(

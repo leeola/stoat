@@ -6,6 +6,7 @@
 //! so the paint, the pool region, and the tests all read one answer.
 
 use crate::render::{
+    chrome::{self, SELECTED_ROW_RADIUS},
     paint::{dim_rgb, style_rgb},
     picker,
     pixel_rows::{self, PixelBar, Placer, RowMetrics},
@@ -17,7 +18,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
-use std::ops::Range;
+use std::{iter, ops::Range};
 use stoat_state::{
     buffer::BufferId,
     commit_context::{
@@ -54,6 +55,47 @@ const RULE_PX: u16 = 1;
 
 /// The pad over and under each section, the board's `padding: 4px 0`.
 const SECTION_PAD_PX: u16 = 4;
+
+/// The pad inside each end of a tray row, the board's `padding: 0 10px`.
+const PAD_PX: u16 = 10;
+
+/// The space between the parts of a tray row, the board's `gap: 8px`.
+const GAP_PX: u16 = 8;
+
+/// How far the selected file row's box stands inside its column, as a Modal
+/// Plate's row stands inside its island.
+const SELECTED_INSET_PX: u16 = 4;
+
+/// The height of a File Kind Tag's box, the board's `line-height: 16px`.
+const TAG_PX: u16 = 16;
+
+/// How far a File Kind Tag's box stands under its row's top, which centers
+/// the board's 16 px box in its 18 px row.
+const TAG_TOP_PX: u16 = 1;
+
+/// The pad inside each side of a File Kind Tag's box, the board's
+/// `padding: 0 5px`.
+const TAG_PAD_PX: u16 = 5;
+
+/// The corner radius of a File Kind Tag's box, the board's
+/// `border-radius: 4px`.
+const TAG_RADIUS: u8 = 4;
+
+/// The chars a File Kind Tag's box holds, the board's `width: 3ch`.
+const TAG_CHARS: usize = 3;
+
+/// The chars a line count's column holds, the board's `width: 4ch`.
+const COUNT_CHARS: u16 = 4;
+
+/// How far a left-out row's colors blend toward the tray's surface, the
+/// board's `opacity: 0.55`.
+const LEFT_OUT_FADE: f32 = 0.45;
+
+/// The head over the staged files.
+const STAGED_TITLE: &str = "Staged";
+
+/// The head over the files the commit leaves out.
+const LEFT_OUT_TITLE: &str = "Not in this commit";
 
 /// The key line under a commit draft.
 const COMMIT_KEYS: [(&str, &str); 3] = [
@@ -211,40 +253,102 @@ pub struct TrayLayout {
 }
 
 /// The colors the tray draws in, faded toward the editor surface with the
-/// pane.
-struct Inks {
+/// pane, and the theme a file row reads its own colors from.
+struct Inks<'a> {
+    theme: &'a Theme,
+    /// The editor surface and how far toward it the pane fades, or `None` for
+    /// a theme whose editor surface has no RGB color.
+    fade: Option<([u8; 3], f32)>,
     surface: [u8; 3],
     rule: [u8; 3],
+    text: [u8; 3],
     muted: [u8; 3],
     branch: [u8; 3],
     ahead: [u8; 3],
     behind: [u8; 3],
+    added: [u8; 3],
+    deleted: [u8; 3],
+    /// The selected file row's box, or `None` for a theme whose list
+    /// selection has no RGB background.
+    selected: Option<[u8; 3]>,
 }
 
-impl Inks {
+/// The colors of one file row of the tray.
+struct RowInks {
+    tag: [u8; 3],
+    /// The tag's box, or `None` for a tag style with no RGB background.
+    tag_box: Option<[u8; 3]>,
+    dir: [u8; 3],
+    stem: [u8; 3],
+    suffix: [u8; 3],
+    added: [u8; 3],
+    deleted: [u8; 3],
+}
+
+impl<'a> Inks<'a> {
     /// The tray's colors under `theme`, blended toward the editor surface by
     /// `dim`, or `None` for a theme whose text or surface has no RGB color.
     ///
     /// A scope with no RGB foreground takes the text's color.
-    fn of(theme: &Theme, dim: f32) -> Option<Inks> {
+    fn of(theme: &'a Theme, dim: f32) -> Option<Inks<'a>> {
         let fg = |name| style_rgb(theme.try_get(name).and_then(|style| style.fg));
         let bg = |name| style_rgb(theme.try_get(name).and_then(|style| style.bg));
         let text = fg(scope::UI_TEXT)?;
         let editor = bg(scope::UI_BACKGROUND);
         let surface = bg(scope::UI_COMMIT_TRAY).or(editor)?;
-        let fade = |rgb| editor.map_or(rgb, |editor| dim_rgb(rgb, editor, dim));
-        let ink = |name| fade(fg(name).unwrap_or(text));
+        let fade = editor.map(|editor| (editor, dim));
+        let pane = |rgb| fade_toward(fade, rgb);
+        let ink = |name| pane(fg(name).unwrap_or(text));
         let rule = fg(scope::UI_DIVIDER)
             .or_else(|| fg(scope::UI_BORDER_INACTIVE))
             .unwrap_or(text);
         Some(Inks {
-            surface: fade(surface),
-            rule: fade(rule),
+            theme,
+            fade,
+            surface: pane(surface),
+            rule: pane(rule),
+            text: pane(text),
             muted: ink(scope::UI_TEXT_MUTED),
             branch: ink(scope::UI_COMMIT_TRAY_BRANCH),
             ahead: ink(scope::UI_BADGE_COMPLETE),
             behind: ink(scope::UI_BADGE_ACTIVE),
+            added: ink(scope::DIFF_ADDED),
+            deleted: ink(scope::DIFF_DELETED),
+            selected: style_rgb(theme.list_selected(scope::UI_SELECTION).bg).map(pane),
         })
+    }
+
+    /// The colors of `file`'s row, each faded toward the tray's surface under
+    /// `left_out`.
+    ///
+    /// The tag takes its kind's tag style and the suffix its type tag's
+    /// foreground, each faded with the pane, and a scope with no RGB
+    /// foreground takes the text's color.
+    fn row(&self, file: &TrayFile, left_out: bool) -> RowInks {
+        let pane = |color| style_rgb(color).map(|rgb| fade_toward(self.fade, rgb));
+        let tag = self.theme.tag_style(file.tag_scope, file.tag_mark);
+        let suffix = file
+            .suffix_scope
+            .and_then(|name| pane(self.theme.try_get(name).and_then(|style| style.fg)));
+        let row = |rgb| match left_out {
+            true => self.faded(rgb),
+            false => rgb,
+        };
+        RowInks {
+            tag: row(pane(tag.fg).unwrap_or(self.text)),
+            tag_box: pane(tag.bg).map(row),
+            dir: row(self.muted),
+            stem: row(self.text),
+            suffix: row(suffix.unwrap_or(self.text)),
+            added: row(self.added),
+            deleted: row(self.deleted),
+        }
+    }
+
+    /// `rgb` on a row the commit leaves out, blended toward the tray's
+    /// surface.
+    fn faded(&self, rgb: [u8; 3]) -> [u8; 3] {
+        dim_rgb(rgb, self.surface, LEFT_OUT_FADE)
     }
 
     /// The ink of an ahead or behind count, `ink` but muted at zero.
@@ -252,6 +356,161 @@ impl Inks {
         match count {
             0 => self.muted,
             _ => ink,
+        }
+    }
+}
+
+/// A section of the tray's left column, a head over the files on one side of
+/// the commit.
+struct Section<'a> {
+    title: &'static str,
+    /// The head's file count and its added and deleted lines, each count empty
+    /// where the head shows none.
+    meta: (&'a str, &'a str, &'a str),
+    files: &'a [TrayFile],
+    /// The selection index of the section's first row.
+    first: usize,
+    left_out: bool,
+}
+
+impl<'a> Section<'a> {
+    /// The section's rows that the window `files` holds, each with its
+    /// selection index.
+    fn rows(&self, files: &Range<usize>) -> impl Iterator<Item = (usize, &'a TrayFile)> {
+        let (first, files) = (self.first, files.clone());
+        self.files
+            .iter()
+            .enumerate()
+            .map(move |(at, file)| (first + at, file))
+            .filter(move |(index, _)| files.contains(index))
+    }
+}
+
+/// The left column of the pixel tray, the edges it draws between and the
+/// line it last placed on `area`.
+struct PixelColumn<'a> {
+    m: RowMetrics,
+    area: Rect,
+    inks: &'a Inks<'a>,
+    /// The column's left and right edges in physical px from the area's left.
+    left: i64,
+    right: i64,
+    placer: Placer,
+}
+
+impl PixelColumn<'_> {
+    /// The sixteenths across nearest `x` physical px from the area's left,
+    /// held at the area's left edge.
+    fn col(&self, x: i64) -> u16 {
+        u16::try_from(sixteenths(&self.m, x)).unwrap_or(0)
+    }
+
+    /// Draw `section`'s head under its pad at `y` px: its title bold from the
+    /// row's pad, and its meta ending at the row's other pad where it clears
+    /// the title by the gap.
+    fn head(&mut self, section: &Section<'_>, y: u32, buf: &mut Buffer, scene: &mut ApcScene) {
+        let m = self.m;
+        let pad = i64::from(m.px(PAD_PX));
+        let scale = self.inks.theme.type_scale(TypeRole::Caption);
+        let middle = m.px(HEAD_PX).saturating_sub(u32::from(m.cell[1])) / 2;
+        let line = self.placer.line(&m, self.area, y + middle, scene);
+
+        let title = [(
+            section.title,
+            in_color(self.inks.text).add_modifier(Modifier::BOLD),
+        )];
+        let start = self.col(self.left + pad);
+        let text = self.inks.text;
+        let end = pixel_rows::emit_spans(&title, start, scale, line, text, buf, scene);
+
+        let meta = meta_spans(section, self.inks);
+        let width = text_run::advance_sixteenths(span_chars(&meta), scale);
+        let start = self.col(self.right - pad).saturating_sub(width);
+        if start >= end.saturating_add(m.cols(GAP_PX)) {
+            pixel_rows::emit_spans(&meta, start, scale, line, text, buf, scene);
+        }
+    }
+
+    /// Draw `file`'s row with its top at `y` px, selected under `selected` and
+    /// faded toward the tray's surface under `left_out`.
+    ///
+    /// A selected row's box stands under the row's text, and the tag's text
+    /// stands on its own box. The path ends the gap left of the plus column,
+    /// and each count ends its column, the minus column at the row's pad.
+    fn file_row(
+        &mut self,
+        file: &TrayFile,
+        (selected, left_out): (bool, bool),
+        y: u32,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        let m = self.m;
+        let px = |logical| i64::from(m.px(logical));
+        let theme = self.inks.theme;
+        let (small, ui) = (
+            theme.type_scale(TypeRole::Small),
+            theme.type_scale(TypeRole::Ui),
+        );
+        let colors = self.inks.row(file, left_out);
+
+        if selected && let Some(color) = self.inks.selected {
+            let from = sixteenths(&m, self.left + px(SELECTED_INSET_PX));
+            let to = sixteenths(&m, self.right - px(SELECTED_INSET_PX));
+            let bar = PixelBar {
+                x: from,
+                y,
+                width: u16::try_from(i32::from(to) - i32::from(from)).unwrap_or(0),
+                height: 16,
+                color,
+                radius: SELECTED_ROW_RADIUS,
+            };
+            pixel_rows::bar(&mut self.placer, &m, self.area, &bar, buf, scene);
+        }
+        let tag_col = self.col(self.left + px(PAD_PX));
+        let tag_width = text_run::advance_sixteenths(TAG_CHARS, small) + 2 * m.cols(TAG_PAD_PX);
+        if let Some(color) = colors.tag_box {
+            let bar = PixelBar {
+                x: i16::try_from(tag_col).unwrap_or(i16::MAX),
+                y: y + m.px(TAG_TOP_PX),
+                width: tag_width,
+                height: m.rows16(TAG_PX),
+                color,
+                radius: TAG_RADIUS,
+            };
+            pixel_rows::bar(&mut self.placer, &m, self.area, &bar, buf, scene);
+        }
+
+        let line = self.placer.line(&m, self.area, y, scene);
+        let tag = [(file.tag, in_color(colors.tag))];
+        let tag_text = tag_col + m.cols(TAG_PAD_PX);
+        pixel_rows::emit_spans(&tag, tag_text, small, line, colors.tag, buf, scene);
+
+        let gap = m.cols(GAP_PX);
+        let count_width = text_run::advance_sixteenths(usize::from(COUNT_CHARS), ui);
+        let minus_end = self.col(self.right - px(PAD_PX));
+        let plus_end = minus_end.saturating_sub(count_width + gap);
+        let path_col = tag_col + tag_width + gap;
+        let room = plus_end
+            .saturating_sub(count_width + gap)
+            .saturating_sub(path_col);
+        let fit = pixel_rows::chars_within(room, ui);
+        let (dir, stem, suffix) = clip_path(&file.dir, &file.stem, &file.suffix, fit);
+        let path = [
+            (dir, in_color(colors.dir)),
+            (stem, in_color(colors.stem).add_modifier(Modifier::BOLD)),
+            (suffix, in_color(colors.suffix)),
+        ];
+        pixel_rows::emit_spans(&path, path_col, ui, line, colors.stem, buf, scene);
+
+        let counts = [
+            (&file.added, plus_end, colors.added),
+            (&file.deleted, minus_end, colors.deleted),
+        ];
+        for (count, end, color) in counts {
+            let start = end.saturating_sub(text_run::advance_sixteenths(count.chars().count(), ui));
+            let span = [(count, in_color(color))];
+            pixel_rows::emit_spans(&span, start, ui, line, color, buf, scene);
         }
     }
 }
@@ -409,10 +668,11 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
 /// `layout` places it.
 ///
 /// In px the tray writes no cell. Its surface is one bar from its top rule to
-/// the island's foot, rounded at its bottom corners by `radius`, with its rules
-/// and its branch row over it, each faded toward the editor surface by `dim`
-/// as the pane's cells fade. In cells the tray's rows blank to its surface and
-/// each board row takes one cell row, which the pane's own fade then covers.
+/// the island's foot, rounded at its bottom corners by `radius`, with its
+/// rules, its branch row, and its left column over it, each faded toward the
+/// editor surface by `dim` as the pane's cells fade. In cells the tray's rows
+/// blank to its surface and each board row takes one cell row, which the
+/// pane's own fade then covers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_tray(
     model: &TrayModel,
@@ -431,6 +691,7 @@ pub(crate) fn render_tray(
             };
             let scale = theme.type_scale(TypeRole::Ui);
             pixel_tray(model, pixels, area, &inks, (radius, scale), buf, scene);
+            pixel_files(model, &layout.files, pixels, area, &inks, buf, scene);
         },
         // The pane fades its cells after the tray paints them, so the cells
         // take the theme's colors and fade once with the rest.
@@ -438,35 +699,31 @@ pub(crate) fn render_tray(
             let Some(inks) = Inks::of(theme, 0.0) else {
                 return;
             };
-            cell_tray(model, layout.rows, area, &inks, buf);
+            cell_tray(model, layout, area, &inks, buf, scene);
         },
     }
 }
 
-/// Draw the tray of `model` in px at `p` over `area`, its surface rounded by
-/// `radius` and its branch row's runs at `scale`.
+/// Draw the surface, the rules, and the branch row of the tray of `model` in
+/// px at `p` over `area`, its surface rounded by `radius` and its branch row's
+/// runs at `scale`.
 fn pixel_tray(
     model: &TrayModel,
     p: TrayPixels,
     area: Rect,
-    inks: &Inks,
+    inks: &Inks<'_>,
     (radius, scale): (u8, u16),
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
     let m = p.metrics;
     let px = |logical| m.px(logical);
-    let cell = i64::from(m.cell[0].max(1));
-    let s16 = |x: i64| i16::try_from((x * 16 + cell / 2).div_euclid(cell)).unwrap_or(i16::MAX);
+    let s16 = |x| sixteenths(&m, x);
     let (x0, x1) = (i64::from(p.left), i64::from(p.left) + i64::from(p.width));
     let (left, right) = (s16(x0), s16(x1));
     let width = u16::try_from(i32::from(right) - i32::from(left)).unwrap_or(0);
 
-    let branch_band = match model.branch {
-        Some(_) => px(BRANCH_PX) + px(RULE_PX),
-        None => 0,
-    };
-    let columns_top = p.top + px(RULE_PX) + branch_band;
+    let columns_top = columns_top(model, &p);
     let foot = columns_top + p.columns + px(RULE_PX) + px(KEY_PX);
     let mut placer = Placer::default();
 
@@ -514,7 +771,7 @@ fn pixel_tray(
     if let Some(branch) = &model.branch {
         let middle = px(BRANCH_PX).saturating_sub(u32::from(m.cell[1])) / 2;
         let line = placer.line(&m, area, p.top + px(RULE_PX) + middle, scene);
-        let gap = i32::from(m.cols(8));
+        let gap = i32::from(m.cols(GAP_PX));
         let mut run = |text: &str, color, bold, col: i32| {
             TextRun {
                 col: i16::try_from(col).unwrap_or(i16::MAX),
@@ -536,7 +793,7 @@ fn pixel_tray(
             &branch.name,
             inks.branch,
             true,
-            i32::from(s16(x0 + i64::from(px(10)))),
+            i32::from(s16(x0 + i64::from(px(PAD_PX)))),
         );
         if let Some(upstream) = &branch.upstream {
             end = run(&upstream.name, inks.muted, false, end + gap);
@@ -555,7 +812,7 @@ fn pixel_tray(
                 end + gap,
             );
         }
-        let note_end = i32::from(s16(x1 - i64::from(px(10))));
+        let note_end = i32::from(s16(x1 - i64::from(px(PAD_PX))));
         let note = note_end
             - i32::from(text_run::advance_sixteenths(
                 branch.note.chars().count(),
@@ -568,16 +825,71 @@ fn pixel_tray(
     placer.end(scene);
 }
 
-/// Draw the tray of `model` in the last `rows` cell rows of `area`, each board
-/// row one cell row.
-fn cell_tray(model: &TrayModel, rows: u16, area: Rect, inks: &Inks, buf: &mut Buffer) {
-    let top = area.bottom().saturating_sub(rows);
+/// Draw the left column of the tray of `model` in px at `p` over `area`.
+///
+/// Each section draws its head, then its rows that `files` holds, so a
+/// section whose rows all scroll out of the window still draws its head.
+fn pixel_files(
+    model: &TrayModel,
+    files: &Range<usize>,
+    p: TrayPixels,
+    area: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let m = p.metrics;
+    let left = i64::from(p.left);
+    let mut column = PixelColumn {
+        m,
+        area,
+        inks,
+        left,
+        right: left + i64::from(p.width) / 2 - i64::from(m.px(RULE_PX)),
+        placer: Placer::default(),
+    };
+
+    let mut y = columns_top(model, &p);
+    for section in sections(model) {
+        y += m.px(SECTION_PAD_PX);
+        column.head(&section, y, buf, scene);
+        y += m.px(HEAD_PX);
+        for (index, file) in section.rows(files) {
+            let selected = model.focused && index == model.selected;
+            column.file_row(file, (selected, section.left_out), y, buf, scene);
+            y += u32::from(m.cell[1]);
+        }
+        y += m.px(SECTION_PAD_PX);
+    }
+    column.placer.end(scene);
+}
+
+/// Draw the tray of `model` in the rows `layout` keeps at the foot of `area`,
+/// each board row one cell row.
+fn cell_tray(
+    model: &TrayModel,
+    layout: &TrayLayout,
+    area: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let top = area.bottom().saturating_sub(layout.rows);
     let surface = Style::default().bg(rgb_color(inks.surface));
     for y in top..area.bottom() {
         for x in area.left()..area.right() {
             text::write_cell(buf, x, y, ' ', surface);
         }
     }
+
+    // The cell between the two columns stays blank for the divider.
+    let column = Rect {
+        y: top + u16::from(model.branch.is_some()),
+        width: (area.width / 2).saturating_sub(1),
+        height: 1,
+        ..area
+    };
+    cell_files(model, &layout.files, column, inks, buf, scene);
     let Some(branch) = &model.branch else {
         return;
     };
@@ -612,6 +924,112 @@ fn cell_tray(model: &TrayModel, rows: u16, area: Rect, inks: &Inks, buf: &mut Bu
     }
 }
 
+/// Draw the left column of the tray of `model` in cells, from the row of
+/// `column` and as wide as it.
+fn cell_files(
+    model: &TrayModel,
+    files: &Range<usize>,
+    column: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let mut row = column;
+    for section in sections(model) {
+        cell_head(&section, row, inks, buf);
+        row.y += 1;
+        for (index, file) in section.rows(files) {
+            let selected = model.focused && index == model.selected;
+            cell_file_row(file, (selected, section.left_out), row, inks, buf, scene);
+            row.y += 1;
+        }
+    }
+}
+
+/// Draw `section`'s head on `row` in cells: its title bold after one pad cell,
+/// and its meta ending one cell inside the row where a blank parts it from the
+/// title.
+fn cell_head(section: &Section<'_>, row: Rect, inks: &Inks<'_>, buf: &mut Buffer) {
+    let surface = Style::default().bg(rgb_color(inks.surface));
+    let title = [(
+        section.title,
+        in_color(inks.text).add_modifier(Modifier::BOLD),
+    )];
+    let end = write_spans(&title, row.x + 1, row, surface, buf);
+
+    let meta = meta_spans(section, inks);
+    let width = u16::try_from(span_chars(&meta)).unwrap_or(u16::MAX);
+    let start = row.right().saturating_sub(1).saturating_sub(width);
+    if start > end {
+        write_spans(&meta, start, row, surface, buf);
+    }
+}
+
+/// Draw `file`'s row on `row` in cells, selected under `selected` and faded
+/// toward the tray's surface under `left_out`.
+///
+/// One pad cell leads the tag, one blank parts the tag from the path, and the
+/// two counts stand right-aligned in four cells each, a blank between them
+/// and one pad cell after.
+fn cell_file_row(
+    file: &TrayFile,
+    (selected, left_out): (bool, bool),
+    row: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let surface = Style::default().bg(rgb_color(inks.surface));
+    let base = match selected {
+        true => chrome::selected_row(row, surface, false, inks.theme, buf, scene),
+        false => surface,
+    };
+    let colors = inks.row(file, left_out);
+    let tag = match colors.tag_box {
+        Some(rgb) => in_color(colors.tag).bg(rgb_color(rgb)),
+        None => in_color(colors.tag),
+    };
+    let path_x = write_spans(&[(file.tag, tag)], row.x + 1, row, base, buf) + 1;
+
+    let minus = row.right().saturating_sub(1 + COUNT_CHARS);
+    let plus = minus.saturating_sub(1 + COUNT_CHARS);
+    let fit = usize::from(plus.saturating_sub(1).saturating_sub(path_x));
+    let (dir, stem, suffix) = clip_path(&file.dir, &file.stem, &file.suffix, fit);
+    let path = [
+        (dir, in_color(colors.dir)),
+        (stem, in_color(colors.stem).add_modifier(Modifier::BOLD)),
+        (suffix, in_color(colors.suffix)),
+    ];
+    write_spans(&path, path_x, row, base, buf);
+
+    let counts = [
+        (&file.added, plus, colors.added),
+        (&file.deleted, minus, colors.deleted),
+    ];
+    for (count, column, rgb) in counts {
+        let at = (column + COUNT_CHARS).saturating_sub(cell_count(count));
+        write_spans(&[(count, in_color(rgb))], at, row, base, buf);
+    }
+}
+
+/// Write `spans` in cells from column `x` of `row`, each span's style over
+/// `base`, and answer the column after the last span.
+fn write_spans<S: AsRef<str>>(
+    spans: &[(S, Style)],
+    x: u16,
+    row: Rect,
+    base: Style,
+    buf: &mut Buffer,
+) -> u16 {
+    let mut x = x;
+    for (text, style) in spans {
+        let text = text.as_ref();
+        text::write_str_clipped(buf, x, row.y, text, base.patch(*style), row.right());
+        x = x.saturating_add(cell_count(text));
+    }
+    x
+}
+
 /// The cells `text` covers, one a char.
 fn cell_count(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
@@ -620,6 +1038,116 @@ fn cell_count(text: &str) -> u16 {
 /// An RGB triple as a cell color.
 fn rgb_color([r, g, b]: [u8; 3]) -> Color {
     Color::Rgb(r, g, b)
+}
+
+/// The style of text in `rgb`.
+fn in_color(rgb: [u8; 3]) -> Style {
+    Style::default().fg(rgb_color(rgb))
+}
+
+/// The chars of `spans` in all.
+fn span_chars<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
+    spans
+        .iter()
+        .map(|(text, _)| text.as_ref().chars().count())
+        .sum()
+}
+
+/// The sections of `model`'s left column: the staged files, then the files
+/// left out where there are any.
+fn sections(model: &TrayModel) -> impl Iterator<Item = Section<'_>> {
+    let (files, added, deleted) = &model.staged_meta;
+    let staged = Section {
+        title: STAGED_TITLE,
+        meta: (files, added, deleted),
+        files: &model.staged,
+        first: 0,
+        left_out: false,
+    };
+    let left_out = Section {
+        title: LEFT_OUT_TITLE,
+        meta: (&model.left_out_meta, "", ""),
+        files: &model.left_out,
+        first: model.staged.len(),
+        left_out: true,
+    };
+    iter::once(staged).chain((!model.left_out.is_empty()).then_some(left_out))
+}
+
+/// The spans of `section`'s head meta: the file count, then a dot and each
+/// line count that is not empty, one space apart.
+fn meta_spans(section: &Section<'_>, inks: &Inks<'_>) -> Vec<(String, Style)> {
+    let (files, added, deleted) = section.meta;
+    let counts: Vec<_> = [(added, inks.added), (deleted, inks.deleted)]
+        .into_iter()
+        .filter(|(count, _)| !count.is_empty())
+        .collect();
+    let label = match counts.is_empty() {
+        true => files.to_string(),
+        false => format!("{files} \u{b7}"),
+    };
+
+    let mut spans = vec![(label, in_color(inks.muted))];
+    for (count, rgb) in counts {
+        spans.push((" ".to_string(), Style::default()));
+        spans.push((count.to_string(), in_color(rgb)));
+    }
+    spans
+}
+
+/// A path's directory, stem, and suffix cut to `fit` chars, keeping as much of
+/// the name as fits.
+///
+/// A path that fits stays whole. Otherwise the directory keeps its last chars
+/// behind a leading U+2026, and drops out where not one of them fits beside
+/// the name. A name longer than `fit` keeps the first `fit` chars of its stem
+/// and drops its suffix.
+fn clip_path(dir: &str, stem: &str, suffix: &str, fit: usize) -> (String, String, String) {
+    let chars = |text: &str| text.chars().count();
+    let name = chars(stem) + chars(suffix);
+    if chars(dir) + name <= fit {
+        return (dir.to_string(), stem.to_string(), suffix.to_string());
+    }
+    if name > fit {
+        return (
+            String::new(),
+            stem.chars().take(fit).collect(),
+            String::new(),
+        );
+    }
+
+    let kept = fit.saturating_sub(name + 1);
+    let dir = match kept {
+        0 => String::new(),
+        kept => iter::once('\u{2026}')
+            .chain(dir.chars().skip(chars(dir) - kept))
+            .collect(),
+    };
+    (dir, stem.to_string(), suffix.to_string())
+}
+
+/// The top of the two columns of a tray at `p` in px from the area's top,
+/// under the top rule and, with a branch row, the branch row and its rule.
+fn columns_top(model: &TrayModel, p: &TrayPixels) -> u32 {
+    let px = |logical| p.metrics.px(logical);
+    let branch_band = match model.branch {
+        Some(_) => px(BRANCH_PX) + px(RULE_PX),
+        None => 0,
+    };
+    p.top + px(RULE_PX) + branch_band
+}
+
+/// The sixteenths across nearest `x` physical px from the area's left, at the
+/// cell width of `m`.
+fn sixteenths(m: &RowMetrics, x: i64) -> i16 {
+    let cell = i64::from(m.cell[0].max(1));
+    i16::try_from((x * 16 + cell / 2).div_euclid(cell)).unwrap_or(i16::MAX)
+}
+
+/// `rgb` blended toward the editor surface of `fade` by its amount, or `rgb`
+/// itself where the editor surface has no RGB color.
+fn fade_toward(fade: Option<([u8; 3], f32)>, rgb: [u8; 3]) -> [u8; 3] {
+    fade.map_or(rgb, |(editor, dim)| dim_rgb(rgb, editor, dim))
 }
 
 /// The branch row of `branch`, whose note counts `since_main` and dates the
@@ -713,8 +1241,8 @@ fn count(sign: char, lines: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        count, files_label, model_of, tray_file, tray_layout, TrayBranch, TrayCommit, TrayFile,
-        TrayLayout, TrayLook, TrayModel, TrayPixels, TrayUpstream,
+        clip_path, count, files_label, model_of, tray_file, tray_layout, TrayBranch, TrayCommit,
+        TrayFile, TrayLayout, TrayLook, TrayModel, TrayPixels, TrayUpstream,
     };
     use crate::render::pixel_rows::RowMetrics;
     use ratatui::layout::Rect;
@@ -1221,6 +1749,26 @@ mod tests {
         assert_eq!(
             [files_label(1), files_label(2), count('+', 0), count('+', 3)],
             ["1 file", "2 files", "", "+3"],
+        );
+    }
+
+    /// The 29 char path fits at 29. Short of that its directory keeps its
+    /// last chars behind an ellipsis beside the whole name, drops out where
+    /// not one of them fits, and a name past the room keeps its stem's start.
+    #[test]
+    fn a_long_path_keeps_its_name_and_cuts_its_directory_from_the_left() {
+        let parts = |dir: &str, stem: &str, suffix: &str| {
+            (dir.to_string(), stem.to_string(), suffix.to_string())
+        };
+        assert_eq!(
+            [29, 28, 19, 12, 6].map(|fit| clip_path("stoat/src/render/", "diff_view", ".rs", fit)),
+            [
+                parts("stoat/src/render/", "diff_view", ".rs"),
+                parts("\u{2026}oat/src/render/", "diff_view", ".rs"),
+                parts("\u{2026}ender/", "diff_view", ".rs"),
+                parts("", "diff_view", ".rs"),
+                parts("", "diff_v", ""),
+            ],
         );
     }
 }
