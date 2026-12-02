@@ -879,6 +879,7 @@ on key {
         Down -> CommitTrayNext();
         k -> CommitTrayPrev();
         Up -> CommitTrayPrev();
+        s -> CommitTrayStage();
         Space -> SetMode(space);
         : -> OpenCommandPalette();
     }

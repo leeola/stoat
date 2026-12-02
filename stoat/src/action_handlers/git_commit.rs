@@ -4,7 +4,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
-    commit_context,
+    commit_context::{self, FileSide},
     commit_message::{self, CommitDraft, CommitWait, StagedChange},
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{FsHost, GitApplyError, GitRepo},
@@ -105,6 +105,30 @@ pub(super) fn commit_tray_step(stoat: &mut Stoat, delta: isize) -> UpdateEffect 
             UpdateEffect::Redraw
         },
         _ => UpdateEffect::None,
+    }
+}
+
+/// Stage the Commit Context tray's selected file while the tray has the keys,
+/// as `:git add <path>` stages it.
+///
+/// A staged row badges that it is staged already. A press while the tray does
+/// not hold the keys, or over a tray with no row, does nothing.
+pub(super) fn commit_tray_stage(stoat: &mut Stoat) -> UpdateEffect {
+    let selected = {
+        let ws = stoat.active_workspace();
+        let (_, tray) = keymap_state::commit_focus(ws);
+        ws.commit_wait.as_ref().filter(|_| tray).and_then(|wait| {
+            let (side, file) = wait.selected_file()?;
+            Some((side, wait.draft.workdir.join(&file.path)))
+        })
+    };
+    match selected {
+        Some((FileSide::Staged, _)) => {
+            emit_review_error_badge(stoat, "already staged", None);
+            UpdateEffect::Redraw
+        },
+        Some((FileSide::LeftOut, path)) => git_add(stoat, Some(path)),
+        None => UpdateEffect::None,
     }
 }
 

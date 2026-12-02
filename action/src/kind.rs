@@ -459,6 +459,7 @@ action_kinds! {
     CommitTrayToggle,
     CommitTrayNext,
     CommitTrayPrev,
+    CommitTrayStage,
     GitReset,
     GitStash,
     GitStashPush,

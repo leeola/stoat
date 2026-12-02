@@ -76,11 +76,39 @@ impl CommitWait {
         }
     }
 
-    /// Show `context`, with the tray's selection held at its index unless the
-    /// rows end before it.
+    /// Show `context`, with the tray's selection kept on its file.
+    ///
+    /// A selected left-out file missing from `context` gives the selection to
+    /// the left-out row in its place, and any other missing row holds the index
+    /// unless the rows end before it.
     pub fn land_context(&mut self, context: CommitContext) {
+        let anchor = self
+            .selected_file()
+            .map(|(side, file)| (side, file.path.clone()));
+        let staged = self
+            .context
+            .as_ref()
+            .map_or(0, |context| context.staged.len());
+        let within = self.tray.selected.saturating_sub(staged);
+        let kept = anchor.as_ref().and_then(|(side, path)| {
+            context
+                .file_rows()
+                .position(|(row, file)| row == *side && file.path == *path)
+        });
+        let in_place = match anchor {
+            Some((FileSide::LeftOut, _)) => context
+                .left_out
+                .len()
+                .checked_sub(1)
+                .map(|last| context.staged.len() + within.min(last)),
+            _ => None,
+        };
+
         self.context = Some(context);
-        self.step_tray(0);
+        match kept.or(in_place) {
+            Some(index) => self.tray.selected = index,
+            None => self.step_tray(0),
+        }
     }
 
     /// Move the tray's selection `delta` file rows, stopping at the first and
@@ -464,6 +492,97 @@ mod tests {
         assert_eq!(
             (wait.tray, wait.selected_file()),
             (TraySelection::default(), None)
+        );
+    }
+
+    /// A context of the `staged` and the `left_out` files, each a
+    /// modification.
+    fn split(staged: &[&str], left_out: &[&str]) -> CommitContext {
+        let files = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| ContextFile {
+                    path: (*name).into(),
+                    tag: KindTag::Modified,
+                    added: 0,
+                    deleted: 0,
+                })
+                .collect()
+        };
+        CommitContext {
+            staged: files(staged),
+            left_out: files(left_out),
+            ..CommitContext::default()
+        }
+    }
+
+    /// The selected file's side and path.
+    fn selected(wait: &CommitWait) -> Option<(FileSide, PathBuf)> {
+        wait.selected_file()
+            .map(|(side, file)| (side, file.path.clone()))
+    }
+
+    /// A staged left-out file gives the selection to the left-out row that
+    /// stands in its place, the last one where it stood last, and a read with
+    /// nothing left out pulls the selection back onto the last staged row.
+    #[test]
+    fn a_staged_left_out_file_gives_the_selection_to_the_row_in_its_place() {
+        let mut wait = wait();
+        wait.land_context(split(&["a"], &["b", "c", "d", "e"]));
+        wait.step_tray(2);
+        let mut walk = vec![selected(&wait)];
+        for (staged, left_out) in [
+            (&["a", "c"][..], &["b", "d", "e"][..]),
+            (&["a", "c", "d"], &["b", "e"]),
+            (&["a", "c", "d", "e"], &["b"]),
+            (&["a", "b", "c", "d", "e"], &[]),
+        ] {
+            wait.land_context(split(staged, left_out));
+            walk.push(selected(&wait));
+        }
+        let file = |side, path: &str| Some((side, PathBuf::from(path)));
+
+        assert_eq!(
+            walk,
+            [
+                file(FileSide::LeftOut, "c"),
+                file(FileSide::LeftOut, "d"),
+                file(FileSide::LeftOut, "e"),
+                file(FileSide::LeftOut, "b"),
+                file(FileSide::Staged, "e"),
+            ],
+            "c selected, then c, d, e, and b staged in turn",
+        );
+    }
+
+    /// A read that adds a file above the selected one keeps the selection on
+    /// its file, one row on, rather than on the row in its place.
+    #[test]
+    fn a_reordered_read_keeps_the_selection_on_its_file() {
+        let mut wait = wait();
+        wait.land_context(split(&["a"], &["c", "d"]));
+        wait.step_tray(2);
+        let before = (wait.tray.selected, selected(&wait));
+        wait.land_context(split(&["a"], &["b", "c", "d"]));
+        let d = Some((FileSide::LeftOut, PathBuf::from("d")));
+
+        assert_eq!(
+            (before, (wait.tray.selected, selected(&wait))),
+            ((2, d.clone()), (3, d)),
+        );
+    }
+
+    /// A selected staged file missing from a read holds the selection at its
+    /// index, on the staged row that takes its place.
+    #[test]
+    fn a_missing_staged_row_holds_the_index() {
+        let mut wait = wait();
+        wait.land_context(split(&["a", "b", "c"], &["d"]));
+        wait.land_context(split(&["b", "c"], &["d"]));
+
+        assert_eq!(
+            selected(&wait),
+            Some((FileSide::Staged, PathBuf::from("b")))
         );
     }
 }

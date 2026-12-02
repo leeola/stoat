@@ -13,7 +13,9 @@ use stoat::{
     rebase::{ActiveRebase, RebaseState},
     test_harness::{editor, TestHarness},
 };
-use stoat_action::{CommitTrayNext, CommitTrayToggle, ToggleStageAll, ToggleStageFile};
+use stoat_action::{
+    CommitTrayNext, CommitTrayStage, CommitTrayToggle, ToggleStageAll, ToggleStageFile,
+};
 
 /// Where the fake repository at `/repo` keeps its commit message.
 const MESSAGE: &str = "/repo/.git/COMMIT_EDITMSG";
@@ -1465,4 +1467,124 @@ fn the_walk_does_nothing_while_the_message_has_the_keys() {
     action_handlers::dispatch(&mut h.stoat, &CommitTrayNext);
 
     assert_eq!(tray(&h).map(|tray| tray.selected), Some(0));
+}
+
+/// In the tray `s` stages the selected left-out file as `:git add` does, and
+/// the selection moves to the file left out in its place. A second `s` stages
+/// the last file left out, and the selection falls to the last staged row.
+#[test]
+fn s_stages_the_selected_file_and_selects_the_next_one_left_out() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit")
+        .unstaged_file("d.rs", "edit");
+    submit(&mut h, ":git commit");
+    h.type_keys("tab");
+    h.type_keys("j");
+    h.type_keys("s");
+    h.settle();
+    let first = (
+        sorted_flags(&h),
+        files(&h),
+        selected(&h),
+        h.stoat.pending_message.clone(),
+    );
+    h.type_keys("s");
+    h.settle();
+    let second = (files(&h).map(|(_, left_out)| left_out), selected(&h));
+
+    assert_eq!(
+        (first, second),
+        (
+            (
+                flagged(&[("a.rs", true), ("c.rs", true), ("d.rs", false)]),
+                Some((
+                    vec![
+                        row("a.rs", KindTag::Modified, 0, 0),
+                        row("c.rs", KindTag::New, 0, 0),
+                    ],
+                    vec![row("d.rs", KindTag::Modified, 0, 0)],
+                )),
+                Some((FileSide::LeftOut, PathBuf::from("d.rs"))),
+                Some("staged c.rs".to_string()),
+            ),
+            (
+                Some(Vec::new()),
+                Some((FileSide::Staged, PathBuf::from("d.rs")))
+            ),
+        ),
+    );
+}
+
+/// `s` stages an untracked file left out, which joins the commit as a new
+/// file.
+#[test]
+fn s_stages_an_untracked_file() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .untracked("n.rs");
+    submit(&mut h, ":git commit");
+    h.type_keys("tab");
+    h.type_keys("j");
+    h.type_keys("s");
+    h.settle();
+
+    assert_eq!(
+        files(&h),
+        Some((
+            vec![
+                row("a.rs", KindTag::Modified, 0, 0),
+                row("n.rs", KindTag::New, 0, 0),
+            ],
+            vec![],
+        )),
+    );
+}
+
+/// `s` on a staged row badges that the file is staged already and leaves the
+/// index as it was.
+#[test]
+fn s_on_a_staged_row_badges_already_staged() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit");
+    submit(&mut h, ":git commit");
+    let before = sorted_flags(&h);
+    h.type_keys("tab");
+    h.type_keys("s");
+    h.settle();
+
+    assert_eq!(
+        (review_badge(&h), sorted_flags(&h)),
+        (Some("already staged".to_string()), before),
+    );
+}
+
+/// The stage writes nothing while the message has the keys, as a run of the
+/// action from the palette over the message would try.
+#[test]
+fn the_stage_does_nothing_while_the_message_has_the_keys() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit");
+    submit(&mut h, ":git commit");
+    h.stoat
+        .active_workspace_mut()
+        .commit_wait
+        .as_mut()
+        .expect("the draft")
+        .step_tray(1);
+    let before = sorted_flags(&h);
+    action_handlers::dispatch(&mut h.stoat, &CommitTrayStage);
+    h.settle();
+
+    assert_eq!((sorted_flags(&h), review_badge(&h)), (before, None));
 }

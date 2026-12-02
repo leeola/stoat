@@ -56,7 +56,8 @@ const KEY: [u8; 3] = [0x6c, 0xc7, 0xd6];
 
 /// The key line of a commit draft whose tray does not have the keys, from its
 /// pad cell.
-const COMMIT_KEY_LINE: &str = " :w :q commit  :q! abort  Tab files  :git amend amend instead";
+const COMMIT_KEY_LINE: &str =
+    " :w :q commit  :q! abort  Tab files  s stage file  :git amend amend instead";
 
 /// The live tray's right column's left edge, s16(1 + 1024 / 2) = 912
 /// sixteenths from the body's left.
@@ -1244,7 +1245,7 @@ fn an_amend_draft_s_key_line_offers_commit_instead() {
     h.settle();
     let buf = h.stoat.render();
     let (area, _) = message(&h);
-    let line = " :w :q amend  :q! abort  Tab files  :git commit commit instead";
+    let line = " :w :q amend  :q! abort  Tab files  s stage file  :git commit commit instead";
 
     assert_eq!(
         key_line(&buf, area),
@@ -1282,8 +1283,10 @@ fn the_live_key_line_draws_three_px_under_its_row_s_top() {
                 run("abort", MUTED, 301),
                 run("Tab", KEY, 406),
                 run("files", MUTED, 470),
-                run(":git amend", KEY, 575),
-                run("amend instead", MUTED, 751),
+                run("s", KEY, 575),
+                run("stage file", MUTED, 607),
+                run(":git amend", KEY, 792),
+                run("amend instead", MUTED, 968),
             ],
             vec![([0, 17], RULE)],
         ),
@@ -1364,7 +1367,7 @@ fn the_key_line_names_where_tab_goes() {
     let buf = h.stoat.render();
     let (area, _) = message(&h);
     let width = usize::from(area.width);
-    let tray_line = " :w :q commit  :q! abort  Tab message  :git amend amend instead";
+    let tray_line = " :w :q commit  :q! abort  Tab message  s stage file  :git amend amend instead";
 
     assert_eq!(
         (files, key_line(&buf, area)),

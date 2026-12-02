@@ -415,6 +415,19 @@ define_action!(
     ActionPriority::Rare
 );
 
+define_action!(
+    CommitTrayStageDef,
+    CommitTrayStage,
+    "CommitTrayStage",
+    ActionKind::CommitTrayStage,
+    "stage the selected tray file",
+    "Stage the Commit Context tray's selected file as the working tree holds \
+     it, as git add does. A file left out of the commit joins it, an \
+     untracked file included, and a file gone from disk stages its deletion. \
+     A file already staged badges instead.",
+    ActionPriority::Rare
+);
+
 const GIT_RESET_PARAMS: &[ParamDef] = &[ParamDef {
     name: "path",
     kind: ParamKind::String,

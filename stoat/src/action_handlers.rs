@@ -834,6 +834,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::CommitTrayToggle => git_commit::commit_tray_toggle(stoat),
         ActionKind::CommitTrayNext => git_commit::commit_tray_step(stoat, 1),
         ActionKind::CommitTrayPrev => git_commit::commit_tray_step(stoat, -1),
+        ActionKind::CommitTrayStage => git_commit::commit_tray_stage(stoat),
         ActionKind::GitReset => {
             let action = action
                 .as_any()
