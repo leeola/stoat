@@ -996,7 +996,7 @@ fn the_island_draws_no_band_inside_its_bottom_edge() {
 ///
 /// The hairline is the top pixel row of the status row, which draws
 /// [`STATUS_ROW_PAD`] px up in its band. The check reads it over a blank cell
-/// of the bar. The branch glyph, U+2387, draws in column 109, the
+/// of the bar. The branch glyph, U+2387, draws in column 124, the
 /// first glyph cell of the right-aligned repo segment. A glyph's strokes blend
 /// through many colors there, and the empty box that a missing glyph draws
 /// keeps to a few along its straight edges.
@@ -1006,7 +1006,7 @@ fn the_status_row_sits_on_the_ground_with_no_hairline() {
     let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", "");
     let (x, y, width, _) = cell_rect(80, ROWS - 1, 1, 1);
 
-    let colors = distinct_colors(&shot, cell_rect(109, ROWS - 1, 1, 1));
+    let colors = distinct_colors(&shot, cell_rect(124, ROWS - 1, 1, 1));
     if colors <= 12 {
         let frame = keep_frame(&shot, &mut home, "branch_glyph");
         panic!(

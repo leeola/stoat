@@ -39,7 +39,7 @@ use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     conflict_session::{ConflictLabels, ConflictLayout, ConflictPosition},
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats},
-    diff_map::MarkKind,
+    diff_map::{MarkKind, MarkState},
     display_map::FoldScope,
     editor_state::{EditorId, EditorState, StatusSceneCache},
     host::git::FileKind,
@@ -51,6 +51,7 @@ use stoat_state::{
     search_state::StatusPrompt,
     term_session::{TermId, TermSession},
     theme::{PanelRole, TypeRole, FULL_CELL_SCALE},
+    theme_colors,
     workspace::{
         diff::{self, DiffBase, HunkPosition, RepoStatus},
         TabConflictMark, Workspace,
@@ -2642,50 +2643,43 @@ fn status_segments(
         }
     }
     if is_focused {
-        if frame.diff_warm_busy {
-            let text = format!(" {} diff ", SPINNER_FRAMES[frame.spinner_phase as usize]);
-            let width = text.chars().count() as u16;
-            let start = right_anchor.saturating_sub(width);
-            if start >= cursor {
-                right.push((text, bar_style));
-                right_anchor = start;
-            }
-        }
-        if let Some(count) = frame.pending_count {
-            let text = format!(" {count} ");
-            let width = text.chars().count() as u16;
-            let start = right_anchor.saturating_sub(width);
-            if start >= cursor {
-                right.push((text, bar_style.add_modifier(Modifier::BOLD)));
-                right_anchor = start;
-            }
-        }
-        if let Some(register) = frame.recording_register {
-            let text = format!(" REC {register} ");
-            let width = text.chars().count() as u16;
-            let start = right_anchor.saturating_sub(width);
-            if start >= cursor {
-                right.push((text, bar_style.add_modifier(Modifier::BOLD)));
-                right_anchor = start;
-            }
-        }
-        // The severities push from hint to error, so they read error first.
-        let severities =
-            focused_diagnostic_label(view, editors, buffers, frame.diagnostics, bar_style, theme);
-        for (text, style) in severities.into_iter().rev() {
-            let width = text.chars().count() as u16;
-            let start = right_anchor.saturating_sub(width);
-            if start < cursor {
-                break;
-            }
-            right.push((text, style));
-            right_anchor = start;
-        }
+        // The git segment sits right of these pieces, so they are built first
+        // and placed after it. The severities push from hint to error, so they
+        // read error first.
+        let singles: Vec<StatusSeg> = [
+            frame.diff_warm_busy.then(|| {
+                let spinner = SPINNER_FRAMES[frame.spinner_phase as usize];
+                (format!(" {spinner} diff "), bar_style)
+            }),
+            frame
+                .pending_count
+                .map(|count| (format!(" {count} "), bar_style.add_modifier(Modifier::BOLD))),
+            frame.recording_register.map(|register| {
+                (
+                    format!(" REC {register} "),
+                    bar_style.add_modifier(Modifier::BOLD),
+                )
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let severities: Vec<StatusSeg> =
+            focused_diagnostic_label(view, editors, buffers, frame.diagnostics, bar_style, theme)
+                .into_iter()
+                .rev()
+                .collect();
+        let inner_width: u16 = singles
+            .iter()
+            .chain(&severities)
+            .map(|(text, _)| text.chars().count() as u16)
+            .sum();
+
         // A status message answers what the reader just did and expires after a
         // few seconds, while the staged summary stays on the bar. The summary
-        // takes a place only where the room left of it holds the whole message,
-        // because a cut drops the message's tail, such as the on or off of a
-        // toggle report.
+        // takes a place only where the room left of it holds the whole message
+        // and the pieces it sits right of, because a cut drops the message's
+        // tail, such as the on or off of a toggle report.
         let message_chars = frame.status_message.map_or(0, |m| m.chars().count());
         let pair_lead = status
             .buffer_id
@@ -2710,10 +2704,30 @@ fn status_segments(
                 .map(|(text, _)| text.chars().count() as u16)
                 .sum();
             let start = right_anchor.saturating_sub(width);
-            if start >= cursor && usize::from(start - cursor) >= message_chars {
+            if start >= cursor
+                && usize::from(start - cursor) >= message_chars + usize::from(inner_width)
+            {
                 right.extend(segments.into_iter().rev());
                 right_anchor = start;
             }
+        }
+
+        for (text, style) in singles {
+            let width = text.chars().count() as u16;
+            let start = right_anchor.saturating_sub(width);
+            if start >= cursor {
+                right.push((text, style));
+                right_anchor = start;
+            }
+        }
+        for (text, style) in severities {
+            let width = text.chars().count() as u16;
+            let start = right_anchor.saturating_sub(width);
+            if start < cursor {
+                break;
+            }
+            right.push((text, style));
+            right_anchor = start;
         }
         if let Some(message) = frame.status_message {
             let available = right_anchor.saturating_sub(cursor) as usize;
@@ -3602,10 +3616,12 @@ pub fn focused_staged_label(
 /// `vcs.merge.banner`'s color, and then the merge head's name in `ui.text.dim`.
 /// A `U+2502` divider in the fg of `ui.surface.overlay` parts all of that
 /// from the counts. A repository with no head, divergence, or chip shows no
-/// divider. Each count the repository holds follows in its own color, the
-/// staged hunks in `diff.staged`, the unstaged hunks in `ui.text.muted`, and
-/// the untracked files in `ui.text.dim`. A repository that holds none reads
-/// `clean` in `ui.statusbar.clean` in their place.
+/// divider. Each count the repository holds follows as its glyph and its
+/// number, in the Status Lane's key for that state: the staged hunks in
+/// `diff.staged`, the unstaged hunks in `diff.unstaged`, and the untracked
+/// files in `diff.untracked`, which a theme that leaves it unset reads as
+/// `diff.unstaged`. A repository that holds none reads `clean` in
+/// `ui.statusbar.clean` in their place.
 pub fn repo_segments(
     repo: &RepoStatus,
     base_style: Style,
@@ -3655,30 +3671,28 @@ pub fn repo_segments(
         ));
     }
 
+    let untracked_scope = theme_colors::mark_state_scope(theme, MarkState::Untracked);
     let counts = [
         (
             repo.staged,
             '\u{271a}',
-            "staged",
             tinted(base_style, theme, s::DIFF_STAGED),
         ),
         (
             repo.unstaged,
             '\u{270e}',
-            "unstaged",
-            muted_tint(base_style, theme),
+            tinted(base_style, theme, s::DIFF_UNSTAGED),
         ),
         (
             repo.untracked,
             '?',
-            "untracked",
-            tinted(base_style, theme, s::UI_TEXT_DIM),
+            tinted(base_style, theme, untracked_scope),
         ),
     ];
     let held: Vec<StatusSeg> = counts
         .into_iter()
         .filter(|&(count, ..)| count > 0)
-        .map(|(count, glyph, word, style)| (format!(" {glyph} {count} {word}"), style))
+        .map(|(count, glyph, style)| (format!(" {glyph} {count}"), style))
         .collect();
     match held.is_empty() {
         true => segments.push((
@@ -4313,17 +4327,17 @@ mod tests {
     fn the_staged_label_pairs_the_repo_hunks_with_the_focused_file() {
         assert_eq!(
             staged_label(MarkKind::Staged, None, Some((2, 3)), Some((1, 4)), None).as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 staged \u{270e} 3 unstaged · \u{270e}4 \u{271a}1 "),
+            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · \u{270e}4 \u{271a}1 "),
             "both pairs read side by side"
         );
         assert_eq!(
             staged_label(MarkKind::Staged, None, Some((2, 3)), None, None).as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 staged \u{270e} 3 unstaged "),
+            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 "),
             "a file with no diff map drops its half"
         );
         assert_eq!(
             staged_label(MarkKind::Staged, None, Some((2, 3)), Some((0, 0)), None).as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 staged \u{270e} 3 unstaged "),
+            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 "),
             "and so does a file whose diff map holds no hunks"
         );
         assert_eq!(
@@ -4371,9 +4385,9 @@ mod tests {
                 label(status(None, 0, false)),
             ],
             [
-                Some(" \u{2387} abc1234 \u{2502} \u{270e} 1 unstaged ? 2 untracked ".to_string()),
-                Some(" \u{2387} main  REB  \u{2502} \u{270e} 1 unstaged ".to_string()),
-                Some(" \u{270e} 1 unstaged ".to_string()),
+                Some(" \u{2387} abc1234 \u{2502} \u{270e} 1 ? 2 ".to_string()),
+                Some(" \u{2387} main  REB  \u{2502} \u{270e} 1 ".to_string()),
+                Some(" \u{270e} 1 ".to_string()),
             ],
         );
     }
@@ -4510,7 +4524,7 @@ mod tests {
                 Some(&at_second_file)
             )
             .as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 staged \u{270e} 3 unstaged · file 2/4 · \u{270e}4 \u{271a}1 · hunk 2/7 "),
+            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk 2/7 "),
             "the file's place leads its counts, and the hunk position closes the label"
         );
         assert_eq!(
@@ -4522,7 +4536,7 @@ mod tests {
                 Some(&at_second_file)
             )
             .as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 staged \u{270e} 3 unstaged · file 2/4 · hunk 2/7 "),
+            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · hunk 2/7 "),
             "a file with no hunks keeps its place and drops its counts"
         );
         assert_eq!(
@@ -4534,7 +4548,7 @@ mod tests {
                 Some(&hunk_position(2, 4, None, 7))
             )
             .as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 staged \u{270e} 3 unstaged · file 2/4 · \u{270e}4 \u{271a}1 · hunk -/7 "),
+            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk -/7 "),
             "a cursor above the first hunk stands at no position"
         );
         assert_eq!(
@@ -4628,7 +4642,7 @@ mod tests {
             [
                 Some(" diff vs main base0 · file 1 approved / 4 unapproved ".to_string()),
                 Some(
-                    " \u{2387} main \u{2502} \u{271a} 2 staged \u{270e} 3 unstaged · file 2/4 · 1 approved / 4 unapproved · hunk 1/5 "
+                    " \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · 1 approved / 4 unapproved · hunk 1/5 "
                         .to_string()
                 ),
                 Some(" 1 approved / 4 unapproved ".to_string()),

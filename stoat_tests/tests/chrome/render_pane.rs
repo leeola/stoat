@@ -830,20 +830,20 @@ fn the_repo_segment_colors_each_piece() {
                 false
             ),
             (
-                " \u{271a} 1 staged".to_string(),
+                " \u{271a} 1".to_string(),
                 fg(stoat::theme::scope::DIFF_STAGED),
                 None,
                 false
             ),
             (
-                " \u{270e} 2 unstaged".to_string(),
-                fg(stoat::theme::scope::UI_TEXT_MUTED),
+                " \u{270e} 2".to_string(),
+                fg(stoat::theme::scope::DIFF_UNSTAGED),
                 None,
                 false
             ),
             (
-                " ? 3 untracked".to_string(),
-                fg(stoat::theme::scope::UI_TEXT_DIM),
+                " ? 3".to_string(),
+                fg(stoat::theme::scope::DIFF_UNSTAGED),
                 None,
                 false
             ),
@@ -1302,7 +1302,7 @@ fn statusline_shows_staged_and_unstaged_counts() {
     assert!(
         rendered
             .replace('─', " ")
-            .contains("\u{271a} 1 staged \u{270e} 1 unstaged · \u{270e}1 \u{271a}1"),
+            .contains("\u{271a} 1 \u{270e} 1 · \u{270e}1 \u{271a}1"),
         "statusline reports the repo's files and the focused file's hunks:\n{rendered}"
     );
 }
@@ -1360,7 +1360,7 @@ fn statusline_names_the_branch_and_a_clean_tree() {
         [
             "NOR repo f.txt \u{2387} main \u{2502} \u{2713} clean 1:1",
             "NOR repo f.txt \u{2387} main REB \u{2502} \u{2713} clean 1:1",
-            "NOR repo f.txt \u{2387} a100000 \u{2502} ? 1 untracked 1:1",
+            "NOR repo f.txt \u{2387} a100000 \u{2502} ? 1 1:1",
             "NOR repo f.txt \u{2387} main \u{2191}2 \u{2193}1 \u{2502} \u{2713} clean 1:1",
             "NOR repo f.txt \u{2387} main MERGE feature \u{2502} \u{2713} clean 1:1",
             "NOR repo f.txt \u{2387} main MERGE f00dfee \u{2502} \u{2713} clean 1:1",
@@ -1403,17 +1403,63 @@ fn statusline_words_a_review_s_counts_as_approvals() {
     );
 }
 
+/// The git segment sits between the diagnostic counts and the cursor
+/// position, so the error count leads it and the position follows it.
+#[test]
+fn the_git_segment_sits_between_the_diagnostics_and_the_position() {
+    assert_eq!(
+        error_bar_row(100, None),
+        "NOR repo f.txt \u{25cf} 1 \u{270e} 1 · \u{270e}1 \u{271a}1 1:1",
+    );
+}
+
+/// The git segment takes its place only where the room left of it holds the
+/// whole message and the diagnostic counts it sits right of. At 44 cells the
+/// room holds `saved` alone, so the segment gives way and both stay whole.
+#[test]
+fn the_git_segment_leaves_room_for_the_message_and_the_diagnostics() {
+    assert_eq!(
+        error_bar_row(44, Some("saved")),
+        "NOR repo f.txt saved \u{25cf} 1 1:1",
+    );
+}
+
+/// The status row, whitespace collapsed, of a `width`-cell window on a file
+/// with one staged and one unstaged hunk against the index, one error, and
+/// `message` up.
+fn error_bar_row(width: u16, message: Option<&str>) -> String {
+    let mut h = stoat::test_harness::TestHarness::with_size(width, 12);
+    h.stage_index_scenario(
+        "/repo",
+        &[("f.txt", "a\nb\nc\nd\n", "a\nB\nc\nd\n", "a\nB\nc\nD\n")],
+    );
+    h.stoat.set_diff_warm_auto(true);
+    let path = PathBuf::from("/repo/f.txt");
+    h.open_file(&path);
+    h.stoat
+        .active_workspace_mut()
+        .set_worktree_base(WorktreeBase::Index);
+    h.settle_diff_jobs();
+    h.seed_diagnostics(path, vec![diag(DiagnosticSeverity::ERROR)]);
+    if let Some(message) = message {
+        h.stoat.set_status(message);
+    }
+
+    let row = bar_row(&h.render_composited()).replace('─', " ");
+    row.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A status message reports what the reader just did and leaves after a
 /// few seconds, while the staged summary stays. So the summary gives way
 /// while a message it leaves no room for is up. The two follow reports
 /// differ only in their last word, which a cut to the leftover room drops.
 ///
-/// The row is 55 cells wide, so the room left of the summary holds
+/// The row is 46 cells wide, so the room left of the summary holds
 /// `saved` and not `follow changes off`.
 #[test]
 fn the_staged_summary_gives_way_to_a_message_it_leaves_no_room_for() {
     for stoatty in [true, false] {
-        let mut h = stoat::test_harness::TestHarness::with_size(55, 12);
+        let mut h = stoat::test_harness::TestHarness::with_size(46, 12);
         h.stoat.stoatty = stoatty;
         h.stage_index_scenario(
             "/repo",
@@ -1434,7 +1480,7 @@ fn the_staged_summary_gives_way_to_a_message_it_leaves_no_room_for() {
         assert_eq!(
             [bar("saved"), bar("follow changes off")],
             [
-                "NOR repo f.txt saved \u{270e} 1 unstaged · \u{270e}1 \u{271a}1 1:1",
+                "NOR repo f.txt saved \u{270e} 1 · \u{270e}1 \u{271a}1 1:1",
                 "NOR repo f.txt follow changes off 1:1",
             ],
             "stoatty {stoatty}",
