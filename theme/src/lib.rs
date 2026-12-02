@@ -1278,6 +1278,12 @@ pub mod scope {
     pub const VCS_COMMIT_SHA: &str = "vcs.commit.sha";
     pub const VCS_COMMIT_SUMMARY: &str = "vcs.commit.summary";
     pub const VCS_COMMIT_METADATA: &str = "vcs.commit.metadata";
+    /// The conventional prefix of a commit subject, such as
+    /// `feat(stoat_kit):`.
+    ///
+    /// A theme that leaves it unset draws the prefix in
+    /// [`VCS_COMMIT_SUMMARY`].
+    pub const VCS_COMMIT_PREFIX: &str = "vcs.commit.prefix";
     /// The chip that names a commit's first parent in the commits view's
     /// detail header.
     pub const VCS_COMMIT_PARENT: &str = "vcs.commit.parent";
@@ -2079,6 +2085,22 @@ mod tests {
                 dark.try_get(scope::UI_COMMIT_TRAY_BRANCH),
             ),
             (Some(rgb(0x141619)), Some(rgb(0x6cc7d6)), None, None),
+        );
+    }
+
+    /// The ermine theme draws a commit subject's conventional prefix in its
+    /// special color, and default_dark leaves the scope unset.
+    #[test]
+    fn the_ermine_theme_colors_a_commit_prefix() {
+        let [ermine, dark] = shipped_themes();
+        assert_eq!(
+            (
+                ermine
+                    .try_get(scope::VCS_COMMIT_PREFIX)
+                    .and_then(|style| style.fg),
+                dark.try_get(scope::VCS_COMMIT_PREFIX),
+            ),
+            (Some(rgb(0xc59af0)), None),
         );
     }
 

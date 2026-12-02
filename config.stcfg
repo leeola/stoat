@@ -492,6 +492,7 @@ theme ermine_night inherits default_dark {
     vcs.lane.6.fg = danger;
 
     vcs.ref.head.fg = chrome;
+    vcs.commit.prefix.fg        = special;
     vcs.commit.parent.bg        = tint_accent;
     vcs.commit.parent.merged.bg = tint_special;
     vcs.commit.row.added.bg     = tint_ours;

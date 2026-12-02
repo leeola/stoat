@@ -3,7 +3,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{ops::Range, time::Duration};
 use stoat::{
     apc_emit::editor_pool_panes,
-    commit_context::{ContextFile, TraySelection},
+    commit_context::{self, ContextFile, TraySelection},
     commit_picker::{age_label, now_epoch},
     editor_state::EditorState,
     pane::View,
@@ -40,6 +40,19 @@ const DELETED: [u8; 3] = [0xf2, 0x77, 0x7f];
 
 /// Ermine's list selection, `#243552`.
 const SELECTED: [u8; 3] = [0x24, 0x35, 0x52];
+
+/// Ermine's commit sha, its warning color `#e8bd6a`.
+const SHA: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
+/// Ermine's commit prefix, its special color `#c59af0`.
+const PREFIX: [u8; 3] = [0xc5, 0x9a, 0xf0];
+
+/// Ermine's dim text, `#a3a9b5`.
+const DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
+
+/// The live tray's right column's left edge, s16(1 + 1024 / 2) = 912
+/// sixteenths from the body's left.
+const RIGHT_COLUMN: i16 = 912;
 
 /// How far a left-out row blends toward the tray's surface, the board's
 /// `opacity: 0.55`.
@@ -208,13 +221,41 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 /// counted from its first row. The column ends a cell short of the body's
 /// middle.
 fn left_column(buf: &Buffer, area: Rect, editor: &EditorState, rows: Range<u16>) -> Vec<String> {
-    let top = area.bottom() - editor.foot_rows;
+    let cells = area.x..area.x + area.width / 2 - 1;
+    tray_cells(buf, cells, area.bottom() - editor.foot_rows, rows)
+}
+
+/// The text of the tray's right column, which starts at the body's middle,
+/// as [`left_column`] reads the left one.
+fn right_column(buf: &Buffer, area: Rect, editor: &EditorState, rows: Range<u16>) -> Vec<String> {
+    let cells = area.x + area.width / 2..area.right();
+    tray_cells(buf, cells, area.bottom() - editor.foot_rows, rows)
+}
+
+/// The text of the cells `cells` in `buf` on the rows `rows` counted from
+/// row `top`.
+fn tray_cells(buf: &Buffer, cells: Range<u16>, top: u16, rows: Range<u16>) -> Vec<String> {
     rows.map(|row| {
-        (area.x..area.x + area.width / 2 - 1)
+        cells
+            .clone()
             .map(|x| buf[(x, top + row)].symbol())
             .collect()
     })
     .collect()
+}
+
+/// The age the tray gives the fixture's commit seeded `seq`th from 0, which
+/// the fake dates `seq` seconds after 1_700_000_000.
+fn commit_age(h: &TestHarness, seq: i64) -> String {
+    age_label(now_epoch(&h.stoat.executor), 1_700_000_000 + seq)
+}
+
+/// Read the open draft's context again after a change to the fake
+/// repository, and paint.
+fn reread(h: &mut TestHarness) -> Buffer {
+    commit_context::reload(&mut h.stoat);
+    h.settle();
+    h.stoat.render()
 }
 
 /// A row `width` cells wide with `left` and `right` at its two ends.
@@ -656,9 +697,9 @@ fn a_tray_with_nothing_left_out_draws_one_section() {
     );
 }
 
-/// Each head draws its title bold 10 px inside the island and ends its meta
-/// 10 px inside the column, the Staged head 2 px under row 33's top and the
-/// left-out head 12 px under row 35's.
+/// Each head of the left column draws its title bold 10 px inside the island
+/// and ends its meta 10 px inside the column, the Staged head 2 px under row
+/// 33's top and the left-out head 12 px under row 35's.
 #[test]
 fn the_live_heads_end_their_meta_ten_px_inside_the_column() {
     let mut h = tray_harness(true);
@@ -668,6 +709,7 @@ fn the_live_heads_end_their_meta_ten_px_inside_the_column() {
     let heads: Vec<_> = [33, 35]
         .into_iter()
         .flat_map(|row| runs_on(&h, row))
+        .filter(|(_, run)| run.col - left < RIGHT_COLUMN)
         .map(|(nudge, run)| (nudge, run.text, run.color, run.bold, run.col - left))
         .collect();
 
@@ -709,6 +751,7 @@ fn the_live_file_row_draws_its_tag_on_a_sixteen_px_box() {
         .collect();
     let runs: Vec<_> = runs_on(&h, 34)
         .into_iter()
+        .filter(|(_, run)| run.col - left < RIGHT_COLUMN)
         .map(|(nudge, run)| (nudge, run.text, run.color, run.bold, run.col - left))
         .collect();
     let run = |text: &str, color, bold, col| ([0, 3], text.to_string(), color, bold, col);
@@ -860,7 +903,8 @@ fn a_scrolled_tray_keeps_the_head_of_a_section_scrolled_out() {
 ///
 /// That room is 6 cells in cells. The plate look's window margin leaves the
 /// body 44 cells wide, so the px column ends at 197 and its minus column at
-/// s16(187) = 332, which leaves the path 76 sixteenths, 4 chars.
+/// s16(187) = 332, which leaves the path 76 sixteenths, 4 chars. The right
+/// column starts at s16(198) = 352.
 #[test]
 fn a_narrow_tray_drops_its_heads_meta_and_cuts_its_paths() {
     let cells = {
@@ -880,6 +924,7 @@ fn a_narrow_tray_drops_its_heads_meta_and_cuts_its_paths() {
         [33, 34, 35]
             .into_iter()
             .flat_map(|row| runs_on(&h, row))
+            .filter(|(_, run)| run.col - left < 352)
             .map(|(_, run)| (run.text, run.col - left))
             .collect::<Vec<_>>()
     };
@@ -945,4 +990,205 @@ fn an_unfocused_message_fades_its_file_rows_with_the_pane() {
             vec![faded(&h, [0x7f, 0xb0, 0xff]), faded(&h, [0xe8, 0xbd, 0x6a])],
         ),
     );
+}
+
+/// In cells the right column heads the branch's commits since `main`, newest
+/// first. Each row holds its sha, its subject, and its age ending one cell
+/// inside the column, and takes the colors the px rows take.
+#[test]
+fn the_cell_tray_lists_the_recent_commits_since_main() {
+    let mut h = tray_harness(false);
+    let buf = h.stoat.render();
+    let (area, editor) = message(&h);
+    let width = usize::from(area.width - area.width / 2);
+    let age = |seq| format!("{} ", commit_age(&h, seq));
+    let (x0, top) = (area.x + area.width / 2, area.bottom() - editor.foot_rows);
+    let fg = |x: u16, row: u16| buf[(x0 + x, top + row)].fg;
+    let age_x = width as u16 - 1 - commit_age(&h, 2).chars().count() as u16;
+    let colors = [
+        fg(42, 1),
+        fg(1, 2),
+        fg(4, 2),
+        fg(age_x, 2),
+        fg(4, 3),
+        fg(15, 3),
+    ];
+
+    assert_eq!(
+        (right_column(&buf, area, editor, 1..4), colors),
+        (
+            vec![
+                spread(" Recent on ermine", "since main \u{b7} 2 ", width),
+                spread(" c3 settle ends early", &age(2), width),
+                spread(" c2 feat(kit): lex", &age(1), width),
+            ],
+            [MUTED, SHA, TEXT, MUTED, PREFIX, DIM].map(rgb),
+        ),
+    );
+}
+
+/// The first commit row stands at 615 px, row 34 plus 3 px, beside the first
+/// file row, with its head 2 px under row 33's top. A sha stands 10 px inside
+/// the right column at s16(523) = 930 and its subject 14 sixteenths after
+/// it, and every age ends 10 px inside the island at 1804. The newest
+/// subject draws in the summary's color, an older subject's rest dim, and a
+/// prefix in the prefix's color.
+#[test]
+fn the_live_commit_rows_color_the_sha_the_prefix_and_the_first_subject() {
+    let mut h = tray_harness(true);
+    h.stoat.render();
+    let (area, _) = message(&h);
+    let left = (area.x * 16) as i16;
+    let runs: Vec<_> = [33, 34, 35]
+        .into_iter()
+        .flat_map(|row| runs_on(&h, row))
+        .filter(|(_, run)| run.col - left >= RIGHT_COLUMN)
+        .map(|(nudge, run)| (nudge, run.text, run.color, run.bold, run.col - left))
+        .collect();
+    let run = |nudge, text: &str, color, col| (nudge, text.to_string(), color, false, col);
+    let age = |seq| {
+        let age = commit_age(&h, seq);
+        let col = 1804 - 16 * age.chars().count() as i16;
+        run([0, 3], &age, MUTED, col)
+    };
+
+    assert_eq!(
+        runs,
+        [
+            ([0, 2], "Recent on ermine".to_string(), TEXT, true, 930),
+            run([0, 2], "since main \u{b7} 2", MUTED, 1580),
+            run([0, 3], "c3", SHA, 930),
+            run([0, 3], "settle ends early", TEXT, 976),
+            age(2),
+            run([0, 3], "c2", SHA, 930),
+            run([0, 3], "feat(kit):", PREFIX, 976),
+            run([0, 3], "lex", DIM, 1152),
+            age(1),
+        ],
+    );
+}
+
+/// A subject too long for its row cuts to the chars that end the gap short of
+/// its age, its last kept char an ellipsis, in px and in cells alike.
+///
+/// In px the subject starts at 976 and the age ends at 1804, so an age of
+/// `n` chars leaves the subject 814 - 16 * n sixteenths, 50 - n chars. In
+/// cells the 57 cell column leaves it 51 - n.
+#[test]
+fn a_long_subject_is_cut_before_its_age() {
+    let long = "x".repeat(200);
+    let cut = |chars: usize| format!("{}\u{2026}", "x".repeat(chars - 1));
+    let cells = {
+        let mut h = tray_harness(false);
+        h.fake_git().add_repo("/repo").set_message("c3", &long);
+        let buf = reread(&mut h);
+        let (area, editor) = message(&h);
+        let width = usize::from(area.width - area.width / 2);
+        let age = commit_age(&h, 2);
+        let row = right_column(&buf, area, editor, 2..3);
+        let subject = format!(" c3 {}", cut(51 - age.chars().count()));
+        (row, vec![spread(&subject, &format!("{age} "), width)])
+    };
+    let runs = {
+        let mut h = tray_harness(true);
+        h.fake_git().add_repo("/repo").set_message("c3", &long);
+        reread(&mut h);
+        let (area, _) = message(&h);
+        let left = (area.x * 16) as i16;
+        let age = commit_age(&h, 2);
+        let n = age.chars().count();
+        let runs: Vec<_> = runs_on(&h, 34)
+            .into_iter()
+            .filter(|(_, run)| run.col - left >= RIGHT_COLUMN)
+            .map(|(_, run)| (run.text, run.col - left))
+            .collect();
+        let expected = vec![
+            ("c3".to_string(), 930),
+            (cut(50 - n), 976),
+            (age, 1804 - 16 * n as i16),
+        ];
+        (runs, expected)
+    };
+
+    assert_eq!((cells.0, runs.0), (cells.1, runs.1));
+}
+
+/// A draft on `main` heads HEAD's latest commits and counts none since
+/// `main`.
+#[test]
+fn a_draft_on_main_lists_head_s_commits_with_no_since_main() {
+    let mut h = tray_harness(false);
+    h.fake_git()
+        .add_repo("/repo")
+        .branch("main", "c3")
+        .set_head_branch("main");
+    let buf = reread(&mut h);
+    let (area, editor) = message(&h);
+    let width = usize::from(area.width - area.width / 2);
+    let age = |seq| format!("{} ", commit_age(&h, seq));
+
+    assert_eq!(
+        right_column(&buf, area, editor, 1..5),
+        [
+            spread(" Recent on main", "", width),
+            spread(" c3 settle ends early", &age(2), width),
+            spread(" c2 feat(kit): lex", &age(1), width),
+            spread(" c1 one", &age(0), width),
+        ],
+    );
+}
+
+/// Eight commits past `main` draw the tray's six commit rows at most, in cells
+/// and in px alike. In cells the tray keeps the 2 + 7 rows its layout answers
+/// for them, the key line's row under the sixth commit blank in the right
+/// column.
+#[test]
+fn the_tray_draws_at_most_six_commits() {
+    let cells = {
+        let mut h = tray_harness(false);
+        let buf = seed_eight_past_main(&mut h);
+        let (area, editor) = message(&h);
+        let width = usize::from(area.width - area.width / 2);
+        let mut rows = vec![spread(" Recent on ermine", "since main \u{b7} 8 ", width)];
+        rows.extend((4..10).rev().map(|n: i64| {
+            let age = format!("{} ", commit_age(&h, n - 1));
+            spread(&format!(" c{n} change {n}"), &age, width)
+        }));
+        rows.push(" ".repeat(width));
+        let read = (editor.foot_rows, right_column(&buf, area, editor, 1..9));
+        (read, (9, rows))
+    };
+    let shas = {
+        let mut h = tray_harness(true);
+        seed_eight_past_main(&mut h);
+        let (area, _) = message(&h);
+        let left = (area.x * 16) as i16;
+        float_commands(&h)
+            .into_iter()
+            .filter_map(|(_, cmd)| match cmd {
+                Command::TextRun(run) if run.color == SHA && run.col - left >= RIGHT_COLUMN => {
+                    Some(run.text)
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let six = ["c9", "c8", "c7", "c6", "c5", "c4"].map(str::to_string);
+
+    assert_eq!((cells.0, shas), (cells.1, six.to_vec()));
+}
+
+/// Seed the six commits `c4` to `c9` on `c3`, eight in all past `main`, move
+/// `ermine` to the last, and read the draft's context again.
+fn seed_eight_past_main(h: &mut TestHarness) -> Buffer {
+    {
+        let tree = [("src/a.rs", "3\n"), ("src/mod.rs", "m\n")];
+        let mut repo = h.fake_git().add_repo("/repo");
+        for n in 4..10 {
+            let (sha, parent) = (format!("c{n}"), format!("c{}", n - 1));
+            repo.commit_with_parent_message(&sha, &parent, &format!("change {n}"), &tree);
+        }
+        repo.branch("ermine", "c9").set_head_branch("ermine");
+    }
+    reread(h)
 }

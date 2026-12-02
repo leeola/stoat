@@ -271,6 +271,15 @@ struct Inks<'a> {
     /// The selected file row's box, or `None` for a theme whose list
     /// selection has no RGB background.
     selected: Option<[u8; 3]>,
+    sha: [u8; 3],
+    /// A commit subject's conventional prefix, which takes the summary's
+    /// color under a theme that leaves the prefix's scope unset.
+    prefix: [u8; 3],
+    /// The rest of the newest commit's subject.
+    summary: [u8; 3],
+    /// The rest of every older commit's subject.
+    dim: [u8; 3],
+    age: [u8; 3],
 }
 
 /// The colors of one file row of the tray.
@@ -315,6 +324,15 @@ impl<'a> Inks<'a> {
             added: ink(scope::DIFF_ADDED),
             deleted: ink(scope::DIFF_DELETED),
             selected: style_rgb(theme.list_selected(scope::UI_SELECTION).bg).map(pane),
+            sha: ink(scope::VCS_COMMIT_SHA),
+            prefix: pane(
+                fg(scope::VCS_COMMIT_PREFIX)
+                    .or_else(|| fg(scope::VCS_COMMIT_SUMMARY))
+                    .unwrap_or(text),
+            ),
+            summary: ink(scope::VCS_COMMIT_SUMMARY),
+            dim: ink(scope::UI_TEXT_DIM),
+            age: ink(scope::VCS_COMMIT_METADATA),
         })
     }
 
@@ -386,8 +404,8 @@ impl<'a> Section<'a> {
     }
 }
 
-/// The left column of the pixel tray, the edges it draws between and the
-/// line it last placed on `area`.
+/// A column of the pixel tray, the edges it draws between and the line it
+/// last placed on `area`.
 struct PixelColumn<'a> {
     m: RowMetrics,
     area: Rect,
@@ -405,30 +423,77 @@ impl PixelColumn<'_> {
         u16::try_from(sixteenths(&self.m, x)).unwrap_or(0)
     }
 
-    /// Draw `section`'s head under its pad at `y` px: its title bold from the
-    /// row's pad, and its meta ending at the row's other pad where it clears
-    /// the title by the gap.
-    fn head(&mut self, section: &Section<'_>, y: u32, buf: &mut Buffer, scene: &mut ApcScene) {
+    /// Draw a head of `title` and `meta` under its pad at `y` px.
+    ///
+    /// The title draws bold from the row's pad. The meta ends at the row's
+    /// other pad, and draws only where it clears the title by the gap.
+    fn head<S: AsRef<str>>(
+        &mut self,
+        title: &str,
+        meta: &[(S, Style)],
+        y: u32,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
         let m = self.m;
         let pad = i64::from(m.px(PAD_PX));
         let scale = self.inks.theme.type_scale(TypeRole::Caption);
         let middle = m.px(HEAD_PX).saturating_sub(u32::from(m.cell[1])) / 2;
         let line = self.placer.line(&m, self.area, y + middle, scene);
 
-        let title = [(
-            section.title,
-            in_color(self.inks.text).add_modifier(Modifier::BOLD),
-        )];
+        let title = [(title, in_color(self.inks.text).add_modifier(Modifier::BOLD))];
         let start = self.col(self.left + pad);
         let text = self.inks.text;
         let end = pixel_rows::emit_spans(&title, start, scale, line, text, buf, scene);
 
-        let meta = meta_spans(section, self.inks);
-        let width = text_run::advance_sixteenths(span_chars(&meta), scale);
+        let width = text_run::advance_sixteenths(span_chars(meta), scale);
         let start = self.col(self.right - pad).saturating_sub(width);
         if start >= end.saturating_add(m.cols(GAP_PX)) {
-            pixel_rows::emit_spans(&meta, start, scale, line, text, buf, scene);
+            pixel_rows::emit_spans(meta, start, scale, line, text, buf, scene);
         }
+    }
+
+    /// Draw `commit`'s row with its top at `y` px, the newest commit's under
+    /// `first`.
+    ///
+    /// The sha stands at the row's pad and the subject the gap after it. The
+    /// age ends at the row's other pad, and the subject cuts to end the gap
+    /// short of it.
+    fn commit_row(
+        &mut self,
+        commit: &TrayCommit,
+        first: bool,
+        y: u32,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        let m = self.m;
+        let pad = i64::from(m.px(PAD_PX));
+        let theme = self.inks.theme;
+        let (ui, caption) = (
+            theme.type_scale(TypeRole::Ui),
+            theme.type_scale(TypeRole::Caption),
+        );
+        let line = self.placer.line(&m, self.area, y, scene);
+
+        let sha = [(commit.sha.as_str(), in_color(self.inks.sha))];
+        let start = self.col(self.left + pad);
+        let sha_end = pixel_rows::emit_spans(&sha, start, ui, line, self.inks.sha, buf, scene);
+
+        let gap = m.cols(GAP_PX);
+        let age_width = text_run::advance_sixteenths(commit.age.chars().count(), caption);
+        let age_col = self.col(self.right - pad).saturating_sub(age_width);
+        let subject_col = sha_end + gap;
+        let room = age_col.saturating_sub(gap).saturating_sub(subject_col);
+        let subject = cut_spans(
+            &subject_spans(commit, first, self.inks),
+            pixel_rows::chars_within(room, ui),
+        );
+        let text = self.inks.text;
+        pixel_rows::emit_spans(&subject, subject_col, ui, line, text, buf, scene);
+
+        let age = [(commit.age.as_str(), in_color(self.inks.age))];
+        pixel_rows::emit_spans(&age, age_col, caption, line, self.inks.age, buf, scene);
     }
 
     /// Draw `file`'s row with its top at `y` px, selected under `selected` and
@@ -669,7 +734,7 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
 ///
 /// In px the tray writes no cell. Its surface is one bar from its top rule to
 /// the island's foot, rounded at its bottom corners by `radius`, with its
-/// rules, its branch row, and its left column over it, each faded toward the
+/// rules, its branch row, and its two columns over it, each faded toward the
 /// editor surface by `dim` as the pane's cells fade. In cells the tray's rows
 /// blank to its surface and each board row takes one cell row, which the
 /// pane's own fade then covers.
@@ -692,6 +757,7 @@ pub(crate) fn render_tray(
             let scale = theme.type_scale(TypeRole::Ui);
             pixel_tray(model, pixels, area, &inks, (radius, scale), buf, scene);
             pixel_files(model, &layout.files, pixels, area, &inks, buf, scene);
+            pixel_commits(model, layout.commits, pixels, area, &inks, buf, scene);
         },
         // The pane fades its cells after the tray paints them, so the cells
         // take the theme's colors and fade once with the rest.
@@ -852,7 +918,7 @@ fn pixel_files(
     let mut y = columns_top(model, &p);
     for section in sections(model) {
         y += m.px(SECTION_PAD_PX);
-        column.head(&section, y, buf, scene);
+        column.head(section.title, &meta_spans(&section, inks), y, buf, scene);
         y += m.px(HEAD_PX);
         for (index, file) in section.rows(files) {
             let selected = model.focused && index == model.selected;
@@ -860,6 +926,39 @@ fn pixel_files(
             y += u32::from(m.cell[1]);
         }
         y += m.px(SECTION_PAD_PX);
+    }
+    column.placer.end(scene);
+}
+
+/// Draw the right column of the tray of `model` in px at `p` over `area`, a
+/// head over the first `commits` of the branch's recent commits.
+fn pixel_commits(
+    model: &TrayModel,
+    commits: usize,
+    p: TrayPixels,
+    area: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let m = p.metrics;
+    let left = i64::from(p.left);
+    let mut column = PixelColumn {
+        m,
+        area,
+        inks,
+        left: left + i64::from(p.width) / 2,
+        right: left + i64::from(p.width),
+        placer: Placer::default(),
+    };
+
+    let mut y = columns_top(model, &p) + m.px(SECTION_PAD_PX);
+    let meta = [(model.recent_meta.as_str(), in_color(inks.muted))];
+    column.head(&model.recent_title, &meta, y, buf, scene);
+    y += m.px(HEAD_PX);
+    for (index, commit) in model.recent.iter().take(commits).enumerate() {
+        column.commit_row(commit, index == 0, y, buf, scene);
+        y += u32::from(m.cell[1]);
     }
     column.placer.end(scene);
 }
@@ -890,6 +989,12 @@ fn cell_tray(
         ..area
     };
     cell_files(model, &layout.files, column, inks, buf, scene);
+    let column = Rect {
+        x: area.x + area.width / 2,
+        width: area.width - area.width / 2,
+        ..column
+    };
+    cell_commits(model, layout.commits, column, inks, buf);
     let Some(branch) = &model.branch else {
         return;
     };
@@ -936,7 +1041,7 @@ fn cell_files(
 ) {
     let mut row = column;
     for section in sections(model) {
-        cell_head(&section, row, inks, buf);
+        cell_head(section.title, &meta_spans(&section, inks), row, inks, buf);
         row.y += 1;
         for (index, file) in section.rows(files) {
             let selected = model.focused && index == model.selected;
@@ -946,22 +1051,44 @@ fn cell_files(
     }
 }
 
-/// Draw `section`'s head on `row` in cells: its title bold after one pad cell,
-/// and its meta ending one cell inside the row where a blank parts it from the
-/// title.
-fn cell_head(section: &Section<'_>, row: Rect, inks: &Inks<'_>, buf: &mut Buffer) {
+/// Draw the right column of the tray of `model` in cells, from the row of
+/// `column` and as wide as it, a head over the first `commits` of the
+/// branch's recent commits.
+fn cell_commits(
+    model: &TrayModel,
+    commits: usize,
+    column: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+) {
+    let meta = [(model.recent_meta.as_str(), in_color(inks.muted))];
+    cell_head(&model.recent_title, &meta, column, inks, buf);
+    let mut row = column;
+    for (index, commit) in model.recent.iter().take(commits).enumerate() {
+        row.y += 1;
+        cell_commit_row(commit, index == 0, row, inks, buf);
+    }
+}
+
+/// Draw a head of `title` and `meta` on `row` in cells.
+///
+/// The title draws bold after one pad cell. The meta ends one cell inside the
+/// row, and draws only where a blank parts it from the title.
+fn cell_head<S: AsRef<str>>(
+    title: &str,
+    meta: &[(S, Style)],
+    row: Rect,
+    inks: &Inks<'_>,
+    buf: &mut Buffer,
+) {
     let surface = Style::default().bg(rgb_color(inks.surface));
-    let title = [(
-        section.title,
-        in_color(inks.text).add_modifier(Modifier::BOLD),
-    )];
+    let title = [(title, in_color(inks.text).add_modifier(Modifier::BOLD))];
     let end = write_spans(&title, row.x + 1, row, surface, buf);
 
-    let meta = meta_spans(section, inks);
-    let width = u16::try_from(span_chars(&meta)).unwrap_or(u16::MAX);
+    let width = u16::try_from(span_chars(meta)).unwrap_or(u16::MAX);
     let start = row.right().saturating_sub(1).saturating_sub(width);
     if start > end {
-        write_spans(&meta, start, row, surface, buf);
+        write_spans(meta, start, row, surface, buf);
     }
 }
 
@@ -1010,6 +1137,27 @@ fn cell_file_row(
         let at = (column + COUNT_CHARS).saturating_sub(cell_count(count));
         write_spans(&[(count, in_color(rgb))], at, row, base, buf);
     }
+}
+
+/// Draw `commit`'s row on `row` in cells, the newest commit's under `first`.
+///
+/// One pad cell leads the sha, and one blank parts the sha from the subject.
+/// The age ends one cell inside the row, and the subject cuts to end a blank
+/// short of it.
+fn cell_commit_row(commit: &TrayCommit, first: bool, row: Rect, inks: &Inks<'_>, buf: &mut Buffer) {
+    let surface = Style::default().bg(rgb_color(inks.surface));
+    let sha = [(commit.sha.as_str(), in_color(inks.sha))];
+    let subject_x = write_spans(&sha, row.x + 1, row, surface, buf) + 1;
+
+    let age_x = row
+        .right()
+        .saturating_sub(1)
+        .saturating_sub(cell_count(&commit.age));
+    let fit = usize::from(age_x.saturating_sub(1).saturating_sub(subject_x));
+    let subject = cut_spans(&subject_spans(commit, first, inks), fit);
+    write_spans(&subject, subject_x, row, surface, buf);
+    let age = [(commit.age.as_str(), in_color(inks.age))];
+    write_spans(&age, age_x, row, surface, buf);
 }
 
 /// Write `spans` in cells from column `x` of `row`, each span's style over
@@ -1093,6 +1241,50 @@ fn meta_spans(section: &Section<'_>, inks: &Inks<'_>) -> Vec<(String, Style)> {
         spans.push((count.to_string(), in_color(rgb)));
     }
     spans
+}
+
+/// The spans of `commit`'s subject, its prefix and then the rest one space on.
+///
+/// The newest commit's rest under `first` draws in the summary's color and
+/// every older commit's in the dim color, while each prefix keeps the
+/// prefix's color. A subject with no prefix is the rest alone.
+fn subject_spans(commit: &TrayCommit, first: bool, inks: &Inks<'_>) -> Vec<(String, Style)> {
+    let rest = in_color(match first {
+        true => inks.summary,
+        false => inks.dim,
+    });
+    let mut spans = Vec::new();
+    if !commit.prefix.is_empty() {
+        spans.push((commit.prefix.clone(), in_color(inks.prefix)));
+        spans.push((" ".to_string(), rest));
+    }
+    spans.push((commit.subject.clone(), rest));
+    spans
+}
+
+/// `spans` cut to `fit` chars in all, the last kept char replaced by U+2026
+/// where any char is cut.
+fn cut_spans(spans: &[(String, Style)], fit: usize) -> Vec<(String, Style)> {
+    if span_chars(spans) <= fit {
+        return spans.to_vec();
+    }
+    let mut kept = Vec::new();
+    let mut left = fit.saturating_sub(1);
+    for (text, style) in spans {
+        if left == 0 {
+            break;
+        }
+        let part: String = text.chars().take(left).collect();
+        left -= part.chars().count();
+        kept.push((part, *style));
+    }
+    if fit > 0 {
+        match kept.last_mut() {
+            Some((text, _)) => text.push('\u{2026}'),
+            None => kept.push(("\u{2026}".to_string(), spans[0].1)),
+        }
+    }
+    kept
 }
 
 /// A path's directory, stem, and suffix cut to `fit` chars, keeping as much of
@@ -1241,11 +1433,14 @@ fn count(sign: char, lines: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clip_path, count, files_label, model_of, tray_file, tray_layout, TrayBranch, TrayCommit,
-        TrayFile, TrayLayout, TrayLook, TrayModel, TrayPixels, TrayUpstream,
+        clip_path, count, cut_spans, files_label, model_of, tray_file, tray_layout, TrayBranch,
+        TrayCommit, TrayFile, TrayLayout, TrayLook, TrayModel, TrayPixels, TrayUpstream,
     };
     use crate::render::pixel_rows::RowMetrics;
-    use ratatui::layout::Rect;
+    use ratatui::{
+        layout::Rect,
+        style::{Color, Style},
+    };
     use std::iter;
     use stoat_state::{
         buffer::BufferId,
@@ -1768,6 +1963,35 @@ mod tests {
                 parts("\u{2026}ender/", "diff_view", ".rs"),
                 parts("", "diff_view", ".rs"),
                 parts("", "diff_v", ""),
+            ],
+        );
+    }
+
+    /// A subject that fits stays whole. One char over, it keeps a char less
+    /// than its room and an ellipsis in the style of the last kept span. A
+    /// room of one holds the ellipsis alone, and a room of none holds nothing.
+    #[test]
+    fn a_subject_cuts_to_its_room_ending_in_an_ellipsis() {
+        let (prefix, rest) = (Style::new().fg(Color::Red), Style::new().fg(Color::Blue));
+        let spans = [
+            ("feat(kit):".to_string(), prefix),
+            (" ".to_string(), rest),
+            ("lex".to_string(), rest),
+        ];
+        let span = |text: &str, style| (text.to_string(), style);
+
+        assert_eq!(
+            [14, 13, 11, 1, 0].map(|fit| cut_spans(&spans, fit)),
+            [
+                spans.to_vec(),
+                vec![
+                    span("feat(kit):", prefix),
+                    span(" ", rest),
+                    span("l\u{2026}", rest),
+                ],
+                vec![span("feat(kit):\u{2026}", prefix)],
+                vec![span("\u{2026}", prefix)],
+                Vec::new(),
             ],
         );
     }
