@@ -4410,6 +4410,7 @@ dependencies = [
  "stoat_host_lsp",
  "stoat_host_terminal",
  "stoat_keymap",
+ "stoat_kit",
  "stoat_language",
  "stoat_log",
  "stoat_review",

@@ -40,6 +40,7 @@ use crate::{
     search_state::LastSearch,
     ssh::RemoteTarget,
     syntax_parse::{parse_buffer_step, ParseJobOutput},
+    table::{TableId, TableState},
     term_session::{TermId, TermSession, ViewLocation},
     walkthrough::run::SlideParts,
     workspace::diff::{
@@ -388,6 +389,12 @@ pub struct Workspace {
     /// changes. That stales every changes view's list of files even where no
     /// diff map moved.
     pub(crate) diff_changes_epoch: u64,
+    /// Every table view of the workspace, each reading one buffer's text as
+    /// rows.
+    ///
+    /// Held here rather than by a pane, as [`Self::diff_changes_views`] holds
+    /// a changes view, so a table keeps its rows while no pane shows it.
+    pub tables: SlotMap<TableId, TableState>,
     /// Active commit-by-commit review walk (if any). Outlives the diff view
     /// it opens, so closing a diff leaves the walk in place and only
     /// `ReviewDone` ends it.
@@ -632,6 +639,7 @@ impl Workspace {
             parked_diff_changes: None,
             diff_changes_released: Vec::new(),
             diff_changes_epoch: 0,
+            tables: SlotMap::with_key(),
             review_walk: None,
             ending_walk: None,
             walk_unchecked: false,

@@ -1,0 +1,760 @@
+//! The state of a table view, which reads its buffer's text as a document,
+//! runs a query over that document, and holds the rows the run sends back.
+//!
+//! The grid reads its buffer rather than its file, so it follows unsaved
+//! edits. Reading a large file and running a query over it take a while, so
+//! both go to the blocking pool, and the rows come back in batches that the
+//! run loop takes in, as the code search streams its matches.
+
+use crate::{
+    app::Stoat,
+    buffer::{BufferId, SharedBuffer},
+    pane::View,
+};
+use slotmap::new_key_type;
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+use stoat_kit::{
+    diag::{Code, Diagnostic, Severity},
+    doc::{
+        csv::{self, CsvOptions},
+        json, Doc, DocError,
+    },
+    plan,
+    run::{self, Event, Summary},
+    shape::{self, Column},
+    source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
+    span::Span,
+    syntax::parser,
+};
+use stoat_scheduler::{Executor, Task};
+use stoat_text::Rope;
+use tokio::sync::{
+    mpsc::{self, error::TryRecvError, UnboundedReceiver, UnboundedSender},
+    Notify,
+};
+
+/// How many rows, from the first, a column's width measures.
+const WIDTH_SAMPLE: usize = 200;
+
+/// The narrowest a column draws, in cells.
+const MIN_WIDTH: u16 = 3;
+
+/// The widest a column draws, in cells.
+const MAX_WIDTH: u16 = 40;
+
+new_key_type! {
+    /// Identifies a table view's [`TableState`] in
+    /// [`Workspace::tables`](crate::workspace::Workspace::tables).
+    pub struct TableId;
+}
+
+/// The text formats a table view reads, which a file's extension names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceFormat {
+    Csv,
+    Tsv,
+    Json,
+    /// One JSON value per line.
+    Ndjson,
+}
+
+impl SourceFormat {
+    /// The format's short name, such as `csv`.
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceFormat::Csv => "csv",
+            SourceFormat::Tsv => "tsv",
+            SourceFormat::Json => "json",
+            SourceFormat::Ndjson => "ndjson",
+        }
+    }
+}
+
+/// What a table's runs have sent, which the grid draws.
+///
+/// The rows of a good run stay while the next run reads, and stay when it
+/// fails, so the grid keeps its rows while a file is mid-edit.
+#[derive(Debug, Default)]
+pub struct TableResult {
+    pub rows: Vec<Row>,
+    /// The columns of [`Self::rows`], from [`shape::columns`].
+    pub columns: Vec<Column>,
+    /// The width of each of [`Self::columns`] in cells, from
+    /// [`column_widths`].
+    pub widths: Vec<u16>,
+    /// What the last run that finished counted.
+    pub summary: Option<Summary>,
+    /// Why the last run could not read its document or run its query.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Whether a run is reading or running.
+    pub running: bool,
+}
+
+/// A table view over one buffer, which reads the buffer's text as a document
+/// and shows a query's rows over it.
+pub struct TableState {
+    /// The buffer whose text the table reads.
+    pub buffer: BufferId,
+    /// The file's name, which a diagnostic about the document names.
+    pub name: String,
+    pub format: SourceFormat,
+    /// The view the table covers in its pane, which closing the table shows
+    /// again.
+    pub covered: Option<View>,
+    /// The keymap mode of the table's keys, `normal` when the table opens.
+    pub mode: String,
+    pub result: TableResult,
+    /// The document of the buffer's text, with the buffer version it was
+    /// read at, so a run over that version reads no text.
+    doc: Option<(u64, Arc<Doc>)>,
+    /// The buffer version of the last run started.
+    ran: Option<u64>,
+    pending: Option<PendingRun>,
+}
+
+impl TableState {
+    /// A table over `buffer` that has run nothing yet, which the next pump
+    /// reads.
+    pub fn new(
+        buffer: BufferId,
+        name: String,
+        format: SourceFormat,
+        covered: Option<View>,
+    ) -> Self {
+        Self {
+            buffer,
+            name,
+            format,
+            covered,
+            mode: "normal".to_string(),
+            result: TableResult::default(),
+            doc: None,
+            ran: None,
+            pending: None,
+        }
+    }
+
+    /// Starts a run when the buffer's version moved since the last one,
+    /// answering whether it started one.
+    fn refresh(
+        &mut self,
+        buffer: &SharedBuffer,
+        executor: &Executor,
+        redraw: &Arc<Notify>,
+    ) -> bool {
+        let (version, rope) = {
+            let buffer = buffer.read().expect("buffer poisoned");
+            if self.ran == Some(buffer.version()) {
+                return false;
+            }
+            (buffer.version(), buffer.rope().clone())
+        };
+        let doc = self
+            .doc
+            .as_ref()
+            .filter(|(read, _)| *read == version)
+            .map(|(_, doc)| Arc::clone(doc));
+
+        let job = Job {
+            rope,
+            name: self.name.clone(),
+            format: self.format,
+            doc,
+            query: String::new(),
+        };
+        self.pending = Some(PendingRun::start(executor, job, redraw));
+        self.ran = Some(version);
+        self.result.running = true;
+        true
+    }
+
+    /// Takes in every message the pending run has sent, answering whether
+    /// there was one.
+    fn drain(&mut self) -> bool {
+        let mut took = false;
+        loop {
+            let Some(pending) = self.pending.as_mut() else {
+                return took;
+            };
+            match pending.rx.try_recv() {
+                Ok(message) => {
+                    took = true;
+                    self.take_in(message);
+                },
+                Err(TryRecvError::Empty) => return took,
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    return took;
+                },
+            }
+        }
+    }
+
+    fn take_in(&mut self, message: TableMsg) {
+        match message {
+            TableMsg::Loaded(doc) => self.doc = self.ran.map(|version| (version, doc)),
+            TableMsg::Refused(diagnostics) => {
+                self.result.diagnostics = diagnostics;
+                self.result.running = false;
+            },
+            TableMsg::Event(Event::Rows(rows)) => {
+                self.clear_once();
+                self.result.rows.extend(rows);
+                self.result.columns = shape::columns(&self.result.rows);
+                self.result.widths = column_widths(&self.result.columns, &self.result.rows);
+            },
+            TableMsg::Event(Event::Done(summary)) => {
+                self.clear_once();
+                self.result.summary = Some(summary);
+                self.result.running = false;
+            },
+            TableMsg::Event(Event::Error(error)) => {
+                self.result.diagnostics = vec![error];
+                self.result.running = false;
+            },
+        }
+    }
+
+    /// Empties what the run before sent, the first time the pending run sends
+    /// rows or ends.
+    fn clear_once(&mut self) {
+        if let Some(pending) = self.pending.as_mut()
+            && !pending.cleared
+        {
+            pending.cleared = true;
+            self.result = TableResult {
+                running: self.result.running,
+                ..TableResult::default()
+            };
+        }
+    }
+}
+
+/// A table's read and run on the blocking pool, and the channel its messages
+/// come back on.
+struct PendingRun {
+    rx: UnboundedReceiver<TableMsg>,
+    cancel: Arc<AtomicBool>,
+    /// Whether the run's first rows or its end has emptied what the run
+    /// before sent.
+    cleared: bool,
+    _task: Task<()>,
+}
+
+impl PendingRun {
+    fn start(executor: &Executor, job: Job, redraw: &Arc<Notify>) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let sink = Sink {
+            tx,
+            cancel: Arc::clone(&cancel),
+            redraw: Arc::clone(redraw),
+        };
+        let task = executor.spawn_blocking(move || job.run(&sink));
+        Self {
+            rx,
+            cancel,
+            cleared: false,
+            _task: task,
+        }
+    }
+}
+
+impl Drop for PendingRun {
+    fn drop(&mut self) {
+        // The job is already with the blocking pool, so dropping the task
+        // takes only the channel its end would come back on. The flag is what
+        // stops the job.
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A message from a table's job on the blocking pool.
+#[derive(Debug)]
+enum TableMsg {
+    /// The buffer's text read as a document, which a later run over the same
+    /// version reuses.
+    Loaded(Arc<Doc>),
+    /// Why the text or the query cannot run.
+    Refused(Vec<Diagnostic>),
+    Event(Event),
+}
+
+/// The text a job reads, or the document already read from it, and the
+/// query the job runs over it.
+struct Job {
+    rope: Rope,
+    name: String,
+    format: SourceFormat,
+    doc: Option<Arc<Doc>>,
+    query: String,
+}
+
+impl Job {
+    /// Reads the document and runs the query over it, sending each message to
+    /// `sink` until the table stops wanting them.
+    fn run(self, sink: &Sink) {
+        if sink.cancelled() {
+            return;
+        }
+        let doc = match self.doc {
+            Some(doc) => doc,
+            None => match read_doc(&self.name, Arc::from(self.rope.to_string()), self.format) {
+                Ok(doc) => {
+                    if !sink.send(TableMsg::Loaded(Arc::clone(&doc))) {
+                        return;
+                    }
+                    doc
+                },
+                Err(error) => {
+                    let message = format!("{}: {error}", self.name);
+                    let refusal = Diagnostic::new(Code::Source, Span::new(0, 0), message);
+                    sink.send(TableMsg::Refused(vec![refusal]));
+                    return;
+                },
+            },
+        };
+
+        let parse = parser::parse(&self.query);
+        if parse
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.severity() == Severity::Error)
+        {
+            sink.send(TableMsg::Refused(parse.diagnostics));
+            return;
+        }
+        let plan = match plan::plan(&parse.node, &OneDoc(doc)) {
+            Ok(plan) => plan,
+            Err(diagnostics) => {
+                sink.send(TableMsg::Refused(diagnostics));
+                return;
+            },
+        };
+
+        for event in run::run(&plan) {
+            if !sink.send(TableMsg::Event(event)) {
+                return;
+            }
+        }
+    }
+}
+
+/// Where a job sends its messages, and how it learns the table stopped
+/// wanting them.
+struct Sink {
+    tx: UnboundedSender<TableMsg>,
+    cancel: Arc<AtomicBool>,
+    redraw: Arc<Notify>,
+}
+
+impl Sink {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Sends `message` and wakes the run loop to take it in, answering
+    /// whether the table still wants more.
+    fn send(&self, message: TableMsg) -> bool {
+        if self.cancelled() || self.tx.send(message).is_err() {
+            return false;
+        }
+        self.redraw.notify_one();
+        true
+    }
+}
+
+/// The catalog of a table's query, where the source a query implies is the
+/// table's document and no name resolves.
+struct OneDoc(Arc<Doc>);
+
+impl Catalog for OneDoc {
+    fn implied(&self) -> Option<Arc<dyn Relation>> {
+        Some(Arc::new(DocRelation(Arc::clone(&self.0))))
+    }
+
+    fn resolve(
+        &self,
+        _: SourceName<'_>,
+        _: &[SourceOption],
+    ) -> Result<Arc<dyn Relation>, SourceError> {
+        Err(SourceError::Unknown)
+    }
+}
+
+/// Starts a run for each table of the active workspace whose buffer changed
+/// since its last run, and takes in what the runs have sent.
+///
+/// A table whose buffer has left the registry stays as it is. Answers
+/// whether a run started or a message came in, so a caller that drives the
+/// pumps to rest stops once nothing moves.
+pub fn pump_tables(stoat: &mut Stoat) -> bool {
+    let Stoat {
+        workspaces,
+        active_workspace,
+        executor,
+        redraw_notify,
+        ..
+    } = stoat;
+    let ws = &mut workspaces[*active_workspace];
+
+    let mut moved = false;
+    for table in ws.tables.values_mut() {
+        let Some(buffer) = ws.buffers.get(table.buffer) else {
+            continue;
+        };
+        moved |= table.refresh(&buffer, executor, redraw_notify);
+        moved |= table.drain();
+    }
+    moved
+}
+
+/// The format of the file at `path`, by its extension, or `None` for a file
+/// a table does not read.
+///
+/// The extension compares without case, after one `.gz` is stripped, so
+/// `sales.csv.gz` reads as CSV. `jsonl` reads as NDJSON.
+pub fn source_format(path: &Path) -> Option<SourceFormat> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let unzipped = Path::new(name.strip_suffix(".gz").unwrap_or(&name));
+    match unzipped.extension()?.to_str()? {
+        "csv" => Some(SourceFormat::Csv),
+        "tsv" => Some(SourceFormat::Tsv),
+        "json" => Some(SourceFormat::Json),
+        "ndjson" | "jsonl" => Some(SourceFormat::Ndjson),
+        _ => None,
+    }
+}
+
+/// Reads `text` as a document of `format`, named `name`.
+pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<Doc>, DocError> {
+    match format {
+        SourceFormat::Csv => csv::parse(name, text, CsvOptions::default()),
+        SourceFormat::Tsv => csv::parse(
+            name,
+            text,
+            CsvOptions {
+                delimiter: b'\t',
+                ..CsvOptions::default()
+            },
+        ),
+        SourceFormat::Json => json::parse(name, text),
+        SourceFormat::Ndjson => json::parse_lines(name, text),
+    }
+}
+
+/// The width of each column in cells, the wider of its name and its widest
+/// cell text among the first 200 rows, kept from 3 to 40.
+pub fn column_widths(columns: &[Column], rows: &[Row]) -> Vec<u16> {
+    columns
+        .iter()
+        .map(|column| {
+            let widest = rows
+                .iter()
+                .take(WIDTH_SAMPLE)
+                .filter_map(|row| shape::cell(row, column))
+                .map(|value| shape::cell_text(&value).chars().count())
+                .max()
+                .unwrap_or(0);
+            let chars = column.name.chars().count().max(widest);
+            u16::try_from(chars)
+                .unwrap_or(u16::MAX)
+                .clamp(MIN_WIDTH, MAX_WIDTH)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        column_widths, read_doc, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState,
+    };
+    use crate::buffer::BufferId;
+    use futures::FutureExt;
+    use std::{
+        iter,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+    use stoat_kit::{
+        diag::{Code, Diagnostic},
+        doc::Doc,
+        run::{Event, Summary},
+        shape,
+        source::{DocRelation, Relation, Row},
+        span::Span,
+    };
+    use stoat_scheduler::{Task, TestScheduler};
+    use stoat_text::Rope;
+    use tokio::sync::{
+        mpsc::{self, UnboundedSender},
+        Notify,
+    };
+
+    const SALES: &str = "order_id,qty\n10241,6\n10242,9\n";
+
+    fn csv(text: &str) -> Arc<Doc> {
+        read_doc("sales.csv", Arc::from(text), SourceFormat::Csv).expect("the CSV reads")
+    }
+
+    fn job(text: &str, format: SourceFormat, query: &str) -> Job {
+        Job {
+            rope: Rope::from(text),
+            name: "sales.csv".to_string(),
+            format,
+            doc: None,
+            query: query.to_string(),
+        }
+    }
+
+    /// Each message `job` sends to a sink whose table wants them unless
+    /// `cancelled`, in brief.
+    fn sent(job: Job, cancelled: bool) -> Vec<String> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        job.run(&Sink {
+            tx,
+            cancel: Arc::new(AtomicBool::new(cancelled)),
+            redraw: Arc::new(Notify::new()),
+        });
+
+        let mut messages = Vec::new();
+        while let Ok(message) = rx.try_recv() {
+            messages.push(match message {
+                TableMsg::Loaded(doc) => format!("loaded {}", doc.record_count()),
+                TableMsg::Refused(diagnostics) => {
+                    let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+                    format!("refused {}", codes.join(" "))
+                },
+                TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
+                TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
+                TableMsg::Event(Event::Error(error)) => format!("error {}", error.code.as_str()),
+            });
+        }
+        messages
+    }
+
+    fn csv_rows(text: &str) -> Vec<Row> {
+        Arc::new(DocRelation(csv(text))).scan().collect()
+    }
+
+    /// A table over the rows of a run before, whose pending run takes in what
+    /// the returned sender sends.
+    fn fed() -> (TableState, UnboundedSender<TableMsg>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut table = TableState::new(
+            BufferId::new(1),
+            "sales.csv".to_string(),
+            SourceFormat::Csv,
+            None,
+        );
+        table.result.rows = csv_rows(SALES);
+        table.result.running = true;
+        table.ran = Some(7);
+        table.pending = Some(PendingRun {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            cleared: false,
+            _task: Task::ready(()),
+        });
+        (table, tx)
+    }
+
+    fn done() -> TableMsg {
+        TableMsg::Event(Event::Done(Summary {
+            rows: 0,
+            scanned: 0,
+            total: None,
+            notes: Vec::new(),
+        }))
+    }
+
+    #[test]
+    fn a_run_replaces_the_rows_before_it_batch_by_batch() {
+        let (mut table, tx) = fed();
+        let rows = csv_rows(SALES);
+        for batch in [&rows[..1], &rows[1..]] {
+            tx.send(TableMsg::Event(Event::Rows(batch.to_vec())))
+                .expect("the table listens");
+        }
+        let took = table.drain();
+        let mid = (table.result.rows.len(), table.result.running);
+        tx.send(done()).expect("the table listens");
+        drop(tx);
+        table.drain();
+
+        assert_eq!(
+            (
+                took,
+                mid,
+                table.result.rows.len(),
+                table.result.running,
+                table.pending.is_some()
+            ),
+            (true, (2, true), 2, false, false),
+        );
+    }
+
+    #[test]
+    fn an_end_with_no_rows_empties_the_table() {
+        let (mut table, tx) = fed();
+        tx.send(done()).expect("the table listens");
+        table.drain();
+
+        assert_eq!(
+            (
+                table.result.rows.len(),
+                table.result.summary.map(|summary| summary.rows)
+            ),
+            (0, Some(0)),
+        );
+    }
+
+    #[test]
+    fn an_error_keeps_the_rows_and_a_load_keeps_its_version() {
+        let (mut table, tx) = fed();
+        let error = Diagnostic::new(
+            Code::Unsupported,
+            Span::new(0, 8),
+            "the engine does not run `at` steps",
+        );
+        for message in [
+            TableMsg::Loaded(csv(SALES)),
+            TableMsg::Event(Event::Error(error.clone())),
+        ] {
+            tx.send(message).expect("the table listens");
+        }
+        table.drain();
+
+        assert_eq!(
+            (
+                table
+                    .doc
+                    .map(|(version, doc)| (version, doc.record_count())),
+                table.result.diagnostics,
+                table.result.rows.len(),
+                table.result.running
+            ),
+            (Some((7, 2)), vec![error], 2, false),
+        );
+    }
+
+    #[test]
+    fn a_sink_wakes_the_loop_and_stops_once_cancelled_or_unheard() {
+        let redraw = Arc::new(Notify::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sink = Sink {
+            tx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            redraw: Arc::clone(&redraw),
+        };
+        let sent = sink.send(TableMsg::Refused(Vec::new()));
+        let woke = redraw.notified().now_or_never().is_some();
+        sink.cancel.store(true, Ordering::Relaxed);
+        let cancelled = sink.send(TableMsg::Refused(Vec::new()));
+        let received = iter::from_fn(|| rx.try_recv().ok()).count();
+        sink.cancel.store(false, Ordering::Relaxed);
+        drop(rx);
+        let unheard = sink.send(TableMsg::Refused(Vec::new()));
+
+        assert_eq!(
+            (sent, woke, cancelled, received, unheard),
+            (true, true, false, 1, false),
+        );
+    }
+
+    #[test]
+    fn a_job_reads_then_runs_or_says_why_not() {
+        let held = Job {
+            doc: Some(csv(SALES)),
+            ..job("", SourceFormat::Csv, "")
+        };
+        let found = [
+            sent(job(SALES, SourceFormat::Csv, ""), false),
+            sent(job("[{]", SourceFormat::Json, ""), false),
+            sent(job(SALES, SourceFormat::Csv, "filter ("), false),
+            sent(job(SALES, SourceFormat::Csv, "from nope"), false),
+            sent(job(SALES, SourceFormat::Csv, "at items"), false),
+            sent(held, false),
+            sent(job(SALES, SourceFormat::Csv, ""), true),
+        ];
+
+        assert_eq!(
+            found,
+            [
+                vec!["loaded 2", "rows 2", "done 2"],
+                vec!["refused E-source"],
+                vec!["loaded 2", "refused E-syntax E-syntax"],
+                vec!["loaded 2", "refused E-unknown-source"],
+                vec!["loaded 2", "error E-unsupported"],
+                vec!["rows 2", "done 2"],
+                vec![],
+            ],
+        );
+    }
+
+    #[test]
+    fn each_format_reads_its_text() {
+        let read = |text: &str, format| {
+            read_doc("t", Arc::from(text), format)
+                .map(|doc| (doc.record_count(), doc.columns().len()))
+                .map_err(|error| error.to_string())
+        };
+
+        assert_eq!(
+            [
+                read("a,b\n1,2\n", SourceFormat::Csv),
+                read("a\tb\n1\t2\n", SourceFormat::Tsv),
+                read("a\tb\n1\t2\n", SourceFormat::Csv),
+                read("[1, 2]", SourceFormat::Json),
+                read("1\n2\n3\n", SourceFormat::Ndjson),
+            ],
+            [Ok((1, 2)), Ok((1, 2)), Ok((1, 1)), Ok((2, 0)), Ok((3, 0))],
+        );
+        assert_eq!(
+            [
+                SourceFormat::Csv,
+                SourceFormat::Tsv,
+                SourceFormat::Json,
+                SourceFormat::Ndjson
+            ]
+            .map(SourceFormat::label),
+            ["csv", "tsv", "json", "ndjson"],
+        );
+    }
+
+    #[test]
+    fn widths_fit_names_and_cells_from_3_to_40() {
+        let long = "x".repeat(50);
+        let late = format!("id,n,wide\n{}1,1,{long}\n", "1,1,a\n".repeat(200));
+        let rows = csv_rows(&late);
+        let columns = shape::columns(&rows);
+
+        assert_eq!(column_widths(&columns, &rows), [3, 3, 4]);
+        assert_eq!(column_widths(&columns, &rows[200..]), [3, 3, 40]);
+    }
+
+    #[test]
+    fn dropping_a_pending_run_cancels_its_job() {
+        let scheduler = Arc::new(TestScheduler::new());
+        scheduler.hold_blocking();
+        let pending = PendingRun::start(
+            &scheduler.executor(),
+            job(SALES, SourceFormat::Csv, ""),
+            &Arc::new(Notify::new()),
+        );
+        let cancel = Arc::clone(&pending.cancel);
+        let before = cancel.load(Ordering::Relaxed);
+
+        drop(pending);
+
+        assert_eq!((before, cancel.load(Ordering::Relaxed)), (false, true));
+    }
+}

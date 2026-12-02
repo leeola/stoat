@@ -92,6 +92,7 @@ pub mod session_report;
 pub mod ssh;
 pub mod state_sweep;
 pub mod symbol_finder;
+pub mod table;
 pub mod term_keys;
 pub mod term_screen;
 pub mod term_session;
@@ -111,6 +112,7 @@ pub mod workspace_picker;
 pub use app::{Stoat, UpdateEffect};
 pub use stoat_buffer::{buffer, diff_map, display_map, multi_buffer};
 pub use stoat_keymap as keymap;
+pub use stoat_kit as kit;
 pub use stoat_review::{
     diff, diff_cache, diff_render_cli, merge_view, review, review_apply, review_session,
 };

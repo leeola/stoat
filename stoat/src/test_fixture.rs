@@ -31,7 +31,7 @@ pub use stoat_state::test_fixture::{
     field, flat_symbol, image_emit, lsp_semantic_tokens, lsp_util, mark, marked_rows,
     minimap_declarations, mouse_event, picker, rail_mark, render_completion,
     render_conflict_view_grid, render_job_glance, render_job_list, resolved, row_rules,
-    smooth_scroll, user_command_run, watched_files_registration, workspace_diff,
+    smooth_scroll, table, user_command_run, watched_files_registration, workspace_diff,
 };
 
 /// The open help modal's layout, sized from the same content and zoom the

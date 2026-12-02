@@ -37,6 +37,7 @@ stoat_host_git = { path = "../host_git" }
 stoat_host_lsp = { path = "../host_lsp" }
 stoat_host_terminal = { path = "../host_terminal" }
 stoat_keymap = { path = "../keymap" }
+stoat_kit = { path = "../kit" }
 stoat_language = { path = "../language" }
 stoat_log = { path = "../log" }
 stoat_review = { path = "../review" }

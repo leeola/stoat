@@ -25,7 +25,7 @@ pub use stoat_state::{
     key_hints, keymap, keymap_state, location_picker, log, lsp, merge_view, minimap, multi_buffer,
     pane, pane_cache, pane_finder, paths, pending_chord, picker, pool_state, project_env,
     quit_all_confirm, rebase, register, resolve_mouse_captured, review_session, review_walk, run,
-    search_state, selection, session_log, session_report, ssh, symbol_finder, term_screen,
+    search_state, selection, session_log, session_report, ssh, symbol_finder, table, term_screen,
     term_session, theme, theme_colors, toggle, tty, ui, undercurl, user_command, user_config_path,
     user_themes_dir, view_lifecycle, walkthrough, workspace, workspace_picker, Anchor, Axis,
     BadgeId, BadgeSource, BadgeState, BlockMap, BlockPoint, BlockRow, BlockRowKind, BlockSnapshot,
