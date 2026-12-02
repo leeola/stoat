@@ -245,6 +245,7 @@ fn view_kind(view: &View) -> Option<&'static str> {
         View::Agent(_) => Some("agent"),
         View::Commits(_) => Some("commits"),
         View::DiffChanges(_) => Some("changes"),
+        View::Table(_) => Some("table"),
         View::Image { .. } => Some("image"),
         View::Editor(_) | View::Label(_) => None,
     }

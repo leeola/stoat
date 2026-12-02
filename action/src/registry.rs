@@ -153,6 +153,7 @@ use crate::{
             CloseTab, GotoTab, MoveTabLeft, MoveTabRight, NewTab, NextTab, PrevTab, RenameTab,
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
+        table::TableView,
         terminal::Terminal,
         walkthrough::{
             OpenWalkthroughPicker, WalkthroughBackward, WalkthroughDone, WalkthroughForward,
@@ -1087,6 +1088,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
         Ok(Box::new(WorkspacePickerCloseSession))
     });
     add(CloseHelp::DEF, |_| Ok(Box::new(CloseHelp)));
+    add(TableView::DEF, |_| Ok(Box::new(TableView)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1797,6 +1799,7 @@ mod tests {
         "DiffPair",
         "DiffBack",
         "DiffForward",
+        "TableView",
     ];
 
     #[test]
@@ -2543,7 +2546,8 @@ mod tests {
         // + 2 CommitTrayNext/CommitTrayPrev.
         // + 1 CommitTrayStage.
         // + 1 CommitTrayOpen.
-        assert_eq!(all().count(), 545);
+        // + 1 TableView.
+        assert_eq!(all().count(), 546);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::{
     app::Stoat,
     editor_state::{EditorId, EditorState},
     pane::{FocusTarget, PaneId, View},
+    table,
     term_session::TermId,
     workspace::Workspace,
 };
@@ -141,6 +142,13 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
                 None => {},
             }
         },
+        // The view the table covered is reachable through the table alone, so
+        // it goes too, as a list's does.
+        View::Table(id) => {
+            if let Some(covered) = table::take_table(ws, id).and_then(|table| table.covered) {
+                dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced);
+            }
+        },
         // An image pane owns nothing to dispose. It holds a path and a size.
         View::Label(_) | View::Image { .. } => {},
     }
@@ -208,6 +216,7 @@ pub fn view_is_live(ws: &Workspace, view: Option<&View>) -> bool {
         Some(View::Agent(id) | View::Terminal(id)) => ws.terms.contains_key(*id),
         Some(View::Commits(id)) => ws.commit_lists.contains_key(*id),
         Some(View::DiffChanges(id)) => ws.diff_changes_views.contains_key(*id),
+        Some(View::Table(id)) => ws.tables.contains_key(*id),
         // An image pane refers to nothing that goes away.
         Some(View::Image { .. }) => true,
         Some(View::Label(_)) | None => false,

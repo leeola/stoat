@@ -14,6 +14,7 @@ use crate::render::{
     },
     review,
     run_pane::render_run_pane,
+    table_view,
     term_pane::render_term_pane,
     text,
     undercurl::UndercurlBatch,
@@ -134,6 +135,7 @@ pub(crate) fn render_pane(
         term_pool_grids,
         commit_lists,
         diff_changes_views,
+        tables,
     } = ctx;
 
     // The frame blanks to the window ground, and a view paints only the cells
@@ -343,6 +345,13 @@ pub(crate) fn render_pane(
         View::Commits(id) => {
             if let Some(state) = commit_lists.get_mut(*id) {
                 commits::render_commits(pane, state, frame, buf, &mut *scene);
+            }
+            dim_pane(pane.area, is_focused, frame, buf);
+            return;
+        },
+        View::Table(id) => {
+            if let Some(state) = tables.get(*id) {
+                table_view::render_table(pane, state, frame, buf);
             }
             dim_pane(pane.area, is_focused, frame, buf);
             return;
@@ -4026,6 +4035,7 @@ fn pane_status_info(
         ),
         View::Image { path, .. } => owned(&stoat_state::paths::display_name(path)),
         View::Commits(_) => owned("[commits]"),
+        View::Table(_) => owned("[table]"),
         View::DiffChanges(id) => match changes.get(*id).and_then(|state| state.focused_excerpt()) {
             Some(excerpt) => {
                 editor_status_info(excerpt.editor_id, workspace_root, home, editors, buffers)

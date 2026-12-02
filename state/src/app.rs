@@ -5397,6 +5397,9 @@ impl Stoat {
         if let Some(list) = ws.focused_commits() {
             return &list.mode;
         }
+        if let Some(table) = ws.focused_table() {
+            return &table.mode;
+        }
         if let Some(term_id) = self.focused_term_id()
             && let Some(term) = ws.terms.get(term_id)
         {
@@ -5464,6 +5467,10 @@ impl Stoat {
         }
         if let Some(list) = self.active_workspace_mut().focused_commits_mut() {
             list.mode = mode;
+            return;
+        }
+        if let Some(table) = self.active_workspace_mut().focused_table_mut() {
+            table.mode = mode;
             return;
         }
         if let Some(term_id) = self.focused_term_id()
@@ -5643,6 +5650,14 @@ impl Stoat {
                     && list.mode != "normal"
                 {
                     list.mode = "normal".into();
+                }
+                None
+            },
+            Some(View::Table(id)) => {
+                if let Some(table) = ws.tables.get_mut(*id)
+                    && table.mode != "normal"
+                {
+                    table.mode = "normal".into();
                 }
                 None
             },

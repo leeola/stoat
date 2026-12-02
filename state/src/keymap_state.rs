@@ -8,6 +8,7 @@ use crate::{
     lsp::{registry::LspRegistry, LspSymbolKind},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
+    table,
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -53,6 +54,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "comment",
     "blame",
     "blame_card",
+    "tabular",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -298,6 +300,9 @@ pub struct StoatKeymapState<'a> {
     /// over a plain editor, as [`Pane::blames`](crate::pane::Pane::blames)
     /// reads it.
     blame: StateValue,
+    /// Whether the focused file is one a table view reads, a CSV, TSV, JSON, or
+    /// NDJSON file by its extension.
+    tabular: StateValue,
     /// Config-defined session variables, read only after the built-in fields so
     /// a variable can never shadow one. Borrowed from the owning [`Stoat`];
     /// `None` for the flag-built states that carry no user vars.
@@ -351,6 +356,7 @@ impl<'a> StoatKeymapState<'a> {
             pair_diff: StateValue::Bool(false),
             comment: StateValue::Bool(false),
             blame: StateValue::Bool(false),
+            tabular: StateValue::Bool(false),
             user_vars: None,
         }
     }
@@ -438,6 +444,7 @@ impl<'a> StoatKeymapState<'a> {
         self.pair_diff = StateValue::Bool(flags.pair_diff);
         self.comment = StateValue::Bool(flags.comment);
         self.blame = StateValue::Bool(flags.blame);
+        self.tabular = StateValue::Bool(flags.tabular);
         self
     }
 
@@ -497,6 +504,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "pair_diff" => Some(&self.pair_diff),
             "comment" => Some(&self.comment),
             "blame" => Some(&self.blame),
+            "tabular" => Some(&self.tabular),
             other => self.user_vars.and_then(|m| m.get(other)),
         }
     }
@@ -599,6 +607,7 @@ pub struct FocusFlags {
     pair_diff: bool,
     comment: bool,
     blame: bool,
+    tabular: bool,
 }
 
 /// Derive [`FocusFlags`] for the focused buffer, sharing [`resolve_focus`] with
@@ -642,6 +651,10 @@ pub fn focus_flags(
     // says nothing about it.
     let blame = matches!(ws.focus, FocusTarget::SplitPane)
         && ws.panes.pane(ws.panes.focus()).blames(editor);
+    let tabular = ws
+        .buffers
+        .path_for(buffer_id)
+        .is_some_and(|path| table::source_format(path).is_some());
     FocusFlags {
         lsp,
         lang,
@@ -652,6 +665,7 @@ pub fn focus_flags(
         pair_diff,
         comment,
         blame,
+        tabular,
     }
 }
 
@@ -707,10 +721,11 @@ pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
 ///
 /// App screens are not editor modes. They are derived from the session state
 /// that already tracks them, resolved in the precedence order conflict > diff >
-/// reword > rebase_conflict > rebase > commits > file so that a screen stacked
-/// over another (a diff opened from the commit list, a reword paused
-/// mid-rebase) reports the topmost one. `file` is any focused editor with no
-/// screen over it. The value is absent when nothing is focused.
+/// reword > rebase_conflict > rebase > commits > table > file so that a screen
+/// stacked over another (a diff opened from the commit list, a reword paused
+/// mid-rebase) reports the topmost one. `table` is a focused table view, and
+/// `file` is any focused editor with no screen over it. The value is absent
+/// when nothing is focused.
 pub fn view_predicate(ws: &Workspace) -> Option<&'static str> {
     // The conflict resolve view is a swapped-in scratch editor with
     // `conflict_view` set rather than a pane variant of its own.
@@ -747,6 +762,9 @@ pub fn view_predicate(ws: &Workspace) -> Option<&'static str> {
     }
     if matches!(focused_view(ws), Some(View::Commits(_))) {
         return Some("commits");
+    }
+    if matches!(focused_view(ws), Some(View::Table(_))) {
+        return Some("table");
     }
     if matches!(focused_view(ws), Some(View::Editor(_))) {
         return Some("file");

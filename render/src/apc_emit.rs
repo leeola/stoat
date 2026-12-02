@@ -585,6 +585,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
                         term_pool_grids: &ws.term_pool_grids,
                         commit_lists: &mut ws.commit_lists,
                         diff_changes_views: &mut ws.diff_changes_views,
+                        tables: &mut ws.tables,
                     },
                     frame,
                     &mut buf,
@@ -4106,13 +4107,14 @@ pub fn window_content_version(
             input_view_version(&run.input, ws, &mut hasher)?;
         },
         // An image pane paints one label, so it feeds no pool. A commits list
-        // pools its rows as a surface of its own rather than as a pane, and an
-        // changes view paints on the live grid.
+        // pools its rows as a surface of its own rather than as a pane, and a
+        // changes view and a table paint on the live grid.
         View::Editor(_)
         | View::Label(_)
         | View::Image { .. }
         | View::Commits(_)
-        | View::DiffChanges(_) => return None,
+        | View::DiffChanges(_)
+        | View::Table(_) => return None,
     }
 
     Some(hasher.finish())

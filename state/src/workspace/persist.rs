@@ -48,6 +48,9 @@ use std::{
 use stoat_scheduler::Executor;
 use stoat_text::{Anchor, Bias, LineEnding, Point};
 
+/// The label a saved pane shows where a table stood that covered no view.
+const TABLE_CLOSED: &str = "Table (closed)";
+
 /// On-disk shape of [`FocusTarget`], preserving the pre-unit-variant wire format
 /// so older and newer state.ron files stay mutually readable.
 ///
@@ -363,6 +366,26 @@ impl WorkspaceStateV1 {
 }
 
 impl Workspace {
+    /// A copy of `tree` as a save writes it, each table shown as the view it
+    /// covers.
+    ///
+    /// A session saves no table, since a table is a run over a buffer that a
+    /// restore reads again. A table that covers nothing saves as the label a
+    /// table id read back becomes.
+    fn persisted_tree(&self, tree: &PaneTree) -> PaneTree {
+        let mut copy = tree.persisted_copy();
+        for (_, pane) in copy.all_panes_mut() {
+            if let View::Table(id) = pane.view {
+                pane.view = self
+                    .tables
+                    .get(id)
+                    .and_then(|table| table.covered.clone())
+                    .unwrap_or_else(|| View::Label(TABLE_CLOSED.into()));
+            }
+        }
+        copy
+    }
+
     /// Build a serializable snapshot of everything the workspace currently
     /// knows how to round-trip.
     pub fn to_state(&self) -> WorkspaceStateV1 {
@@ -394,7 +417,7 @@ impl Workspace {
         WorkspaceStateV1 {
             uid: self.uid,
             git_root: self.git_root.clone(),
-            panes: self.panes.persisted_copy(),
+            panes: self.persisted_tree(&self.panes),
             docks: pane::persisted_docks(&self.docks),
             focus: match self.focus {
                 FocusTarget::SplitPane => FocusTargetSnap::SplitPane(self.panes.focus()),
@@ -418,7 +441,7 @@ impl Workspace {
             tabs: self
                 .tabs
                 .iter()
-                .map(|tab| tab.parked.as_ref().map(PaneTree::persisted_copy))
+                .map(|tab| tab.parked.as_ref().map(|tree| self.persisted_tree(tree)))
                 .collect(),
             active_tab: self.active_tab,
             last_tab: self.last_tab,
@@ -1087,6 +1110,9 @@ fn stale_replacement(view: &View) -> Option<View> {
     match view {
         View::Run(_) => Some(View::Label("Terminal (closed)".into())),
         View::Agent(_) => Some(View::Label("Agent (closed)".into())),
+        // A saved session shows a table's covered view in its place, so a
+        // table id read back refers to no table.
+        View::Table(_) => Some(View::Label(TABLE_CLOSED.into())),
         // Terminal, commits, and changes view panes survive the sweep with a
         // dead id. The app respawns a fresh shell, list, or changes view for
         // each after restore. See the terminal, commits, and diff_changes

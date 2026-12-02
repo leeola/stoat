@@ -725,6 +725,7 @@ on init {
 #                  buffer's language
 #   blame          the focused pane shows the Blame Column
 #   blame_card     the Blame Card shows, which Escape closes
+#   tabular        the focused file has a table view (csv, tsv, json, ndjson)
 #   pair           exactly two split panes show two different files
 #   git            the workspace root is inside a git repository
 #   walkthrough    a walkthrough tour is open
@@ -1628,6 +1629,9 @@ on key {
         i -> EnterRebase();
         : -> OpenCommandPalette();
     }
+    view == table && mode == normal {
+        q -> TableView() "close";
+    }
     view == rebase && mode == normal {
         Escape -> AbortRebase();
         q -> AbortRebase();
@@ -2046,6 +2050,10 @@ on key {
             " -> SetMode(space_clipboard);
             C -> [ToggleBlockComments(), SetMode(normal)] "block comment";
             Alt-c -> [ToggleLineComments(), SetMode(normal)] "line comment";
+        }
+
+        tabular || view == table {
+            T -> [TableView(), SetMode(normal)] "table";
         }
 
         p -> OpenFileFinder() "files";

@@ -4,6 +4,7 @@ use crate::{
     editor_state::{EditorId, EditorState},
     jumplist::{ChangeLanding, JumpList},
     run::RunId,
+    table::TableId,
     term_session::TermId,
 };
 use ratatui::layout::Rect;
@@ -94,6 +95,11 @@ pub enum View {
     /// in the pane, as a commits list's does, so a parked tab's id stays valid
     /// while the tab is out of sight.
     DiffChanges(DiffChangesId),
+    /// A table view, a data file's buffer shown as a grid of its records.
+    ///
+    /// Its state lives in the workspace's `tables`, as a changes view's does,
+    /// and holds the view it covers, which closing the table shows again.
+    Table(TableId),
 }
 
 /// How a pane is presented on screen.

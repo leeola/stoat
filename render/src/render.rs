@@ -53,6 +53,7 @@ pub(crate) mod signature_help;
 pub mod symbol_finder;
 pub mod symbol_picker;
 pub(crate) mod table;
+pub(crate) mod table_view;
 pub mod term_pane;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixture;
@@ -117,6 +118,7 @@ use stoat_state::{
     rebase::{ActiveRebase, RebasePause, RebaseState},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::{self, StatusPrompt},
+    table::{TableId, TableState},
     term_session::{TermId, TermSession},
     toggle::{self, Toggle, ToggleStates},
     workspace::{
@@ -247,6 +249,8 @@ pub(crate) struct PaneCtx<'a> {
     pub(crate) commit_lists: &'a mut SlotMap<CommitListId, CommitListState>,
     /// Every open changes view, which a [`View::DiffChanges`] pane paints from.
     pub(crate) diff_changes_views: &'a mut SlotMap<DiffChangesId, DiffChangesState>,
+    /// Every open table view, which a [`View::Table`] pane paints from.
+    pub(crate) tables: &'a mut SlotMap<TableId, TableState>,
 }
 
 /// The workspace state a rebase, reword, or conflict screen paints from, as
@@ -1753,6 +1757,7 @@ pub fn frame(
                 term_pool_grids: &ws.term_pool_grids,
                 commit_lists: &mut ws.commit_lists,
                 diff_changes_views: &mut ws.diff_changes_views,
+                tables: &mut ws.tables,
             },
             frame,
             buf,
@@ -1888,6 +1893,7 @@ pub fn frame(
                 term_pool_grids: &ws.term_pool_grids,
                 commit_lists: &mut ws.commit_lists,
                 diff_changes_views: &mut ws.diff_changes_views,
+                tables: &mut ws.tables,
             },
             frame,
             buf,
@@ -1941,6 +1947,7 @@ pub fn frame(
                 term_pool_grids: &ws.term_pool_grids,
                 commit_lists: &mut ws.commit_lists,
                 diff_changes_views: &mut ws.diff_changes_views,
+                tables: &mut ws.tables,
             },
             frame,
             buf,
@@ -1967,6 +1974,7 @@ pub fn frame(
                     term_pool_grids: &ws.term_pool_grids,
                     commit_lists: &mut ws.commit_lists,
                     diff_changes_views: &mut ws.diff_changes_views,
+                    tables: &mut ws.tables,
                 },
                 frame,
                 buf,
@@ -2019,6 +2027,7 @@ pub fn frame(
                     term_pool_grids: &ws.term_pool_grids,
                     commit_lists: &mut ws.commit_lists,
                     diff_changes_views: &mut ws.diff_changes_views,
+                    tables: &mut ws.tables,
                 },
                 frame,
                 buf,

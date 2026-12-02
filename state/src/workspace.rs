@@ -831,6 +831,29 @@ impl Workspace {
         self.commit_lists.get_mut(id)
     }
 
+    /// The table the focused split pane shows, or `None` when focus sits on a
+    /// dock or the focused pane shows something else.
+    pub fn focused_table_id(&self) -> Option<TableId> {
+        let FocusTarget::SplitPane = self.focus else {
+            return None;
+        };
+        match self.panes.pane(self.panes.focus()).view {
+            View::Table(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The state of the table the focused split pane shows.
+    pub fn focused_table(&self) -> Option<&TableState> {
+        self.tables.get(self.focused_table_id()?)
+    }
+
+    /// The state of the table the focused split pane shows, to change.
+    pub fn focused_table_mut(&mut self) -> Option<&mut TableState> {
+        let id = self.focused_table_id()?;
+        self.tables.get_mut(id)
+    }
+
     /// The changes view the focused split pane shows, or `None` when focus sits
     /// on a dock or the focused pane shows something else.
     pub fn focused_diff_changes_id(&self) -> Option<DiffChangesId> {
@@ -1081,8 +1104,8 @@ impl Workspace {
     /// terminal or an agent names itself by the title its child set, cut to
     /// [`TAB_TITLE_MAX_COLS`], and by its kind until the child sets one. A
     /// commits list reads `commits`, in a parked tab too, and so does a rebase
-    /// screen opened over that list. A run pane names its kind, an image names
-    /// its file, and a label reads `pane`.
+    /// screen opened over that list. A table reads as its file's name. A run
+    /// pane names its kind, an image names its file, and a label reads `pane`.
     pub fn view_title(&self, view: &View) -> String {
         match view {
             View::Editor(id) => self
@@ -1094,6 +1117,10 @@ impl Workspace {
             View::Terminal(id) => self.session_tab_title(*id, "term"),
             View::Commits(_) => "commits".to_string(),
             View::DiffChanges(_) => "diff-changes".to_string(),
+            View::Table(id) => self
+                .tables
+                .get(*id)
+                .map_or_else(|| "table".to_string(), |table| table.name.clone()),
             View::Run(_) => "run".to_string(),
             View::Image { path, .. } => path
                 .file_name()
@@ -1165,8 +1192,8 @@ impl Workspace {
             .collect()
     }
 
-    /// Whether any pane, in any tab, shows `editor_id`, or a changes view holds
-    /// it as an excerpt, the parked one included.
+    /// Whether any pane, in any tab, shows `editor_id`, a changes view holds
+    /// it as an excerpt, the parked one included, or a table covers it.
     pub fn editor_referenced(&self, editor_id: EditorId) -> bool {
         let in_pane = self.pane_trees().any(|tree| {
             tree.shown_panes()
@@ -1183,6 +1210,10 @@ impl Workspace {
                         .iter()
                         .any(|excerpt| excerpt.editor_id == editor_id)
                 })
+            || self
+                .tables
+                .values()
+                .any(|table| table.covered == Some(View::Editor(editor_id)))
     }
 
     /// Whether a pane in any tab, split, floating, or detached into a window, or
@@ -2386,6 +2417,7 @@ impl Workspace {
                 | View::Agent(_)
                 | View::Terminal(_)
                 | View::Commits(_)
+                | View::Table(_)
                 | View::Image { .. } => {},
             }
         }
@@ -2668,6 +2700,7 @@ pub fn view_kind(view: &View) -> &'static str {
         View::Terminal(_) => "terminal",
         View::Commits(_) => "commits",
         View::DiffChanges(_) => "diff_changes",
+        View::Table(_) => "table",
         View::Image { .. } => "image",
     }
 }

@@ -539,6 +539,25 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
         }
         return UpdateEffect::Redraw;
     }
+    // A table belongs to one pane too, so the split shows its file as text,
+    // in an editor of its own over the table's buffer.
+    if let View::Table(source) = ws.panes.pane(new_pane_id).view {
+        let buffer = ws
+            .tables
+            .get(source)
+            .and_then(|table| Some((table.buffer, ws.buffers.get(table.buffer)?)));
+        ws.panes.pane_mut(new_pane_id).view = match buffer {
+            Some((buffer_id, buffer)) => {
+                let editor = ws.seeded_editor(buffer_id, buffer, executor);
+                View::Editor(ws.editors.insert(editor))
+            },
+            None => scratch_editor_view(ws, executor),
+        };
+        if let Some(table) = ws.tables.get_mut(source) {
+            table.mode = "normal".into();
+        }
+        return UpdateEffect::Redraw;
+    }
     // A PTY has one reader, and two views over one session fight for its
     // input, so the split runs a shell of its own.
     if matches!(

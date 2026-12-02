@@ -22,6 +22,7 @@ use crate::{
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
     search_state::SearchText,
+    table,
     view_lifecycle::{
         dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, EditorDisposal,
     },
@@ -870,6 +871,7 @@ pub fn show_buffer_in_pane(
     // view covered, which the editor swap below then records as the pane's
     // last accessed buffer.
     diff_changes::close_diff_changes_for_open(ws, &executor, target);
+    table::close_table_for_open(ws, &executor, target);
     ws.buffers.mark_shown(buffer_id);
     if let View::Editor(eid) = ws.panes.pane(target).view
         && ws

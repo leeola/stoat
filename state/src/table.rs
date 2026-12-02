@@ -9,8 +9,11 @@
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer},
-    pane::View,
+    pane::{PaneId, View},
+    view_lifecycle,
+    workspace::Workspace,
 };
+use ratatui::layout::Rect;
 use slotmap::new_key_type;
 use std::{
     path::Path,
@@ -74,6 +77,15 @@ impl SourceFormat {
             SourceFormat::Ndjson => "ndjson",
         }
     }
+}
+
+/// Where a table view's grid draws in its pane, inside a frame one cell wide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableRegions {
+    /// The row of the column names.
+    pub header: Rect,
+    /// The rows of records under the header.
+    pub body: Rect,
 }
 
 /// What a table's runs have sent, which the grid draws.
@@ -391,9 +403,10 @@ impl Catalog for OneDoc {
 /// Starts a run for each table of the active workspace whose buffer changed
 /// since its last run, and takes in what the runs have sent.
 ///
-/// A table whose buffer has left the registry stays as it is. Answers
-/// whether a run started or a message came in, so a caller that drives the
-/// pumps to rest stops once nothing moves.
+/// A table of the active tab whose buffer has left the registry closes back
+/// to the view it covered, and one elsewhere stays as it is. Answers whether a
+/// table closed, a run started, or a message came in, so a caller that drives
+/// the pumps to rest stops once nothing moves.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let Stoat {
         workspaces,
@@ -404,7 +417,23 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
 
-    let mut moved = false;
+    let orphaned: Vec<PaneId> = ws
+        .panes
+        .all_panes()
+        .filter_map(|(pane_id, pane)| match pane.view {
+            View::Table(id) => ws
+                .tables
+                .get(id)
+                .is_some_and(|table| ws.buffers.get(table.buffer).is_none())
+                .then_some(pane_id),
+            _ => None,
+        })
+        .collect();
+    let mut moved = !orphaned.is_empty();
+    for pane_id in orphaned {
+        close_table_for_open(ws, executor, pane_id);
+    }
+
     for table in ws.tables.values_mut() {
         let Some(buffer) = ws.buffers.get(table.buffer) else {
             continue;
@@ -413,6 +442,58 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         moved |= table.drain();
     }
     moved
+}
+
+/// Split a table view's pane `area` into its header and body.
+///
+/// A row at the top and the bottom and a column at each side stay clear for
+/// the frame. The first row inside them is the header, and the rest is the
+/// body.
+pub fn regions(area: Rect) -> TableRegions {
+    let inner = Rect {
+        x: area.x.saturating_add(1),
+        y: area.y.saturating_add(1),
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(2),
+    };
+    TableRegions {
+        header: Rect {
+            height: inner.height.min(1),
+            ..inner
+        },
+        body: Rect {
+            y: inner.y.saturating_add(1),
+            height: inner.height.saturating_sub(1),
+            ..inner
+        },
+    }
+}
+
+/// Take table `id` out of `ws`, the one place a table leaves the workspace.
+///
+/// Its pending run drops with it, which stops the run.
+pub fn take_table(ws: &mut Workspace, id: TableId) -> Option<TableState> {
+    ws.tables.remove(id)
+}
+
+/// Close the table that pane `pane_id` shows and put back the view it
+/// covered.
+///
+/// A buffer opening in the pane calls this first, so the open replaces the
+/// covered view and records it as it records any other. A covered view that
+/// is gone leaves a scratch editor in the pane instead.
+pub fn close_table_for_open(ws: &mut Workspace, executor: &Executor, pane_id: PaneId) {
+    let View::Table(id) = ws.panes.pane(pane_id).view else {
+        return;
+    };
+    let Some(table) = take_table(ws, id) else {
+        return;
+    };
+    let view = table
+        .covered
+        .filter(|view| view_lifecycle::view_is_live(ws, Some(view)))
+        .unwrap_or_else(|| view_lifecycle::scratch_editor_view(ws, executor.clone()));
+    ws.panes.pane_mut(pane_id).view = view;
 }
 
 /// The format of the file at `path`, by its extension, or `None` for a file

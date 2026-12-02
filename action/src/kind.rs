@@ -564,4 +564,5 @@ action_kinds! {
     WorkspacePickerCreateSub,
     WorkspacePickerCloseSession,
     CloseHelp,
+    TableView,
 }

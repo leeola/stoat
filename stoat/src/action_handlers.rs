@@ -38,6 +38,7 @@ pub mod shell;
 pub mod split_selection;
 pub mod surround;
 pub(crate) mod tab;
+mod table;
 pub mod terminal;
 pub mod textobject;
 pub(crate) mod textobject_nav;
@@ -704,6 +705,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         },
         ActionKind::ChangeWalkWrap => movement::toggle_change_wrap(stoat),
         ActionKind::ToggleBlame => blame::toggle_blame(stoat),
+        ActionKind::TableView => table::toggle_table(stoat),
         ActionKind::BlameCard => blame::open_card(stoat, true),
         ActionKind::BlameCardClose => blame::close_card(stoat),
         ActionKind::BlameCopySha => blame::copy_sha(stoat),
