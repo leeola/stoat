@@ -172,16 +172,24 @@ pub struct DiffDials {
     /// underline to a theme that does not blend and to a changed part of
     /// unstructured text, such as a string or a comment, per [`mark_span`].
     pub underline: bool,
+    /// Whether the diff view paints syntax colors.
+    ///
+    /// While it is off, no color tells a changed row's unchanged text from its
+    /// changes, so that text recedes as far as a context row and only the
+    /// changes stay bright.
+    pub syntax: bool,
 }
 
 impl DiffDials {
     /// Resolves the dials from the session's [`Stoat::diff_soften`] level and
-    /// its [`Stoat::diff_bold`] and [`Stoat::diff_underline`] flags.
+    /// its [`Stoat::diff_bold`], [`Stoat::diff_underline`], and
+    /// [`Stoat::diff_syntax`] flags.
     pub fn from_stoat(stoat: &Stoat) -> Self {
         Self {
             soften_scale: diff_soften_scale(stoat.diff_soften),
             bold: stoat.diff_bold,
             underline: stoat.diff_underline,
+            syntax: stoat.diff_syntax,
         }
     }
 
@@ -194,6 +202,20 @@ impl DiffDials {
             soften_scale: 1.0,
             bold: false,
             underline: false,
+            syntax: true,
+        }
+    }
+
+    /// How far a changed row's text outside every change span recedes before
+    /// the soften scale applies.
+    ///
+    /// [`MODIFIED_ROW_SOFTEN`] keeps that text ahead of the context while
+    /// syntax colors mark what changed, and [`CONTEXT_SOFTEN`] sends it back
+    /// with the context while they are off.
+    pub fn gap_soften(self) -> f32 {
+        match self.syntax {
+            true => MODIFIED_ROW_SOFTEN,
+            false => CONTEXT_SOFTEN,
         }
     }
 }
@@ -1029,8 +1051,16 @@ pub(crate) fn paint_diff_rows(
                 let changes = &row_state.change_spans;
                 let mark = row_state.mark;
                 let status = row_state.status;
+                // While the syntax dial is off, a refined row with no span on
+                // this side holds only unchanged text, so it recedes as far as
+                // a context row.
                 let soften_row = match status {
                     DiffStatus::Unchanged => blend_bg,
+                    DiffStatus::Modified
+                        if !dials.syntax && row_state.refined && changes.is_empty() =>
+                    {
+                        blend_bg
+                    },
                     _ => None,
                 };
                 let soften_gaps = match status {
@@ -2198,24 +2228,22 @@ fn fade_style(style: Style, bg: [u8; 3], amount: f32) -> Style {
 
 /// Resolve the style of a row cell that falls outside every change span.
 ///
-/// A refined row's gaps recede under `soften_gaps` and take no contrast lift.
-/// The lift exists to stand a changed cell off a receding surround, which a
-/// gap cell is not. A `changed_whole` row, one the change took entire, lifts
-/// its cells outside the spans too, which makes a wholly added or deleted line
+/// A refined row's gaps recede under `soften_gaps` by `gap_soften`, the dials'
+/// gap amount per [`DiffDials::gap_soften`], and take no contrast lift. The
+/// lift exists to stand a changed cell off a receding surround, which a gap
+/// cell is not. A `changed_whole` row, one the change took entire, lifts its
+/// cells outside the spans too, which makes a wholly added or deleted line
 /// readable against the context.
 fn gap_style(
     style: Style,
     changed_whole: bool,
     soften_gaps: Option<[u8; 3]>,
+    gap_soften: f32,
     soften_scale: f32,
     lift_bg: Option<[u8; 3]>,
 ) -> Style {
     match soften_gaps.filter(|_| soften_scale > 0.0) {
-        Some(bg) => soften_style(
-            style,
-            bg,
-            (MODIFIED_ROW_SOFTEN * soften_scale).min(SOFTEN_CAP),
-        ),
+        Some(bg) => soften_style(style, bg, (gap_soften * soften_scale).min(SOFTEN_CAP)),
         None => match lift_bg.filter(|_| changed_whole) {
             Some(bg) => brighten_style(style, bg),
             None => style,
@@ -2243,10 +2271,10 @@ fn gap_style(
 /// blending every foreground toward the given background per [`soften_style`].
 /// Pass the editor background for an unchanged row and `None` for a changed one.
 ///
-/// `soften_gaps` recedes only the chars outside every change span, at the
-/// lighter [`MODIFIED_ROW_SOFTEN`], so a refined row's changed chars lead their
-/// own line. An empty `change_spans` no-ops it, which keeps a row the
-/// refinement never reached at full strength.
+/// `soften_gaps` recedes only the chars outside every change span, by the
+/// dials' gap amount per [`DiffDials::gap_soften`], so a refined row's changed
+/// chars lead their own line. An empty `change_spans` no-ops it, which keeps a
+/// row the refinement never reached at full strength.
 ///
 /// `changed_whole` marks a line the change took entire rather than one the
 /// refinement reached, so its chars outside the change spans lift as a changed
@@ -2430,6 +2458,7 @@ fn paint_base_segment(
                     style,
                     changed_whole,
                     soften_gaps,
+                    dials.gap_soften(),
                     dials.soften_scale,
                     lift_bg,
                 );
@@ -2972,10 +3001,10 @@ fn mirror_window(
 /// blending every foreground toward the given background per [`soften_style`].
 /// Pass the editor background for an unchanged row and `None` for a changed one.
 ///
-/// `soften_gaps` recedes only the cells outside every change span, at the
-/// lighter [`MODIFIED_ROW_SOFTEN`], so a refined row's changed cells lead their
-/// own line. An empty `change_spans` no-ops it, which keeps a row the
-/// refinement never reached at full strength.
+/// `soften_gaps` recedes only the cells outside every change span, by the
+/// dials' gap amount per [`DiffDials::gap_soften`], so a refined row's changed
+/// cells lead their own line. An empty `change_spans` no-ops it, which keeps a
+/// row the refinement never reached at full strength.
 ///
 /// `changed_whole` marks a row the change took entire rather than one the
 /// refinement reached, so its cells outside the change spans lift as a changed
@@ -3042,6 +3071,7 @@ pub(crate) fn paint_highlighted_row(
             recede(token.unwrap_or(gap_fallback)),
             changed_whole,
             soften_gaps,
+            dials.gap_soften(),
             dials.soften_scale,
             lift_bg,
         );

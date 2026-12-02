@@ -5,6 +5,7 @@ use ratatui::{
 };
 use std::sync::Arc;
 use stoat::{
+    action_handlers,
     app::{DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN},
     display_map::DisplayPoint,
     render::review::{
@@ -24,6 +25,7 @@ use stoat::{
     workspace::diff::WorktreeBase,
     EventLoop,
 };
+use stoat_action::DiffSyntax;
 use stoat_config::LineNumbers;
 use stoat_text::Point;
 use stoat_widgets::ApcScene;
@@ -1335,6 +1337,100 @@ fn the_bold_dial_bolds_a_code_change_span() {
         ),
         "the dial alone bolds the rename, in each column and on nothing else"
     );
+}
+
+/// The base and the buffer the syntax dial tests diff.
+///
+/// The pair holds a line that only lost text, a string literal that lost a
+/// word, and a call that dropped one argument and gained another.
+const SYNTAX_DIAL_PAIR: (&str, &str) = (
+    "mod render;\nuse foo::{bar, baz};\nlet s = \"foo bar\";\ncall(a, b, c);\n",
+    "mod render;\nuse foo::{baz};\nlet s = \"foo\";\ncall(a, c, d);\n",
+);
+
+/// [`SYNTAX_DIAL_PAIR`]'s diff view, painted with the syntax dial off when
+/// `syntax_off`.
+fn syntax_dial_harness(syntax_off: bool) -> stoat::test_harness::TestHarness {
+    let mut h = diff_harness(SYNTAX_DIAL_PAIR.0, SYNTAX_DIAL_PAIR.1);
+    if syntax_off {
+        action_handlers::dispatch(&mut h.stoat, &DiffSyntax);
+    }
+    h.snapshot();
+    h
+}
+
+/// Each glyph of the right column's row that holds `needle`, with its
+/// foreground, skipping the cells that hold no glyph.
+fn right_row_glyphs(h: &stoat::test_harness::TestHarness, needle: &str) -> Vec<(String, Color)> {
+    let buf = h.rendered_buffer();
+    let cols = harness_columns(h);
+    let row = (0..buf.area.height)
+        .find(|&y| line_text(buf, y, right_text(&cols)).contains(needle))
+        .unwrap_or_else(|| panic!("{needle:?} rendered in the right column"));
+    right_text(&cols)
+        .map(|x| &buf[(x, row)])
+        .filter(|cell| cell.symbol() != " ")
+        .map(|cell| (cell.symbol().to_string(), cell.fg))
+        .collect()
+}
+
+/// The foreground of the `nth` `glyph` among `glyphs`.
+fn glyph_fg(glyphs: &[(String, Color)], glyph: &str, nth: usize) -> Option<Color> {
+    glyphs
+        .iter()
+        .filter(|(each, _)| each == glyph)
+        .nth(nth)
+        .map(|(_, fg)| *fg)
+}
+
+/// The context color the syntax dial tests compare against, read off the `o`
+/// of the unchanged `mod render;` row, clear of the cursor on its first cell.
+fn context_fg(h: &stoat::test_harness::TestHarness) -> Option<Color> {
+    glyph_fg(&right_row_glyphs(h, "mod render;"), "o", 0)
+}
+
+/// With syntax colors off, a working row that only lost text holds nothing
+/// that changed on its side, so every glyph of it recedes to the context's
+/// color.
+#[test]
+fn syntax_off_recedes_a_working_row_that_only_lost_text() {
+    let h = syntax_dial_harness(true);
+    let context = context_fg(&h).expect("the context row's color");
+    let expected: Vec<(String, Color)> = "use foo::{baz};"
+        .chars()
+        .filter(|c| *c != ' ')
+        .map(|c| (c.to_string(), context))
+        .collect();
+    assert_eq!(right_row_glyphs(&h, "use foo::{baz};"), expected);
+}
+
+/// With syntax colors off, a changed row's unchanged text recedes to the
+/// context's color, and what changed on its side stays bright. The added
+/// argument keeps the added color.
+#[test]
+fn syntax_off_keeps_only_the_changed_value_bright() {
+    let h = syntax_dial_harness(true);
+    let literal = right_row_glyphs(&h, "let s = \"foo\";");
+    let call = right_row_glyphs(&h, "call(a, c, d);");
+    let added = h.stoat.theme.get(s::DIFF_ADDED).fg;
+    assert_eq!(
+        (
+            glyph_fg(&literal, "l", 0),
+            glyph_fg(&call, "c", 0),
+            glyph_fg(&call, "d", 0),
+        ),
+        (context_fg(&h), context_fg(&h), added),
+        "the unchanged `let` and `call` recede, and the added argument takes the added color"
+    );
+}
+
+/// With syntax colors on, a refined row keeps its unchanged text at the
+/// lighter recede, ahead of the context, so the rule stays behind the dial.
+#[test]
+fn syntax_on_leaves_a_refined_row_s_gaps_at_the_lighter_recede() {
+    let h = syntax_dial_harness(false);
+    let second = |needle| right_row_glyphs(&h, needle).get(1).map(|(_, fg)| *fg);
+    assert_ne!(second("use foo::{baz};"), second("mod render;"));
 }
 
 /// On a theme that blends, only the receding marks a change span. The

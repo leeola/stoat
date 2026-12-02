@@ -155,7 +155,7 @@ pub(crate) fn pane_cache_key(
 
     let diff_dials = match editor.diff_view {
         true => dial_bits(frame.diff_dials),
-        false => (0, false, false),
+        false => (0, false, false, false),
     };
 
     let (minimap_content_id, minimap_rail_id) = frame
@@ -254,7 +254,7 @@ fn terminal_cache_key(
         diagnostics_version: 0,
         diff_version: 0,
         diff_view: false,
-        diff_dials: (0, false, false),
+        diff_dials: (0, false, false, false),
         minimap_content_id: 0,
         minimap_rail_id: None,
         minimap_enabled: false,
@@ -478,14 +478,15 @@ fn diagnostics_version(buffers: &BufferRegistry, buffer: BufferId, frame: FrameC
 
 /// The diff view's dials as the key holds them.
 ///
-/// The soften scale goes in as bits, then the bold and the underline flags.
-/// The dials destructure whole, so a further dial fails to compile here until
-/// the key holds it.
-pub(crate) fn dial_bits(dials: DiffDials) -> (u32, bool, bool) {
+/// The soften scale goes in as bits, then the bold, the underline, and the
+/// syntax flags. The dials destructure whole, so a further dial fails to
+/// compile here until the key holds it.
+pub(crate) fn dial_bits(dials: DiffDials) -> (u32, bool, bool, bool) {
     let DiffDials {
         soften_scale,
         bold,
         underline,
+        syntax,
     } = dials;
-    (soften_scale.to_bits(), bold, underline)
+    (soften_scale.to_bits(), bold, underline, syntax)
 }
