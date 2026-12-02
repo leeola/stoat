@@ -25,6 +25,10 @@ const BAR_ARG: usize = 17;
 /// **sixteenths of a cell** (16 = one cell), x and width along the cell width, y
 /// and height along the cell height, so a bar can be a fraction of a cell wide
 /// and track live font zoom.
+///
+/// A bar that a `fill` or `fill_decorations` scope captures onto a pool page
+/// draws under that page's cell text and over its cell backgrounds. A bar on
+/// the live grid draws over the grid's text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BarCommand {
     pub x: i16,

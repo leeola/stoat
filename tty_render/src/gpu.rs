@@ -1035,9 +1035,9 @@ impl Renderer {
     /// Every cell paints, the cells of the clear color included, since `view`
     /// already holds a drawn frame under the scissor.
     ///
-    /// Draws only the background and text passes: no cursor, decorations,
-    /// regions, overlays, icons, or bars, since the pool carries plain composed
-    /// page rows.
+    /// Draws the pool grid's cell backgrounds, bars, glyphs, paths, text runs,
+    /// and icons, in that order. It draws no cursor, cell borders, regions, or
+    /// overlays.
     ///
     /// `scrolled_rows` is how far the pool's content moved since the frame that
     /// last composited it, which lets the passes carry the rows it kept. `None`
@@ -1317,10 +1317,11 @@ impl Renderer {
     ) {
         render_pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
         self.background.draw_composite(render_pass, pool, slot);
-        self.text.draw_composite(render_pass, pool, slot);
-        // Off-grid gutter chrome sits above the page glyphs but below the
-        // cursor. Bars fill behind the scaled run text.
+        // A page's bars are surfaces its own painter laid under its text, as
+        // the cursor line's fill is, so they draw between the cell backgrounds
+        // and the glyphs. The paths, runs, and icons stay above the glyphs.
         self.bar.draw_composite(render_pass, pool, slot);
+        self.text.draw_composite(render_pass, pool, slot);
         self.polyline.draw_composite(render_pass, pool, slot);
         self.text.draw_composite_text_runs(render_pass, pool, slot);
         // A page's status icons draw over its other chrome, as the live grid's
