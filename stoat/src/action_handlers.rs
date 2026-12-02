@@ -836,6 +836,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::CommitTrayToggle => git_commit::commit_tray_toggle(stoat),
         ActionKind::CommitTrayNext => git_commit::commit_tray_step(stoat, 1),
         ActionKind::CommitTrayPrev => git_commit::commit_tray_step(stoat, -1),
+        ActionKind::CommitTrayScrollDown => git_commit::commit_tray_scroll(stoat, 1),
+        ActionKind::CommitTrayScrollUp => git_commit::commit_tray_scroll(stoat, -1),
         ActionKind::CommitTrayStage => git_commit::commit_tray_stage(stoat),
         ActionKind::CommitTrayOpen => git_commit::commit_tray_open(stoat),
         ActionKind::GitReset => {

@@ -9,9 +9,9 @@ use crate::{
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{FsHost, GitApplyError, GitRepo},
     keymap_state,
-    pane::{FloatSize, FocusTarget, PaneId, PaneTree},
+    pane::{FloatSize, FocusTarget, PaneId, PaneTree, View},
     paths,
-    workspace::BridgeWaiter,
+    workspace::{BridgeWaiter, Workspace},
 };
 use std::{
     io, iter,
@@ -105,6 +105,38 @@ pub(super) fn commit_tray_step(stoat: &mut Stoat, delta: isize) -> UpdateEffect 
             UpdateEffect::Redraw
         },
         _ => UpdateEffect::None,
+    }
+}
+
+/// Scroll the Commit Context tray's commit list half its window toward older
+/// commits under `dir` 1 and toward newer ones under -1, while the tray has
+/// the keys.
+///
+/// A step is half the window the last paint drew and at least one row. The
+/// list stops at the newest commit and where its window ends on the last. A
+/// press while the tray does not hold the keys does nothing.
+pub(super) fn commit_tray_scroll(stoat: &mut Stoat, dir: isize) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let (_, tray) = keymap_state::commit_focus(ws);
+    let window = tray_window(ws, ws.panes.focus());
+    match ws.commit_wait.as_mut() {
+        Some(wait) if tray => {
+            wait.scroll_recent(dir * (window / 2).max(1) as isize, window);
+            UpdateEffect::Redraw
+        },
+        _ => UpdateEffect::None,
+    }
+}
+
+/// The rows of the commit window that pane `pane`'s tray drew at its last
+/// paint, or 0 for a pane that shows no editor.
+fn tray_window(ws: &Workspace, pane: PaneId) -> usize {
+    match ws.panes.pane(pane).view {
+        View::Editor(id) => ws
+            .editors
+            .get(id)
+            .map_or(0, |editor| usize::from(editor.foot_list_rows)),
+        _ => 0,
     }
 }
 

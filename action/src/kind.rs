@@ -459,6 +459,8 @@ action_kinds! {
     CommitTrayToggle,
     CommitTrayNext,
     CommitTrayPrev,
+    CommitTrayScrollDown,
+    CommitTrayScrollUp,
     CommitTrayStage,
     CommitTrayOpen,
     GitReset,

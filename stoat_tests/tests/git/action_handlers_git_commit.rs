@@ -17,8 +17,8 @@ use stoat::{
     test_harness::{editor, TestHarness},
 };
 use stoat_action::{
-    CommitTrayNext, CommitTrayOpen, CommitTrayStage, CommitTrayToggle, ToggleStageAll,
-    ToggleStageFile,
+    CommitTrayNext, CommitTrayOpen, CommitTrayScrollDown, CommitTrayStage, CommitTrayToggle,
+    ToggleStageAll, ToggleStageFile,
 };
 
 /// Where the fake repository at `/repo` keeps its commit message.
@@ -1507,6 +1507,28 @@ fn the_walk_does_nothing_while_the_message_has_the_keys() {
     action_handlers::dispatch(&mut h.stoat, &CommitTrayNext);
 
     assert_eq!(tray(&h).map(|tray| tray.selected), Some(0));
+}
+
+/// The scroll turns no commit list while the message has the keys, as a run
+/// of the action from the palette over the message would try. Fifteen
+/// commits on `main` give the tray more than its window holds.
+#[test]
+fn the_scroll_does_nothing_while_the_message_has_the_keys() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    {
+        let mut repo = h.fake_git().add_repo("/repo");
+        let mut parent = "c2".to_string();
+        for n in 3..16 {
+            let sha = format!("c{n}");
+            repo.commit_with_parent_message(&sha, &parent, "step", &[("a.rs", "2\n")]);
+            parent = sha;
+        }
+        repo.branch("main", &parent);
+    }
+    submit(&mut h, ":git commit");
+    action_handlers::dispatch(&mut h.stoat, &CommitTrayScrollDown);
+
+    assert_eq!(tray(&h).map(|tray| tray.recent_scroll), Some(0));
 }
 
 /// In the tray `s` stages the selected left-out file as `:git add` does, and

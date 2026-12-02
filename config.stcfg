@@ -882,6 +882,8 @@ on key {
         Down -> CommitTrayNext();
         k -> CommitTrayPrev();
         Up -> CommitTrayPrev();
+        Ctrl-d -> CommitTrayScrollDown();
+        Ctrl-u -> CommitTrayScrollUp();
         s -> CommitTrayStage();
         Enter -> CommitTrayOpen();
         Space -> SetMode(space);

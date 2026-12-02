@@ -217,6 +217,9 @@ pub(crate) fn render_pane(
                 let reads = is_focused && !tray.as_ref().is_some_and(|(model, _)| model.focused);
                 let labels = if reads { frame.goto_word_labels } else { None };
                 editor.foot_rows = tray.as_ref().map_or(0, |(_, layout)| layout.rows);
+                editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
+                    u16::try_from(layout.commits.len()).unwrap_or(u16::MAX)
+                });
                 let text_area = Rect {
                     height: content_area.height.saturating_sub(editor.foot_rows),
                     ..content_area

@@ -356,6 +356,10 @@ pub struct EditorState {
     /// Context tray, and 0 for a pane with none. Transient render state, not
     /// persisted.
     pub foot_rows: u16,
+    /// The rows of the list that scrolls inside [`Self::foot_rows`], the
+    /// Commit Context tray's commit window, and 0 for a pane with none.
+    /// Transient render state, not persisted.
+    pub foot_list_rows: u16,
     /// Where a conflict view's MergeGrid placed its columns in the last
     /// render, which the status row splits its runs under.
     ///
@@ -448,6 +452,7 @@ impl EditorState {
             minimap_density: None,
             text_rect: None,
             foot_rows: 0,
+            foot_list_rows: 0,
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,

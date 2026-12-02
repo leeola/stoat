@@ -416,6 +416,29 @@ define_action!(
 );
 
 define_action!(
+    CommitTrayScrollDownDef,
+    CommitTrayScrollDown,
+    "CommitTrayScrollDown",
+    ActionKind::CommitTrayScrollDown,
+    "scroll the tray's commits down",
+    "Scroll the Commit Context tray's list of recent commits half its window \
+     toward older commits. The list stops where its window ends on the last \
+     commit.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    CommitTrayScrollUpDef,
+    CommitTrayScrollUp,
+    "CommitTrayScrollUp",
+    ActionKind::CommitTrayScrollUp,
+    "scroll the tray's commits up",
+    "Scroll the Commit Context tray's list of recent commits half its window \
+     toward newer commits. The list stops at the newest commit.",
+    ActionPriority::Rare
+);
+
+define_action!(
     CommitTrayStageDef,
     CommitTrayStage,
     "CommitTrayStage",

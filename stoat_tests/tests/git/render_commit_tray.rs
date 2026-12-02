@@ -67,7 +67,7 @@ const LONG_PATH: &str = "stoat_tests/tests/paint/minimap_diff_status_row.rs";
 /// The key line of a commit draft whose tray does not have the keys, from its
 /// pad cell.
 const COMMIT_KEY_LINE: &str =
-    " :w :q commit  :q! abort  Tab files  s stage file  Enter open diff  :git amend amend instead";
+    " :w :q commit  :q! abort  Tab files  s stage file  Enter open diff  C-d C-u scroll commits  :git amend amend instead";
 
 /// The live tray's right column's left edge, s16(-1 + 1136 / 2) = 1008
 /// sixteenths from the body's left.
@@ -1578,7 +1578,7 @@ fn an_amend_draft_s_key_line_offers_commit_instead() {
     h.settle();
     let buf = h.stoat.render();
     let (area, _) = message(&h);
-    let line = " :w :q amend  :q! abort  Tab files  s stage file  Enter open diff  :git commit commit instead";
+    let line = " :w :q amend  :q! abort  Tab files  s stage file  Enter open diff  C-d C-u scroll commits  :git commit commit instead";
 
     assert_eq!(
         key_line(&buf, area),
@@ -1620,8 +1620,10 @@ fn the_live_key_line_draws_three_px_under_its_rule() {
                 run("stage file", MUTED, 603),
                 run("Enter", KEY, 788),
                 run("open diff", MUTED, 884),
-                run(":git amend", KEY, 1053),
-                run("amend instead", MUTED, 1229),
+                run("C-d C-u", KEY, 1053),
+                run("scroll commits", MUTED, 1181),
+                run(":git amend", KEY, 1430),
+                run("amend instead", MUTED, 1606),
             ],
             vec![([0, 5], RULE)],
         ),
@@ -1702,7 +1704,7 @@ fn the_key_line_names_where_tab_goes() {
     let buf = h.stoat.render();
     let (area, _) = message(&h);
     let width = usize::from(area.width);
-    let tray_line = " :w :q commit  :q! abort  Tab message  s stage file  Enter open diff  :git amend amend instead";
+    let tray_line = " :w :q commit  :q! abort  Tab message  s stage file  Enter open diff  C-d C-u scroll commits  :git amend amend instead";
 
     assert_eq!(
         (files, key_line(&buf, area)),
@@ -1797,6 +1799,26 @@ fn the_left_column_scrolls_to_the_selected_row() {
             ),
         ),
     );
+}
+
+/// With the tray holding the keys, Ctrl-d scrolls its commits half the six
+/// row window toward older ones and holds where the window ends on the last
+/// of twelve, and Ctrl-u scrolls back half a window. The paint records the
+/// window's rows on the message's editor.
+#[test]
+fn the_tray_s_scroll_keys_walk_half_a_window_and_stop_at_the_last_window() {
+    let mut h = tray_harness(false);
+    seed_past_main(&mut h, 13);
+    h.type_keys("tab");
+    let mut reads = Vec::new();
+    for key in ["ctrl-d", "ctrl-d", "ctrl-d", "ctrl-u"] {
+        h.type_keys(key);
+        let wait = h.stoat.active_workspace().commit_wait.as_ref();
+        let scroll = wait.expect("the open draft").tray.recent_scroll;
+        reads.push((scroll, message(&h).1.foot_list_rows));
+    }
+
+    assert_eq!(reads, [(3, 6), (6, 6), (6, 6), (3, 6)]);
 }
 
 /// The left column's text on the tray's rows 1 to 6 on a fresh paint, and

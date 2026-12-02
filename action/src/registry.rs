@@ -12,12 +12,12 @@ use crate::{
             CommitPreviewPrevFile, ToggleBlame,
         },
         commits::{
-            CloseCommits, CommitTrayNext, CommitTrayOpen, CommitTrayPrev, CommitTrayStage,
-            CommitTrayToggle, CommitsDetailDown, CommitsDetailUp, CommitsFirst, CommitsLast,
-            CommitsNext, CommitsOpenReview, CommitsPageDown, CommitsPageUp, CommitsPrev,
-            CommitsRefresh, GitAdd, GitAmend, GitBranch, GitCheckout, GitCommit, GitLs, GitMerge,
-            GitMergeAbort, GitMergeContinue, GitReset, GitStash, GitStashList, GitStashPop,
-            GitStashPush, OpenCommits,
+            CloseCommits, CommitTrayNext, CommitTrayOpen, CommitTrayPrev, CommitTrayScrollDown,
+            CommitTrayScrollUp, CommitTrayStage, CommitTrayToggle, CommitsDetailDown,
+            CommitsDetailUp, CommitsFirst, CommitsLast, CommitsNext, CommitsOpenReview,
+            CommitsPageDown, CommitsPageUp, CommitsPrev, CommitsRefresh, GitAdd, GitAmend,
+            GitBranch, GitCheckout, GitCommit, GitLs, GitMerge, GitMergeAbort, GitMergeContinue,
+            GitReset, GitStash, GitStashList, GitStashPop, GitStashPush, OpenCommits,
         },
         conflict::{
             CloseConflict, Conflict, ConflictApply, ConflictNextChunk, ConflictNextFile,
@@ -1214,6 +1214,12 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(CommitTrayToggle::DEF, |_| Ok(Box::new(CommitTrayToggle)));
     add(CommitTrayNext::DEF, |_| Ok(Box::new(CommitTrayNext)));
     add(CommitTrayPrev::DEF, |_| Ok(Box::new(CommitTrayPrev)));
+    add(CommitTrayScrollDown::DEF, |_| {
+        Ok(Box::new(CommitTrayScrollDown))
+    });
+    add(CommitTrayScrollUp::DEF, |_| {
+        Ok(Box::new(CommitTrayScrollUp))
+    });
     add(CommitTrayStage::DEF, |_| Ok(Box::new(CommitTrayStage)));
     add(CommitTrayOpen::DEF, |_| Ok(Box::new(CommitTrayOpen)));
     add(GitReset::DEF, |params| {
@@ -1667,6 +1673,8 @@ mod tests {
         "CommitTrayToggle",
         "CommitTrayNext",
         "CommitTrayPrev",
+        "CommitTrayScrollDown",
+        "CommitTrayScrollUp",
         "CommitTrayStage",
         "CommitTrayOpen",
         "GitReset",
@@ -2544,10 +2552,11 @@ mod tests {
         // + 1 FloatToggle.
         // + 1 CommitTrayToggle.
         // + 2 CommitTrayNext/CommitTrayPrev.
+        // + 2 CommitTrayScrollDown/CommitTrayScrollUp.
         // + 1 CommitTrayStage.
         // + 1 CommitTrayOpen.
         // + 1 TableView.
-        assert_eq!(all().count(), 546);
+        assert_eq!(all().count(), 548);
     }
 
     #[test]

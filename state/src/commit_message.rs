@@ -121,6 +121,17 @@ impl CommitWait {
         self.tray.step(delta, rows);
     }
 
+    /// Move the first commit the tray draws `delta` rows in a window of
+    /// `window` rows, stopping at the newest commit and where the window ends
+    /// on the last.
+    pub fn scroll_recent(&mut self, delta: isize, window: usize) {
+        let commits = self
+            .context
+            .as_ref()
+            .map_or(0, |context| context.recent.len());
+        self.tray.scroll_recent(delta, commits, window);
+    }
+
     /// The tray's selected file row and the list it sits in, or `None` before
     /// the first read lands and for a context with no file row.
     pub fn selected_file(&self) -> Option<(FileSide, &ContextFile)> {

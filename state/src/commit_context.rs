@@ -114,6 +114,20 @@ impl TraySelection {
             .saturating_add_signed(delta)
             .min(rows.saturating_sub(1));
     }
+
+    /// Move the first commit the tray draws `delta` rows among `commits` in a
+    /// window of `window` rows.
+    ///
+    /// The scroll stops at the newest commit, and where the window ends on the
+    /// last commit.
+    pub fn scroll_recent(&mut self, delta: isize, commits: usize, window: usize) {
+        let last = commits.saturating_sub(window);
+        self.recent_scroll = self
+            .recent_scroll
+            .min(last)
+            .saturating_add_signed(delta)
+            .min(last);
+    }
 }
 
 /// The upstream a branch tracks, and where the branch stands against it.
@@ -806,6 +820,30 @@ mod tests {
             tray.selected
         });
         assert_eq!(selected, [0, 2, 1, 0]);
+    }
+
+    #[test]
+    fn a_scroll_stops_at_the_newest_commit_and_at_the_last_window() {
+        let mut tray = TraySelection::default();
+        let scrolls = [-1, 1, 5, -1].map(|delta| {
+            tray.scroll_recent(delta, 8, 6);
+            tray.recent_scroll
+        });
+        let stale = [0, -1].map(|delta| {
+            let mut tray = TraySelection {
+                recent_scroll: 9,
+                ..TraySelection::default()
+            };
+            tray.scroll_recent(delta, 8, 6);
+            tray.recent_scroll
+        });
+        let mut short = TraySelection::default();
+        short.scroll_recent(3, 4, 6);
+
+        assert_eq!(
+            (scrolls, stale, short.recent_scroll),
+            ([0, 1, 2, 1], [2, 1], 0),
+        );
     }
 
     #[test]
