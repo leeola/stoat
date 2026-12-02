@@ -1,4 +1,6 @@
-use crate::{agent_ipc::BridgeOutcome, host::StagedKind, theme::scope};
+use crate::{
+    agent_ipc::BridgeOutcome, commit_context::CommitContext, host::StagedKind, theme::scope,
+};
 use std::{fmt::Write, path::PathBuf};
 use stoat_text::Rope;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -47,6 +49,25 @@ pub struct CommitDraft {
 pub struct CommitWait {
     pub draft: CommitDraft,
     pub outcome: UnboundedReceiver<BridgeOutcome>,
+    /// The repository facts the tray shows beside the message, or `None` until
+    /// the first read lands.
+    pub context: Option<CommitContext>,
+    /// The workspace's change epoch at the last queued read of
+    /// [`Self::context`], which tells [`crate::commit_context::pump`]
+    /// that the repository moved since.
+    pub(crate) context_stamp: u64,
+}
+
+impl CommitWait {
+    /// A wait on `draft`'s commit, whose context is still to read.
+    pub fn new(draft: CommitDraft, outcome: UnboundedReceiver<BridgeOutcome>) -> Self {
+        Self {
+            draft,
+            outcome,
+            context: None,
+            context_stamp: 0,
+        }
+    }
 }
 
 /// One staged change as git lists it under `Changes to be committed:`.

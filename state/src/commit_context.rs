@@ -4,8 +4,14 @@
 //! it leaves behind, and where the branch stands, without leaving the message.
 //! [`CommitContext::read`] gathers all three from the host and touches no
 //! editor state, so it runs on the blocking pool.
+//!
+//! An open commit draft carries its context. [`reload`] queues the read in the
+//! git queue when the message opens, and [`pump`] queues it again each time
+//! the repository moves.
 
 use crate::{
+    app::Stoat,
+    git_jobs::{self, GitJob, GitLanding, GitWork},
     git_status::{self, RowKind},
     host::{FsHost, GitRepo, StagedKind},
 };
@@ -234,6 +240,57 @@ impl CommitContext {
             (added + file.added, deleted + file.deleted)
         })
     }
+}
+
+/// Queue a read of the open commit draft's context behind every git write
+/// queued before it.
+///
+/// With no draft open this does nothing. The read waits its turn in the git
+/// queue, so it sees the repository every earlier write left. A draft closed
+/// before the read's turn reads nothing, and a read that lands after its draft
+/// is gone is dropped.
+pub fn reload(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace_mut();
+    let epoch = ws.diff_changes_epoch;
+    let Some(wait) = ws.commit_wait.as_mut() else {
+        return;
+    };
+    wait.context_stamp = epoch;
+
+    // No key, because a keyed job replaces a queued one in place, which would
+    // move this read ahead of a write queued after the one it replaced.
+    let job = GitJob::new("commit context read", None, |stoat: &mut Stoat| {
+        let wait = stoat.active_workspace().commit_wait.as_ref()?;
+        let repo = stoat.git_host.discover(&wait.draft.workdir)?;
+        let fs = stoat.fs_host.clone();
+        Some(Box::new(move || {
+            let context = CommitContext::read(&*repo, &*fs);
+            Box::new(move |stoat: &mut Stoat| {
+                if let Some(wait) = stoat.active_workspace_mut().commit_wait.as_mut() {
+                    wait.context = Some(context);
+                }
+            }) as GitLanding
+        }) as GitWork)
+    });
+    git_jobs::enqueue(stoat, job);
+}
+
+/// Queue a read of the open commit draft's context once the repository has
+/// moved since the last one, and answer whether it queued one.
+///
+/// It answers true only on the pass that queues, since [`reload`] stamps the
+/// draft before it queues. A read moves no epoch, so the pump cannot feed
+/// itself.
+pub fn pump(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace();
+    let stale = ws
+        .commit_wait
+        .as_ref()
+        .is_some_and(|wait| wait.context_stamp != ws.diff_changes_epoch);
+    if stale {
+        reload(stoat);
+    }
+    stale
 }
 
 /// The upstream HEAD's branch tracks, or `None` for a branch that tracks none.

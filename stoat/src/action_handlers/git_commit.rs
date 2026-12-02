@@ -4,6 +4,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
+    commit_context,
     commit_message::{self, CommitDraft, CommitWait, StagedChange},
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{FsHost, GitApplyError, GitRepo},
@@ -553,7 +554,8 @@ fn open_message_buffer(stoat: &mut Stoat, draft: CommitDraft, written: io::Resul
             done,
         },
     );
-    ws.commit_wait = Some(CommitWait { draft, outcome });
+    ws.commit_wait = Some(CommitWait::new(draft, outcome));
+    commit_context::reload(stoat);
 }
 
 /// Queue the commit of the draft's file, or the amend of HEAD for an amend

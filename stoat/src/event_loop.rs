@@ -2160,6 +2160,7 @@ impl EventLoop for Stoat {
         let git_jobs = git_jobs::pump(self);
         let status_preview = crate::git_status::pump_preview(self);
         let commit_wait = action_handlers::git_commit::pump_commit_wait(self);
+        let commit_context = crate::commit_context::pump(self);
         let blame = {
             let Self {
                 workspaces,
@@ -2210,6 +2211,7 @@ impl EventLoop for Stoat {
             || git_jobs
             || status_preview
             || commit_wait
+            || commit_context
             || blame
             || blame_card
             || blame_rest

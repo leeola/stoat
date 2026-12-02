@@ -6,6 +6,7 @@ use stoat::{
     action_handlers,
     badge::BadgeSource,
     buffer::BufferId,
+    commit_context::{self, CommitContext, ContextFile, KindTag},
     commit_message::{template, StagedChange},
     host::{FsHost, StagedKind},
     rebase::{ActiveRebase, RebaseState},
@@ -897,4 +898,119 @@ fn snapshot_commit_message_buffer() {
     submit(&mut h, ":git commit");
     type_message(&mut h, "feat: x");
     h.assert_snapshot("commit_message_buffer");
+}
+
+/// The open draft's commit context, or `None` with no draft or before the
+/// first read lands.
+fn context(h: &TestHarness) -> Option<CommitContext> {
+    h.stoat
+        .active_workspace()
+        .commit_wait
+        .as_ref()?
+        .context
+        .clone()
+}
+
+/// The open draft's staged and left-out files.
+fn files(h: &TestHarness) -> Option<(Vec<ContextFile>, Vec<ContextFile>)> {
+    context(h).map(|context| (context.staged, context.left_out))
+}
+
+fn row(path: &str, tag: KindTag, added: u32, deleted: u32) -> ContextFile {
+    ContextFile {
+        path: path.into(),
+        tag,
+        added,
+        deleted,
+    }
+}
+
+/// Opening the message queues a read of the commit's context, which lands on
+/// the draft as a read of the repository gives it.
+#[test]
+fn git_commit_reads_the_commit_context_onto_the_draft() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .lines("a.rs", 1, 1)
+        .untracked("d.rs")
+        .lines("d.rs", 4, 0);
+    submit(&mut h, ":git commit");
+    let repo = h
+        .stoat
+        .git_host
+        .discover(Path::new("/repo"))
+        .expect("the repo");
+    let read = CommitContext::read(&*repo, &*h.stoat.fs_host);
+
+    assert_eq!(
+        (context(&h), files(&h)),
+        (
+            Some(read),
+            Some((
+                vec![row("a.rs", KindTag::Modified, 1, 1)],
+                vec![row("d.rs", KindTag::Untracked, 4, 0)],
+            )),
+        ),
+    );
+}
+
+/// A stage while the message is open moves the repository, so the draft's
+/// context is read again.
+#[test]
+fn a_stage_while_the_message_is_open_reads_the_context_again() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .unstaged_file("c.rs", "edit");
+    submit(&mut h, ":git commit");
+    let before = files(&h);
+    submit(&mut h, ":git add");
+
+    assert_eq!(
+        (before, files(&h)),
+        (
+            Some((
+                vec![row("a.rs", KindTag::Modified, 0, 0)],
+                vec![row("c.rs", KindTag::Modified, 0, 0)],
+            )),
+            Some((
+                vec![
+                    row("a.rs", KindTag::Modified, 0, 0),
+                    row("c.rs", KindTag::New, 0, 0),
+                ],
+                vec![],
+            )),
+        ),
+    );
+}
+
+/// A read that lands after its draft closed takes nothing and leaves no
+/// badge.
+#[test]
+fn a_context_read_that_lands_after_the_draft_closed_is_dropped() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    commit_context::reload(&mut h.stoat);
+    h.stoat.active_workspace_mut().commit_wait = None;
+    h.settle();
+
+    assert_eq!((waiting(&h), review_badge(&h)), (false, None));
+}
+
+/// With no draft open a read queues nothing and asks the host for no
+/// repository.
+#[test]
+fn a_context_read_queued_with_no_draft_does_nothing() {
+    let mut h = harness(&[]);
+    let discovered = h.fake_git().discover_calls();
+    commit_context::reload(&mut h.stoat);
+    h.settle();
+
+    assert_eq!(
+        (waiting(&h), h.fake_git().discover_calls()),
+        (false, discovered),
+    );
 }
