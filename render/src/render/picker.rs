@@ -1286,7 +1286,7 @@ const MARK_COLUMNS: u16 = 2;
 
 /// Cells from the start of a label to the chars of its later lines, which
 /// hold two blanks, the Wrap Mark, and one blank.
-const WRAP_INDENT: u16 = 4;
+pub(crate) const WRAP_INDENT: u16 = 4;
 
 /// The cells a list `list_width` cells wide gives each label, at least one.
 ///
@@ -1377,7 +1377,7 @@ pub(crate) enum RowMarks<'a> {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct ListWindow {
     pub(crate) first: usize,
-    heights: Vec<u32>,
+    pub(crate) heights: Vec<u32>,
 }
 
 impl ListWindow {
@@ -1924,7 +1924,7 @@ fn dirty_dot(color: [u8; 3]) -> Bar {
 /// segment ends after its `/`. A segment longer than a whole line starts on a
 /// fresh line and breaks at the last cell of each line, so no char is cut. A
 /// relative entry is one segment, so it breaks at the last cell of each line.
-fn label_lines(label: &str, is_path: bool, width: usize, starts: &mut Vec<usize>) {
+pub(crate) fn label_lines(label: &str, is_path: bool, width: usize, starts: &mut Vec<usize>) {
     starts.clear();
     starts.push(0);
     let total = label.chars().count();

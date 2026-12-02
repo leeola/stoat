@@ -7,8 +7,9 @@
 
 use crate::render::{
     chrome::{self, SELECTED_ROW_RADIUS},
+    editor,
     paint::{dim_rgb, style_rgb},
-    picker,
+    picker::{self, ListWindow},
     pixel_rows::{self, PixelBar, Placer, RowMetrics},
     text, TypeScale,
 };
@@ -236,9 +237,15 @@ pub struct TrayPixels {
 pub struct TrayLayout {
     /// The cell rows the tray keeps at the foot of the area.
     pub rows: u16,
-    /// The file rows that draw, a window over the staged rows followed by the
-    /// left-out rows that holds the selected row.
+    /// The files that draw, a window over the staged files followed by the
+    /// left-out files that holds the selected file.
+    ///
+    /// The window holds whole files, save a selected file taller than the
+    /// room, which draws the rows that fit.
     pub files: Range<usize>,
+    /// The rows the window's files draw on, more than its files where a
+    /// long path wraps.
+    pub file_rows: u16,
     /// How many commit rows draw.
     pub commits: usize,
     /// How many chars a file row's path has room for between its tag and its
@@ -278,6 +285,8 @@ struct Inks<'a> {
     age: [u8; 3],
     /// A command on the key line.
     key: [u8; 3],
+    /// The Wrap Mark that opens each later line of a long path.
+    wrap: [u8; 3],
 }
 
 /// The colors of one file row of the tray.
@@ -290,6 +299,7 @@ struct RowInks {
     suffix: [u8; 3],
     added: [u8; 3],
     deleted: [u8; 3],
+    wrap: [u8; 3],
 }
 
 impl<'a> Inks<'a> {
@@ -332,6 +342,7 @@ impl<'a> Inks<'a> {
             dim: ink(scope::UI_TEXT_DIM),
             age: ink(scope::VCS_COMMIT_METADATA),
             key: ink(scope::UI_KEY_LABEL),
+            wrap: pane(style_rgb(editor::wrap_mark_style(theme).fg).unwrap_or(text)),
         })
     }
 
@@ -359,6 +370,7 @@ impl<'a> Inks<'a> {
             suffix: row(suffix.unwrap_or(self.text)),
             added: row(self.added),
             deleted: row(self.deleted),
+            wrap: row(self.wrap),
         }
     }
 
@@ -500,16 +512,24 @@ impl PixelColumn<'_> {
         pixel_rows::emit_spans(&age, age_col, caption, line, self.inks.age, buf, scene);
     }
 
-    /// Draw `file`'s row with its top at `y` px, selected under `selected` and
-    /// faded toward the tray's surface under `left_out`.
+    /// Draw `file`'s rows with the first's top at `y` px, selected under
+    /// `selected` and faded toward the tray's surface under `left_out`.
     ///
-    /// A selected row's box stands under the row's text, and the tag's text
-    /// stands on its own box. The path ends the gap left of the plus column,
-    /// and each count ends its column, the minus column at the row's pad.
+    /// `starts` holds the char each line of the path starts at, and the file
+    /// draws its first `rows` lines. The first row holds the tag, the path's
+    /// first line, and the counts. Each later row holds the Wrap Mark two
+    /// chars past the path's start and its line [`picker::WRAP_INDENT`] chars
+    /// past it.
+    ///
+    /// A selected row's box stands under the first row's text, and the tag's
+    /// text stands on its own box. The path ends the gap left of the plus
+    /// column, and each count ends its column, the minus column at the row's
+    /// pad.
     fn file_row(
         &mut self,
         file: &TrayFile,
         (selected, left_out): (bool, bool),
+        (starts, rows): (&[usize], u32),
         y: u32,
         buf: &mut Buffer,
         scene: &mut ApcScene,
@@ -550,13 +570,10 @@ impl PixelColumn<'_> {
         let tag_text = columns.tag + m.cols(TAG_PAD_PX);
         pixel_rows::emit_spans(&tag, tag_text, small, line, colors.tag, buf, scene);
 
-        let (dir, stem, suffix) = clip_path(&file.dir, &file.stem, &file.suffix, columns.chars);
-        let path = [
-            (dir, in_color(colors.dir)),
-            (stem, in_color(colors.stem).add_modifier(Modifier::BOLD)),
-            (suffix, in_color(colors.suffix)),
-        ];
-        pixel_rows::emit_spans(&path, columns.path, ui, line, colors.stem, buf, scene);
+        let total = path_label(file).chars().count();
+        let line_end = |at: usize| starts.get(at + 1).copied().unwrap_or(total);
+        let first = line_spans(file, &colors, 0..line_end(0));
+        pixel_rows::emit_spans(&first, columns.path, ui, line, colors.stem, buf, scene);
 
         let counts = [
             (&file.added, columns.plus_end, colors.added),
@@ -566,6 +583,19 @@ impl PixelColumn<'_> {
             let start = end.saturating_sub(text_run::advance_sixteenths(count.chars().count(), ui));
             let span = [(count, in_color(color))];
             pixel_rows::emit_spans(&span, start, ui, line, color, buf, scene);
+        }
+
+        let mark = [("\u{21b3}", in_color(colors.wrap))];
+        let mark_col = columns.path + text_run::advance_sixteenths(2, ui);
+        let indent = usize::from(picker::WRAP_INDENT);
+        let text_col = columns.path + text_run::advance_sixteenths(indent, ui);
+        for (at, top) in (1..).zip(1..rows) {
+            let line = self
+                .placer
+                .line(&m, self.area, y + top * u32::from(m.cell[1]), scene);
+            pixel_rows::emit_spans(&mark, mark_col, ui, line, colors.wrap, buf, scene);
+            let spans = line_spans(file, &colors, starts[at]..line_end(at));
+            pixel_rows::emit_spans(&spans, text_col, ui, line, colors.stem, buf, scene);
         }
     }
 }
@@ -686,47 +716,83 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
         return None;
     }
 
-    let shown = files.min(usize::try_from(fit).unwrap_or(0));
-    let commits = want.min(usize::try_from((room - section).div_euclid(cell)).unwrap_or(0));
-    let columns = (fixed + shown as i64 * cell).max(section + commits as i64 * cell);
-    let total = chrome + columns;
-    let rows = (total - below + cell - 1).div_euclid(cell).max(1);
-    let start = picker::window_start(model.selected, shown).min(files - shown);
-
-    let (pixels, path_chars) = match look {
-        TrayLook::Cells => (None, cell_path_chars((area.width / 2).saturating_sub(1))),
+    // A path's room decides the rows each file takes, so the island stands
+    // before the tray's height is known, and its top and columns follow.
+    let island = match look {
+        TrayLook::Cells => None,
         TrayLook::Pixels {
             metrics,
             reach,
             scales,
-        } => {
-            let pixels = TrayPixels {
-                metrics,
-                scales,
-                top: u32::try_from(i64::from(area.height) * cell + below - total).unwrap_or(0),
-                columns: u32::try_from(columns).unwrap_or(0),
-                left: -reach[3],
-                width: u32::try_from(
-                    i64::from(area.width) * i64::from(metrics.cell[0])
-                        + i64::from(reach[1])
-                        + i64::from(reach[3]),
-                )
-                .unwrap_or(0),
-            };
-            let (left, right) = files_column(&pixels);
-            (
-                Some(pixels),
-                pixel_row_columns(&metrics, left, right, scales).chars,
+        } => Some(TrayPixels {
+            metrics,
+            scales,
+            top: 0,
+            columns: 0,
+            left: -reach[3],
+            width: u32::try_from(
+                i64::from(area.width) * i64::from(metrics.cell[0])
+                    + i64::from(reach[1])
+                    + i64::from(reach[3]),
             )
+            .unwrap_or(0),
+        }),
+    };
+    let path_chars = match &island {
+        None => cell_path_chars((area.width / 2).saturating_sub(1)),
+        Some(p) => {
+            let (left, right) = files_column(p);
+            pixel_row_columns(&p.metrics, left, right, p.scales).chars
         },
     };
+
+    let fit = u32::try_from(fit).unwrap_or(0);
+    let window = file_window(model, path_chars, fit);
+    let file_rows = window.heights.iter().sum::<u32>().min(fit);
+    let commits = want.min(usize::try_from((room - section).div_euclid(cell)).unwrap_or(0));
+    let columns = (fixed + i64::from(file_rows) * cell).max(section + commits as i64 * cell);
+    let total = chrome + columns;
+    let rows = (total - below + cell - 1).div_euclid(cell).max(1);
+
+    let pixels = island.map(|p| TrayPixels {
+        top: u32::try_from(i64::from(area.height) * cell + below - total).unwrap_or(0),
+        columns: u32::try_from(columns).unwrap_or(0),
+        ..p
+    });
     Some(TrayLayout {
         rows: u16::try_from(rows).unwrap_or(u16::MAX),
-        files: start..start + shown,
+        files: window.first..window.first + window.heights.len(),
+        file_rows: u16::try_from(file_rows).unwrap_or(u16::MAX),
         commits,
         path_chars,
         pixels,
     })
+}
+
+/// The window of `model`'s files in `fit` rows around the selected file,
+/// each file taking the rows its path wraps to at `path_chars`.
+///
+/// The window holds whole files. A file after the selected one joins only
+/// when all its rows fit, and a selected file taller than `fit` stands alone.
+fn file_window(model: &TrayModel, path_chars: usize, fit: u32) -> ListWindow {
+    let mut starts = Vec::new();
+    let heights: Vec<u32> = model
+        .staged
+        .iter()
+        .chain(&model.left_out)
+        .map(|file| {
+            path_lines(file, path_chars, &mut starts);
+            u32::try_from(starts.len()).unwrap_or(u32::MAX)
+        })
+        .collect();
+
+    let mut window = picker::window_from(heights.len(), model.selected, fit, |file| heights[file]);
+    while window.heights.iter().sum::<u32>() > fit
+        && window.first + window.heights.len() > model.selected + 1
+    {
+        window.heights.pop();
+    }
+    window
 }
 
 /// Draw the tray of `model` at the foot of `area`, the pane's content area, as
@@ -756,7 +822,7 @@ pub(crate) fn render_tray(
             };
             let scale = theme.type_scale(TypeRole::Ui);
             pixel_tray(model, pixels, area, &inks, (radius, scale), buf, scene);
-            pixel_files(model, &layout.files, pixels, area, &inks, buf, scene);
+            pixel_files(model, layout, pixels, area, &inks, buf, scene);
             pixel_commits(model, layout.commits, pixels, area, &inks, buf, scene);
             pixel_keys(model, pixels, area, &inks, buf, scene);
         },
@@ -894,11 +960,12 @@ fn pixel_tray(
 
 /// Draw the left column of the tray of `model` in px at `p` over `area`.
 ///
-/// Each section draws its head, then its rows that `files` holds, so a
-/// section whose rows all scroll out of the window still draws its head.
+/// Each section draws its head, then the files of `layout`'s window, so a
+/// section whose files all scroll out of the window still draws its head. A
+/// file draws the rows its path takes while the window's rows last.
 fn pixel_files(
     model: &TrayModel,
-    files: &Range<usize>,
+    layout: &TrayLayout,
     p: TrayPixels,
     area: Rect,
     inks: &Inks<'_>,
@@ -919,14 +986,21 @@ fn pixel_files(
     };
 
     let mut y = columns_top(model, &p);
+    let mut budget = u32::from(layout.file_rows);
+    let mut starts = Vec::new();
     for section in sections(model) {
         y += m.px(SECTION_PAD_PX);
         column.head(section.title, &meta_spans(&section, inks), y, buf, scene);
         y += m.px(HEAD_PX);
-        for (index, file) in section.rows(files) {
+        for (index, file) in section.rows(&layout.files) {
+            path_lines(file, layout.path_chars, &mut starts);
+            let rows = u32::try_from(starts.len()).unwrap_or(u32::MAX).min(budget);
+            budget -= rows;
+
             let selected = model.focused && index == model.selected;
-            column.file_row(file, (selected, section.left_out), y, buf, scene);
-            y += u32::from(m.cell[1]);
+            let lines = (&starts[..], rows);
+            column.file_row(file, (selected, section.left_out), lines, y, buf, scene);
+            y += rows * u32::from(m.cell[1]);
         }
         y += m.px(SECTION_PAD_PX);
     }
@@ -1034,15 +1108,7 @@ fn cell_tray(
         height: 1,
         ..area
     };
-    cell_files(
-        model,
-        &layout.files,
-        layout.path_chars,
-        column,
-        inks,
-        buf,
-        scene,
-    );
+    cell_files(model, layout, column, inks, buf, scene);
     let column = Rect {
         x: area.x + area.width / 2,
         width: area.width - area.width / 2,
@@ -1085,32 +1151,40 @@ fn cell_tray(
 }
 
 /// Draw the left column of the tray of `model` in cells, from the row of
-/// `column` and as wide as it, each path cut to `path_chars`.
+/// `column` and as wide as it, over the files of `layout`'s window.
+///
+/// A file draws the rows its path takes while the window's rows last.
 fn cell_files(
     model: &TrayModel,
-    files: &Range<usize>,
-    path_chars: usize,
+    layout: &TrayLayout,
     column: Rect,
     inks: &Inks<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
     let mut row = column;
+    let mut budget = layout.file_rows;
+    let mut starts = Vec::new();
     for section in sections(model) {
         cell_head(section.title, &meta_spans(&section, inks), row, inks, buf);
         row.y += 1;
-        for (index, file) in section.rows(files) {
+        for (index, file) in section.rows(&layout.files) {
+            path_lines(file, layout.path_chars, &mut starts);
+            let rows = u16::try_from(starts.len()).unwrap_or(u16::MAX).min(budget);
+            budget -= rows;
+
             let selected = model.focused && index == model.selected;
+            let lines = (&starts[..], rows);
             cell_file_row(
                 file,
                 (selected, section.left_out),
-                path_chars,
+                lines,
                 row,
                 inks,
                 buf,
                 scene,
             );
-            row.y += 1;
+            row.y += rows;
         }
     }
 }
@@ -1181,16 +1255,19 @@ fn cell_head<S: AsRef<str>>(
     }
 }
 
-/// Draw `file`'s row on `row` in cells, selected under `selected` and faded
-/// toward the tray's surface under `left_out`, its path cut to `path_chars`.
+/// Draw `file`'s rows in cells from `row` down, selected under `selected` and
+/// faded toward the tray's surface under `left_out`.
 ///
-/// One pad cell leads the tag, one blank parts the tag from the path, and the
-/// two counts stand right-aligned in four cells each, a blank between them
-/// and one pad cell after.
+/// `starts` holds the char each line of the path starts at, and the file
+/// draws its first `rows` lines. On the first row one pad cell leads the tag,
+/// one blank parts the tag from the path, and the two counts stand
+/// right-aligned in four cells each, a blank between them and one pad cell
+/// after. Each later row holds the Wrap Mark two cells past the path's start
+/// and its line [`picker::WRAP_INDENT`] cells past it.
 fn cell_file_row(
     file: &TrayFile,
     (selected, left_out): (bool, bool),
-    path_chars: usize,
+    (starts, rows): (&[usize], u16),
     row: Rect,
     inks: &Inks<'_>,
     buf: &mut Buffer,
@@ -1208,16 +1285,18 @@ fn cell_file_row(
     };
     let path_x = write_spans(&[(file.tag, tag)], row.x + 1, row, base, buf) + 1;
 
+    let total = path_label(file).chars().count();
+    let line_end = |at: usize| starts.get(at + 1).copied().unwrap_or(total);
+    write_spans(
+        &line_spans(file, &colors, 0..line_end(0)),
+        path_x,
+        row,
+        base,
+        buf,
+    );
+
     let minus = row.right().saturating_sub(1 + COUNT_CHARS);
     let plus = minus.saturating_sub(1 + COUNT_CHARS);
-    let (dir, stem, suffix) = clip_path(&file.dir, &file.stem, &file.suffix, path_chars);
-    let path = [
-        (dir, in_color(colors.dir)),
-        (stem, in_color(colors.stem).add_modifier(Modifier::BOLD)),
-        (suffix, in_color(colors.suffix)),
-    ];
-    write_spans(&path, path_x, row, base, buf);
-
     let counts = [
         (&file.added, plus, colors.added),
         (&file.deleted, minus, colors.deleted),
@@ -1225,6 +1304,17 @@ fn cell_file_row(
     for (count, column, rgb) in counts {
         let at = (column + COUNT_CHARS).saturating_sub(cell_count(count));
         write_spans(&[(count, in_color(rgb))], at, row, base, buf);
+    }
+
+    let mark = [("\u{21b3}", in_color(colors.wrap))];
+    for (at, down) in (1..).zip(1..rows) {
+        let line = Rect {
+            y: row.y + down,
+            ..row
+        };
+        write_spans(&mark, path_x + 2, line, surface, buf);
+        let spans = line_spans(file, &colors, starts[at]..line_end(at));
+        write_spans(&spans, path_x + picker::WRAP_INDENT, line, surface, buf);
     }
 }
 
@@ -1386,35 +1476,41 @@ fn cut_spans(spans: &[(String, Style)], fit: usize) -> Vec<(String, Style)> {
     kept
 }
 
-/// A path's directory, stem, and suffix cut to `fit` chars, keeping as much of
-/// the name as fits.
-///
-/// A path that fits stays whole. Otherwise the directory keeps its last chars
-/// behind a leading U+2026, and drops out where not one of them fits beside
-/// the name. A name longer than `fit` keeps the first `fit` chars of its stem
-/// and drops its suffix.
-fn clip_path(dir: &str, stem: &str, suffix: &str, fit: usize) -> (String, String, String) {
-    let chars = |text: &str| text.chars().count();
-    let name = chars(stem) + chars(suffix);
-    if chars(dir) + name <= fit {
-        return (dir.to_string(), stem.to_string(), suffix.to_string());
-    }
-    if name > fit {
-        return (
-            String::new(),
-            stem.chars().take(fit).collect(),
-            String::new(),
-        );
-    }
+/// `file`'s path whole, its directory, stem, and suffix joined.
+fn path_label(file: &TrayFile) -> String {
+    format!("{}{}{}", file.dir, file.stem, file.suffix)
+}
 
-    let kept = fit.saturating_sub(name + 1);
-    let dir = match kept {
-        0 => String::new(),
-        kept => iter::once('\u{2026}')
-            .chain(dir.chars().skip(chars(dir) - kept))
-            .collect(),
+/// Break `file`'s path into the lines a file row shows it on, at `path_chars`
+/// chars a first line, and write the char each line starts at into `starts`.
+///
+/// The path breaks as the finder's does. A later line holds
+/// [`picker::WRAP_INDENT`] chars fewer, and a name longer than a line breaks
+/// at the line's last cell.
+fn path_lines(file: &TrayFile, path_chars: usize, starts: &mut Vec<usize>) {
+    picker::label_lines(&path_label(file), true, path_chars, starts);
+}
+
+/// The chars `chars` of `file`'s path as the spans a row draws them in, the
+/// directory's, the stem's in bold, and the suffix's, a part outside the
+/// range empty.
+fn line_spans(file: &TrayFile, colors: &RowInks, chars: Range<usize>) -> [(String, Style); 3] {
+    let mut at = 0;
+    let mut part = |text: &str| {
+        let len = text.chars().count();
+        let from = chars.start.clamp(at, at + len) - at;
+        let to = chars.end.clamp(at, at + len) - at;
+        at += len;
+        text.chars().skip(from).take(to - from).collect::<String>()
     };
-    (dir, stem.to_string(), suffix.to_string())
+    [
+        (part(&file.dir), in_color(colors.dir)),
+        (
+            part(&file.stem),
+            in_color(colors.stem).add_modifier(Modifier::BOLD),
+        ),
+        (part(&file.suffix), in_color(colors.suffix)),
+    ]
 }
 
 /// The top of the two columns of a tray at `p` in px from the area's top,
@@ -1619,7 +1715,7 @@ fn count(sign: char, lines: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clip_path, count, cut_spans, files_label, model_of, tray_file, tray_layout, TrayBranch,
+        count, cut_spans, files_label, model_of, path_lines, tray_file, tray_layout, TrayBranch,
         TrayCommit, TrayFile, TrayLayout, TrayLook, TrayModel, TrayPixels, TrayUpstream,
     };
     use crate::render::pixel_rows::RowMetrics;
@@ -1703,6 +1799,19 @@ mod tests {
             recent: iter::once(first).chain(rest).collect(),
             since_main: Some(12),
         }
+    }
+
+    /// The board's context with a fifth staged file, whose 50 char path
+    /// passes the room the board gives a path.
+    fn wrapped() -> CommitContext {
+        let mut context = board(NOW);
+        context.staged.push(file(
+            "stoat_tests/tests/paint/minimap_diff_status_row.rs",
+            KindTag::New,
+            26,
+            0,
+        ));
+        context
     }
 
     fn model(context: &CommitContext) -> TrayModel {
@@ -1904,6 +2013,7 @@ mod tests {
             Some(TrayLayout {
                 rows: 12,
                 files: 0..6,
+                file_rows: 6,
                 commits: 6,
                 path_chars: 45,
                 pixels: Some(pixels(513, 164, 1, 1024, M1)),
@@ -1933,6 +2043,7 @@ mod tests {
             Some(TrayLayout {
                 rows: 12,
                 files: 0..6,
+                file_rows: 6,
                 commits: 6,
                 path_chars: 45,
                 pixels: Some(pixels(1026, 328, 2, 2048, m2)),
@@ -1947,6 +2058,12 @@ mod tests {
     /// 16 + 57 + 14 = 87. The minus count ends at s16(322) = 572 and the plus
     /// count at 500, which leaves the path 500 - 72 - 87 = 341 sixteenths, 23
     /// chars at 232.
+    ///
+    /// The three staged paths under `stoat/src/render/`, 29, 33, and 31 chars,
+    /// each break after `render/` onto a second row, so the six files take
+    /// nine rows. The columns are 56 + 9 * 18 = 218 px, the tray is 49 + 218 =
+    /// 267 px, and the island's foot is 46 * 18 + 12 = 840 px down, so the
+    /// tray's top is 573, and (267 - 12) / 18 rounds up to 15 rows.
     #[test]
     fn a_docked_pane_s_tray_ends_at_its_island_s_foot() {
         assert_eq!(
@@ -1960,11 +2077,12 @@ mod tests {
                 },
             ),
             Some(TrayLayout {
-                rows: 12,
+                rows: 15,
                 files: 0..6,
+                file_rows: 9,
                 commits: 6,
                 path_chars: 23,
-                pixels: Some(pixels(627, 164, -1, 668, M1)),
+                pixels: Some(pixels(573, 218, -1, 668, M1)),
             }),
         );
     }
@@ -1979,6 +2097,7 @@ mod tests {
             Some(TrayLayout {
                 rows: 10,
                 files: 0..6,
+                file_rows: 6,
                 commits: 6,
                 path_chars: 40,
                 pixels: None,
@@ -2006,6 +2125,7 @@ mod tests {
                 Some(TrayLayout {
                     rows: 8,
                     files: 0..4,
+                    file_rows: 4,
                     commits: 5,
                     path_chars: 40,
                     pixels: None,
@@ -2013,6 +2133,7 @@ mod tests {
                 Some(TrayLayout {
                     rows: 8,
                     files: 2..6,
+                    file_rows: 4,
                     commits: 5,
                     path_chars: 40,
                     pixels: None,
@@ -2038,6 +2159,7 @@ mod tests {
                 Some(TrayLayout {
                     rows: 5,
                     files: 0..1,
+                    file_rows: 1,
                     commits: 2,
                     path_chars: 40,
                     pixels: None,
@@ -2072,6 +2194,7 @@ mod tests {
                 Some(TrayLayout {
                     rows: 11,
                     files: 0..6,
+                    file_rows: 6,
                     commits: 6,
                     path_chars: 45,
                     pixels: Some(pixels(536, 164, 1, 1024, M1)),
@@ -2079,6 +2202,7 @@ mod tests {
                 Some(TrayLayout {
                     rows: 8,
                     files: 0..4,
+                    file_rows: 4,
                     commits: 0,
                     path_chars: 45,
                     pixels: Some(pixels(577, 100, 1, 1024, M1)),
@@ -2106,11 +2230,119 @@ mod tests {
                 Some(TrayLayout {
                     rows: 6,
                     files: 0..0,
+                    file_rows: 0,
                     commits: 3,
                     path_chars: 40,
                     pixels: None,
                 }),
             ],
+        );
+    }
+
+    /// The fifth staged file's 50 char path passes the 45 chars a path has.
+    /// Its 24 char directory stays on the first line and its 26 char name
+    /// fits the 41 chars of a later line, so seven files take eight rows. The
+    /// columns are 56 + 8 * 18 = 200 px, so the tray's 49 + 200 = 249 px stand
+    /// 726 - 249 = 477 px down, and (249 - 6) / 18 rounds up to 14 rows. In
+    /// cells the path has 40 chars and breaks the same, so the columns take
+    /// 2 + 8 = 10 rows and the tray 12.
+    #[test]
+    fn the_board_s_wrapped_path_adds_a_row() {
+        let tray = model(&wrapped());
+        let look = TrayLook::Pixels {
+            metrics: M1,
+            reach: [2, -1, 6, -1],
+            scales: SCALES,
+        };
+
+        assert_eq!(
+            [
+                tray_layout(&tray, ISLAND, look),
+                tray_layout(&tray, ISLAND, TrayLook::Cells),
+            ],
+            [
+                Some(TrayLayout {
+                    rows: 14,
+                    files: 0..7,
+                    file_rows: 8,
+                    commits: 6,
+                    path_chars: 45,
+                    pixels: Some(pixels(477, 200, 1, 1024, M1)),
+                }),
+                Some(TrayLayout {
+                    rows: 12,
+                    files: 0..7,
+                    file_rows: 8,
+                    commits: 6,
+                    path_chars: 40,
+                    pixels: None,
+                }),
+            ],
+        );
+    }
+
+    /// A 17 row pane has room for four file rows, and the window holds whole
+    /// files around the selected one, the two-row fifth file counting two. An
+    /// 18 row pane has room for five, but the two-row file after the fourth
+    /// does not fit whole, so a window at the fourth ends there.
+    #[test]
+    fn the_window_holds_whole_files() {
+        let layout = |height, selected| {
+            let tray = TrayModel {
+                selected,
+                ..model(&wrapped())
+            };
+            tray_layout(&tray, Rect::new(0, 0, 114, height), TrayLook::Cells)
+        };
+        let cells = |files, file_rows, rows, commits| {
+            Some(TrayLayout {
+                rows,
+                files,
+                file_rows,
+                commits,
+                path_chars: 40,
+                pixels: None,
+            })
+        };
+
+        assert_eq!(
+            [
+                layout(17, 0),
+                layout(17, 4),
+                layout(17, 5),
+                layout(17, 6),
+                layout(18, 3),
+            ],
+            [
+                cells(0..4, 4, 8, 5),
+                cells(2..5, 4, 8, 5),
+                cells(3..6, 4, 8, 5),
+                cells(4..7, 4, 8, 5),
+                cells(0..4, 4, 9, 6),
+            ],
+        );
+    }
+
+    /// At 40 cells a path has 3 chars, so the fifth file's path takes more
+    /// rows than the four a 17 row pane has. Selected, it stands alone in the
+    /// window and draws the four rows that fit.
+    #[test]
+    fn a_selected_file_taller_than_the_room_draws_the_rows_that_fit() {
+        let tray = TrayModel {
+            selected: 4,
+            ..model(&wrapped())
+        };
+
+        assert_eq!(
+            tray_layout(&tray, Rect::new(0, 0, 40, 17), TrayLook::Cells),
+            Some(TrayLayout {
+                rows: 8,
+                files: 4..5,
+                file_rows: 4,
+                commits: 5,
+                path_chars: 3,
+                pixels: None,
+            }),
         );
     }
 
@@ -2179,23 +2411,27 @@ mod tests {
         );
     }
 
-    /// The 29 char path fits at 29. Short of that its directory keeps its
-    /// last chars behind an ellipsis beside the whole name, drops out where
-    /// not one of them fits, and a name past the room keeps its stem's start.
+    /// The 29 char path fits at 29. At 28 its name moves to a second line. At
+    /// 14 a later line holds ten chars, so the lines are `stoat/src/`,
+    /// `render/`, `diff_view.`, and `rs`, the name broken at its line's last
+    /// cell.
     #[test]
-    fn a_long_path_keeps_its_name_and_cuts_its_directory_from_the_left() {
-        let parts = |dir: &str, stem: &str, suffix: &str| {
-            (dir.to_string(), stem.to_string(), suffix.to_string())
+    fn a_path_breaks_after_a_slash_and_a_long_name_at_the_last_cell() {
+        let path = tray_file(&file(
+            "stoat/src/render/diff_view.rs",
+            KindTag::Modified,
+            41,
+            18,
+        ));
+        let starts = |path_chars| {
+            let mut starts = Vec::new();
+            path_lines(&path, path_chars, &mut starts);
+            starts
         };
+
         assert_eq!(
-            [29, 28, 19, 12, 6].map(|fit| clip_path("stoat/src/render/", "diff_view", ".rs", fit)),
-            [
-                parts("stoat/src/render/", "diff_view", ".rs"),
-                parts("\u{2026}oat/src/render/", "diff_view", ".rs"),
-                parts("\u{2026}ender/", "diff_view", ".rs"),
-                parts("", "diff_view", ".rs"),
-                parts("", "diff_v", ""),
-            ],
+            [29, 28, 14].map(starts),
+            [vec![0], vec![0, 17], vec![0, 10, 17, 27]],
         );
     }
 

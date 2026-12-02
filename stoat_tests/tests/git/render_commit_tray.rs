@@ -11,7 +11,7 @@ use stoat::{
     render::FLOAT_LANE,
     test_fixture::mouse_event,
     test_harness::TestHarness,
-    theme::scope,
+    theme::{scope, FULL_CELL_SCALE},
     theme_colors::{dim_rgb, style_rgb},
     EventLoop,
 };
@@ -53,6 +53,14 @@ const DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
 
 /// Ermine's key labels, its info color `#6cc7d6`.
 const KEY: [u8; 3] = [0x6c, 0xc7, 0xd6];
+
+/// Ermine's Wrap Mark, its `ui.virtual.wrap` color `#5b616d`.
+const WRAP: [u8; 3] = [0x5b, 0x61, 0x6d];
+
+/// A path of 50 chars, its directory 24 and its name 26, too long for the
+/// 39 full-cell chars the live tray gives a path and the 40 the cell tray
+/// gives one.
+const LONG_PATH: &str = "stoat_tests/tests/paint/minimap_diff_status_row.rs";
 
 /// The key line of a commit draft whose tray does not have the keys, from its
 /// pad cell.
@@ -560,6 +568,12 @@ fn the_live_tray_draws_its_four_rules() {
 
 /// A tray too narrow for its note beside the branch's parts drops the note,
 /// in cells and in px alike.
+///
+/// At 60 cells the body is 54 wide, so the px column ends at 242 and its
+/// minus column at s16(232) = 412, which leaves the path 156 sixteenths, 9
+/// full-cell chars. `src/mod.rs` and `docs/notes.md` each take three rows,
+/// and the tray's seven file rows make 49 + 56 + 7 * 18 = 231 px, whose top
+/// is 726 - 231 = 495 px down the body, row 27 plus 9 px.
 #[test]
 fn a_narrow_tray_drops_its_note() {
     let words = {
@@ -577,7 +591,7 @@ fn a_narrow_tray_drops_its_note() {
         h.resize(60, 50);
         h.stoat.render();
         let (area, _) = message(&h);
-        let top = ((area.y + TOP_ROW) * 16) as i16;
+        let top = ((area.y + 27) * 16) as i16;
         float_commands(&h)
             .into_iter()
             .filter_map(|(nudge, cmd)| match cmd {
@@ -781,24 +795,159 @@ fn the_live_file_row_draws_its_tag_on_a_sixteen_px_box() {
     );
 }
 
+/// A path too long for its room draws its first line beside its counts and
+/// its next on the row below, under the Wrap Mark two chars past the path's
+/// column, with its text four chars past it.
+///
+/// A staged [`LONG_PATH`] breaks after its directory in cells and in px
+/// alike, and the left-out section draws a row lower. In px the tray's five
+/// file rows make 49 + 56 + 5 * 18 = 195 px from 726 - 195 = 531, so the
+/// name's row is row 34, and the path's column is the 100 of
+/// [`the_live_file_row_draws_its_tag_on_a_sixteen_px_box`].
+#[test]
+fn a_long_path_wraps_under_the_wrap_mark() {
+    let stage = |h: &mut TestHarness| {
+        h.fake_git()
+            .add_repo("/repo")
+            .with_fs(h.fake_fs())
+            .staged_file(LONG_PATH, "x\n")
+            .lines(LONG_PATH, 26, 0);
+        reread(h)
+    };
+    let cells = {
+        let mut h = tray_harness(false);
+        let buf = stage(&mut h);
+        let (area, editor) = message(&h);
+        let width = usize::from(area.width / 2 - 1);
+        (left_column(&buf, area, editor, 1..8), width)
+    };
+    let runs = {
+        let mut h = tray_harness(true);
+        stage(&mut h);
+        let (area, _) = message(&h);
+        let left = (area.x * 16) as i16;
+        runs_on(&h, 34)
+            .into_iter()
+            .filter(|(_, run)| run.col - left < RIGHT_COLUMN)
+            .map(|(nudge, run)| (nudge, run.text, run.color, run.bold, run.col - left))
+            .collect::<Vec<_>>()
+    };
+    let width = cells.1;
+    let advance = |chars| text_run::advance_sixteenths(chars, FULL_CELL_SCALE) as i16;
+    let run = |text: &str, color, bold, col| ([0, 3], text.to_string(), color, bold, col);
+
+    assert_eq!(
+        (cells.0, runs),
+        (
+            vec![
+                spread(" Staged", "2 files \u{b7} +67 \u{2212}18 ", width),
+                spread(" mod src/a.rs", " +41  \u{2212}18 ", width),
+                spread(" new stoat_tests/tests/paint/", " +26      ", width),
+                spread("       \u{21b3} minimap_diff_status_row.rs", "", width),
+                spread(" Not in this commit", "2 files ", width),
+                spread(" mod src/mod.rs", "  +6   \u{2212}2 ", width),
+                spread(" unt docs/notes.md", " +30      ", width),
+            ],
+            vec![
+                run("\u{21b3}", WRAP, false, 100 + advance(2)),
+                run("minimap_diff_status_row", TEXT, true, 100 + advance(4)),
+                run(
+                    ".rs",
+                    [0xe8, 0xbd, 0x6a],
+                    false,
+                    100 + advance(4) + advance(23)
+                ),
+            ],
+        ),
+    );
+}
+
+/// A selected file whose path takes more rows than the left column has
+/// stands alone in the window and draws the rows that fit, and the lines
+/// past them draw nowhere.
+///
+/// The staged `a/` file's 603 char name breaks at each line's last cell. In
+/// cells a 13 row body has two file rows, so the file draws `a/` and one line
+/// of 36 chars under the Wrap Mark, and the left-out head follows. In px
+/// the 40 row body has fourteen, and the path's nineteen lines of 39 and 35
+/// chars draw fourteen rows, thirteen of them under the mark.
+#[test]
+fn a_selected_path_taller_than_the_room_draws_the_rows_that_fit() {
+    let tall = format!("a/{}.rs", "x".repeat(600));
+    let stage = |h: &mut TestHarness| {
+        h.fake_git()
+            .add_repo("/repo")
+            .with_fs(h.fake_fs())
+            .staged_file(&tall, "x\n")
+            .lines(&tall, 1, 0);
+        reread(h);
+        select_row(h, 0, false)
+    };
+    let cells = {
+        let mut h = tray_harness(false);
+        h.resize(160, 20);
+        let buf = stage(&mut h);
+        let (area, editor) = message(&h);
+        let width = usize::from(area.width / 2 - 1);
+        (left_column(&buf, area, editor, 1..5), width)
+    };
+    let marks = {
+        let mut h = tray_harness(true);
+        stage(&mut h);
+        float_commands(&h)
+            .into_iter()
+            .filter(|(_, cmd)| matches!(cmd, Command::TextRun(run) if run.text == "\u{21b3}"))
+            .count()
+    };
+    let width = cells.1;
+
+    assert_eq!(
+        (cells.0, marks),
+        (
+            vec![
+                spread(" Staged", "2 files \u{b7} +42 \u{2212}18 ", width),
+                spread(" new a/", "  +1      ", width),
+                spread(&format!("       \u{21b3} {}", "x".repeat(36)), "", width),
+                spread(" Not in this commit", "2 files ", width),
+            ],
+            13,
+        ),
+    );
+}
+
 /// A left-out row draws every color, its tag's box among them, blended 0.45
-/// of the way toward the tray's surface.
+/// of the way toward the tray's surface, and so does the Wrap Mark of a
+/// left-out path that wraps.
+///
+/// An untracked [`LONG_PATH`] joins the files left out after `docs/notes.md`
+/// and takes two rows. The tray's five file rows make 49 + 56 + 5 * 18 = 195
+/// px from 726 - 195 = 531, so `docs/notes.md` draws on row 35 and the long
+/// path's second line on row 37.
 #[test]
 fn a_left_out_row_fades_toward_the_tray() {
     let mut h = tray_harness(true);
-    h.stoat.render();
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .untracked(LONG_PATH)
+        .lines(LONG_PATH, 26, 0);
+    reread(&mut h);
     let faded = |rgb| dim_rgb(rgb, TRAY, LEFT_OUT_FADE);
-    let boxes: Vec<_> = bars_on(&h, 37)
+    let boxes: Vec<_> = bars_on(&h, 35)
         .into_iter()
         .map(|(_, bar)| bar.color)
         .collect();
-    let runs: Vec<_> = runs_on(&h, 37)
+    let runs: Vec<_> = runs_on(&h, 35)
         .into_iter()
         .map(|(_, run)| (run.text, run.color))
         .collect();
+    let mark = runs_on(&h, 37)
+        .into_iter()
+        .find(|(_, run)| run.text == "\u{21b3}")
+        .map(|(_, run)| run.color);
 
     assert_eq!(
-        (boxes, runs),
+        (boxes, runs, mark),
         (
             vec![faded([0x2e, 0x2a, 0x1e])],
             vec![
@@ -808,6 +957,7 @@ fn a_left_out_row_fades_toward_the_tray() {
                 (".md".to_string(), faded([0x6c, 0xc7, 0xd6])),
                 ("+30".to_string(), faded(ADDED)),
             ],
+            Some(faded(WRAP)),
         ),
     );
 }
@@ -907,15 +1057,21 @@ fn a_scrolled_tray_keeps_the_head_of_a_section_scrolled_out() {
     );
 }
 
-/// A column too narrow for a head's meta beside its title drops the meta, and
-/// a path cuts to the room left of its counts.
+/// A column too narrow for a head's meta beside its title drops the meta,
+/// and a path too long for the room left of its counts wraps under the Wrap
+/// Mark.
 ///
-/// That room is 6 cells in cells. The plate look's window margin leaves the
-/// body 44 cells wide, so the px column ends at 197 and its minus column at
-/// s16(187) = 332, which leaves the path 76 sixteenths, 4 chars. The right
-/// column starts at s16(198) = 352.
+/// That room is 6 cells in cells, so `src/a.rs` draws `src/` beside its
+/// counts, then `a.` and `rs` each on its own row under the mark. The plate
+/// look's window margin leaves the body 44 cells wide, so the px column ends
+/// at 197 and its minus column at s16(187) = 332, which leaves the path 76
+/// sixteenths, 4 chars. There `src/a.rs` takes five rows, `src/mod.rs`
+/// seven, and `docs/notes.md` ten, and the window's 14 rows hold the first
+/// two whole. The tray is 49 + 56 + 12 * 18 = 321 px, whose top is 726 - 321
+/// = 405 px down the body, so the Staged head stands on row 24 and the
+/// file's first row on row 25. The right column starts at s16(198) = 352.
 #[test]
-fn a_narrow_tray_drops_its_heads_meta_and_cuts_its_paths() {
+fn a_narrow_tray_drops_its_heads_meta_and_wraps_its_paths() {
     let cells = {
         let mut h = tray_harness(false);
         h.resize(50, 50);
@@ -930,34 +1086,32 @@ fn a_narrow_tray_drops_its_heads_meta_and_cuts_its_paths() {
         h.stoat.render();
         let (area, _) = message(&h);
         let left = (area.x * 16) as i16;
-        [33, 34, 35]
+        [24, 25]
             .into_iter()
             .flat_map(|row| runs_on(&h, row))
             .filter(|(_, run)| run.col - left < 352)
-            .map(|(_, run)| (run.text, run.col - left))
+            .map(|(_, run)| (run.text, run.color, run.col - left))
             .collect::<Vec<_>>()
     };
     let width = cells.1;
-    let run = |text: &str, col| (text.to_string(), col);
+    let run = |text: &str, color, col| (text.to_string(), color, col);
 
     assert_eq!(
         (cells.0, runs),
         (
             vec![
                 spread(" Staged", "", width),
-                spread(" mod \u{2026}/a.rs", " +41  \u{2212}18 ", width),
+                spread(" mod src/", " +41  \u{2212}18 ", width),
+                spread("       \u{21b3} a.", "", width),
+                spread("       \u{21b3} rs", "", width),
                 spread(" Not in this commit", "", width),
-                spread(" mod mod.rs", "  +6   \u{2212}2 ", width),
-                spread(" unt notes", " +30      ", width),
             ],
             vec![
-                run("Staged", 20),
-                run("mod", 29),
-                run("a", 100),
-                run(".rs", 116),
-                run("+41", 206),
-                run("\u{2212}18", 284),
-                run("Not in this commit", 20),
+                run("Staged", TEXT, 20),
+                run("mod", [0x7f, 0xb0, 0xff], 29),
+                run("src/", MUTED, 100),
+                run("+41", ADDED, 206),
+                run("\u{2212}18", DELETED, 284),
             ],
         ),
     );
