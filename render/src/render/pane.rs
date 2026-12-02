@@ -200,6 +200,10 @@ pub(crate) fn render_pane(
                             Some(metrics) => TrayLook::Pixels {
                                 metrics,
                                 reach: island_reach(content_area, frame, metrics),
+                                scales: [
+                                    theme.type_scale(TypeRole::Small),
+                                    theme.type_scale(TypeRole::Ui),
+                                ],
                             },
                             None => TrayLook::Cells,
                         };
