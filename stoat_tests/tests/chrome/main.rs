@@ -7,6 +7,7 @@ mod display_map_e2e;
 mod input_view;
 mod keymap_state;
 mod mouse;
+mod mouse_float;
 mod pane;
 mod render;
 mod render_badges;

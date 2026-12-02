@@ -1799,7 +1799,8 @@ pub struct Stoat {
     /// `None` before any motion. The render resolves the diagnostic under it
     /// to raise a hover popover. Motion events only arrive with mouse capture
     /// enabled, so with capture off this stays `None` and only the cursor
-    /// trigger fires.
+    /// trigger fires. A cell where a float covers the focused pane is `None`
+    /// too, since the float hides the pane there.
     pub hover_cell: Option<(u16, u16)>,
     /// Index of the diagnostic the mouse last resolved to, used to redraw only
     /// when the hovered diagnostic changes rather than on every motion event.
