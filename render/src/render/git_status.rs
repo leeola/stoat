@@ -3,7 +3,8 @@
 //! A clean tree shows the session finder's box on the Modal Plate, a third of
 //! the way down the window. A tree with a changed file shows the largest box,
 //! with the selected row's patch beside the list, since a modal that shows a
-//! diff takes the room a diff needs. Its header names the branch, how far it has
+//! diff takes the room a diff needs. A caption over the patch shows its file and
+//! the two sides it compares. Its header names the branch, how far it has
 //! moved, and how many files changed, and a key line ends it. Between them a
 //! banner names a merge or a rebase in progress, and each section lists its
 //! files under a head row.
@@ -14,12 +15,12 @@
 //! `▎`, the chip becomes plain text, and the small text draws at full size.
 
 use crate::render::{
-    chrome, commit_picker,
+    self, chrome, commit_picker,
     commits::PreviewDials,
     file_finder,
     paint::style_rgb,
     picker::{self, Footer, PlateHeader, FOOTER_ROWS},
-    text::write_str,
+    text::{write_str, write_str_clipped},
     workspace_picker, TypeScale,
 };
 use ratatui::{
@@ -110,8 +111,11 @@ pub struct GitStatusLayout {
     /// The rows under the header and above the key line, which the banner, the
     /// clean mark, and the body paint in.
     pub list: Rect,
-    /// The selected row's patch, right of the list in the largest box, or
-    /// `None` in the compact box.
+    /// The row over the patch that shows its file and the two sides it
+    /// compares, or `None` in the compact box.
+    pub(crate) caption: Option<Rect>,
+    /// The selected row's patch, right of the list in the largest box under
+    /// the caption, or `None` in the compact box.
     pub preview: Option<Rect>,
     /// The key line's rows, the inner rect's last row and the border row under
     /// it.
@@ -124,7 +128,7 @@ pub struct GitStatusLayout {
 /// A model that lists a file takes the largest box, the window less its margin,
 /// as code search and the commit picker take it. The list keeps the 49 columns
 /// its rows were drawn for, and the patch takes the columns right of it past a
-/// one column gap. A window too narrow to give the patch
+/// one column gap, under a caption row. A window too narrow to give the patch
 /// [`picker::MIN_PANE_COLUMNS`] keeps the compact box.
 ///
 /// The compact box is the session finder's: 80 columns, or the window less four
@@ -148,6 +152,7 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
         modal,
         inner,
         list,
+        caption: None,
         preview: None,
         footer,
     })
@@ -158,7 +163,8 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
 /// The panel's top moves first, so the selected row shows in the list at the
 /// height the window leaves it. Until the first read lands, the header names
 /// the modal alone and the list holds one blank row. The largest box paints the
-/// selected row's patch with `dials` and clamps the patch's scroll to its rows.
+/// selected row's patch with `dials` under its caption, and clamps the patch's
+/// scroll to its rows.
 pub(crate) fn render_git_status(
     panel: &mut GitStatusPanel,
     theme: &Theme,
@@ -177,11 +183,20 @@ pub(crate) fn render_git_status(
     let style = theme.get(scope::UI_MODAL_PICKER);
     chrome::list_plate(buf, layout.modal, style, theme, scene);
     let plate = chrome::plate_colors(theme, scene);
+    let pane = layout.preview.map(|preview| match layout.caption {
+        Some(caption) => caption.union(preview),
+        None => preview,
+    });
     if let Some(plate) = plate {
-        chrome::list_islands(list, layout.preview, plate, theme, buf, scene);
+        chrome::list_islands(list, pane, plate, theme, buf, scene);
     }
-    if let Some(preview) = layout.preview {
+    if let (Some(preview), Some(pane)) = (layout.preview, pane) {
         if plate.is_none() {
+            // The patch paints only the cells it has rows for, so the pane takes
+            // the editor surface first, as the pages that pool it blank to.
+            if scene.live() {
+                render::clear_surface(pane, buf, theme);
+            }
             chrome::vline(
                 buf,
                 list.x + list.width,
@@ -226,6 +241,12 @@ pub(crate) fn render_git_status(
         caption: theme.type_scale(TypeRole::Caption),
         small: theme.type_scale(TypeRole::Small),
     };
+    if let (Some(caption), Some((_, file)), Some((base, new))) =
+        (layout.caption, panel.selected_row(), panel.preview_sides())
+    {
+        let rel = file.path.strip_prefix(&model.root).unwrap_or(&file.path);
+        painter.preview_caption(caption, rel, (base.label(), new.label()));
+    }
     let row = |y: u16| Rect::new(list.x, y, list.width, 1);
 
     let mut y = list.y;
@@ -284,8 +305,8 @@ pub fn git_status_row_at(
 }
 
 /// The largest box over `area`, with the list in [`LIST_COLUMNS`] and the
-/// patch right of it, or `None` when `area` cannot give the patch
-/// [`picker::MIN_PANE_COLUMNS`].
+/// patch right of it under its caption, or `None` when `area` cannot give the
+/// patch [`picker::MIN_PANE_COLUMNS`] and a row under the caption.
 ///
 /// A window under 80 columns cannot hold both.
 fn large_layout(area: Rect) -> Option<GitStatusLayout> {
@@ -294,16 +315,21 @@ fn large_layout(area: Rect) -> Option<GitStatusLayout> {
     let inner = frame.inner;
     let top = inner.y + HEADER_ROWS;
     let height = footer.y.saturating_sub(top);
+    if height < 2 {
+        return None;
+    }
     let pane = inner
         .width
         .checked_sub(LIST_COLUMNS + 1)
         .filter(|&pane| pane >= picker::MIN_PANE_COLUMNS)?;
+    let pane_x = inner.x + LIST_COLUMNS + 1;
 
     Some(GitStatusLayout {
         modal: frame.modal,
         inner,
         list: Rect::new(inner.x, top, LIST_COLUMNS, height),
-        preview: Some(Rect::new(inner.x + LIST_COLUMNS + 1, top, pane, height)),
+        caption: Some(Rect::new(pane_x, top, pane, 1)),
+        preview: Some(Rect::new(pane_x, top + 1, pane, height - 1)),
         footer,
     })
 }
@@ -488,6 +514,32 @@ impl Painter<'_> {
         }
     }
 
+    /// The patch's file at the left of `row` and the two sides it compares at
+    /// the right, as `base → new`, over a rule.
+    ///
+    /// A path too wide for the room the sides leave gives up its head to an
+    /// ellipsis and keeps its tail, which ends in the file's name.
+    fn preview_caption(&mut self, row: Rect, rel: &Path, (base, new): (&str, &str)) {
+        let sides = format!("{base} \u{2192} {new}");
+        self.caption_right(row, &sides, self.theme.get(scope::UI_TEXT_MUTED));
+
+        let x = row.x + 1;
+        let room = row
+            .width
+            .saturating_sub(1 + self.caption_right_cells(&sides) + 2);
+        let end = x + room;
+        let path = rel.to_string_lossy();
+        let style = self.theme.get(scope::UI_TEXT);
+        match workspace_picker::tail_within(&path, usize::from(room)) {
+            Some(tail) => {
+                write_str_clipped(self.buf, x, row.y, "\u{2026}", style, end);
+                write_str_clipped(self.buf, x + 1, row.y, tail, style, end);
+            },
+            None => write_str_clipped(self.buf, x, row.y, &path, style, end),
+        }
+        self.rule(row);
+    }
+
     /// The clean tree's mark.
     fn clean(&mut self, row: Rect) {
         let style = self.theme.get(scope::UI_STATUSBAR_CLEAN);
@@ -520,6 +572,16 @@ impl Painter<'_> {
         }
         let x = row.right().saturating_sub(char_count(text)).max(row.x);
         write_str(self.buf, x, row.y, text, style);
+    }
+
+    /// The cells at a row's right that [`Self::caption_right`] takes for
+    /// `text`, its pad included.
+    fn caption_right_cells(&self, text: &str) -> u16 {
+        if self.live {
+            let width = text_run::advance_sixteenths(text.chars().count(), self.caption);
+            return (PAD + width).div_ceil(16);
+        }
+        char_count(text)
     }
 
     /// The tag chip over `chip`, its tag in the chrome color on `tint`'s

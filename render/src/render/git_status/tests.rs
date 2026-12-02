@@ -115,6 +115,7 @@ fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
             layout.modal,
             layout.inner,
             layout.list,
+            layout.caption,
             layout.preview,
             layout.footer,
         )
@@ -126,16 +127,57 @@ fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
                 Rect::new(2, 2, 156, 46),
                 Rect::new(3, 3, 154, 44),
                 Rect::new(3, 5, 49, 41),
-                Some(Rect::new(53, 5, 104, 41)),
+                Some(Rect::new(53, 5, 104, 1)),
+                Some(Rect::new(53, 6, 104, 40)),
                 Rect::new(3, 46, 154, 2),
             ),
             (
                 Rect::new(2, 2, 76, 46),
                 Rect::new(3, 3, 74, 44),
                 Rect::new(3, 5, 49, 41),
-                Some(Rect::new(53, 5, 24, 41)),
+                Some(Rect::new(53, 5, 24, 1)),
+                Some(Rect::new(53, 6, 24, 40)),
                 Rect::new(3, 46, 74, 2),
             ),
+        ],
+    );
+}
+
+/// The caption over the patch shows the selected row's path and the two
+/// sides its patch compares. A path too long for the room the sides leave
+/// keeps its tail behind an ellipsis.
+#[test]
+fn the_caption_shows_the_file_and_its_two_sides() {
+    let caption_words = |model: GitStatusModel, area: Rect| {
+        let mut panel = GitStatusPanel::default();
+        panel.land(model);
+        let mut buf = Buffer::empty(area);
+        let mut scene = ApcScene::new();
+        scene.set_live(false);
+        render_git_status(
+            &mut panel,
+            &bare_theme(),
+            area,
+            PreviewDials::shipped(),
+            &mut buf,
+            &mut scene,
+        );
+        let caption = git_status_layout(area, panel.model.as_ref())
+            .and_then(|layout| layout.caption)
+            .expect("the largest box holds the caption");
+        row_words(&buf, caption)
+    };
+    let mut deep = model(1);
+    deep.sections[0].rows[0].path = PathBuf::from("/repo/stoat/src/theme.rs");
+
+    assert_eq!(
+        [
+            caption_words(model(1), Rect::new(0, 0, 160, 50)),
+            caption_words(deep, Rect::new(0, 0, 80, 50)),
+        ],
+        [
+            ["0.rs", "HEAD", "\u{2192}", "index"],
+            ["\u{2026}theme.rs", "HEAD", "\u{2192}", "index"],
         ],
     );
 }
@@ -399,14 +441,11 @@ fn the_header_and_the_key_line_frame_the_rows() {
     );
 
     let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
-    let words = |row: Rect| -> Vec<String> {
-        let text: String = (row.left()..row.right())
-            .map(|x| buf[(x, row.y)].symbol())
-            .collect();
-        text.split_whitespace().map(String::from).collect()
-    };
     assert_eq!(
-        (words(layout.inner), words(layout.footer)),
+        (
+            row_words(&buf, layout.inner),
+            row_words(&buf, layout.footer)
+        ),
         (
             [
                 "Status",
@@ -429,6 +468,14 @@ fn the_header_and_the_key_line_frame_the_rows() {
     );
 }
 
+/// The words that `buf` holds along the first row of `row`.
+fn row_words(buf: &Buffer, row: Rect) -> Vec<String> {
+    let text: String = (row.left()..row.right())
+        .map(|x| buf[(x, row.y)].symbol())
+        .collect();
+    text.split_whitespace().map(String::from).collect()
+}
+
 /// Under the plate look the compact box's rows stand on one Island, in from
 /// the plate on both sides.
 #[test]
@@ -445,10 +492,15 @@ fn under_the_plate_the_rows_stand_on_one_island() {
 
 /// Under the plate look the largest box's list and patch stand on two
 /// Islands, with the gap between them on the list's right and the patch's
-/// left.
+/// left. The patch's Island takes its caption too.
 #[test]
 fn under_the_plate_the_list_and_the_patch_stand_on_two_islands() {
     let (layout, islands) = islands_over(Rect::new(0, 0, 160, 50));
+    let pane = layout
+        .caption
+        .zip(layout.preview)
+        .map(|(caption, preview)| caption.union(preview))
+        .expect("the largest box holds the caption and the patch");
     assert_eq!(
         islands,
         [
@@ -456,10 +508,7 @@ fn under_the_plate_the_list_and_the_patch_stand_on_two_islands() {
                 layout.list,
                 [ISLAND_TOP, ISLAND_GAP, ISLAND_BOTTOM, ISLAND_SIDE]
             ),
-            (
-                layout.preview.expect("the largest box holds the patch"),
-                [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_GAP]
-            ),
+            (pane, [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_GAP]),
         ],
     );
 }

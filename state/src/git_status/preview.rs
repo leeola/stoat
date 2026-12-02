@@ -42,6 +42,21 @@ pub enum PatchSide {
     Theirs,
 }
 
+impl PatchSide {
+    /// The side's word in the caption over the patch, such as `HEAD` or
+    /// `working tree`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Head => "HEAD",
+            Self::Index => "index",
+            Self::WorkingTree => "working tree",
+            Self::Empty => "empty",
+            Self::Ours => "ours",
+            Self::Theirs => "theirs",
+        }
+    }
+}
+
 /// The selected row's patch and the build that makes it.
 #[derive(Default)]
 pub struct StatusPreview {

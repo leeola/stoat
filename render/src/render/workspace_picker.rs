@@ -491,7 +491,7 @@ fn paint_root(
 /// Returns [`None`] when `path` fits, or when `room` has no character left
 /// after the ellipsis. The tail stays, rather than the head, because the last
 /// segments of a root name the project.
-fn tail_within(path: &str, room: usize) -> Option<&str> {
+pub(crate) fn tail_within(path: &str, room: usize) -> Option<&str> {
     let len = path.chars().count();
     if len <= room || room <= 1 {
         return None;
