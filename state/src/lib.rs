@@ -23,6 +23,7 @@ pub mod cli_spec;
 pub mod code_index;
 pub mod code_search;
 pub mod command_palette;
+pub mod commit_context;
 pub mod commit_graph;
 pub mod commit_list;
 pub mod commit_message;

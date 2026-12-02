@@ -702,7 +702,7 @@ fn unstaged_kind(file: &ChangedFile, fs: &dyn FsHost) -> RowKind {
 ///
 /// A file that the host fails to stat counts as an edit, since its row still
 /// names the file.
-fn deletion_or_edit(path: &Path, fs: &dyn FsHost) -> RowKind {
+pub(crate) fn deletion_or_edit(path: &Path, fs: &dyn FsHost) -> RowKind {
     match fs.metadata(path) {
         Ok(None) => RowKind::Deleted,
         Ok(Some(_)) | Err(_) => RowKind::Modified,
