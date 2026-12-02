@@ -156,12 +156,13 @@ impl ModalSurfaces {
 /// The keyboard's preview scrolling sizes its step from this, so a half-pane
 /// key step and a wheel over the same pane read one geometry. A pane at
 /// Preview Scale lays out the scaled rows its last render recorded. The commit
-/// picker's diff records no layout, and it lays out the scaled grid of its rect
-/// whenever the terminal draws scaled pools.
+/// picker's diff and the git status modal's patch record no layout, and each
+/// lays out the scaled grid of its rect whenever the terminal draws scaled
+/// pools.
 pub fn modal_preview_rows(stoat: &Stoat) -> Option<usize> {
     let rect = boxed_modal_surfaces(stoat).and_then(|surfaces| surfaces.preview)?;
     let scaled_rows = match active_modal(stoat) {
-        Some(ActiveModal::CommitPicker) => {
+        Some(ActiveModal::CommitPicker | ActiveModal::GitStatus) => {
             crate::render::picker::preview_grid(rect, stoat.scaled_cell(), [0; 4])
                 .map(|(rows, _)| rows)
         },
@@ -176,8 +177,9 @@ pub fn modal_preview_rows(stoat: &Stoat) -> Option<usize> {
 /// preview is not an editor.
 ///
 /// Every target list previews through a scratch editor, so a wheel, a keyboard
-/// half-page, and a pooled page all want the same one. The commit picker and
-/// help keep their own row offset instead and are absent here.
+/// half-page, and a pooled page all want the same one. The commit picker, the
+/// git status modal, and help keep their own row offset instead and are absent
+/// here.
 /// Each caller handles those where it handles this.
 pub(crate) fn modal_preview_pane(stoat: &Stoat) -> Option<&Preview> {
     match active_modal(stoat)? {
@@ -519,7 +521,7 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
             });
             Some(ModalSurfaces {
                 list: layout.map_or(Rect::default(), |layout| layout.list),
-                preview: None,
+                preview: layout.and_then(|layout| layout.preview),
                 len: 0,
                 selected: 0,
                 rows: ListRows::OnePerResult,

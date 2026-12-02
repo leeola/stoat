@@ -59,11 +59,12 @@ const LABEL: &str = "Status";
 const LIST_COLUMNS: u16 = 49;
 
 /// The key line's hints, each a bound key and the word for what it does.
-const GIT_STATUS_HINTS: [(&str, &str); 5] = [
+const GIT_STATUS_HINTS: [(&str, &str); 6] = [
     ("Enter", "open"),
     ("s", "stage"),
     ("u", "unstage"),
     ("C", "commit"),
+    ("C-d/C-u", "diff"),
     ("Esc", "close"),
 ];
 

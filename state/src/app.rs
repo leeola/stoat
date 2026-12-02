@@ -747,7 +747,8 @@ pub enum ModalKind {
     PaneFinder,
 }
 
-/// Rows one wheel notch moves the commit picker's diff preview.
+/// Rows one wheel notch moves a patch preview, the commit picker's or the git
+/// status modal's.
 ///
 /// More than the single row a notch moves the list, because a diff is read by
 /// the screenful while a commit list is walked one commit at a time.

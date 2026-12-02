@@ -149,6 +149,14 @@ impl GitStatusPanel {
         (preview, scroll)
     }
 
+    /// Move the patch's scroll by `rows`, down for a positive count.
+    ///
+    /// The scroll stops at the patch's top here, and the paint clamps it to
+    /// the patch's last page.
+    pub fn scroll_preview(&mut self, rows: isize) {
+        self.preview.scroll = self.preview.scroll.saturating_add_signed(rows);
+    }
+
     /// File `document` as the patch of the current read and row, as a build
     /// that landed would.
     #[cfg(any(test, feature = "test-support"))]

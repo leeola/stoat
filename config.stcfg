@@ -852,6 +852,8 @@ on key {
         C -> GitStatusCommit();
         a -> GitStatusAbort();
         S -> GitStatusSkip();
+        Ctrl-d -> PickerDetailDown();
+        Ctrl-u -> PickerDetailUp();
     }
     # The Glance of a Job opens over a view whose keys rank by two
     # predicates, as the git status panel does, so the mode predicate ranks

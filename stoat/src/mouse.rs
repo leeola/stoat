@@ -1556,8 +1556,8 @@ fn wheel_binding(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffect> {
 ///
 /// Each modal holds its preview differently. Most back it with a real editor
 /// and scroll through the same path an editor pane does. The commit picker,
-/// help, and the Commit Preview keep their own row offset instead, since none
-/// of their previews is a buffer.
+/// the git status modal, help, and the Commit Preview keep their own row offset
+/// instead, since none of their previews is a buffer.
 fn scroll_modal_preview(stoat: &mut Stoat, down: bool) -> UpdateEffect {
     let editor = match active_modal(stoat) {
         Some(ActiveModal::CommitPicker) => {
@@ -1568,6 +1568,17 @@ fn scroll_modal_preview(stoat: &mut Stoat, down: bool) -> UpdateEffect {
                 true => picker.preview_scroll.saturating_add(PREVIEW_WHEEL_ROWS),
                 false => picker.preview_scroll.saturating_sub(PREVIEW_WHEEL_ROWS),
             };
+            return UpdateEffect::Redraw;
+        },
+        Some(ActiveModal::GitStatus) => {
+            let Some(panel) = stoat.git_status.as_mut() else {
+                return UpdateEffect::None;
+            };
+            let rows = PREVIEW_WHEEL_ROWS as isize;
+            panel.scroll_preview(match down {
+                true => rows,
+                false => -rows,
+            });
             return UpdateEffect::Redraw;
         },
         Some(ActiveModal::CommitPreview) => {

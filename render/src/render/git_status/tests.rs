@@ -461,9 +461,12 @@ fn the_header_and_the_key_line_frame_the_rows() {
             ]
             .map(String::from)
             .to_vec(),
-            ["Enter", "open", "s", "stage", "u", "unstage", "C", "commit", "Esc", "close"]
-                .map(String::from)
-                .to_vec(),
+            [
+                "Enter", "open", "s", "stage", "u", "unstage", "C", "commit", "C-d/C-u", "diff",
+                "Esc", "close",
+            ]
+            .map(String::from)
+            .to_vec(),
         ),
     );
 }

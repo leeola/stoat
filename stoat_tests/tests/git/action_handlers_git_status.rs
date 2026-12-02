@@ -850,6 +850,69 @@ fn the_status_patch_pools_over_a_rebase_conflict_screen() {
     );
 }
 
+/// `C-d` and `C-u` step the patch by half the rows its pane shows, and the
+/// selection stays on its row. The steps up stop at the patch's top.
+///
+/// At 80 by 24 the pane holds 14 rows under its caption. The keys go
+/// through the keymap, which drops a binding whose action name is wrong.
+#[test]
+fn ctrl_d_and_ctrl_u_scroll_the_patch_by_half_its_rows() {
+    let long: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+    let mut h = repo_harness(|repo| {
+        repo.head_file("a.rs", "a\n").unstaged_file("a.rs", &long);
+    });
+    run(&mut h, ":git status");
+    let steps: Vec<(usize, Option<usize>)> = ["ctrl-d", "ctrl-d", "ctrl-u", "ctrl-u", "ctrl-u"]
+        .into_iter()
+        .map(|key| {
+            h.type_keys(key);
+            (patch_scroll(&h), selected(&h))
+        })
+        .collect();
+
+    assert_eq!(
+        steps,
+        [
+            (7, Some(0)),
+            (14, Some(0)),
+            (7, Some(0)),
+            (0, Some(0)),
+            (0, Some(0)),
+        ],
+    );
+}
+
+/// The detail keys step the patch by half the rows on show. Those are the
+/// pane's grid rows before the scaled pool protocol and the scaled rows from
+/// it on.
+#[test]
+fn the_patch_rows_are_the_scaled_rows_at_preview_scale() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let preview = status_preview(&h);
+    let (rows, _) = pool::scaled_grid(preview.width, preview.height, [9, 18], PREVIEW_SCALE);
+    h.stoat.cell_pixels = Some((9, 18));
+    let answered = [POOL_SCALE_PROTOCOL - 1, POOL_SCALE_PROTOCOL].map(|protocol| {
+        h.stoat.stoatty_protocol = protocol;
+        render::modal_surfaces::modal_preview_rows(&h.stoat)
+    });
+
+    assert_eq!(
+        answered,
+        [Some(usize::from(preview.height)), Some(usize::from(rows))],
+    );
+}
+
+/// The open panel's patch scroll.
+fn patch_scroll(h: &TestHarness) -> usize {
+    h.stoat
+        .git_status
+        .as_ref()
+        .expect("the panel is open")
+        .preview
+        .scroll
+}
+
 /// The open panel's patch rect, as the layout over the harness's window
 /// places it.
 fn status_preview(h: &TestHarness) -> Rect {

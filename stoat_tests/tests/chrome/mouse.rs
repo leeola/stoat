@@ -2201,12 +2201,24 @@ fn a_press_on_the_checkout_banner_stops_at_the_banner() {
 /// A `width` by `height` harness rooted in `/repo` with `files` unstaged
 /// files, its git status panel open and painted.
 fn git_status_harness(width: u16, height: u16, files: usize) -> stoat::test_harness::TestHarness {
+    git_status_harness_of(width, height, files, 1)
+}
+
+/// A [`git_status_harness`] whose files each hold `lines` lines in the
+/// working tree, so their patches outgrow the patch pane.
+fn git_status_harness_of(
+    width: u16,
+    height: u16,
+    files: usize,
+    lines: usize,
+) -> stoat::test_harness::TestHarness {
     let mut h = stoat::test_harness::TestHarness::with_size(width, height);
     {
         let mut repo = h.fake_git().add_repo("/repo").with_fs(h.fake_fs());
         repo.set_head_branch("main");
+        let working = "b\n".repeat(lines);
         for i in 0..files {
-            repo.modified(format!("f{i:02}.rs"), "a\n", "b\n");
+            repo.modified(format!("f{i:02}.rs"), "a\n", &working);
         }
     }
     h.stoat.active_workspace_mut().git_root = "/repo".into();
@@ -2431,6 +2443,21 @@ fn git_status_list(h: &stoat::test_harness::TestHarness) -> Rect {
         .list
 }
 
+/// The rows the git status modal's patch paints in, as the pointer reads
+/// them.
+fn git_status_patch(h: &stoat::test_harness::TestHarness) -> Rect {
+    boxed_modal_surfaces(&h.stoat)
+        .and_then(|surfaces| surfaces.preview)
+        .expect("the git status modal shows a patch")
+}
+
+fn git_status_patch_scroll(h: &stoat::test_harness::TestHarness) -> Option<usize> {
+    h.stoat
+        .git_status
+        .as_ref()
+        .map(|panel| panel.preview.scroll)
+}
+
 /// A press beside the box or on a section head selects nothing, a press on
 /// a file row selects it, and a second press on that row opens its diff.
 ///
@@ -2519,6 +2546,43 @@ fn the_wheel_walks_the_git_status_selection_by_its_travel() {
     });
 
     assert_eq!(walk, [Some(2), Some(3), Some(2), Some(0)]);
+}
+
+/// The wheel over the git status patch scrolls it three rows a notch and
+/// leaves the selection put. A notch over the list walks the selection, and
+/// the next row's patch starts at its top.
+#[test]
+fn the_wheel_over_the_git_status_patch_scrolls_it_and_keeps_the_selection() {
+    let mut h = git_status_harness_of(100, 24, 2, 60);
+    let (list, patch) = (git_status_list(&h), git_status_patch(&h));
+    let notch = |h: &mut stoat::test_harness::TestHarness, at: Rect, lines: f32| {
+        let kind = match lines > 0.0 {
+            true => MouseEventKind::ScrollDown,
+            false => MouseEventKind::ScrollUp,
+        };
+        let event = MouseEvent {
+            kind,
+            column: at.x + 1,
+            row: at.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_scroll(&mut h.stoat, event, lines);
+        (git_status_patch_scroll(h), git_status_selected(h))
+    };
+    notch(&mut h, patch, 1.0);
+    let down = notch(&mut h, patch, 1.0);
+    let up = notch(&mut h, patch, -1.0);
+    notch(&mut h, list, 1.0);
+    h.settle();
+
+    assert_eq!(
+        [
+            down,
+            up,
+            (git_status_patch_scroll(&h), git_status_selected(&h))
+        ],
+        [(Some(6), Some(0)), (Some(3), Some(0)), (Some(0), Some(1))],
+    );
 }
 
 /// A 120 by 40 harness with the workspace picker open over one workspace

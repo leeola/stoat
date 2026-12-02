@@ -128,10 +128,10 @@ pub(super) fn picker_rename(stoat: &mut Stoat) -> UpdateEffect {
 
 /// Scroll the open list modal's preview pane half a pane in `dir`.
 ///
-/// Each modal holds its preview differently. Help, the commit picker, and the
-/// Commit Preview keep their own row offset, since none of their previews is a
-/// buffer. The rest back one with a real editor and scroll it the way an editor
-/// pane scrolls.
+/// Each modal holds its preview differently. Help, the commit picker, the git
+/// status modal, and the Commit Preview keep their own row offset, since none
+/// of their previews is a buffer. The rest back one with a real editor and
+/// scroll it the way an editor pane scrolls.
 ///
 /// The pane's height comes from the same surfaces lookup the pointer uses, so
 /// a half-pane step matches the pane on screen.
@@ -165,6 +165,13 @@ pub(super) fn picker_detail(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
                 true => picker.preview_scroll.saturating_add(rows),
                 false => picker.preview_scroll.saturating_sub(rows),
             };
+            return UpdateEffect::Redraw;
+        },
+        Some(ActiveModal::GitStatus) => {
+            let Some(panel) = stoat.git_status.as_mut() else {
+                return UpdateEffect::None;
+            };
+            panel.scroll_preview(step as isize);
             return UpdateEffect::Redraw;
         },
         Some(ActiveModal::CommitPreview) => return commit_preview::scroll_by(stoat, step),
