@@ -26,6 +26,7 @@ pub mod diag;
 pub mod doc;
 pub mod eval;
 pub mod plan;
+pub mod run;
 pub mod source;
 pub mod span;
 pub mod syntax;

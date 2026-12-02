@@ -486,7 +486,7 @@ impl Frame<'_> {
 }
 
 /// Whether a value reads as true, which only `true` does.
-fn truthy(value: Option<&Value>) -> bool {
+pub(crate) fn truthy(value: Option<&Value>) -> bool {
     matches!(value.and_then(Value::scalar), Some(Scalar::Bool(true)))
 }
 
