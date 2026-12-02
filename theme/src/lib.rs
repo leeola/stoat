@@ -1101,6 +1101,12 @@ pub mod scope {
     /// The repo segment's mark that the working tree, the index, and the
     /// untracked files hold no change.
     pub const UI_STATUSBAR_CLEAN: &str = "ui.statusbar.clean";
+    /// The label a status row gives a buffer that a command waits on, such as
+    /// `for git commit`.
+    ///
+    /// A theme that leaves it unset draws the label in [`UI_MESSAGE_INFO`]'s
+    /// foreground, and with that unset too in the row's own color.
+    pub const UI_STATUSBAR_HELD: &str = "ui.statusbar.held";
     pub const UI_MODE_LABEL: &str = "ui.mode_label";
 
     pub const UI_STATUSLINE_NORMAL: &str = "ui.statusline.normal";
@@ -2016,6 +2022,22 @@ mod tests {
             ),
             (Some(rgb(0xc9b383)), Some(rgb(0x8a7650)), None),
             "the label, the ring, and no ring under default_dark",
+        );
+    }
+
+    /// The ermine theme draws a held buffer's label in the info color, and
+    /// default_dark leaves the scope unset, so its label takes the fallback.
+    #[test]
+    fn the_ermine_theme_colors_the_held_label() {
+        let [ermine, dark] = shipped_themes();
+        assert_eq!(
+            (
+                ermine
+                    .try_get(scope::UI_STATUSBAR_HELD)
+                    .and_then(|style| style.fg),
+                dark.try_get(scope::UI_STATUSBAR_HELD),
+            ),
+            (Some(rgb(0x6cc7d6)), None),
         );
     }
 

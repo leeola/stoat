@@ -151,8 +151,7 @@ fn git_commit_opens_the_message_buffer_in_a_split() {
             focused.is_some() && focused == message_buffer(&h),
             h.stoat.focused_mode(),
             message_file(&h),
-            h.rendered_text()
-                .contains("COMMIT_EDITMSG [for git commit]"),
+            h.rendered_text().contains("COMMIT_EDITMSG for git commit"),
         ),
         (
             2,
@@ -703,7 +702,7 @@ fn git_amend_opens_the_message_buffer_over_heads_message() {
         h.snapshot();
         (
             message_file(&h),
-            h.rendered_text().contains("COMMIT_EDITMSG [for git amend]"),
+            h.rendered_text().contains("COMMIT_EDITMSG for git amend"),
         )
     };
     let amending = |staged: &[StagedChange]| (Some(template("two", Some("main"), staged)), true);

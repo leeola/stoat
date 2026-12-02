@@ -356,6 +356,7 @@ theme ermine_night inherits default_dark {
     ui.statusbar.unfocused = { fg: dim, bg: ground };
     ui.mode_label          = { fg: chrome, modifiers: [bold] };
     ui.statusbar.separator.fg = ground;
+    ui.statusbar.held.fg = info;
     ui.message.info.fg = dim;
     ui.message.success.fg = success;
 

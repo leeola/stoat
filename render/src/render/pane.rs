@@ -2596,12 +2596,19 @@ fn status_segments(
         .and_then(|id| frame.held_buffers.iter().find(|(held, _)| *held == id))
         && prompt.is_none()
     {
+        let held = [
+            stoat_state::theme::scope::UI_STATUSBAR_HELD,
+            stoat_state::theme::scope::UI_MESSAGE_INFO,
+        ]
+        .into_iter()
+        .find_map(|scope| theme.try_get(scope).and_then(|style| style.fg))
+        .map_or(bar_style, |fg| bar_style.fg(fg));
         push_left(
             &mut left,
             &mut cursor,
             pane_end,
-            format!("[for {label}] "),
-            bar_style.add_modifier(Modifier::BOLD),
+            format!("for {label} "),
+            held,
         );
     }
 

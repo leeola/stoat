@@ -317,13 +317,20 @@ fn the_status_bar_paints_a_message_in_the_color_of_its_kind() {
 
 /// The foreground of the first cell of `text` in `buf`, read row by row.
 fn ink_of(buf: &Buffer, text: &str) -> Option<ratatui::style::Color> {
+    style_of(buf, text).map(|(fg, _)| fg)
+}
+
+/// The foreground and the modifiers of the first cell of `text` in `buf`,
+/// found as [`ink_of`] finds it.
+fn style_of(buf: &Buffer, text: &str) -> Option<(ratatui::style::Color, ratatui::style::Modifier)> {
     (0..buf.area.height).find_map(|y| {
         let row: String = (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol())
             .collect::<String>()
             .replace('─', " ");
         let at = row[..row.find(text)?].chars().count() as u16;
-        Some(buf[(at, y)].fg)
+        let cell = &buf[(at, y)];
+        Some((cell.fg, cell.modifier))
     })
 }
 
@@ -1870,7 +1877,7 @@ fn the_status_bar_names_what_waits_on_a_held_buffer() {
         let text = h.rendered_text();
         (
             text.matches("msg.txt").count(),
-            text.matches("msg.txt [for agent] ").count(),
+            text.matches("msg.txt for agent ").count(),
         )
     };
     assert_eq!(
@@ -1882,6 +1889,78 @@ fn the_status_bar_names_what_waits_on_a_held_buffer() {
     h.stoat
         .handle_agent_control(AgentControl::ClientGone { uid, client: 0 });
     assert_eq!(names(&mut h), (2, 0), "the mark leaves with the waiter");
+}
+
+/// The held label draws in the held color, ermine's info cyan, with no bold,
+/// as the Commit board draws `for git commit`.
+#[test]
+fn the_held_label_draws_in_the_held_color_without_bold() {
+    let mut h = held_buffer_harness(None);
+    assert_eq!(
+        style_of(&h.render_composited(), "for agent"),
+        Some((
+            ratatui::style::Color::Rgb(0x6c, 0xc7, 0xd6),
+            ratatui::style::Modifier::empty()
+        )),
+    );
+}
+
+/// A theme that leaves the held scope unset draws the label in the info
+/// message's color, and with that unset too in the row's own color.
+#[test]
+fn the_held_label_falls_back_to_the_info_color_and_then_to_the_row_s() {
+    let ink = |source: &str| {
+        let (config, _) = stoat_config::parse(source);
+        let theme = stoat::theme::Theme::from_config(&config.expect("the theme parses"), "t")
+            .expect("the theme loads");
+        let mut h = held_buffer_harness(Some(Arc::new(theme)));
+        ink_of(&h.render_composited(), "for agent")
+    };
+    let row = r##"ui.statusbar.focused = { fg: "#010203", bg: "#000000" };"##;
+
+    assert_eq!(
+        [
+            ink(&format!(
+                r##"theme t {{ {row} ui.message.info.fg = "#00ff00"; }}"##
+            )),
+            ink(&format!("theme t {{ {row} }}")),
+        ],
+        [
+            Some(ratatui::style::Color::Rgb(0, 0xff, 0)),
+            Some(ratatui::style::Color::Rgb(1, 2, 3))
+        ],
+    );
+}
+
+/// A plain-terminal harness whose one pane shows `/bridge/msg.txt` while an
+/// agent waits on it, under `theme` when one is given.
+///
+/// The plain terminal keeps the cell row's modifiers, which the scene
+/// composite drops.
+fn held_buffer_harness(
+    theme: Option<Arc<stoat::theme::Theme>>,
+) -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::with_size(160, 12);
+    h.stoat.stoatty = false;
+    if let Some(theme) = theme {
+        h.stoat.theme = theme;
+    }
+    let path = PathBuf::from("/bridge/msg.txt");
+    h.fake_fs().insert_file(&path, b"draft\n");
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/bridge");
+    let uid = h.stoat.active_workspace().uid;
+    let (hold, _outcome) = mpsc::unbounded_channel();
+    h.stoat.handle_agent_control(AgentControl::Open {
+        uid,
+        client: 0,
+        term: None,
+        paths: vec![path],
+        split: false,
+        hold: Some(hold),
+        done: oneshot::channel().0,
+    });
+    h.settle();
+    h
 }
 
 /// The search prompt is the only thing on screen that reports the query, so

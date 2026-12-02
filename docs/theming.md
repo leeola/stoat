@@ -394,6 +394,10 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   the focused file's unstaged and staged hunks.
 - `ui.statusbar.clean` -- the status bar's clean mark, which its repo segment
   shows when the repository holds no staged, unstaged, or untracked change.
+- `ui.statusbar.held` -- the label a status row gives a buffer that a command
+  waits on, such as `for git commit`. A theme that leaves it unset draws the
+  label in `ui.message.info`, and with that unset too in the row's own color.
+  default_dark leaves both unset.
 - `diff.staged`, `diff.unstaged`, `diff.untracked` -- the gutter's Status Lane,
   the bar beside each changed row that says whether the index holds the change
   or git tracks the file at all. A theme that leaves `diff.untracked` unset
