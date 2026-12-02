@@ -478,7 +478,8 @@ mod tests {
                 Some((FileSide::Staged, PathBuf::from("f2.rs"))),
                 TraySelection {
                     focused: true,
-                    selected: 0
+                    selected: 0,
+                    recent_scroll: 0,
                 },
                 Some((FileSide::Staged, PathBuf::from("f0.rs")))
             ),

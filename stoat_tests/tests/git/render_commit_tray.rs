@@ -323,7 +323,19 @@ fn runs_on(h: &TestHarness, row: u16) -> Vec<([i16; 2], TextRunCommand)> {
 /// `focused`, and paint.
 fn select_row(h: &mut TestHarness, selected: usize, focused: bool) -> Buffer {
     let wait = h.stoat.active_workspace_mut().commit_wait.as_mut();
-    wait.expect("the open draft").tray = TraySelection { focused, selected };
+    wait.expect("the open draft").tray = TraySelection {
+        focused,
+        selected,
+        recent_scroll: 0,
+    };
+    h.stoat.render()
+}
+
+/// Start the tray's right column at its commit `scroll`, counted from the
+/// newest, and paint.
+fn scroll_recent(h: &mut TestHarness, scroll: usize) -> Buffer {
+    let wait = h.stoat.active_workspace_mut().commit_wait.as_mut();
+    wait.expect("the open draft").tray.recent_scroll = scroll;
     h.stoat.render()
 }
 
@@ -1333,17 +1345,27 @@ fn a_draft_on_main_lists_head_s_commits_with_no_since_main() {
     );
 }
 
-/// Eight commits past `main` draw the tray's six commit rows at most, in cells
-/// and in px alike. In cells the tray keeps the 2 + 7 rows its layout answers
-/// for them, the key line alone on the row under the sixth commit.
+/// Eight commits past `main` draw six commit rows, in cells and in px alike,
+/// since three file rows give columns of 5 rows in cells and 110 px, under
+/// the head and six commits. In cells the tray keeps the 2 + 7 rows its layout
+/// answers for them, the key line alone on the row under the sixth commit.
+///
+/// The head reads the range the window draws, in the dim color after the
+/// muted count. A scroll of two draws the third commit to the eighth, in cells
+/// and in px, and leaves the summary color to the newest commit it scrolled
+/// past.
 #[test]
-fn the_tray_draws_at_most_six_commits() {
+fn a_tray_of_three_file_rows_draws_six_of_eight_commits() {
     let cells = {
         let mut h = tray_harness(false);
         let buf = seed_eight_past_main(&mut h);
         let (area, editor) = message(&h);
         let width = usize::from(area.width - area.width / 2);
-        let mut rows = vec![spread(" Recent on ermine", "since main \u{b7} 8 ", width)];
+        let mut rows = vec![spread(
+            " Recent on ermine",
+            "since main \u{b7} 8 \u{b7} 1\u{2013}6 ",
+            width,
+        )];
         rows.extend((4..10).rev().map(|n: i64| {
             let age = format!("{} ", commit_age(&h, n - 1));
             spread(&format!(" c{n} change {n}"), &age, width)
@@ -1356,24 +1378,70 @@ fn the_tray_draws_at_most_six_commits() {
         );
         (read, (9, rows, keys))
     };
-    let shas = {
+    let scrolled = {
+        let mut h = tray_harness(false);
+        seed_eight_past_main(&mut h);
+        let buf = scroll_recent(&mut h, 2);
+        let (area, editor) = message(&h);
+        let width = area.width - area.width / 2;
+        let age = |seq| format!("{} ", commit_age(&h, seq));
+        let row = |left: &str, right: &str| spread(left, right, usize::from(width));
+        let mut rows = vec![row(
+            " Recent on ermine",
+            "since main \u{b7} 8 \u{b7} 3\u{2013}8 ",
+        )];
+        rows.extend(
+            (4..8)
+                .rev()
+                .map(|n: i64| row(&format!(" c{n} change {n}"), &age(n - 1))),
+        );
+        rows.push(row(" c3 settle ends early", &age(2)));
+        rows.push(row(" c2 feat(kit): lex", &age(1)));
+        let (x0, top) = (area.x + area.width / 2, area.bottom() - editor.foot_rows);
+        let fg = |x: u16, row: u16| buf[(x0 + x, top + row)].fg;
+        let read = (
+            right_column(&buf, area, editor, 1..8),
+            [fg(width - 4, 1), fg(width - 5, 1), fg(4, 2)],
+        );
+        (read, (rows, [DIM, MUTED, DIM].map(rgb)))
+    };
+    // The live column's shas, then its plain runs in the summary color, which
+    // only the newest commit's subject takes.
+    let live = |scroll| {
         let mut h = tray_harness(true);
         seed_eight_past_main(&mut h);
+        scroll_recent(&mut h, scroll);
         let (area, _) = message(&h);
         let left = (area.x * 16) as i16;
-        float_commands(&h)
+        let runs: Vec<_> = float_commands(&h)
             .into_iter()
             .filter_map(|(_, cmd)| match cmd {
-                Command::TextRun(run) if run.color == SHA && run.col - left >= RIGHT_COLUMN => {
-                    Some(run.text)
-                },
+                Command::TextRun(run) if run.col - left >= RIGHT_COLUMN && !run.bold => Some(run),
                 _ => None,
             })
-            .collect::<Vec<_>>()
+            .collect();
+        let texts = |color| -> Vec<String> {
+            runs.iter()
+                .filter(|run| run.color == color)
+                .map(|run| run.text.clone())
+                .collect()
+        };
+        (texts(SHA), texts(TEXT))
     };
-    let six = ["c9", "c8", "c7", "c6", "c5", "c4"].map(str::to_string);
+    let names = |shas: [&str; 6]| shas.map(str::to_string).to_vec();
 
-    assert_eq!((cells.0, shas), (cells.1, six.to_vec()));
+    assert_eq!(
+        (cells.0, scrolled.0, live(0), live(2)),
+        (
+            cells.1,
+            scrolled.1,
+            (
+                names(["c9", "c8", "c7", "c6", "c5", "c4"]),
+                vec!["change 9".to_string()]
+            ),
+            (names(["c7", "c6", "c5", "c4", "c3", "c2"]), Vec::new()),
+        ),
+    );
 }
 
 /// Seed the six commits `c4` to `c9` on `c3`, eight in all past `main`, move

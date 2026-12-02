@@ -39,7 +39,8 @@ use stoatty_protocol::command::panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT};
 /// The cell rows the message keeps under the tray whatever the tray wants.
 pub const MIN_MESSAGE_ROWS: u16 = 6;
 
-/// The most commit rows the tray draws, the board's six of twelve.
+/// The commit rows the tray makes room for where its files column is shorter,
+/// the board's six of twelve.
 pub const RECENT_ROWS: usize = 6;
 
 /// The branch row's height, the board's `height: 22px`.
@@ -182,6 +183,9 @@ pub struct TrayModel {
     /// branch measures against no `main`.
     pub recent_meta: String,
     pub recent: Vec<TrayCommit>,
+    /// The commit the right column starts at, which the layout holds inside
+    /// the list.
+    pub recent_first: usize,
     /// The key line's commands, each with what it does.
     pub keys: Vec<(&'static str, &'static str)>,
     /// The cell and the bits of the display scale the model is drawn at, or
@@ -246,8 +250,8 @@ pub struct TrayLayout {
     /// The rows the window's files draw on, more than its files where a
     /// long path wraps.
     pub file_rows: u16,
-    /// How many commit rows draw.
-    pub commits: usize,
+    /// The commits that draw, a window over [`TrayModel::recent`].
+    pub commits: Range<usize>,
     /// How many chars a file row's path has room for between its tag and its
     /// counts.
     pub path_chars: usize,
@@ -666,6 +670,7 @@ pub fn model_of(
             .iter()
             .map(|commit| tray_commit(commit, now_epoch))
             .collect(),
+        recent_first: selection.recent_scroll,
         keys: keys_of(amend, selection.focused),
         pixel_rows: pixel_rows.map(|metrics| (metrics.cell, metrics.scale.to_bits())),
     }
@@ -676,8 +681,9 @@ pub fn model_of(
 ///
 /// The tray takes at most half the area and leaves the message
 /// [`MIN_MESSAGE_ROWS`] rows. Its left column scrolls to keep the selected file
-/// row in view, and its right column draws the commits that fit, at most
-/// [`RECENT_ROWS`].
+/// row in view. Its right column draws the commits that fit the height its
+/// columns take, from [`TrayModel::recent_first`], held so the window ends at
+/// the last commit.
 pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<TrayLayout> {
     // Every board row is a cell row in cells, so one computation serves both
     // looks over the sizes of the tray's parts.
@@ -749,8 +755,13 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
     let fit = u32::try_from(fit).unwrap_or(0);
     let window = file_window(model, path_chars, fit);
     let file_rows = window.heights.iter().sum::<u32>().min(fit);
-    let commits = want.min(usize::try_from((room - section).div_euclid(cell)).unwrap_or(0));
-    let columns = (fixed + i64::from(file_rows) * cell).max(section + commits as i64 * cell);
+    let least = want.min(usize::try_from((room - section).div_euclid(cell)).unwrap_or(0));
+    let columns = (fixed + i64::from(file_rows) * cell).max(section + least as i64 * cell);
+    let shown = model
+        .recent
+        .len()
+        .min(usize::try_from((columns - section).div_euclid(cell)).unwrap_or(0));
+    let first = model.recent_first.min(model.recent.len() - shown);
     let total = chrome + columns;
     let rows = (total - below + cell - 1).div_euclid(cell).max(1);
 
@@ -763,7 +774,7 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
         rows: u16::try_from(rows).unwrap_or(u16::MAX),
         files: window.first..window.first + window.heights.len(),
         file_rows: u16::try_from(file_rows).unwrap_or(u16::MAX),
-        commits,
+        commits: first..first + shown,
         path_chars,
         pixels,
     })
@@ -823,7 +834,15 @@ pub(crate) fn render_tray(
             let scale = theme.type_scale(TypeRole::Ui);
             pixel_tray(model, pixels, area, &inks, (radius, scale), buf, scene);
             pixel_files(model, layout, pixels, area, &inks, buf, scene);
-            pixel_commits(model, layout.commits, pixels, area, &inks, buf, scene);
+            pixel_commits(
+                model,
+                layout.commits.clone(),
+                pixels,
+                area,
+                &inks,
+                buf,
+                scene,
+            );
             pixel_keys(model, pixels, area, &inks, buf, scene);
         },
         // The pane fades its cells after the tray paints them, so the cells
@@ -1008,10 +1027,10 @@ fn pixel_files(
 }
 
 /// Draw the right column of the tray of `model` in px at `p` over `area`, a
-/// head over the first `commits` of the branch's recent commits.
+/// head over the window `commits` of the branch's recent commits.
 fn pixel_commits(
     model: &TrayModel,
-    commits: usize,
+    commits: Range<usize>,
     p: TrayPixels,
     area: Rect,
     inks: &Inks<'_>,
@@ -1035,10 +1054,11 @@ fn pixel_commits(
     };
 
     let mut y = columns_top(model, &p) + m.px(SECTION_PAD_PX);
-    let meta = [(model.recent_meta.as_str(), in_color(inks.muted))];
+    let meta = recent_meta(model, &commits, inks);
     column.head(&model.recent_title, &meta, y, buf, scene);
     y += m.px(HEAD_PX);
-    for (index, commit) in model.recent.iter().take(commits).enumerate() {
+    let window = model.recent.iter().enumerate().skip(commits.start);
+    for (index, commit) in window.take(commits.len()) {
         column.commit_row(commit, index == 0, y, buf, scene);
         y += u32::from(m.cell[1]);
     }
@@ -1114,7 +1134,7 @@ fn cell_tray(
         width: area.width - area.width / 2,
         ..column
     };
-    cell_commits(model, layout.commits, column, inks, buf);
+    cell_commits(model, layout.commits.clone(), column, inks, buf);
     cell_keys(model, area, inks, buf);
     let Some(branch) = &model.branch else {
         return;
@@ -1190,19 +1210,20 @@ fn cell_files(
 }
 
 /// Draw the right column of the tray of `model` in cells, from the row of
-/// `column` and as wide as it, a head over the first `commits` of the
+/// `column` and as wide as it, a head over the window `commits` of the
 /// branch's recent commits.
 fn cell_commits(
     model: &TrayModel,
-    commits: usize,
+    commits: Range<usize>,
     column: Rect,
     inks: &Inks<'_>,
     buf: &mut Buffer,
 ) {
-    let meta = [(model.recent_meta.as_str(), in_color(inks.muted))];
+    let meta = recent_meta(model, &commits, inks);
     cell_head(&model.recent_title, &meta, column, inks, buf);
     let mut row = column;
-    for (index, commit) in model.recent.iter().take(commits).enumerate() {
+    let window = model.recent.iter().enumerate().skip(commits.start);
+    for (index, commit) in window.take(commits.len()) {
         row.y += 1;
         cell_commit_row(commit, index == 0, row, inks, buf);
     }
@@ -1705,6 +1726,33 @@ fn keys_of(amend: bool, tray: bool) -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+/// The spans beside the right column's head when it draws the window
+/// `commits` of `model`'s recent commits.
+///
+/// The count since `main` reads alone while every commit draws. A longer list
+/// adds the window's first and last commit, counted from one and joined by an
+/// en dash, in the dim color.
+fn recent_meta(model: &TrayModel, commits: &Range<usize>, inks: &Inks<'_>) -> Vec<(String, Style)> {
+    if commits.len() == model.recent.len() {
+        return vec![(model.recent_meta.clone(), in_color(inks.muted))];
+    }
+
+    let range = (
+        format!("{}\u{2013}{}", commits.start + 1, commits.end),
+        in_color(inks.dim),
+    );
+    match model.recent_meta.is_empty() {
+        true => vec![range],
+        false => vec![
+            (
+                format!("{} \u{b7} ", model.recent_meta),
+                in_color(inks.muted),
+            ),
+            range,
+        ],
+    }
+}
+
 /// A file count, as `1 file` or `4 files`.
 fn files_label(files: usize) -> String {
     match files {
@@ -1725,21 +1773,23 @@ fn count(sign: char, lines: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        count, cut_spans, files_label, model_of, path_lines, tray_file, tray_layout, TrayBranch,
-        TrayCommit, TrayFile, TrayLayout, TrayLook, TrayModel, TrayPixels, TrayUpstream,
+        count, cut_spans, files_label, model_of, path_lines, recent_meta, tray_file, tray_layout,
+        Inks, TrayBranch, TrayCommit, TrayFile, TrayLayout, TrayLook, TrayModel, TrayPixels,
+        TrayUpstream,
     };
     use crate::render::pixel_rows::RowMetrics;
     use ratatui::{
         layout::Rect,
         style::{Color, Style},
     };
-    use std::iter;
+    use std::{iter, ops::Range};
     use stoat_state::{
+        app::DEFAULT_KEYMAP,
         buffer::BufferId,
         commit_context::{
             BranchFacts, CommitContext, ContextFile, KindTag, RecentCommit, TraySelection, Upstream,
         },
-        theme::scope,
+        theme::{scope, Theme},
     };
 
     const M1: RowMetrics = RowMetrics {
@@ -1951,6 +2001,7 @@ mod tests {
                 recent_title: "Recent on ermine-diffs".to_string(),
                 recent_meta: "since main \u{b7} 12".to_string(),
                 recent,
+                recent_first: 0,
                 keys: vec![
                     (":w :q", "commit"),
                     (":q!", "abort"),
@@ -2025,7 +2076,7 @@ mod tests {
                 rows: 12,
                 files: 0..6,
                 file_rows: 6,
-                commits: 6,
+                commits: 0..7,
                 path_chars: 45,
                 pixels: Some(pixels(513, 164, 1, 1024, M1)),
             }),
@@ -2055,7 +2106,7 @@ mod tests {
                 rows: 12,
                 files: 0..6,
                 file_rows: 6,
-                commits: 6,
+                commits: 0..7,
                 path_chars: 45,
                 pixels: Some(pixels(1026, 328, 2, 2048, m2)),
             }),
@@ -2091,7 +2142,7 @@ mod tests {
                 rows: 15,
                 files: 0..6,
                 file_rows: 9,
-                commits: 6,
+                commits: 0..10,
                 path_chars: 23,
                 pixels: Some(pixels(573, 218, -1, 668, M1)),
             }),
@@ -2109,7 +2160,7 @@ mod tests {
                 rows: 10,
                 files: 0..6,
                 file_rows: 6,
-                commits: 6,
+                commits: 0..7,
                 path_chars: 40,
                 pixels: None,
             }),
@@ -2137,7 +2188,7 @@ mod tests {
                     rows: 8,
                     files: 0..4,
                     file_rows: 4,
-                    commits: 5,
+                    commits: 0..5,
                     path_chars: 40,
                     pixels: None,
                 }),
@@ -2145,7 +2196,7 @@ mod tests {
                     rows: 8,
                     files: 2..6,
                     file_rows: 4,
-                    commits: 5,
+                    commits: 0..5,
                     path_chars: 40,
                     pixels: None,
                 }),
@@ -2171,7 +2222,7 @@ mod tests {
                     rows: 5,
                     files: 0..1,
                     file_rows: 1,
-                    commits: 2,
+                    commits: 0..2,
                     path_chars: 40,
                     pixels: None,
                 }),
@@ -2206,7 +2257,7 @@ mod tests {
                     rows: 11,
                     files: 0..6,
                     file_rows: 6,
-                    commits: 6,
+                    commits: 0..7,
                     path_chars: 45,
                     pixels: Some(pixels(536, 164, 1, 1024, M1)),
                 }),
@@ -2214,7 +2265,7 @@ mod tests {
                     rows: 8,
                     files: 0..4,
                     file_rows: 4,
-                    commits: 0,
+                    commits: 0..0,
                     path_chars: 45,
                     pixels: Some(pixels(577, 100, 1, 1024, M1)),
                 }),
@@ -2242,7 +2293,7 @@ mod tests {
                     rows: 6,
                     files: 0..0,
                     file_rows: 0,
-                    commits: 3,
+                    commits: 0..3,
                     path_chars: 40,
                     pixels: None,
                 }),
@@ -2276,7 +2327,7 @@ mod tests {
                     rows: 14,
                     files: 0..7,
                     file_rows: 8,
-                    commits: 6,
+                    commits: 0..9,
                     path_chars: 45,
                     pixels: Some(pixels(477, 200, 1, 1024, M1)),
                 }),
@@ -2284,7 +2335,7 @@ mod tests {
                     rows: 12,
                     files: 0..7,
                     file_rows: 8,
-                    commits: 6,
+                    commits: 0..9,
                     path_chars: 40,
                     pixels: None,
                 }),
@@ -2325,11 +2376,11 @@ mod tests {
                 layout(18, 3),
             ],
             [
-                cells(0..4, 4, 8, 5),
-                cells(2..5, 4, 8, 5),
-                cells(3..6, 4, 8, 5),
-                cells(4..7, 4, 8, 5),
-                cells(0..4, 4, 9, 6),
+                cells(0..4, 4, 8, 0..5),
+                cells(2..5, 4, 8, 0..5),
+                cells(3..6, 4, 8, 0..5),
+                cells(4..7, 4, 8, 0..5),
+                cells(0..4, 4, 9, 0..6),
             ],
         );
     }
@@ -2350,10 +2401,67 @@ mod tests {
                 rows: 8,
                 files: 4..5,
                 file_rows: 4,
-                commits: 5,
+                commits: 0..5,
                 path_chars: 3,
                 pixels: None,
             }),
+        );
+    }
+
+    /// The right column draws from the scroll's first commit, held so its
+    /// window ends at the last commit.
+    #[test]
+    fn a_scrolled_list_starts_at_its_scroll_and_ends_at_its_last_commit() {
+        let commits = |recent_first| {
+            let tray = TrayModel {
+                recent_first,
+                ..model(&board(NOW))
+            };
+            tray_layout(&tray, ISLAND, TrayLook::Cells).map(|layout| layout.commits)
+        };
+
+        assert_eq!(
+            [commits(0), commits(3), commits(99)],
+            [Some(0..7), Some(3..10), Some(5..12)],
+        );
+    }
+
+    /// The head reads the window's range after the count since `main` while
+    /// commits stand outside the window, and the range alone for a branch
+    /// that measures against no `main`.
+    #[test]
+    fn the_head_reads_the_range_only_while_commits_stand_outside_the_window() {
+        let config = stoat_config::parse(DEFAULT_KEYMAP)
+            .0
+            .expect("the shipped config parses");
+        let theme = Theme::from_config(&config, "ermine_night").expect("the shipped theme loads");
+        let inks = Inks::of(&theme, 0.0).expect("the theme's colors are RGB");
+        let tray = model(&board(NOW));
+        let bare = TrayModel {
+            recent_meta: String::new(),
+            ..tray.clone()
+        };
+        let texts = |tray: &TrayModel, commits: Range<usize>| -> Vec<String> {
+            recent_meta(tray, &commits, &inks)
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                texts(&tray, 3..10),
+                texts(&tray, 0..12),
+                texts(&bare, 3..10)
+            ],
+            [
+                vec![
+                    "since main \u{b7} 12 \u{b7} ".to_string(),
+                    "4\u{2013}10".to_string()
+                ],
+                vec!["since main \u{b7} 12".to_string()],
+                vec!["4\u{2013}10".to_string()],
+            ],
         );
     }
 
@@ -2367,6 +2475,7 @@ mod tests {
             TraySelection {
                 focused: true,
                 selected: 3,
+                recent_scroll: 0,
             },
             false,
             NOW,

@@ -100,6 +100,9 @@ pub struct TraySelection {
     /// The selected file row, as an index over the staged rows followed by the
     /// left-out rows.
     pub selected: usize,
+    /// The first recent commit the tray's right column draws, counted from the
+    /// newest.
+    pub recent_scroll: usize,
 }
 
 impl TraySelection {
