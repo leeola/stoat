@@ -228,7 +228,7 @@ mod pane_badge_tests {
         assert_eq!(
             badge_parts(&h),
             vec![
-                ('2', 6, Rect::new(26, 21, 9, 6)),
+                ('2', 6, Rect::new(23, 21, 9, 6)),
                 ('3', 6, Rect::new(75, 21, 9, 6))
             ],
         );

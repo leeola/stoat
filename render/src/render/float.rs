@@ -113,12 +113,13 @@ impl FloatFit {
 /// The plate and Island fit of a float of `size`.
 ///
 /// `Medium`, 80 by 36 cells, takes band 4 and side 0 for the boards' 720 by
-/// 640 px plate, and `Largest`, 116 by 44 cells, takes band 6 and side 2 for
-/// their 1040 by 780 px plate.
+/// 640 px plate, and `Largest` takes band 0 and side 0, so its plate fills its
+/// box, which the boards size from the window, 128 columns their 1152 px in a
+/// 160 column window and 48 rows their 864 px in a 60 row window.
 pub fn float_fit(size: FloatSize) -> FloatFit {
     match size {
         FloatSize::Medium => FloatFit { band: 4, side: 0 },
-        FloatSize::Largest => FloatFit { band: 6, side: 2 },
+        FloatSize::Largest => FloatFit { band: 0, side: 0 },
     }
 }
 
@@ -403,13 +404,13 @@ mod tests {
     use stoatty_protocol::command::Edge;
 
     /// The logical px that a float of `size` gives its plate and its Island at
-    /// the boards' 9 by 18 cell.
+    /// the boards' 9 by 18 cell, in a window of `window` columns and rows.
     ///
     /// The tuple holds the plate's width and height, the Island's width and
     /// height, then the header band between their tops and the status band
     /// between their bottoms.
-    fn plate_px(size: FloatSize) -> (i32, i32, i32, i32, i32, i32) {
-        let (cols, rows) = size.cells();
+    fn plate_px(size: FloatSize, window: (u16, u16)) -> (i32, i32, i32, i32, i32, i32) {
+        let (cols, rows) = size.cells(window);
         let rects = float_rects(Rect::new(0, 0, cols, rows));
         let fit = float_fit(size);
         let across = |cells: u16, [left, right]: [Edge; 2]| {
@@ -434,11 +435,17 @@ mod tests {
 
     #[test]
     fn the_medium_plate_is_720_by_640_px_and_its_island_588_px_high() {
-        assert_eq!(plate_px(FloatSize::Medium), (720, 640, 704, 588, 28, 24));
+        assert_eq!(
+            plate_px(FloatSize::Medium, (160, 50)),
+            (720, 640, 704, 588, 28, 24)
+        );
     }
 
     #[test]
-    fn the_largest_plate_is_1040_by_780_px_and_its_island_728_px_high() {
-        assert_eq!(plate_px(FloatSize::Largest), (1040, 780, 1024, 728, 28, 24));
+    fn the_largest_plate_fills_its_box_at_1152_by_864_px_in_a_160_by_60_window() {
+        assert_eq!(
+            plate_px(FloatSize::Largest, (160, 60)),
+            (1152, 864, 1136, 812, 28, 24)
+        );
     }
 }

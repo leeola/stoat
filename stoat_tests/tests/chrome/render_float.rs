@@ -47,28 +47,27 @@ fn a_float_draws_a_cover_a_plate_and_one_island() {
     );
 }
 
-/// The Largest float's plate stands 2 px inside its side columns, so its
-/// Island stands 1 px inside the body's.
+/// The Largest float's box is four fifths of the 160 column window, its plate
+/// fills the box's cells, and its Island stands 1 px outside the body's sides
+/// and 12 px under its last row.
 #[test]
-fn the_largest_float_stands_two_px_inside_its_sides() {
+fn the_largest_float_s_plate_fills_its_box() {
     let (h, rects, _) = floated(FloatSize::Largest, PROTOCOL_VERSION);
-    let plate = [
-        Edge::Margin(6),
-        Edge::Margin(2),
-        Edge::Margin(6),
-        Edge::Margin(2),
-    ];
+    let plate = [Edge::Margin(0); 4];
     let island = [
-        Edge::Margin(16),
-        Edge::Inset(1),
-        Edge::Outset(6),
-        Edge::Inset(1),
+        Edge::Margin(10),
+        Edge::Outset(1),
+        Edge::Outset(12),
+        Edge::Outset(1),
     ];
     let shadow = h.stoat.theme.panel(PanelRole::Overlay).shadow;
 
     assert_eq!(
-        float_panels(&h),
-        expected_panels(&h, rects, plate, island, shadow)
+        (rects.outer, float_panels(&h)),
+        (
+            Rect::new(16, 2, 128, 44),
+            expected_panels(&h, rects, plate, island, shadow)
+        ),
     );
 }
 
@@ -303,8 +302,8 @@ fn the_float_header_reads_its_number_its_name_and_the_pane_keys() {
 /// Under the plate look a Medium float's header draws 1 px right of its row
 /// and 9 px up, between its plate's top and its Island's, with the chip a
 /// 4 px round bar in `ui.chip`'s fill under the number, the title bold, and
-/// each key in `ui.key_label`. A Largest float's header draws 3 px right and
-/// 7 px up.
+/// each key in `ui.key_label`. A Largest float's header draws 1 px right and
+/// 13 px up.
 #[test]
 fn the_live_header_draws_the_chip_as_a_bar_under_a_nine_px_lift() {
     let (mut h, rects, _) = floated_over_files(PROTOCOL_VERSION);
@@ -368,7 +367,7 @@ fn the_live_header_draws_the_chip_as_a_bar_under_a_nine_px_lift() {
             ]
             .map(|(text, color, bold)| (text.to_string(), color, bold))
             .to_vec(),
-            Some([3, -7]),
+            Some([1, -13]),
         ),
     );
 }
@@ -437,7 +436,7 @@ fn a_floats_status_row_is_the_last_row_inside_its_box() {
 /// Under the plate look a Medium float's status row draws in the float lane
 /// 11 px down of its cells, centered in the band under its Island, and no run
 /// of the status lane falls on the float's rows. A Largest float's row draws
-/// 9 px down.
+/// 15 px down.
 #[test]
 fn the_live_status_row_draws_eleven_px_down_in_the_float_lane() {
     let (mut h, rects, float) = floated_over_files(PROTOCOL_VERSION);
@@ -488,7 +487,7 @@ fn the_live_status_row_draws_eleven_px_down_in_the_float_lane() {
                 .to_vec(),
             Vec::new(),
             false,
-            vec![[3, -7], [0, 0], [0, 9], [0, 0]],
+            vec![[1, -13], [0, 0], [0, 15], [0, 0]],
         ),
     );
 }

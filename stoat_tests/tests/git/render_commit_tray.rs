@@ -58,8 +58,7 @@ const KEY: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const WRAP: [u8; 3] = [0x5b, 0x61, 0x6d];
 
 /// A path of 50 chars, its directory 24 and its name 26, too long for the
-/// 39 full-cell chars the live tray gives a path and the 40 the cell tray
-/// gives one.
+/// 46 chars that the live tray and the cell tray each give a path.
 const LONG_PATH: &str = "stoat_tests/tests/paint/minimap_diff_status_row.rs";
 
 /// The key line of a commit draft whose tray does not have the keys, from its
@@ -67,9 +66,9 @@ const LONG_PATH: &str = "stoat_tests/tests/paint/minimap_diff_status_row.rs";
 const COMMIT_KEY_LINE: &str =
     " :w :q commit  :q! abort  Tab files  s stage file  Enter open diff  :git amend amend instead";
 
-/// The live tray's right column's left edge, s16(1 + 1024 / 2) = 912
+/// The live tray's right column's left edge, s16(-1 + 1136 / 2) = 1008
 /// sixteenths from the body's left.
-const RIGHT_COLUMN: i16 = 912;
+const RIGHT_COLUMN: i16 = 1008;
 
 /// How far a left-out row blends toward the tray's surface, the board's
 /// `opacity: 0.55`.
@@ -80,7 +79,7 @@ const PUSHED: i64 = 1_700_000_000;
 
 /// The pixel tray's top row in its float's 40 row body. One staged file, two
 /// left out, and two commits make 49 + 56 + 3 * 18 = 159 px, whose top is
-/// 726 - 159 = 567 px down the body, row 31 plus 9 px.
+/// 732 - 159 = 573 px down the body, row 31 plus 15 px.
 const TOP_ROW: u16 = 31;
 
 /// A 160 by 50 harness with `:git commit` open in a float over `/repo`.
@@ -384,7 +383,7 @@ fn the_live_tray_is_one_bar_from_its_top_rule_to_the_island_s_foot() {
     let bars: Vec<_> = float_commands(&h)
         .into_iter()
         .filter_map(|(nudge, cmd)| match cmd {
-            Command::Bar(bar) if nudge == [0, 9] && bar.y == top => Some((
+            Command::Bar(bar) if nudge == [0, 15] && bar.y == top => Some((
                 bar.x,
                 bar.width,
                 bar.height,
@@ -400,7 +399,7 @@ fn the_live_tray_is_one_bar_from_its_top_rule_to_the_island_s_foot() {
         .flat_map(|y| (area.x..area.right()).map(move |x| (x, y)))
         .filter(|&cell| buf[cell].symbol() != " ")
         .count();
-    let x = (area.x * 16 + 2) as i16;
+    let x = (area.x * 16 - 2) as i16;
 
     assert_eq!(
         (
@@ -411,8 +410,8 @@ fn the_live_tray_is_one_bar_from_its_top_rule_to_the_island_s_foot() {
         ),
         (
             vec![
-                (x, 1820, 141, 6, 12, [0x14, 0x16, 0x19]),
-                (x, 1820, 1, 0, 0, [0x22, 0x25, 0x2b]),
+                (x, 2020, 141, 6, 12, [0x14, 0x16, 0x19]),
+                (x, 2020, 1, 0, 0, [0x22, 0x25, 0x2b]),
             ],
             Some(31),
             9,
@@ -421,20 +420,20 @@ fn the_live_tray_is_one_bar_from_its_top_rule_to_the_island_s_foot() {
     );
 }
 
-/// The branch row's runs draw 12 px under its row's top: the name bold in the
-/// tray's branch color 10 px inside the island, the upstream and a zero count
-/// muted, a nonzero ahead count green, and the note ending 10 px inside the
-/// island's right edge.
+/// The branch row's runs draw 3 px under the tray's top rule, on row 32's top:
+/// the name bold in the tray's branch color 10 px inside the island, the
+/// upstream and a zero count muted, a nonzero ahead count green, and the note
+/// ending 10 px inside the island's right edge.
 #[test]
-fn the_live_branch_row_draws_twelve_px_under_its_row_s_top() {
+fn the_live_branch_row_draws_three_px_under_the_tray_s_top() {
     let mut h = tray_harness(true);
     h.stoat.render();
     let (area, _) = message(&h);
-    let top = ((area.y + TOP_ROW) * 16) as i16;
+    let top = ((area.y + TOP_ROW + 1) * 16) as i16;
     let runs: Vec<_> = float_commands(&h)
         .into_iter()
         .filter_map(|(nudge, cmd)| match cmd {
-            Command::TextRun(run) if nudge == [0, 12] && run.row == top => Some(run),
+            Command::TextRun(run) if nudge == [0, 0] && run.row == top => Some(run),
             _ => None,
         })
         .collect();
@@ -464,8 +463,8 @@ fn the_live_branch_row_draws_twelve_px_under_its_row_s_top() {
                     false
                 ),
             ],
-            Some((area.x * 16 + 20) as i16),
-            Some((area.x * 16 + 1804) as i16),
+            Some((area.x * 16 + 16) as i16),
+            Some((area.x * 16 + 2000) as i16),
         ),
     );
 }
@@ -544,9 +543,9 @@ fn another_pane_on_another_buffer_draws_no_tray() {
     assert_eq!((message.foot_rows > 0, ws.editors[id].foot_rows), (true, 0));
 }
 
-/// The tray's rules draw in the divider color: the top rule at 567 px, the
-/// rule under the branch row at 590, the rule over the key line at 701, and
-/// the upright rule between the columns from their top at 591, one px wide
+/// The tray's rules draw in the divider color: the top rule at 573 px, the
+/// rule under the branch row at 596, the rule over the key line at 707, and
+/// the upright rule between the columns from their top at 597, one px wide
 /// at the island's middle.
 #[test]
 fn the_live_tray_draws_its_four_rules() {
@@ -569,10 +568,10 @@ fn the_live_tray_draws_its_four_rules() {
     assert_eq!(
         rules,
         [
-            (0, [0, 9], 2, 1820, 1),
-            (16, [0, 14], 2, 1820, 1),
-            (112, [0, 17], 2, 1820, 1),
-            (16, [0, 15], 910, 2, 98),
+            (0, [0, 15], -2, 2020, 1),
+            (32, [0, 2], -2, 2020, 1),
+            (128, [0, 5], -2, 2020, 1),
+            (32, [0, 3], 1006, 2, 98),
         ],
     );
 }
@@ -581,10 +580,11 @@ fn the_live_tray_draws_its_four_rules() {
 /// in cells and in px alike.
 ///
 /// At 60 cells the body is 54 wide, so the px column ends at 242 and its
-/// minus column at s16(232) = 412, which leaves the path 156 sixteenths, 9
-/// full-cell chars. `src/mod.rs` and `docs/notes.md` each take three rows,
-/// and the tray's seven file rows make 49 + 56 + 7 * 18 = 231 px, whose top
-/// is 726 - 231 = 495 px down the body, row 27 plus 9 px.
+/// minus column at s16(232) = 412, and with the tag starting at 16 the path
+/// has 412 - 78 - 78 - 96 = 160 sixteenths, 10 chars. `src/mod.rs` fits one
+/// row and `docs/notes.md` takes three, so the tray's five file rows make
+/// 49 + 56 + 5 * 18 = 195 px from 732 - 195 = 537 px down the body, row 29
+/// plus 15 px, and the branch text at 540 px is row 30's top.
 #[test]
 fn a_narrow_tray_drops_its_note() {
     let words = {
@@ -602,11 +602,11 @@ fn a_narrow_tray_drops_its_note() {
         h.resize(60, 50);
         h.stoat.render();
         let (area, _) = message(&h);
-        let top = ((area.y + 27) * 16) as i16;
+        let top = ((area.y + 30) * 16) as i16;
         float_commands(&h)
             .into_iter()
             .filter_map(|(nudge, cmd)| match cmd {
-                Command::TextRun(run) if nudge == [0, 12] && run.row == top => Some(run.text),
+                Command::TextRun(run) if nudge == [0, 0] && run.row == top => Some(run.text),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -654,7 +654,7 @@ fn an_unfocused_message_fades_its_tray_once() {
         let color = float_commands(&h)
             .into_iter()
             .find_map(|(nudge, cmd)| match cmd {
-                Command::Bar(bar) if nudge == [0, 9] && bar.y == top => Some(bar.color),
+                Command::Bar(bar) if nudge == [0, 15] && bar.y == top => Some(bar.color),
                 _ => None,
             });
         (color, Some(faded(&h, TRAY)))
@@ -732,15 +732,15 @@ fn a_tray_with_nothing_left_out_draws_one_section() {
 }
 
 /// Each head of the left column draws its title bold 10 px inside the island
-/// and ends its meta 10 px inside the column, the Staged head 2 px under row
-/// 33's top and the left-out head 12 px under row 35's.
+/// and ends its meta 10 px inside the column, the Staged head 8 px under row
+/// 33's top and the left-out head on row 36's top.
 #[test]
 fn the_live_heads_end_their_meta_ten_px_inside_the_column() {
     let mut h = tray_harness(true);
     h.stoat.render();
     let (area, _) = message(&h);
     let left = (area.x * 16) as i16;
-    let heads: Vec<_> = [33, 35]
+    let heads: Vec<_> = [33, 36]
         .into_iter()
         .flat_map(|row| runs_on(&h, row))
         .filter(|(_, run)| run.col - left < RIGHT_COLUMN)
@@ -750,20 +750,20 @@ fn the_live_heads_end_their_meta_ten_px_inside_the_column() {
     assert_eq!(
         heads,
         [
-            ([0, 2], "Staged".to_string(), TEXT, true, 20),
-            ([0, 2], "1 file \u{b7}".to_string(), MUTED, false, 636),
-            ([0, 2], "+41".to_string(), ADDED, false, 780),
-            ([0, 2], "\u{2212}18".to_string(), DELETED, false, 844),
-            ([0, 12], "Not in this commit".to_string(), TEXT, true, 20),
-            ([0, 12], "2 files".to_string(), MUTED, false, 780),
+            ([0, 8], "Staged".to_string(), TEXT, true, 16),
+            ([0, 8], "1 file \u{b7}".to_string(), MUTED, false, 732),
+            ([0, 8], "+41".to_string(), ADDED, false, 876),
+            ([0, 8], "\u{2212}18".to_string(), DELETED, false, 940),
+            ([0, 0], "Not in this commit".to_string(), TEXT, true, 16),
+            ([0, 0], "2 files".to_string(), MUTED, false, 876),
         ],
     );
 }
 
-/// The first file row stands at 567 + 24 + 4 + 20 = 615 px, row 34 plus 3 px.
+/// The first file row stands at 573 + 24 + 4 + 20 = 621 px, row 34 plus 9 px.
 /// Its tag's 16 px box stands 1 px lower, 3 * 16 + 2 * 9 = 66 sixteenths wide
 /// from 10 px inside the island, and the minus count ends 10 px inside the
-/// column at 892, the plus column 14 left of the minus column's start.
+/// column at 988, the plus column 14 left of the minus column's start.
 #[test]
 fn the_live_file_row_draws_its_tag_on_a_sixteen_px_box() {
     let mut h = tray_harness(true);
@@ -788,19 +788,19 @@ fn the_live_file_row_draws_its_tag_on_a_sixteen_px_box() {
         .filter(|(_, run)| run.col - left < RIGHT_COLUMN)
         .map(|(nudge, run)| (nudge, run.text, run.color, run.bold, run.col - left))
         .collect();
-    let run = |text: &str, color, bold, col| ([0, 3], text.to_string(), color, bold, col);
+    let run = |text: &str, color, bold, col| ([0, 9], text.to_string(), color, bold, col);
 
     assert_eq!(
         (boxes, runs),
         (
-            vec![([0, 4], 20, 66, 14, 4, [0x1f, 0x2a, 0x3d])],
+            vec![([0, 10], 16, 66, 14, 4, [0x1f, 0x2a, 0x3d])],
             vec![
-                run("mod", [0x7f, 0xb0, 0xff], false, 29),
-                run("src/", MUTED, false, 100),
-                run("a", TEXT, true, 164),
-                run(".rs", [0xe8, 0xbd, 0x6a], false, 180),
-                run("+41", ADDED, false, 766),
-                run("\u{2212}18", DELETED, false, 844),
+                run("mod", [0x7f, 0xb0, 0xff], false, 25),
+                run("src/", MUTED, false, 96),
+                run("a", TEXT, true, 160),
+                run(".rs", [0xe8, 0xbd, 0x6a], false, 176),
+                run("+41", ADDED, false, 862),
+                run("\u{2212}18", DELETED, false, 940),
             ],
         ),
     );
@@ -812,8 +812,8 @@ fn the_live_file_row_draws_its_tag_on_a_sixteen_px_box() {
 ///
 /// A staged [`LONG_PATH`] breaks after its directory in cells and in px
 /// alike, and the left-out section draws a row lower. In px the tray's five
-/// file rows make 49 + 56 + 5 * 18 = 195 px from 726 - 195 = 531, so the
-/// name's row is row 34, and the path's column is the 100 of
+/// file rows make 49 + 56 + 5 * 18 = 195 px from 732 - 195 = 537, so the
+/// name's row is row 34, and the path's column is the 96 of
 /// [`the_live_file_row_draws_its_tag_on_a_sixteen_px_box`].
 #[test]
 fn a_long_path_wraps_under_the_wrap_mark() {
@@ -837,7 +837,7 @@ fn a_long_path_wraps_under_the_wrap_mark() {
     };
     let width = cells.1;
     let advance = |chars| text_run::advance_sixteenths(chars, FULL_CELL_SCALE) as i16;
-    let run = |text: &str, color, bold, col| ([0, 3], text.to_string(), color, bold, col);
+    let run = |text: &str, color, bold, col| ([0, 9], text.to_string(), color, bold, col);
 
     assert_eq!(
         (cells.0, runs),
@@ -852,13 +852,13 @@ fn a_long_path_wraps_under_the_wrap_mark() {
                 spread(" unt docs/notes.md", " +30      ", width),
             ],
             vec![
-                run("\u{21b3}", WRAP, false, 100 + advance(2)),
-                run("minimap_diff_status_row", TEXT, true, 100 + advance(4)),
+                run("\u{21b3}", WRAP, false, 96 + advance(2)),
+                run("minimap_diff_status_row", TEXT, true, 96 + advance(4)),
                 run(
                     ".rs",
                     [0xe8, 0xbd, 0x6a],
                     false,
-                    100 + advance(4) + advance(23)
+                    96 + advance(4) + advance(23)
                 ),
             ],
         ),
@@ -871,9 +871,10 @@ fn a_long_path_wraps_under_the_wrap_mark() {
 ///
 /// The staged `a/` file's 603 char name breaks at each line's last cell. In
 /// cells a 13 row body has two file rows, so the file draws `a/` and one line
-/// of 36 chars under the Wrap Mark, and the left-out head follows. In px
-/// the 40 row body has fourteen, and the path's nineteen lines of 39 and 35
-/// chars draw fourteen rows, thirteen of them under the mark.
+/// of 42 chars under the Wrap Mark, and the left-out head follows. In px
+/// the 40 row body has fourteen, and the path's sixteen lines, `a/` and
+/// fifteen of at most 42 chars, draw fourteen rows, thirteen of them under
+/// the mark.
 #[test]
 fn a_selected_path_taller_than_the_room_draws_the_rows_that_fit() {
     let tall = format!("a/{}.rs", "x".repeat(600));
@@ -910,7 +911,7 @@ fn a_selected_path_taller_than_the_room_draws_the_rows_that_fit() {
             vec![
                 spread(" Staged", "2 files \u{b7} +42 \u{2212}18 ", width),
                 spread(" new a/", "  +1      ", width),
-                spread(&format!("       \u{21b3} {}", "x".repeat(36)), "", width),
+                spread(&format!("       \u{21b3} {}", "x".repeat(42)), "", width),
                 spread(" Not in this commit", "2 files ", width),
             ],
             13,
@@ -924,8 +925,8 @@ fn a_selected_path_taller_than_the_room_draws_the_rows_that_fit() {
 ///
 /// An untracked [`LONG_PATH`] joins the files left out after `docs/notes.md`
 /// and takes two rows. The tray's five file rows make 49 + 56 + 5 * 18 = 195
-/// px from 726 - 195 = 531, so `docs/notes.md` draws on row 35 and the long
-/// path's second line on row 37.
+/// px from 732 - 195 = 537, so `docs/notes.md` draws on row 36 and the long
+/// path's second line on row 38.
 #[test]
 fn a_left_out_row_fades_toward_the_tray() {
     let mut h = tray_harness(true);
@@ -936,15 +937,15 @@ fn a_left_out_row_fades_toward_the_tray() {
         .lines(LONG_PATH, 26, 0);
     reread(&mut h);
     let faded = |rgb| dim_rgb(rgb, TRAY, LEFT_OUT_FADE);
-    let boxes: Vec<_> = bars_on(&h, 35)
+    let boxes: Vec<_> = bars_on(&h, 36)
         .into_iter()
         .map(|(_, bar)| bar.color)
         .collect();
-    let runs: Vec<_> = runs_on(&h, 35)
+    let runs: Vec<_> = runs_on(&h, 36)
         .into_iter()
         .map(|(_, run)| (run.text, run.color))
         .collect();
-    let mark = runs_on(&h, 37)
+    let mark = runs_on(&h, 38)
         .into_iter()
         .find(|(_, run)| run.text == "\u{21b3}")
         .map(|(_, run)| run.color);
@@ -1048,10 +1049,10 @@ fn a_focused_tray_draws_its_selected_row_as_a_plate_row() {
     assert_eq!(
         (live, cells.0, cells.1, wrapped, wrapped_cells),
         (
-            (vec![([0, 13], 36, 9, 894, 16, 4)], Vec::new()),
+            (vec![([0, 1], 37, 5, 994, 16, 4)], Vec::new()),
             fills,
             cells.2.map(|accent| (0, accent)),
-            vec![([0, 3], 33, 9, 894, 32, 4)],
+            vec![([0, 9], 33, 5, 994, 32, 4)],
             [first, second],
         ),
     );
@@ -1095,11 +1096,11 @@ fn a_scrolled_tray_keeps_the_head_of_a_section_scrolled_out() {
 /// That room is 6 cells in cells, so `src/a.rs` draws `src/` beside its
 /// counts, then `a.` and `rs` each on its own row under the mark. The plate
 /// look's window margin leaves the body 44 cells wide, so the px column ends
-/// at 197 and its minus column at s16(187) = 332, which leaves the path 76
-/// sixteenths, 4 chars. There `src/a.rs` takes five rows, `src/mod.rs`
-/// seven, and `docs/notes.md` ten, and the window's 14 rows hold the first
-/// two whole. The tray is 49 + 56 + 12 * 18 = 321 px, whose top is 726 - 321
-/// = 405 px down the body, so the Staged head stands on row 24 and the
+/// at 197 and its minus column at s16(187) = 332, which leaves the path 80
+/// sixteenths, 5 chars. There `src/a.rs` takes five rows, `src/mod.rs`
+/// seven, and `docs/notes.md` nine, and the window's 14 rows hold the first
+/// two whole. The tray is 49 + 56 + 12 * 18 = 321 px, whose top is 732 - 321
+/// = 411 px down the body, so the Staged head stands on row 24 and the
 /// file's first row on row 25. The right column starts at s16(198) = 352.
 #[test]
 fn a_narrow_tray_drops_its_heads_meta_and_wraps_its_paths() {
@@ -1138,9 +1139,9 @@ fn a_narrow_tray_drops_its_heads_meta_and_wraps_its_paths() {
                 spread(" Not in this commit", "", width),
             ],
             vec![
-                run("Staged", TEXT, 20),
-                run("mod", [0x7f, 0xb0, 0xff], 29),
-                run("src/", MUTED, 100),
+                run("Staged", TEXT, 16),
+                run("mod", [0x7f, 0xb0, 0xff], 25),
+                run("src/", MUTED, 96),
                 run("+41", ADDED, 206),
                 run("\u{2212}18", DELETED, 284),
             ],
@@ -1157,7 +1158,7 @@ fn an_unfocused_message_fades_its_file_rows_with_the_pane() {
     focus_behind(&mut h);
     select_row(&mut h, 1, true);
     let title = runs_on(&h, 33).first().map(|(_, run)| run.color);
-    let boxes: Vec<_> = [34, 36]
+    let boxes: Vec<_> = [34, 37]
         .into_iter()
         .flat_map(|row| bars_on(&h, row))
         .map(|(_, bar)| bar.color)
@@ -1200,7 +1201,7 @@ fn the_cell_tray_lists_the_recent_commits_since_main() {
     let fg = |x: u16, row: u16| buf[(x0 + x, top + row)].fg;
     let age_x = width as u16 - 1 - commit_age(&h, 2).chars().count() as u16;
     let colors = [
-        fg(42, 1),
+        fg(48, 1),
         fg(1, 2),
         fg(4, 2),
         fg(age_x, 2),
@@ -1221,10 +1222,10 @@ fn the_cell_tray_lists_the_recent_commits_since_main() {
     );
 }
 
-/// The first commit row stands at 615 px, row 34 plus 3 px, beside the first
-/// file row, with its head 2 px under row 33's top. A sha stands 10 px inside
-/// the right column at s16(523) = 930 and its subject 14 sixteenths after
-/// it, and every age ends 10 px inside the island at 1804. The newest
+/// The first commit row stands at 621 px, row 34 plus 9 px, beside the first
+/// file row, with its head 8 px under row 33's top. A sha stands 10 px inside
+/// the right column at s16(577) = 1026 and its subject 14 sixteenths after
+/// it, and every age ends 10 px inside the island at 2000. The newest
 /// subject draws in the summary's color, an older subject's rest dim, and a
 /// prefix in the prefix's color.
 #[test]
@@ -1242,21 +1243,21 @@ fn the_live_commit_rows_color_the_sha_the_prefix_and_the_first_subject() {
     let run = |nudge, text: &str, color, col| (nudge, text.to_string(), color, false, col);
     let age = |seq| {
         let age = commit_age(&h, seq);
-        let col = 1804 - 16 * age.chars().count() as i16;
-        run([0, 3], &age, MUTED, col)
+        let col = 2000 - 16 * age.chars().count() as i16;
+        run([0, 9], &age, MUTED, col)
     };
 
     assert_eq!(
         runs,
         [
-            ([0, 2], "Recent on ermine".to_string(), TEXT, true, 930),
-            run([0, 2], "since main \u{b7} 2", MUTED, 1580),
-            run([0, 3], "c3", SHA, 930),
-            run([0, 3], "settle ends early", TEXT, 976),
+            ([0, 8], "Recent on ermine".to_string(), TEXT, true, 1026),
+            run([0, 8], "since main \u{b7} 2", MUTED, 1776),
+            run([0, 9], "c3", SHA, 1026),
+            run([0, 9], "settle ends early", TEXT, 1072),
             age(2),
-            run([0, 3], "c2", SHA, 930),
-            run([0, 3], "feat(kit):", PREFIX, 976),
-            run([0, 3], "lex", DIM, 1152),
+            run([0, 9], "c2", SHA, 1026),
+            run([0, 9], "feat(kit):", PREFIX, 1072),
+            run([0, 9], "lex", DIM, 1248),
             age(1),
         ],
     );
@@ -1265,9 +1266,9 @@ fn the_live_commit_rows_color_the_sha_the_prefix_and_the_first_subject() {
 /// A subject too long for its row cuts to the chars that end the gap short of
 /// its age, its last kept char an ellipsis, in px and in cells alike.
 ///
-/// In px the subject starts at 976 and the age ends at 1804, so an age of
-/// `n` chars leaves the subject 814 - 16 * n sixteenths, 50 - n chars. In
-/// cells the 57 cell column leaves it 51 - n.
+/// In px the subject starts at 1072 and the age ends at 2000, so an age of
+/// `n` chars leaves the subject 914 - 16 * n sixteenths, 57 - n chars. In
+/// cells the 63 cell column leaves it 57 - n.
 #[test]
 fn a_long_subject_is_cut_before_its_age() {
     let long = "x".repeat(200);
@@ -1280,7 +1281,7 @@ fn a_long_subject_is_cut_before_its_age() {
         let width = usize::from(area.width - area.width / 2);
         let age = commit_age(&h, 2);
         let row = right_column(&buf, area, editor, 2..3);
-        let subject = format!(" c3 {}", cut(51 - age.chars().count()));
+        let subject = format!(" c3 {}", cut(57 - age.chars().count()));
         (row, vec![spread(&subject, &format!("{age} "), width)])
     };
     let runs = {
@@ -1297,9 +1298,9 @@ fn a_long_subject_is_cut_before_its_age() {
             .map(|(_, run)| (run.text, run.col - left))
             .collect();
         let expected = vec![
-            ("c3".to_string(), 930),
-            (cut(50 - n), 976),
-            (age, 1804 - 16 * n as i16),
+            ("c3".to_string(), 1026),
+            (cut(57 - n), 1072),
+            (age, 2000 - 16 * n as i16),
         ];
         (runs, expected)
     };
@@ -1438,12 +1439,12 @@ fn an_amend_draft_s_key_line_offers_commit_instead() {
     );
 }
 
-/// The key line's text stands 3 px under the body's last row's top, at
-/// 701 + 1 + 3 = 705 px, under the rule at 701 px, row 38 plus 17. The first
-/// key stands 10 px inside the island at 20, each word one space on, and
-/// each next key m.cols(14) = 25 sixteenths after the word before it.
+/// The key line's text stands 3 px under the rule over it, at 707 + 1 + 3 =
+/// 711 px, row 39 plus 9, and the rule stands on row 39 plus 5. The first key
+/// stands 10 px inside the island at 16, each word one space on, and each
+/// next key m.cols(14) = 25 sixteenths after the word before it.
 #[test]
-fn the_live_key_line_draws_three_px_under_its_row_s_top() {
+fn the_live_key_line_draws_three_px_under_its_rule() {
     let mut h = tray_harness(true);
     h.stoat.render();
     let (area, _) = message(&h);
@@ -1452,30 +1453,30 @@ fn the_live_key_line_draws_three_px_under_its_row_s_top() {
         .into_iter()
         .map(|(nudge, run)| (nudge, run.text, run.color, run.col - left))
         .collect();
-    let rule: Vec<_> = bars_on(&h, 38)
+    let rule: Vec<_> = bars_on(&h, 39)
         .into_iter()
         .map(|(nudge, bar)| (nudge, bar.color))
         .collect();
-    let run = |text: &str, color, col| ([0, 3], text.to_string(), color, col);
+    let run = |text: &str, color, col| ([0, 9], text.to_string(), color, col);
 
     assert_eq!(
         (runs, rule),
         (
             vec![
-                run(":w :q", KEY, 20),
-                run("commit", MUTED, 116),
-                run(":q!", KEY, 237),
-                run("abort", MUTED, 301),
-                run("Tab", KEY, 406),
-                run("files", MUTED, 470),
-                run("s", KEY, 575),
-                run("stage file", MUTED, 607),
-                run("Enter", KEY, 792),
-                run("open diff", MUTED, 888),
-                run(":git amend", KEY, 1057),
-                run("amend instead", MUTED, 1233),
+                run(":w :q", KEY, 16),
+                run("commit", MUTED, 112),
+                run(":q!", KEY, 233),
+                run("abort", MUTED, 297),
+                run("Tab", KEY, 402),
+                run("files", MUTED, 466),
+                run("s", KEY, 571),
+                run("stage file", MUTED, 603),
+                run("Enter", KEY, 788),
+                run("open diff", MUTED, 884),
+                run(":git amend", KEY, 1053),
+                run("amend instead", MUTED, 1229),
             ],
-            vec![([0, 17], RULE)],
+            vec![([0, 5], RULE)],
         ),
     );
 }
@@ -1485,7 +1486,7 @@ fn the_live_key_line_draws_three_px_under_its_row_s_top() {
 /// Two entries end at cell 24, so the 26 cell body of a 30 column window
 /// keeps them, the 25 cell body keeps them flush against its pad cell, and
 /// the 24 cell body keeps one. The plate look's 24 cell body keeps one in px,
-/// since `:q! abort` would end at 381, past s16(205) = 364.
+/// since `:q! abort` would end at 377, past s16(207) = 368.
 #[test]
 fn a_narrow_tray_drops_its_last_keys_first() {
     let cells = [(30, true), (29, true), (28, false)].map(|(columns, two)| {

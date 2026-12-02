@@ -32,6 +32,10 @@ const RESIZE_STEP_DIVISOR: u16 = 10;
 /// one on each side, the thinnest surround a modal box keeps.
 const FLOAT_MARGIN: u16 = 2;
 
+/// The least box a Largest float asks for, the boards' 1040 by 780 px over the
+/// 9 by 18 px cell, each rounded up.
+const LARGEST_FLOOR: (u16, u16) = (116, 44);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Axis {
     /// Children stacked top-to-bottom (horizontal divider line).
@@ -132,17 +136,24 @@ pub enum Placement {
 pub enum FloatSize {
     /// The boards' 720 by 640 px Floating Pane.
     Medium,
-    /// The boards' 1040 by 780 px Floating Pane.
+    /// The boards' Commit Float, four fifths of the window each way and never
+    /// under 116 by 44 cells, so a wide window gives paths and subjects room.
     Largest,
 }
 
 impl FloatSize {
-    /// The box's columns and rows, the boards' px over the 9 by 18 px cell,
-    /// each rounded up.
-    pub fn cells(self) -> (u16, u16) {
+    /// The box's columns and rows in a window of `window` columns and rows.
+    ///
+    /// `Medium` is the boards' px over the 9 by 18 px cell, each rounded up, in
+    /// any window.
+    pub fn cells(self, window: (u16, u16)) -> (u16, u16) {
+        let four_fifths = |cells: u16| u16::try_from(u32::from(cells) * 4 / 5).unwrap_or(u16::MAX);
         match self {
             Self::Medium => (80, 36),
-            Self::Largest => (116, 44),
+            Self::Largest => (
+                four_fifths(window.0).max(LARGEST_FLOOR.0),
+                four_fifths(window.1).max(LARGEST_FLOOR.1),
+            ),
         }
     }
 }
@@ -399,6 +410,14 @@ pub struct PaneTree {
     /// copied tree holds one until then.
     #[serde(skip, default = "one_row")]
     pub row_gap: u16,
+    /// The window's columns and rows, which a [`FloatSize::Largest`] float
+    /// sizes itself by.
+    ///
+    /// The frame sets it from [`crate::Stoat::size`] before each layout, and a
+    /// restored or copied tree holds zeros until then, which read as the
+    /// tree's own area.
+    #[serde(skip)]
+    pub window_cells: (u16, u16),
     /// The floating panes with the box each asks for, from the bottom of the
     /// stack to the top.
     ///
@@ -445,6 +464,7 @@ impl PaneTree {
             widened: None,
             natural: HashMap::new(),
             row_gap: one_row(),
+            window_cells: (0, 0),
             floats: Vec::new(),
         }
     }
@@ -470,6 +490,7 @@ impl PaneTree {
             widened: _,
             natural: _,
             row_gap: _,
+            window_cells: _,
             floats: _,
         } = self;
 
@@ -522,6 +543,7 @@ impl PaneTree {
             widened: None,
             natural: HashMap::new(),
             row_gap: one_row(),
+            window_cells: (0, 0),
             floats: Vec::new(),
         }
     }
@@ -1151,7 +1173,7 @@ impl PaneTree {
         self.floats
             .iter()
             .find(|&&(float, _)| float == id)
-            .map(|&(_, size)| float_box(self.area, size))
+            .map(|&(_, size)| float_box(self.area, self.window_cells, size))
     }
 
     /// The panes on screen in this window, the split panes in traversal order
@@ -1550,7 +1572,7 @@ impl PaneTree {
 
         self.apply_widen();
         for &(id, size) in &self.floats {
-            self.panes[id].area = float_rects(float_box(self.area, size)).body;
+            self.panes[id].area = float_rects(float_box(self.area, self.window_cells, size)).body;
         }
     }
 
@@ -1720,13 +1742,21 @@ fn one_row() -> u16 {
     1
 }
 
-/// The box a float of `size` takes, centered over `area`.
+/// The box a float of `size` takes, centered over `area`, in a window of
+/// `window` columns and rows.
 ///
 /// Each dimension asks for its [`FloatSize::cells`] and stops [`FLOAT_MARGIN`]
 /// short of the area. An area with no room for the margin gives the box all of
 /// itself, so a tiny window still shows the float.
-fn float_box(area: Rect, size: FloatSize) -> Rect {
-    let (want_width, want_height) = size.cells();
+///
+/// A window of zeros, which a tree holds before a frame sets it, reads as the
+/// area's width and height.
+fn float_box(area: Rect, window: (u16, u16), size: FloatSize) -> Rect {
+    let window = match window {
+        (0, 0) => (area.width, area.height),
+        window => window,
+    };
+    let (want_width, want_height) = size.cells(window);
     let fit = |have: u16, want: u16| match have.saturating_sub(FLOAT_MARGIN) {
         0 => have,
         room => want.min(room),
@@ -2222,6 +2252,43 @@ mod tests {
                 float,
                 area(),
             ),
+        );
+    }
+
+    /// A Largest float asks for four fifths of the window each way, raised to
+    /// its floor and cut to the area less the margin, and a window of zeros
+    /// reads as the area.
+    #[test]
+    fn a_largest_float_takes_four_fifths_of_the_window_over_its_floor_and_inside_its_margin() {
+        let largest = |area: Rect, window: (u16, u16)| float_box(area, window, FloatSize::Largest);
+        assert_eq!(
+            [
+                largest(Rect::new(1, 2, 150, 46), (160, 50)),
+                largest(Rect::new(1, 2, 203, 56), (213, 60)),
+                largest(Rect::new(0, 0, 130, 49), (130, 50)),
+                largest(Rect::new(0, 0, 100, 29), (100, 30)),
+                largest(Rect::new(0, 0, 200, 60), (0, 0)),
+            ],
+            [
+                Rect::new(12, 3, 128, 44),
+                Rect::new(17, 6, 170, 48),
+                Rect::new(7, 2, 116, 44),
+                Rect::new(1, 1, 98, 27),
+                Rect::new(20, 6, 160, 48),
+            ],
+        );
+    }
+
+    /// A Largest float sizes itself by the window the tree holds, which is
+    /// wider than the tree's own area.
+    #[test]
+    fn a_largest_float_follows_the_tree_s_window() {
+        let mut tree = PaneTree::new(Rect::new(1, 2, 150, 46));
+        tree.window_cells = (160, 50);
+        let float = tree.open_float(FloatSize::Largest);
+        assert_eq!(
+            (tree.float_outer(float), tree.pane(float).area),
+            (Some(Rect::new(12, 3, 128, 44)), Rect::new(13, 5, 126, 40)),
         );
     }
 

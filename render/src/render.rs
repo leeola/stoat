@@ -1408,6 +1408,7 @@ pub fn frame(
 
     let ws = &mut stoat.workspaces[stoat.active_workspace];
 
+    ws.panes.window_cells = (full.width, full.height);
     ws.panes.row_gap = status_rows;
     ws.layout(size);
 

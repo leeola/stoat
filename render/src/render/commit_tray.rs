@@ -1753,7 +1753,8 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
 
-    /// The board's island, the Largest float's body.
+    /// The area the layout tests run over, 114 by 40 cells, whose island is
+    /// 1024 px wide under the reach `[2, -1, 6, -1]`.
     const ISLAND: Rect = Rect::new(3, 5, 114, 40);
 
     fn file(path: &str, tag: KindTag, added: u32, deleted: u32) -> ContextFile {
