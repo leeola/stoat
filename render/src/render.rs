@@ -3347,7 +3347,8 @@ fn cached_modal_hints(
     );
 }
 
-/// A digit badge on a split pane that the `space_pane_display` chord reaches.
+/// A digit badge on a split pane or a float that the `space_pane_display`
+/// chord reaches.
 pub struct PaneBadge {
     pub rect: Rect,
     pub digit: char,
@@ -3356,30 +3357,45 @@ pub struct PaneBadge {
     pub scale: u8,
 }
 
-/// The badges the `space_pane_display` chord paints on `ws`'s split panes.
+/// The badges the `space_pane_display` chord paints on `ws`'s split panes and
+/// floats.
 ///
-/// Panes are numbered 1-9 then 0 for the tenth in `split_panes` layout order,
-/// and panes past the tenth get no badge. The focused pane gets no badge, and
-/// its number goes unused, so a digit names the same pane wherever the focus
-/// sits.
+/// Panes are numbered 1-9 then 0 for the tenth, the split panes in layout
+/// order and then the floats, the order [`stoat_action::FocusPane`] counts in.
+/// Panes past the tenth get no badge. The focused pane gets no badge, and its
+/// number goes unused, so a digit names the same pane wherever the focus sits.
 ///
-/// A badge's box sits in the center of its pane, as tall as its digit's scale
-/// and three cells wide for each two rows, so it is 9 by 6 at full size. A
-/// cell is twice as tall as it is wide, so the box keeps the board's 3:4
-/// shape. A small pane takes the largest scale whose box fits, and a pane
-/// with room for no box gets no badge.
+/// A badge sits in the center of the largest free rect of its pane. A split
+/// pane's free rects are its area less every float's box. A float's are its
+/// box less the boxes of the floats above it, so its badge stands on its
+/// plate. No badge lands on a float that is not its own, where it would read
+/// as that float's number. With no float, each free rect is the whole area.
+///
+/// A badge's box is as tall as its digit's scale and three cells wide for each
+/// two rows, so it is 9 by 6 at full size. A cell is twice as tall as it is
+/// wide, so the box keeps the board's 3:4 shape. A small free rect takes the
+/// largest scale whose box fits, and a pane whose free rect has room for no
+/// box gets no badge.
 pub fn pane_badges(ws: &Workspace) -> Vec<PaneBadge> {
     let focused = ws.panes.focus();
+    let boxes: Vec<(PaneId, Rect)> = ws
+        .panes
+        .float_stack()
+        .into_iter()
+        .filter_map(|(id, _)| Some((id, ws.panes.float_outer(id)?)))
+        .collect();
     ws.panes
-        .split_panes()
+        .shown_panes()
         .enumerate()
         .take(10)
-        .filter(|(_, (pane_id, pane))| {
-            *pane_id != focused && pane.area.width > 0 && pane.area.height > 0
-        })
-        .filter_map(|(i, (_, pane))| {
+        .filter(|&(_, (pane_id, _))| pane_id != focused)
+        .filter_map(|(i, (pane_id, pane))| {
             let digit = char::from_digit((i as u32 + 1) % 10, 10)?;
-            let area = pane.area;
+            let (home, holes) = match boxes.iter().position(|&(id, _)| id == pane_id) {
+                Some(at) => (boxes[at].1, &boxes[at + 1..]),
+                None => (pane.area, &boxes[..]),
+            };
+            let area = largest_free_rect(home, holes.iter().map(|&(_, hole)| hole))?;
             let width = |scale: u16| (3 * scale).div_ceil(2);
             let scale = (1..=6)
                 .rev()
@@ -3400,8 +3416,30 @@ pub fn pane_badges(ws: &Workspace) -> Vec<PaneBadge> {
         .collect()
 }
 
-/// Paint a large digit badge centered on each split pane while the
-/// `space_pane_display` chord is active, so the reader focuses a pane by its
+/// The largest part of `home` that no rect of `holes` covers, or `None` when
+/// the holes cover all of it.
+///
+/// Of several parts as large, the first that [`apc_emit::subtract_rect`]
+/// answers wins, so a tie resolves the same way on every frame.
+fn largest_free_rect(home: Rect, holes: impl Iterator<Item = Rect>) -> Option<Rect> {
+    let cells = |rect: Rect| u32::from(rect.width) * u32::from(rect.height);
+    holes
+        .fold(vec![home], |rects, hole| {
+            rects
+                .into_iter()
+                .flat_map(|rect| apc_emit::subtract_rect(rect, hole))
+                .collect()
+        })
+        .into_iter()
+        .filter(|rect| !rect.is_empty())
+        .reduce(|best, rect| match cells(rect) > cells(best) {
+            true => rect,
+            false => best,
+        })
+}
+
+/// Paint a large digit badge on each pane the `space_pane_display` chord
+/// reaches, a split pane or a float, so the reader focuses a pane by its
 /// number.
 ///
 /// The focused pane gets no badge, since it is where the chord started, and
@@ -3410,6 +3448,9 @@ pub fn pane_badges(ws: &Workspace) -> Vec<PaneBadge> {
 /// terminal draws the cell-fallback box and stoatty floats the scaled bold
 /// glyph in a box with [`BADGE_CHROME`]. The digit sits in the center of the
 /// box in both forms.
+///
+/// [`pane_badges`] places each badge clear of the floats over its pane, and
+/// the badges paint above the floats, so a float's badge stands on its plate.
 fn render_pane_id_badges(
     theme: &stoat_state::theme::Theme,
     ws: &Workspace,

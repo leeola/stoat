@@ -31,10 +31,13 @@ mod themed_blank_tests {
 mod pane_badge_tests {
     use ratatui::{layout::Rect, style::Color};
     use stoat::{
+        action_handlers::dispatch,
+        pane::{FloatSize, PaneId},
         render::{pane_badge_colors, pane_badges, BADGE_CHROME},
         test_harness::TestHarness,
         theme_colors, EventLoop,
     };
+    use stoat_action::FocusPane;
     use stoatty_protocol::{
         command,
         command::{Command, PopoverCommand},
@@ -189,6 +192,114 @@ mod pane_badge_tests {
             (true, 0),
             "every cell of the badge box takes the fill, and no popover goes out",
         );
+    }
+
+    /// An unfocused float takes the number after the split panes, and its
+    /// badge sits in the middle of its box, on its plate. The box sizes the
+    /// badge, so in a ten row window a box of seven rows takes the full scale
+    /// that its body of three rows would not.
+    #[test]
+    fn an_unfocused_float_takes_the_next_number_at_the_middle_of_its_box() {
+        let (h, _, float) = floated();
+        let (short, _, _) = floated_with(10, &[FloatSize::Medium]);
+        let ws = h.stoat.active_workspace();
+
+        assert_eq!(
+            (
+                ws.panes.float_outer(float),
+                badge_parts(&h),
+                badge_parts(&short)
+            ),
+            (
+                Some(Rect::new(40, 6, 80, 36)),
+                vec![('2', 6, Rect::new(75, 21, 9, 6))],
+                vec![('2', 6, Rect::new(75, 1, 9, 6))],
+            ),
+        );
+    }
+
+    /// A float's badge stays off the floats above it. A Largest float under
+    /// a Medium one badges in the part of its box left of the Medium float,
+    /// and the Medium float badges in its own middle.
+    #[test]
+    fn a_lower_floats_badge_stays_clear_of_the_float_above_it() {
+        let (h, _, _) = floated_with(50, &[FloatSize::Largest, FloatSize::Medium]);
+
+        assert_eq!(
+            badge_parts(&h),
+            vec![
+                ('2', 6, Rect::new(26, 21, 9, 6)),
+                ('3', 6, Rect::new(75, 21, 9, 6))
+            ],
+        );
+    }
+
+    /// With the focus on the float, the split pane under it keeps its number,
+    /// and its badge sits in the largest part of its area the float leaves,
+    /// clear of the float. The 40 columns left of the box tie with the 40 to
+    /// its right, and the left part comes first.
+    #[test]
+    fn a_split_pane_under_a_float_badges_beside_it() {
+        let (mut h, split, float) = floated();
+        h.stoat.active_workspace_mut().panes.set_focus(float);
+        let ws = h.stoat.active_workspace();
+        let (outer, area) = (
+            ws.panes.float_outer(float).expect("the float's box"),
+            ws.panes.pane(split).area,
+        );
+        let badges = badge_parts(&h);
+        let [(_, _, rect)] = badges.as_slice() else {
+            panic!("one badge, on the split pane");
+        };
+
+        assert_eq!(
+            (
+                rect.intersects(outer),
+                area.union(*rect) == area,
+                badges.clone()
+            ),
+            (false, true, vec![('1', 6, Rect::new(15, 21, 9, 6))]),
+        );
+    }
+
+    /// `FocusPane` counts the panes as the badges number them, so the
+    /// float's digit focuses the float.
+    #[test]
+    fn focus_pane_two_focuses_the_float() {
+        let (mut h, _, float) = floated();
+        dispatch(&mut h.stoat, &FocusPane { index: 2 });
+
+        assert_eq!(h.stoat.active_workspace().panes.focus(), float);
+    }
+
+    /// A 160 by 50 harness with one split pane and a Medium float over it, as
+    /// [`floated_with`] opens them. Answers the split pane and the float.
+    fn floated() -> (TestHarness, PaneId, PaneId) {
+        let (h, split, floats) = floated_with(50, &[FloatSize::Medium]);
+        (h, split, floats[0])
+    }
+
+    /// A 160 by `height` harness with one split pane and a float of each of
+    /// `sizes` over it, opened in order, painted with the focus on the split
+    /// pane. No minimap band narrows the layout, so a Medium float's box is
+    /// the middle 80 columns. Answers the split pane and the floats.
+    fn floated_with(height: u16, sizes: &[FloatSize]) -> (TestHarness, PaneId, Vec<PaneId>) {
+        let mut h = TestHarness::with_size(160, height);
+        h.stoat.minimap_override = Some(false);
+        let panes = &mut h.stoat.active_workspace_mut().panes;
+        let split = panes.focus();
+        let floats = sizes.iter().map(|&size| panes.open_float(size)).collect();
+        panes.set_focus(split);
+        h.stoat.render();
+        (h, split, floats)
+    }
+
+    /// Each badge's digit, scale, and box.
+    fn badge_parts(h: &TestHarness) -> Vec<(char, u8, Rect)> {
+        pane_badges(h.stoat.active_workspace())
+            .into_iter()
+            .map(|badge| (badge.digit, badge.scale, badge.rect))
+            .collect()
     }
 
     /// Two side-by-side panes in the pane picker chord, rendered for a host
