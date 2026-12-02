@@ -10,5 +10,6 @@ mod commit_list;
 mod commit_picker;
 mod git_jobs;
 mod rebase;
+mod render_commit_message;
 mod render_commit_preview;
 mod render_commits;

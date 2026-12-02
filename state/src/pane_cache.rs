@@ -127,6 +127,10 @@ pub struct PaneCacheKey {
     /// and no version moves with that. `None` for a changes view and a
     /// terminal pane.
     pub read_only: Option<ReadOnly>,
+    /// Whether the buffer is a commit message, whose pane draws rulers over its
+    /// text. A language set after a paint moves no version, so the key holds
+    /// the fact. `false` for a changes view and a terminal pane.
+    pub commit_message: bool,
     /// The landed blames, as [`BlameState::epoch`] counts them, for a pane
     /// that shows the Blame Column, and `None` for any other pane.
     ///
@@ -426,6 +430,7 @@ mod tests {
             scene_live: false,
             terminal_cursor: false,
             read_only: None,
+            commit_message: false,
             blame: None,
             stack: 0,
             terminal: 0,
@@ -441,7 +446,7 @@ mod tests {
     #[test]
     fn each_field_tells_two_keys_apart() {
         let base = key(PaintVersion::default());
-        let moved: [(&str, PaneCacheKey); 26] = [
+        let moved: [(&str, PaneCacheKey); 27] = [
             (
                 "buffer",
                 PaneCacheKey {
@@ -600,6 +605,13 @@ mod tests {
                 "read_only",
                 PaneCacheKey {
                     read_only: Some(ReadOnly::Compressed),
+                    ..base
+                },
+            ),
+            (
+                "commit_message",
+                PaneCacheKey {
+                    commit_message: true,
                     ..base
                 },
             ),

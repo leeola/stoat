@@ -2,6 +2,18 @@ use crate::{agent_ipc::BridgeOutcome, host::StagedKind};
 use std::{fmt::Write, path::PathBuf};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+/// The name of the language of git's message files, whose buffers draw the
+/// rulers at [`SUBJECT_LIMIT`] and [`BODY_LIMIT`].
+pub const LANGUAGE: &str = "git-commit";
+
+/// The cells a commit's subject should fit in, git's convention for a
+/// one-line log.
+pub const SUBJECT_LIMIT: u16 = 50;
+
+/// The cells no line of a commit message should pass, so a log that indents
+/// the message by four still fits 80 columns.
+pub const BODY_LIMIT: u16 = 72;
+
 /// The repository's commit message file and the commit it feeds.
 ///
 /// A COMMIT_EDITMSG buffer carries one from the moment the file opens to the
@@ -116,7 +128,7 @@ pub fn cleanup(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cleanup, template, StagedChange};
+    use super::{cleanup, template, StagedChange, LANGUAGE};
     use crate::host::StagedKind;
     use std::path::Path;
     use stoat_language::LanguageRegistry;
@@ -127,6 +139,18 @@ mod tests {
             path: path.into(),
             from: None,
         }
+    }
+
+    /// The language a commit message buffer draws its rulers by is the one
+    /// the standard registry gives git's message file.
+    #[test]
+    fn the_language_constant_names_the_message_files_language() {
+        assert_eq!(
+            LanguageRegistry::standard()
+                .for_path(Path::new("COMMIT_EDITMSG"))
+                .map(|language| language.name),
+            Some(LANGUAGE),
+        );
     }
 
     #[test]

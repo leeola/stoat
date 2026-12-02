@@ -44,6 +44,7 @@
 //! [`PaneCacheEntry::generation`](stoat_state::pane_cache::PaneCacheEntry::generation).
 
 use crate::render::{
+    commit_message,
     diff_changes::{merge_note, stack_composited},
     review::DiffDials,
     FrameCtx,
@@ -189,6 +190,7 @@ pub(crate) fn pane_cache_key(
         scene_live,
         terminal_cursor: frame.terminal_cursor_editor == Some(editor_id),
         read_only: buffers.read_only(buffer),
+        commit_message: commit_message::is_message(buffers, buffer),
         blame: pane.blames(editor).then_some(frame.blame.epoch),
         stack: 0,
         terminal: 0,
@@ -265,6 +267,7 @@ fn terminal_cache_key(
         scene_live,
         terminal_cursor: false,
         read_only: None,
+        commit_message: false,
         blame: None,
         stack: 0,
         terminal: terminal.finish(),
@@ -423,6 +426,7 @@ fn stack_cache_key(
         scene_live,
         terminal_cursor: frame.terminal_cursor_editor == Some(editor_id),
         read_only: None,
+        commit_message: false,
         blame: None,
         stack: stack.finish(),
         terminal: 0,

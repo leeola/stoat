@@ -8,6 +8,7 @@ pub(crate) mod cmd_line;
 pub(crate) mod code_action;
 pub(crate) mod code_search;
 pub mod command_palette;
+pub(crate) mod commit_message;
 pub mod commit_patch;
 pub mod commit_picker;
 pub(crate) mod commit_preview;

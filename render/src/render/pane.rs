@@ -1,6 +1,6 @@
 use crate::render::{
     blame::{BlameLines, BlamePaint},
-    chrome, commits,
+    chrome, commit_message, commits,
     diff_changes::{self, MergeNote},
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
     job_tray,
@@ -236,6 +236,18 @@ pub(crate) fn render_pane(
                     && let Some(text_area) = editor.text_rect
                 {
                     render_read_only_frame(text_area, kind, frame, buf, scene);
+                }
+                if !editor.diff_view
+                    && editor.conflict_view.is_none()
+                    && let Some(text_area) = editor.text_rect
+                    && commit_message::is_message(buffers, editor.buffer_id)
+                {
+                    commit_message::render_rulers(
+                        text_area,
+                        frame.pane_dim(is_focused),
+                        theme,
+                        scene,
+                    );
                 }
 
                 if let (Some(strip), Some(chrome)) = (editor.minimap_rect, frame.minimap_chrome)

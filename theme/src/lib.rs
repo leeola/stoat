@@ -897,6 +897,16 @@ pub mod scope {
     /// The faint track a meter fills over, such as the stat bar of a file row
     /// in the commits view.
     pub const UI_DIVIDER: &str = "ui.divider";
+    /// The hairline after a commit message's subject column, where a one-line
+    /// log stops reading the subject whole.
+    ///
+    /// A theme that leaves it unset draws no ruler there.
+    pub const UI_RULER: &str = "ui.ruler";
+    /// The hairline after the column no line of a commit message should pass.
+    ///
+    /// A theme that leaves it unset broadens the lookup to [`UI_RULER`], so a
+    /// theme that sets only that draws both rulers in one color.
+    pub const UI_RULER_LIMIT: &str = "ui.ruler.limit";
     /// The rule under each block of a Run pane's stack. A theme that leaves it
     /// unset draws no rule under a block.
     pub const UI_RUN_RULE: &str = "ui.run.rule";
@@ -2022,6 +2032,24 @@ mod tests {
             ),
             (Some(rgb(0xc9b383)), Some(rgb(0x8a7650)), None),
             "the label, the ring, and no ring under default_dark",
+        );
+    }
+
+    /// The ermine theme draws a commit message's subject ruler in the divider
+    /// color and its limit ruler in a color of its own, and default_dark
+    /// leaves both unset, so it draws no ruler.
+    #[test]
+    fn the_ermine_theme_colors_the_two_rulers() {
+        let [ermine, dark] = shipped_themes();
+        let fg = |name| ermine.try_get(name).and_then(|style| style.fg);
+        assert_eq!(
+            (
+                fg(scope::UI_RULER),
+                fg(scope::UI_RULER_LIMIT),
+                dark.try_get(scope::UI_RULER),
+                dark.try_get(scope::UI_RULER_LIMIT),
+            ),
+            (Some(rgb(0x22252b)), Some(rgb(0x2b2230)), None, None),
         );
     }
 
