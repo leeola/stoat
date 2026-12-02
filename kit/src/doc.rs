@@ -15,11 +15,13 @@ use crate::{
 use rust_decimal::Decimal;
 use std::{
     collections::HashMap,
-    fmt::{self, Debug, Formatter},
+    fmt::{self, Debug, Display, Formatter},
     iter,
     ops::Range,
     sync::Arc,
 };
+
+pub mod csv;
 
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
@@ -38,6 +40,16 @@ pub struct Doc {
 /// The place of a node in its [`Doc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeId(u32);
+
+/// A text a reader cannot read, and where in it the problem starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocError {
+    /// The line, from 1.
+    pub line: u32,
+    /// The character on the line, from 1.
+    pub column: u32,
+    pub message: String,
+}
 
 /// A table's header cell, with the kind the reader inferred for its column.
 #[derive(Clone, Debug, PartialEq)]
@@ -542,6 +554,17 @@ impl Debug for NodeRef {
             .field("doc", &self.doc.name)
             .field("path", &self.path())
             .finish()
+    }
+}
+
+/// Writes `line L, column C: message`.
+impl Display for DocError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "line {}, column {}: {}",
+            self.line, self.column, self.message
+        )
     }
 }
 

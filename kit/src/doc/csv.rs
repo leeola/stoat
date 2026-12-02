@@ -1,0 +1,672 @@
+//! Reads CSV and TSV text into a [`Doc`] whose records are its rows.
+//!
+//! The cells follow RFC 4180. Each column takes the one kind most of its
+//! cells parse as, so a stray cell such as `n/a` in a number column stays a
+//! string, which a numeric comparison then skips and counts.
+
+use crate::{
+    doc::{offset, Doc, DocBuilder, DocColumn, DocError},
+    temporal::Temporal,
+    value::{Kind, Scalar},
+};
+use rust_decimal::Decimal;
+use std::{borrow::Cow, collections::HashSet, ops::Range, str::FromStr, sync::Arc};
+
+/// The share of a column's cells, in tenths, that must parse as a kind for
+/// the column to take that kind.
+const INFER_TENTHS: usize = 9;
+
+/// How a CSV text lays out its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CsvOptions {
+    /// The byte between cells, `,` for CSV and a tab for TSV.
+    pub delimiter: u8,
+    /// Whether the first row names the columns rather than holding a record.
+    pub header: bool,
+}
+
+/// One cell as the text spells it.
+struct Cell<'a> {
+    /// The cell as written, its quotes included.
+    span: Range<usize>,
+    /// The cell's text, with its quotes read.
+    content: Cow<'a, str>,
+    quoted: bool,
+}
+
+/// The cells of one line, a record or the header.
+struct Row<'a> {
+    span: Range<usize>,
+    cells: Vec<Cell<'a>>,
+}
+
+/// What a cell's text reads as, before its column's kind decides what the
+/// cell holds.
+enum Read {
+    Int(i64),
+    Decimal(Decimal),
+    Date(Temporal),
+    Bool(bool),
+}
+
+/// The count of a column's cells that read as each kind, which decides the
+/// column's kind.
+#[derive(Default)]
+struct Tally {
+    cells: usize,
+    ints: usize,
+    decimals: usize,
+    dates: usize,
+    bools: usize,
+}
+
+impl Default for CsvOptions {
+    fn default() -> CsvOptions {
+        CsvOptions {
+            delimiter: b',',
+            header: true,
+        }
+    }
+}
+
+impl Tally {
+    /// The first of int, decimal, date, and bool that most of the cells read
+    /// as, with ints counting toward decimal, else string.
+    fn kind(&self) -> Kind {
+        let most = |count: usize| self.cells > 0 && count * 10 >= self.cells * INFER_TENTHS;
+        if most(self.ints) {
+            Kind::Int
+        } else if most(self.ints + self.decimals) {
+            Kind::Decimal
+        } else if most(self.dates) {
+            Kind::Date
+        } else if most(self.bools) {
+            Kind::Bool
+        } else {
+            Kind::String
+        }
+    }
+}
+
+/// Reads `text`, the file `name`, into a document whose default records are
+/// its data rows.
+///
+/// Each data row is a record of its cells under their columns' names. An
+/// empty unquoted cell is null, and a cell that parses as its column's kind
+/// holds that value. Any other cell holds its text as a string. A row longer
+/// than the header names its extra cells by position, and a shorter row lacks
+/// its last fields, which read as missing.
+///
+/// A quote still open at the end of the text is an error at the quote. So is
+/// a text past 4 GiB, and a delimiter that is not one ASCII character.
+pub fn parse(name: &str, text: Arc<str>, options: CsvOptions) -> Result<Arc<Doc>, DocError> {
+    if u32::try_from(text.len()).is_err() {
+        return Err(error_at(
+            &text,
+            0,
+            "the text is larger than the 4 GiB a document holds",
+        ));
+    }
+    if !options.delimiter.is_ascii() {
+        return Err(error_at(
+            &text,
+            0,
+            "the delimiter must be one ASCII character",
+        ));
+    }
+
+    let rows = scan(&text, options.delimiter)?;
+    let (header, data) = match (options.header, rows.split_first()) {
+        (true, Some((first, rest))) => (Some(first), rest),
+        _ => (None, &rows[..]),
+    };
+    let names = column_names(header, data);
+    let kinds = infer_kinds(names.len(), data);
+
+    let mut builder = DocBuilder::new(name, Arc::clone(&text));
+    builder.open_list(None, 0);
+    for row in data {
+        let record = builder.open_record(None, row.span.start);
+        builder.mark_record(record);
+        for ((cell, name), kind) in row.cells.iter().zip(&names).zip(&kinds) {
+            builder.scalar(Some(name), cell.span.clone(), value(cell, *kind));
+        }
+        builder.close(row.span.end);
+    }
+    builder.close(text.len());
+
+    let columns = names
+        .iter()
+        .zip(&kinds)
+        .enumerate()
+        .map(|(i, (name, kind))| DocColumn {
+            name: Arc::clone(name),
+            span: header
+                .and_then(|header| header.cells.get(i))
+                .map_or(0..0, |cell| cell.span.clone()),
+            kind: *kind,
+        })
+        .collect();
+    builder.set_columns(columns);
+    Ok(builder.finish())
+}
+
+/// Splits `text` into rows of cells, skipping each line that holds no bytes.
+fn scan(text: &str, delimiter: u8) -> Result<Vec<Row<'_>>, DocError> {
+    let bytes = text.as_bytes();
+    let mut rows = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if let Some(next) = blank_line(bytes, at) {
+            at = next;
+            continue;
+        }
+
+        let start = at;
+        let mut cells = Vec::new();
+        loop {
+            let (cell, end) = cell(text, at, delimiter)?;
+            cells.push(cell);
+            at = end;
+            if bytes.get(at) != Some(&delimiter) {
+                break;
+            }
+            at += 1;
+        }
+
+        let end = cells.last().map_or(start, |cell| cell.span.end);
+        rows.push(Row {
+            span: start..end,
+            cells,
+        });
+        if bytes.get(at) == Some(&b'\n') {
+            at += 1;
+        }
+    }
+    Ok(rows)
+}
+
+/// The offset past the line at `at` when it holds no bytes, or `None`.
+fn blank_line(bytes: &[u8], at: usize) -> Option<usize> {
+    match bytes[at..] {
+        [b'\n', ..] => Some(at + 1),
+        [b'\r', b'\n', ..] => Some(at + 2),
+        _ => None,
+    }
+}
+
+/// Reads the cell at `at`, and returns it with the offset of what ends it, a
+/// delimiter, a line break, or the end of the text.
+///
+/// Text after a quoted cell's closing quote joins its content, up to the
+/// delimiter or the line break.
+fn cell(text: &str, at: usize, delimiter: u8) -> Result<(Cell<'_>, usize), DocError> {
+    let bytes = text.as_bytes();
+    if bytes.get(at) != Some(&b'"') {
+        let end = cell_end(bytes, at, delimiter);
+        let span = at..drop_return(bytes, at, end);
+        let cell = Cell {
+            content: Cow::Borrowed(&text[span.clone()]),
+            span,
+            quoted: false,
+        };
+        return Ok((cell, end));
+    }
+
+    let (content, after) = quoted(text, at)?;
+    let end = cell_end(bytes, after, delimiter);
+    let span_end = drop_return(bytes, after, end);
+    let content = match &text[after..span_end] {
+        "" => content,
+        rest => Cow::Owned(content.into_owned() + rest),
+    };
+    let cell = Cell {
+        span: at..span_end,
+        content,
+        quoted: true,
+    };
+    Ok((cell, end))
+}
+
+/// The offset of the next delimiter or line break from `at`, or the end of
+/// the text.
+fn cell_end(bytes: &[u8], at: usize, delimiter: u8) -> usize {
+    bytes[at..]
+        .iter()
+        .position(|&byte| byte == delimiter || byte == b'\n')
+        .map_or(bytes.len(), |i| at + i)
+}
+
+/// `end`, moved back over a `\r` that stands before a line break, which no
+/// cell keeps.
+fn drop_return(bytes: &[u8], start: usize, end: usize) -> usize {
+    if end > start && bytes[end - 1] == b'\r' && bytes.get(end) == Some(&b'\n') {
+        end - 1
+    } else {
+        end
+    }
+}
+
+/// Reads the quoted text that opens at `open`, up to the `"` that closes it,
+/// where `""` stands for one quote, and returns its content and the offset
+/// past the closing quote.
+fn quoted(text: &str, open: usize) -> Result<(Cow<'_, str>, usize), DocError> {
+    let bytes = text.as_bytes();
+    let mut doubled: Option<String> = None;
+    let mut piece = open + 1;
+    loop {
+        let Some(quote) = bytes[piece..]
+            .iter()
+            .position(|&byte| byte == b'"')
+            .map(|i| piece + i)
+        else {
+            return Err(error_at(text, open, "this quote is never closed"));
+        };
+        if bytes.get(quote + 1) != Some(&b'"') {
+            let content = match doubled {
+                None => Cow::Borrowed(&text[piece..quote]),
+                Some(mut content) => {
+                    content.push_str(&text[piece..quote]);
+                    Cow::Owned(content)
+                },
+            };
+            return Ok((content, quote + 1));
+        }
+        doubled
+            .get_or_insert_with(String::new)
+            .push_str(&text[piece..=quote]);
+        piece = quote + 2;
+    }
+}
+
+/// The name of each column, from the header row or else by position, as many
+/// as the widest data row needs.
+///
+/// An empty or repeated header name, and each column past the header, takes
+/// the name `column<N>` by its position from 1.
+fn column_names(header: Option<&Row<'_>>, data: &[Row<'_>]) -> Vec<Arc<str>> {
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    for (i, cell) in header
+        .into_iter()
+        .flat_map(|header| header.cells.iter())
+        .enumerate()
+    {
+        let name = &*cell.content;
+        if name.is_empty() || !seen.insert(name) {
+            names.push(column(i));
+        } else {
+            names.push(Arc::from(name));
+        }
+    }
+
+    let width = data.iter().map(|row| row.cells.len()).max().unwrap_or(0);
+    while names.len() < width {
+        names.push(column(names.len()));
+    }
+    names
+}
+
+/// The name of the column at index `i`, `column1` for the first.
+fn column(i: usize) -> Arc<str> {
+    Arc::from(format!("column{}", i + 1))
+}
+
+/// The kind of each of `width` columns, from the cells of the data rows that
+/// are not null.
+fn infer_kinds(width: usize, data: &[Row<'_>]) -> Vec<Kind> {
+    let mut tallies: Vec<Tally> = (0..width).map(|_| Tally::default()).collect();
+    for row in data {
+        for (cell, tally) in row.cells.iter().zip(&mut tallies) {
+            if is_null(cell) {
+                continue;
+            }
+            tally.cells += 1;
+            match read(&cell.content) {
+                Some(Read::Int(_)) => tally.ints += 1,
+                Some(Read::Decimal(_)) => tally.decimals += 1,
+                Some(Read::Date(_)) => tally.dates += 1,
+                Some(Read::Bool(_)) => tally.bools += 1,
+                None => {},
+            }
+        }
+    }
+    tallies.iter().map(Tally::kind).collect()
+}
+
+/// The value a data cell holds in a column of `kind`.
+fn value<'a>(cell: &'a Cell<'_>, kind: Kind) -> Scalar<'a> {
+    if is_null(cell) {
+        return Scalar::Null;
+    }
+    match (kind, read(&cell.content)) {
+        (Kind::Int, Some(Read::Int(value))) => Scalar::Int(value),
+        (Kind::Decimal, Some(Read::Int(value))) => Scalar::Decimal(Decimal::from(value)),
+        (Kind::Decimal, Some(Read::Decimal(value))) => Scalar::Decimal(value),
+        (Kind::Date, Some(Read::Date(value))) => Scalar::Temporal(value),
+        (Kind::Bool, Some(Read::Bool(value))) => Scalar::Bool(value),
+        _ => Scalar::Str(&cell.content),
+    }
+}
+
+/// Whether a cell is null, as an empty cell with no quotes is.
+fn is_null(cell: &Cell<'_>) -> bool {
+    !cell.quoted && cell.content.is_empty()
+}
+
+/// What `text` reads as, or `None` when it reads as no kind but a string.
+///
+/// An int is `-?[0-9]+` that fits an `i64`, and a decimal is
+/// `-?[0-9]+.[0-9]+`. A date, a time, or a timestamp reads as
+/// [`Temporal::parse`] reads it, and a bool is `true` or `false`.
+fn read(text: &str) -> Option<Read> {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    if is_digits(unsigned) {
+        return text.parse().ok().map(Read::Int);
+    }
+    if let Some((whole, fraction)) = unsigned.split_once('.')
+        && is_digits(whole)
+        && is_digits(fraction)
+    {
+        return Decimal::from_str(text).ok().map(Read::Decimal);
+    }
+    if let Some(value) = Temporal::parse(text) {
+        return Some(Read::Date(value));
+    }
+    match text {
+        "true" => Some(Read::Bool(true)),
+        "false" => Some(Read::Bool(false)),
+        _ => None,
+    }
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// A [`DocError`] at the byte offset `at` of `text`.
+fn error_at(text: &str, at: usize, message: &str) -> DocError {
+    let before = &text[..at];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    DocError {
+        line: offset(before.matches('\n').count() + 1),
+        column: offset(before[line_start..].chars().count() + 1),
+        message: message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse, CsvOptions};
+    use crate::{
+        doc::{Doc, DocError},
+        value::{Kind, Value},
+    };
+    use std::{ops::Range, sync::Arc};
+
+    const SALES: &str = "order_id,date,region,product,qty,revenue,rep\n\
+                         10241,2026-10-13,west,stoat tee,6,144.00,ada\n\
+                         10242,2026-10-12,west,ermine mug,9,126.00,rue\n\
+                         10243,2026-10-03,south,ermine mug,4,56.00,mo\n\
+                         10244,2026-10-03,south,stoat tee,2,48.00,ada\n\
+                         10245,2026-10-31,east,ermine mug,10,140.00,sol\n\
+                         10246,2026-10-31,west,den lamp,11,649.00,rue\n\
+                         10247,2026-10-02,east,whisker pen,10,62.50,ada\n\
+                         10248,2026-10-10,south,stoat tee,9,216.00,lin\n\
+                         10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
+                         10250,2026-10-04,east,stoat tee,11,264.00,kai\n";
+
+    fn read(text: &str, options: CsvOptions) -> Arc<Doc> {
+        parse("test.csv", Arc::from(text), options).expect("the text parses")
+    }
+
+    /// The value of the field `name` of data row `row`.
+    fn cell(doc: &Arc<Doc>, row: i64, name: &str) -> Option<Value> {
+        Value::from(doc.root()).index(row)?.field(name)
+    }
+
+    /// The name and the kind of each column.
+    fn columns(doc: &Doc) -> Vec<(String, Kind)> {
+        doc.columns()
+            .iter()
+            .map(|column| (column.name.to_string(), column.kind))
+            .collect()
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Str(Arc::from(value))
+    }
+
+    #[test]
+    fn columns_infer_their_kinds() {
+        let doc = read(SALES, CsvOptions::default());
+        let expected = [
+            ("order_id", Kind::Int),
+            ("date", Kind::Date),
+            ("region", Kind::String),
+            ("product", Kind::String),
+            ("qty", Kind::Int),
+            ("revenue", Kind::Decimal),
+            ("rep", Kind::String),
+        ]
+        .map(|(name, kind)| (name.to_string(), kind));
+
+        assert_eq!((columns(&doc), doc.record_count()), (expected.to_vec(), 10));
+    }
+
+    #[test]
+    fn a_stray_cell_stays_a_string_in_a_typed_column() {
+        let doc = read(
+            &SALES.replace(",stoat tee,6,", ",stoat tee,n/a,"),
+            CsvOptions::default(),
+        );
+
+        assert_eq!(
+            (
+                columns(&doc)[4].clone(),
+                cell(&doc, 0, "qty"),
+                cell(&doc, 1, "qty")
+            ),
+            (
+                ("qty".to_string(), Kind::Int),
+                Some(text("n/a")),
+                Some(Value::Int(9))
+            ),
+        );
+    }
+
+    #[test]
+    fn an_empty_cell_is_null_and_a_quoted_empty_cell_is_a_string() {
+        let doc = read("a,b\n,\"\"\n7,x\n", CsvOptions::default());
+
+        assert_eq!(
+            (
+                cell(&doc, 0, "a"),
+                cell(&doc, 0, "b"),
+                columns(&doc)[0].clone()
+            ),
+            (
+                Some(Value::Null),
+                Some(text("")),
+                ("a".to_string(), Kind::Int)
+            ),
+        );
+    }
+
+    #[test]
+    fn a_short_row_misses_its_last_fields() {
+        let doc = read("a,b,rep\n1,2,x\n3,4\n", CsvOptions::default());
+
+        assert_eq!(
+            (
+                cell(&doc, 0, "rep"),
+                cell(&doc, 1, "b"),
+                cell(&doc, 1, "rep")
+            ),
+            (Some(text("x")), Some(Value::Int(4)), None),
+        );
+    }
+
+    #[test]
+    fn a_long_row_grows_the_header() {
+        let doc = read("a,b\n1,2,3\n4,5\n", CsvOptions::default());
+
+        assert_eq!(
+            (columns(&doc), cell(&doc, 0, "column3")),
+            (
+                vec![
+                    ("a".to_string(), Kind::Int),
+                    ("b".to_string(), Kind::Int),
+                    ("column3".to_string(), Kind::Int),
+                ],
+                Some(Value::Int(3)),
+            ),
+        );
+    }
+
+    #[test]
+    fn quotes_carry_delimiters_newlines_and_doubled_quotes() {
+        let doc = read(
+            "name,note\nx,\"a, b\nc \"\"d\"\"\"\ny,plain\nz,\"q\"tail\n",
+            CsvOptions::default(),
+        );
+
+        assert_eq!(
+            (
+                doc.record_count(),
+                cell(&doc, 0, "note"),
+                cell(&doc, 1, "note"),
+                cell(&doc, 2, "note")
+            ),
+            (
+                3,
+                Some(text("a, b\nc \"d\"")),
+                Some(text("plain")),
+                Some(text("qtail"))
+            ),
+        );
+    }
+
+    #[test]
+    fn a_tab_delimits_a_tsv() {
+        let options = CsvOptions {
+            delimiter: b'\t',
+            ..CsvOptions::default()
+        };
+        let doc = read("a\tb\n1\tx, y\n", options);
+
+        assert_eq!(
+            (cell(&doc, 0, "a"), cell(&doc, 0, "b")),
+            (Some(Value::Int(1)), Some(text("x, y"))),
+        );
+    }
+
+    #[test]
+    fn header_false_names_columns_by_position() {
+        let options = CsvOptions {
+            header: false,
+            ..CsvOptions::default()
+        };
+        let doc = read("1,x\n2,y\n", options);
+
+        assert_eq!(
+            (columns(&doc), doc.record_count(), cell(&doc, 1, "column2")),
+            (
+                vec![
+                    ("column1".to_string(), Kind::Int),
+                    ("column2".to_string(), Kind::String)
+                ],
+                2,
+                Some(text("y")),
+            ),
+        );
+    }
+
+    #[test]
+    fn cells_span_their_source_text() {
+        let doc = read("a,b\r\n\"q, r\",144.00\r\n\r\n2,x\n", CsvOptions::default());
+        let first = doc.root().at(0).expect("a first row");
+        let texts = ["a", "b"].map(|name| first.child(name).map(|cell| cell.text().to_string()));
+        let lines: Vec<u32> = doc.records().map(|record| record.line()).collect();
+        let headers: Vec<Range<usize>> = doc
+            .columns()
+            .iter()
+            .map(|column| column.span.clone())
+            .collect();
+
+        assert_eq!(
+            (texts, lines, headers),
+            (
+                [Some("\"q, r\"".to_string()), Some("144.00".to_string())],
+                vec![2, 4],
+                vec![0..1, 2..3],
+            ),
+        );
+    }
+
+    #[test]
+    fn an_open_quote_is_an_error_at_its_start() {
+        let error = parse(
+            "test.csv",
+            Arc::from("a,b\n1,\"open\n2,3\n"),
+            CsvOptions::default(),
+        )
+        .err();
+
+        assert_eq!(
+            error,
+            Some(DocError {
+                line: 2,
+                column: 3,
+                message: "this quote is never closed".to_string(),
+            }),
+        );
+    }
+
+    #[test]
+    fn ints_count_toward_a_decimal_column() {
+        let doc = read("a,b\n1,true\n2.5,false\n", CsvOptions::default());
+        let first = cell(&doc, 0, "a");
+
+        assert_eq!(
+            (
+                columns(&doc),
+                first.as_ref().map(Value::kind),
+                first,
+                cell(&doc, 0, "b")
+            ),
+            (
+                vec![
+                    ("a".to_string(), Kind::Decimal),
+                    ("b".to_string(), Kind::Bool)
+                ],
+                Some(Kind::Decimal),
+                Some(Value::Int(1)),
+                Some(Value::Bool(true)),
+            ),
+        );
+    }
+
+    #[test]
+    fn an_empty_or_repeated_header_name_takes_its_position() {
+        let doc = read("a,,a\n1,2,3\n", CsvOptions::default());
+        let names: Vec<String> = columns(&doc).into_iter().map(|(name, _)| name).collect();
+
+        assert_eq!(names, ["a", "column2", "column3"]);
+    }
+
+    #[test]
+    fn a_delimiter_past_ascii_is_an_error() {
+        let options = CsvOptions {
+            delimiter: 0xc3,
+            ..CsvOptions::default()
+        };
+
+        assert_eq!(
+            parse("test.csv", Arc::from("a"), options)
+                .err()
+                .map(|error| error.message),
+            Some("the delimiter must be one ASCII character".to_string()),
+        );
+    }
+}
