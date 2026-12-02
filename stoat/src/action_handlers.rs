@@ -831,6 +831,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .expect("GitAdd action downcast");
             git_commit::git_add(stoat, action.path.clone())
         },
+        ActionKind::CommitTrayToggle => git_commit::commit_tray_toggle(stoat),
         ActionKind::GitReset => {
             let action = action
                 .as_any()

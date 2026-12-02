@@ -379,6 +379,18 @@ impl Action for GitAdd {
     }
 }
 
+define_action!(
+    CommitTrayToggleDef,
+    CommitTrayToggle,
+    "CommitTrayToggle",
+    ActionKind::CommitTrayToggle,
+    "move between the commit message and its tray",
+    "Give the keys to the Commit Context tray under the open commit message, \
+     or return them to the message. In the tray j and k select a file. Does \
+     nothing in a pane that does not show the open commit message.",
+    ActionPriority::Rare
+);
+
 const GIT_RESET_PARAMS: &[ParamDef] = &[ParamDef {
     name: "path",
     kind: ParamKind::String,

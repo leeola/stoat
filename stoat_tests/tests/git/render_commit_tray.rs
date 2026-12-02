@@ -1,4 +1,5 @@
 use crossterm::event::{MouseButton, MouseEventKind};
+use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range as LspRange};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{ops::Range, time::Duration};
 use stoat::{
@@ -52,6 +53,10 @@ const DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
 
 /// Ermine's key labels, its info color `#6cc7d6`.
 const KEY: [u8; 3] = [0x6c, 0xc7, 0xd6];
+
+/// The key line of a commit draft whose tray does not have the keys, from its
+/// pad cell.
+const COMMIT_KEY_LINE: &str = " :w :q commit  :q! abort  Tab files  :git amend amend instead";
 
 /// The live tray's right column's left edge, s16(1 + 1024 / 2) = 912
 /// sixteenths from the body's left.
@@ -1143,8 +1148,7 @@ fn a_draft_on_main_lists_head_s_commits_with_no_since_main() {
 
 /// Eight commits past `main` draw the tray's six commit rows at most, in cells
 /// and in px alike. In cells the tray keeps the 2 + 7 rows its layout answers
-/// for them, the key line's row under the sixth commit blank in the right
-/// column.
+/// for them, the key line alone on the row under the sixth commit.
 #[test]
 fn the_tray_draws_at_most_six_commits() {
     let cells = {
@@ -1157,9 +1161,13 @@ fn the_tray_draws_at_most_six_commits() {
             let age = format!("{} ", commit_age(&h, n - 1));
             spread(&format!(" c{n} change {n}"), &age, width)
         }));
-        rows.push(" ".repeat(width));
-        let read = (editor.foot_rows, right_column(&buf, area, editor, 1..9));
-        (read, (9, rows))
+        let keys = spread(COMMIT_KEY_LINE, "", usize::from(area.width));
+        let read = (
+            editor.foot_rows,
+            right_column(&buf, area, editor, 1..8),
+            key_line(&buf, area),
+        );
+        (read, (9, rows, keys))
     };
     let shas = {
         let mut h = tray_harness(true);
@@ -1215,7 +1223,7 @@ fn the_cell_key_line_names_the_commands_of_a_commit_draft() {
     let (area, _) = message(&h);
     let y = area.bottom() - 1;
     let colors = [buf[(area.x + 1, y)].fg, buf[(area.x + 7, y)].fg];
-    let line = " :w :q commit  :q! abort  :git amend amend instead";
+    let line = COMMIT_KEY_LINE;
 
     assert_eq!(
         (key_line(&buf, area), colors),
@@ -1236,7 +1244,7 @@ fn an_amend_draft_s_key_line_offers_commit_instead() {
     h.settle();
     let buf = h.stoat.render();
     let (area, _) = message(&h);
-    let line = " :w :q amend  :q! abort  :git commit commit instead";
+    let line = " :w :q amend  :q! abort  Tab files  :git commit commit instead";
 
     assert_eq!(
         key_line(&buf, area),
@@ -1272,8 +1280,10 @@ fn the_live_key_line_draws_three_px_under_its_row_s_top() {
                 run("commit", MUTED, 116),
                 run(":q!", KEY, 237),
                 run("abort", MUTED, 301),
-                run(":git amend", KEY, 406),
-                run("amend instead", MUTED, 582),
+                run("Tab", KEY, 406),
+                run("files", MUTED, 470),
+                run(":git amend", KEY, 575),
+                run("amend instead", MUTED, 751),
             ],
             vec![([0, 17], RULE)],
         ),
@@ -1315,4 +1325,91 @@ fn a_narrow_tray_drops_its_last_keys_first() {
     let one = [":w :q", "commit"].map(str::to_string);
 
     assert_eq!((cells.0, runs), (cells.1, one.to_vec()));
+}
+
+/// While the tray has the keys, the message paints as an unfocused pane's text
+/// does, with no terminal cursor and no cursor line fill.
+#[test]
+fn the_message_cursor_hides_while_the_tray_has_the_keys() {
+    let mut h = tray_harness(true);
+    let before = cursor_and_line(&mut h);
+    h.type_keys("tab");
+
+    assert_eq!(
+        (before, cursor_and_line(&mut h)),
+        ((true, true), (false, false))
+    );
+}
+
+/// Whether a fresh paint places the terminal cursor, and whether a cell of the
+/// message's text holds the cursor line's fill.
+fn cursor_and_line(h: &mut TestHarness) -> (bool, bool) {
+    let buf = h.stoat.render();
+    let fill = h.stoat.theme.get(scope::UI_CURSORLINE).bg;
+    let (_, editor) = message(h);
+    let text = editor.text_rect.expect("the message's text rect");
+    let filled = (text.top()..text.bottom())
+        .flat_map(|y| (text.left()..text.right()).map(move |x| (x, y)))
+        .any(|cell| Some(buf[cell].bg) == fill);
+    (h.stoat.primary_cursor_screen_pos().is_some(), filled)
+}
+
+/// The key line names where Tab goes, the files from the message and the
+/// message from the tray.
+#[test]
+fn the_key_line_names_where_tab_goes() {
+    let mut h = tray_harness(false);
+    let files = key_line(&h.stoat.render(), message(&h).0);
+    h.type_keys("tab");
+    let buf = h.stoat.render();
+    let (area, _) = message(&h);
+    let width = usize::from(area.width);
+    let tray_line = " :w :q commit  :q! abort  Tab message  :git amend amend instead";
+
+    assert_eq!(
+        (files, key_line(&buf, area)),
+        (
+            spread(COMMIT_KEY_LINE, "", width),
+            spread(tray_line, "", width)
+        ),
+    );
+}
+
+/// While the tray has the keys, a hover over the message's text raises no
+/// diagnostic popover, as a hover over an unfocused pane raises none.
+#[test]
+fn a_hover_raises_no_popover_while_the_tray_has_the_keys() {
+    let mut h = tray_harness(true);
+    let warning = Diagnostic {
+        range: LspRange {
+            start: Position {
+                line: 1,
+                character: 0,
+            },
+            end: Position {
+                line: 1,
+                character: 5,
+            },
+        },
+        severity: Some(DiagnosticSeverity::WARNING),
+        message: "a warning".to_string(),
+        ..Default::default()
+    };
+    h.seed_diagnostics("/repo/.git/COMMIT_EDITMSG", vec![warning]);
+    h.stoat.render();
+    let text = message(&h).1.text_rect.expect("the message's text rect");
+    h.stoat.hover_cell = Some((text.x, text.y + 1));
+    let before = popovers(&mut h);
+    h.type_keys("tab");
+
+    assert_eq!((before, popovers(&mut h)), (1, 0));
+}
+
+/// The diagnostic popovers a fresh paint raises in the float lane.
+fn popovers(h: &mut TestHarness) -> usize {
+    h.stoat.render();
+    float_commands(h)
+        .into_iter()
+        .filter(|(_, cmd)| matches!(cmd, Command::Popover(_)))
+        .count()
 }

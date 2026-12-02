@@ -703,7 +703,9 @@ on init {
 # does nothing.
 #
 # Predicate fields:
-#   mode, pane, view, modal, rebase_exec  editor and chord context
+#   mode, pane, view, modal, rebase_exec  editor and chord context, with
+#                  modal reading commit_tray while the Commit Context tray
+#                  has the keys
 #   scope          the open file finder's scope (all / modified / diff /
 #                  buffers / modified_buffers / allworkspaces / a named
 #                  scope), absent when no finder is open
@@ -732,6 +734,7 @@ on init {
 #   detached       the focused pane is detached into its own window
 #   floating       the focused pane floats over the split layout
 #   floats         the number of floating panes in the active tab
+#   commit_draft   the focused pane shows the open commit message
 #   window_ipc     stoatty's aux-window link is connected
 #   tabs           the number of tabs in the active workspace
 #   prev_tab       a tab was active before the current one
@@ -864,6 +867,16 @@ on key {
         S -> GitStatusSkip();
         Ctrl-d -> PickerDetailDown();
         Ctrl-u -> PickerDetailUp();
+    }
+    # The Commit Context tray takes the keys as a modal does, so the commit
+    # message's normal-mode keys, all bound under `!modal`, are unbound while
+    # it holds them. Space and `:` stay bound, so the key line's commands and
+    # the pane chords answer from the tray as from the message.
+    modal == commit_tray && mode == normal {
+        Tab -> CommitTrayToggle();
+        Escape -> CommitTrayToggle();
+        Space -> SetMode(space);
+        : -> OpenCommandPalette();
     }
     # The Glance of a Job opens over a view whose keys rank by two
     # predicates, as the git status panel does, so the mode predicate ranks
@@ -998,6 +1011,12 @@ on key {
         Ctrl-r -> RunAgain();
         Ctrl-o -> RunBlockToPane();
         Ctrl-j -> PaletteCmdToJobs();
+    }
+    # Tab on the open commit message gives its tray the keys. It ties on three
+    # atoms with jump_forward's Tab in the block below and wins as the earlier
+    # block.
+    !modal && commit_draft && mode == normal {
+        Tab -> CommitTrayToggle();
     }
     # Every normal-mode modal block above is self-contained, binding only the
     # keys it handles. Without the modal guard this block's bindings stay live

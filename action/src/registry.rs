@@ -12,11 +12,11 @@ use crate::{
             CommitPreviewPrevFile, ToggleBlame,
         },
         commits::{
-            CloseCommits, CommitsDetailDown, CommitsDetailUp, CommitsFirst, CommitsLast,
-            CommitsNext, CommitsOpenReview, CommitsPageDown, CommitsPageUp, CommitsPrev,
-            CommitsRefresh, GitAdd, GitAmend, GitBranch, GitCheckout, GitCommit, GitLs, GitMerge,
-            GitMergeAbort, GitMergeContinue, GitReset, GitStash, GitStashList, GitStashPop,
-            GitStashPush, OpenCommits,
+            CloseCommits, CommitTrayToggle, CommitsDetailDown, CommitsDetailUp, CommitsFirst,
+            CommitsLast, CommitsNext, CommitsOpenReview, CommitsPageDown, CommitsPageUp,
+            CommitsPrev, CommitsRefresh, GitAdd, GitAmend, GitBranch, GitCheckout, GitCommit,
+            GitLs, GitMerge, GitMergeAbort, GitMergeContinue, GitReset, GitStash, GitStashList,
+            GitStashPop, GitStashPush, OpenCommits,
         },
         conflict::{
             CloseConflict, Conflict, ConflictApply, ConflictNextChunk, ConflictNextFile,
@@ -1208,6 +1208,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
             .map(PathBuf::from);
         Ok(Box::new(GitAdd { path }))
     });
+    add(CommitTrayToggle::DEF, |_| Ok(Box::new(CommitTrayToggle)));
     add(GitReset::DEF, |params| {
         // The palette autospaces a submitted command, so a bare `git reset`
         // arrives with an empty argument. That unstages every staged change,
@@ -1656,6 +1657,7 @@ mod tests {
         "GitCommit",
         "GitAmend",
         "GitAdd",
+        "CommitTrayToggle",
         "GitReset",
         "GitStash",
         "GitStashPush",
@@ -2528,7 +2530,8 @@ mod tests {
         // + 1 RunToggleView.
         // + 2 RunAgain/RunBlockToPane.
         // + 1 FloatToggle.
-        assert_eq!(all().count(), 540);
+        // + 1 CommitTrayToggle.
+        assert_eq!(all().count(), 541);
     }
 
     #[test]

@@ -100,20 +100,6 @@ const STAGED_TITLE: &str = "Staged";
 /// The head over the files the commit leaves out.
 const LEFT_OUT_TITLE: &str = "Not in this commit";
 
-/// The key line under a commit draft.
-const COMMIT_KEYS: [(&str, &str); 3] = [
-    (":w :q", "commit"),
-    (":q!", "abort"),
-    (":git amend", "amend instead"),
-];
-
-/// The key line under an amend draft.
-const AMEND_KEYS: [(&str, &str); 3] = [
-    (":w :q", "amend"),
-    (":q!", "abort"),
-    (":git commit", "commit instead"),
-];
-
 /// The upstream on the tray's branch row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TrayUpstream {
@@ -652,10 +638,7 @@ pub fn model_of(
             .iter()
             .map(|commit| tray_commit(commit, now_epoch))
             .collect(),
-        keys: match amend {
-            true => AMEND_KEYS.to_vec(),
-            false => COMMIT_KEYS.to_vec(),
-        },
+        keys: keys_of(amend, selection.focused),
         pixel_rows: pixel_rows.map(|metrics| (metrics.cell, metrics.scale.to_bits())),
     }
 }
@@ -1494,6 +1477,23 @@ fn tray_commit(commit: &RecentCommit, now_epoch: i64) -> TrayCommit {
     }
 }
 
+/// The key line of a draft, an amend under `amend`, whose tray has the keys
+/// under `tray`.
+///
+/// It names the commands that land the draft and abort it, where Tab goes,
+/// and the command that turns the draft's kind.
+fn keys_of(amend: bool, tray: bool) -> Vec<(&'static str, &'static str)> {
+    let (land, turn) = match amend {
+        true => ((":w :q", "amend"), (":git commit", "commit instead")),
+        false => ((":w :q", "commit"), (":git amend", "amend instead")),
+    };
+    let tab = match tray {
+        true => ("Tab", "message"),
+        false => ("Tab", "files"),
+    };
+    vec![land, (":q!", "abort"), tab, turn]
+}
+
 /// A file count, as `1 file` or `4 files`.
 fn files_label(files: usize) -> String {
     match files {
@@ -1724,6 +1724,7 @@ mod tests {
                 keys: vec![
                     (":w :q", "commit"),
                     (":q!", "abort"),
+                    ("Tab", "files"),
                     (":git amend", "amend instead"),
                 ],
                 pixel_rows: None,
@@ -1758,6 +1759,7 @@ mod tests {
                 vec![
                     (":w :q", "amend"),
                     (":q!", "abort"),
+                    ("Tab", "files"),
                     (":git commit", "commit instead"),
                 ],
             ),

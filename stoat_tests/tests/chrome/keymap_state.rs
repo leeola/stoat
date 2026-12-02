@@ -11,7 +11,7 @@ use stoat::{
     keymap::{KeymapState, StateValue},
     keymap_state::{active_modal, resolve_focus, user_var, ActiveModal, StoatKeymapState},
     lsp::LspSymbolKind,
-    pane::{FocusTarget, View},
+    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan},
     run::RunId,
     test_fixture::{field, resolved},
@@ -329,6 +329,89 @@ fn floating_and_floats_read_the_focus_and_the_tab() {
             [flag(false), number(0.0)],
         ],
         "one pane, a float with the focus, the split pane under it, then the float docked",
+    );
+}
+
+/// `commit_draft` reads whether the focused pane shows the open commit
+/// message, and `modal` reads `commit_tray` while the message's tray has the
+/// keys. A focus on the pane behind reads neither, and a modal open over the
+/// tray names itself.
+#[test]
+fn commit_draft_and_the_tray_s_modal_read_the_focused_pane() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.seed_linear_history("/repo", &[("c1", "one", &[("a.rs", "1\n")])]);
+    h.fake_git()
+        .add_repo("/repo")
+        .branch("main", "c1")
+        .set_head_branch("main")
+        .staged_file("a.rs", "2\n")
+        .index_file("a.rs", "2\n");
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+    let read = |h: &stoat::test_harness::TestHarness| {
+        let state = StoatKeymapState::from_stoat(&h.stoat);
+        ["commit_draft", "modal"].map(|field| state.get(field).cloned())
+    };
+    let scratch = read(&h);
+
+    h.type_text(":git commit");
+    h.type_keys("enter");
+    h.settle();
+    let message = read(&h);
+    let diff_view = |h: &mut stoat::test_harness::TestHarness, on| {
+        let ws = h.stoat.active_workspace_mut();
+        if let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view {
+            ws.editors[id].diff_view = on;
+        }
+    };
+    diff_view(&mut h, true);
+    let as_diff = read(&h);
+    diff_view(&mut h, false);
+    h.type_keys("tab");
+    let tray = read(&h);
+    let (behind, float) = {
+        let panes = &h.stoat.active_workspace().panes;
+        (panes.split_pane_ids()[0], panes.focus())
+    };
+    h.stoat.active_workspace_mut().panes.set_focus(behind);
+    let beside = read(&h);
+    h.stoat.active_workspace_mut().panes.set_focus(float);
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let dock = ws.docks.insert(DockPanel {
+            view: View::Label("dock".into()),
+            side: DockSide::Right,
+            visibility: DockVisibility::Open { width: 10 },
+            default_width: 10,
+            area: Default::default(),
+        });
+        ws.focus = FocusTarget::Dock(dock);
+    }
+    let docked = read(&h);
+    h.stoat.active_workspace_mut().focus = FocusTarget::SplitPane;
+    h.type_text(":");
+    let palette = read(&h);
+    h.type_keys("escape");
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+    h.stoat.window_ipc_connected = true;
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
+    let detached = read(&h);
+
+    let flag = |on| Some(StateValue::Bool(on));
+    let modal = |name: &str| Some(StateValue::String(name.into()));
+    assert_eq!(
+        [scratch, message, as_diff, tray, beside, docked, palette, detached],
+        [
+            [flag(false), None],
+            [flag(true), None],
+            [flag(false), None],
+            [flag(true), modal("commit_tray")],
+            [flag(false), None],
+            [flag(false), None],
+            [flag(true), modal("palette")],
+            [flag(false), None],
+        ],
+        "a scratch pane, the open message, the message as a diff, its tray, the pane behind, a \
+         dock, the palette over the tray, and the message docked then detached into a window",
     );
 }
 

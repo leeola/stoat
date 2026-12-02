@@ -162,11 +162,6 @@ pub(crate) fn render_pane(
         },
         View::Editor(editor_id) => {
             if let Some(editor) = editors.get_mut(*editor_id) {
-                let labels = if is_focused {
-                    frame.goto_word_labels
-                } else {
-                    None
-                };
                 let diagnostic_info = buffers
                     .path_for(editor.buffer_id)
                     .map(|path| (path, frame.diagnostics));
@@ -211,6 +206,10 @@ pub(crate) fn render_pane(
                         commit_tray::tray_layout(model, content_area, look)
                             .map(|layout| (model, layout))
                     });
+                // While its tray holds the keys, the message paints as an
+                // unfocused pane's text, with no cursor the keys would move.
+                let reads = is_focused && !tray.as_ref().is_some_and(|(model, _)| model.focused);
+                let labels = if reads { frame.goto_word_labels } else { None };
                 editor.foot_rows = tray.as_ref().map_or(0, |(_, layout)| layout.rows);
                 let text_area = Rect {
                     height: content_area.height.saturating_sub(editor.foot_rows),
@@ -223,11 +222,11 @@ pub(crate) fn render_pane(
                     theme,
                     frame.chrome,
                     buf,
-                    is_focused,
+                    reads,
                     frame.minimap_enabled,
                     frame.line_numbers,
                     frame.mode == "insert",
-                    if is_focused { frame.hover_cell } else { None },
+                    if reads { frame.hover_cell } else { None },
                     labels,
                     diagnostic_info,
                     // The editor's rich surfaces -- gutter, minimap strip, review

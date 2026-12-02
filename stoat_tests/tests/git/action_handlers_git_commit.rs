@@ -6,13 +6,14 @@ use stoat::{
     action_handlers,
     badge::BadgeSource,
     buffer::BufferId,
-    commit_context::{self, CommitContext, ContextFile, KindTag},
+    commit_context::{self, CommitContext, ContextFile, KindTag, TraySelection},
     commit_message::{template, StagedChange},
     host::{FsHost, StagedKind},
+    pane::View,
     rebase::{ActiveRebase, RebaseState},
     test_harness::TestHarness,
 };
-use stoat_action::{ToggleStageAll, ToggleStageFile};
+use stoat_action::{CommitTrayToggle, ToggleStageAll, ToggleStageFile};
 
 /// Where the fake repository at `/repo` keeps its commit message.
 const MESSAGE: &str = "/repo/.git/COMMIT_EDITMSG";
@@ -1288,4 +1289,102 @@ fn a_merge_message_does_not_turn_into_an_amend() {
             Some("a merge commit does not amend".to_string())
         ),
     );
+}
+
+/// The open draft's tray selection, or `None` with no draft open.
+fn tray(h: &TestHarness) -> Option<TraySelection> {
+    Some(h.stoat.active_workspace().commit_wait.as_ref()?.tray)
+}
+
+/// Whether the open draft's tray has the keys.
+fn tray_focused(h: &TestHarness) -> Option<bool> {
+    tray(h).map(|tray| tray.focused)
+}
+
+/// The open message's text, the selections of the focused pane's editor, and
+/// the focused mode.
+fn message_state(h: &TestHarness) -> Option<(String, u64, String)> {
+    let ws = h.stoat.active_workspace();
+    let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
+        return None;
+    };
+    let selections = ws.editors.get(editor)?.selections.identity();
+    let text = h.buffer_text(message_buffer(h)?);
+    Some((text, selections, h.stoat.focused_mode().to_string()))
+}
+
+/// Tab on the open message gives its tray the keys, and Tab or Escape in the
+/// tray returns them.
+#[test]
+fn tab_gives_the_tray_the_keys_and_tab_or_escape_returns_them() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    let mut focused = vec![tray_focused(&h)];
+    for key in ["tab", "tab", "tab", "escape"] {
+        h.type_keys(key);
+        focused.push(tray_focused(&h));
+    }
+
+    assert_eq!(
+        focused,
+        [false, true, false, true, false].map(Some),
+        "open, tab, tab, tab, escape",
+    );
+}
+
+/// While the tray has the keys, the message's normal-mode keys reach neither
+/// its text, its selections, nor its mode.
+#[test]
+fn the_message_s_keys_do_nothing_while_the_tray_has_them() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    let before = message_state(&h);
+    h.type_keys("tab");
+    h.type_keys("i x d d G");
+
+    assert_eq!((message_state(&h), tray_focused(&h)), (before, Some(true)));
+}
+
+/// The palette answers `:` from the tray, so a command of the key line runs
+/// there, and the tray keeps the keys.
+#[test]
+fn a_command_runs_from_the_tray() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    h.type_keys("tab");
+    submit(&mut h, ":git amend");
+
+    assert_eq!(
+        (draft_kind(&h).map(|(amend, _)| amend), tray_focused(&h)),
+        (Some(true), Some(true)),
+    );
+}
+
+/// The space chords answer from the tray, so `space a t` docks the message's
+/// float into the layout, and the tray keeps the keys.
+#[test]
+fn the_pane_chords_answer_from_the_tray() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    h.type_keys("tab");
+    h.type_keys("space a t");
+    let ws = h.stoat.active_workspace();
+    let focus = ws.panes.focus();
+
+    assert_eq!(
+        (floats(&h), ws.shows_commit_draft(focus), tray_focused(&h)),
+        (0, true, Some(true)),
+    );
+}
+
+/// The toggle turns no tray from a pane that does not show the open message.
+#[test]
+fn tab_on_another_buffer_changes_no_tray() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    let behind = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.stoat.active_workspace_mut().panes.set_focus(behind);
+    action_handlers::dispatch(&mut h.stoat, &CommitTrayToggle);
+
+    assert_eq!(tray_focused(&h), Some(false));
 }

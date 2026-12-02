@@ -1436,6 +1436,25 @@ impl Workspace {
             .and_then(|wait| self.buffers.id_for_path(&wait.draft.path))
     }
 
+    /// Whether `pane` shows the open commit message as plain text, which is
+    /// where its tray draws.
+    pub fn shows_commit_draft(&self, pane: PaneId) -> bool {
+        let Some(buffer) = self.commit_draft_buffer() else {
+            return false;
+        };
+        if !self.panes.contains(pane) {
+            return false;
+        }
+        let pane = self.panes.pane(pane);
+        let View::Editor(editor) = pane.view else {
+            return false;
+        };
+        !matches!(pane.placement, Placement::Window(_))
+            && self.editors.get(editor).is_some_and(|editor| {
+                editor.buffer_id == buffer && !editor.diff_view && editor.conflict_view.is_none()
+            })
+    }
+
     /// Give the first command parked on `buffer` under the label `from` the
     /// label `to`, which the status row reads.
     pub fn relabel_held_buffer(&mut self, buffer: BufferId, from: &str, to: &str) {

@@ -8,6 +8,7 @@ use crate::{
     commit_message::{self, CommitDraft, CommitWait, StagedChange},
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{FsHost, GitApplyError, GitRepo},
+    keymap_state,
     pane::{FloatSize, FocusTarget},
     paths,
     workspace::BridgeWaiter,
@@ -70,6 +71,23 @@ pub(super) fn git_commit(stoat: &mut Stoat) -> UpdateEffect {
 /// the other kind, the draft changes kind and keeps its text.
 pub(super) fn git_amend(stoat: &mut Stoat) -> UpdateEffect {
     queue_message_open(stoat, true)
+}
+
+/// Give the keys to the Commit Context tray under the open commit message, or
+/// return them to the message.
+///
+/// Only the focused pane that shows the message turns its tray's focus, so a
+/// press over any other pane does nothing.
+pub(super) fn commit_tray_toggle(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let (draft, _) = keymap_state::commit_focus(ws);
+    match ws.commit_wait.as_mut() {
+        Some(wait) if draft => {
+            wait.tray.focused = !wait.tray.focused;
+            UpdateEffect::Redraw
+        },
+        _ => UpdateEffect::None,
+    }
 }
 
 /// Start the commit that the held message buffer waits on once the buffer

@@ -31,6 +31,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "detached",
     "floating",
     "floats",
+    "commit_draft",
     "window_ipc",
     "tabs",
     "prev_tab",
@@ -53,6 +54,10 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "blame",
     "blame_card",
 ];
+
+/// The `modal` value of the open commit message's Commit Context tray while
+/// it has the keys, which no [`ActiveModal`] names.
+const COMMIT_TRAY_MODAL: &str = "commit_tray";
 
 /// The keymap predicate values that the active [`Workspace`] and the app
 /// decide.
@@ -88,6 +93,12 @@ pub struct Flags {
     /// The number of floating panes in the active tab, which give the focus
     /// walk somewhere to go over a single split pane.
     pub(crate) floats: u32,
+    /// Whether the focused pane shows the open commit message, whose Tab gives
+    /// its tray the keys. See [`commit_focus`].
+    pub(crate) commit_draft: bool,
+    /// Whether the open commit message's tray has the keys, which reads as the
+    /// `commit_tray` modal. See [`commit_focus`].
+    pub(crate) commit_tray: bool,
     /// Whether stoatty's aux-window link is connected, which a pane detach
     /// needs. An app value that [`Self::with_app`] copies in.
     pub(crate) window_ipc: bool,
@@ -129,6 +140,7 @@ impl Flags {
         let focused = ws.panes.pane(ws.panes.focus());
         // Both walks return at once on a dock, so a dock focus reads neither.
         let jumps = matches!(ws.focus, FocusTarget::SplitPane).then_some(&focused.jumplist);
+        let (commit_draft, commit_tray) = commit_focus(ws);
         Self {
             rebase_exec: ws.rebase_active.is_some(),
             pair: ws.pair_panes().is_some(),
@@ -140,6 +152,8 @@ impl Flags {
             detached: matches!(focused.placement, Placement::Window(_)),
             floating: ws.panes.is_floating(ws.panes.focus()),
             floats: u32::try_from(ws.panes.float_ids().len()).unwrap_or(u32::MAX),
+            commit_draft,
+            commit_tray,
             window_ipc: false,
             tabs: u32::try_from(ws.tabs.len()).unwrap_or(u32::MAX),
             prev_tab: ws.last_tab.is_some(),
@@ -213,6 +227,8 @@ pub struct StoatKeymapState<'a> {
     floating: StateValue,
     /// The number of floating panes in the active tab.
     floats: StateValue,
+    /// Whether the focused pane shows the open commit message.
+    commit_draft: StateValue,
     /// Whether stoatty's aux-window link is connected.
     window_ipc: StateValue,
     /// The number of tabs in the workspace.
@@ -307,6 +323,7 @@ impl<'a> StoatKeymapState<'a> {
             detached: StateValue::Bool(flags.detached),
             floating: StateValue::Bool(flags.floating),
             floats: StateValue::Number(f64::from(flags.floats)),
+            commit_draft: StateValue::Bool(flags.commit_draft),
             window_ipc: StateValue::Bool(flags.window_ipc),
             tabs: StateValue::Number(f64::from(flags.tabs)),
             prev_tab: StateValue::Bool(flags.prev_tab),
@@ -319,7 +336,9 @@ impl<'a> StoatKeymapState<'a> {
             blame_card: StateValue::Bool(flags.blame_card),
             pane: None,
             view: None,
-            modal: None,
+            modal: flags
+                .commit_tray
+                .then(|| StateValue::String(COMMIT_TRAY_MODAL.into())),
             scope: None,
             token: None,
             token_known: StateValue::Bool(false),
@@ -452,6 +471,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "detached" => Some(&self.detached),
             "floating" => Some(&self.floating),
             "floats" => Some(&self.floats),
+            "commit_draft" => Some(&self.commit_draft),
             "window_ipc" => Some(&self.window_ipc),
             "tabs" => Some(&self.tabs),
             "prev_tab" => Some(&self.prev_tab),
@@ -531,6 +551,22 @@ pub fn resolve_focus(ws: &Workspace) -> Option<(&EditorState, BufferId)> {
     let editor = ws.editors.get(editor_id)?;
     let buffer_id = editor.buffer_id;
     Some((editor, buffer_id))
+}
+
+/// Whether the focused pane shows the open commit message, and whether its
+/// tray has the keys.
+///
+/// The tray's keys follow the pane that shows the message, so a focus on any
+/// other pane reads both false while the tray keeps its own focus.
+pub fn commit_focus(ws: &Workspace) -> (bool, bool) {
+    let draft =
+        matches!(ws.focus, FocusTarget::SplitPane) && ws.shows_commit_draft(ws.panes.focus());
+    let tray = draft
+        && ws
+            .commit_wait
+            .as_ref()
+            .is_some_and(|wait| wait.tray.focused);
+    (draft, tray)
 }
 
 /// Whether the focused split pane showed another buffer that is still open.
@@ -1050,9 +1086,18 @@ fn open_modal_count(stoat: &Stoat) -> usize {
 }
 
 /// The topmost open modal as a `modal` predicate value, in canonical precedence.
-/// Absent when no modal is open.
+///
+/// With no modal open, the open commit message's tray reads as the
+/// `commit_tray` modal while it has the keys, and the value is absent
+/// otherwise. A modal open over the tray still names itself.
 pub fn modal_predicate(stoat: &Stoat) -> Option<&'static str> {
-    active_modal(stoat).map(ActiveModal::context_str)
+    active_modal(stoat)
+        .map(ActiveModal::context_str)
+        .or_else(|| {
+            commit_focus(stoat.active_workspace())
+                .1
+                .then_some(COMMIT_TRAY_MODAL)
+        })
 }
 
 /// The `scope` predicate value of the topmost modal.
@@ -1535,6 +1580,25 @@ mod tests {
             missing,
             Vec::<&str>::new(),
             "built-in fields absent from the config's predicate field list",
+        );
+    }
+
+    /// A flag-built state, as the hint box builds one, reads the tray as its
+    /// `modal` while the tray has the keys, and no modal otherwise.
+    #[test]
+    fn a_flag_built_state_reads_the_tray_as_its_modal() {
+        let modal = |commit_tray| {
+            let flags = Flags {
+                commit_tray,
+                ..Flags::default()
+            };
+            StoatKeymapState::with_flags("normal", flags)
+                .get("modal")
+                .cloned()
+        };
+        assert_eq!(
+            [modal(true), modal(false)],
+            [Some(StateValue::String("commit_tray".into())), None],
         );
     }
 }
