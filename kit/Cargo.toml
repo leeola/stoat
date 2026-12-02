@@ -8,5 +8,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+regex.workspace = true
 rust_decimal.workspace = true
 time.workspace = true

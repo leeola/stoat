@@ -24,6 +24,8 @@
 
 pub mod diag;
 pub mod doc;
+pub mod plan;
+pub mod source;
 pub mod span;
 pub mod syntax;
 pub mod temporal;

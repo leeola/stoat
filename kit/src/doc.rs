@@ -159,6 +159,11 @@ impl Doc {
         self.records.iter().map(|&id| self.node(id))
     }
 
+    /// The default record at `index` of [`Doc::records`].
+    pub fn record(self: &Arc<Self>, index: usize) -> Option<NodeRef> {
+        self.records.get(index).map(|&id| self.node(id))
+    }
+
     fn node(self: &Arc<Self>, id: NodeId) -> NodeRef {
         NodeRef {
             doc: Arc::clone(self),

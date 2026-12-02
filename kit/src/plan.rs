@@ -1,0 +1,1234 @@
+//! Lowers a parsed query to the plan the engine runs, and reports what cannot
+//! run.
+//!
+//! Lowering resolves the first segment of each path, binds each call to a
+//! built-in, and checks the order of the steps. A query that cannot run is
+//! refused before any row is read, by diagnostics that each name a step and
+//! a code.
+
+use crate::{
+    diag::{Code, Diagnostic, Severity},
+    source::{Catalog, Relation, SourceError, SourceName, SourceOption},
+    span::Span,
+    syntax::ast::{
+        self, BinaryOp, ExprKind, Item, Lit, MetaField, Opt, Query, SegmentKind, SourceKind, Step,
+        StepKind, UnaryOp,
+    },
+    value::Value,
+};
+use regex::Regex;
+use std::{collections::HashSet, sync::Arc};
+
+/// A query lowered for the engine, the relation it reads and the steps its
+/// rows pass through.
+pub struct Plan {
+    pub relation: Arc<dyn Relation>,
+    pub steps: Vec<PlanStep>,
+}
+
+/// One step of a plan, with the span of the step it came from, which marks
+/// its chip.
+#[derive(Clone, Debug)]
+pub struct PlanStep {
+    pub op: Op,
+    pub span: Span,
+}
+
+/// What a plan step does to the rows that reach it.
+#[derive(Clone, Debug)]
+pub enum Op {
+    Filter(Expr),
+    Sort(Vec<SortKey>),
+    /// Skips `skip` rows, then keeps `count` rows.
+    Take {
+        skip: u64,
+        count: u64,
+    },
+    Select(Vec<Field>),
+    Derive(Vec<Field>),
+    /// A step the engine cannot run yet, by its keyword. The run reports it
+    /// rather than reading past it.
+    Unsupported(&'static str),
+}
+
+/// One key of a `sort`.
+#[derive(Clone, Debug)]
+pub struct SortKey {
+    pub expr: Expr,
+    pub descending: bool,
+}
+
+/// A named value of a `select`, a `derive`, or a record.
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub name: Arc<str>,
+    pub expr: Expr,
+}
+
+/// An expression with its paths resolved and its calls bound.
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Const(Value),
+    Path(PathExpr),
+    Call {
+        func: Builtin,
+        args: Vec<Expr>,
+    },
+    /// A function of one parameter, which the paths of its body read as
+    /// [`Root::Param`].
+    Lambda(Box<Expr>),
+    Not(Box<Expr>),
+    Neg(Box<Expr>),
+    /// An infix operator other than `~=`, which lowers to [`Expr::Match`].
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// A `~=` test against a pattern compiled once, at lowering.
+    Match {
+        subject: Box<Expr>,
+        pattern: Regex,
+    },
+    Range {
+        low: Box<Expr>,
+        high: Box<Expr>,
+    },
+    List(Vec<Expr>),
+    Record(Vec<Field>),
+}
+
+/// A path with its first segment resolved.
+///
+/// `text` is the path as written, for a column's name and for the note that
+/// counts the rows a comparison skipped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathExpr {
+    pub root: Root,
+    pub segments: Vec<Seg>,
+    pub text: Arc<str>,
+}
+
+/// Where a path starts reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    /// The row the step reads.
+    Row,
+    /// The parameter of an enclosing lambda, by the lambda's depth, from 0
+    /// for the outermost.
+    Param(u32),
+}
+
+/// One segment of a [`PathExpr`], which `descent` marks as reached through
+/// `..`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seg {
+    pub kind: SegKind,
+    pub descent: bool,
+}
+
+/// What a [`Seg`] selects.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SegKind {
+    Field(Arc<str>),
+    Index(i64),
+    Spread,
+    Wildcard,
+    Meta(MetaField),
+}
+
+/// A built-in function a call binds to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    Exists,
+    Missing,
+    Has,
+    Any,
+    All,
+    Len,
+    As(CastType),
+    Tag,
+    TextContains,
+    TextStartsWith,
+    TextEndsWith,
+    TextLower,
+    TextUpper,
+    TextTrim,
+    TextLtrim,
+    TextRtrim,
+    TextLength,
+    TextReplace,
+    TextExtract,
+    Sum,
+    Count,
+    Min,
+    Max,
+    Average,
+}
+
+/// The kind an `as` cast makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastType {
+    Int,
+    Float,
+    Decimal,
+    String,
+    Bool,
+    Date,
+}
+
+/// The state of one lowering, the names in scope and the problems found.
+struct Lowerer {
+    /// The source's alias, which the first segment of a path may name.
+    alias: Option<String>,
+    /// The parameters of the lambdas around the expression being lowered,
+    /// outermost first.
+    params: Vec<String>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// How a built-in takes its arguments.
+#[derive(Clone, Copy)]
+enum Shape {
+    /// Exactly this many arguments.
+    Fixed(Builtin, usize),
+    /// `as`, a type word and then the value to cast.
+    Cast,
+    /// `tag`, a name and an optional payload.
+    Tag,
+    /// A function that folds rows, which only `aggregate` allows.
+    Aggregate,
+}
+
+/// Lowers `query` to a plan that reads from the relation `catalog` resolves.
+///
+/// Every problem found is reported, not only the first, and the query is
+/// refused when any of them is an error. A step the engine cannot run yet
+/// lowers to [`Op::Unsupported`] with no diagnostic, so the run names it.
+pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
+    let mut lowerer = Lowerer {
+        alias: query
+            .from
+            .as_ref()
+            .and_then(|source| source.alias.as_ref())
+            .map(|alias| alias.name.clone()),
+        params: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    for binding in &query.lets {
+        lowerer.error(
+            Code::Unsupported,
+            binding.span,
+            "a `let` binding cannot run yet",
+        );
+    }
+    let relation = lowerer.source(query, catalog);
+    let steps: Vec<PlanStep> = query
+        .steps
+        .iter()
+        .filter_map(|step| lowerer.step(step))
+        .collect();
+    check_order(query, &mut lowerer.diagnostics);
+
+    let refused = lowerer
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code.severity() == Severity::Error);
+    match relation {
+        Some(relation) if !refused => Ok(Plan { relation, steps }),
+        _ => Err(lowerer.diagnostics),
+    }
+}
+
+impl Lowerer {
+    /// The relation the query reads, through the catalog.
+    fn source(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<Arc<dyn Relation>> {
+        let Some(source) = &query.from else {
+            let relation = catalog.implied();
+            if relation.is_none() {
+                let start = Span {
+                    start: query.span.start,
+                    end: query.span.start,
+                };
+                self.error(
+                    Code::UnknownSource,
+                    start,
+                    "the query names no source, and none is implied",
+                );
+            }
+            return relation;
+        };
+
+        let options = self.source_options(&source.options);
+        let parts: Vec<String>;
+        let (name, spelled) = match &source.kind {
+            SourceKind::Name(idents) => {
+                parts = idents.iter().map(|ident| ident.name.clone()).collect();
+                (SourceName::Name(&parts), parts.join("."))
+            },
+            SourceKind::File(path) => (SourceName::File(path), path.clone()),
+            SourceKind::Query(_) => {
+                self.error(
+                    Code::Unsupported,
+                    source.span,
+                    "a query in parentheses cannot be a source yet",
+                );
+                return None;
+            },
+        };
+
+        let error = match catalog.resolve(name, &options) {
+            Ok(relation) => return Some(relation),
+            Err(error) => error,
+        };
+        let (code, message) = match error {
+            SourceError::Unknown => (
+                Code::UnknownSource,
+                format!("no source is named `{spelled}`"),
+            ),
+            SourceError::Ambiguous(candidates) => (
+                Code::AmbiguousSource,
+                format!(
+                    "`{spelled}` names more than one source: {}",
+                    candidates.join(", ")
+                ),
+            ),
+            SourceError::Option(message) => (Code::Option, message),
+            SourceError::Failed(message) => (Code::Source, message),
+        };
+        self.error(code, source.span, message);
+        None
+    }
+
+    /// The source's options as constants, reporting each that is no constant.
+    fn source_options(&mut self, options: &[Opt]) -> Vec<SourceOption> {
+        let mut lowered = Vec::new();
+        for option in options {
+            match option_value(&option.value) {
+                Some(value) => lowered.push(SourceOption {
+                    name: option.name.name.clone(),
+                    value,
+                    span: option.span,
+                }),
+                None => self.error(
+                    Code::Option,
+                    option.span,
+                    format!(
+                        "the option `{}` takes a literal, a range, or a bare word",
+                        option.name.name
+                    ),
+                ),
+            }
+        }
+        lowered
+    }
+
+    /// The plan step of `step`, or `None` for a step that does not parse.
+    fn step(&mut self, step: &Step) -> Option<PlanStep> {
+        let Some(keyword) = step.kind.keyword() else {
+            self.error(Code::Syntax, step.span, "this step does not parse");
+            return None;
+        };
+        let op = match &step.kind {
+            StepKind::Filter(expr) => Op::Filter(self.expr(expr)),
+            StepKind::Sort(tuple) => {
+                Op::Sort(tuple.items.iter().map(|item| self.sort_key(item)).collect())
+            },
+            StepKind::Take(expr) => self.take(expr, step.span),
+            StepKind::Select(tuple) => Op::Select(self.fields(&tuple.items)),
+            StepKind::Derive(tuple) => Op::Derive(self.fields(&tuple.items)),
+            _ => {
+                return Some(PlanStep {
+                    op: Op::Unsupported(keyword),
+                    span: step.span,
+                });
+            },
+        };
+
+        for option in &step.options {
+            self.error(
+                Code::Arg,
+                option.span,
+                format!("`{keyword}` takes no option `{}`", option.name.name),
+            );
+        }
+        Some(PlanStep {
+            op,
+            span: step.span,
+        })
+    }
+
+    /// A sort key, descending when the item is a top-level `-`.
+    fn sort_key(&mut self, item: &Item) -> SortKey {
+        match &item.value.kind {
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } => SortKey {
+                expr: self.expr(expr),
+                descending: true,
+            },
+            _ => SortKey {
+                expr: self.expr(&item.value),
+                descending: false,
+            },
+        }
+    }
+
+    fn take(&mut self, expr: &ast::Expr, span: Span) -> Op {
+        let Some((skip, count)) = take_bounds(expr) else {
+            self.error(
+                Code::Arg,
+                span,
+                "`take` takes a count, such as `10`, or a range of rows from 1, such as `5..10`",
+            );
+            return Op::Take { skip: 0, count: 0 };
+        };
+        Op::Take { skip, count }
+    }
+
+    /// The fields of `items`, each named by its name, or by its value as
+    /// written when it has none.
+    fn fields(&mut self, items: &[Item]) -> Vec<Field> {
+        items
+            .iter()
+            .map(|item| Field {
+                name: Arc::from(
+                    item.name
+                        .as_ref()
+                        .map_or_else(|| item.value.to_string(), ToString::to_string),
+                ),
+                expr: self.expr(&item.value),
+            })
+            .collect()
+    }
+
+    fn expr(&mut self, expr: &ast::Expr) -> Expr {
+        match &expr.kind {
+            ExprKind::Lit(lit) => match constant(lit) {
+                Some(value) => Expr::Const(value),
+                None => self.refuse(
+                    expr.span,
+                    "a duration stands only as an option, such as `timeout:10seconds`",
+                ),
+            },
+            ExprKind::Path(path) => Expr::Path(self.path(path)),
+            ExprKind::Call { func, args } => self.call(func, args, expr.span),
+            ExprKind::Lambda { param, body } => {
+                self.params.push(param.name.clone());
+                let body = self.expr(body);
+                self.params.pop();
+                Expr::Lambda(Box::new(body))
+            },
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                expr,
+            } => Expr::Not(Box::new(self.expr(expr))),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } => Expr::Neg(Box::new(self.expr(expr))),
+            ExprKind::Binary {
+                op: BinaryOp::Match,
+                left,
+                right,
+            } => self.regex_match(left, right),
+            ExprKind::Binary { op, left, right } => Expr::Binary {
+                op: *op,
+                left: Box::new(self.expr(left)),
+                right: Box::new(self.expr(right)),
+            },
+            ExprKind::Range { low, high } => Expr::Range {
+                low: Box::new(self.expr(low)),
+                high: Box::new(self.expr(high)),
+            },
+            ExprKind::List(elements) => {
+                Expr::List(elements.iter().map(|element| self.expr(element)).collect())
+            },
+            ExprKind::Record(items) => Expr::Record(self.fields(items)),
+            ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Error => {
+                self.error(Code::Syntax, expr.span, "this expression does not parse");
+                Expr::Const(Value::Null)
+            },
+        }
+    }
+
+    /// Resolves the first segment of `path` to the row or to a lambda's
+    /// parameter.
+    ///
+    /// `this` and the source's alias read the row and drop out of the path. A
+    /// lambda's parameter shadows the alias, and a quoted first segment is
+    /// always a field.
+    fn path(&self, path: &ast::Path) -> PathExpr {
+        let all = &path.segments[..];
+        let (root, rest) = match all.split_first() {
+            Some((first, rest)) if !first.descent => match &first.kind {
+                SegmentKind::Field(ident) if !ident.quoted => match self.param(&ident.name) {
+                    Some(depth) => (Root::Param(depth), rest),
+                    None if self.alias.as_deref() == Some(ident.name.as_str()) => (Root::Row, rest),
+                    None => (Root::Row, all),
+                },
+                _ => (Root::Row, all),
+            },
+            _ => (Root::Row, all),
+        };
+        PathExpr {
+            root,
+            segments: rest.iter().filter_map(seg).collect(),
+            text: Arc::from(path.to_string()),
+        }
+    }
+
+    /// The depth of the innermost enclosing lambda whose parameter is `name`.
+    fn param(&self, name: &str) -> Option<u32> {
+        self.params
+            .iter()
+            .rposition(|param| param == name)
+            .and_then(|depth| u32::try_from(depth).ok())
+    }
+
+    /// Binds a call to the built-in its head names, checking its arguments.
+    fn call(&mut self, func: &ast::Path, args: &[ast::Expr], span: Span) -> Expr {
+        let name = func.to_string();
+        let Some(shape) = shape(&name) else {
+            let mut diagnostic =
+                Diagnostic::new(Code::Name, span, format!("`{name}` is no function"));
+            diagnostic.fix = Some("write a comparison such as `a == b`".to_string());
+            self.diagnostics.push(diagnostic);
+            return Expr::Const(Value::Null);
+        };
+
+        match shape {
+            Shape::Aggregate => {
+                self.error(
+                    Code::Order,
+                    span,
+                    format!("`{name}` folds rows, so it stands only in `aggregate`"),
+                );
+                Expr::Const(Value::Null)
+            },
+            Shape::Cast => match (args, args.first().and_then(cast_type)) {
+                ([_, value], Some(cast)) => Expr::Call {
+                    func: Builtin::As(cast),
+                    args: vec![self.expr(value)],
+                },
+                _ => self.refuse(
+                    span,
+                    "`as` takes a type, one of int, float, decimal, string, bool, or date, \
+                     and then a value",
+                ),
+            },
+            Shape::Tag if (1..=2).contains(&args.len()) => self.bind(Builtin::Tag, args),
+            Shape::Tag => self.refuse(span, "`tag` takes a name and an optional payload"),
+            Shape::Fixed(_, count) if args.len() != count => {
+                let noun = if count == 1 { "argument" } else { "arguments" };
+                self.refuse(span, format!("`{name}` takes {count} {noun}"))
+            },
+            Shape::Fixed(Builtin::Exists | Builtin::Missing, _)
+                if !matches!(unparen(&args[0]).kind, ExprKind::Path(_)) =>
+            {
+                self.refuse(span, format!("`{name}` takes a path"))
+            },
+            Shape::Fixed(Builtin::Any | Builtin::All, _)
+                if !matches!(unparen(&args[1]).kind, ExprKind::Lambda { .. }) =>
+            {
+                self.refuse(
+                    span,
+                    format!("`{name}` takes a list and a lambda, such as `(i -> i.qty > 1)`"),
+                )
+            },
+            Shape::Fixed(builtin, _) => self.bind(builtin, args),
+        }
+    }
+
+    fn bind(&mut self, func: Builtin, args: &[ast::Expr]) -> Expr {
+        Expr::Call {
+            func,
+            args: args.iter().map(|arg| self.expr(arg)).collect(),
+        }
+    }
+
+    /// Lowers `subject ~= pattern`, compiling the pattern, which must be a
+    /// string literal.
+    fn regex_match(&mut self, subject: &ast::Expr, pattern: &ast::Expr) -> Expr {
+        let subject = self.expr(subject);
+        let ExprKind::Lit(Lit::Str(text)) = &pattern.kind else {
+            return self.refuse(pattern.span, "`~=` takes a pattern in quotes on its right");
+        };
+        match Regex::new(text) {
+            Ok(regex) => Expr::Match {
+                subject: Box::new(subject),
+                pattern: regex,
+            },
+            Err(_) => self.refuse(pattern.span, "this pattern does not compile"),
+        }
+    }
+
+    /// Reports an `E-arg` at `span`, and stands a null in for the expression.
+    fn refuse(&mut self, span: Span, message: impl Into<String>) -> Expr {
+        self.error(Code::Arg, span, message);
+        Expr::Const(Value::Null)
+    }
+
+    fn error(&mut self, code: Code, span: Span, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic::new(code, span, message));
+    }
+}
+
+/// Reports each step that stands where its kind cannot run.
+///
+/// A read after a mutation or after `into` is `E-order`. A mutation after
+/// `group`, `aggregate`, or `join`, which leave rows with no single origin to
+/// write to, is `E-provenance`. An `insert` right after a `filter` is
+/// `E-insert-filter`, since the filter would do nothing. A `set`, `unset`, or
+/// `rename` of a field an earlier `derive` made is `E-derived`.
+fn check_order(query: &Query, diagnostics: &mut Vec<Diagnostic>) {
+    let mut writer: Option<&str> = None;
+    let mut regrouped: Option<&str> = None;
+    let mut derived: HashSet<&str> = HashSet::new();
+    let mut previous: Option<&StepKind> = None;
+
+    for step in &query.steps {
+        let keyword = step.kind.keyword().unwrap_or_default();
+        let mut refuse = |code: Code, message: String| {
+            diagnostics.push(Diagnostic::new(code, step.span, message));
+        };
+
+        if is_read(&step.kind)
+            && let Some(writer) = writer
+        {
+            refuse(
+                Code::Order,
+                format!("`{keyword}` reads, so it cannot follow `{writer}`"),
+            );
+        }
+        if is_mutation(&step.kind) {
+            if let Some(regrouped) = regrouped {
+                refuse(
+                    Code::Provenance,
+                    format!(
+                        "`{keyword}` follows `{regrouped}`, which leaves rows with no single \
+                         origin to write to"
+                    ),
+                );
+            }
+            if matches!(step.kind, StepKind::Insert(_))
+                && matches!(previous, Some(StepKind::Filter(_)))
+            {
+                refuse(
+                    Code::InsertFilter,
+                    "`insert` right after `filter` leaves the filter nothing to do".to_string(),
+                );
+            }
+            for target in targets(&step.kind) {
+                if derived.contains(target) {
+                    refuse(
+                        Code::Derived,
+                        format!("`{target}` is a field `derive` made, which cannot be written"),
+                    );
+                }
+            }
+            writer = Some(keyword);
+        }
+
+        match &step.kind {
+            StepKind::Group { .. } | StepKind::Aggregate(_) | StepKind::Join { .. } => {
+                regrouped = Some(keyword);
+            },
+            StepKind::Into(_) => writer = Some(keyword),
+            StepKind::Derive(tuple) => derived.extend(
+                tuple
+                    .items
+                    .iter()
+                    .filter_map(|item| first_field(item.name.as_ref()?)),
+            ),
+            _ => {},
+        }
+        previous = Some(&step.kind);
+    }
+}
+
+fn is_read(kind: &StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::At(_)
+            | StepKind::Filter(_)
+            | StepKind::Sort(_)
+            | StepKind::Take(_)
+            | StepKind::Select(_)
+            | StepKind::Derive(_)
+            | StepKind::Flatten(_)
+            | StepKind::Group { .. }
+            | StepKind::Aggregate(_)
+            | StepKind::Join { .. }
+    )
+}
+
+fn is_mutation(kind: &StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Set(_)
+            | StepKind::Unset(_)
+            | StepKind::Rename(_)
+            | StepKind::Delete
+            | StepKind::Insert(_)
+            | StepKind::Upsert(_)
+    )
+}
+
+/// The first field each item of a `set`, `unset`, or `rename` writes, its name
+/// when it has one, else its value when that is a path.
+fn targets(kind: &StepKind) -> Vec<&str> {
+    let (StepKind::Set(tuple) | StepKind::Unset(tuple) | StepKind::Rename(tuple)) = kind else {
+        return Vec::new();
+    };
+    tuple
+        .items
+        .iter()
+        .filter_map(|item| match (&item.name, &item.value.kind) {
+            (Some(name), _) => first_field(name),
+            (None, ExprKind::Path(path)) => first_field(path),
+            (None, _) => None,
+        })
+        .collect()
+}
+
+fn first_field(path: &ast::Path) -> Option<&str> {
+    match &path.segments.first()?.kind {
+        SegmentKind::Field(ident) => Some(&ident.name),
+        _ => None,
+    }
+}
+
+/// The rows `take` skips and keeps, for a count or a range of rows counted
+/// from 1, or `None` for any other argument.
+fn take_bounds(expr: &ast::Expr) -> Option<(u64, u64)> {
+    match &expr.kind {
+        ExprKind::Lit(Lit::Int(count)) => Some((0, u64::try_from(*count).ok()?)),
+        ExprKind::Range { low, high } => {
+            let (ExprKind::Lit(Lit::Int(first)), ExprKind::Lit(Lit::Int(last))) =
+                (&low.kind, &high.kind)
+            else {
+                return None;
+            };
+            let first = u64::try_from(*first).ok().filter(|&first| first >= 1)?;
+            let last = u64::try_from(*last).ok().filter(|&last| last >= first)?;
+            Some((first - 1, last - first + 1))
+        },
+        _ => None,
+    }
+}
+
+/// The constant a source option's value lowers to, or `None` for one that is
+/// no literal, range, or bare word.
+fn option_value(expr: &ast::Expr) -> Option<Value> {
+    match &expr.kind {
+        ExprKind::Lit(Lit::Duration { .. }) => Some(Value::Str(Arc::from(expr.to_string()))),
+        ExprKind::Lit(lit) => constant(lit),
+        ExprKind::Range { low, high } => Some(Value::List(Arc::from([
+            option_value(low)?,
+            option_value(high)?,
+        ]))),
+        _ => bare_word(expr).map(|word| Value::Str(Arc::from(word))),
+    }
+}
+
+/// The value of a literal, or `None` for a duration, which stands only as an
+/// option.
+fn constant(lit: &Lit) -> Option<Value> {
+    Some(match lit {
+        Lit::Null => Value::Null,
+        Lit::Bool(value) => Value::Bool(*value),
+        Lit::Int(value) => Value::Int(*value),
+        Lit::Float { value, .. } => Value::Float(*value),
+        Lit::Decimal(value) => Value::Decimal(*value),
+        Lit::Str(value) => Value::Str(Arc::from(value.as_str())),
+        Lit::Date { value, .. } => Value::Temporal(*value),
+        Lit::Duration { .. } => return None,
+    })
+}
+
+/// The word of an expression that is one plain name, such as `left`.
+fn bare_word(expr: &ast::Expr) -> Option<&str> {
+    let ExprKind::Path(path) = &expr.kind else {
+        return None;
+    };
+    match path.segments.as_slice() {
+        [ast::Segment {
+            kind: SegmentKind::Field(ident),
+            descent: false,
+            ..
+        }] => Some(&ident.name),
+        _ => None,
+    }
+}
+
+/// The type an `as` cast names in its first argument.
+fn cast_type(expr: &ast::Expr) -> Option<CastType> {
+    Some(match bare_word(expr)? {
+        "int" => CastType::Int,
+        "float" => CastType::Float,
+        "decimal" => CastType::Decimal,
+        "string" => CastType::String,
+        "bool" => CastType::Bool,
+        "date" => CastType::Date,
+        _ => return None,
+    })
+}
+
+/// How the built-in `name` takes its arguments, or `None` when no built-in
+/// has the name.
+fn shape(name: &str) -> Option<Shape> {
+    Some(match name {
+        "exists" => Shape::Fixed(Builtin::Exists, 1),
+        "missing" => Shape::Fixed(Builtin::Missing, 1),
+        "len" => Shape::Fixed(Builtin::Len, 1),
+        "has" => Shape::Fixed(Builtin::Has, 2),
+        "any" => Shape::Fixed(Builtin::Any, 2),
+        "all" => Shape::Fixed(Builtin::All, 2),
+        "as" => Shape::Cast,
+        "tag" => Shape::Tag,
+        "text.contains" => Shape::Fixed(Builtin::TextContains, 2),
+        "text.starts_with" => Shape::Fixed(Builtin::TextStartsWith, 2),
+        "text.ends_with" => Shape::Fixed(Builtin::TextEndsWith, 2),
+        "text.lower" => Shape::Fixed(Builtin::TextLower, 1),
+        "text.upper" => Shape::Fixed(Builtin::TextUpper, 1),
+        "text.trim" => Shape::Fixed(Builtin::TextTrim, 1),
+        "text.ltrim" => Shape::Fixed(Builtin::TextLtrim, 1),
+        "text.rtrim" => Shape::Fixed(Builtin::TextRtrim, 1),
+        "text.length" => Shape::Fixed(Builtin::TextLength, 1),
+        "text.replace" => Shape::Fixed(Builtin::TextReplace, 3),
+        "text.extract" => Shape::Fixed(Builtin::TextExtract, 3),
+        "sum" | "count" | "min" | "max" | "average" => Shape::Aggregate,
+        _ => return None,
+    })
+}
+
+fn seg(segment: &ast::Segment) -> Option<Seg> {
+    let kind = match &segment.kind {
+        SegmentKind::Field(ident) => SegKind::Field(Arc::from(ident.name.as_str())),
+        SegmentKind::Index(index) => SegKind::Index(*index),
+        SegmentKind::Spread => SegKind::Spread,
+        SegmentKind::Wildcard => SegKind::Wildcard,
+        SegmentKind::Meta(field) => SegKind::Meta(*field),
+        SegmentKind::This => return None,
+    };
+    Some(Seg {
+        kind,
+        descent: segment.descent,
+    })
+}
+
+/// `expr` with its parentheses taken off.
+fn unparen(expr: &ast::Expr) -> &ast::Expr {
+    match &expr.kind {
+        ExprKind::Paren(inner) => unparen(inner),
+        _ => expr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plan, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind};
+    use crate::{
+        diag::{Code, Diagnostic},
+        doc::csv::{self, CsvOptions},
+        source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
+        syntax::parser::parse,
+        value::Value,
+    };
+    use std::{cell::RefCell, sync::Arc};
+
+    /// A catalog over documents by name, the first one implied.
+    ///
+    /// A name matches a document's whole name, or else the last dotted part
+    /// of one or more names. It records each option it receives.
+    struct Shelf {
+        names: Vec<&'static str>,
+        options: RefCell<Vec<(String, Value)>>,
+    }
+
+    impl Shelf {
+        fn new(names: &[&'static str]) -> Shelf {
+            Shelf {
+                names: names.to_vec(),
+                options: RefCell::default(),
+            }
+        }
+    }
+
+    impl Catalog for Shelf {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            self.names.first().map(|name| relation(name))
+        }
+
+        fn resolve(
+            &self,
+            source: SourceName<'_>,
+            options: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            self.options.borrow_mut().extend(
+                options
+                    .iter()
+                    .map(|option| (option.name.clone(), option.value.clone())),
+            );
+            let name = match source {
+                SourceName::Name(parts) => parts.join("."),
+                SourceName::File(path) => path.to_string(),
+            };
+            if self.names.contains(&name.as_str()) {
+                return Ok(relation(&name));
+            }
+
+            let suffix = format!(".{name}");
+            let matches: Vec<String> = self
+                .names
+                .iter()
+                .filter(|known| known.ends_with(&suffix))
+                .map(|known| known.to_string())
+                .collect();
+            match matches.as_slice() {
+                [] => Err(SourceError::Unknown),
+                [one] => Ok(relation(one)),
+                _ => Err(SourceError::Ambiguous(matches)),
+            }
+        }
+    }
+
+    fn relation(name: &str) -> Arc<dyn Relation> {
+        let doc =
+            csv::parse(name, Arc::from("qty\n1\n"), CsvOptions::default()).expect("a document");
+        Arc::new(DocRelation(doc))
+    }
+
+    fn shelf() -> Shelf {
+        Shelf::new(&["grid", "sales", "sales.csv", "crm.orders", "shop.orders"])
+    }
+
+    fn planned(text: &str, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
+        plan(&parse(text).node, catalog)
+    }
+
+    /// The codes of the diagnostics that refuse `text`, empty when it plans.
+    fn codes(text: &str) -> Vec<Code> {
+        planned(text, &shelf())
+            .err()
+            .map_or_else(Vec::new, |diagnostics| {
+                diagnostics
+                    .iter()
+                    .map(|diagnostic| diagnostic.code)
+                    .collect()
+            })
+    }
+
+    fn ops(text: &str) -> Vec<Op> {
+        planned(text, &shelf())
+            .expect("the text plans")
+            .steps
+            .into_iter()
+            .map(|step| step.op)
+            .collect()
+    }
+
+    fn field(name: &str) -> Seg {
+        Seg {
+            kind: SegKind::Field(Arc::from(name)),
+            descent: false,
+        }
+    }
+
+    /// Each path in `expr`, in the order it is written, with where it reads
+    /// from and the segments it reads.
+    fn paths_in(expr: &Expr, found: &mut Vec<(Root, Vec<Seg>)>) {
+        match expr {
+            Expr::Path(path) => found.push((path.root, path.segments.clone())),
+            Expr::Call { args, .. } | Expr::List(args) => {
+                args.iter().for_each(|arg| paths_in(arg, found))
+            },
+            Expr::Lambda(inner) | Expr::Not(inner) | Expr::Neg(inner) => paths_in(inner, found),
+            Expr::Binary { left, right, .. }
+            | Expr::Range {
+                low: left,
+                high: right,
+            } => {
+                paths_in(left, found);
+                paths_in(right, found);
+            },
+            Expr::Match { subject, .. } => paths_in(subject, found),
+            Expr::Record(fields) => fields.iter().for_each(|field| paths_in(&field.expr, found)),
+            Expr::Const(_) => {},
+        }
+    }
+
+    #[test]
+    fn the_source_resolves_through_the_catalog() {
+        let shelf = shelf();
+        let found: Vec<Result<String, Vec<(Code, String)>>> = [
+            "filter qty > 0",
+            "from sales",
+            "from \"sales.csv\" header:false timeout:10seconds depth:1..5 side:left",
+            "from nope",
+            "from orders",
+        ]
+        .iter()
+        .map(|text| {
+            planned(text, &shelf)
+                .map(|plan| plan.relation.name().to_string())
+                .map_err(|diagnostics| {
+                    diagnostics
+                        .into_iter()
+                        .map(|diagnostic| (diagnostic.code, diagnostic.message))
+                        .collect()
+                })
+        })
+        .collect();
+
+        assert_eq!(
+            (found, shelf.options.into_inner()),
+            (
+                vec![
+                    Ok("grid".to_string()),
+                    Ok("sales".to_string()),
+                    Ok("sales.csv".to_string()),
+                    Err(vec![(
+                        Code::UnknownSource,
+                        "no source is named `nope`".to_string()
+                    )]),
+                    Err(vec![(
+                        Code::AmbiguousSource,
+                        "`orders` names more than one source: crm.orders, shop.orders".to_string()
+                    )]),
+                ],
+                vec![
+                    ("header".to_string(), Value::Bool(false)),
+                    ("timeout".to_string(), Value::Str(Arc::from("10seconds"))),
+                    (
+                        "depth".to_string(),
+                        Value::List(Arc::from([Value::Int(1), Value::Int(5)])),
+                    ),
+                    ("side".to_string(), Value::Str(Arc::from("left"))),
+                ],
+            ),
+        );
+    }
+
+    #[test]
+    fn calls_and_paths_report_what_does_not_resolve() {
+        for (text, code) in [
+            ("filter frob x", Code::Name),
+            ("filter has tags", Code::Arg),
+            ("filter exists 3", Code::Arg),
+            ("filter as money total == 1", Code::Arg),
+            ("filter sum qty > 3", Code::Order),
+            ("filter name ~= \"(\"", Code::Arg),
+            ("filter x == 10seconds", Code::Arg),
+            ("take -1", Code::Arg),
+            ("take 0..3", Code::Arg),
+            ("take 7..3", Code::Arg),
+            ("filter name ~= pattern", Code::Arg),
+            ("filter any items qty", Code::Arg),
+            ("sort many:true x", Code::Arg),
+        ] {
+            assert_eq!(codes(text), [code], "{text:?}");
+        }
+
+        let fix = planned("filter frob x", &shelf())
+            .err()
+            .and_then(|diagnostics| diagnostics.into_iter().next())
+            .and_then(|diagnostic| diagnostic.fix);
+        assert_eq!(fix.as_deref(), Some("write a comparison such as `a == b`"));
+    }
+
+    #[test]
+    fn calls_bind_to_their_builtins() {
+        let calls: Vec<Option<(Builtin, usize)>> = [
+            "exists a",
+            "missing a",
+            "len a",
+            "has a 1",
+            "any a (x -> x)",
+            "all a (x -> x)",
+            "as decimal a",
+            "tag \"Drop\" [1]",
+            "tag \"Tucked\"",
+            "text.contains \"x\" a",
+            "text.starts_with \"x\" a",
+            "text.ends_with \"x\" a",
+            "text.lower a",
+            "text.upper a",
+            "text.trim a",
+            "text.ltrim a",
+            "text.rtrim a",
+            "text.length a",
+            "text.replace \"x\" \"y\" a",
+            "text.extract 1 2 a",
+        ]
+        .iter()
+        .map(|call| match ops(&format!("filter {call}")).as_slice() {
+            [Op::Filter(Expr::Call { func, args })] => Some((*func, args.len())),
+            _ => None,
+        })
+        .collect();
+
+        assert_eq!(
+            calls,
+            [
+                (Builtin::Exists, 1),
+                (Builtin::Missing, 1),
+                (Builtin::Len, 1),
+                (Builtin::Has, 2),
+                (Builtin::Any, 2),
+                (Builtin::All, 2),
+                (Builtin::As(CastType::Decimal), 1),
+                (Builtin::Tag, 2),
+                (Builtin::Tag, 1),
+                (Builtin::TextContains, 2),
+                (Builtin::TextStartsWith, 2),
+                (Builtin::TextEndsWith, 2),
+                (Builtin::TextLower, 1),
+                (Builtin::TextUpper, 1),
+                (Builtin::TextTrim, 1),
+                (Builtin::TextLtrim, 1),
+                (Builtin::TextRtrim, 1),
+                (Builtin::TextLength, 1),
+                (Builtin::TextReplace, 3),
+                (Builtin::TextExtract, 3),
+            ]
+            .map(Some),
+        );
+    }
+
+    #[test]
+    fn the_alias_and_this_read_the_row() {
+        let mut found = Vec::new();
+        for op in ops("from s = sales\nfilter s.qty > 1\nfilter this.qty > 1\nfilter `s`.qty > 1") {
+            if let Op::Filter(expr) = op {
+                paths_in(&expr, &mut found);
+            }
+        }
+
+        assert_eq!(
+            found,
+            [
+                (Root::Row, vec![field("qty")]),
+                (Root::Row, vec![field("qty")]),
+                (Root::Row, vec![field("s"), field("qty")]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_lambda_parameter_reads_its_own_slot() {
+        let mut found = Vec::new();
+        for op in ops("filter any items (i -> any i.tags (t -> t == i.sku))\n\
+             filter any a (x -> any x.b (x -> x == 1)) && x")
+        {
+            if let Op::Filter(expr) = op {
+                paths_in(&expr, &mut found);
+            }
+        }
+
+        assert_eq!(
+            found,
+            [
+                (Root::Row, vec![field("items")]),
+                (Root::Param(0), vec![field("tags")]),
+                (Root::Param(1), vec![]),
+                (Root::Param(0), vec![field("sku")]),
+                (Root::Row, vec![field("a")]),
+                (Root::Param(0), vec![field("b")]),
+                (Root::Param(1), vec![]),
+                (Root::Row, vec![field("x")]),
+            ],
+        );
+    }
+
+    #[test]
+    fn order_refusals_carry_their_codes() {
+        for (text, expected) in [
+            (
+                "from sales\ngroup rep (aggregate {total = sum revenue})\nset {total = 0}",
+                &[Code::Provenance][..],
+            ),
+            ("join r = sales (r.id == id)\ndelete", &[Code::Provenance]),
+            ("set {a = 1}\nfilter a", &[Code::Order]),
+            ("into out\nfilter a", &[Code::Order]),
+            ("filter a\ninsert {a = 1}", &[Code::InsertFilter]),
+            ("derive {x = a}\nset {x = 1}", &[Code::Derived]),
+            ("derive {x = a}\nunset {x}", &[Code::Derived]),
+            ("sort a\ninsert {a = 1}", &[]),
+            ("set {x = 1}", &[]),
+        ] {
+            assert_eq!(codes(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn steps_that_do_not_run_keep_their_place() {
+        let ops: Vec<String> = ["at items\ntake 1", "take 5..10"]
+            .iter()
+            .flat_map(|text| ops(text))
+            .map(|op| format!("{op:?}"))
+            .collect();
+
+        assert_eq!(
+            ops,
+            [
+                "Unsupported(\"at\")",
+                "Take { skip: 0, count: 1 }",
+                "Take { skip: 4, count: 6 }",
+            ],
+        );
+    }
+
+    #[test]
+    fn sorts_and_fields_name_what_they_read() {
+        let ops = ops("sort {-revenue, date}\nselect {order_id, b.c}\nderive {x = qty * 2}");
+        let read: Vec<String> = ops
+            .iter()
+            .map(|op| match op {
+                Op::Sort(keys) => keys
+                    .iter()
+                    .map(|key| key.descending.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                Op::Select(fields) | Op::Derive(fields) => fields
+                    .iter()
+                    .map(|field| field.name.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => String::new(),
+            })
+            .collect();
+
+        assert_eq!(read, ["true false", "order_id b.c", "x"]);
+    }
+
+    #[test]
+    fn sources_refuse_what_cannot_run_yet() {
+        let bare = Shelf::new(&[]);
+        for (text, catalog, code) in [
+            (
+                "let a = (from sales)\nfrom sales",
+                &shelf(),
+                Code::Unsupported,
+            ),
+            ("from (from sales)", &shelf(), Code::Unsupported),
+            ("from \"sales.csv\" header:(1 + 2)", &shelf(), Code::Option),
+            ("filter (a ==", &shelf(), Code::Syntax),
+            ("filter qty > 0", &bare, Code::UnknownSource),
+        ] {
+            let found: Vec<Code> =
+                planned(text, catalog)
+                    .err()
+                    .map_or_else(Vec::new, |diagnostics| {
+                        diagnostics
+                            .iter()
+                            .map(|diagnostic| diagnostic.code)
+                            .collect()
+                    });
+            assert_eq!(found, [code], "{text:?}");
+        }
+    }
+}

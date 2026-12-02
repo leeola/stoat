@@ -4275,6 +4275,7 @@ dependencies = [
 name = "stoat_kit"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "rust_decimal",
  "time",
 ]
