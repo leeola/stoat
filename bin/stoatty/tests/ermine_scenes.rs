@@ -57,7 +57,6 @@ const TEXT_DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
 const HAIRLINE: [u8; 3] = [0x2e, 0x32, 0x3b];
 const DIVIDER: [u8; 3] = [0x22, 0x25, 0x2b];
 const STRONG: [u8; 3] = [0x3e, 0x43, 0x4e];
-const DISABLED: [u8; 3] = [0x5b, 0x61, 0x6d];
 const TINT_ACCENT: [u8; 3] = [0x22, 0x30, 0x49];
 const TINT_INTERNAL: [u8; 3] = [0x1b, 0x2a, 0x2d];
 /// The box of a Parsed Cmd's Kind Chip, which `ui.run.kind` gives the tint of
@@ -206,7 +205,7 @@ fn the_gutter_draws_the_hunk_and_state_lanes_left_of_the_number() {
         &shot,
         &mut home,
         (x + 4, y, 3, height),
-        DISABLED,
+        DANGER,
         "state_lane",
     );
 }
@@ -222,7 +221,12 @@ fn the_gutter_draws_the_hunk_and_state_lanes_left_of_the_number() {
 ///
 /// The base side's removed lane stands 3 px in from the base half's left edge,
 /// as the boards pad the base half by 3 px. It fills pixel columns 3 to 5 of
-/// the pane's first cell, column 1.
+/// the pane's first cell, column 1. The live side's added lane fills columns 0
+/// to 2 of cell 76, right of the divider.
+///
+/// The row is unstaged, and the unstaged state lane takes the removed color
+/// too. It stands 2 px right of each side's hunk lane, at columns 8 to 10 of
+/// cell 1 and 5 to 7 of cell 76.
 ///
 /// The cursor opens on the row's first column, so the ghost outlines the base
 /// text's first cell, column 7. Its dashed outline rounds its corners at 4 px
@@ -238,31 +242,23 @@ fn a_modified_row_reads_removed_on_the_base_side_and_added_on_the_live_side() {
         "<Space>df<Settle>",
     );
     let (_, y, _, height) = cell_rect(0, 5, 1, 1);
-    let [removed, added, modified] =
-        [DANGER, SUCCESS, ACCENT].map(|color| bar_columns(&shot, (y, height), color));
+    let bars = [DANGER, SUCCESS, ACCENT].map(|color| bar_columns(&shot, (y, height), color));
 
-    let apart = removed
-        .last()
-        .zip(added.first())
-        .is_some_and(|(left, right)| left < right);
-    if !apart || !modified.is_empty() {
-        let frame = keep_frame(&shot, &mut home, "diff_git_bars");
-        panic!(
-            "the bars sit at {removed:?} removed, {added:?} added, and {modified:?} modified; the \
-             frame is {}",
-            frame.display(),
-        );
-    }
-
-    let lane: Vec<u32> = {
-        let (x, _, _, _) = cell_rect(1, 5, 1, 1);
-        (x + 3..x + 6).collect()
+    let lane = |col: u16, from: u32| -> Vec<u32> {
+        let (x, _, _, _) = cell_rect(col, 5, 1, 1);
+        (x + from..x + from + 3).collect()
     };
-    if removed != lane {
-        let frame = keep_frame(&shot, &mut home, "diff_removed_lane");
+    let expected = [
+        [lane(1, 3), lane(1, 8), lane(76, 5)].concat(),
+        lane(76, 0),
+        Vec::new(),
+    ];
+    if bars != expected {
+        let frame = keep_frame(&shot, &mut home, "diff_git_bars");
+        let [removed, added, modified] = &bars;
         panic!(
-            "the removed lane fills pixel columns {removed:?}, not {lane:?} past the base \
-             half's pad; the frame is {}",
+            "the bars sit at {removed:?} removed, {added:?} added, and {modified:?} modified, not \
+             {expected:?}; the frame is {}",
             frame.display(),
         );
     }
@@ -303,7 +299,7 @@ fn the_split_diff_s_gutter_lanes_sit_two_pixels_apart() {
         "<Space>df<Settle>",
     );
     let (x, y, width, height) = cell_rect(76, 5, 1, 1);
-    let lanes = [SUCCESS, DISABLED].map(|color| {
+    let lanes = [SUCCESS, DANGER].map(|color| {
         bar_columns(&shot, (y, height), color)
             .into_iter()
             .filter(|column| (x..x + width).contains(column))

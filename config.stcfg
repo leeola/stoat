@@ -144,8 +144,8 @@ theme default_dark {
     diff.moved.fg        = info;
     diff.context.fg      = muted;
     diff.current_hunk    = { fg: info, modifiers: [bold] };
-    diff.staged.fg       = primary;
-    diff.unstaged.fg     = muted;
+    diff.staged.fg       = success;
+    diff.unstaged.fg     = danger;
     diff.approved.fg     = special;
     diff.unapproved.fg   = dim;
     diff.fold.bg         = subtle;
@@ -453,8 +453,8 @@ theme ermine_night inherits default_dark {
     diff.kind.new       = { fg: success, bg: tint_success };
     diff.kind.deleted   = { fg: danger, bg: chip_conflict };
     diff.kind.merged    = { fg: special, bg: tint_special };
-    diff.staged.fg   = info;
-    diff.unstaged.fg = disabled;
+    diff.staged.fg   = success;
+    diff.unstaged.fg = danger;
     diff.fold        = { fg: hatch, bg: base };
     diff.fold.button = { fg: accent, bg: fold_button };
     diff.fold.range.fg = disabled;

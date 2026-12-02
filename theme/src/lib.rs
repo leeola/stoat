@@ -2227,32 +2227,17 @@ mod tests {
         }
     }
 
-    /// The staged-state bar sits beside the change-kind bar, so a state that
-    /// shares a kind's color reads a staged added line as two green bars.
+    /// The Status Lane reads git's own status colors, staged green and
+    /// unstaged red, which the added and deleted kinds take too. An added,
+    /// staged row draws two green bars.
     #[test]
-    fn the_staged_state_colors_differ_from_every_change_kind() {
+    fn the_state_colors_are_git_s_status_colors() {
         for theme in shipped_themes() {
             let fg = |name: &str| theme.get(name).fg.expect(name);
-            let kinds = [
-                scope::DIFF_ADDED,
-                scope::DIFF_DELETED,
-                scope::DIFF_MODIFIED,
-                scope::DIFF_MOVED,
-            ]
-            .map(fg);
-            let clashes: Vec<&str> = [
-                scope::DIFF_STAGED,
-                scope::DIFF_UNSTAGED,
-                scope::DIFF_APPROVED,
-                scope::DIFF_UNAPPROVED,
-            ]
-            .into_iter()
-            .filter(|state| kinds.contains(&fg(state)))
-            .collect();
             assert_eq!(
-                clashes,
-                Vec::<&str>::new(),
-                "{}: states in a change-kind color",
+                [fg(scope::DIFF_STAGED), fg(scope::DIFF_UNSTAGED)],
+                [fg(scope::DIFF_ADDED), fg(scope::DIFF_DELETED)],
+                "{}: the staged and unstaged colors",
                 theme.name
             );
         }
