@@ -383,21 +383,10 @@ mod tests {
     use super::{parse, CsvOptions};
     use crate::{
         doc::{Doc, DocError},
+        fixtures::SALES,
         value::{Kind, Value},
     };
     use std::{ops::Range, sync::Arc};
-
-    const SALES: &str = "order_id,date,region,product,qty,revenue,rep\n\
-                         10241,2026-10-13,west,stoat tee,6,144.00,ada\n\
-                         10242,2026-10-12,west,ermine mug,9,126.00,rue\n\
-                         10243,2026-10-03,south,ermine mug,4,56.00,mo\n\
-                         10244,2026-10-03,south,stoat tee,2,48.00,ada\n\
-                         10245,2026-10-31,east,ermine mug,10,140.00,sol\n\
-                         10246,2026-10-31,west,den lamp,11,649.00,rue\n\
-                         10247,2026-10-02,east,whisker pen,10,62.50,ada\n\
-                         10248,2026-10-10,south,stoat tee,9,216.00,lin\n\
-                         10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
-                         10250,2026-10-04,east,stoat tee,11,264.00,kai\n";
 
     fn read(text: &str, options: CsvOptions) -> Arc<Doc> {
         parse("test.csv", Arc::from(text), options).expect("the text parses")

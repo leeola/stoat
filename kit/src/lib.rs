@@ -24,9 +24,40 @@
 
 pub mod diag;
 pub mod doc;
+pub mod eval;
 pub mod plan;
 pub mod source;
 pub mod span;
 pub mod syntax;
 pub mod temporal;
 pub mod value;
+
+/// Texts the readers and the evaluator read in their tests.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    /// Ten sales rows, a CSV header and its data as the TableDiff board
+    /// draws them.
+    pub(crate) const SALES: &str = "order_id,date,region,product,qty,revenue,rep\n\
+                                    10241,2026-10-13,west,stoat tee,6,144.00,ada\n\
+                                    10242,2026-10-12,west,ermine mug,9,126.00,rue\n\
+                                    10243,2026-10-03,south,ermine mug,4,56.00,mo\n\
+                                    10244,2026-10-03,south,stoat tee,2,48.00,ada\n\
+                                    10245,2026-10-31,east,ermine mug,10,140.00,sol\n\
+                                    10246,2026-10-31,west,den lamp,11,649.00,rue\n\
+                                    10247,2026-10-02,east,whisker pen,10,62.50,ada\n\
+                                    10248,2026-10-10,south,stoat tee,9,216.00,lin\n\
+                                    10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
+                                    10250,2026-10-04,east,stoat tee,11,264.00,kai\n";
+
+    /// Three orders as the StructRaw board draws them, an array of JSON
+    /// records with nested records, lists, a missing key, and a null.
+    pub(crate) const ORDERS: &str = r#"[
+  {"order_id": 10241, "status": "paid", "customer": {"name": "Ada", "tier": "gold"},
+   "items": [{"sku": "mug", "qty": 2}, {"sku": "tee", "qty": 1}], "coupon": "ERM10", "total": 52.00},
+  {"order_id": 10242, "status": "refunded", "customer": {"name": "Lin", "tier": "silver"},
+   "items": [{"sku": "lamp", "qty": 2}], "total": "59.00"},
+  {"order_id": 10243, "status": "paid", "customer": {"name": "Kai", "tier": "gold"},
+   "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}],
+   "coupon": null, "total": 77.50}
+]"#;
+}

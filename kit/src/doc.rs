@@ -521,6 +521,11 @@ impl NodeRef {
         path
     }
 
+    /// The document the node belongs to.
+    pub fn doc(&self) -> &Arc<Doc> {
+        &self.doc
+    }
+
     fn node(&self) -> &Node {
         &self.doc.nodes[index(self.id)]
     }

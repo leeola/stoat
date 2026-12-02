@@ -415,19 +415,10 @@ mod tests {
     use super::{parse, parse_lines};
     use crate::{
         doc::{Doc, DocError, NodeRef},
+        fixtures::ORDERS,
         value::{Kind, Scalar, Value},
     };
     use std::sync::Arc;
-
-    const ORDERS: &str = r#"[
-  {"order_id": 10241, "status": "paid", "customer": {"name": "Ada", "tier": "gold"},
-   "items": [{"sku": "mug", "qty": 2}, {"sku": "tee", "qty": 1}], "coupon": "ERM10", "total": 52.00},
-  {"order_id": 10242, "status": "refunded", "customer": {"name": "Lin", "tier": "silver"},
-   "items": [{"sku": "lamp", "qty": 2}], "total": "59.00"},
-  {"order_id": 10243, "status": "paid", "customer": {"name": "Kai", "tier": "gold"},
-   "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}],
-   "coupon": null, "total": 77.50}
-]"#;
 
     /// The orders of [`ORDERS`], one per line, with a blank line and a
     /// comment between them.

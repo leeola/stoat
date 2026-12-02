@@ -1,0 +1,1136 @@
+//! Evaluates a lowered expression over one row.
+//!
+//! A path that does not resolve is missing, which is no value at all, and
+//! `None` here. `==` is total. An order comparison between unlike kinds is
+//! false, and a note counts the rows it skipped, so the grid footer can say
+//! "1 skipped: total is a string". Arithmetic on null or missing gives null.
+
+use crate::{
+    plan::{Builtin, CastType, Expr, PathExpr, Root, Seg, SegKind},
+    source::Row,
+    syntax::ast::{BinaryOp, MetaField},
+    temporal::Temporal,
+    value::{Kind, Record, Scalar, Tagged, Value},
+};
+use regex::Regex;
+use rust_decimal::{
+    prelude::{FromPrimitive, ToPrimitive},
+    Decimal,
+};
+use std::{collections::HashMap, mem, str::FromStr, sync::Arc};
+
+/// The notes a run collects, each a reason rows were skipped or a value
+/// came out null, with how often it happened.
+#[derive(Debug, Default)]
+pub struct Notes {
+    counts: Vec<(String, u64)>,
+    index: HashMap<String, usize>,
+}
+
+/// One evaluation's view, the row and the parameters of the lambdas in
+/// scope, outermost first.
+struct Frame<'a> {
+    row: &'a Row,
+    params: Vec<Value>,
+    notes: &'a mut Notes,
+}
+
+/// A number read for arithmetic, in its own kind.
+#[derive(Clone, Copy)]
+enum Num {
+    Int(i64),
+    Decimal(Decimal),
+    Float(f64),
+}
+
+impl Notes {
+    /// Counts one more occurrence of `text`.
+    pub fn add(&mut self, text: String) {
+        match self.index.get(&text) {
+            Some(&at) => self.counts[at].1 += 1,
+            None => {
+                self.index.insert(text.clone(), self.counts.len());
+                self.counts.push((text, 1));
+            },
+        }
+    }
+
+    /// Takes every note with its count, in the order each was first added.
+    pub fn drain(&mut self) -> Vec<(String, u64)> {
+        self.index.clear();
+        mem::take(&mut self.counts)
+    }
+}
+
+/// Evaluates `expr` over `row`, adding a note to `notes` for each comparison
+/// that could not be made and each value that came out null for a reason.
+///
+/// `None` is missing, a path that does not resolve, which equals nothing.
+pub fn eval(expr: &Expr, row: &Row, notes: &mut Notes) -> Option<Value> {
+    Frame {
+        row,
+        params: Vec::new(),
+        notes,
+    }
+    .value(expr)
+}
+
+impl Frame<'_> {
+    fn value(&mut self, expr: &Expr) -> Option<Value> {
+        match expr {
+            Expr::Const(value) => Some(value.clone()),
+            Expr::Path(path) => self.path(path),
+            Expr::Call { func, args } => self.call(*func, args),
+            Expr::Lambda(_) | Expr::Range { .. } => None,
+            Expr::Not(inner) => Some(Value::Bool(!truthy(self.value(inner).as_ref()))),
+            Expr::Neg(inner) => Some(self.negate(inner)),
+            Expr::Binary { op, left, right } => self.binary(*op, left, right),
+            Expr::Match { subject, pattern } => Some(Value::Bool(self.matches(subject, pattern))),
+            Expr::List(elements) => Some(Value::List(
+                elements
+                    .iter()
+                    .map(|element| self.value(element).unwrap_or(Value::Null))
+                    .collect(),
+            )),
+            Expr::Record(fields) => {
+                let fields = fields
+                    .iter()
+                    .filter_map(|field| Some((Arc::clone(&field.name), self.value(&field.expr)?)))
+                    .collect();
+                Some(Value::Record(Arc::new(Record::new(fields))))
+            },
+        }
+    }
+
+    /// Reads `path` from the row or from a lambda's parameter.
+    ///
+    /// A path that fans out, through a spread, a wildcard, a descent, or a
+    /// field read over a list, reads as the list of what it reached.
+    fn path(&self, path: &PathExpr) -> Option<Value> {
+        if let [Seg {
+            kind: SegKind::Meta(MetaField::Depth),
+            descent: false,
+        }] = path.segments.as_slice()
+        {
+            return self.row.depth.map(|depth| Value::Int(i64::from(depth)));
+        }
+
+        let start = match path.root {
+            Root::Row => self.row.value.clone(),
+            Root::Param(depth) => self.params.get(usize::try_from(depth).ok()?)?.clone(),
+        };
+        let mut out = Vec::new();
+        if self.walk(start, &path.segments, &mut out) {
+            Some(Value::List(out.into()))
+        } else {
+            out.pop()
+        }
+    }
+
+    /// Pushes each value `segments` reach from `value` onto `out`, and returns
+    /// whether the path fanned out.
+    fn walk(&self, value: Value, segments: &[Seg], out: &mut Vec<Value>) -> bool {
+        let Some((seg, rest)) = segments.split_first() else {
+            out.push(value);
+            return false;
+        };
+        if seg.descent {
+            self.descend(&value, &seg.kind, rest, out);
+            return true;
+        }
+
+        match &seg.kind {
+            SegKind::Spread if value.kind() == Kind::List => {
+                for element in value.children() {
+                    self.walk(element, rest, out);
+                }
+                true
+            },
+            SegKind::Wildcard => {
+                for child in value.children() {
+                    self.walk(child, rest, out);
+                }
+                true
+            },
+            SegKind::Field(_) if value.kind() == Kind::List => {
+                for element in value.children() {
+                    self.walk(element, segments, out);
+                }
+                true
+            },
+            SegKind::Field(name) => value
+                .field(name)
+                .is_some_and(|field| self.walk(field, rest, out)),
+            SegKind::Index(index) => value
+                .index(*index)
+                .is_some_and(|element| self.walk(element, rest, out)),
+            SegKind::Meta(field) => {
+                meta(&value, *field).is_some_and(|read| self.walk(read, rest, out))
+            },
+            SegKind::Spread => false,
+        }
+    }
+
+    /// Walks `rest` from each match of `kind` at any depth below `value`, in
+    /// document order with a parent before its children.
+    ///
+    /// A field name matches the values of keys by that name, and `*` matches
+    /// every node. A meta field matches nothing.
+    fn descend(&self, value: &Value, kind: &SegKind, rest: &[Seg], out: &mut Vec<Value>) {
+        let entries = value.entries();
+        let children: Vec<(Option<Arc<str>>, Value)> = if entries.is_empty() {
+            value
+                .children()
+                .into_iter()
+                .map(|child| (None, child))
+                .collect()
+        } else {
+            entries
+                .into_iter()
+                .map(|(key, child)| (Some(key), child))
+                .collect()
+        };
+
+        for (key, child) in children {
+            let matched = match kind {
+                SegKind::Field(name) => key.as_deref() == Some(&**name),
+                SegKind::Wildcard => true,
+                _ => false,
+            };
+            if matched {
+                self.walk(child.clone(), rest, out);
+            }
+            self.descend(&child, kind, rest, out);
+        }
+    }
+
+    fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Option<Value> {
+        match op {
+            BinaryOp::Coalesce => match self.value(left) {
+                Some(value) if value.kind() != Kind::Null => Some(value),
+                _ => self.value(right),
+            },
+            BinaryOp::Or => Some(Value::Bool(
+                truthy(self.value(left).as_ref()) || truthy(self.value(right).as_ref()),
+            )),
+            BinaryOp::And => Some(Value::Bool(
+                truthy(self.value(left).as_ref()) && truthy(self.value(right).as_ref()),
+            )),
+            BinaryOp::Eq => Some(Value::Bool(self.equal(left, right))),
+            BinaryOp::NotEq => Some(Value::Bool(!self.equal(left, right))),
+            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                Some(Value::Bool(self.order(op, left, right)))
+            },
+            BinaryOp::In => Some(Value::Bool(self.within(left, right))),
+            BinaryOp::Concat => Some(self.concat(left, right)),
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                Some(self.arithmetic(op, left, right))
+            },
+            BinaryOp::Match => None,
+        }
+    }
+
+    /// Whether both sides are present and equal. A missing side equals
+    /// nothing, not even another missing side.
+    fn equal(&mut self, left: &Expr, right: &Expr) -> bool {
+        matches!((self.value(left), self.value(right)), (Some(a), Some(b)) if a == b)
+    }
+
+    /// An order comparison, false when either side is missing or the two have
+    /// no order, and then noted unless a side is null.
+    fn order(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> bool {
+        let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
+            return false;
+        };
+        let Some(ordering) = a.compare(&b) else {
+            self.note_unlike((left, &a), Some((right, &b)), "compare");
+            return false;
+        };
+        match op {
+            BinaryOp::Lt => ordering.is_lt(),
+            BinaryOp::LtEq => ordering.is_le(),
+            BinaryOp::Gt => ordering.is_gt(),
+            _ => ordering.is_ge(),
+        }
+    }
+
+    /// Whether the left side is in the right side's list, or within its range
+    /// with both ends included.
+    fn within(&mut self, left: &Expr, right: &Expr) -> bool {
+        let Some(value) = self.value(left) else {
+            return false;
+        };
+        if let Expr::Range { low, high } = right {
+            let (Some(low), Some(high)) = (self.value(low), self.value(high)) else {
+                return false;
+            };
+            return low.compare(&value).is_some_and(|order| order.is_le())
+                && value.compare(&high).is_some_and(|order| order.is_le());
+        }
+        match self.value(right) {
+            Some(list) if list.kind() == Kind::List => list.children().contains(&value),
+            _ => false,
+        }
+    }
+
+    /// Whether the subject is a string that `pattern` matches, noting a
+    /// subject of another kind.
+    fn matches(&mut self, subject: &Expr, pattern: &Regex) -> bool {
+        let Some(value) = self.value(subject) else {
+            return false;
+        };
+        if let Some(Scalar::Str(text)) = value.scalar() {
+            return pattern.is_match(text);
+        }
+        self.note_unlike((subject, &value), None, "match");
+        false
+    }
+
+    /// Joins two lists or two strings, and gives null for anything else.
+    fn concat(&mut self, left: &Expr, right: &Expr) -> Value {
+        let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
+            return Value::Null;
+        };
+        if a.kind() == Kind::List && b.kind() == Kind::List {
+            return Value::List(a.children().into_iter().chain(b.children()).collect());
+        }
+        match (a.scalar(), b.scalar()) {
+            (Some(Scalar::Str(a)), Some(Scalar::Str(b))) => text_value(format!("{a}{b}")),
+            _ => Value::Null,
+        }
+    }
+
+    /// Arithmetic in the widest kind of the two operands, null on a null or
+    /// missing operand, an overflow, or a division by zero, and null with a
+    /// note on an operand that is no number.
+    fn arithmetic(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Value {
+        let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
+            return Value::Null;
+        };
+        let (Some(x), Some(y)) = (number(&a), number(&b)) else {
+            self.note_unlike((left, &a), Some((right, &b)), "compute");
+            return Value::Null;
+        };
+        compute(op, x, y).unwrap_or(Value::Null)
+    }
+
+    fn negate(&mut self, inner: &Expr) -> Value {
+        let Some(value) = self.value(inner) else {
+            return Value::Null;
+        };
+        match number(&value) {
+            Some(Num::Int(int)) => int.checked_neg().map_or(Value::Null, Value::Int),
+            Some(Num::Decimal(decimal)) => Value::Decimal(-decimal),
+            Some(Num::Float(float)) => Value::Float(-float),
+            None => {
+                self.note_unlike((inner, &value), None, "negate");
+                Value::Null
+            },
+        }
+    }
+
+    fn call(&mut self, func: Builtin, args: &[Expr]) -> Option<Value> {
+        match func {
+            Builtin::Exists | Builtin::Missing => {
+                let resolved = self.value(args.first()?).is_some();
+                Some(Value::Bool(resolved == (func == Builtin::Exists)))
+            },
+            Builtin::Has => {
+                let (list, item) = (self.value(args.first()?), self.value(args.get(1)?));
+                let has = matches!(
+                    (list, item),
+                    (Some(list), Some(item)) if list.kind() == Kind::List && list.children().contains(&item)
+                );
+                Some(Value::Bool(has))
+            },
+            Builtin::Any | Builtin::All => match args {
+                [list, Expr::Lambda(body)] => {
+                    Some(Value::Bool(self.quantify(func == Builtin::All, list, body)))
+                },
+                _ => None,
+            },
+            Builtin::Len => Some(
+                self.value(args.first()?)
+                    .and_then(|value| value.len())
+                    .map_or(Value::Null, |len| {
+                        Value::Int(i64::try_from(len).unwrap_or(i64::MAX))
+                    }),
+            ),
+            Builtin::As(cast) => self.cast(cast, args.first()?),
+            Builtin::Tag => self.tag(args.first()?, args.get(1)),
+            Builtin::TextContains
+            | Builtin::TextStartsWith
+            | Builtin::TextEndsWith
+            | Builtin::TextLower
+            | Builtin::TextUpper
+            | Builtin::TextTrim
+            | Builtin::TextLtrim
+            | Builtin::TextRtrim
+            | Builtin::TextLength
+            | Builtin::TextReplace
+            | Builtin::TextExtract => Some(self.text(func, args)),
+            Builtin::Sum | Builtin::Count | Builtin::Min | Builtin::Max | Builtin::Average => None,
+        }
+    }
+
+    /// Whether the lambda holds for any, or for all, of the list's elements,
+    /// each bound as the lambda's parameter in turn.
+    ///
+    /// A side that is no list holds for none. `all` holds over an empty list.
+    fn quantify(&mut self, all: bool, list: &Expr, body: &Expr) -> bool {
+        let Some(list) = self.value(list).filter(|list| list.kind() == Kind::List) else {
+            return false;
+        };
+        for element in list.children() {
+            self.params.push(element);
+            let holds = truthy(self.value(body).as_ref());
+            self.params.pop();
+            if holds != all {
+                return !all;
+            }
+        }
+        all
+    }
+
+    /// Casts a value to `cast`, keeping null and missing as they are, and
+    /// noting a value that does not read as the kind.
+    fn cast(&mut self, cast: CastType, value: &Expr) -> Option<Value> {
+        let value = self.value(value)?;
+        if value.kind() == Kind::Null {
+            return Some(Value::Null);
+        }
+        Some(convert(cast, &value).unwrap_or_else(|| {
+            self.notes
+                .add(format!("cannot read \"{value}\" as {}", cast_name(cast)));
+            Value::Null
+        }))
+    }
+
+    /// Builds a tagged value from a name and an optional payload, or null
+    /// when the name is no string.
+    fn tag(&mut self, name: &Expr, payload: Option<&Expr>) -> Option<Value> {
+        let name = self.value(name)?;
+        let tag: Arc<str> = match name.scalar() {
+            Some(Scalar::Str(tag)) => Arc::from(tag),
+            _ => return Some(Value::Null),
+        };
+        let payload = payload.and_then(|payload| self.value(payload));
+        Some(Value::Tagged(Arc::new(Tagged { tag, payload })))
+    }
+
+    /// Runs a text function, whose subject comes last, giving null when the
+    /// subject or another text argument is no string.
+    fn text(&mut self, func: Builtin, args: &[Expr]) -> Value {
+        let values: Vec<Option<Value>> = args.iter().map(|arg| self.value(arg)).collect();
+        let texts: Vec<Option<&str>> = values
+            .iter()
+            .map(|value| match value.as_ref().and_then(Value::scalar) {
+                Some(Scalar::Str(text)) => Some(text),
+                _ => None,
+            })
+            .collect();
+
+        match (func, texts.as_slice()) {
+            (Builtin::TextContains, [Some(part), Some(text)]) => Value::Bool(text.contains(part)),
+            (Builtin::TextStartsWith, [Some(start), Some(text)]) => {
+                Value::Bool(text.starts_with(start))
+            },
+            (Builtin::TextEndsWith, [Some(end), Some(text)]) => Value::Bool(text.ends_with(end)),
+            (Builtin::TextLower, [Some(text)]) => text_value(text.to_lowercase()),
+            (Builtin::TextUpper, [Some(text)]) => text_value(text.to_uppercase()),
+            (Builtin::TextTrim, [Some(text)]) => text_value(text.trim()),
+            (Builtin::TextLtrim, [Some(text)]) => text_value(text.trim_start()),
+            (Builtin::TextRtrim, [Some(text)]) => text_value(text.trim_end()),
+            (Builtin::TextLength, [Some(text)]) => {
+                Value::Int(i64::try_from(text.chars().count()).unwrap_or(i64::MAX))
+            },
+            (Builtin::TextReplace, [Some(from), Some(to), Some(text)]) => {
+                text_value(text.replace(from, to))
+            },
+            (Builtin::TextExtract, [_, _, Some(text)]) => {
+                extract(text, values[0].as_ref(), values[1].as_ref())
+            },
+            _ => Value::Null,
+        }
+    }
+
+    /// Notes why a value could not meet another, or could not be computed on
+    /// its own.
+    ///
+    /// The note names the path's kind when exactly one side is a path, such as
+    /// "total is a string", and both kinds otherwise. A null side adds no
+    /// note, since null is a value that is present and empty.
+    fn note_unlike(&mut self, left: (&Expr, &Value), right: Option<(&Expr, &Value)>, verb: &str) {
+        let null = |value: &Value| value.kind() == Kind::Null;
+        if null(left.1) || right.is_some_and(|(_, value)| null(value)) {
+            return;
+        }
+        let paths = (
+            path_text(left.0),
+            right.and_then(|(expr, _)| path_text(expr)),
+        );
+        let note = match (paths, right) {
+            ((Some(path), None), _) => format!("{path} is {}", a_kind(left.1.kind())),
+            ((None, Some(path)), Some((_, value))) => {
+                format!("{path} is {}", a_kind(value.kind()))
+            },
+            (_, Some((_, value))) => format!(
+                "{} and {} do not {verb}",
+                left.1.kind().name(),
+                value.kind().name()
+            ),
+            (_, None) => format!("{} does not {verb}", left.1.kind().name()),
+        };
+        self.notes.add(note);
+    }
+}
+
+/// Whether a value reads as true, which only `true` does.
+fn truthy(value: Option<&Value>) -> bool {
+    matches!(value.and_then(Value::scalar), Some(Scalar::Bool(true)))
+}
+
+/// What a meta field reads from `value`.
+///
+/// `@key`, `@index`, `@path`, `@line`, and `@file` read the value's origin, so
+/// a value no file holds has none. `@depth` reads only as a path's sole
+/// segment, and `@doc` is missing for the formats Kit reads.
+fn meta(value: &Value, field: MetaField) -> Option<Value> {
+    match field {
+        MetaField::Type => Some(text_value(value.kind().name())),
+        MetaField::Tag => value.tag().map(text_value),
+        MetaField::Key => value.origin()?.key().map(text_value),
+        MetaField::Index => Some(Value::Int(i64::from(value.origin()?.position()))),
+        MetaField::Path => Some(text_value(value.origin()?.path())),
+        MetaField::Line => Some(Value::Int(i64::from(value.origin()?.line()))),
+        MetaField::File => Some(text_value(value.origin()?.doc().name())),
+        MetaField::Depth | MetaField::Doc => None,
+    }
+}
+
+fn number(value: &Value) -> Option<Num> {
+    match value.scalar()? {
+        Scalar::Int(int) => Some(Num::Int(int)),
+        Scalar::Decimal(decimal) => Some(Num::Decimal(decimal)),
+        Scalar::Float(float) => Some(Num::Float(float)),
+        _ => None,
+    }
+}
+
+/// `x op y` in the widest kind of the two, `/` on two ints giving a float, or
+/// `None` on an overflow or a division by zero.
+fn compute(op: BinaryOp, x: Num, y: Num) -> Option<Value> {
+    match (x, y) {
+        (Num::Int(a), Num::Int(b)) => match op {
+            BinaryOp::Add => a.checked_add(b).map(Value::Int),
+            BinaryOp::Sub => a.checked_sub(b).map(Value::Int),
+            BinaryOp::Mul => a.checked_mul(b).map(Value::Int),
+            _ => (b != 0).then(|| Value::Float(a as f64 / b as f64)),
+        },
+        (Num::Float(_), _) | (_, Num::Float(_)) => {
+            let (a, b) = (x.float(), y.float());
+            let result = match op {
+                BinaryOp::Add => a + b,
+                BinaryOp::Sub => a - b,
+                BinaryOp::Mul => a * b,
+                _ => a / b,
+            };
+            result.is_finite().then_some(Value::Float(result))
+        },
+        _ => {
+            let (a, b) = (x.decimal()?, y.decimal()?);
+            match op {
+                BinaryOp::Add => a.checked_add(b),
+                BinaryOp::Sub => a.checked_sub(b),
+                BinaryOp::Mul => a.checked_mul(b),
+                _ => a.checked_div(b),
+            }
+            .map(Value::Decimal)
+        },
+    }
+}
+
+impl Num {
+    fn float(self) -> f64 {
+        match self {
+            Num::Int(int) => int as f64,
+            Num::Decimal(decimal) => decimal.to_f64().unwrap_or(f64::NAN),
+            Num::Float(float) => float,
+        }
+    }
+
+    fn decimal(self) -> Option<Decimal> {
+        match self {
+            Num::Int(int) => Some(Decimal::from(int)),
+            Num::Decimal(decimal) => Some(decimal),
+            Num::Float(_) => None,
+        }
+    }
+}
+
+/// `value` as `cast`, or `None` when it does not read as that kind.
+///
+/// Numbers convert between their kinds, `as int` keeping the whole part of
+/// one that fits, a string parses, and any value prints as a string.
+fn convert(cast: CastType, value: &Value) -> Option<Value> {
+    if cast == CastType::String {
+        return Some(text_value(value.to_string()));
+    }
+    match (cast, value.scalar()?) {
+        (CastType::Int, Scalar::Int(int)) => Some(Value::Int(int)),
+        (CastType::Int, Scalar::Float(float)) => {
+            let whole = float.trunc();
+            (whole.is_finite() && (i64::MIN as f64..i64::MAX as f64).contains(&whole))
+                .then_some(Value::Int(whole as i64))
+        },
+        (CastType::Int, Scalar::Decimal(decimal)) => decimal.trunc().to_i64().map(Value::Int),
+        (CastType::Int, Scalar::Str(text)) => text.parse().ok().map(Value::Int),
+        (CastType::Float, Scalar::Int(int)) => Some(Value::Float(int as f64)),
+        (CastType::Float, Scalar::Float(float)) => Some(Value::Float(float)),
+        (CastType::Float, Scalar::Decimal(decimal)) => decimal.to_f64().map(Value::Float),
+        (CastType::Float, Scalar::Str(text)) => text.parse().ok().map(Value::Float),
+        (CastType::Decimal, Scalar::Int(int)) => Some(Value::Decimal(Decimal::from(int))),
+        (CastType::Decimal, Scalar::Float(float)) => Decimal::from_f64(float).map(Value::Decimal),
+        (CastType::Decimal, Scalar::Decimal(decimal)) => Some(Value::Decimal(decimal)),
+        (CastType::Decimal, Scalar::Str(text)) => Decimal::from_str(text).ok().map(Value::Decimal),
+        (CastType::Bool, Scalar::Bool(flag)) => Some(Value::Bool(flag)),
+        (CastType::Bool, Scalar::Str("true")) => Some(Value::Bool(true)),
+        (CastType::Bool, Scalar::Str("false")) => Some(Value::Bool(false)),
+        (CastType::Date, Scalar::Temporal(temporal)) => Some(Value::Temporal(temporal)),
+        (CastType::Date, Scalar::Str(text)) => Temporal::parse(text).map(Value::Temporal),
+        _ => None,
+    }
+}
+
+fn cast_name(cast: CastType) -> &'static str {
+    match cast {
+        CastType::Int => "int",
+        CastType::Float => "float",
+        CastType::Decimal => "decimal",
+        CastType::String => "string",
+        CastType::Bool => "bool",
+        CastType::Date => "date",
+    }
+}
+
+/// The characters of `text` from position `start`, counted from 1, for
+/// `len` characters, or null when either is no whole number in range.
+fn extract(text: &str, start: Option<&Value>, len: Option<&Value>) -> Value {
+    let whole = |value: Option<&Value>| match value.and_then(Value::scalar) {
+        Some(Scalar::Int(int)) => usize::try_from(int).ok(),
+        _ => None,
+    };
+    match (whole(start), whole(len)) {
+        (Some(start), Some(len)) if start >= 1 => {
+            text_value(text.chars().skip(start - 1).take(len).collect::<String>())
+        },
+        _ => Value::Null,
+    }
+}
+
+fn path_text(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Path(path) => Some(&path.text),
+        _ => None,
+    }
+}
+
+/// A kind's name after its article, such as `an int` or `a string`.
+fn a_kind(kind: Kind) -> String {
+    let name = kind.name();
+    let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {name}")
+}
+
+fn text_value(text: impl AsRef<str>) -> Value {
+    Value::Str(Arc::from(text.as_ref()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{eval, Notes};
+    use crate::{
+        doc::json,
+        fixtures::ORDERS,
+        plan::lower_text,
+        source::{DocRelation, Relation, Row},
+        value::Value,
+    };
+    use std::sync::Arc;
+
+    /// What a run gives, its value or missing, and the notes it left.
+    type Ran = (Option<Value>, Vec<(String, u64)>);
+
+    /// The rows of the three orders of [`ORDERS`].
+    fn orders() -> Vec<Row> {
+        let doc = json::parse("orders.json", Arc::from(ORDERS)).expect("the orders parse");
+        Arc::new(DocRelation(doc)).scan().collect()
+    }
+
+    /// The value of `text` over `row`, and the notes it left.
+    fn run(text: &str, row: &Row) -> Ran {
+        let mut notes = Notes::default();
+        let value = eval(&lower_text(text), row, &mut notes);
+        (value, notes.drain())
+    }
+
+    /// The kind and the text of `text`'s value over `row`, or `missing`.
+    fn shown(text: &str, row: &Row) -> String {
+        run(text, row).0.map_or_else(
+            || "missing".to_string(),
+            |value| format!("{} {value}", value.kind().name()),
+        )
+    }
+
+    /// `shown` for each of `texts` over the first order.
+    fn shown_all(texts: &[&str]) -> Vec<String> {
+        let first = &orders()[0];
+        texts.iter().map(|text| shown(text, first)).collect()
+    }
+
+    #[test]
+    fn missing_is_not_null() {
+        let orders = orders();
+        let found: Vec<Vec<String>> = ["exists coupon", "coupon == null", "missing coupon"]
+            .iter()
+            .map(|text| orders.iter().map(|row| shown(text, row)).collect())
+            .collect();
+
+        assert_eq!(
+            found,
+            [
+                ["bool true", "bool false", "bool true"],
+                ["bool false", "bool false", "bool true"],
+                ["bool false", "bool true", "bool false"],
+            ],
+        );
+    }
+
+    #[test]
+    fn equality_is_total() {
+        assert_eq!(
+            shown_all(&[
+                "coupon == null",
+                "nope == null",
+                "nope != 1",
+                "nope == nada",
+                "total == 52",
+                "status == \"paid\"",
+            ]),
+            [
+                "bool false",
+                "bool false",
+                "bool true",
+                "bool false",
+                "bool true",
+                "bool true"
+            ],
+        );
+    }
+
+    #[test]
+    fn an_unlike_order_comparison_is_false_and_noted() {
+        assert_eq!(
+            run("total > 16", &orders()[1]),
+            (
+                Some(Value::Bool(false)),
+                vec![("total is a string".to_string(), 1)]
+            ),
+        );
+    }
+
+    #[test]
+    fn paths_reach_into_lists() {
+        let orders = orders();
+
+        assert_eq!(
+            [
+                shown("items[0].sku", &orders[0]),
+                shown("items[-1].qty", &orders[0]),
+                shown("items[*].sku", &orders[0]),
+                shown("has items[*].sku \"lamp\"", &orders[0]),
+                shown("has items[*].sku \"lamp\"", &orders[1]),
+                shown("has ..sku \"lamp\"", &orders[1]),
+                shown("..qty", &orders[2]),
+                shown("items.sku", &orders[0]),
+                shown("customer.*", &orders[0]),
+                shown("customer[*]", &orders[0]),
+                shown("len ..*", &orders[0]),
+                shown("..*", &orders[0]),
+            ],
+            [
+                "string mug",
+                "int 1",
+                "list [mug, tee]",
+                "bool false",
+                "bool true",
+                "bool true",
+                "list [1, 4, 1]",
+                "list [mug, tee]",
+                "list [Ada, gold]",
+                "missing",
+                "int 14",
+                "list [10241, paid, {name = Ada, tier = gold}, Ada, gold, [{sku = mug, qty = 2}, {sku = tee, qty = 1}], {sku = mug, qty = 2}, mug, 2, {sku = tee, qty = 1}, tee, 1, ERM10, 52.00]",
+            ],
+        );
+    }
+
+    #[test]
+    fn meta_fields_read_the_origin() {
+        assert_eq!(
+            shown_all(&[
+                "@path",
+                "customer.tier.@path",
+                "total.@type",
+                "@index",
+                "@line",
+                "customer.@key",
+                "@file",
+                "@depth",
+            ]),
+            [
+                "string $[0]",
+                "string $[0].customer.tier",
+                "string float",
+                "int 0",
+                "int 2",
+                "string customer",
+                "string orders.json",
+                "missing",
+            ],
+        );
+    }
+
+    #[test]
+    fn quantifiers_bind_one_element() {
+        let orders = orders();
+        let found: Vec<Vec<String>> = [
+            "any items (i -> i.sku == \"lamp\" && i.qty >= 2)",
+            "all items (i -> i.qty < 4)",
+        ]
+        .iter()
+        .map(|text| orders.iter().map(|row| shown(text, row)).collect())
+        .collect();
+
+        assert_eq!(
+            found,
+            [
+                ["bool false", "bool true", "bool false"],
+                ["bool true", "bool true", "bool false"],
+            ],
+        );
+        assert_eq!(shown("all [] (i -> false)", &orders[0]), "bool true");
+    }
+
+    #[test]
+    fn arithmetic_keeps_the_widest_kind_and_nulls_out() {
+        assert_eq!(
+            shown_all(&[
+                "1 + 2",
+                "7 / 2",
+                "1.50d + 1",
+                "0.5 + 1.00d",
+                "1 + null",
+                "1 + nope",
+                "9223372036854775807 + 1",
+                "1 / 0",
+                "-(2)",
+                "5 - 2",
+                "2 * 3",
+                "1.5 * 2",
+                "2.00d - 1",
+                "[1] ++ [2]",
+                "\"a\" ++ \"b\"",
+                "1 ++ 2",
+                "1.5 / 0",
+                "1e308 * 10",
+                "2.00d / 4",
+                "-(2.5)",
+                "-(2.50d)",
+            ]),
+            [
+                "int 3",
+                "float 3.5",
+                "decimal 2.50",
+                "float 1.5",
+                "null null",
+                "null null",
+                "null null",
+                "null null",
+                "int -2",
+                "int 3",
+                "int 6",
+                "float 3",
+                "decimal 1.00",
+                "list [1, 2]",
+                "string ab",
+                "null null",
+                "null null",
+                "null null",
+                "decimal 0.50",
+                "float -2.5",
+                "decimal -2.50",
+            ],
+        );
+        assert_eq!(
+            run("\"a\" + 1", &orders()[0]),
+            (
+                Some(Value::Null),
+                vec![("string and int do not compute".to_string(), 1)]
+            ),
+        );
+    }
+
+    #[test]
+    fn casts_parse_or_note() {
+        let first = &orders()[0];
+
+        assert_eq!(
+            (
+                shown("as decimal \"59.00\"", first),
+                run("as int \"n/a\"", first)
+            ),
+            (
+                "decimal 59.00".to_string(),
+                (
+                    Some(Value::Null),
+                    vec![("cannot read \"n/a\" as int".to_string(), 1)]
+                ),
+            ),
+        );
+    }
+
+    #[test]
+    fn in_reads_lists_and_ranges() {
+        assert_eq!(
+            shown_all(&[
+                "3 in [1, 2, 3]",
+                "4 in [1, 2, 3]",
+                "\"Ada\" in customer",
+                "3 in 3..10",
+                "10 in 3..10",
+                "11 in 3..10",
+                "\"a\" in 3..10",
+            ]),
+            [
+                "bool true",
+                "bool false",
+                "bool false",
+                "bool true",
+                "bool true",
+                "bool false",
+                "bool false"
+            ],
+        );
+    }
+
+    #[test]
+    fn text_functions_take_their_subject_last() {
+        assert_eq!(
+            shown_all(&[
+                "text.contains \"ug\" \"mug\"",
+                "text.starts_with \"m\" \"mug\"",
+                "text.ends_with \"g\" \"mug\"",
+                "text.upper \"mug\"",
+                "text.lower \"MUG\"",
+                "text.trim \" a \"",
+                "text.ltrim \" a \"",
+                "text.rtrim \" a \"",
+                "text.length \"mug\"",
+                "text.replace \"u\" \"a\" \"mug\"",
+                "text.extract 2 2 \"mugs\"",
+                "text.extract 0 2 \"mugs\"",
+                "text.lower 3",
+            ]),
+            [
+                "bool true",
+                "bool true",
+                "bool true",
+                "string MUG",
+                "string mug",
+                "string a",
+                "string a ",
+                "string  a",
+                "int 3",
+                "string mag",
+                "string ug",
+                "null null",
+                "null null",
+            ],
+        );
+    }
+
+    #[test]
+    fn logic_reads_only_true_as_true() {
+        let orders = orders();
+        let coalesced: Vec<String> = orders
+            .iter()
+            .map(|row| shown("coupon ?? \"none\"", row))
+            .collect();
+
+        assert_eq!(
+            (
+                shown_all(&[
+                    "true || nope",
+                    "false || true",
+                    "null || false",
+                    "true && null",
+                    "!null",
+                    "!true",
+                ]),
+                coalesced,
+            ),
+            (
+                [
+                    "bool true",
+                    "bool true",
+                    "bool false",
+                    "bool false",
+                    "bool true",
+                    "bool false",
+                ]
+                .map(String::from)
+                .to_vec(),
+                ["string ERM10", "string none", "string none"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+        );
+    }
+
+    #[test]
+    fn comparisons_order_and_note_what_they_skip() {
+        let orders = orders();
+        let ordered = shown_all(&[
+            "total > 52",
+            "total >= 52",
+            "total < 52",
+            "total <= 52",
+            "status ~= \"^pa\"",
+        ]);
+        let noted: Vec<Ran> = [
+            ("16 < total", 1),
+            ("status > order_id", 0),
+            ("total ~= \"5\"", 0),
+            ("-status", 0),
+            ("-\"a\"", 0),
+            ("order_id > \"a\"", 0),
+        ]
+        .iter()
+        .map(|&(text, order)| run(text, &orders[order]))
+        .collect();
+
+        assert_eq!(
+            ordered,
+            [
+                "bool false",
+                "bool true",
+                "bool false",
+                "bool true",
+                "bool true"
+            ],
+        );
+        assert_eq!(
+            noted,
+            [
+                (Some(Value::Bool(false)), "total is a string"),
+                (Some(Value::Bool(false)), "string and int do not compare"),
+                (Some(Value::Bool(false)), "total is a float"),
+                (Some(Value::Null), "status is a string"),
+                (Some(Value::Null), "string does not negate"),
+                (Some(Value::Bool(false)), "order_id is an int"),
+            ]
+            .map(|(value, note)| (value, vec![(note.to_string(), 1)])),
+        );
+    }
+
+    #[test]
+    fn builtins_and_literals_build_their_values() {
+        assert_eq!(
+            shown_all(&[
+                "all status (i -> false)",
+                "has customer \"Ada\"",
+                "len 3",
+                "tag \"Drop\" [8, 24]",
+                "tag 3",
+                "[1, nope]",
+                "{a = 1, b = nope}",
+                "as int 3.7",
+                "as int 2.50d",
+                "as float 2",
+                "as float 2.50d",
+                "as decimal 2",
+                "as decimal 0.5",
+                "as string 3",
+                "as bool \"true\"",
+                "as date \"2026-10-31\"",
+                "as int null",
+                "as int nope",
+            ]),
+            [
+                "bool false",
+                "bool false",
+                "null null",
+                "tagged Drop(8, 24)",
+                "null null",
+                "list [1, null]",
+                "record {a = 1}",
+                "int 3",
+                "int 2",
+                "float 2",
+                "float 2.5",
+                "decimal 2",
+                "decimal 0.5",
+                "string 3",
+                "bool true",
+                "date 2026-10-31",
+                "null null",
+                "missing",
+            ],
+        );
+    }
+
+    #[test]
+    fn notes_count_in_the_order_they_first_came() {
+        let mut notes = Notes::default();
+        for text in ["b", "a", "b"] {
+            notes.add(text.to_string());
+        }
+
+        assert_eq!(
+            (notes.drain(), notes.drain()),
+            (vec![("b".to_string(), 2), ("a".to_string(), 1)], vec![]),
+        );
+    }
+
+    #[test]
+    fn nulls_leave_no_note() {
+        let first = &orders()[0];
+
+        assert_eq!(
+            ["total > null", "as int null", "-null"].map(|text| run(text, first)),
+            [
+                (Some(Value::Bool(false)), vec![]),
+                (Some(Value::Null), vec![]),
+                (Some(Value::Null), vec![]),
+            ],
+        );
+    }
+
+    #[test]
+    fn depth_reads_the_row_s_depth() {
+        let deep = Row {
+            depth: Some(3),
+            ..orders()[0].clone()
+        };
+
+        assert_eq!(
+            (shown("@depth", &deep), shown("items.@depth", &deep)),
+            ("int 3".to_string(), "missing".to_string()),
+        );
+    }
+}

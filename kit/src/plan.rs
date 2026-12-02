@@ -6,6 +6,8 @@
 //! refused before any row is read, by diagnostics that each name a step and
 //! a code.
 
+#[cfg(test)]
+use crate::syntax::parser;
 use crate::{
     diag::{Code, Diagnostic, Severity},
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
@@ -574,6 +576,32 @@ impl Lowerer {
     fn error(&mut self, code: Code, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::new(code, span, message));
     }
+}
+
+/// Parses `text` as one expression and lowers it with no alias in scope.
+///
+/// Panics on a diagnostic from the parse or the lowering, so a test reads only
+/// text that lowers clean.
+#[cfg(test)]
+pub(crate) fn lower_text(text: &str) -> Expr {
+    let parse = parser::parse_expr(text);
+    assert!(
+        parse.diagnostics.is_empty(),
+        "{text:?}: {:?}",
+        parse.diagnostics
+    );
+    let mut lowerer = Lowerer {
+        alias: None,
+        params: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let expr = lowerer.expr(&parse.node);
+    assert!(
+        lowerer.diagnostics.is_empty(),
+        "{text:?}: {:?}",
+        lowerer.diagnostics
+    );
+    expr
 }
 
 /// Reports each step that stands where its kind cannot run.
