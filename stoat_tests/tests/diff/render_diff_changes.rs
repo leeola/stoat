@@ -1914,6 +1914,7 @@ fn live_frame(stoat: &Stoat) -> FrameCtx<'_> {
         pending_count: None,
         recording_register: None,
         held_buffers: &[],
+        commit_tray: None,
         reload_flashes: &stoat.active_workspace().reload_flashes,
         lsp_status_open: false,
         lsp_progress_entries: &[],

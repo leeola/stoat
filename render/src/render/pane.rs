@@ -1,6 +1,8 @@
 use crate::render::{
     blame::{BlameLines, BlamePaint},
-    chrome, commit_message, commits,
+    chrome, commit_message,
+    commit_tray::{self, TrayLook},
+    commits,
     diff_changes::{self, MergeNote},
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
     job_tray,
@@ -188,9 +190,35 @@ pub(crate) fn render_pane(
                             selected,
                         }),
                     });
+                // The open commit message keeps the tray's rows from its text,
+                // so the viewport, the gutter, and the text rect end over the
+                // tray, and the rulers and the Subject Count end with the text.
+                let tray = frame
+                    .commit_tray
+                    .filter(|model| {
+                        model.buffer == editor.buffer_id
+                            && !editor.diff_view
+                            && editor.conflict_view.is_none()
+                    })
+                    .and_then(|model| {
+                        let look = match model.metrics() {
+                            Some(metrics) => TrayLook::Pixels {
+                                metrics,
+                                reach: island_reach(content_area, frame, metrics),
+                            },
+                            None => TrayLook::Cells,
+                        };
+                        commit_tray::tray_layout(model, content_area, look)
+                            .map(|layout| (model, layout))
+                    });
+                editor.foot_rows = tray.as_ref().map_or(0, |(_, layout)| layout.rows);
+                let text_area = Rect {
+                    height: content_area.height.saturating_sub(editor.foot_rows),
+                    ..content_area
+                };
                 render_editor_with_overlay(
                     editor,
-                    content_area,
+                    text_area,
                     text_style,
                     theme,
                     frame.chrome,
@@ -245,6 +273,22 @@ pub(crate) fn render_pane(
                     let dim = frame.pane_dim(is_focused);
                     commit_message::render_rulers(text_area, dim, theme, scene);
                     commit_message::render_subject_count(editor, text_area, dim, theme, buf, scene);
+                }
+                if let Some((model, layout)) = &tray {
+                    let radius = match frame.islands {
+                        true => theme.panel(PanelRole::Island).corner_radius,
+                        false => 0,
+                    };
+                    commit_tray::render_tray(
+                        model,
+                        layout,
+                        content_area,
+                        frame.pane_dim(is_focused),
+                        radius,
+                        theme,
+                        buf,
+                        scene,
+                    );
                 }
 
                 if let (Some(strip), Some(chrome)) = (editor.minimap_rect, frame.minimap_chrome)

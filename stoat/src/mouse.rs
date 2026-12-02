@@ -805,6 +805,15 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
         focus_at(stoat, mouse.column, mouse.row);
     }
 
+    // The rows a pane keeps at its foot hold chrome, such as the Commit Context
+    // tray, and no text, so a press there focuses the pane and moves no cursor.
+    if on_foot_rows(stoat, &mouse) {
+        return closed_effect(match mouse.kind {
+            MouseEventKind::Down(_) => UpdateEffect::Redraw,
+            _ => UpdateEffect::None,
+        });
+    }
+
     let menu_closed = match handle_conflict_press(stoat, mouse) {
         ConflictPress::Taken(effect) => return closed_effect(effect),
         ConflictPress::Passed { menu_closed } => menu_closed,
@@ -848,6 +857,22 @@ fn handle_float_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffe
         },
         (_, _, false) => Some(UpdateEffect::None),
     }
+}
+
+/// Whether `mouse` stands on the rows the focused pane's editor keeps at its
+/// foot, which [`EditorState::foot_rows`] counts.
+fn on_foot_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
+    let ws = stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    let View::Editor(id) = pane.view else {
+        return false;
+    };
+    let Some(editor) = ws.editors.get(id) else {
+        return false;
+    };
+    editor.foot_rows > 0
+        && pane.area.contains(Position::new(mouse.column, mouse.row))
+        && mouse.row >= pane.area.bottom().saturating_sub(editor.foot_rows)
 }
 
 /// What [`handle_conflict_press`] made of a press.

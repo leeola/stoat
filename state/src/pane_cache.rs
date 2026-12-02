@@ -131,6 +131,10 @@ pub struct PaneCacheKey {
     /// text. A language set after a paint moves no version, so the key holds
     /// the fact. `false` for a changes view and a terminal pane.
     pub commit_message: bool,
+    /// A hash of the Commit Context tray the pane draws at its foot, and 0
+    /// for a pane with none. The tray reads the repository, so its draft moves
+    /// no version of the buffer, and the key holds the tray itself.
+    pub commit_tray: u64,
     /// The landed blames, as [`BlameState::epoch`] counts them, for a pane
     /// that shows the Blame Column, and `None` for any other pane.
     ///
@@ -431,6 +435,7 @@ mod tests {
             terminal_cursor: false,
             read_only: None,
             commit_message: false,
+            commit_tray: 0,
             blame: None,
             stack: 0,
             terminal: 0,
@@ -446,7 +451,7 @@ mod tests {
     #[test]
     fn each_field_tells_two_keys_apart() {
         let base = key(PaintVersion::default());
-        let moved: [(&str, PaneCacheKey); 27] = [
+        let moved: [(&str, PaneCacheKey); 28] = [
             (
                 "buffer",
                 PaneCacheKey {
@@ -612,6 +617,13 @@ mod tests {
                 "commit_message",
                 PaneCacheKey {
                     commit_message: true,
+                    ..base
+                },
+            ),
+            (
+                "commit_tray",
+                PaneCacheKey {
+                    commit_tray: 1,
                     ..base
                 },
             ),

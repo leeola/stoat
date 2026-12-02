@@ -60,7 +60,7 @@ pub mod walkthrough;
 pub(crate) mod walkthrough_picker;
 pub mod workspace_picker;
 
-use self::{review::DiffDials, undercurl::UndercurlBatch};
+use self::{commit_tray::TrayModel, review::DiffDials, undercurl::UndercurlBatch};
 use crate::apc_emit;
 use crossterm::{
     queue,
@@ -395,6 +395,10 @@ pub struct FrameCtx<'a> {
     /// A quit over such a buffer returns to the shell and ends the command, so
     /// the reader has to see the tie before the quit, not after it.
     pub held_buffers: &'a [(BufferId, String)],
+    /// The Commit Context tray of the open commit message, which the pane
+    /// showing [`TrayModel::buffer`] draws at its foot, or `None` with no
+    /// draft or before the draft's first context read lands.
+    pub commit_tray: Option<&'a TrayModel>,
     /// The active workspace's reload flashes, which every editor of a listed
     /// buffer washes over its changed text.
     ///
@@ -1460,6 +1464,12 @@ pub fn frame(
         .map(|(path, pair)| (path.to_path_buf(), diff::pair_names(&pair.base_path, path)))
         .collect();
     let held_buffers = ws.held_buffer_labels();
+    let now_epoch = stoat_state::commit_picker::now_epoch(&stoat.executor);
+    let tray = commit_tray::tray_model(
+        ws,
+        now_epoch,
+        pixel_rows::row_metrics_of(&stoat.theme, scene),
+    );
     let repo_status = ws.repo_status();
     let tallies = ws.repo_tallies();
     // The hints box over the diff view reads the position too, after the pane
@@ -1502,6 +1512,7 @@ pub fn frame(
             .as_ref()
             .map(|rec| rec.register.name()),
         held_buffers: &held_buffers,
+        commit_tray: tray.as_ref(),
         reload_flashes: &ws.reload_flashes,
         lsp_status_open,
         lsp_progress_entries: &lsp_progress_entries,
@@ -1562,7 +1573,7 @@ pub fn frame(
         run_cmds,
         run_stubs,
         blame: &ws.blame,
-        now_epoch: stoat_state::commit_picker::now_epoch(&stoat.executor),
+        now_epoch,
         #[cfg(feature = "perf")]
         perf: PerfSegment::capture(&stoat.perf),
     };

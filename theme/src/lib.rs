@@ -907,6 +907,15 @@ pub mod scope {
     /// A theme that leaves it unset broadens the lookup to [`UI_RULER`], so a
     /// theme that sets only that draws both rulers in one color.
     pub const UI_RULER_LIMIT: &str = "ui.ruler.limit";
+    /// The surface of the Commit Context tray at the foot of a commit message,
+    /// its `bg`.
+    ///
+    /// A theme that leaves it unset draws the tray on the editor surface.
+    pub const UI_COMMIT_TRAY: &str = "ui.commit_tray";
+    /// The branch name on the Commit Context tray's branch row.
+    ///
+    /// A theme that leaves it unset draws the name in [`UI_TEXT`].
+    pub const UI_COMMIT_TRAY_BRANCH: &str = "ui.commit_tray.branch";
     /// The rule under each block of a Run pane's stack. A theme that leaves it
     /// unset draws no rule under a block.
     pub const UI_RUN_RULE: &str = "ui.run.rule";
@@ -2050,6 +2059,26 @@ mod tests {
                 dark.try_get(scope::UI_RULER_LIMIT),
             ),
             (Some(rgb(0x22252b)), Some(rgb(0x2b2230)), None, None),
+        );
+    }
+
+    /// The ermine theme draws the Commit Context tray on the board's surface
+    /// with its branch in the info color, and default_dark leaves both unset.
+    #[test]
+    fn the_ermine_theme_colors_the_commit_tray() {
+        let [ermine, dark] = shipped_themes();
+        assert_eq!(
+            (
+                ermine
+                    .try_get(scope::UI_COMMIT_TRAY)
+                    .and_then(|style| style.bg),
+                ermine
+                    .try_get(scope::UI_COMMIT_TRAY_BRANCH)
+                    .and_then(|style| style.fg),
+                dark.try_get(scope::UI_COMMIT_TRAY),
+                dark.try_get(scope::UI_COMMIT_TRAY_BRANCH),
+            ),
+            (Some(rgb(0x141619)), Some(rgb(0x6cc7d6)), None, None),
         );
     }
 

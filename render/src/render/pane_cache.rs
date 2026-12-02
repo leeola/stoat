@@ -191,10 +191,24 @@ pub(crate) fn pane_cache_key(
         terminal_cursor: frame.terminal_cursor_editor == Some(editor_id),
         read_only: buffers.read_only(buffer),
         commit_message: commit_message::is_message(buffers, buffer),
+        commit_tray: tray_hash(frame, buffer, editor.diff_view),
         blame: pane.blames(editor).then_some(frame.blame.epoch),
         stack: 0,
         terminal: 0,
     })
+}
+
+/// A hash of the Commit Context tray an editor pane over `buffer` draws at its
+/// foot, or 0 for a pane that draws none, as a diff view of the message does.
+fn tray_hash(frame: FrameCtx<'_>, buffer: BufferId, diff_view: bool) -> u64 {
+    frame
+        .commit_tray
+        .filter(|model| model.buffer == buffer && !diff_view)
+        .map_or(0, |model| {
+            let mut hasher = DefaultHasher::new();
+            model.hash(&mut hasher);
+            hasher.finish()
+        })
 }
 
 /// The key for a terminal pane over `agent`, or `None` for a pane whose paint
@@ -268,6 +282,7 @@ fn terminal_cache_key(
         terminal_cursor: false,
         read_only: None,
         commit_message: false,
+        commit_tray: 0,
         blame: None,
         stack: 0,
         terminal: terminal.finish(),
@@ -427,6 +442,7 @@ fn stack_cache_key(
         terminal_cursor: frame.terminal_cursor_editor == Some(editor_id),
         read_only: None,
         commit_message: false,
+        commit_tray: 0,
         blame: None,
         stack: stack.finish(),
         terminal: 0,

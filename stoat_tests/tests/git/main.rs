@@ -12,4 +12,5 @@ mod git_jobs;
 mod rebase;
 mod render_commit_message;
 mod render_commit_preview;
+mod render_commit_tray;
 mod render_commits;

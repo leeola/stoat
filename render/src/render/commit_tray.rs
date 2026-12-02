@@ -5,8 +5,18 @@
 //! texts and its geometry are computed here as data from the draft's context,
 //! so the paint, the pool region, and the tests all read one answer.
 
-use crate::render::{picker, pixel_rows::RowMetrics};
-use ratatui::layout::Rect;
+use crate::render::{
+    paint::{dim_rgb, style_rgb},
+    picker,
+    pixel_rows::{self, PixelBar, Placer, RowMetrics},
+    text, TypeScale,
+};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    widgets::StatefulWidget,
+};
 use std::ops::Range;
 use stoat_state::{
     buffer::BufferId,
@@ -14,9 +24,15 @@ use stoat_state::{
         BranchFacts, CommitContext, ContextFile, KindTag, RecentCommit, TraySelection,
     },
     commit_picker, file_tag,
-    theme::scope,
+    theme::{scope, Theme, TypeRole},
     workspace::Workspace,
 };
+use stoat_widgets::{
+    bar::Bar,
+    text_run::{self, TextRun},
+    ApcScene,
+};
+use stoatty_protocol::command::panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT};
 
 /// The cell rows the message keeps under the tray whatever the tray wants.
 pub const MIN_MESSAGE_ROWS: u16 = 6;
@@ -194,6 +210,52 @@ pub struct TrayLayout {
     pub pixels: Option<TrayPixels>,
 }
 
+/// The colors the tray draws in, faded toward the editor surface with the
+/// pane.
+struct Inks {
+    surface: [u8; 3],
+    rule: [u8; 3],
+    muted: [u8; 3],
+    branch: [u8; 3],
+    ahead: [u8; 3],
+    behind: [u8; 3],
+}
+
+impl Inks {
+    /// The tray's colors under `theme`, blended toward the editor surface by
+    /// `dim`, or `None` for a theme whose text or surface has no RGB color.
+    ///
+    /// A scope with no RGB foreground takes the text's color.
+    fn of(theme: &Theme, dim: f32) -> Option<Inks> {
+        let fg = |name| style_rgb(theme.try_get(name).and_then(|style| style.fg));
+        let bg = |name| style_rgb(theme.try_get(name).and_then(|style| style.bg));
+        let text = fg(scope::UI_TEXT)?;
+        let editor = bg(scope::UI_BACKGROUND);
+        let surface = bg(scope::UI_COMMIT_TRAY).or(editor)?;
+        let fade = |rgb| editor.map_or(rgb, |editor| dim_rgb(rgb, editor, dim));
+        let ink = |name| fade(fg(name).unwrap_or(text));
+        let rule = fg(scope::UI_DIVIDER)
+            .or_else(|| fg(scope::UI_BORDER_INACTIVE))
+            .unwrap_or(text);
+        Some(Inks {
+            surface: fade(surface),
+            rule: fade(rule),
+            muted: ink(scope::UI_TEXT_MUTED),
+            branch: ink(scope::UI_COMMIT_TRAY_BRANCH),
+            ahead: ink(scope::UI_BADGE_COMPLETE),
+            behind: ink(scope::UI_BADGE_ACTIVE),
+        })
+    }
+
+    /// The ink of an ahead or behind count, `ink` but muted at zero.
+    fn count(&self, count: usize, ink: [u8; 3]) -> [u8; 3] {
+        match count {
+            0 => self.muted,
+            _ => ink,
+        }
+    }
+}
+
 /// The tray of `ws`'s open commit draft.
 ///
 /// `None` with no draft, while the draft's first context read is still
@@ -341,6 +403,223 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
         commits,
         pixels,
     })
+}
+
+/// Draw the tray of `model` at the foot of `area`, the pane's content area, as
+/// `layout` places it.
+///
+/// In px the tray writes no cell. Its surface is one bar from its top rule to
+/// the island's foot, rounded at its bottom corners by `radius`, with its rules
+/// and its branch row over it, each faded toward the editor surface by `dim`
+/// as the pane's cells fade. In cells the tray's rows blank to its surface and
+/// each board row takes one cell row, which the pane's own fade then covers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_tray(
+    model: &TrayModel,
+    layout: &TrayLayout,
+    area: Rect,
+    dim: f32,
+    radius: u8,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    match layout.pixels {
+        Some(pixels) => {
+            let Some(inks) = Inks::of(theme, dim) else {
+                return;
+            };
+            let scale = theme.type_scale(TypeRole::Ui);
+            pixel_tray(model, pixels, area, &inks, (radius, scale), buf, scene);
+        },
+        // The pane fades its cells after the tray paints them, so the cells
+        // take the theme's colors and fade once with the rest.
+        None => {
+            let Some(inks) = Inks::of(theme, 0.0) else {
+                return;
+            };
+            cell_tray(model, layout.rows, area, &inks, buf);
+        },
+    }
+}
+
+/// Draw the tray of `model` in px at `p` over `area`, its surface rounded by
+/// `radius` and its branch row's runs at `scale`.
+fn pixel_tray(
+    model: &TrayModel,
+    p: TrayPixels,
+    area: Rect,
+    inks: &Inks,
+    (radius, scale): (u8, u16),
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let m = p.metrics;
+    let px = |logical| m.px(logical);
+    let cell = i64::from(m.cell[0].max(1));
+    let s16 = |x: i64| i16::try_from((x * 16 + cell / 2).div_euclid(cell)).unwrap_or(i16::MAX);
+    let (x0, x1) = (i64::from(p.left), i64::from(p.left) + i64::from(p.width));
+    let (left, right) = (s16(x0), s16(x1));
+    let width = u16::try_from(i32::from(right) - i32::from(left)).unwrap_or(0);
+
+    let branch_band = match model.branch {
+        Some(_) => px(BRANCH_PX) + px(RULE_PX),
+        None => 0,
+    };
+    let columns_top = p.top + px(RULE_PX) + branch_band;
+    let foot = columns_top + p.columns + px(RULE_PX) + px(KEY_PX);
+    let mut placer = Placer::default();
+
+    // One bar from the top rule to the island's foot holds the tray's
+    // surface. The top stands off the cell grid and the foot reaches under the
+    // pane's last row, which no cell can cover.
+    let line = placer.line(&m, area, p.top, scene);
+    Bar {
+        x: left,
+        y: 0,
+        width,
+        height: m.px_rows16(foot - p.top),
+        color: inks.surface,
+        radius,
+        corners: CORNER_BOTTOM_RIGHT | CORNER_BOTTOM_LEFT,
+    }
+    .render(line, buf, scene);
+
+    let mut rules = vec![p.top];
+    if model.branch.is_some() {
+        rules.push(p.top + px(RULE_PX) + px(BRANCH_PX));
+    }
+    rules.push(columns_top + p.columns);
+    for y in rules {
+        let rule = PixelBar {
+            x: left,
+            y,
+            width,
+            height: m.rows16(RULE_PX).max(1),
+            color: inks.rule,
+            radius: 0,
+        };
+        pixel_rows::bar(&mut placer, &m, area, &rule, buf, scene);
+    }
+    let split = PixelBar {
+        x: s16(x0 + i64::from(p.width) / 2 - i64::from(px(RULE_PX))),
+        y: columns_top,
+        width: m.cols(RULE_PX).max(1),
+        height: m.px_rows16(p.columns),
+        color: inks.rule,
+        radius: 0,
+    };
+    pixel_rows::bar(&mut placer, &m, area, &split, buf, scene);
+
+    if let Some(branch) = &model.branch {
+        let middle = px(BRANCH_PX).saturating_sub(u32::from(m.cell[1])) / 2;
+        let line = placer.line(&m, area, p.top + px(RULE_PX) + middle, scene);
+        let gap = i32::from(m.cols(8));
+        let mut run = |text: &str, color, bold, col: i32| {
+            TextRun {
+                col: i16::try_from(col).unwrap_or(i16::MAX),
+                row: 0,
+                scale,
+                color,
+                bg: None,
+                bold,
+                italic: false,
+                text,
+                follow: 0,
+                anchor: None,
+            }
+            .render(line, buf, scene);
+            col + i32::from(text_run::advance_sixteenths(text.chars().count(), scale))
+        };
+
+        let mut end = run(
+            &branch.name,
+            inks.branch,
+            true,
+            i32::from(s16(x0 + i64::from(px(10)))),
+        );
+        if let Some(upstream) = &branch.upstream {
+            end = run(&upstream.name, inks.muted, false, end + gap);
+            let ahead = format!("\u{2191}{}", upstream.ahead);
+            end = run(
+                &ahead,
+                inks.count(upstream.ahead, inks.ahead),
+                false,
+                end + gap,
+            );
+            let behind = format!("\u{2193}{}", upstream.behind);
+            end = run(
+                &behind,
+                inks.count(upstream.behind, inks.behind),
+                false,
+                end + gap,
+            );
+        }
+        let note_end = i32::from(s16(x1 - i64::from(px(10))));
+        let note = note_end
+            - i32::from(text_run::advance_sixteenths(
+                branch.note.chars().count(),
+                scale,
+            ));
+        if !branch.note.is_empty() && note >= end + gap {
+            run(&branch.note, inks.muted, false, note);
+        }
+    }
+    placer.end(scene);
+}
+
+/// Draw the tray of `model` in the last `rows` cell rows of `area`, each board
+/// row one cell row.
+fn cell_tray(model: &TrayModel, rows: u16, area: Rect, inks: &Inks, buf: &mut Buffer) {
+    let top = area.bottom().saturating_sub(rows);
+    let surface = Style::default().bg(rgb_color(inks.surface));
+    for y in top..area.bottom() {
+        for x in area.left()..area.right() {
+            text::write_cell(buf, x, y, ' ', surface);
+        }
+    }
+    let Some(branch) = &model.branch else {
+        return;
+    };
+
+    let ink = |rgb| surface.fg(rgb_color(rgb));
+    let mut write = |at: u16, text: &str, style| {
+        text::write_str_clipped(buf, at, top, text, style, area.right());
+        at.saturating_add(cell_count(text))
+    };
+    let mut end = write(
+        area.x + 1,
+        &branch.name,
+        ink(inks.branch).add_modifier(Modifier::BOLD),
+    );
+    if let Some(upstream) = &branch.upstream {
+        end = write(end + 1, &upstream.name, ink(inks.muted));
+        let ahead = format!("\u{2191}{}", upstream.ahead);
+        end = write(end + 1, &ahead, ink(inks.count(upstream.ahead, inks.ahead)));
+        let behind = format!("\u{2193}{}", upstream.behind);
+        end = write(
+            end + 1,
+            &behind,
+            ink(inks.count(upstream.behind, inks.behind)),
+        );
+    }
+    let note = area
+        .right()
+        .saturating_sub(1)
+        .saturating_sub(cell_count(&branch.note));
+    if !branch.note.is_empty() && note > end {
+        write(note, &branch.note, ink(inks.muted));
+    }
+}
+
+/// The cells `text` covers, one a char.
+fn cell_count(text: &str) -> u16 {
+    u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
+}
+
+/// An RGB triple as a cell color.
+fn rgb_color([r, g, b]: [u8; 3]) -> Color {
+    Color::Rgb(r, g, b)
 }
 
 /// The branch row of `branch`, whose note counts `since_main` and dates the

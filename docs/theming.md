@@ -310,6 +310,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   background.
 - `ui.divider` -- the faint track a meter fills over, such as the stat bar of
   a file row in the commits view.
+- `ui.commit_tray`, `ui.commit_tray.branch` -- the Commit Context tray at the
+  foot of a commit message, `ui.commit_tray`'s background its surface and
+  `ui.commit_tray.branch`'s foreground the branch name on its branch row. A
+  theme that leaves `ui.commit_tray` unset draws the tray on the editor
+  surface, and one that leaves `ui.commit_tray.branch` unset draws the name
+  in `ui.text`. default_dark leaves both unset.
 - `ui.modal.help`, `ui.modal.hints`, `ui.modal.palette`, `ui.modal.picker`
   -- per floating modal, the border hue (foreground) and the box surface
   (background). A modal style with no background keeps the window ground. The
