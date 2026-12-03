@@ -4601,7 +4601,7 @@ fn the_git_status_modal_names_the_merge_in_its_banner() {
 }
 
 /// The git status modal colors each file's bar by its section, the staged
-/// file's in info and the unstaged file's in muted, and its list and patch
+/// file's in success and the unstaged file's in danger, and its list and patch
 /// stand on two Islands.
 ///
 /// The largest box has its header on row 3. With no banner, row 5 heads the
@@ -4619,7 +4619,7 @@ fn the_git_status_modal_bars_each_file_in_its_section_color() {
         ":git status<Enter><Settle>",
     );
 
-    for (row, want, what) in [(6, INFO, "staged_bar"), (8, MUTED, "unstaged_bar")] {
+    for (row, want, what) in [(6, SUCCESS, "staged_bar"), (8, DANGER, "unstaged_bar")] {
         let (x, y, _, height) = cell_rect(3, row, 1, 1);
         expect_region(&shot, &mut home, (x + 2, y, 2, height), want, what);
     }

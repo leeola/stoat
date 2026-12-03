@@ -8,7 +8,7 @@ use crate::{
         GitHost, LocalFs, LocalGit, RebaseTodoOp,
     },
     rebase::{ActiveRebase, ConflictResolution, RebaseEntry, RebasePause, RebaseState},
-    theme::scope,
+    theme::{scope, Theme},
 };
 use git2::{Repository, Signature};
 use std::{
@@ -466,6 +466,39 @@ fn the_repo_total_counts_a_split_file_once_and_keeps_untracked_lines_apart() {
             },
             untracked_lines: 68,
         },
+    );
+}
+
+/// Each section reads its git status colour scope, and the untracked section
+/// takes `diff.unstaged` until the theme sets `diff.untracked`.
+#[test]
+fn each_section_reads_its_git_status_color_scope() {
+    let theme = |body: &str| {
+        let (config, _) = stoat_config::parse(&format!("theme t {{ {body} }}"));
+        Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+    };
+    let bare = theme("");
+    let kinds = [
+        SectionKind::Conflicted,
+        SectionKind::Staged,
+        SectionKind::Unstaged,
+        SectionKind::Untracked,
+    ];
+
+    assert_eq!(
+        (
+            kinds.map(|kind| kind.scope(&bare)),
+            SectionKind::Untracked.scope(&theme(r##"diff.untracked.fg = "#010203";"##)),
+        ),
+        (
+            [
+                scope::VCS_STATUS_CONFLICTED,
+                scope::DIFF_STAGED,
+                scope::DIFF_UNSTAGED,
+                scope::DIFF_UNSTAGED,
+            ],
+            scope::DIFF_UNTRACKED,
+        ),
     );
 }
 

@@ -581,10 +581,14 @@ The typed UI scopes, by group (syntax scopes are open-ended):
 - `vcs.checkout.banner` -- the banner row under the tab bar that names a blame
   checkout until its return. A theme that leaves it unset draws the banner in
   the `ui.badge.active` foreground on the window ground.
-- `vcs.status.conflicted`, `vcs.status.staged`, `vcs.status.unstaged`,
-  `vcs.status.untracked` -- the section heads of the git status panel.
-  `vcs.status.kind.added`, `.modified`, `.deleted`, `.renamed`, `.untracked`,
-  and `.unmerged` color the kind letter of each row.
+- `vcs.status.conflicted` -- the conflicted section of the git status panel,
+  its head and its rows' bars. `vcs.status.staged` colors the commit key of
+  the panel's banner and the note of a resolved row. The staged, unstaged, and
+  untracked sections read `diff.staged`, `diff.unstaged`, and
+  `diff.untracked`, and a theme that leaves `diff.untracked` unset paints the
+  untracked section in `diff.unstaged`. `vcs.status.kind.added`, `.modified`,
+  `.deleted`, `.renamed`, `.untracked`, and `.unmerged` color the kind letter
+  of each row.
 - `chat.*` -- the agent chat panel.
 - `syntax.*` -- tree-sitter highlight captures (open-ended, with the fallback
   above).

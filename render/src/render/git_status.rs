@@ -569,7 +569,7 @@ impl Painter<'_> {
     /// The section's glyph and title in its color, its count, and its keys at
     /// the right.
     fn section_head(&mut self, row: Rect, section: &Section) {
-        let color = self.theme.get(section.kind.scope());
+        let color = self.theme.get(section.kind.scope(self.theme));
         let muted = self.theme.get(scope::UI_TEXT_MUTED);
         let title = section.kind.title();
         write_str(self.buf, row.x, row.y, "\u{25be}", color);
@@ -612,7 +612,7 @@ impl Painter<'_> {
             rect,
             ROW_BAR_X,
             ROW_BAR_WIDTH,
-            self.theme.get(section.kind.scope()),
+            self.theme.get(section.kind.scope(self.theme)),
         );
         let first = Rect { height: 1, ..rect };
         let letter = file.kind.letter().to_string();

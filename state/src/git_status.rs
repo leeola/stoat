@@ -10,12 +10,14 @@
 //! editor state, so the panel runs it on the blocking pool.
 
 use crate::{
+    diff_map::MarkState,
     host::{
         git::MergeState, ChangedFile, ConflictedFile, FsHost, GitRepo, RebaseTodoOp, StagedKind,
     },
     merge_view::MergeDoc,
     rebase::{ActiveRebase, ConflictResolution, RebasePause},
-    theme::scope,
+    theme::{scope, Theme},
+    theme_colors,
     workspace::diff,
 };
 use std::{
@@ -498,14 +500,19 @@ impl SectionKind {
         }
     }
 
-    /// The scope of the section's head and of its rows' bars.
-    pub fn scope(self) -> &'static str {
-        match self {
-            Self::Conflicted => scope::VCS_STATUS_CONFLICTED,
-            Self::Staged => scope::VCS_STATUS_STAGED,
-            Self::Unstaged => scope::VCS_STATUS_UNSTAGED,
-            Self::Untracked => scope::VCS_STATUS_UNTRACKED,
-        }
+    /// The scope of the section's head and of its rows' bars under `theme`.
+    ///
+    /// The conflicted section reads `vcs.status.conflicted`. The other three
+    /// read the git status colours the diff marks read, so an untracked
+    /// section takes `diff.unstaged` in a theme that sets no `diff.untracked`.
+    pub fn scope(self, theme: &Theme) -> &'static str {
+        let state = match self {
+            Self::Conflicted => return scope::VCS_STATUS_CONFLICTED,
+            Self::Staged => MarkState::Staged,
+            Self::Unstaged => MarkState::Unstaged,
+            Self::Untracked => MarkState::Untracked,
+        };
+        theme_colors::mark_state_scope(theme, state)
     }
 }
 

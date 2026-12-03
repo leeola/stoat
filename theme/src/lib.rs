@@ -1409,11 +1409,12 @@ pub mod scope {
     /// The banner row under the tab bar that names a blame checkout until its
     /// return, in its foreground on its background.
     pub const VCS_CHECKOUT_BANNER: &str = "vcs.checkout.banner";
-    /// The section heads of the git status panel, one per section.
+    /// The git status panel's conflicted section, its head and its rows' bars,
+    /// with an operation banner's abort key and a conflicted row's note.
     pub const VCS_STATUS_CONFLICTED: &str = "vcs.status.conflicted";
+    /// The commit or continue key of the git status panel's operation banner,
+    /// and the note of a row whose conflict resolved.
     pub const VCS_STATUS_STAGED: &str = "vcs.status.staged";
-    pub const VCS_STATUS_UNSTAGED: &str = "vcs.status.unstaged";
-    pub const VCS_STATUS_UNTRACKED: &str = "vcs.status.untracked";
     /// The kind letter of a git status panel row, in the order added,
     /// modified, deleted, renamed, untracked, unmerged.
     pub const VCS_STATUS_KIND: [&str; 6] = [
@@ -2616,25 +2617,13 @@ mod tests {
     }
 
     /// The ermine theme colors the merge view's conflict band and the merge
-    /// banner, tells the four status sections apart, and colors every kind
-    /// letter.
+    /// banner, and colors every kind letter.
     #[test]
-    fn the_ermine_theme_colors_the_merge_and_status_scopes() {
+    fn the_ermine_theme_colors_the_merge_scopes_and_every_kind_letter() {
         let [ermine, _] = shipped_themes();
         let fg = |name: &str| ermine.try_get(name).and_then(|style| style.fg);
         let colors = |name| (fg(name), ermine.try_get(name).and_then(|style| style.bg));
 
-        let mut sections: Vec<Color> = [
-            scope::VCS_STATUS_CONFLICTED,
-            scope::VCS_STATUS_STAGED,
-            scope::VCS_STATUS_UNSTAGED,
-            scope::VCS_STATUS_UNTRACKED,
-        ]
-        .into_iter()
-        .filter_map(fg)
-        .collect();
-        sections.sort_by_key(|color| format!("{color:?}"));
-        sections.dedup();
         let unkinded: Vec<&str> = scope::VCS_STATUS_KIND
             .into_iter()
             .filter(|name| fg(name).is_none())
@@ -2644,16 +2633,14 @@ mod tests {
             (
                 colors(scope::VCS_CONFLICT_BAND),
                 colors(scope::VCS_MERGE_BANNER),
-                sections.len(),
                 unkinded,
             ),
             (
                 (Some(rgb(0xf2777f)), Some(rgb(0x2a1b1d))),
                 (Some(rgb(0xf59aa0)), Some(rgb(0x2a1d21))),
-                4,
                 Vec::<&str>::new(),
             ),
-            "the band, the banner, four section colors, and a color per kind",
+            "the band, the banner, and a color per kind",
         );
     }
 
