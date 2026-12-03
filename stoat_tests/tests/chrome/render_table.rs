@@ -911,3 +911,21 @@ fn the_focused_query_line_shows_its_message() {
         ["", " E 1  filter region ==   expected an expression"],
     );
 }
+
+/// The query's step word and its string draw in the theme's `keyword` and
+/// `string` colors.
+#[test]
+fn the_query_draws_keywords_and_strings_in_their_theme_colors() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("filter region == \"west\"");
+    h.type_keys("Escape");
+    h.snapshot();
+    let fg = |x| Some(h.rendered_buffer()[(x, 1)].fg);
+    let theme = |scope| h.stoat.theme.get(scope).fg;
+
+    assert_eq!(
+        [fg(6), fg(24)],
+        [theme("syntax.keyword"), theme("syntax.string")],
+    );
+}

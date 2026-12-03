@@ -11,15 +11,16 @@ use crate::{
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     cell_text,
     diagnostics::{DiagnosticSet, PublishedSpan},
+    display_map::syntax_theme::SyntaxStyles,
     editor_state::{EditorId, EditorState},
-    lsp::pending::Pending,
+    lsp::{pending::Pending, semantic_tokens},
     pane::{PaneId, View},
     view_lifecycle,
     workspace::Workspace,
 };
 use lsp_types::{Diagnostic as LspDiagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Rect;
-use slotmap::new_key_type;
+use slotmap::{new_key_type, SlotMap};
 use std::{
     path::{Path, PathBuf},
     slice,
@@ -40,7 +41,10 @@ use stoat_kit::{
     shape::{self, Column},
     source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
     span::Span,
-    syntax::parser,
+    syntax::{
+        highlight::{self, TokenClass},
+        parser,
+    },
     value::Kind,
 };
 use stoat_scheduler::{Executor, Task};
@@ -213,6 +217,9 @@ pub struct TableState {
     wanted: Option<(u64, u64)>,
     /// The timer a change waits out before its run starts.
     debounce: Pending<()>,
+    /// The query buffer version whose classes the query's editor colors its
+    /// text by.
+    colored: Option<u64>,
     pending: Option<PendingRun>,
 }
 
@@ -248,6 +255,7 @@ impl TableState {
             ran: None,
             wanted: None,
             debounce: Pending::default(),
+            colored: None,
             pending: None,
         }
     }
@@ -311,6 +319,47 @@ impl TableState {
             fit_axis(self.cursor.0, self.scroll.0, rows, self.viewport.0),
             fit_axis(self.cursor.1, self.scroll.1, columns, self.viewport.1),
         );
+    }
+
+    /// Colors the `query` buffer's text by Kit's classes once its version moved
+    /// since the last coloring, answering whether it colored.
+    ///
+    /// The query buffer has no language, so the parse pipeline leaves its token
+    /// channel to the table. Coloring runs ahead of the debounce, so the colors
+    /// keep up with typing while a run waits.
+    fn color_query(
+        &mut self,
+        query: Option<&SharedBuffer>,
+        editors: &mut SlotMap<EditorId, EditorState>,
+        styles: &SyntaxStyles,
+    ) -> bool {
+        let Some(query) = query else {
+            return false;
+        };
+        let (version, tokens) = {
+            let query = query.read().expect("buffer poisoned");
+            if self.colored == Some(query.version()) {
+                return false;
+            }
+            let text = query.rope().to_string();
+            let items: Vec<_> = highlight::classify(&text)
+                .into_iter()
+                .map(|(span, class)| (span.range(), Some(scope_of(class)), None))
+                .collect();
+            let (tokens, _, _) = semantic_tokens::anchor_tokens(&items, &query.snapshot, styles);
+            (query.version(), tokens)
+        };
+        let Some(editor) = editors.get_mut(self.query_editor) else {
+            return false;
+        };
+
+        editor.display_map.set_semantic_token_highlights(
+            self.query_buffer,
+            tokens,
+            Arc::clone(&styles.interner),
+        );
+        self.colored = Some(version);
+        true
     }
 
     /// Starts a run of the `query` buffer's text over the source `buffer` once
@@ -643,19 +692,21 @@ impl Catalog for OneDoc {
     }
 }
 
-/// Starts a run for each table of the active workspace whose buffer changed
-/// since its last run, and takes in what the runs have sent.
+/// Colors each query of the active workspace's tables that changed, starts a
+/// run for each table whose buffer or query changed since its last run, and
+/// takes in what the runs have sent.
 ///
 /// A table of the active tab whose buffer has left the registry closes back
 /// to the view it covered, and one elsewhere stays as it is. Answers whether a
-/// table closed, a run started, or a message came in, so a caller that drives
-/// the pumps to rest stops once nothing moves.
+/// table closed, a query was colored, a run started, or a message came in, so
+/// a caller that drives the pumps to rest stops once nothing moves.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let Stoat {
         workspaces,
         active_workspace,
         executor,
         redraw_notify,
+        syntax_styles,
         ..
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
@@ -682,6 +733,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             continue;
         };
         let query = ws.buffers.get(table.query_buffer);
+        moved |= table.color_query(query.as_ref(), &mut ws.editors, syntax_styles);
         moved |= table.refresh(&buffer, query.as_ref(), executor, redraw_notify);
         mark_query_clean(query.as_ref());
         if table.drain(query.as_ref()) {
@@ -711,6 +763,27 @@ fn mark_query_clean(query: Option<&SharedBuffer>) {
     };
     if closed_edit {
         query.write().expect("buffer poisoned").mark_clean();
+    }
+}
+
+/// The syntax theme key a query token of `class` draws in.
+///
+/// The keys are the ones a tree-sitter capture resolves through, so a query
+/// colors under every theme as a file in another language does.
+fn scope_of(class: TokenClass) -> &'static str {
+    match class {
+        TokenClass::Keyword => "keyword",
+        TokenClass::Function => "function",
+        TokenClass::Option => "attribute",
+        TokenClass::Meta => "variable.special",
+        TokenClass::Field => "property",
+        TokenClass::String => "string",
+        TokenClass::Number => "number",
+        TokenClass::Constant => "constant.builtin",
+        TokenClass::Comment => "comment",
+        TokenClass::Operator => "operator",
+        TokenClass::Bracket => "punctuation.bracket",
+        TokenClass::Delimiter => "punctuation.delimiter",
     }
 }
 
@@ -1033,11 +1106,12 @@ pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, publish, read_doc, span_in, status, Job, PendingRun, Sink, SourceFormat,
-        TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
+        column_widths, publish, read_doc, scope_of, span_in, status, Job, PendingRun, Sink,
+        SourceFormat, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
+        display_map::syntax_theme,
         editor_state::EditorId,
     };
     use futures::FutureExt;
@@ -1057,6 +1131,7 @@ mod tests {
         shape,
         source::{DocRelation, Relation, Row},
         span::Span,
+        syntax::highlight::TokenClass,
     };
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
@@ -1461,5 +1536,30 @@ mod tests {
             .collect();
 
         assert_eq!(severities, [Some(DiagnosticSeverity::WARNING)]);
+    }
+
+    /// Every class draws through a key the syntax theme knows, so no token of a
+    /// query goes uncolored for a misspelled key.
+    #[test]
+    fn every_query_class_has_a_theme_key() {
+        let unknown: Vec<TokenClass> = [
+            TokenClass::Keyword,
+            TokenClass::Function,
+            TokenClass::Option,
+            TokenClass::Meta,
+            TokenClass::Field,
+            TokenClass::String,
+            TokenClass::Number,
+            TokenClass::Constant,
+            TokenClass::Comment,
+            TokenClass::Operator,
+            TokenClass::Bracket,
+            TokenClass::Delimiter,
+        ]
+        .into_iter()
+        .filter(|class| syntax_theme::highlight_id_for_key(scope_of(*class)).is_none())
+        .collect();
+
+        assert_eq!(unknown, Vec::<TokenClass>::new());
     }
 }

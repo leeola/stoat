@@ -9,7 +9,7 @@ use crate::{
 };
 
 mod expr;
-mod step;
+pub(crate) mod step;
 
 /// What the parser read from a text, and what it could not read.
 ///
@@ -29,12 +29,19 @@ pub struct Parse<T> {
 /// becomes an `Error` step, and the steps after it still read, so each chip of
 /// a half-typed query keeps its own text.
 pub fn parse(text: &str) -> Parse<Query> {
+    parse_tokens(text).0
+}
+
+/// Parses a query text as [`parse`] does, and answers the tokens the parse
+/// read with it, so a caller that reads both lexes the text once.
+pub(crate) fn parse_tokens(text: &str) -> (Parse<Query>, Vec<Token>) {
     let mut parser = Parser::new(text);
     let node = parser.query();
-    Parse {
+    let parse = Parse {
         node,
         diagnostics: parser.diagnostics,
-    }
+    };
+    (parse, parser.tokens)
 }
 
 /// Parses a text that holds one expression.

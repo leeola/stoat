@@ -493,7 +493,7 @@ impl Parser<'_> {
 }
 
 /// Whether `word` starts a step.
-pub(super) fn spells_step(word: &str) -> bool {
+pub(crate) fn spells_step(word: &str) -> bool {
     STEP_WORDS.contains(&word)
 }
 
