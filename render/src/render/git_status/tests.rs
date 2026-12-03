@@ -1,18 +1,18 @@
 use super::{
-    divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at, note_text,
-    render_git_status, row_tag, GitStatusLayout, Painter,
+    divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at,
+    render_git_status, row_lines, row_tag, row_tail, GitStatusLayout, Painter, RowTail,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     commits::PreviewDials,
-    test_fixture,
+    test_fixture, TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use stoat_state::{
     app::DEFAULT_KEYMAP,
     display_map::WRAP_MARK,
@@ -21,10 +21,10 @@ use stoat_state::{
         RowKind, Section, SectionKind,
     },
     test_fixture::commit_preview::two_files,
-    theme::{scope, Theme},
+    theme::{scope, Theme, TypeRole},
     theme_colors::dim_rgb,
 };
-use stoat_widgets::ApcScene;
+use stoat_widgets::{text_run, ApcScene};
 use stoatty_protocol::command::{decode_stream, Command, Edge};
 
 /// A model with one section of `rows` files and no banner.
@@ -431,8 +431,8 @@ fn the_header_names_each_divergence_as_the_board_does() {
 }
 
 #[test]
-fn each_note_reads_as_the_board_draws_it() {
-    let noted = |kind, note, added, deleted| FileRow {
+fn each_row_tail_reads_as_the_board_draws_it() {
+    let row = |kind, note, added, deleted| FileRow {
         path: PathBuf::from("/repo/a.rs"),
         kind,
         note,
@@ -440,32 +440,189 @@ fn each_note_reads_as_the_board_draws_it() {
         also_in: None,
         from_pause: false,
     };
-    let notes = [
-        noted(RowKind::Unmerged, Note::Open { open: 2, total: 4 }, 0, 0),
-        noted(RowKind::Modified, Note::Resolved, 3, 1),
-        noted(RowKind::Modified, Note::TookOurs, 0, 0),
-        noted(RowKind::Modified, Note::TookTheirs, 0, 0),
-        noted(RowKind::Modified, Note::None, 5, 6),
-        noted(RowKind::Added, Note::None, 6, 0),
-        noted(RowKind::Deleted, Note::None, 0, 3),
-        noted(RowKind::Renamed, Note::None, 0, 0),
-        noted(RowKind::Untracked, Note::None, 9, 0),
+    let tails = [
+        row(RowKind::Unmerged, Note::Open { open: 2, total: 4 }, 0, 0),
+        row(RowKind::Modified, Note::Resolved, 3, 1),
+        row(RowKind::Modified, Note::TookOurs, 0, 0),
+        row(RowKind::Modified, Note::TookTheirs, 0, 0),
+        row(RowKind::Modified, Note::None, 5, 6),
+        row(RowKind::Added, Note::None, 6, 0),
+        row(RowKind::Deleted, Note::None, 0, 3),
+        row(RowKind::Renamed, Note::None, 0, 0),
+        row(RowKind::Untracked, Note::None, 42, 0),
+        row(RowKind::Untracked, Note::None, 1, 0),
+        row(RowKind::Untracked, Note::None, 0, 0),
     ]
-    .map(|file| note_text(&file));
-    let text = |text: &str, scope| Some((text.to_string(), scope));
+    .map(|file| row_tail(&file));
+    let note = |text: &str, scope| RowTail::Note(text.to_string(), scope);
+    let counts = |plus: &str, minus: &str| RowTail::Counts(plus.to_string(), minus.to_string());
+    let lines = |text: &str| RowTail::Lines(text.to_string());
+
     assert_eq!(
-        notes,
+        tails,
         [
-            text("2 / 4 open", scope::VCS_STATUS_CONFLICTED),
-            text("resolved", scope::VCS_STATUS_STAGED),
-            text("took ours", scope::VCS_STATUS_STAGED),
-            text("took theirs", scope::VCS_STATUS_STAGED),
-            text("+5 \u{2212}6", scope::UI_TEXT_MUTED),
-            text("+6", scope::UI_TEXT_MUTED),
-            text("\u{2212}3", scope::UI_TEXT_MUTED),
-            None,
-            None,
+            note("2 / 4 open", scope::VCS_STATUS_CONFLICTED),
+            note("resolved", scope::VCS_STATUS_STAGED),
+            note("took ours", scope::VCS_STATUS_STAGED),
+            note("took theirs", scope::VCS_STATUS_STAGED),
+            counts("+5", "\u{2212}6"),
+            counts("+6", ""),
+            counts("", "\u{2212}3"),
+            counts("", ""),
+            lines("42 lines"),
+            lines("1 line"),
+            lines("0 lines"),
         ],
+    );
+}
+
+/// A row sets its added and deleted lines in two right-aligned columns, a side
+/// with no line leaving its column blank, and an untracked row ends in its line
+/// count.
+#[test]
+fn a_row_sets_its_counts_in_two_right_columns() {
+    let mut status = model(3);
+    status.sections[0].kind = SectionKind::Unstaged;
+    for (row, (added, deleted)) in status.sections[0]
+        .rows
+        .iter_mut()
+        .zip([(5, 6), (14, 2), (2, 0)])
+    {
+        row.lines = LineCount { added, deleted };
+    }
+    let untracked = FileRow {
+        kind: RowKind::Untracked,
+        lines: LineCount {
+            added: 42,
+            deleted: 0,
+        },
+        ..status.sections[0].rows[0].clone()
+    };
+    status.sections.push(Section {
+        kind: SectionKind::Untracked,
+        rows: vec![untracked],
+    });
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, 160, 50));
+    let tail = |y| {
+        (list.right() - 10..list.right())
+            .map(|x| buf[(x, y)].symbol())
+            .collect::<String>()
+    };
+
+    assert_eq!(
+        [
+            tail(list.y + 1),
+            tail(list.y + 2),
+            tail(list.y + 3),
+            tail(list.y + 5),
+        ],
+        [
+            "   +5   \u{2212}6",
+            "  +14   \u{2212}2",
+            "   +2     ",
+            "  42 lines",
+        ],
+    );
+}
+
+/// A row's counts draw in the added and the deleted colors, the minus column
+/// ending 8 px short of the row's right edge and the plus column 8 px before
+/// the minus column's four chars. A side that changes no line draws no run.
+#[test]
+fn the_counts_draw_in_the_added_and_deleted_colors() {
+    let mut status = model(2);
+    status.sections[0].kind = SectionKind::Unstaged;
+    status.sections[0].rows[0].lines = LineCount {
+        added: 5,
+        deleted: 6,
+    };
+    status.sections[0].rows[1].lines = LineCount {
+        added: 6,
+        deleted: 0,
+    };
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let theme = ermine_night();
+    let area = Rect::new(0, 0, 160, 50);
+    let mut scene = ApcScene::new();
+    render_git_status(
+        &mut panel,
+        &theme,
+        area,
+        PreviewDials::shipped(),
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+
+    let list = git_status_layout(area, panel.model.as_ref())
+        .expect("the box fits")
+        .list;
+    let scale = theme.type_scale(TypeRole::Caption);
+    let advance = |chars| text_run::advance_sixteenths(chars, scale) as i16;
+    let right = list.right() as i16 * 16;
+    let commands = decode_stream(scene.buffer());
+    let empty = commands
+        .iter()
+        .filter(|command| matches!(command, Command::TextRun(run) if run.text.is_empty()))
+        .count();
+    let runs: Vec<(String, [u8; 3], i16)> = commands
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) if run.text == "+5" || run.text == "\u{2212}6" => {
+                let end = run.col + advance(run.text.chars().count());
+                Some((run.text, run.color, end))
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (empty, runs),
+        (
+            0,
+            vec![
+                (
+                    "+5".to_string(),
+                    [0x8f, 0xd1, 0x8a],
+                    right - 14 - advance(4) - 14
+                ),
+                ("\u{2212}6".to_string(), [0xf2, 0x77, 0x7f], right - 14),
+            ],
+        ),
+    );
+}
+
+/// A row keeps its tail's columns clear of its path, so a path one char
+/// longer than the room they leave breaks onto a second line, beside counts
+/// and beside a line count alike.
+///
+/// The 42 column list leaves a path 42 - 6 - 10 = 26 cells.
+#[test]
+fn a_row_keeps_its_tail_clear_of_its_path() {
+    let lines = |kind, chars| {
+        let file = FileRow {
+            path: PathBuf::from("/repo").join("a".repeat(chars)),
+            kind,
+            note: Note::None,
+            lines: LineCount {
+                added: 42,
+                deleted: 0,
+            },
+            also_in: None,
+            from_pause: false,
+        };
+        row_lines(&file, Path::new("/repo"), 42)
+    };
+
+    assert_eq!(
+        [
+            lines(RowKind::Modified, 26),
+            lines(RowKind::Modified, 27),
+            lines(RowKind::Untracked, 26),
+            lines(RowKind::Untracked, 27),
+        ],
+        [1, 2, 1, 2],
     );
 }
 

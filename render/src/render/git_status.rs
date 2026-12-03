@@ -35,8 +35,8 @@ use std::path::Path;
 use stoat_state::{
     file_tag,
     git_status::{
-        BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
-        RowKind, Section, SectionKind,
+        BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner, RowKind,
+        Section, SectionKind,
     },
     picker::DEFAULT_LIST_SHARE,
     theme::{scope, Theme, TypeRole},
@@ -78,6 +78,21 @@ const BANNER_ROWS: u16 = 3;
 
 /// The board's 8 px padding and gaps, in sixteenths.
 const PAD: u16 = 8;
+
+/// The 8 px between a row's minus column and its right edge, in sixteenths
+/// of the 9 px cell.
+const COUNT_PAD: u16 = 14;
+
+/// The 8 px between a row's plus and minus columns, in sixteenths of the 9 px
+/// cell.
+const COUNT_GAP: u16 = 14;
+
+/// The chars each count column holds, the board's `width: 4ch`.
+const COUNT_CHARS: u16 = 4;
+
+/// The cells a row's two count columns and the gap before each keep clear of
+/// its path.
+const COUNT_CELLS: u16 = 2 + 2 * COUNT_CHARS;
 
 /// A section head's 8 px padding and gaps, in sixteenths of the 9 px cell.
 const HEAD_PAD: u16 = 14;
@@ -499,7 +514,7 @@ fn list_rows(model: Option<&GitStatusModel>, width: u16) -> u16 {
 /// the char each line starts at in a list `width` cells wide, answering the
 /// chars of its directory through its last `/`.
 ///
-/// The first line holds the room the row's note leaves, and a later line
+/// The first line holds the room the row's tail leaves, and a later line
 /// [`picker::WRAP_INDENT`] chars fewer, as [`picker::label_lines`] breaks a
 /// path.
 fn row_path(
@@ -509,8 +524,8 @@ fn row_path(
     label: &mut String,
     starts: &mut Vec<usize>,
 ) -> usize {
-    let note_cells = note_text(file).map_or(0, |(text, _)| char_count(&text) + 1);
-    let room = usize::from(width.saturating_sub(TEXT_CELL + note_cells));
+    let tail = tail_cells(&row_tail(file));
+    let room = usize::from(width.saturating_sub(TEXT_CELL + tail));
     let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
     label.clear();
     label.push_str(&rel.to_string_lossy());
@@ -830,8 +845,26 @@ impl Painter<'_> {
             restyle_suffix(self.buf, at, rect.bottom(), label, starts, (from, style));
         }
 
-        if let Some((text, note_scope)) = note_text(file) {
-            self.caption_right(first, &text, self.theme.get(note_scope));
+        match row_tail(file) {
+            RowTail::Note(text, note_scope) => {
+                self.caption_right(first, &text, self.theme.get(note_scope));
+            },
+            RowTail::Lines(text) => {
+                let [_, minus] = self.count_columns(first);
+                let muted = self.theme.get(scope::UI_TEXT_MUTED);
+                self.text_ending(first, minus, &text, muted);
+            },
+            RowTail::Counts(plus, minus) => {
+                let counts = [(plus, scope::DIFF_ADDED), (minus, scope::DIFF_DELETED)];
+                for ((text, count_scope), column) in
+                    counts.into_iter().zip(self.count_columns(first))
+                {
+                    if !text.is_empty() {
+                        let style = self.theme.get(count_scope);
+                        self.text_ending(first, column, &text, style);
+                    }
+                }
+            },
         }
     }
 
@@ -901,6 +934,42 @@ impl Painter<'_> {
             return;
         }
         let x = row.right().saturating_sub(char_count(text)).max(row.x);
+        write_str(self.buf, x, row.y, text, style);
+    }
+
+    /// Where a row's plus and its minus count column end, each as sixteenths
+    /// from the row's left and as a cell.
+    ///
+    /// The minus column ends [`COUNT_PAD`] short of the row's right edge, and
+    /// the plus column [`COUNT_GAP`] before the minus column's
+    /// [`COUNT_CHARS`]. In cells the minus column ends at the row's last cell
+    /// and the plus column a gap cell before it.
+    fn count_columns(&self, row: Rect) -> [(u16, u16); 2] {
+        let column = text_run::advance_sixteenths(usize::from(COUNT_CHARS), self.caption);
+        let minus = (row.width * 16).saturating_sub(COUNT_PAD);
+        let plus = minus.saturating_sub(column + COUNT_GAP);
+        [
+            (plus, row.width.saturating_sub(COUNT_CHARS + 1)),
+            (minus, row.width),
+        ]
+    }
+
+    /// Write `text` at the Caption scale so it ends `end` sixteenths into
+    /// `row`, or as cell text ending before cell `cell_end` of the row.
+    fn text_ending(&mut self, row: Rect, (end, cell_end): (u16, u16), text: &str, style: Style) {
+        if self.live {
+            let width = text_run::advance_sixteenths(text.chars().count(), self.caption);
+            self.run(
+                row,
+                end.saturating_sub(width),
+                self.caption,
+                text,
+                style,
+                None,
+            );
+            return;
+        }
+        let x = row.x + cell_end.saturating_sub(char_count(text));
         write_str(self.buf, x, row.y, text, style);
     }
 
@@ -1070,32 +1139,65 @@ fn divergence_text(divergence: &Divergence) -> String {
     }
 }
 
-/// The text at the right end of `file`'s row and the scope it paints in, or
-/// `None` for no text.
+/// What ends a file row at its right.
+#[derive(Debug, PartialEq, Eq)]
+enum RowTail {
+    /// A note's text and the scope it paints in, which take the place of the
+    /// counts.
+    Note(String, &'static str),
+    /// An untracked file's line count, which takes the place of the counts,
+    /// since every line of the file counts as added.
+    Lines(String),
+    /// The lines the row's side adds and deletes, each empty where the side
+    /// changes none, so its column stands blank.
+    Counts(String, String),
+}
+
+/// What ends `file`'s row.
 ///
-/// A row with no note reads its line counts, leaving out a side that changes
-/// no line, so an addition alone reads `+6`. An untracked row reads none, and
-/// neither does a row that changes no line, as a pure move or a mode change
-/// does.
-fn note_text(file: &FileRow) -> Option<(String, &'static str)> {
+/// A note ends the row whenever the row has one. An untracked row counts its
+/// file's lines, and any other row counts the lines its side adds and
+/// deletes.
+fn row_tail(file: &FileRow) -> RowTail {
+    fn count(sign: char, lines: u32) -> String {
+        match lines {
+            0 => String::new(),
+            lines => format!("{sign}{lines}"),
+        }
+    }
+
+    let note = |text: &str, note_scope| RowTail::Note(text.to_string(), note_scope);
     match file.note {
-        Note::Open { open, total } => Some((
+        Note::Open { open, total } => RowTail::Note(
             format!("{open} / {total} open"),
             scope::VCS_STATUS_CONFLICTED,
-        )),
-        Note::Resolved => Some(("resolved".to_string(), scope::VCS_STATUS_STAGED)),
-        Note::TookOurs => Some(("took ours".to_string(), scope::VCS_STATUS_STAGED)),
-        Note::TookTheirs => Some(("took theirs".to_string(), scope::VCS_STATUS_STAGED)),
-        Note::None if file.kind == RowKind::Untracked || file.lines == LineCount::default() => None,
-        Note::None => {
-            let LineCount { added, deleted } = file.lines;
-            let text = [('+', added), ('\u{2212}', deleted)]
-                .into_iter()
-                .filter(|(_, count)| *count > 0)
-                .map(|(sign, count)| format!("{sign}{count}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            Some((text, scope::UI_TEXT_MUTED))
+        ),
+        Note::Resolved => note("resolved", scope::VCS_STATUS_STAGED),
+        Note::TookOurs => note("took ours", scope::VCS_STATUS_STAGED),
+        Note::TookTheirs => note("took theirs", scope::VCS_STATUS_STAGED),
+        Note::None if file.kind == RowKind::Untracked => RowTail::Lines(match file.lines.added {
+            1 => "1 line".to_string(),
+            lines => format!("{lines} lines"),
+        }),
+        Note::None => RowTail::Counts(
+            count('+', file.lines.added),
+            count('\u{2212}', file.lines.deleted),
+        ),
+    }
+}
+
+/// The cells `tail` keeps clear at the right end of a row, with the gap
+/// before it.
+///
+/// Counts keep two columns of [`COUNT_CHARS`] each, a longer count widening
+/// its own, and a line count keeps at least as much. The paths of rows that
+/// end in counts therefore break at the same column.
+fn tail_cells(tail: &RowTail) -> u16 {
+    match tail {
+        RowTail::Note(text, _) => char_count(text) + 1,
+        RowTail::Lines(text) => COUNT_CELLS.max(char_count(text) + 1),
+        RowTail::Counts(plus, minus) => {
+            2 + COUNT_CHARS.max(char_count(plus)) + COUNT_CHARS.max(char_count(minus))
         },
     }
 }
