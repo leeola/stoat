@@ -1697,6 +1697,7 @@ on key {
         PageUp -> TablePageUp();
         Home -> TableFirstColumn();
         End -> TableLastColumn();
+        r -> TableRun() "run again";
     }
     view == table && table_focus == query && mode == normal {
         Escape -> TableFocusGrid() "grid";

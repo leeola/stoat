@@ -719,6 +719,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableEditQuery => table::edit_query(stoat),
         ActionKind::TableFocusQuery => table::focus_query(stoat),
         ActionKind::TableFocusGrid => table::focus_grid(stoat),
+        ActionKind::TableRun => table::run_again(stoat),
         ActionKind::BlameCard => blame::open_card(stoat, true),
         ActionKind::BlameCardClose => blame::close_card(stoat),
         ActionKind::BlameCopySha => blame::copy_sha(stoat),

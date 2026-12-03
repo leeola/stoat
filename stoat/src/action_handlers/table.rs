@@ -121,6 +121,12 @@ pub(super) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
+/// Run the focused table's query again on the next pump, reading again the
+/// other files and buffers its sources read.
+pub(super) fn run_again(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, TableState::run_again)
+}
+
 /// Run `act` on the focused table and redraw, or do nothing with no table
 /// focused.
 fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {

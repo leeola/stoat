@@ -1,11 +1,17 @@
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Position;
-use std::{ops::Range, path::Path, time::Duration};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use stoat::{
     action_handlers::{self, pane},
     app::UpdateEffect,
     buffer_lifecycle,
     editor_state::EditorId,
+    file_finder::FinderPathCache,
     keymap::{KeymapState, StateValue},
     keymap_state::StoatKeymapState,
     pane::{PaneTree, View},
@@ -855,4 +861,254 @@ fn text_at_the_edges_of_a_mark_stays_outside_it() {
         .collect();
 
     assert_eq!(marked, [(8, 19)]);
+}
+
+/// The reps `SALES_CSV` credits its sales to, by `id`, each with a team.
+const REPS_CSV: &str = "id,name,team\n\
+                        ada,Ada,north\n\
+                        rue,Rue,west\n\
+                        mo,Mo,south\n\
+                        sol,Sol,west\n\
+                        lin,Lin,north\n\
+                        kai,Kai,south\n";
+
+/// The team of each sale of [`SALES_CSV`] by [`REPS_CSV`].
+const TEAMS: [&str; 10] = [
+    "north", "west", "south", "north", "west", "west", "north", "north", "west", "south",
+];
+
+/// [`TEAMS`] once ada's team reads `polar`.
+const ADA_POLAR: [&str; 10] = [
+    "polar", "west", "south", "polar", "west", "west", "polar", "north", "west", "south",
+];
+
+/// The text of each row's field `name` in the focused table's result.
+fn texts(h: &TestHarness, name: &str) -> Vec<String> {
+    focused_table(h)
+        .result
+        .rows
+        .iter()
+        .filter_map(|row| row.value.field(name))
+        .map(|value| value.to_string())
+        .collect()
+}
+
+/// Writes `query` whole as the focused table's query, rather than typing it,
+/// and waits out its run.
+///
+/// The pump that sees the edit arms the debounce, so it runs before the clock
+/// moves past it.
+fn sales_query(h: &mut TestHarness, query: &str) {
+    edit_query(h, 0..0, query);
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+}
+
+/// A [`sales_table`] rooted at its files' directory, so a bare name can find
+/// a workspace file there.
+fn rooted_sales_table() -> TestHarness {
+    let mut h = sales_table(24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h
+}
+
+#[test]
+fn a_file_source_joins_a_file_that_is_not_open() {
+    let mut h = sales_table(24);
+    h.write_file("reps.csv", REPS_CSV);
+    sales_query(
+        &mut h,
+        "join r = \"reps.csv\" (rep == r.id)\nselect {order_id, team = r.team}",
+    );
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// An open buffer answers its file's stem before the file on disk does, so a
+/// query reads the buffer's unsaved edits. An open file a table cannot read
+/// answers nothing.
+#[test]
+fn a_bare_name_prefers_an_open_buffer() {
+    let mut h = TestHarness::with_size(80, 24);
+    open(&mut h, "reps.txt", "notes\n");
+    open(&mut h, "reps.csv", REPS_CSV);
+    h.edit_focused(21..26, "polar");
+    open(&mut h, "sales.csv", SALES_CSV);
+    h.type_keys("space T");
+    h.settle();
+    sales_query(
+        &mut h,
+        "join reps (rep == reps.id)\nselect {order_id, team = reps.team}",
+    );
+
+    assert_eq!(texts(&h, "team"), ADA_POLAR);
+}
+
+/// With no open buffer of the stem, a workspace file of it answers, and a file
+/// a table cannot read answers nothing.
+#[test]
+fn a_bare_name_falls_back_to_workspace_files() {
+    let mut h = rooted_sales_table();
+    h.write_file("reps.csv", REPS_CSV);
+    h.write_file("reps.txt", "notes\n");
+    sales_query(
+        &mut h,
+        "join reps (rep == reps.id)\nselect {order_id, team = reps.team}",
+    );
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// The file finder's listed files spare the walk when they are this
+/// workspace's, and a list of another root is passed over.
+#[test]
+fn a_bare_name_reads_the_finders_listed_files() {
+    let found = ["/test", "/elsewhere"].map(|root| {
+        let mut h = rooted_sales_table();
+        h.write_file("reps.csv", REPS_CSV);
+        h.write_file("reps.json", "[]");
+        let epoch = h.stoat.finder_path_epoch;
+        h.stoat.finder_path_cache = Some(FinderPathCache {
+            root: PathBuf::from(root),
+            paths: Arc::new(vec![PathBuf::from("/test/reps.csv")]),
+            epoch,
+            display: None,
+        });
+        sales_query(&mut h, "join reps (rep == reps.id)");
+        (
+            focused_table(&h).result.rows.len(),
+            query_marks(&h, focused_table(&h)).len(),
+        )
+    });
+
+    assert_eq!(found, [(10, 0), (10, 1)]);
+}
+
+#[test]
+fn two_files_of_one_stem_are_ambiguous() {
+    let mut h = rooted_sales_table();
+    h.write_file("reps.csv", REPS_CSV);
+    h.write_file("reps.json", "[]");
+    sales_query(&mut h, "join reps (rep == reps.id)");
+
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error(
+                "E-ambiguous-source",
+                "`reps` names more than one source: reps.csv, reps.json"
+            ),
+            5..9,
+        )],
+    );
+}
+
+/// A name no file has is unknown, and so is a dotted name, which would read
+/// an adapter's relation.
+#[test]
+fn an_unknown_name_is_refused() {
+    for name in ["nope", "reps.csv"] {
+        let mut h = rooted_sales_table();
+        h.write_file("reps.csv", REPS_CSV);
+        sales_query(&mut h, &format!("join {name} (==id)"));
+
+        assert_eq!(
+            query_marks(&h, focused_table(&h)),
+            [(
+                kit_error("E-unknown-source", &format!("no source is named `{name}`")),
+                5..5 + name.len(),
+            )],
+            "{name:?}",
+        );
+    }
+}
+
+/// `delimiter` and `header` reach the CSV reader, and a result that keeps no
+/// rows shows its source's columns, not the table's own.
+#[test]
+fn source_options_reach_the_csv_reader() {
+    let found = [
+        ("from \"semi.csv\" delimiter:\";\"", "name"),
+        ("from \"semi.csv\" delimiter:\";\" header:false", "column2"),
+    ]
+    .map(|(query, column)| {
+        let mut h = sales_table(24);
+        h.write_file("semi.csv", "id;name\n1;a\n2;b\n");
+        sales_query(&mut h, query);
+        texts(&h, column)
+    });
+    let mut h = sales_table(24);
+    h.write_file("semi.csv", "id;name\n1;a\n2;b\n");
+    sales_query(&mut h, "from \"semi.csv\" delimiter:\";\"\nfilter id > 9");
+
+    assert_eq!(found, [vec!["a", "b"], vec!["name", "a", "b"]],);
+    assert_eq!(names(&focused_table(&h).result), ["id", "name"]);
+}
+
+/// A CSV source takes only its reader's options, and a JSON source takes
+/// none.
+#[test]
+fn an_unknown_option_is_refused() {
+    for (query, message) in [
+        (
+            "from \"reps.csv\" wide:true",
+            "a csv source takes no option `wide`",
+        ),
+        (
+            "from \"reps.json\" header:false",
+            "a json source takes no option `header`",
+        ),
+        (
+            "from \"reps.csv\" delimiter:\";;\"",
+            "`delimiter` takes one character, such as `delimiter:\";\"`",
+        ),
+    ] {
+        let mut h = sales_table(24);
+        h.write_file("reps.csv", REPS_CSV);
+        h.write_file("reps.json", "[]");
+        sales_query(&mut h, query);
+
+        assert_eq!(
+            query_marks(&h, focused_table(&h)),
+            [(kit_error("E-option", message), 5..query.len())],
+            "{query:?}",
+        );
+    }
+}
+
+#[test]
+fn the_status_row_shows_what_a_bare_name_resolved_to() {
+    let mut h = rooted_sales_table();
+    h.write_file("reps.csv", REPS_CSV);
+    sales_query(&mut h, "join reps (rep == reps.id)");
+
+    assert_eq!(
+        table::status(focused_table(&h), false).facts,
+        "7 cols \u{b7} comma \u{b7} header row \u{b7} reps \u{2192} reps.csv",
+    );
+}
+
+/// A run keys on the table's own file and its query, so a change to another
+/// file the query reads waits for `r` to run the query again.
+#[test]
+fn r_runs_the_query_again_after_the_other_file_changed() {
+    let mut h = sales_table(24);
+    h.write_file("reps.csv", REPS_CSV);
+    sales_query(
+        &mut h,
+        "join r = \"reps.csv\" (rep == r.id)\nselect {order_id, team = r.team}",
+    );
+    h.write_file(
+        "reps.csv",
+        &REPS_CSV.replace("ada,Ada,north", "ada,Ada,polar"),
+    );
+    h.settle();
+    let waiting = texts(&h, "team");
+    h.type_keys("r");
+    h.settle();
+
+    assert_eq!(
+        [waiting, texts(&h, "team")],
+        [TEAMS.map(String::from), ADA_POLAR.map(String::from)],
+    );
 }

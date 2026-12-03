@@ -580,4 +580,5 @@ action_kinds! {
     TableEditQuery,
     TableFocusQuery,
     TableFocusGrid,
+    TableRun,
 }

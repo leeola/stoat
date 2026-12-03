@@ -9,10 +9,13 @@
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
+    buffer_registry::BufferRegistry,
     cell_text,
     diagnostics::{DiagnosticSet, PublishedSpan},
     display_map::syntax_theme::SyntaxStyles,
     editor_state::{EditorId, EditorState},
+    file_content,
+    host::FsHost,
     kit_syntax,
     lsp::pending::Pending,
     pane::{PaneId, View},
@@ -23,6 +26,10 @@ use lsp_types::{Diagnostic as LspDiagnostic, DiagnosticSeverity, NumberOrString}
 use ratatui::layout::Rect;
 use slotmap::{new_key_type, SlotMap};
 use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt::Display,
+    io,
     path::{Path, PathBuf},
     slice,
     sync::{
@@ -44,7 +51,7 @@ use stoat_kit::{
     source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::parser,
-    value::Kind,
+    value::{Kind, Value},
 };
 use stoat_scheduler::{Executor, Task};
 use stoat_text::{Bias, Point, Rope};
@@ -81,6 +88,10 @@ pub const QUERY_DIAGNOSTICS_PATH: &str = "kit-query";
 /// The language that finds a query's diagnostics, which each one gives as its
 /// source and the set keeps them under.
 const KIT_SOURCE: &str = "kit";
+
+/// A document a query's source read, by its file's path and the CSV delimiter
+/// and header flag it was read with, `None` for a JSON or NDJSON file.
+type DocKey = (PathBuf, Option<(u8, bool)>);
 
 new_key_type! {
     /// Identifies a table view's [`TableState`] in
@@ -233,6 +244,9 @@ pub struct TableState {
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
+    /// What each name or path the last planned run's sources wrote became, the
+    /// file it read relative to the workspace root, which the status row shows.
+    pub resolved: Vec<(String, String)>,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
     /// The source and query versions that [`Self::debounce`] waits to run.
@@ -275,6 +289,7 @@ impl TableState {
             viewport: (0, 0),
             doc: None,
             diagnostics: DiagnosticSet::default(),
+            resolved: Vec::new(),
             ran: None,
             wanted: None,
             debounce: Pending::default(),
@@ -321,6 +336,15 @@ impl TableState {
             return;
         }
         self.scroll.0 = fit_axis(self.cursor.0, self.scroll.0, count, rows);
+    }
+
+    /// Forgets the last run, so the next pump runs the query again at once.
+    ///
+    /// A run starts on its own only when the table's own file or the query
+    /// changes, so this is how a query sees the other files its sources read
+    /// change.
+    pub fn run_again(&mut self) {
+        self.ran = None;
     }
 
     /// The query's editor while the query holds the focus, when the pane's
@@ -398,9 +422,11 @@ impl TableState {
         &mut self,
         buffer: &SharedBuffer,
         query: Option<&SharedBuffer>,
-        executor: &Executor,
-        redraw: &Arc<Notify>,
+        context: &RunContext<'_>,
     ) -> bool {
+        let RunContext {
+            executor, redraw, ..
+        } = context;
         let source_version = buffer.read().expect("buffer poisoned").version();
         let query_version =
             query.map_or(0, |query| query.read().expect("buffer poisoned").version());
@@ -437,6 +463,7 @@ impl TableState {
             format: self.format,
             doc,
             query,
+            sources: context.sources(self.buffer),
         };
         self.pending = Some(PendingRun::start(executor, job, redraw));
         self.ran = Some(versions);
@@ -471,6 +498,7 @@ impl TableState {
     fn take_in(&mut self, message: TableMsg, query: Option<&SharedBuffer>) {
         match message {
             TableMsg::Loaded(doc) => self.doc = self.ran.map(|(source, _)| (source, doc)),
+            TableMsg::Resolved(resolved) => self.resolved = resolved,
             TableMsg::Refused(diagnostics) => {
                 self.publish_current(query, &diagnostics);
                 self.result.diagnostics = diagnostics;
@@ -595,6 +623,9 @@ enum TableMsg {
     /// The buffer's text read as a document, which a later run over the same
     /// version reuses.
     Loaded(Arc<Doc>),
+    /// What each name or path the query's sources wrote became, sent once the
+    /// query plans and ahead of its rows.
+    Resolved(Vec<(String, String)>),
     /// Why the text or the query cannot run.
     Refused(Vec<Diagnostic>),
     /// The columns of a run that keeps no rows, the document's header through
@@ -611,6 +642,7 @@ struct Job {
     format: SourceFormat,
     doc: Option<Arc<Doc>>,
     query: String,
+    sources: Sources,
 }
 
 impl Job {
@@ -647,13 +679,21 @@ impl Job {
             sink.send(TableMsg::Refused(parse.diagnostics));
             return;
         }
-        let plan = match plan::plan(&parse.node, &OneDoc(Arc::clone(&doc))) {
+        let catalog = TableCatalog {
+            implied: doc,
+            sources: self.sources,
+            docs: RefCell::default(),
+        };
+        let plan = match plan::plan(&parse.node, &catalog) {
             Ok(plan) => plan,
             Err(diagnostics) => {
                 sink.send(TableMsg::Refused(diagnostics));
                 return;
             },
         };
+        if !sink.send(TableMsg::Resolved(plan.resolved.clone())) {
+            return;
+        }
 
         // A grid draws its columns from its rows, so a run that keeps none
         // sends the columns its rows would have had.
@@ -662,11 +702,7 @@ impl Job {
             match &event {
                 Event::Rows(rows) => kept |= !rows.is_empty(),
                 Event::Done(_) if !kept => {
-                    let header: Vec<Arc<str>> = doc
-                        .columns()
-                        .iter()
-                        .map(|column| Arc::clone(&column.name))
-                        .collect();
+                    let header = plan.relation().columns();
                     let columns = shape::header_columns(&plan.fields(&header));
                     if !sink.send(TableMsg::Header(columns)) {
                         return;
@@ -677,6 +713,126 @@ impl Job {
             if !sink.send(TableMsg::Event(event)) {
                 return;
             }
+        }
+    }
+}
+
+/// What a run reads beyond its own table, taken on the run loop as the run
+/// starts, so the query's sources can read other files and open buffers.
+struct Sources {
+    /// The workspace's root, under which a bare name finds its file and
+    /// against which a file's name is shown.
+    root: PathBuf,
+    /// The directory a relative file path reads from, the table's own file's.
+    dir: PathBuf,
+    /// The path and the text of each open buffer of a data file.
+    buffers: Vec<(PathBuf, Rope)>,
+    /// The workspace's files as the file finder last listed them, which spares
+    /// a bare name the walk.
+    files: Option<Arc<Vec<PathBuf>>>,
+    fs: Arc<dyn FsHost>,
+}
+
+impl Sources {
+    /// The data file a bare `name` reads, the open buffer whose file's name up
+    /// to its first `.` is `name`, else the workspace file of that stem.
+    ///
+    /// Two files at one level are ambiguous, and the walk of the workspace
+    /// runs only when no open buffer answers and the finder listed nothing.
+    fn named(&self, name: &str) -> Result<PathBuf, SourceError> {
+        let stem = |path: &Path| {
+            path.file_name()
+                .and_then(|file| file.to_str())
+                .and_then(|file| file.split('.').next())
+                == Some(name)
+        };
+        let mut found: Vec<PathBuf> = self
+            .buffers
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| stem(path))
+            .cloned()
+            .collect();
+        if found.is_empty() {
+            let walked;
+            let files = match &self.files {
+                Some(files) => files.as_slice(),
+                None => {
+                    walked = self.fs.walk_workspace_files(&self.root);
+                    walked.as_slice()
+                },
+            };
+            found = files
+                .iter()
+                .filter(|path| source_format(path).is_some() && stem(path))
+                .cloned()
+                .collect();
+        }
+
+        match found.as_slice() {
+            [one] => Ok(one.clone()),
+            [] => Err(SourceError::Unknown),
+            _ => Err(SourceError::Ambiguous(
+                found.iter().map(|path| self.shown(path)).collect(),
+            )),
+        }
+    }
+
+    /// The text of the data file at `path`, an open buffer's when one holds
+    /// it, else the file's on disk, decompressed when it is gzip.
+    fn text(&self, path: &Path) -> io::Result<Arc<str>> {
+        if let Some((_, rope)) = self.buffers.iter().find(|(open, _)| open == path) {
+            return Ok(Arc::from(rope.to_string()));
+        }
+        file_content::read_text_via_host(&*self.fs, path).map(Arc::from)
+    }
+
+    /// `path` as a source shows it, relative to the workspace root.
+    fn shown(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    }
+}
+
+/// What a table needs from the rest of its workspace to start a run.
+pub(crate) struct RunContext<'a> {
+    executor: &'a Executor,
+    redraw: &'a Arc<Notify>,
+    buffers: &'a BufferRegistry,
+    root: &'a Path,
+    /// The file finder's listed paths, when they are this workspace's.
+    files: Option<&'a Arc<Vec<PathBuf>>>,
+    fs: &'a Arc<dyn FsHost>,
+}
+
+impl RunContext<'_> {
+    /// What a run of the table over `buffer` reads beyond its own file.
+    fn sources(&self, buffer: BufferId) -> Sources {
+        let dir = self
+            .buffers
+            .path_for(buffer)
+            .and_then(Path::parent)
+            .map_or_else(|| self.root.to_path_buf(), Path::to_path_buf);
+        let buffers = self
+            .buffers
+            .open_paths()
+            .into_iter()
+            .filter(|path| source_format(path).is_some())
+            .filter_map(|path| {
+                let shared = self.buffers.get(self.buffers.id_for_path(&path)?)?;
+                let rope = shared.read().expect("buffer poisoned").rope().clone();
+                Some((path, rope))
+            })
+            .collect();
+
+        Sources {
+            root: self.root.to_path_buf(),
+            dir,
+            buffers,
+            files: self.files.cloned(),
+            fs: Arc::clone(self.fs),
         }
     }
 }
@@ -705,21 +861,65 @@ impl Sink {
     }
 }
 
-/// The catalog of a table's query, where the source a query implies is the
-/// table's document and no name resolves.
-struct OneDoc(Arc<Doc>);
+/// The catalog of a table's query, whose implied source is the table's own
+/// document and whose names and paths read other data files.
+///
+/// A file an open buffer holds reads from the buffer's text, so a query
+/// follows unsaved edits as the table's own document does.
+struct TableCatalog {
+    implied: Arc<Doc>,
+    sources: Sources,
+    /// Each document a source read, by its path and its CSV options, kept for
+    /// the rest of the run so a file two sources read parses once.
+    docs: RefCell<HashMap<DocKey, Arc<Doc>>>,
+}
 
-impl Catalog for OneDoc {
+impl TableCatalog {
+    /// The document of the data file at `path`, read with `options`.
+    fn doc(&self, path: &Path, options: &[SourceOption]) -> Result<Arc<Doc>, SourceError> {
+        let name = self.sources.shown(path);
+        let format = source_format(path)
+            .ok_or_else(|| SourceError::Failed(format!("no table format for {name}")))?;
+        let csv = csv_options(format, options)?;
+        let key = (
+            path.to_path_buf(),
+            csv.map(|options| (options.delimiter, options.header)),
+        );
+        if let Some(doc) = self.docs.borrow().get(&key) {
+            return Ok(Arc::clone(doc));
+        }
+
+        let failed = |error: &dyn Display| SourceError::Failed(format!("{name}: {error}"));
+        let text = self.sources.text(path).map_err(|error| failed(&error))?;
+        let doc = match csv {
+            Some(options) => csv::parse(&name, text, options),
+            None => read_doc(&name, text, format),
+        }
+        .map_err(|error| failed(&error))?;
+        self.docs.borrow_mut().insert(key, Arc::clone(&doc));
+        Ok(doc)
+    }
+}
+
+impl Catalog for TableCatalog {
     fn implied(&self) -> Option<Arc<dyn Relation>> {
-        Some(Arc::new(DocRelation(Arc::clone(&self.0))))
+        Some(Arc::new(DocRelation(Arc::clone(&self.implied))))
     }
 
+    /// Reads a file by its path, relative to the table's own file, or by a
+    /// bare name, the stem of an open buffer's file or of a workspace file. A
+    /// dotted name reads no file.
     fn resolve(
         &self,
-        _: SourceName<'_>,
-        _: &[SourceOption],
+        source: SourceName<'_>,
+        options: &[SourceOption],
     ) -> Result<Arc<dyn Relation>, SourceError> {
-        Err(SourceError::Unknown)
+        let path = match source {
+            SourceName::File(path) => self.sources.dir.join(path),
+            SourceName::Name([name]) => self.sources.named(name)?,
+            SourceName::Name(_) => return Err(SourceError::Unknown),
+        };
+        Ok(Arc::new(DocRelation(self.doc(&path, options)?)))
     }
 }
 
@@ -738,6 +938,8 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         executor,
         redraw_notify,
         syntax_styles,
+        finder_path_cache,
+        fs_host,
         ..
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
@@ -759,13 +961,24 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         close_table_for_open(ws, executor, pane_id);
     }
 
+    let context = RunContext {
+        executor,
+        redraw: redraw_notify,
+        buffers: &ws.buffers,
+        root: &ws.git_root,
+        files: finder_path_cache
+            .as_ref()
+            .filter(|cache| cache.root == ws.git_root)
+            .map(|cache| &cache.paths),
+        fs: fs_host,
+    };
     for table in ws.tables.values_mut() {
         let Some(buffer) = ws.buffers.get(table.buffer) else {
             continue;
         };
         let query = ws.buffers.get(table.query_buffer);
         moved |= table.read_query(query.as_ref(), &mut ws.editors, syntax_styles);
-        moved |= table.refresh(&buffer, query.as_ref(), executor, redraw_notify);
+        moved |= table.refresh(&buffer, query.as_ref(), &context);
         mark_query_clean(query.as_ref());
         if table.drain(query.as_ref()) {
             moved = true;
@@ -989,13 +1202,18 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
             )
         });
 
+    let mut facts = table
+        .doc
+        .as_ref()
+        .map_or_else(String::new, |(_, doc)| facts(table.format, doc));
+    for (name, target) in &table.resolved {
+        facts.push_str(&format!(" \u{b7} {name} \u{2192} {target}"));
+    }
+
     TableStatus {
         name: table.name.clone(),
         kind: format!("raw {}{gzip}", table.format.label()),
-        facts: table
-            .doc
-            .as_ref()
-            .map_or_else(String::new, |(_, doc)| facts(table.format, doc)),
+        facts,
         place,
     }
 }
@@ -1144,6 +1362,56 @@ pub fn source_format(path: &Path) -> Option<SourceFormat> {
     }
 }
 
+/// The reader options `options` give a source of `format`, or `None` for a
+/// JSON or NDJSON source, which takes none.
+///
+/// A CSV or a TSV takes `delimiter`, one character, and `header`, a bool.
+fn csv_options(
+    format: SourceFormat,
+    options: &[SourceOption],
+) -> Result<Option<CsvOptions>, SourceError> {
+    let refused = |name: &str| {
+        SourceError::Option(format!(
+            "a {} source takes no option `{name}`",
+            format.label()
+        ))
+    };
+    let mut csv = match format {
+        SourceFormat::Csv => CsvOptions::default(),
+        SourceFormat::Tsv => CsvOptions {
+            delimiter: b'\t',
+            ..CsvOptions::default()
+        },
+        SourceFormat::Json | SourceFormat::Ndjson => {
+            return match options.first() {
+                Some(option) => Err(refused(&option.name)),
+                None => Ok(None),
+            };
+        },
+    };
+
+    for option in options {
+        match (option.name.as_str(), &option.value) {
+            ("delimiter", Value::Str(text)) if text.len() == 1 => {
+                csv.delimiter = text.as_bytes()[0]
+            },
+            ("delimiter", _) => {
+                return Err(SourceError::Option(
+                    "`delimiter` takes one character, such as `delimiter:\";\"`".to_string(),
+                ));
+            },
+            ("header", Value::Bool(header)) => csv.header = *header,
+            ("header", _) => {
+                return Err(SourceError::Option(
+                    "`header` takes `true` or `false`".to_string(),
+                ));
+            },
+            (name, _) => return Err(refused(name)),
+        }
+    }
+    Ok(Some(csv))
+}
+
 /// Reads `text` as a document of `format`, named `name`.
 pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<Doc>, DocError> {
     match format {
@@ -1198,19 +1466,20 @@ pub fn column_widths(
 mod tests {
     use super::{
         column_widths, count_text, header_marks, publish, read_doc, regions, span_in, status,
-        HeaderMarks, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState, TableStatus,
-        QUERY_DIAGNOSTICS_PATH,
+        HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableMsg, TableState,
+        TableStatus, QUERY_DIAGNOSTICS_PATH,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
         editor_state::EditorId,
+        host::FakeFs,
     };
     use futures::FutureExt;
     use lsp_types::DiagnosticSeverity;
     use ratatui::layout::Rect;
     use std::{
         iter,
-        path::Path,
+        path::{Path, PathBuf},
         sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -1246,6 +1515,13 @@ mod tests {
             format,
             doc: None,
             query: query.to_string(),
+            sources: Sources {
+                root: PathBuf::new(),
+                dir: PathBuf::new(),
+                buffers: Vec::new(),
+                files: None,
+                fs: Arc::new(FakeFs::new()),
+            },
         }
     }
 
@@ -1263,6 +1539,13 @@ mod tests {
         while let Ok(message) = rx.try_recv() {
             messages.push(match message {
                 TableMsg::Loaded(doc) => format!("loaded {}", doc.record_count()),
+                TableMsg::Resolved(resolved) => iter::once("resolved".to_string())
+                    .chain(
+                        resolved
+                            .iter()
+                            .map(|(name, target)| format!(" {name} -> {target}")),
+                    )
+                    .collect(),
                 TableMsg::Refused(diagnostics) => {
                     let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
                     format!("refused {}", codes.join(" "))
@@ -1437,12 +1720,12 @@ mod tests {
         assert_eq!(
             found,
             [
-                vec!["loaded 2", "rows 2", "done 2"],
+                vec!["loaded 2", "resolved", "rows 2", "done 2"],
                 vec!["refused E-source"],
                 vec!["loaded 2", "refused E-syntax E-syntax"],
                 vec!["loaded 2", "refused E-unknown-source"],
-                vec!["loaded 2", "error E-unsupported"],
-                vec!["rows 2", "done 2"],
+                vec!["loaded 2", "resolved", "error E-unsupported"],
+                vec!["resolved", "rows 2", "done 2"],
                 vec![],
             ],
         );
@@ -1596,10 +1879,10 @@ mod tests {
                 sent(job("[]", SourceFormat::Json, ""), false),
             ],
             [
-                vec!["loaded 0", "header order_id qty", "done 0"],
-                vec!["loaded 2", "header order_id qty", "done 0"],
-                vec!["loaded 2", "header qty n", "done 0"],
-                vec!["loaded 0", "header ", "done 0"],
+                vec!["loaded 0", "resolved", "header order_id qty", "done 0"],
+                vec!["loaded 2", "resolved", "header order_id qty", "done 0"],
+                vec!["loaded 2", "resolved", "header qty n", "done 0"],
+                vec!["loaded 0", "resolved", "header ", "done 0"],
             ],
         );
     }

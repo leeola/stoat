@@ -28,6 +28,12 @@ pub trait Relation: Send + Sync {
     /// The count of rows, when the relation knows it without a scan.
     fn count(&self) -> Option<u64>;
 
+    /// The names of the relation's columns, for a source with a header, which
+    /// a result that keeps no rows still shows.
+    fn columns(&self) -> Vec<Arc<str>> {
+        Vec::new()
+    }
+
     /// The rows, in the relation's order.
     fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send>;
 }
@@ -91,6 +97,14 @@ impl Relation for DocRelation {
 
     fn count(&self) -> Option<u64> {
         u64::try_from(self.0.record_count()).ok()
+    }
+
+    fn columns(&self) -> Vec<Arc<str>> {
+        self.0
+            .columns()
+            .iter()
+            .map(|column| Arc::clone(&column.name))
+            .collect()
     }
 
     fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send> {

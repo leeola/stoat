@@ -83,7 +83,7 @@ impl Plan {
 
     /// The relation the plan's rows come from, through any query nested as
     /// its source.
-    pub(crate) fn relation(&self) -> &Arc<dyn Relation> {
+    pub fn relation(&self) -> &Arc<dyn Relation> {
         match &self.source {
             PlanSource::Relation(relation) => relation,
             PlanSource::Plan(inner) => inner.relation(),

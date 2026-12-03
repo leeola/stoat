@@ -159,3 +159,15 @@ define_action!(
      normal mode.",
     ActionPriority::Rare
 );
+
+define_action!(
+    TableRunDef,
+    TableRun,
+    "TableRun",
+    ActionKind::TableRun,
+    "run the table's query again",
+    "Run the focused table view's query again at once, reading again the \
+     other files and buffers its sources read. A run starts on its own only \
+     when the table's own file or its query changes.",
+    ActionPriority::Rare
+);

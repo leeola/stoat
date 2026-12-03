@@ -156,7 +156,7 @@ use crate::{
         table::{
             TableDown, TableEditQuery, TableFirstColumn, TableFirstRow, TableFocusGrid,
             TableFocusQuery, TableLastColumn, TableLastRow, TableLeft, TablePageDown, TablePageUp,
-            TableRight, TableUp, TableView,
+            TableRight, TableRun, TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1106,6 +1106,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableEditQuery::DEF, |_| Ok(Box::new(TableEditQuery)));
     add(TableFocusQuery::DEF, |_| Ok(Box::new(TableFocusQuery)));
     add(TableFocusGrid::DEF, |_| Ok(Box::new(TableFocusGrid)));
+    add(TableRun::DEF, |_| Ok(Box::new(TableRun)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1838,6 +1839,7 @@ mod tests {
         "TableEditQuery",
         "TableFocusQuery",
         "TableFocusGrid",
+        "TableRun",
     ];
 
     #[test]
@@ -2588,7 +2590,8 @@ mod tests {
         // + 1 TableView.
         // + 10 table cursor movements.
         // + 3 table query focus.
-        assert_eq!(all().count(), 561);
+        // + 1 TableRun.
+        assert_eq!(all().count(), 562);
     }
 
     #[test]
