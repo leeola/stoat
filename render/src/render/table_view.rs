@@ -17,6 +17,7 @@ use std::{borrow::Cow, ops::Range, path::Path};
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     editor_state::{EditorId, EditorState},
+    editor_view,
     kit::{
         shape::{self, Column},
         value::{Kind, Value},
@@ -266,6 +267,12 @@ fn paint_query(
     let Some(editor) = ctx.editors.get_mut(state.query_editor) else {
         return;
     };
+    // The query's rows grow with its lines, so a scroll the editor took to follow
+    // its cursor while the query had fewer rows outlasts the growth, holding
+    // the first lines above the view over blank rows. The rows are sized to the
+    // lines, so the pull leaves no padding under the last one.
+    editor.viewport_rows = Some(u32::from(area.height));
+    editor_view::clamp_scroll_to_display(editor, 0);
     let text_style = theme.get(scope::UI_TEXT);
     let fallback = surface.map_or(text_style, |bg| text_style.bg(bg));
     // The frame resolves the gutter's colors once, against the editor surface,

@@ -1,4 +1,6 @@
+use crossterm::event::{Event, KeyCode};
 use ratatui::{
+    buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier},
 };
@@ -9,8 +11,9 @@ use stoat::{
     render::TypeScale,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
-    test_harness::{self, TestHarness},
+    test_harness::{self, keys, TestHarness},
     theme::{scope, Theme, TypeRole},
+    EventLoop,
 };
 use stoatty_protocol::{
     command::{
@@ -68,6 +71,19 @@ fn rows(h: &TestHarness, count: usize) -> Vec<String> {
         .lines()
         .take(count)
         .map(|line| line.replace('\u{2500}', " ").trim_end().to_string())
+        .collect()
+}
+
+/// The first `count` rows of `buf` as text, as [`rows`] reads a captured frame,
+/// for a frame read straight off one render.
+fn frame_rows(buf: &Buffer, count: u16) -> Vec<String> {
+    (0..count)
+        .map(|y| {
+            let line: String = (buf.area.left()..buf.area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            line.replace('\u{2500}', " ").trim_end().to_string()
+        })
         .collect()
 }
 
@@ -928,4 +944,19 @@ fn the_query_draws_keywords_and_strings_in_their_theme_colors() {
         [fg(6), fg(24)],
         [theme("syntax.keyword"), theme("syntax.string")],
     );
+}
+
+/// The frame after Enter grows a one-line query shows both lines, with neither
+/// held above the query's rows.
+#[test]
+fn a_query_that_grows_a_line_shows_both() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("take 2");
+    // The run loop paints once per key. The harness's capture paints twice,
+    // and its second paint would hide a first one drawn to the old height.
+    h.stoat.update(Event::Key(keys::key(KeyCode::Enter)));
+    let frame = h.render_composited();
+
+    assert_eq!(frame_rows(&frame, 3), ["", "   1  take 2", "   2"]);
 }
