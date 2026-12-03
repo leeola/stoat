@@ -354,7 +354,7 @@ pub(crate) fn render_pane(
         },
         View::Table(id) => {
             if let Some(state) = tables.get(*id) {
-                table_view::render_table(pane, state, frame, buf);
+                table_view::render_table(pane, state, frame, buf, scene);
             }
             dim_pane(pane.area, is_focused, frame, buf);
             return;

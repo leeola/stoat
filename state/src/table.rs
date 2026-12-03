@@ -34,6 +34,7 @@ use stoat_kit::{
     source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::parser,
+    value::Kind,
 };
 use stoat_scheduler::{Executor, Task};
 use stoat_text::Rope;
@@ -86,6 +87,9 @@ pub struct TableRegions {
     pub header: Rect,
     /// The rows of records under the header.
     pub body: Rect,
+    /// The cells of the row numbers at the left of the header and the body,
+    /// where the columns start after.
+    pub gutter: u16,
 }
 
 /// What a table's runs have sent, which the grid draws.
@@ -219,7 +223,13 @@ impl TableState {
                 self.clear_once();
                 self.result.rows.extend(rows);
                 self.result.columns = shape::columns(&self.result.rows);
-                self.result.widths = column_widths(&self.result.columns, &self.result.rows);
+                let tags: Vec<_> = self
+                    .result
+                    .columns
+                    .iter()
+                    .map(|column| type_tag(self, column))
+                    .collect();
+                self.result.widths = column_widths(&self.result.columns, &self.result.rows, &tags);
             },
             TableMsg::Event(Event::Done(summary)) => {
                 self.clear_once();
@@ -444,18 +454,21 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
     moved
 }
 
-/// Split a table view's pane `area` into its header and body.
+/// Split a table view's pane `area` into its header and body, for a result of
+/// `rows` rows.
 ///
 /// A row at the top and the bottom and a column at each side stay clear for
 /// the frame. The first row inside them is the header, and the rest is the
-/// body.
-pub fn regions(area: Rect) -> TableRegions {
+/// body. The gutter holds the widest row number, at least two digits, with a
+/// cell on each side of it.
+pub fn regions(area: Rect, rows: usize) -> TableRegions {
     let inner = Rect {
         x: area.x.saturating_add(1),
         y: area.y.saturating_add(1),
         width: area.width.saturating_sub(2),
         height: area.height.saturating_sub(2),
     };
+    let digits = rows.checked_ilog10().map_or(1, |log| log + 1).max(2);
     TableRegions {
         header: Rect {
             height: inner.height.min(1),
@@ -466,7 +479,25 @@ pub fn regions(area: Rect) -> TableRegions {
             height: inner.height.saturating_sub(1),
             ..inner
         },
+        gutter: u16::try_from(digits).unwrap_or(u16::MAX).saturating_add(2),
     }
+}
+
+/// The Type Tag of `column` in `table`'s header, the name of the kind of value
+/// it holds.
+///
+/// A column the document's reader inferred a kind for, such as a CSV column,
+/// takes that kind, which a stray cell does not move. Any other column takes
+/// the kind most of its cells hold, or [`None`] when no row holds a value at
+/// it.
+pub fn type_tag(table: &TableState, column: &Column) -> Option<&'static str> {
+    let inferred = table.doc.as_ref().and_then(|(_, doc)| {
+        doc.columns()
+            .iter()
+            .find(|read| *read.name == *column.name)
+            .map(|read| read.kind)
+    });
+    inferred.or_else(|| column.kinds.dominant()).map(Kind::name)
 }
 
 /// Take table `id` out of `ws`, the one place a table leaves the workspace.
@@ -530,12 +561,16 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
     }
 }
 
-/// The width of each column in cells, the wider of its name and its widest
+/// The width of each column in cells, the wider of its header and its widest
 /// cell text among the first 200 rows, kept from 3 to 40.
-pub fn column_widths(columns: &[Column], rows: &[Row]) -> Vec<u16> {
+///
+/// A column's header is its name, then a space and its tag in `tags` when it
+/// has one, so a header that fits its column shows its Type Tag.
+pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) -> Vec<u16> {
     columns
         .iter()
-        .map(|column| {
+        .zip(tags)
+        .map(|(column, tag)| {
             let widest = rows
                 .iter()
                 .take(WIDTH_SAMPLE)
@@ -543,8 +578,8 @@ pub fn column_widths(columns: &[Column], rows: &[Row]) -> Vec<u16> {
                 .map(|value| shape::cell_text(&value).chars().count())
                 .max()
                 .unwrap_or(0);
-            let chars = column.name.chars().count().max(widest);
-            u16::try_from(chars)
+            let header = column.name.chars().count() + tag.map_or(0, |tag| 1 + tag.chars().count());
+            u16::try_from(header.max(widest))
                 .unwrap_or(u16::MAX)
                 .clamp(MIN_WIDTH, MAX_WIDTH)
         })
@@ -811,15 +846,24 @@ mod tests {
         );
     }
 
+    /// A column is as wide as its header, its name with its tag after a space,
+    /// or its widest cell among the first 200 rows, kept from 3 to 40.
     #[test]
-    fn widths_fit_names_and_cells_from_3_to_40() {
+    fn widths_fit_headers_and_cells_from_3_to_40() {
         let long = "x".repeat(50);
         let late = format!("id,n,wide\n{}1,1,{long}\n", "1,1,a\n".repeat(200));
         let rows = csv_rows(&late);
         let columns = shape::columns(&rows);
+        let untagged = [None; 3];
 
-        assert_eq!(column_widths(&columns, &rows), [3, 3, 4]);
-        assert_eq!(column_widths(&columns, &rows[200..]), [3, 3, 40]);
+        assert_eq!(
+            [
+                column_widths(&columns, &rows, &untagged),
+                column_widths(&columns, &rows[200..], &untagged),
+                column_widths(&columns, &rows, &[Some("int"), None, None]),
+            ],
+            [[3, 3, 4], [3, 3, 40], [6, 3, 4]],
+        );
     }
 
     #[test]

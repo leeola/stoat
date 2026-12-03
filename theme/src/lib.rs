@@ -880,6 +880,57 @@ pub mod scope {
     /// [`UI_BLAME_SELECTED`] foreground, as a lookup broadens a scope to its
     /// parent.
     pub const UI_BLAME_SELECTED_DATE: &str = "ui.blame.selected.date";
+    /// The header row of a table view's grid, with the background for the row
+    /// and the foreground and modifiers for its column names.
+    ///
+    /// A theme that leaves it unset draws the names in the [`UI_TEXT`]
+    /// foreground, bold, on the pane's surface.
+    pub const UI_TABLE_HEADER: &str = "ui.table.header";
+    /// The Type Tag after a column's name in a table view's header, the kind of
+    /// value the column holds, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the tag in the [`UI_TABLE_HEADER`]
+    /// style, as a lookup broadens a scope to its parent, and in the
+    /// [`UI_TEXT`] foreground when that is unset too.
+    pub const UI_TABLE_HEADER_TYPE: &str = "ui.table.header.type";
+    /// The number of each row in a table view's gutter, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the numbers in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_ROW_NUMBER: &str = "ui.table.row.number";
+    /// A table view's cell that holds text, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_CELL_STRING: &str = "ui.table.cell.string";
+    /// A table view's cell that holds an integer, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_CELL_INT: &str = "ui.table.cell.int";
+    /// A table view's cell that holds a float or a decimal, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_CELL_NUMBER: &str = "ui.table.cell.number";
+    /// A table view's cell that holds a date, a time, or a timestamp, as its
+    /// foreground.
+    ///
+    /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_CELL_DATE: &str = "ui.table.cell.date";
+    /// A table view's cell that holds a null, which reads `null`, or no value
+    /// at its column's path, which reads as a dash, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_CELL_NULL: &str = "ui.table.cell.null";
+    /// A table view's cell whose value is of another kind than most of its
+    /// column's, such as a word in a column of numbers, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_CELL_MIXED: &str = "ui.table.cell.mixed";
     /// The chip in the Commit Preview's header that marks the preview read-only,
     /// with the foreground for its text and the background for its box.
     ///
@@ -2228,6 +2279,62 @@ mod tests {
                 None,
             ],
             "the selection and its date, and neither under default_dark",
+        );
+    }
+
+    /// The ermine theme colors the table grid as the Tables boards do. Its
+    /// header is bold on the hatch surface, its tags and row numbers are dim,
+    /// and each cell kind takes its own color. default_dark sets the header,
+    /// the tags, the numbers, the strings, and the nulls from its own roles and
+    /// leaves the other four kinds unset.
+    #[test]
+    fn the_ermine_theme_colors_the_table_grid() {
+        let [ermine, dark] = shipped_themes();
+        let fgs = |theme: &Theme| {
+            [
+                scope::UI_TABLE_HEADER_TYPE,
+                scope::UI_TABLE_ROW_NUMBER,
+                scope::UI_TABLE_CELL_STRING,
+                scope::UI_TABLE_CELL_INT,
+                scope::UI_TABLE_CELL_NUMBER,
+                scope::UI_TABLE_CELL_DATE,
+                scope::UI_TABLE_CELL_NULL,
+                scope::UI_TABLE_CELL_MIXED,
+            ]
+            .map(|name| theme.try_get(name).and_then(|style| style.fg))
+        };
+        let header = |theme: &Theme| {
+            theme
+                .try_get(scope::UI_TABLE_HEADER)
+                .map(|style: Style| (style.fg, style.bg, style.add_modifier))
+        };
+
+        assert_eq!(
+            (header(&ermine), fgs(&ermine), header(&dark), fgs(&dark)),
+            (
+                Some((Some(rgb(0xdfe2e8)), Some(rgb(0x1b1d22)), Modifier::BOLD)),
+                [
+                    Some(rgb(0x5b616d)),
+                    Some(rgb(0x5b616d)),
+                    Some(rgb(0xa3a9b5)),
+                    Some(rgb(0xf2a869)),
+                    Some(rgb(0xdfe2e8)),
+                    Some(rgb(0x8fd18a)),
+                    Some(rgb(0x838a98)),
+                    Some(rgb(0xe8bd6a)),
+                ],
+                Some((Some(rgb(0xfafafa)), Some(rgb(0x333842)), Modifier::BOLD)),
+                [
+                    Some(rgb(0xabb2bf)),
+                    Some(rgb(0xabb2bf)),
+                    Some(rgb(0x636d83)),
+                    None,
+                    None,
+                    None,
+                    Some(rgb(0xabb2bf)),
+                    None,
+                ],
+            ),
         );
     }
 

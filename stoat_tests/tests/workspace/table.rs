@@ -87,7 +87,7 @@ fn a_table_loads_every_record_of_its_buffer() {
         (
             10,
             vec!["order_id", "date", "region", "product", "qty", "revenue", "rep"],
-            vec![8, 10, 6, 11, 3, 7, 3],
+            vec![12, 10, 13, 14, 7, 15, 10],
             Some(10),
             false,
         ),

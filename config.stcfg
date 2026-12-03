@@ -163,6 +163,12 @@ theme default_dark {
     ui.minimap.diff.text.fg     = muted;
     ui.minimap.rail             = { fg: subtle, bg: black };
 
+    ui.table.header         = { fg: text, bg: subtle, modifiers: [bold] };
+    ui.table.header.type.fg = dim;
+    ui.table.row.number.fg  = dim;
+    ui.table.cell.string.fg = muted;
+    ui.table.cell.null.fg   = dim;
+
     ui.diagnostic.error.fg   = danger;
     ui.diagnostic.warning.fg = warning;
     ui.diagnostic.info.fg    = info;
@@ -422,6 +428,17 @@ theme ermine_night inherits default_dark {
     ui.blame.age.4.fg  = blame_age_4;
     ui.blame.selected  = { fg: accent, bg: blame_selected };
     ui.blame.selected.date.fg = success;
+
+    ui.table.header         = { fg: white, bg: hatch, modifiers: [bold] };
+    ui.table.header.type.fg = disabled;
+    ui.table.row.number.fg  = disabled;
+    ui.table.cell.string.fg = gray;
+    ui.table.cell.int.fg    = number;
+    ui.table.cell.number.fg = white;
+    ui.table.cell.date.fg   = green;
+    ui.table.cell.null.fg   = dark_gray;
+    ui.table.cell.mixed.fg  = yellow;
+
     ui.preview.chip = { fg: special, bg: tint_special };
 
     ui.pane_picker.badge = { fg: chrome, bg: accent };

@@ -303,6 +303,21 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   foreground. A theme that leaves them unset selects with the `ui.text`
   foreground and the `ui.selection` background. default_dark leaves both
   unset.
+- `ui.table.header`, `ui.table.header.type` -- the header row of a table
+  view's grid. The header's background fills the row, and its foreground and
+  modifiers draw the column names. The type scope's foreground draws the Type
+  Tag after each name, the kind of value the column holds. A theme that leaves
+  the header unset draws the names in `ui.text`, bold, on the pane's surface,
+  and one that leaves the type unset draws the tags in the header's style.
+- `ui.table.row.number` -- the number of each row in a table view's gutter.
+  A theme that leaves it unset draws the numbers in `ui.text`.
+- `ui.table.cell.string`, `ui.table.cell.int`, `ui.table.cell.number`,
+  `ui.table.cell.date`, `ui.table.cell.null`, `ui.table.cell.mixed` -- the
+  foreground of a table view's cell by what it holds: text, an integer, a
+  float or a decimal, a date or a time, a null or no value at all, and a value
+  of another kind than most of its column's. A theme that leaves one unset
+  draws those cells in `ui.text`. default_dark sets the string and null
+  scopes and leaves the other four unset.
 - `ui.pane_picker.badge` -- the digit badge the Pane Picker draws on each
   pane it reaches: the background is the fill, and the foreground is the
   digit and the border. A theme that leaves it unset fills the badge with the
