@@ -53,6 +53,7 @@ use stoat_state::{
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
+    table::{self, TableId, TableState, TableStatus},
     term_session::{TermId, TermSession},
     theme::{PanelRole, TypeRole, FULL_CELL_SCALE},
     theme_colors,
@@ -1353,6 +1354,7 @@ pub(crate) fn status_row(
     buffers: &BufferRegistry,
     terms: &SlotMap<TermId, TermSession>,
     changes: &mut SlotMap<DiffChangesId, DiffChangesState>,
+    tables: &SlotMap<TableId, TableState>,
 ) -> StatusRow {
     if area.width == 0 || area.height == 0 || matches!(pane.view, View::Commits(_)) {
         return StatusRow::default();
@@ -1371,7 +1373,8 @@ pub(crate) fn status_row(
         _ => None,
     };
     let runs = status_segments(
-        &pane.view, is_focused, blame, area, sides, layout, frame, editors, buffers, terms, changes,
+        &pane.view, is_focused, blame, area, sides, layout, frame, editors, buffers, terms,
+        changes, tables,
     );
     StatusRow { runs }
 }
@@ -1507,12 +1510,13 @@ pub(crate) fn pane_status_cells(
     buffers: &BufferRegistry,
     terms: &SlotMap<TermId, TermSession>,
     changes: &mut SlotMap<DiffChangesId, DiffChangesState>,
+    tables: &SlotMap<TableId, TableState>,
     badge: Option<u32>,
     blame: bool,
 ) -> PaneStatusCells {
     let sides = sides_layout(view, content, frame, editors);
     let mut runs = status_segments(
-        view, is_focused, blame, area, sides, None, frame, editors, buffers, terms, changes,
+        view, is_focused, blame, area, sides, None, frame, editors, buffers, terms, changes, tables,
     );
 
     if let (Some(digit), Some(first)) = (badge, runs.first_mut()) {
@@ -2385,6 +2389,7 @@ fn status_segments(
     buffers: &BufferRegistry,
     terms: &SlotMap<TermId, TermSession>,
     changes: &mut SlotMap<DiffChangesId, DiffChangesState>,
+    tables: &SlotMap<TableId, TableState>,
 ) -> Vec<StatusRun> {
     let theme = frame.theme;
     let bar_style = if is_focused {
@@ -2485,15 +2490,7 @@ fn status_segments(
         }
     }
 
-    let status = pane_status_info(
-        view,
-        frame.workspace_root,
-        frame.home,
-        editors,
-        buffers,
-        terms,
-        changes,
-    );
+    let status = pane_status_info(view, frame, editors, buffers, terms, changes, tables);
     let cursor_pos = status.cursor_pos;
     let metrics =
         sides.map(|_| diff_metrics(view, status.buffer_id, is_focused, frame, buffers, changes));
@@ -2549,6 +2546,13 @@ fn status_segments(
         ) {
             let muted = muted_tint(bar_style, theme);
             push_left(&mut left, &mut cursor, pane_end, note, muted);
+        }
+        if let Some(table) = &status.table {
+            let segments =
+                table_segments(table, status.disk_len, status.text_len, bar_style, theme);
+            for (text, style) in segments {
+                push_left(&mut left, &mut cursor, pane_end, text, style);
+            }
         }
         if blame {
             let muted = muted_tint(bar_style, theme);
@@ -2631,7 +2635,14 @@ fn status_segments(
         );
     }
 
-    let position = cursor_pos.map(|(line, col)| format!(" {line}:{col} "));
+    let place = status
+        .table
+        .as_ref()
+        .and_then(|table| table.place.as_deref());
+    let position = match place {
+        Some(place) => Some(format!(" {place} ")),
+        None => cursor_pos.map(|(line, col)| format!(" {line}:{col} ")),
+    };
     if let Some((id, at)) = scope_at
         && let Some(scope) = changes
             .get_mut(id)
@@ -3451,6 +3462,38 @@ fn read_only_note(
     })
 }
 
+/// The status row's segments for a table's source, its kind in the color of
+/// the frame's label and its facts, muted.
+///
+/// A theme that leaves `ui.table.frame.raw.label` unset draws the kind muted
+/// too. A compressed source's facts end with the file's size on disk and its
+/// text's size, `disk_len` and `text_len` in bytes, as [`read_only_note`] words
+/// them. Facts left empty before the source's first read take no segment.
+fn table_segments(
+    table: &TableStatus,
+    disk_len: Option<u64>,
+    text_len: usize,
+    bar_style: Style,
+    theme: &stoat_state::theme::Theme,
+) -> Vec<StatusSeg> {
+    let muted = muted_tint(bar_style, theme);
+    let kind_style = theme
+        .try_get(stoat_state::theme::scope::UI_TABLE_FRAME_RAW_LABEL)
+        .and_then(|style| style.fg)
+        .map_or(muted, |fg| bar_style.fg(fg));
+    let mut segments = vec![(format!(" {} ", table.kind), kind_style)];
+    if table.facts.is_empty() {
+        return segments;
+    }
+
+    let sizes = disk_len.map_or_else(String::new, |disk| {
+        let text = byte_size(text_len as u64);
+        format!(" \u{b7} {} \u{2192} {text}", byte_size(disk))
+    });
+    segments.push((format!(" {}{sizes} ", table.facts), muted));
+    segments
+}
+
 /// `bytes` in the largest binary unit that keeps a whole number before the
 /// point.
 ///
@@ -3959,21 +4002,25 @@ pub(crate) fn screen_segment(
 
 fn pane_status_info(
     view: &View,
-    workspace_root: &Path,
-    home: Option<&Path>,
+    frame: FrameCtx<'_>,
     editors: &mut SlotMap<EditorId, EditorState>,
     buffers: &BufferRegistry,
     terms: &SlotMap<TermId, TermSession>,
     changes: &SlotMap<DiffChangesId, DiffChangesState>,
+    tables: &SlotMap<TableId, TableState>,
 ) -> PaneStatusInfo {
     let owned = |name: &str| PaneStatusInfo {
         filename: Some(name.to_string()),
         ..Default::default()
     };
     match view {
-        View::Editor(editor_id) => {
-            editor_status_info(*editor_id, workspace_root, home, editors, buffers)
-        },
+        View::Editor(editor_id) => editor_status_info(
+            *editor_id,
+            frame.workspace_root,
+            frame.home,
+            editors,
+            buffers,
+        ),
         View::Run(_) => owned("run"),
         View::Agent(id) => owned(
             terms
@@ -3989,11 +4036,18 @@ fn pane_status_info(
         ),
         View::Image { path, .. } => owned(&stoat_state::paths::display_name(path)),
         View::Commits(_) => owned("[commits]"),
-        View::Table(_) => owned("[table]"),
+        View::Table(id) => match tables.get(*id) {
+            Some(table) => table_status_info(table, buffers),
+            None => owned("[table]"),
+        },
         View::DiffChanges(id) => match changes.get(*id).and_then(|state| state.focused_excerpt()) {
-            Some(excerpt) => {
-                editor_status_info(excerpt.editor_id, workspace_root, home, editors, buffers)
-            },
+            Some(excerpt) => editor_status_info(
+                excerpt.editor_id,
+                frame.workspace_root,
+                frame.home,
+                editors,
+                buffers,
+            ),
             None => owned("[diff-changes]"),
         },
         View::Label(label) => owned(label),
@@ -4050,6 +4104,31 @@ fn editor_status_info(
         )),
         staged_counts,
         mark_kind,
+        table: None,
+    }
+}
+
+/// What the status bar reads off `table`, its source's name and the table's
+/// [`TableStatus`].
+///
+/// A compressed source also reads the file's size on disk and its text's size,
+/// which the table's facts end with as [`read_only_note`] words them. The status
+/// leaves the read-only kind unset, since the table's kind already says `gzip`.
+fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatusInfo {
+    let compressed = buffers.read_only(table.buffer) == Some(ReadOnly::Compressed);
+    let text_len = buffers
+        .get(table.buffer)
+        .as_ref()
+        .and_then(|buffer| buffer.read().ok())
+        .map_or(0, |buffer| buffer.rope().len());
+    let status = table::status(table, compressed);
+
+    PaneStatusInfo {
+        filename: Some(status.name.clone()),
+        disk_len: buffers.disk_len(table.buffer).filter(|_| compressed),
+        text_len,
+        table: Some(status),
+        ..Default::default()
     }
 }
 
@@ -4083,6 +4162,9 @@ struct PaneStatusInfo {
     /// What [`Self::staged_counts`] counts, from the same diff map. Under a
     /// range review the counts are approved and unapproved hunks.
     mark_kind: MarkKind,
+    /// The source and the cursor's place a table view reads, which the bar says
+    /// after the name and at the right end.
+    table: Option<TableStatus>,
 }
 
 /// The rendered filename for `editor`, reusing the last one when nothing it was

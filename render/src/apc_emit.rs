@@ -701,6 +701,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
             &ws.buffers,
             &ws.terms,
             &mut ws.diff_changes_views,
+            &ws.tables,
             badge,
             blame,
         );

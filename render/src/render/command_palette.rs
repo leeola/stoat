@@ -8,7 +8,7 @@ use crate::render::{
     picker::{Footer, ListWindow, PathRows, RowMarks, FOOTER_ROWS, PREVIEW_TEXT_COLUMNS},
     pixel_rows::{self, row_metrics_of, PixelBar, Placer, RowMetrics, ROW_PAD},
     run_pane,
-    text::{clip_to_width, pre_wrap_rows, wrap_text, write_str, write_str_clipped},
+    text::{clip_to_width, grouped, pre_wrap_rows, wrap_text, write_str, write_str_clipped},
     TypeScale,
 };
 use ratatui::{
@@ -2683,19 +2683,6 @@ fn count_status(
         None => muted,
     };
     vec![("0".to_owned(), zero), (rest.to_owned(), muted)]
-}
-
-/// `count` with its thousands grouped by `,`, as the boards write `1,284`.
-fn grouped(count: usize) -> String {
-    let digits = count.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 /// Render the command list and the selected command's doc under the Cmd Line.

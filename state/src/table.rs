@@ -9,6 +9,7 @@
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer},
+    cell_text,
     pane::{PaneId, View},
     view_lifecycle,
     workspace::Workspace,
@@ -110,6 +111,26 @@ pub struct TableResult {
     pub diagnostics: Vec<Diagnostic>,
     /// Whether a run is reading or running.
     pub running: bool,
+}
+
+/// What a table pane's status row says of the table's source and of the
+/// cursor's place.
+///
+/// See also:
+/// - [`status`] to build one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableStatus {
+    /// The source's file name.
+    pub name: String,
+    /// How the view reads the source, `raw` and the format, with `gzip` for a
+    /// compressed source.
+    pub kind: String,
+    /// The shape of the source's document, its columns for a CSV or a TSV and
+    /// its records for JSON or NDJSON. Empty before the source's first read.
+    pub facts: String,
+    /// The cursor's row out of the rows, and its column's name, or [`None`]
+    /// with no rows.
+    pub place: Option<String>,
 }
 
 /// A table view over one buffer, which reads the buffer's text as a document
@@ -597,6 +618,64 @@ pub fn frame_label(table: &TableState, compressed: bool) -> String {
     )
 }
 
+/// What `table`'s pane status row says of its source and of the cursor's
+/// place.
+///
+/// A `compressed` source adds `gzip` to the kind. Counts group their
+/// thousands with commas, and the place counts rows from 1.
+pub fn status(table: &TableState, compressed: bool) -> TableStatus {
+    let gzip = if compressed { " \u{b7} gzip" } else { "" };
+    let result = &table.result;
+    let place = result
+        .columns
+        .get(table.cursor.1)
+        .filter(|_| !result.rows.is_empty())
+        .map(|column| {
+            format!(
+                "{} / {} \u{b7} {}",
+                cell_text::grouped(table.cursor.0 + 1),
+                cell_text::grouped(result.rows.len()),
+                column.name
+            )
+        });
+
+    TableStatus {
+        name: table.name.clone(),
+        kind: format!("raw {}{gzip}", table.format.label()),
+        facts: table
+            .doc
+            .as_ref()
+            .map_or_else(String::new, |(_, doc)| facts(table.format, doc)),
+        place,
+    }
+}
+
+/// The shape of `doc`, read as `format`, as a table's status row says it.
+///
+/// A CSV or a TSV reads its columns, its delimiter, and its header row. A JSON
+/// root array reads its elements, and any other root reads as one object.
+/// NDJSON reads its lines.
+fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
+    let counted = |n: usize, noun: &str| match n {
+        1 => format!("1 {noun}"),
+        n => format!("{} {noun}s", cell_text::grouped(n)),
+    };
+    let header = |delimiter: &str| {
+        let cols = counted(doc.columns().len(), "col");
+        format!("{cols} \u{b7} {delimiter} \u{b7} header row")
+    };
+
+    match format {
+        SourceFormat::Csv => header("comma"),
+        SourceFormat::Tsv => header("tab"),
+        SourceFormat::Json => match doc.root().kind() {
+            Kind::List => format!("array of {}", counted(doc.record_count(), "object")),
+            _ => "1 object".to_string(),
+        },
+        SourceFormat::Ndjson => counted(doc.record_count(), "line"),
+    }
+}
+
 /// Take table `id` out of `ws`, the one place a table leaves the workspace.
 ///
 /// Its pending run drops with it, which stops the run.
@@ -686,7 +765,8 @@ pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, read_doc, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState,
+        column_widths, read_doc, status, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState,
+        TableStatus,
     };
     use crate::buffer::BufferId;
     use futures::FutureExt;
@@ -978,5 +1058,71 @@ mod tests {
         drop(pending);
 
         assert_eq!((before, cancel.load(Ordering::Relaxed)), (false, true));
+    }
+
+    /// The facts read a TSV's columns and its tab, a JSON object root as one
+    /// object and a root array by its elements, one of them singular, NDJSON by
+    /// its lines with their thousands grouped, and nothing before the first read.
+    #[test]
+    fn status_facts_follow_the_format() {
+        let facts = |format, text: Option<&str>| {
+            let mut table = TableState::new(BufferId::new(1), "t".to_string(), format, None);
+            table.doc = text.map(|text| {
+                let doc = read_doc("t", Arc::from(text), format).expect("the text reads");
+                (0, doc)
+            });
+            status(&table, false).facts
+        };
+        let lines = "{}\n".repeat(1200);
+
+        assert_eq!(
+            [
+                facts(SourceFormat::Tsv, Some("a\tb\n1\t2\n")),
+                facts(SourceFormat::Json, Some("{\"a\": 1}")),
+                facts(SourceFormat::Json, Some("[{}, {}]")),
+                facts(SourceFormat::Json, Some("[{}]")),
+                facts(SourceFormat::Ndjson, Some(&lines)),
+                facts(SourceFormat::Csv, None),
+            ],
+            [
+                "2 cols \u{b7} tab \u{b7} header row",
+                "1 object",
+                "array of 2 objects",
+                "array of 1 object",
+                "1,200 lines",
+                "",
+            ],
+        );
+    }
+
+    /// A compressed source's kind adds gzip, and the place counts the cursor's
+    /// row from 1 and reads its column's name, or reads nothing with no rows,
+    /// even beside columns.
+    #[test]
+    fn status_reads_the_kind_and_the_place() {
+        let name = "sales.csv.gz".to_string();
+        let mut table = TableState::new(BufferId::new(1), name.clone(), SourceFormat::Csv, None);
+        table.result.columns = shape::columns(&csv_rows(SALES));
+        let empty = status(&table, true);
+        table.result.rows = csv_rows(SALES);
+        table.cursor = (1, 1);
+
+        assert_eq!(
+            [empty, status(&table, false)],
+            [
+                TableStatus {
+                    name: name.clone(),
+                    kind: "raw csv \u{b7} gzip".to_string(),
+                    facts: String::new(),
+                    place: None,
+                },
+                TableStatus {
+                    name,
+                    kind: "raw csv".to_string(),
+                    facts: String::new(),
+                    place: Some("2 / 2 \u{b7} qty".to_string()),
+                },
+            ],
+        );
     }
 }

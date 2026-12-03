@@ -3075,6 +3075,7 @@ fn render_pane_status_row(
         terms,
         commit_lists,
         diff_changes_views,
+        tables,
         ..
     } = ctx;
     if screen_over {
@@ -3104,6 +3105,7 @@ fn render_pane_status_row(
         buffers,
         terms,
         diff_changes_views,
+        tables,
     );
     pane::render_pane_status(pane, frame, editors, &status, buf, scene);
 }

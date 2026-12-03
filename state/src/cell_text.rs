@@ -331,6 +331,19 @@ pub fn truncate_to_cols(text: &str, max_cols: usize) -> String {
     out
 }
 
+/// `count` with its thousands grouped by `,`, as the boards write `1,284`.
+pub fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{clip_to_width, pre_wrap_rows, text_width, wrap_styled};

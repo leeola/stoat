@@ -1,4 +1,7 @@
-use ratatui::style::{Color, Modifier};
+use ratatui::{
+    layout::Rect,
+    style::{Color, Modifier},
+};
 use std::{ops::Range, path::Path};
 use stoat::{
     app::DEFAULT_KEYMAP,
@@ -92,10 +95,15 @@ fn runs_of(h: &TestHarness, bg: Color) -> Vec<(u16, Range<u16>)> {
     runs
 }
 
-/// `h` at the backdrop panel protocol, where stoatty draws a raw table's frame,
-/// showing the file `name` that holds `bytes` as a table.
+/// [`shown_bytes`] at the backdrop panel protocol, where stoatty draws a raw
+/// table's frame.
 fn shown_framed(mut h: TestHarness, name: &str, bytes: &[u8]) -> TestHarness {
     h.stoat.stoatty_protocol = BACKDROP_PANEL_PROTOCOL;
+    shown_bytes(h, name, bytes)
+}
+
+/// `h` showing the file `name` that holds `bytes` as a table.
+fn shown_bytes(mut h: TestHarness, name: &str, bytes: &[u8]) -> TestHarness {
     let path = Path::new("/test").join(name);
     h.fake_fs().insert_file(&path, bytes);
     h.open_file(&path);
@@ -108,13 +116,18 @@ fn shown_framed(mut h: TestHarness, name: &str, bytes: &[u8]) -> TestHarness {
     h
 }
 
-/// The dashed panels and the runs in [`RAW_LABEL`] that `h`'s scene declares.
+/// The dashed panels, and the runs in [`RAW_LABEL`] over the focused pane, that
+/// `h`'s scene declares.
+///
+/// The pane's status row, under its area, draws the source's kind in the label's
+/// color too.
 fn frame_marks(h: &TestHarness) -> Vec<Command> {
+    let bottom = i16::try_from(focused_area(h).bottom()).expect("a small frame") * 16;
     decode_stream(&h.stoat.apc_scene.all_bytes())
         .into_iter()
         .filter(|command| match command {
             Command::Panel(panel) => panel.style == BorderStyle::Dashed,
-            Command::TextRun(run) => run.color == RAW_LABEL,
+            Command::TextRun(run) => run.color == RAW_LABEL && run.row < bottom,
             _ => false,
         })
         .collect()
@@ -127,10 +140,7 @@ fn frame_marks(h: &TestHarness) -> Vec<Command> {
 /// other sides. The label's chip ends one cell inside the area's right end,
 /// and the run starts one cell into the chip on the area's top row.
 fn ring_and_label(h: &TestHarness, label: &str) -> [Command; 2] {
-    let area = {
-        let panes = &h.stoat.active_workspace().panes;
-        panes.pane(panes.focus()).area
-    };
+    let area = focused_area(h);
     let chip = label.chars().count() as u16 + 2;
     let x = area.right() - chip - 1;
     [
@@ -171,6 +181,23 @@ fn ring_and_label(h: &TestHarness, label: &str) -> [Command; 2] {
             text: label.to_string(),
         }),
     ]
+}
+
+/// The area of `h`'s focused pane.
+fn focused_area(h: &TestHarness) -> Rect {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).area
+}
+
+/// The text of `h`'s status row, the last row of its frame, in its runs apart
+/// where the bar's fill parts them, which the frame's text draws as `─`.
+fn status_runs(h: &TestHarness) -> Vec<String> {
+    let text = h.rendered_text();
+    let row = text.lines().last().unwrap_or_default();
+    row.split('\u{2500}')
+        .filter(|run| !run.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The text of the cells `cols` of row `y` of `h`'s frame.
@@ -240,7 +267,7 @@ fn the_grid_shows_names_then_rows() {
         text.lines()
             .last()
             .map(|row| row.trim_end_matches('\u{2500}')),
-        Some(" NOR  (unnamed) [table] "),
+        Some(" NOR  (unnamed) sales.csv  raw csv  7 cols \u{b7} comma \u{b7} header row "),
         "status row",
     );
 }
@@ -616,4 +643,105 @@ fn a_theme_without_the_frame_scopes_draws_no_frame() {
         (frame_marks(&h), rows(&h, 1)),
         (vec![], vec![String::new()])
     );
+}
+
+/// The status row reads the source's name, its kind, and its facts, and the
+/// cursor's place at its right end.
+#[test]
+fn the_status_row_shows_the_source() {
+    let h = shown_as_table(TestHarness::with_size(120, 24), "sales.csv", SALES_CSV);
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  (unnamed) sales.csv  raw csv  7 cols \u{b7} comma \u{b7} header row ",
+            " 1 / 10 \u{b7} order_id",
+        ],
+    );
+}
+
+/// The place counts the cursor's row from 1 and reads its column's name.
+#[test]
+fn the_status_row_shows_the_cursor_place() {
+    let mut h = shown_as_table(TestHarness::with_size(120, 24), "sales.csv", SALES_CSV);
+    h.type_keys("j j l");
+    h.snapshot();
+
+    assert_eq!(
+        status_runs(&h).last().map(String::as_str),
+        Some(" 3 / 10 \u{b7} date"),
+    );
+}
+
+/// A JSON root array's facts count its elements.
+#[test]
+fn a_json_table_counts_its_records() {
+    let h = shown_as_table(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  (unnamed) orders.json  raw json  array of 3 objects ",
+            " 1 / 3 \u{b7} order_id",
+        ],
+    );
+}
+
+/// A compressed source's kind says gzip, and its facts end with the file's
+/// size on disk and its text's size.
+#[test]
+fn a_gzip_status_row_reads_both_sizes() {
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    let h = shown_bytes(TestHarness::with_size(120, 24), "sales.csv.gz", &bytes);
+    let sizes = format!("{} B \u{2192} {} B", bytes.len(), SALES_CSV.len());
+
+    assert_eq!(
+        status_runs(&h).first().map(String::as_str),
+        Some(
+            format!(
+                " NOR  (unnamed) sales.csv.gz  raw csv \u{b7} gzip  7 cols \u{b7} comma \u{b7} \
+                 header row \u{b7} {sizes} "
+            )
+            .as_str()
+        ),
+    );
+}
+
+/// The row draws the kind in the color of the frame's label, and a theme that
+/// leaves the label's scope unset draws the kind as muted as the facts.
+#[test]
+fn the_kind_takes_the_frame_label_color() {
+    let colors = |h: TestHarness| {
+        let runs = decode_stream(&h.stoat.apc_scene.all_bytes());
+        let color = |text: &str| {
+            runs.iter().find_map(|command| match command {
+                Command::TextRun(run) if run.text.starts_with(text) => Some(run.color),
+                _ => None,
+            })
+        };
+        (color(" raw csv"), color(" 7 cols"))
+    };
+    let (kind, _) = colors(shown_as_table(
+        TestHarness::default(),
+        "sales.csv",
+        SALES_CSV,
+    ));
+    let dark = themed(TestHarness::default(), DEFAULT_KEYMAP, "default_dark");
+    let (dark_kind, dark_facts) = colors(shown_as_table(dark, "sales.csv", SALES_CSV));
+
+    assert_eq!(
+        (kind, dark_kind.is_some(), dark_kind == dark_facts),
+        (Some(RAW_LABEL), true, true),
+    );
+}
+
+/// Before the source's first read the row reads the name and the kind, with
+/// no facts and no place.
+#[test]
+fn a_table_before_its_first_read_shows_no_facts() {
+    let h = TestHarness::with_size(120, 24);
+    h.hold_blocking();
+    let h = shown_as_table(h, "sales.csv", SALES_CSV);
+
+    assert_eq!(status_runs(&h), [" NOR  (unnamed) sales.csv  raw csv "]);
 }
