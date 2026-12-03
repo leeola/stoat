@@ -87,17 +87,7 @@ impl Plan {
     /// query nested as its source, makes rows that stand for many records or
     /// for none, which no edit can write back to.
     pub fn keeps_provenance(&self) -> bool {
-        let nested = match &self.source {
-            PlanSource::Plan(inner) => inner.keeps_provenance(),
-            PlanSource::Relation(_) => true,
-        };
-        nested
-            && !self.steps.iter().any(|step| {
-                matches!(
-                    step.op,
-                    Op::Group { .. } | Op::Aggregate(_) | Op::Join { .. }
-                )
-            })
+        self.regrouping().is_none()
     }
 
     /// The relation the plan's rows come from, through any query nested as
@@ -107,6 +97,23 @@ impl Plan {
             PlanSource::Relation(relation) => relation,
             PlanSource::Plan(inner) => inner.relation(),
         }
+    }
+
+    /// The keyword of the last `group`, `aggregate`, or `join` among the
+    /// plan's steps, or else among a nested source's, at any depth.
+    ///
+    /// A mutation after the plan's rows finds them regrouped by that step.
+    fn regrouping(&self) -> Option<&'static str> {
+        let own = self.steps.iter().rev().find_map(|step| match step.op {
+            Op::Group { .. } => Some("group"),
+            Op::Aggregate(_) => Some("aggregate"),
+            Op::Join { .. } => Some("join"),
+            _ => None,
+        });
+        own.or_else(|| match &self.source {
+            PlanSource::Plan(inner) => inner.regrouping(),
+            PlanSource::Relation(_) => None,
+        })
     }
 }
 
@@ -466,7 +473,11 @@ impl Lowerer {
             .iter()
             .filter_map(|step| self.step(step, catalog))
             .collect();
-        check_order(query, &mut self.diagnostics);
+        let source_regrouping = match &source {
+            Some(PlanSource::Plan(inner)) => inner.regrouping(),
+            _ => None,
+        };
+        check_order(query, source_regrouping, &mut self.diagnostics);
         (self.alias, self.records, self.sides) = outer;
         self.lets.truncate(scope);
 
@@ -871,7 +882,7 @@ impl Lowerer {
             .iter()
             .filter_map(|step| self.step(step, catalog))
             .collect();
-        check_order(query, &mut self.diagnostics);
+        check_order(query, None, &mut self.diagnostics);
         steps
     }
 
@@ -1189,12 +1200,14 @@ fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
 ///
 /// A read after a mutation or after `into` is `E-order`. A mutation after
 /// `group`, `aggregate`, or `join`, which leave rows with no single origin to
-/// write to, is `E-provenance`. An `insert` right after a `filter` is
-/// `E-insert-filter`, since the filter would do nothing. A `set`, `unset`, or
-/// `rename` of a field an earlier `derive` made is `E-derived`.
-fn check_order(query: &Query, diagnostics: &mut Vec<Diagnostic>) {
+/// write to, is `E-provenance`, and so is any mutation over a source whose
+/// rows such a step regrouped, `source_regrouping` the step's keyword. An
+/// `insert` right after a `filter` is `E-insert-filter`, since the filter
+/// would do nothing. A `set`, `unset`, or `rename` of a field an earlier
+/// `derive` made is `E-derived`.
+fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut Vec<Diagnostic>) {
     let mut writer: Option<&str> = None;
-    let mut regrouped: Option<&str> = None;
+    let mut regrouped = source_regrouping.map(|keyword| ("the source's ", keyword));
     let mut derived: HashSet<&str> = HashSet::new();
     let mut previous: Option<&StepKind> = None;
 
@@ -1213,12 +1226,12 @@ fn check_order(query: &Query, diagnostics: &mut Vec<Diagnostic>) {
             );
         }
         if is_mutation(&step.kind) {
-            if let Some(regrouped) = regrouped {
+            if let Some((owner, regrouped)) = regrouped {
                 refuse(
                     Code::Provenance,
                     format!(
-                        "`{keyword}` follows `{regrouped}`, which leaves rows with no single \
-                         origin to write to"
+                        "`{keyword}` follows {owner}`{regrouped}`, which leaves rows with no \
+                         single origin to write to"
                     ),
                 );
             }
@@ -1243,7 +1256,7 @@ fn check_order(query: &Query, diagnostics: &mut Vec<Diagnostic>) {
 
         match &step.kind {
             StepKind::Group { .. } | StepKind::Aggregate(_) | StepKind::Join { .. } => {
-                regrouped = Some(keyword);
+                regrouped = Some(("", keyword));
             },
             StepKind::Into(_) => writer = Some(keyword),
             StepKind::Derive(tuple) => derived.extend(
@@ -1917,6 +1930,23 @@ mod tests {
                 &[Code::Provenance][..],
             ),
             ("join r = sales (r.id == id)\ndelete", &[Code::Provenance]),
+            (
+                "from (from sales | group {rep} (aggregate {n = count this}))\nset {n = 0}",
+                &[Code::Provenance],
+            ),
+            (
+                "let g = (from sales | aggregate {n = count this})\nfrom g\ndelete",
+                &[Code::Provenance],
+            ),
+            (
+                "from (from (from sales | join r = sales (r.id == id)) | take 1)\nset {a = 1}",
+                &[Code::Provenance],
+            ),
+            ("from (from sales | filter qty > 1)\nset {qty = 0}", &[]),
+            (
+                "let g = (from sales | aggregate {n = count this})\nfrom sales\ndelete",
+                &[],
+            ),
             ("set {a = 1}\nfilter a", &[Code::Order]),
             ("into out\nfilter a", &[Code::Order]),
             ("filter a\ninsert {a = 1}", &[Code::InsertFilter]),
@@ -1927,6 +1957,36 @@ mod tests {
         ] {
             assert_eq!(codes(text), expected, "{text:?}");
         }
+    }
+
+    /// A mutation after a step that left rows with no single origin names that
+    /// step, and one over a source whose query left them so names the last of
+    /// the source's steps that did.
+    #[test]
+    fn a_provenance_refusal_names_the_step_that_regrouped() {
+        let messages = |text: &str| -> Vec<String> {
+            planned(text, &shelf())
+                .err()
+                .into_iter()
+                .flatten()
+                .map(|diagnostic| diagnostic.message)
+                .collect()
+        };
+        let source =
+            "from (from sales | join r = sales (r.id == id) | aggregate {n = count this})\n\
+                      set {n = 0}";
+        let own = "`set` follows `aggregate`, which leaves rows with no single origin to write \
+                   to";
+        let theirs = "`set` follows the source's `aggregate`, which leaves rows with no single \
+                      origin to write to";
+
+        assert_eq!(
+            [
+                messages("aggregate {n = count this}\nset {n = 0}"),
+                messages(source)
+            ],
+            [[own], [theirs]],
+        );
     }
 
     #[test]
