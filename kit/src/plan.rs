@@ -33,12 +33,15 @@ impl Plan {
     /// rows each hold `source`.
     ///
     /// A `select` keeps its own fields, and a `derive` adds its own after the
-    /// row's. Every other step keeps a row's fields as they are. A result that
-    /// keeps no rows still has these as its columns.
+    /// row's. An `at` keeps none, since its rows are what its path reaches,
+    /// which `source` does not describe. Every other step keeps a row's fields
+    /// as they are. A result that keeps no rows still has these as its
+    /// columns.
     pub fn fields(&self, source: &[Arc<str>]) -> Vec<Arc<str>> {
         let mut fields = source.to_vec();
         for step in &self.steps {
             match &step.op {
+                Op::At { .. } => fields.clear(),
                 Op::Select(selected) => {
                     fields = selected
                         .iter()
@@ -48,7 +51,11 @@ impl Plan {
                 Op::Derive(derived) => {
                     fields.extend(derived.iter().map(|field| Arc::clone(&field.name)));
                 },
-                Op::Filter(_) | Op::Sort(_) | Op::Take { .. } | Op::Unsupported(_) => {},
+                Op::Filter(_)
+                | Op::Sort(_)
+                | Op::Take { .. }
+                | Op::Flatten(_)
+                | Op::Unsupported(_) => {},
             }
         }
         fields
@@ -66,6 +73,14 @@ pub struct PlanStep {
 /// What a plan step does to the rows that reach it.
 #[derive(Clone, Debug)]
 pub enum Op {
+    /// Moves to the records `path` reaches.
+    ///
+    /// A path with a `..` reaches its matches, and any other path the
+    /// children of the value it reads.
+    At {
+        path: PathExpr,
+        bounds: Bounds,
+    },
     Filter(Expr),
     Sort(Vec<SortKey>),
     /// Skips `skip` rows, then keeps `count` rows.
@@ -75,6 +90,9 @@ pub enum Op {
     },
     Select(Vec<Field>),
     Derive(Vec<Field>),
+    /// Makes one record per element of the list at the path, each with its
+    /// element in the list's place.
+    Flatten(PathExpr),
     /// A step the engine cannot run yet, by its keyword. The run reports it
     /// rather than reading past it.
     Unsupported(&'static str),
@@ -85,6 +103,29 @@ pub enum Op {
 pub struct SortKey {
     pub expr: Expr,
     pub descending: bool,
+}
+
+/// How far each `..` of an `at` path walks, as its `depth:` and `nested:`
+/// options set it.
+///
+/// A bound prunes the walk. A `filter` on `@depth` after the step gives the
+/// same records, but only after reading the whole tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bounds {
+    /// The first and the last level below a descent's start that a match may
+    /// stand at, 1 for a direct child. The walk visits no level past the last.
+    pub depth: (u32, u32),
+    /// Whether the walk looks inside a match for more matches.
+    pub nested: bool,
+}
+
+impl Bounds {
+    /// Every level from a direct child down, each match looked inside, which
+    /// is how a path in an expression walks.
+    pub(crate) const UNBOUNDED: Bounds = Bounds {
+        depth: (1, u32::MAX),
+        nested: true,
+    };
 }
 
 /// A named value of a `select`, a `derive`, or a record.
@@ -359,6 +400,12 @@ impl Lowerer {
             return None;
         };
         let op = match &step.kind {
+            StepKind::At(path) => {
+                return Some(PlanStep {
+                    op: self.at(path, &step.options),
+                    span: step.span,
+                });
+            },
             StepKind::Filter(expr) => Op::Filter(self.expr(expr)),
             StepKind::Sort(tuple) => {
                 Op::Sort(tuple.items.iter().map(|item| self.sort_key(item)).collect())
@@ -366,6 +413,7 @@ impl Lowerer {
             StepKind::Take(expr) => self.take(expr, step.span),
             StepKind::Select(tuple) => Op::Select(self.fields(&tuple.items)),
             StepKind::Derive(tuple) => Op::Derive(self.fields(&tuple.items)),
+            StepKind::Flatten(path) => self.flatten(path),
             _ => {
                 return Some(PlanStep {
                     op: Op::Unsupported(keyword),
@@ -402,6 +450,41 @@ impl Lowerer {
                 descending: false,
             },
         }
+    }
+
+    /// Lowers `at` with the bounds its options give, reporting each option
+    /// that gives none.
+    fn at(&mut self, path: &ast::Path, options: &[Opt]) -> Op {
+        let descends = path.segments.iter().any(|segment| segment.descent);
+        let mut bounds = Bounds::UNBOUNDED;
+        for option in options {
+            if let Err(message) = bound(&mut bounds, option, descends) {
+                self.error(Code::Arg, option.span, message);
+            }
+        }
+        Op::At {
+            path: self.path(path),
+            bounds,
+        }
+    }
+
+    /// Lowers `flatten`, whose path must be fields, such as `items` or
+    /// `order.items`, for each element to take the place of the list.
+    fn flatten(&mut self, path: &ast::Path) -> Op {
+        let lowered = self.path(path);
+        let fields = !lowered.segments.is_empty()
+            && lowered
+                .segments
+                .iter()
+                .all(|seg| !seg.descent && matches!(seg.kind, SegKind::Field(_)));
+        if !fields {
+            self.error(
+                Code::Arg,
+                path.span,
+                "`flatten` takes a path of fields, such as `items` or `order.items`",
+            );
+        }
+        Op::Flatten(lowered)
     }
 
     fn take(&mut self, expr: &ast::Expr, span: Span) -> Op {
@@ -775,6 +858,53 @@ fn take_bounds(expr: &ast::Expr) -> Option<(u64, u64)> {
     }
 }
 
+/// Sets the bound `option` gives an `at` step, or says why it gives none.
+///
+/// `depth` takes a count n, for levels 1 through n, or a range of levels, both
+/// ends at least 1. `nested` takes a bool. Each bounds a `..`, so a path with
+/// none refuses both.
+fn bound(bounds: &mut Bounds, option: &Opt, descends: bool) -> Result<(), String> {
+    let name = option.name.name.as_str();
+    match name {
+        "depth" => {
+            bounds.depth = depth_bounds(&option.value).ok_or(
+                "`depth` takes a count of levels, such as `5`, or a range of levels from 1, \
+                 such as `2..5`",
+            )?;
+        },
+        "nested" => {
+            let ExprKind::Lit(Lit::Bool(nested)) = option.value.kind else {
+                return Err("`nested` takes `true` or `false`".to_string());
+            };
+            bounds.nested = nested;
+        },
+        _ => return Err(format!("`at` takes no option `{name}`")),
+    }
+    if descends {
+        Ok(())
+    } else {
+        Err(format!("`{name}` bounds a `..`, and this path has none"))
+    }
+}
+
+/// The levels a `depth:` option bounds a descent to, from a count n for levels
+/// 1 through n or from a range of levels, or `None` for any other value.
+fn depth_bounds(expr: &ast::Expr) -> Option<(u32, u32)> {
+    let (first, last) = match &expr.kind {
+        ExprKind::Range { low, high } => (level(low)?, level(high)?),
+        _ => (1, level(expr)?),
+    };
+    (first <= last).then_some((first, last))
+}
+
+/// A level of a descent, an int literal of at least 1.
+fn level(expr: &ast::Expr) -> Option<u32> {
+    let ExprKind::Lit(Lit::Int(level)) = expr.kind else {
+        return None;
+    };
+    u32::try_from(level).ok().filter(|&level| level >= 1)
+}
+
 /// The constant a source option's value lowers to, or `None` for one that is
 /// no literal, range, or bare word.
 fn option_value(expr: &ast::Expr) -> Option<Value> {
@@ -885,7 +1015,7 @@ fn unparen(expr: &ast::Expr) -> &ast::Expr {
 
 #[cfg(test)]
 mod tests {
-    use super::{plan, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind};
+    use super::{plan, Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind};
     use crate::{
         diag::{Code, Diagnostic},
         doc::csv::{self, CsvOptions},
@@ -1084,6 +1214,10 @@ mod tests {
             ("filter name ~= pattern", Code::Arg),
             ("filter any items qty", Code::Arg),
             ("sort many:true x", Code::Arg),
+            ("flatten items[0]", Code::Arg),
+            ("flatten ..items", Code::Arg),
+            ("flatten this", Code::Arg),
+            ("flatten depth:1 items", Code::Arg),
         ] {
             assert_eq!(codes(text), [code], "{text:?}");
         }
@@ -1221,7 +1355,7 @@ mod tests {
 
     #[test]
     fn steps_that_do_not_run_keep_their_place() {
-        let ops: Vec<String> = ["at items\ntake 1", "take 5..10"]
+        let ops: Vec<String> = ["take 1\ndelete", "take 5..10"]
             .iter()
             .flat_map(|text| ops(text))
             .map(|op| format!("{op:?}"))
@@ -1230,11 +1364,54 @@ mod tests {
         assert_eq!(
             ops,
             [
-                "Unsupported(\"at\")",
                 "Take { skip: 0, count: 1 }",
+                "Unsupported(\"delete\")",
                 "Take { skip: 4, count: 6 }",
             ],
         );
+    }
+
+    /// `depth` and `nested` bound a path's `..`, and `at` refuses them on a
+    /// path with none, refuses a malformed one, and refuses any other option.
+    #[test]
+    fn at_options_are_checked() {
+        let bounds = |text: &str| match ops(text).as_slice() {
+            [Op::At { bounds, .. }] => *bounds,
+            other => panic!("{text:?} lowers to {other:?}"),
+        };
+
+        assert_eq!(
+            [
+                "at items",
+                "at depth:3 ..x",
+                "at depth:2..4 nested:false ..x"
+            ]
+            .map(bounds),
+            [
+                Bounds::UNBOUNDED,
+                Bounds {
+                    depth: (1, 3),
+                    nested: true
+                },
+                Bounds {
+                    depth: (2, 4),
+                    nested: false
+                },
+            ],
+        );
+        for text in [
+            "at depth:0 ..x",
+            "at depth:0..3 ..x",
+            "at depth:3..2 ..x",
+            "at depth:\"2\" ..x",
+            "at nested:1 ..x",
+            "at depth:2 items",
+            "at nested:false items",
+            "at wide:true items",
+            "at wide:true ..x",
+        ] {
+            assert_eq!(codes(text), [Code::Arg], "{text:?}");
+        }
     }
 
     #[test]
@@ -1287,8 +1464,8 @@ mod tests {
         }
     }
 
-    /// A select's fields replace a row's and a derive's follow them, and every
-    /// other step keeps them.
+    /// A select's fields replace a row's and a derive's follow them, an `at`
+    /// leaves none, and every other step keeps them.
     #[test]
     fn a_plan_gives_its_rows_fields() {
         let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
@@ -1306,12 +1483,16 @@ mod tests {
                 fields("filter qty > 1\nsort {-qty}\ntake 2"),
                 fields("derive {c = qty}"),
                 fields("select {b, n = qty}\nderive {m = n}"),
+                fields("at items\nderive {c = qty}"),
+                fields("flatten items"),
             ],
             [
                 vec!["a", "b"],
                 vec!["a", "b"],
                 vec!["a", "b", "c"],
                 vec!["b", "n", "m"],
+                vec!["c"],
+                vec!["a", "b"],
             ],
         );
     }

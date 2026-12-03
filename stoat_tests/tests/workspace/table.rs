@@ -828,14 +828,14 @@ fn a_step_the_engine_does_not_run_marks_that_step() {
     let mut h = TestHarness::default();
     open(&mut h, "orders.json", ORDERS_JSON);
     h.type_keys("space T");
-    type_query(&mut h, "at items");
+    type_query(&mut h, "delete");
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
 
     assert_eq!(
         query_marks(&h, focused_table(&h)),
         [(
-            kit_error("E-unsupported", "the engine does not run `at` steps"),
-            0..8,
+            kit_error("E-unsupported", "the engine does not run `delete` steps"),
+            0..6,
         )],
     );
 }

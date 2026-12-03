@@ -63,4 +63,11 @@ pub(crate) mod fixtures {
    "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}],
    "coupon": null, "total": 77.50}
 ]"#;
+
+    /// A CI configuration as one JSON object, its `timeout` keys at three
+    /// depths, the deepest inside a list.
+    pub(crate) const CI: &str = r#"{
+  "defaults": {"timeout": 30},
+  "jobs": {"test": {"timeout": 45, "steps": [{"meta": {"timeout": 5}}]}, "lint": {}}
+}"#;
 }

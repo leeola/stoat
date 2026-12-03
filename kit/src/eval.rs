@@ -6,7 +6,7 @@
 //! "1 skipped: total is a string". Arithmetic on null or missing gives null.
 
 use crate::{
-    plan::{Builtin, CastType, Expr, PathExpr, Root, Seg, SegKind},
+    plan::{Bounds, Builtin, CastType, Expr, PathExpr, Root, Seg, SegKind},
     source::Row,
     syntax::ast::{BinaryOp, MetaField},
     temporal::Temporal,
@@ -120,87 +120,12 @@ impl Frame<'_> {
             Root::Param(depth) => self.params.get(usize::try_from(depth).ok()?)?.clone(),
         };
         let mut out = Vec::new();
-        if self.walk(start, &path.segments, &mut out) {
-            Some(Value::List(out.into()))
+        if walk(start, &path.segments, Bounds::UNBOUNDED, None, &mut out) {
+            Some(Value::List(
+                out.into_iter().map(|(value, _)| value).collect(),
+            ))
         } else {
-            out.pop()
-        }
-    }
-
-    /// Pushes each value `segments` reach from `value` onto `out`, and returns
-    /// whether the path fanned out.
-    fn walk(&self, value: Value, segments: &[Seg], out: &mut Vec<Value>) -> bool {
-        let Some((seg, rest)) = segments.split_first() else {
-            out.push(value);
-            return false;
-        };
-        if seg.descent {
-            self.descend(&value, &seg.kind, rest, out);
-            return true;
-        }
-
-        match &seg.kind {
-            SegKind::Spread if value.kind() == Kind::List => {
-                for element in value.children() {
-                    self.walk(element, rest, out);
-                }
-                true
-            },
-            SegKind::Wildcard => {
-                for child in value.children() {
-                    self.walk(child, rest, out);
-                }
-                true
-            },
-            SegKind::Field(_) if value.kind() == Kind::List => {
-                for element in value.children() {
-                    self.walk(element, segments, out);
-                }
-                true
-            },
-            SegKind::Field(name) => value
-                .field(name)
-                .is_some_and(|field| self.walk(field, rest, out)),
-            SegKind::Index(index) => value
-                .index(*index)
-                .is_some_and(|element| self.walk(element, rest, out)),
-            SegKind::Meta(field) => {
-                meta(&value, *field).is_some_and(|read| self.walk(read, rest, out))
-            },
-            SegKind::Spread => false,
-        }
-    }
-
-    /// Walks `rest` from each match of `kind` at any depth below `value`, in
-    /// document order with a parent before its children.
-    ///
-    /// A field name matches the values of keys by that name, and `*` matches
-    /// every node. A meta field matches nothing.
-    fn descend(&self, value: &Value, kind: &SegKind, rest: &[Seg], out: &mut Vec<Value>) {
-        let entries = value.entries();
-        let children: Vec<(Option<Arc<str>>, Value)> = if entries.is_empty() {
-            value
-                .children()
-                .into_iter()
-                .map(|child| (None, child))
-                .collect()
-        } else {
-            entries
-                .into_iter()
-                .map(|(key, child)| (Some(key), child))
-                .collect()
-        };
-
-        for (key, child) in children {
-            let matched = match kind {
-                SegKind::Field(name) => key.as_deref() == Some(&**name),
-                SegKind::Wildcard => true,
-                _ => false,
-            };
-            if matched {
-                self.walk(child.clone(), rest, out);
-            }
-            self.descend(&child, kind, rest, out);
+            out.pop().map(|(value, _)| value)
         }
     }
 
@@ -488,6 +413,105 @@ impl Frame<'_> {
 /// Whether a value reads as true, which only `true` does.
 pub(crate) fn truthy(value: Option<&Value>) -> bool {
     matches!(value.and_then(Value::scalar), Some(Scalar::Bool(true)))
+}
+
+/// Pushes each value `segments` reach from `value` onto `out`, and returns
+/// whether the path fanned out.
+///
+/// A path fans out through a spread, a wildcard, a `..`, or a field read over
+/// a list. Each value goes with the level of the match of the last `..` the
+/// walk passed through, or with `reached` when it passed through none. Each
+/// `..` walks as far as `bounds` lets it.
+pub(crate) fn walk(
+    value: Value,
+    segments: &[Seg],
+    bounds: Bounds,
+    reached: Option<u32>,
+    out: &mut Vec<(Value, Option<u32>)>,
+) -> bool {
+    let Some((seg, rest)) = segments.split_first() else {
+        out.push((value, reached));
+        return false;
+    };
+    if seg.descent {
+        let mut matches = Vec::new();
+        descend(&value, &seg.kind, bounds, 1, &mut matches);
+        for (found, level) in matches {
+            walk(found, rest, bounds, Some(level), out);
+        }
+        return true;
+    }
+
+    match &seg.kind {
+        SegKind::Spread if value.kind() == Kind::List => {
+            for element in value.children() {
+                walk(element, rest, bounds, reached, out);
+            }
+            true
+        },
+        SegKind::Wildcard => {
+            for child in value.children() {
+                walk(child, rest, bounds, reached, out);
+            }
+            true
+        },
+        SegKind::Field(_) if value.kind() == Kind::List => {
+            for element in value.children() {
+                walk(element, segments, bounds, reached, out);
+            }
+            true
+        },
+        SegKind::Field(name) => value
+            .field(name)
+            .is_some_and(|field| walk(field, rest, bounds, reached, out)),
+        SegKind::Index(index) => value
+            .index(*index)
+            .is_some_and(|element| walk(element, rest, bounds, reached, out)),
+        SegKind::Meta(field) => {
+            meta(&value, *field).is_some_and(|read| walk(read, rest, bounds, reached, out))
+        },
+        SegKind::Spread => false,
+    }
+}
+
+/// Pushes each match of `kind` below `value` onto `out` with its level, in
+/// document order with a parent before its children, where the children of
+/// `value` stand at `level`.
+///
+/// A field name matches the values of keys by that name, and `*` matches every
+/// node. A meta field matches nothing. The walk visits no level past the last
+/// of `bounds.depth` and pushes no match shallower than the first. It looks
+/// inside a match it pushes only when `bounds.nested` is set.
+fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut Vec<(Value, u32)>) {
+    let entries = value.entries();
+    let children: Vec<(Option<Arc<str>>, Value)> = if entries.is_empty() {
+        value
+            .children()
+            .into_iter()
+            .map(|child| (None, child))
+            .collect()
+    } else {
+        entries
+            .into_iter()
+            .map(|(key, child)| (Some(key), child))
+            .collect()
+    };
+
+    let (first, last) = bounds.depth;
+    for (key, child) in children {
+        let matched = level >= first
+            && match kind {
+                SegKind::Field(name) => key.as_deref() == Some(&**name),
+                SegKind::Wildcard => true,
+                _ => false,
+            };
+        if matched {
+            out.push((child.clone(), level));
+        }
+        if level < last && (bounds.nested || !matched) {
+            descend(&child, kind, bounds, level + 1, out);
+        }
+    }
 }
 
 /// What a meta field reads from `value`.

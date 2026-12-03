@@ -8,7 +8,7 @@
 use crate::{
     diag::{Code, Diagnostic},
     eval::{self, Notes},
-    plan::{Expr, Field, Op, Plan, SortKey},
+    plan::{Bounds, Expr, Field, Op, PathExpr, Plan, Seg, SegKind, SortKey},
     source::Row,
     span::Span,
     value::{Kind, Record, Value},
@@ -47,7 +47,11 @@ pub struct Summary {
     /// The rows read from the source, fewer than its total when a `take`
     /// stopped early.
     pub scanned: u64,
-    /// The source's row count, when the source knows it without a scan.
+    /// The source's row count, which the result's rows are a part of, when
+    /// the source knows it without a scan.
+    ///
+    /// A run with an `at` or a `flatten` has none, since those steps make rows
+    /// of their own that the count does not hold.
     pub total: Option<u64>,
     /// Why steps skipped rows or computed nulls, in step order.
     pub notes: Vec<Note>,
@@ -94,10 +98,15 @@ impl Run<'_> {
                 })
             })
             .collect();
+        let remade = self
+            .plan
+            .steps
+            .iter()
+            .any(|step| matches!(step.op, Op::At { .. } | Op::Flatten(_)));
         Summary {
             rows: self.sent,
             scanned: self.scanned.get(),
-            total: self.plan.relation.count(),
+            total: self.plan.relation.count().filter(|_| !remade),
             notes,
         }
     }
@@ -226,6 +235,7 @@ fn pipeline<'a>(
         };
 
         rows = match &plan_step.op {
+            Op::At { path, bounds } => Box::new(rows.flat_map(move |row| at(&row, path, *bounds))),
             Op::Filter(expr) => Box::new(rows.filter(move |row| {
                 let keep = eval::truthy(step_notes.eval(expr, row).as_ref());
                 if keep {
@@ -245,6 +255,7 @@ fn pipeline<'a>(
                 let derived = step_notes.fields(fields, &row);
                 derive(row, derived)
             })),
+            Op::Flatten(path) => Box::new(rows.flat_map(move |row| flatten(row, path))),
             // FIXME: The engine runs no mutation step and no into step.
             Op::Unsupported(keyword) => {
                 return Err(Diagnostic::new(
@@ -256,6 +267,41 @@ fn pipeline<'a>(
         };
     }
     Ok(rows)
+}
+
+/// The rows `at` moves `row` to.
+///
+/// A path that fans out, as every path with a `..` does, gives each value it
+/// reaches, with the level of the match it came through. A path that reaches
+/// one value gives that value's children, a list's elements or a record's
+/// values, so a scalar, a null, or a path that reaches nothing gives no row.
+fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
+    let mut reached = Vec::new();
+    let fanned = eval::walk(
+        row.value.clone(),
+        &path.segments,
+        bounds,
+        None,
+        &mut reached,
+    );
+    if !fanned {
+        reached = reached.pop().map_or_else(Vec::new, |(value, _)| {
+            value
+                .children()
+                .into_iter()
+                .map(|child| (child, None))
+                .collect()
+        });
+    }
+
+    reached
+        .into_iter()
+        .map(|(value, depth)| Row {
+            origin: value.origin().cloned(),
+            value,
+            depth,
+        })
+        .collect()
 }
 
 /// A stage that reads all of `rows` on its first pull, then yields them in
@@ -329,6 +375,58 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
     }
 }
 
+/// The rows `flatten` makes of `row`, one per element of the list at `path`,
+/// each with its element in the list's place.
+///
+/// An empty list, a null, or a path that reaches nothing gives no row, and
+/// any other value passes the row through.
+fn flatten(row: Row, path: &PathExpr) -> Vec<Row> {
+    let found = path
+        .segments
+        .iter()
+        .try_fold(row.value.clone(), |value, seg| match &seg.kind {
+            SegKind::Field(name) => value.field(name),
+            _ => None,
+        });
+    let Some(found) = found else {
+        return Vec::new();
+    };
+
+    match found.kind() {
+        Kind::List => found
+            .children()
+            .into_iter()
+            .map(|element| Row {
+                value: replace(&row.value, &path.segments, element),
+                origin: row.origin.clone(),
+                depth: row.depth,
+            })
+            .collect(),
+        Kind::Null => Vec::new(),
+        _ => vec![row],
+    }
+}
+
+/// `value` with the field `segments` lead to replaced by `element`, each
+/// record on the way rebuilt from its entries.
+///
+/// A name a record holds twice is replaced at its last field, the one
+/// [`Value::field`] reads.
+fn replace(value: &Value, segments: &[Seg], element: Value) -> Value {
+    let Some((seg, rest)) = segments.split_first() else {
+        return element;
+    };
+    let mut fields = value.entries();
+    let slot = match &seg.kind {
+        SegKind::Field(name) => fields.iter().rposition(|(key, _)| key == name),
+        _ => None,
+    };
+    if let Some(slot) = slot {
+        fields[slot].1 = replace(&fields[slot].1, rest, element);
+    }
+    record(fields)
+}
+
 fn record(fields: Vec<(Arc<str>, Value)>) -> Value {
     Value::Record(Arc::new(Record::new(fields)))
 }
@@ -346,7 +444,7 @@ mod tests {
             csv::{self, CsvOptions},
             json, Doc,
         },
-        fixtures::{ORDERS, SALES},
+        fixtures::{CI, ORDERS, SALES},
         plan::{self, Op, Plan, PlanStep},
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
@@ -651,6 +749,203 @@ mod tests {
         );
     }
 
+    /// A path that reaches one value gives its children as the records, with
+    /// no depth, and a scalar, a null, or a missing value gives none. The
+    /// source's count is no total for rows it does not hold.
+    #[test]
+    fn at_makes_children_the_records() {
+        let (rows, summary) = ran("at items", json_doc(ORDERS));
+        let depths: Vec<Option<u32>> = rows.iter().map(|row| row.depth).collect();
+
+        assert_eq!(
+            shown(&rows),
+            [
+                "$[0].items[0] {sku = mug, qty = 2}",
+                "$[0].items[1] {sku = tee, qty = 1}",
+                "$[1].items[0] {sku = lamp, qty = 2}",
+                "$[2].items[0] {sku = mat, qty = 1}",
+                "$[2].items[1] {sku = pen, qty = 4}",
+                "$[2].items[2] {sku = mug, qty = 1}",
+            ],
+        );
+        assert_eq!(
+            (depths, summary, ran("at coupon", json_doc(ORDERS)).0.len()),
+            (
+                vec![None; 6],
+                Summary {
+                    rows: 6,
+                    scanned: 3,
+                    total: None,
+                    notes: vec![]
+                },
+                0
+            ),
+        );
+    }
+
+    #[test]
+    fn at_on_a_record_yields_its_entries_with_keys() {
+        assert_eq!(
+            column(&ran("at jobs\nselect {@key}", json_doc(CI)).0, "@key"),
+            ["test", "lint"],
+        );
+    }
+
+    /// A path with a `..` gives the matches themselves, in document order,
+    /// each with its path and the levels below the record it stands at.
+    #[test]
+    fn at_descent_yields_the_matches_with_depth() {
+        let (rows, _) = ran("at ..timeout\nselect {@path, this, @depth}", json_doc(CI));
+
+        assert_eq!(
+            ["@path", "this", "@depth"].map(|name| column(&rows, name)),
+            [
+                vec![
+                    "$.defaults.timeout",
+                    "$.jobs.test.timeout",
+                    "$.jobs.test.steps[0].meta.timeout",
+                ],
+                vec!["30", "45", "5"],
+                vec!["2", "3", "6"],
+            ],
+        );
+    }
+
+    /// `depth:` keeps the matches within its levels, and each `..` of a path
+    /// takes the bound from its own start.
+    #[test]
+    fn depth_bounds_the_walk() {
+        assert_eq!(
+            [
+                "at depth:2 ..timeout",
+                "at depth:1..3 ..timeout",
+                "at depth:3..6 ..timeout",
+                "at depth:2 ..test..timeout",
+                "at depth:2 ..meta..timeout",
+            ]
+            .map(|text| shown(&ran(text, json_doc(CI)).0)),
+            [
+                vec!["$.defaults.timeout 30"],
+                vec!["$.defaults.timeout 30", "$.jobs.test.timeout 45"],
+                vec![
+                    "$.jobs.test.timeout 45",
+                    "$.jobs.test.steps[0].meta.timeout 5"
+                ],
+                vec!["$.jobs.test.timeout 45"],
+                vec![],
+            ],
+        );
+    }
+
+    /// `nested:false` looks no further inside a match it gives, and a node
+    /// shallower than the bound gives no match, so it is looked inside.
+    #[test]
+    fn nested_false_stops_inside_a_match() {
+        let doc = r#"{"meta": {"meta": {"v": 1}}, "b": {"meta": 2}}"#;
+
+        assert_eq!(
+            [
+                "at ..meta",
+                "at nested:false ..meta",
+                "at depth:2..3 nested:false ..meta",
+            ]
+            .map(|text| shown(&ran(text, json_doc(doc)).0)),
+            [
+                vec![
+                    "$.meta {meta = {v = 1}}",
+                    "$.meta.meta {v = 1}",
+                    "$.b.meta 2"
+                ],
+                vec!["$.meta {meta = {v = 1}}", "$.b.meta 2"],
+                vec!["$.meta.meta {v = 1}", "$.b.meta 2"],
+            ],
+        );
+    }
+
+    /// Filters on either side of `at` pick the order and then its item.
+    #[test]
+    fn filter_after_at_reads_the_child() {
+        let text = "from \"orders.json\"\n\
+                    filter order_id == 10243\n\
+                    at items\n\
+                    filter sku == \"pen\"";
+
+        assert_eq!(
+            shown(&ran(text, json_doc(ORDERS)).0),
+            ["$[2].items[1] {sku = pen, qty = 4}"],
+        );
+    }
+
+    /// Each element takes its list's place in a copy of the record, which
+    /// keeps the record's origin, depth, and other fields. A dotted path
+    /// rebuilds each record on the way, and a repeated key is replaced where
+    /// it is read.
+    #[test]
+    fn flatten_keeps_the_parent_beside_each_element() {
+        let text = "from \"orders.json\"\n\
+                    flatten items\n\
+                    select {order_id, items.sku, items.qty, customer.name}";
+        let nested = json_doc(r#"[{"id": 1, "order": {"no": 7, "lines": [1, 2]}}]"#);
+        let repeated = json_doc(r#"[{"t": [9], "t": [1, 2]}]"#);
+        let deep = "at ..test\nflatten steps\nselect {@depth, steps.meta.timeout}";
+
+        assert_eq!(
+            [
+                ran(text, json_doc(ORDERS)),
+                ran("flatten order.lines", nested),
+                ran("flatten t", repeated),
+                ran(deep, json_doc(CI)),
+            ]
+            .map(|(rows, _)| shown(&rows)),
+            [
+                vec![
+                    "$[0] {order_id = 10241, items.sku = mug, items.qty = 2, customer.name = Ada}",
+                    "$[0] {order_id = 10241, items.sku = tee, items.qty = 1, customer.name = Ada}",
+                    "$[1] {order_id = 10242, items.sku = lamp, items.qty = 2, customer.name = Lin}",
+                    "$[2] {order_id = 10243, items.sku = mat, items.qty = 1, customer.name = Kai}",
+                    "$[2] {order_id = 10243, items.sku = pen, items.qty = 4, customer.name = Kai}",
+                    "$[2] {order_id = 10243, items.sku = mug, items.qty = 1, customer.name = Kai}",
+                ],
+                vec![
+                    "$[0] {id = 1, order = {no = 7, lines = 1}}",
+                    "$[0] {id = 1, order = {no = 7, lines = 2}}",
+                ],
+                vec!["$[0] {t = [9], t = 1}", "$[0] {t = [9], t = 2}"],
+                vec!["$.jobs.test {@depth = 2, steps.meta.timeout = 5}"],
+            ],
+        );
+    }
+
+    /// A record whose list is empty, null, or missing has no element to give
+    /// a row, and one whose field holds no list passes through as it is.
+    #[test]
+    fn flatten_drops_an_empty_null_or_missing_list() {
+        let tags = json_doc(
+            r#"[{"id": 1, "tags": ["a", "b"]}, {"id": 2, "tags": []}, {"id": 3, "tags": null},
+                {"id": 4}, {"id": 5, "tags": "c"}]"#,
+        );
+
+        let (rows, summary) = ran("flatten tags", tags);
+
+        assert_eq!(
+            shown(&rows),
+            [
+                "$[0] {id = 1, tags = a}",
+                "$[0] {id = 1, tags = b}",
+                "$[4] {id = 5, tags = c}",
+            ],
+        );
+        assert_eq!(
+            summary,
+            Summary {
+                rows: 3,
+                scanned: 5,
+                total: None,
+                notes: vec![]
+            },
+        );
+    }
+
     #[test]
     fn notes_follow_step_order_and_count_rows() {
         let text = "filter revenue > 0\n\
@@ -706,7 +1001,7 @@ mod tests {
 
     #[test]
     fn an_unsupported_step_is_the_only_event() {
-        let found = ["at items", "take 1\nat items"].map(|text| {
+        let found = ["delete", "take 1\ndelete"].map(|text| {
             let events = events(text, json_doc(ORDERS));
             let [Event::Error(error)] = events.as_slice() else {
                 panic!("{text:?} sends {events:?}");
@@ -716,8 +1011,8 @@ mod tests {
         let refusal = |start| {
             Diagnostic::new(
                 Code::Unsupported,
-                Span::new(start, start + 8),
-                "the engine does not run `at` steps",
+                Span::new(start, start + 6),
+                "the engine does not run `delete` steps",
             )
         };
 
@@ -739,8 +1034,10 @@ mod tests {
         drop(run(&unread(vec![take()])));
 
         assert_eq!(
-            outline(&run(&unread(vec![take(), step(Op::Unsupported("at"))])).collect::<Vec<_>>()),
-            ["error the engine does not run `at` steps"],
+            outline(
+                &run(&unread(vec![take(), step(Op::Unsupported("delete"))])).collect::<Vec<_>>()
+            ),
+            ["error the engine does not run `delete` steps"],
         );
     }
 }

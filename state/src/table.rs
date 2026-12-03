@@ -1370,8 +1370,8 @@ mod tests {
         let (mut table, tx) = fed();
         let error = Diagnostic::new(
             Code::Unsupported,
-            Span::new(0, 8),
-            "the engine does not run `at` steps",
+            Span::new(0, 6),
+            "the engine does not run `delete` steps",
         );
         for message in [
             TableMsg::Loaded(csv(SALES)),
@@ -1429,7 +1429,7 @@ mod tests {
             sent(job("[{]", SourceFormat::Json, ""), false),
             sent(job(SALES, SourceFormat::Csv, "filter ("), false),
             sent(job(SALES, SourceFormat::Csv, "from nope"), false),
-            sent(job(SALES, SourceFormat::Csv, "at items"), false),
+            sent(job(SALES, SourceFormat::Csv, "delete"), false),
             sent(held, false),
             sent(job(SALES, SourceFormat::Csv, ""), true),
         ];
