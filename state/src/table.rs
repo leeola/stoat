@@ -186,7 +186,7 @@ pub struct TableStatus {
     /// The source's file name.
     pub name: String,
     /// How the view reads the source, `raw` and the format, with `gzip` for a
-    /// compressed source.
+    /// compressed source, or `query` for rows a query derived.
     pub kind: String,
     /// The shape of the source's document, its columns for a CSV or a TSV and
     /// its records for JSON or NDJSON. Empty before the source's first read.
@@ -194,6 +194,8 @@ pub struct TableStatus {
     /// The cursor's row out of the rows, and its column's name, or [`None`]
     /// with no rows.
     pub place: Option<String>,
+    /// The frame the grid draws in, whose label's color the kind takes.
+    pub frame: FrameKind,
 }
 
 /// Which part of a table view takes the keys, its grid or its query.
@@ -202,6 +204,17 @@ pub enum TableFocus {
     Grid,
     /// The Query Editor above the grid, a real editor whose keys and mode are
     /// its own.
+    Query,
+}
+
+/// Which frame a table view draws around its grid, by what its rows are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameKind {
+    /// Rows that each map to one record of the source, as read.
+    #[default]
+    Raw,
+    /// Rows a `group`, an `aggregate`, or a `join` derived, which stand for
+    /// many records of the source or for none, so the grid only shows them.
     Query,
 }
 
@@ -247,6 +260,9 @@ pub struct TableState {
     /// What each name or path the last planned run's sources wrote became, the
     /// file it read relative to the workspace root, which the status row shows.
     pub resolved: Vec<(String, String)>,
+    /// The frame the grid draws in, by whether the last planned run's rows
+    /// each map to one record of the source.
+    pub frame: FrameKind,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
     /// The source and query versions that [`Self::debounce`] waits to run.
@@ -290,6 +306,7 @@ impl TableState {
             doc: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
+            frame: FrameKind::Raw,
             ran: None,
             wanted: None,
             debounce: Pending::default(),
@@ -498,7 +515,16 @@ impl TableState {
     fn take_in(&mut self, message: TableMsg, query: Option<&SharedBuffer>) {
         match message {
             TableMsg::Loaded(doc) => self.doc = self.ran.map(|(source, _)| (source, doc)),
-            TableMsg::Resolved(resolved) => self.resolved = resolved,
+            TableMsg::Planned {
+                resolved,
+                keeps_provenance,
+            } => {
+                self.resolved = resolved;
+                self.frame = match keeps_provenance {
+                    true => FrameKind::Raw,
+                    false => FrameKind::Query,
+                };
+            },
             TableMsg::Refused(diagnostics) => {
                 self.publish_current(query, &diagnostics);
                 self.result.diagnostics = diagnostics;
@@ -623,9 +649,15 @@ enum TableMsg {
     /// The buffer's text read as a document, which a later run over the same
     /// version reuses.
     Loaded(Arc<Doc>),
-    /// What each name or path the query's sources wrote became, sent once the
-    /// query plans and ahead of its rows.
-    Resolved(Vec<(String, String)>),
+    /// What the query's plan says of its rows, sent once the query plans and
+    /// ahead of them.
+    ///
+    /// It holds what each name or path the sources wrote became, and whether
+    /// each row maps to one record of the source.
+    Planned {
+        resolved: Vec<(String, String)>,
+        keeps_provenance: bool,
+    },
     /// Why the text or the query cannot run.
     Refused(Vec<Diagnostic>),
     /// The columns of a run that keeps no rows, the document's header through
@@ -691,7 +723,11 @@ impl Job {
                 return;
             },
         };
-        if !sink.send(TableMsg::Resolved(plan.resolved.clone())) {
+        let planned = TableMsg::Planned {
+            resolved: plan.resolved.clone(),
+            keeps_provenance: plan.keeps_provenance(),
+        };
+        if !sink.send(planned) {
             return;
         }
 
@@ -1167,18 +1203,35 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
     }
 }
 
-/// The Frame Label of a raw `table`, which says what source backs the grid
-/// and how the view holds it.
+/// The Frame Label of `table`, which says what backs the grid and how the
+/// view holds it.
 ///
-/// The view shows the source's records as read into memory, and the grid edits
-/// none of them. A `compressed` source adds `gzip`, the format its text was
-/// decompressed from.
+/// A raw frame reads the source's name, its records read into memory, and the
+/// grid edits none of them. A `compressed` source adds `gzip`, the format its
+/// text was decompressed from. A query frame reads `query` and the rows the
+/// query derived, counted once its run ends.
 pub fn frame_label(table: &TableState, compressed: bool) -> String {
-    let gzip = if compressed { " \u{b7} gzip" } else { "" };
-    format!(
-        "{} \u{b7} raw{gzip} \u{b7} in memory \u{b7} read only",
-        table.name
-    )
+    match table.frame {
+        FrameKind::Raw => {
+            let gzip = if compressed { " \u{b7} gzip" } else { "" };
+            format!(
+                "{} \u{b7} raw{gzip} \u{b7} in memory \u{b7} read only",
+                table.name
+            )
+        },
+        FrameKind::Query => {
+            let count = table
+                .result
+                .summary
+                .as_ref()
+                .map_or_else(String::new, |summary| {
+                    let rows = usize::try_from(summary.rows).unwrap_or(usize::MAX);
+                    let noun = if rows == 1 { "row" } else { "rows" };
+                    format!(" \u{b7} {} {noun}", cell_text::grouped(rows))
+                });
+            format!("query{count} \u{b7} read only")
+        },
+    }
 }
 
 /// What `table`'s pane status row says of its source and of the cursor's
@@ -1212,9 +1265,13 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 
     TableStatus {
         name: table.name.clone(),
-        kind: format!("raw {}{gzip}", table.format.label()),
+        kind: match table.frame {
+            FrameKind::Raw => format!("raw {}{gzip}", table.format.label()),
+            FrameKind::Query => "query".to_string(),
+        },
         facts,
         place,
+        frame: table.frame,
     }
 }
 
@@ -1281,14 +1338,14 @@ pub fn count_text(table: &TableState) -> (String, String) {
 /// The Capability Strip of a raw file's table, each entry with whether the
 /// table can do it.
 ///
-/// The engine sorts and filters a raw file's records, and a raw file has no
-/// SQL, no joins, and no edits.
+/// The engine sorts, filters, groups, folds, and joins a raw file's records,
+/// and a raw file has no edits.
 pub fn capabilities() -> [(&'static str, bool); 5] {
     [
         ("sort", true),
         ("filter", true),
-        ("SQL", false),
-        ("join", false),
+        ("SQL", true),
+        ("join", true),
         ("edit", false),
     ]
 }
@@ -1465,9 +1522,9 @@ pub fn column_widths(
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, count_text, header_marks, publish, read_doc, regions, span_in, status,
-        HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableMsg, TableState,
-        TableStatus, QUERY_DIAGNOSTICS_PATH,
+        column_widths, count_text, frame_label, header_marks, publish, read_doc, regions, span_in,
+        status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableMsg,
+        TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1539,13 +1596,19 @@ mod tests {
         while let Ok(message) = rx.try_recv() {
             messages.push(match message {
                 TableMsg::Loaded(doc) => format!("loaded {}", doc.record_count()),
-                TableMsg::Resolved(resolved) => iter::once("resolved".to_string())
-                    .chain(
-                        resolved
-                            .iter()
-                            .map(|(name, target)| format!(" {name} -> {target}")),
-                    )
-                    .collect(),
+                TableMsg::Planned {
+                    resolved,
+                    keeps_provenance,
+                } => iter::once(match keeps_provenance {
+                    true => "planned raw".to_string(),
+                    false => "planned query".to_string(),
+                })
+                .chain(
+                    resolved
+                        .iter()
+                        .map(|(name, target)| format!(" {name} -> {target}")),
+                )
+                .collect(),
                 TableMsg::Refused(diagnostics) => {
                     let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
                     format!("refused {}", codes.join(" "))
@@ -1709,6 +1772,10 @@ mod tests {
         };
         let found = [
             sent(job(SALES, SourceFormat::Csv, ""), false),
+            sent(
+                job(SALES, SourceFormat::Csv, "aggregate {n = count this}"),
+                false,
+            ),
             sent(job("[{]", SourceFormat::Json, ""), false),
             sent(job(SALES, SourceFormat::Csv, "filter ("), false),
             sent(job(SALES, SourceFormat::Csv, "from nope"), false),
@@ -1720,12 +1787,13 @@ mod tests {
         assert_eq!(
             found,
             [
-                vec!["loaded 2", "resolved", "rows 2", "done 2"],
+                vec!["loaded 2", "planned raw", "rows 2", "done 2"],
+                vec!["loaded 2", "planned query", "rows 1", "done 1"],
                 vec!["refused E-source"],
                 vec!["loaded 2", "refused E-syntax E-syntax"],
                 vec!["loaded 2", "refused E-unknown-source"],
-                vec!["loaded 2", "resolved", "error E-unsupported"],
-                vec!["resolved", "rows 2", "done 2"],
+                vec!["loaded 2", "planned raw", "error E-unsupported"],
+                vec!["planned raw", "rows 2", "done 2"],
                 vec![],
             ],
         );
@@ -1833,9 +1901,9 @@ mod tests {
         );
     }
 
-    /// A compressed source's kind adds gzip, and the place counts the cursor's
-    /// row from 1 and reads its column's name, or reads nothing with no rows,
-    /// even beside columns.
+    /// A compressed source's kind adds gzip, a query frame's kind reads
+    /// `query`, and the place counts the cursor's row from 1 and reads its
+    /// column's name, or reads nothing with no rows, even beside columns.
     #[test]
     fn status_reads_the_kind_and_the_place() {
         let name = "sales.csv.gz".to_string();
@@ -1844,21 +1912,33 @@ mod tests {
         let empty = status(&table, true);
         table.result.rows = csv_rows(SALES);
         table.cursor = (1, 1);
+        let raw = status(&table, false);
+        table.frame = FrameKind::Query;
+        let place = Some("2 / 2 \u{b7} qty".to_string());
 
         assert_eq!(
-            [empty, status(&table, false)],
+            [empty, raw, status(&table, true)],
             [
                 TableStatus {
                     name: name.clone(),
                     kind: "raw csv \u{b7} gzip".to_string(),
                     facts: String::new(),
                     place: None,
+                    frame: FrameKind::Raw,
+                },
+                TableStatus {
+                    name: name.clone(),
+                    kind: "raw csv".to_string(),
+                    facts: String::new(),
+                    place: place.clone(),
+                    frame: FrameKind::Raw,
                 },
                 TableStatus {
                     name,
-                    kind: "raw csv".to_string(),
+                    kind: "query".to_string(),
                     facts: String::new(),
-                    place: Some("2 / 2 \u{b7} qty".to_string()),
+                    place,
+                    frame: FrameKind::Query,
                 },
             ],
         );
@@ -1879,10 +1959,10 @@ mod tests {
                 sent(job("[]", SourceFormat::Json, ""), false),
             ],
             [
-                vec!["loaded 0", "resolved", "header order_id qty", "done 0"],
-                vec!["loaded 2", "resolved", "header order_id qty", "done 0"],
-                vec!["loaded 2", "resolved", "header qty n", "done 0"],
-                vec!["loaded 0", "resolved", "header ", "done 0"],
+                vec!["loaded 0", "planned raw", "header order_id qty", "done 0"],
+                vec!["loaded 2", "planned raw", "header order_id qty", "done 0"],
+                vec!["loaded 2", "planned raw", "header qty n", "done 0"],
+                vec!["loaded 0", "planned raw", "header ", "done 0"],
             ],
         );
     }
@@ -1952,6 +2032,39 @@ mod tests {
                     "12,000 of 60,000 records".to_string(),
                     " \u{b7} 1 skipped: qty is a string".to_string()
                 ),
+            ],
+        );
+    }
+
+    /// A query frame's label counts the rows once the run ends, in the singular
+    /// for one and with its thousands grouped, and a raw frame's label reads
+    /// the source.
+    #[test]
+    fn a_query_frame_label_counts_its_rows_once_the_run_ends() {
+        let labelled = |frame, rows: Option<u64>| {
+            let mut table = unloaded("sales.csv", SourceFormat::Csv);
+            table.frame = frame;
+            table.result.summary = rows.map(|rows| Summary {
+                rows,
+                scanned: rows,
+                total: None,
+                notes: Vec::new(),
+            });
+            frame_label(&table, false)
+        };
+
+        assert_eq!(
+            [
+                labelled(FrameKind::Query, None),
+                labelled(FrameKind::Query, Some(1)),
+                labelled(FrameKind::Query, Some(12_000)),
+                labelled(FrameKind::Raw, Some(2)),
+            ],
+            [
+                "query \u{b7} read only",
+                "query \u{b7} 1 row \u{b7} read only",
+                "query \u{b7} 12,000 rows \u{b7} read only",
+                "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only",
             ],
         );
     }

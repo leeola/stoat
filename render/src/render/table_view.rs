@@ -25,7 +25,7 @@ use stoat_state::{
         value::{Kind, Value},
     },
     pane::Pane,
-    table::{self, TableFocus, TableRegions, TableState},
+    table::{self, FrameKind, TableFocus, TableRegions, TableState},
     theme::{scope, Theme, TypeRole},
     theme_colors::ResolvedChrome,
 };
@@ -583,13 +583,15 @@ fn cell_count(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
 }
 
-/// Declare the Table Frame of raw table `state` over `pane`'s area, a dashed
-/// ring set in from the island with the Frame Label cut into its top edge.
+/// Declare the Table Frame of table `state` over `pane`'s area, a ring set in
+/// from the island with the Frame Label cut into its top edge.
 ///
-/// The ring runs through the outer cells that [`table::regions`] leaves clear,
-/// and the label takes the top row's. Only stoatty draws either, at the
-/// backdrop panel protocol or later, under a theme that colors
-/// `ui.table.frame.raw`, its label, and the editor surface.
+/// Rows that each map to one record of the source take a dashed ring in the
+/// `ui.table.frame.raw` colors, and rows a query derived a light one in the
+/// `ui.table.frame.query` colors. The ring runs through the outer cells that
+/// [`table::regions`] leaves clear, and the label takes the top row's. Only
+/// stoatty draws either, at the backdrop panel protocol or later, under a
+/// theme that colors the frame's ring, its label, and the editor surface.
 fn paint_frame(
     pane: &Pane,
     state: &TableState,
@@ -601,23 +603,33 @@ fn paint_frame(
     if !scene.live() || !frame.backdrop_panels {
         return;
     }
+    let (style, ring_scope, label_scope) = match state.frame {
+        FrameKind::Raw => (
+            BorderStyle::Dashed,
+            scope::UI_TABLE_FRAME_RAW,
+            scope::UI_TABLE_FRAME_RAW_LABEL,
+        ),
+        FrameKind::Query => (
+            BorderStyle::Light,
+            scope::UI_TABLE_FRAME_QUERY,
+            scope::UI_TABLE_FRAME_QUERY_LABEL,
+        ),
+    };
     let theme = frame.theme;
     let fg = |name: &str| paint::style_rgb(theme.try_get(name).and_then(|style| style.fg));
     let surface = theme
         .try_get(scope::UI_BACKGROUND)
         .and_then(|style| style.bg);
-    let (Some(ring), Some(label_color), Some(base)) = (
-        fg(scope::UI_TABLE_FRAME_RAW),
-        fg(scope::UI_TABLE_FRAME_RAW_LABEL),
-        paint::style_rgb(surface),
-    ) else {
+    let (Some(ring), Some(label_color), Some(base)) =
+        (fg(ring_scope), fg(label_scope), paint::style_rgb(surface))
+    else {
         return;
     };
 
     let compressed = buffers.read_only(state.buffer) == Some(ReadOnly::Compressed);
     let label = table::frame_label(state, compressed);
     let spec = LabeledRing {
-        style: BorderStyle::Dashed,
+        style,
         radius: FRAME_RADIUS,
         edges: FRAME_EDGES,
         ring,

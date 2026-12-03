@@ -29,6 +29,17 @@ const COLUMN_CURSOR: Color = Color::Rgb(4, 5, 6);
 const RAW_RING: [u8; 3] = [0x8a, 0x76, 0x50];
 const RAW_LABEL: [u8; 3] = [0xc9, 0xb3, 0x83];
 
+/// ermine_night's query result ring and Frame Label colors.
+const QUERY_RING: [u8; 3] = [0x5d, 0x4f, 0x73];
+const QUERY_LABEL: [u8; 3] = [0xc5, 0x9a, 0xf0];
+
+/// The frames of a raw table and of a query result under ermine_night.
+const RAW: Look = (BorderStyle::Dashed, RAW_RING, RAW_LABEL);
+const QUERY: Look = (BorderStyle::Light, QUERY_RING, QUERY_LABEL);
+
+/// A table frame's ring style, ring color, and Frame Label color.
+type Look = (BorderStyle, [u8; 3], [u8; 3]);
+
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
 fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
@@ -133,8 +144,8 @@ fn shown_bytes(mut h: TestHarness, name: &str, bytes: &[u8]) -> TestHarness {
     h
 }
 
-/// The dashed panels, and the runs in [`RAW_LABEL`] over the focused pane, that
-/// `h`'s scene declares.
+/// The dashed panels and the panels in [`QUERY_RING`], and the runs in either
+/// frame's label color over the focused pane, that `h`'s scene declares.
 ///
 /// The pane's status row, under its area, draws the source's kind in the label's
 /// color too.
@@ -143,20 +154,25 @@ fn frame_marks(h: &TestHarness) -> Vec<Command> {
     decode_stream(&h.stoat.apc_scene.all_bytes())
         .into_iter()
         .filter(|command| match command {
-            Command::Panel(panel) => panel.style == BorderStyle::Dashed,
-            Command::TextRun(run) => run.color == RAW_LABEL && run.row < bottom,
+            Command::Panel(panel) => {
+                panel.style == BorderStyle::Dashed || panel.border == QUERY_RING
+            },
+            Command::TextRun(run) => {
+                [RAW_LABEL, QUERY_LABEL].contains(&run.color) && run.row < bottom
+            },
             _ => false,
         })
         .collect()
 }
 
-/// The ring and the label's run of a raw table in `h`'s focused pane whose
-/// Frame Label reads `label`.
+/// The ring and the label's run of a table frame of `look` in `h`'s focused
+/// pane whose Frame Label reads `label`.
 ///
 /// The ring takes the pane's area, set in 8 px at the top and 6 px on the
 /// other sides. The label's chip ends one cell inside the area's right end,
 /// and the run starts one cell into the chip on the area's top row.
-fn ring_and_label(h: &TestHarness, label: &str) -> [Command; 2] {
+fn ring_and_label(h: &TestHarness, look: Look, label: &str) -> [Command; 2] {
+    let (style, ring, color) = look;
     let area = focused_area(h);
     let chip = label.chars().count() as u16 + 2;
     let x = area.right() - chip - 1;
@@ -166,8 +182,8 @@ fn ring_and_label(h: &TestHarness, label: &str) -> [Command; 2] {
             left: area.x,
             width: area.width,
             height: area.height,
-            style: BorderStyle::Dashed,
-            border: RAW_RING,
+            style,
+            border: ring,
             corner_radius: 6,
             fill: None,
             shadow: PanelShadow::None_,
@@ -189,7 +205,7 @@ fn ring_and_label(h: &TestHarness, label: &str) -> [Command; 2] {
             col: (x as i16 + 1) * 16,
             row: area.y as i16 * 16,
             scale: h.stoat.theme.type_scale(TypeRole::Small),
-            color: RAW_LABEL,
+            color,
             bg: None,
             bold: false,
             italic: false,
@@ -721,7 +737,7 @@ fn a_raw_table_declares_a_dashed_ring_and_its_label() {
     let h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
     let label = "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only";
 
-    assert_eq!(frame_marks(&h), ring_and_label(&h, label));
+    assert_eq!(frame_marks(&h), ring_and_label(&h, RAW, label));
 }
 
 /// A compressed source's Frame Label names gzip, the format its text was
@@ -732,7 +748,7 @@ fn a_gzip_source_names_gzip() {
     let h = shown_framed(TestHarness::default(), "sales.csv.gz", &bytes);
     let label = "sales.csv.gz \u{b7} raw \u{b7} gzip \u{b7} in memory \u{b7} read only";
 
-    assert_eq!(frame_marks(&h), ring_and_label(&h, label));
+    assert_eq!(frame_marks(&h), ring_and_label(&h, RAW, label));
 }
 
 /// default_dark leaves the frame's scopes unset, so its raw tables declare no
@@ -746,6 +762,39 @@ fn a_theme_without_the_frame_scopes_draws_no_frame() {
         (frame_marks(&h), rows(&h, 1)),
         (vec![], vec![String::new()])
     );
+}
+
+/// A query that groups derives rows that map to no one record of the source,
+/// so the grid sits in a light ring whose label counts them, and the status
+/// row's kind reads `query` in the label's color.
+#[test]
+fn a_grouped_result_draws_the_query_frame() {
+    let mut h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
+    ran_query(&mut h, "group {region} (aggregate {n = count this})");
+    let kind = decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .find_map(|command| match command {
+            Command::TextRun(run) if run.text.starts_with(" query") => Some(run.color),
+            _ => None,
+        });
+    let label = "query \u{b7} 4 rows \u{b7} read only";
+
+    assert_eq!(
+        (frame_marks(&h), kind),
+        (ring_and_label(&h, QUERY, label).to_vec(), Some(QUERY_LABEL)),
+    );
+}
+
+/// A filter keeps each row's record, so its result sits in the raw frame,
+/// even after a query that grouped.
+#[test]
+fn a_filtered_result_keeps_the_raw_frame() {
+    let mut h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
+    ran_query(&mut h, "group {region} (aggregate {n = count this})");
+    ran_query(&mut h, "filter qty > 1");
+    let label = "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only";
+
+    assert_eq!(frame_marks(&h), ring_and_label(&h, RAW, label));
 }
 
 /// The status row reads the source's name, its kind, and its facts, and the
@@ -1113,7 +1162,13 @@ fn an_unlit_capability_is_struck() {
         (field(&h, 2, 83..118), [84, 91, 100, 106, 113].map(modifier)),
         (
             " sort   filter   SQL   join   edit ".to_string(),
-            [Modifier::empty(), Modifier::empty(), struck, struck, struck]
+            [
+                Modifier::empty(),
+                Modifier::empty(),
+                Modifier::empty(),
+                Modifier::empty(),
+                struck
+            ]
         ),
     );
 }
@@ -1160,8 +1215,8 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
         (
             vec![
                 (72, 6, BorderStyle::Light, None),
-                (65, 6, BorderStyle::Light, None),
-                (59, 5, BorderStyle::Light, None),
+                (65, 6, BorderStyle::None_, lit),
+                (59, 5, BorderStyle::None_, lit),
                 (50, 8, BorderStyle::None_, lit),
                 (43, 6, BorderStyle::None_, lit),
                 (9, 11, BorderStyle::None_, Some([0x29, 0x25, 0x1b])),
@@ -1169,6 +1224,21 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
             Some(" \u{2500}".to_string()),
         ),
     );
+}
+
+/// The Capability Strip lights `SQL` and `join` beside `sort` and `filter`,
+/// each on the lit fill, and leaves `edit` off it.
+#[test]
+fn the_strip_lights_join_and_sql() {
+    let h = shown_in_cells("sales.csv", SALES_CSV);
+    let on = h.stoat.theme.get(scope::UI_TABLE_CAPABILITY_ON).bg;
+    let lit: Vec<String> = runs_of(&h, on.expect("a lit fill"))
+        .into_iter()
+        .filter(|&(y, _)| y == 2)
+        .map(|(y, cols)| field(&h, y, cols))
+        .collect();
+
+    assert_eq!(lit, [" sort ", " filter ", " SQL ", " join "]);
 }
 
 /// With no query the strip draws no chip, and the count reads the rows alone,

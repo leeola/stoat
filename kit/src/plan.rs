@@ -81,6 +81,25 @@ impl Plan {
         }
     }
 
+    /// Whether each row of the plan's result maps to one record of its source.
+    ///
+    /// A `group`, an `aggregate`, or a `join`, at any step of the plan or of a
+    /// query nested as its source, makes rows that stand for many records or
+    /// for none, which no edit can write back to.
+    pub fn keeps_provenance(&self) -> bool {
+        let nested = match &self.source {
+            PlanSource::Plan(inner) => inner.keeps_provenance(),
+            PlanSource::Relation(_) => true,
+        };
+        nested
+            && !self.steps.iter().any(|step| {
+                matches!(
+                    step.op,
+                    Op::Group { .. } | Op::Aggregate(_) | Op::Join { .. }
+                )
+            })
+    }
+
     /// The relation the plan's rows come from, through any query nested as
     /// its source.
     pub fn relation(&self) -> &Arc<dyn Relation> {
@@ -2208,6 +2227,32 @@ mod tests {
                 codes("join r = sales (==qty)\ngroup {k = r.qty} (take 1)\nflatten items"),
             ],
             [[] as [Code; 0]; 5],
+        );
+    }
+
+    /// A step that keeps each record's origin keeps the plan's provenance,
+    /// and a `group`, an `aggregate`, or a `join` ends it, at any depth of the
+    /// plan's sources.
+    #[test]
+    fn a_plan_keeps_provenance_until_a_step_derives_its_rows() {
+        let keeps = |text: &str| {
+            planned(text, &shelf())
+                .expect("the text plans")
+                .keeps_provenance()
+        };
+
+        assert_eq!(
+            [
+                "",
+                "filter qty > 1\nsort {qty}\ntake 1\nselect {qty}\nderive {n = qty}",
+                "at items\nflatten tags",
+                "group {qty} (take 1)",
+                "aggregate {n = count this}",
+                "join r = sales (==qty)",
+                "from (from sales | aggregate {n = count this})\ntake 1",
+            ]
+            .map(keeps),
+            [true, true, true, false, false, false, false],
         );
     }
 }

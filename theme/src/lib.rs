@@ -920,6 +920,19 @@ pub mod scope {
     /// A theme that sets only `ui.table.frame.raw` colors the label and the
     /// ring both, since a lookup broadens a scope to its parent.
     pub const UI_TABLE_FRAME_RAW_LABEL: &str = "ui.table.frame.raw.label";
+    /// The light ring a table view draws inside stoatty, set in from its pane's
+    /// island, around rows a `group`, an `aggregate`, or a `join` derived, which
+    /// map to no one record of the source.
+    ///
+    /// A theme that leaves it unset draws no ring and no label around them.
+    pub const UI_TABLE_FRAME_QUERY: &str = "ui.table.frame.query";
+    /// The Frame Label a table view draws where it breaks the top edge of
+    /// [`UI_TABLE_FRAME_QUERY`]'s ring, which counts the derived rows and marks
+    /// them read only.
+    ///
+    /// A theme that sets only `ui.table.frame.query` colors the label and the
+    /// ring both, since a lookup broadens a scope to its parent.
+    pub const UI_TABLE_FRAME_QUERY_LABEL: &str = "ui.table.frame.query.label";
     /// The rows of a table view's Query Editor, as their background.
     ///
     /// A theme that leaves it unset leaves the query on the editor surface.
@@ -2427,6 +2440,24 @@ mod tests {
                 dark.try_get(scope::UI_TABLE_FRAME_RAW_LABEL),
             ),
             (Some(rgb(0x8a7650)), Some(rgb(0xc9b383)), None, None),
+        );
+    }
+
+    /// The ermine theme draws a query result's ring in a muted violet and its
+    /// label in the theme's magenta, and default_dark leaves both unset, so it
+    /// draws neither.
+    #[test]
+    fn the_ermine_theme_colors_the_query_table_frame() {
+        let [ermine, dark] = shipped_themes();
+        let fg = |name| ermine.try_get(name).and_then(|style| style.fg);
+        assert_eq!(
+            (
+                fg(scope::UI_TABLE_FRAME_QUERY),
+                fg(scope::UI_TABLE_FRAME_QUERY_LABEL),
+                dark.try_get(scope::UI_TABLE_FRAME_QUERY),
+                dark.try_get(scope::UI_TABLE_FRAME_QUERY_LABEL),
+            ),
+            (Some(rgb(0x5d4f73)), Some(rgb(0xc59af0)), None, None),
         );
     }
 

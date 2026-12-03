@@ -53,7 +53,7 @@ use stoat_state::{
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
-    table::{self, TableId, TableState, TableStatus},
+    table::{self, FrameKind, TableId, TableState, TableStatus},
     term_session::{TermId, TermSession},
     theme::{PanelRole, TypeRole, FULL_CELL_SCALE},
     theme_colors,
@@ -3470,10 +3470,11 @@ fn read_only_note(
 /// The status row's segments for a table's source, its kind in the color of
 /// the frame's label and its facts, muted.
 ///
-/// A theme that leaves `ui.table.frame.raw.label` unset draws the kind muted
-/// too. A compressed source's facts end with the file's size on disk and its
-/// text's size, `disk_len` and `text_len` in bytes, as [`read_only_note`] words
-/// them. Facts left empty before the source's first read take no segment.
+/// A theme that leaves the frame's label scope, `ui.table.frame.raw.label` or
+/// `ui.table.frame.query.label`, unset draws the kind muted too. A compressed
+/// source's facts end with the file's size on disk and its text's size,
+/// `disk_len` and `text_len` in bytes, as [`read_only_note`] words them. Facts
+/// left empty before the source's first read take no segment.
 fn table_segments(
     table: &TableStatus,
     disk_len: Option<u64>,
@@ -3482,8 +3483,12 @@ fn table_segments(
     theme: &stoat_state::theme::Theme,
 ) -> Vec<StatusSeg> {
     let muted = muted_tint(bar_style, theme);
+    let label_scope = match table.frame {
+        FrameKind::Raw => stoat_state::theme::scope::UI_TABLE_FRAME_RAW_LABEL,
+        FrameKind::Query => stoat_state::theme::scope::UI_TABLE_FRAME_QUERY_LABEL,
+    };
     let kind_style = theme
-        .try_get(stoat_state::theme::scope::UI_TABLE_FRAME_RAW_LABEL)
+        .try_get(label_scope)
         .and_then(|style| style.fg)
         .map_or(muted, |fg| bar_style.fg(fg));
     let mut segments = vec![(format!(" {} ", table.kind), kind_style)];
