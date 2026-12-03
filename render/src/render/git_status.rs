@@ -33,6 +33,7 @@ use ratatui::{
 };
 use std::path::Path;
 use stoat_state::{
+    file_tag,
     git_status::{
         BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
         RowKind, Section, SectionKind,
@@ -526,6 +527,50 @@ fn row_lines(file: &FileRow, root: &Path, width: u16) -> usize {
     starts.len()
 }
 
+/// The char of `label` that its name's extension starts at, and the scope of
+/// the extension's type color, or `None` for a name whose extension takes no
+/// color of its own.
+fn suffix_from(label: &str) -> Option<(usize, &'static str)> {
+    let tagged = file_tag::tagged_name(Path::new(label))?;
+    let from = label.chars().count() - tagged.suffix.chars().count();
+    Some((from, tagged.tag.scope))
+}
+
+/// Restyle the chars of `label` from char `from` on, its name's extension, in
+/// `style`'s foreground and without bold, on the lines that
+/// [`picker::write_path_lines`] wrote from row `y`.
+///
+/// Each char sits where [`picker::write_path_line`] puts it: line 0 from `x`,
+/// and a later line from [`picker::WRAP_INDENT`] cells in.
+fn restyle_suffix(
+    buf: &mut Buffer,
+    (x, y): (u16, u16),
+    bottom: u16,
+    label: &str,
+    starts: &[usize],
+    (from, style): (usize, Style),
+) {
+    let chars = label.chars().count();
+    for (line, &start) in starts.iter().enumerate() {
+        let row = y.saturating_add(u16::try_from(line).unwrap_or(u16::MAX));
+        if row >= bottom {
+            return;
+        }
+        let end = starts.get(line + 1).copied().unwrap_or(chars);
+        let text_x = match line {
+            0 => x,
+            _ => x + picker::WRAP_INDENT,
+        };
+        for at in from.max(start)..end {
+            let col = text_x.saturating_add(u16::try_from(at - start).unwrap_or(u16::MAX));
+            if let Some(cell) = buf.cell_mut(Position::new(col, row)) {
+                cell.fg = style.fg.unwrap_or(cell.fg);
+                cell.modifier.remove(Modifier::BOLD);
+            }
+        }
+    }
+}
+
 /// The two sides a patch compares as the caption names them, `base → new`.
 fn caption_sides(base: &str, new: &str) -> String {
     format!("{base} \u{2192} {new}")
@@ -710,7 +755,8 @@ impl Painter<'_> {
 
     /// A file's bar in its section's color down every row of `rect`, its File
     /// Kind Tag chip and its note on the first row, and its path as a muted
-    /// directory and the name on the lines that `path` breaks it into.
+    /// directory, a bold stem, and an extension in its file type's color on the
+    /// lines that `path` breaks it into.
     ///
     /// An untracked row's bar blends toward the row's ground, fainter than a
     /// tracked row's. `path` holds the path, the chars of its directory, and the
@@ -774,11 +820,15 @@ impl Painter<'_> {
 
         let styles = PathStyles {
             head: self.theme.get(scope::UI_TEXT_MUTED),
-            tail: self.theme.get(scope::UI_TEXT),
+            tail: self.theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD),
             mark: self.wrap_mark(),
         };
         let at = (rect.x + TEXT_CELL, rect.y);
         picker::write_path_lines(self.buf, at, rect.bottom(), label, split, starts, styles);
+        if let Some((from, tag_scope)) = suffix_from(label) {
+            let style = self.theme.get(tag_scope);
+            restyle_suffix(self.buf, at, rect.bottom(), label, starts, (from, style));
+        }
 
         if let Some((text, note_scope)) = note_text(file) {
             self.caption_right(first, &text, self.theme.get(note_scope));

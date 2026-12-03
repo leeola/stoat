@@ -1016,8 +1016,9 @@ fn paint(panel: &mut GitStatusPanel, theme: &Theme, area: Rect) -> (Buffer, Rect
 
 /// A path too long for the room its note leaves wraps after its slashes, and
 /// each later line stands under the Wrap Mark. The bar and the selected row's
-/// fill run down every line, the directory takes the muted color and the rest
-/// the text color, and the next file's row starts under the last line.
+/// fill run down every line, the directory takes the muted color, the stem the
+/// bold text color, and the extension its type's color. The next file's row
+/// starts under the last line.
 ///
 /// The 42 column list leaves the path 25 chars beside `3 / 3 open`, so it
 /// breaks at chars 18, 26, and 47.
@@ -1029,6 +1030,7 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
             ui.text.muted.fg = "#111111";
             ui.text.fg = "#222222";
             ui.virtual.wrap.fg = "#333333";
+            ui.tag.rust.fg = "#444444";
         }"##,
     );
     let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
@@ -1041,11 +1043,17 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
             (text, buf[(list.x + 10, y)].bg)
         })
         .collect();
-    let inks = [(6, 1), (8, 2), (10, 3), (10, 4)].map(|(x, y)| buf[(list.x + x, list.y + y)].fg);
+    let inks =
+        [(6, 1), (8, 2), (10, 3), (10, 4), (20, 4)].map(|(x, y)| buf[(list.x + x, list.y + y)].fg);
+    let bold = [(6, 1), (10, 3), (20, 4)].map(|(x, y)| {
+        buf[(list.x + x, list.y + y)]
+            .modifier
+            .contains(Modifier::BOLD)
+    });
     let (fill, none) = (Color::Rgb(0x12, 0x34, 0x56), Color::Reset);
 
     assert_eq!(
-        (rows, inks),
+        (rows, inks, bold),
         (
             [
                 ("\u{258e} ! CONFLICTED 2 files    o ours  t theirs", none),
@@ -1071,7 +1079,80 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
                 Color::Rgb(0x33, 0x33, 0x33),
                 Color::Rgb(0x22, 0x22, 0x22),
                 Color::Rgb(0x22, 0x22, 0x22),
+                Color::Rgb(0x44, 0x44, 0x44),
             ],
+            [false, true, false],
+        ),
+    );
+}
+
+/// A name whose extension takes no type color draws whole in the bold stem
+/// style, its last char as its first.
+#[test]
+fn a_name_with_no_type_tag_draws_whole_in_the_stem_style() {
+    let (config, _) = stoat_config::parse(
+        r##"theme t {
+            ui.text.muted.fg = "#111111";
+            ui.text.fg = "#222222";
+        }"##,
+    );
+    let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+    let mut status = model(1);
+    status.sections[0].rows[0].path = PathBuf::from("/repo/notes/plan.json");
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let (buf, list) = paint(&mut panel, &theme, Rect::new(0, 0, 160, 50));
+    let ink = |x| {
+        let cell = &buf[(list.x + x, list.y + 1)];
+        (
+            cell.symbol().to_string(),
+            cell.fg,
+            cell.modifier.contains(Modifier::BOLD),
+        )
+    };
+
+    assert_eq!(
+        [ink(12), ink(20)],
+        [
+            ("p".to_string(), Color::Rgb(0x22, 0x22, 0x22), true),
+            ("n".to_string(), Color::Rgb(0x22, 0x22, 0x22), true),
+        ],
+    );
+}
+
+/// A path cut off at the foot of the list colors no cell under the list,
+/// though its extension falls on a line past the foot.
+///
+/// At 70 by 20 the list is five rows of 64 cells, so after the head and three
+/// short rows only the long path's first line shows, and `.rs` sits on its
+/// second.
+#[test]
+fn a_path_cut_at_the_list_foot_colors_nothing_under_it() {
+    let (config, _) = stoat_config::parse(r##"theme t { ui.tag.rust.fg = "#444444"; }"##);
+    let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+    let mut status = model(3);
+    for row in &mut status.sections[0].rows {
+        row.path.set_extension("json");
+    }
+    status.sections[0].rows.push(conflicted(LONG_PATH, 3));
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let area = Rect::new(0, 0, 70, 20);
+    let (buf, list) = paint(&mut panel, &theme, area);
+    let tagged: Vec<(u16, u16)> = (area.top()..area.bottom())
+        .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)))
+        .filter(|&(x, y)| buf[(x, y)].fg == Color::Rgb(0x44, 0x44, 0x44))
+        .collect();
+    let last: String = (list.left()..list.right())
+        .map(|x| buf[(x, list.bottom() - 1)].symbol())
+        .collect();
+
+    assert_eq!(
+        (list.height, last.trim_end(), tagged),
+        (
+            5,
+            "\u{258e} unm stoat_tests/tests/editing/                      3 / 3 open",
+            vec![],
         ),
     );
 }
