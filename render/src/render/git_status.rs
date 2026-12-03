@@ -17,9 +17,9 @@
 use crate::render::{
     self, chrome, commit_picker,
     commits::PreviewDials,
-    file_finder,
+    editor, file_finder,
     paint::style_rgb,
-    picker::{self, Footer, PlateHeader, FOOTER_ROWS},
+    picker::{self, Footer, PathStyles, PlateHeader, FOOTER_ROWS},
     text::{write_str, write_str_clipped},
     workspace_picker, TypeScale,
 };
@@ -144,7 +144,8 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
         return Some(layout);
     }
 
-    let rows = list_rows(model).min(max_list_rows(area));
+    let width = workspace_picker::picker_box(area, 1)?.1.width;
+    let rows = list_rows(model, width).min(max_list_rows(area));
     let (modal, inner) = workspace_picker::picker_box(area, 1 + HEADER_ROWS + rows + FOOTER_ROWS)?;
     let footer = picker::footer_rect(modal);
     let top = inner.y + HEADER_ROWS;
@@ -179,7 +180,15 @@ pub(crate) fn render_git_status(
     };
     let list = layout.list;
     let body_top = body_top(list, panel.model.as_ref());
-    panel.scroll_into_view(usize::from(list.bottom().saturating_sub(body_top)));
+    let root = panel
+        .model
+        .as_ref()
+        .map(|model| model.root.clone())
+        .unwrap_or_default();
+    panel.scroll_into_view(
+        usize::from(list.bottom().saturating_sub(body_top)),
+        |file| row_lines(file, &root, list.width),
+    );
 
     let style = theme.get(scope::UI_MODAL_PICKER);
     chrome::list_plate(buf, layout.modal, style, theme, scene);
@@ -267,17 +276,25 @@ pub(crate) fn render_git_status(
         return;
     }
 
+    let (mut label, mut starts) = (String::new(), Vec::new());
     for line in panel.body_lines() {
         if y >= list.bottom() {
             return;
         }
         match line {
-            BodyLine::Head(section) => painter.section_head(row(y), section),
+            BodyLine::Head(section) => {
+                painter.section_head(row(y), section);
+                y += 1;
+            },
             BodyLine::Row(section, index, file) => {
-                painter.file_row(row(y), section, file, index == panel.selected, &model.root);
+                let split = row_path(file, &model.root, list.width, &mut label, &mut starts);
+                let lines = u16::try_from(starts.len()).unwrap_or(u16::MAX);
+                let rect = Rect::new(list.x, y, list.width, lines.min(list.bottom() - y));
+                let selected = index == panel.selected;
+                painter.file_row(rect, section, file, selected, (&label, split, &starts));
+                y = y.saturating_add(lines);
             },
         }
-        y += 1;
     }
 }
 
@@ -285,8 +302,9 @@ pub(crate) fn render_git_status(
 /// `column` and `row` shows, or `None` off every file row.
 ///
 /// The answer reads the layout and the panel's [`GitStatusPanel::top`] that
-/// the last paint drew with, so a press names the row drawn under it. A
-/// section head, the header, the banner, and the key line name no row.
+/// the last paint drew with, so a press names the row drawn under it. A row
+/// whose path wraps names its file on each of its lines. A section head, the
+/// header, the banner, and the key line name no row.
 pub fn git_status_row_at(
     panel: &GitStatusPanel,
     area: Rect,
@@ -298,11 +316,24 @@ pub fn git_status_row_at(
     if !list.contains(Position::new(column, row)) {
         return None;
     }
-    let line = usize::from(row.checked_sub(body_top(list, Some(model)))?);
-    match panel.body_lines().nth(line)? {
-        BodyLine::Row(_, index, _) => Some(index),
-        BodyLine::Head(_) => None,
+    let mut y = body_top(list, Some(model));
+    for line in panel.body_lines() {
+        if row < y {
+            return None;
+        }
+        let lines = match line {
+            BodyLine::Head(_) => 1,
+            BodyLine::Row(_, _, file) => row_lines(file, &model.root, list.width),
+        };
+        y = y.saturating_add(u16::try_from(lines).unwrap_or(u16::MAX));
+        if row < y {
+            return match line {
+                BodyLine::Row(_, index, _) => Some(index),
+                BodyLine::Head(_) => None,
+            };
+        }
     }
+    None
 }
 
 /// The largest box over `area`, with the list in [`LIST_COLUMNS`] and the
@@ -353,11 +384,13 @@ fn body_top(list: Rect, model: Option<&GitStatusModel>) -> u16 {
     list.y + banner
 }
 
-/// Rows the list's content takes, before the box clips it.
+/// Rows the list's content takes in a list `width` cells wide, before the box
+/// clips it.
 ///
-/// Before the first read lands the list is one blank row, so the box opens at
-/// once rather than when the read lands.
-fn list_rows(model: Option<&GitStatusModel>) -> u16 {
+/// A file takes the rows its path wraps to. Before the first read lands the
+/// list is one blank row, so the box opens at once rather than when the read
+/// lands.
+fn list_rows(model: Option<&GitStatusModel>, width: u16) -> u16 {
     let Some(model) = model else {
         return 1;
     };
@@ -365,12 +398,49 @@ fn list_rows(model: Option<&GitStatusModel>) -> u16 {
     let body = model
         .sections
         .iter()
-        .map(|section| 1 + section.rows.len())
+        .map(|section| {
+            let rows = section.rows.iter();
+            1 + rows
+                .map(|file| row_lines(file, &model.root, width))
+                .sum::<usize>()
+        })
         .sum::<usize>()
         .max(1);
     u16::try_from(body)
         .unwrap_or(u16::MAX)
         .saturating_add(banner)
+}
+
+/// Write `file`'s path, relative to `root`, into `label`, and into `starts`
+/// the char each line starts at in a list `width` cells wide, answering the
+/// chars of its directory through its last `/`.
+///
+/// The first line holds the room the row's note leaves, and a later line
+/// [`picker::WRAP_INDENT`] chars fewer, as [`picker::label_lines`] breaks a
+/// path.
+fn row_path(
+    file: &FileRow,
+    root: &Path,
+    width: u16,
+    label: &mut String,
+    starts: &mut Vec<usize>,
+) -> usize {
+    let note_cells = note_text(file.note).map_or(0, |(text, _)| char_count(&text) + 1);
+    let room = usize::from(width.saturating_sub(TEXT_CELL + note_cells));
+    let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
+    label.clear();
+    label.push_str(&rel.to_string_lossy());
+    picker::label_lines(label, true, room, starts);
+    label
+        .rfind('/')
+        .map_or(0, |at| label[..=at].chars().count())
+}
+
+/// The rows `file`'s row takes in a list `width` cells wide.
+fn row_lines(file: &FileRow, root: &Path, width: u16) -> usize {
+    let (mut label, mut starts) = (String::new(), Vec::new());
+    row_path(file, root, width, &mut label, &mut starts);
+    starts.len()
 }
 
 /// The painting context of one frame of the panel.
@@ -448,70 +518,59 @@ impl Painter<'_> {
         self.caption_right(row, section.kind.keys(), muted);
     }
 
-    /// A file's bar in its section's color, its kind letter, its path as a
-    /// muted directory and the name, and its note at the right.
+    /// A file's bar in its section's color down every row of `rect`, its kind
+    /// letter and its note on the first row, and its path as a muted
+    /// directory and the name on the lines that `path` breaks it into.
+    ///
+    /// `path` holds the path, the chars of its directory, and the char each of
+    /// its lines starts at. A later line stands under the Wrap Mark, and a row
+    /// selected takes the selection's fill on every line.
     fn file_row(
         &mut self,
-        row: Rect,
+        rect: Rect,
         section: &Section,
         file: &FileRow,
         selected: bool,
-        root: &Path,
+        (label, split, starts): (&str, usize, &[usize]),
     ) {
         if selected && let Some(bg) = self.theme.get(scope::UI_LIST_SELECTED).bg {
-            for x in row.left()..row.right() {
-                self.buf[(x, row.y)].set_bg(bg);
+            for y in rect.top()..rect.bottom() {
+                for x in rect.left()..rect.right() {
+                    self.buf[(x, y)].set_bg(bg);
+                }
             }
         }
         self.bar(
-            row,
+            rect,
             ROW_BAR_X,
             ROW_BAR_WIDTH,
             self.theme.get(section.kind.scope()),
         );
+        let first = Rect { height: 1, ..rect };
         let letter = file.kind.letter().to_string();
         let kind_style = self
             .theme
             .get(file.kind.scope())
             .add_modifier(Modifier::BOLD);
         if self.live {
-            self.run(row, KIND_X, self.small, &letter, kind_style, None);
+            self.run(first, KIND_X, self.small, &letter, kind_style, None);
         } else {
-            write_str(self.buf, row.x + 1, row.y, &letter, kind_style);
+            write_str(self.buf, first.x + 1, first.y, &letter, kind_style);
         }
 
-        let note = note_text(file.note);
-        let note_cells = note.as_ref().map_or(0, |(text, _)| char_count(text) + 1);
-        let room = usize::from(row.width.saturating_sub(TEXT_CELL + note_cells));
-        let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
-        let name = rel
-            .file_name()
-            .map_or_else(|| rel.to_string_lossy(), |name| name.to_string_lossy());
-        let dir = rel
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| format!("{}/", dir.display()))
-            .unwrap_or_default();
-        let dir: String = dir.chars().take(room).collect();
-        let name: String = name.chars().take(room - dir.chars().count()).collect();
-        let x = row.x + TEXT_CELL;
-        write_str(
-            self.buf,
-            x,
-            row.y,
-            &dir,
-            self.theme.get(scope::UI_TEXT_MUTED),
-        );
-        write_str(
-            self.buf,
-            x + char_count(&dir),
-            row.y,
-            &name,
-            self.theme.get(scope::UI_TEXT),
-        );
+        let styles = PathStyles {
+            head: self.theme.get(scope::UI_TEXT_MUTED),
+            tail: self.theme.get(scope::UI_TEXT),
+            mark: Style {
+                fg: editor::wrap_mark_style(self.theme).fg,
+                ..Style::default()
+            },
+        };
+        let at = (rect.x + TEXT_CELL, rect.y);
+        picker::write_path_lines(self.buf, at, rect.bottom(), label, split, starts, styles);
 
-        if let Some((text, note_scope)) = note {
-            self.caption_right(row, &text, self.theme.get(note_scope));
+        if let Some((text, note_scope)) = note_text(file.note) {
+            self.caption_right(first, &text, self.theme.get(note_scope));
         }
     }
 

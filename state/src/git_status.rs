@@ -282,23 +282,37 @@ impl GitStatusPanel {
     }
 
     /// Move [`Self::top`] so the selected row shows among the body's first
-    /// `height` lines.
+    /// `height` lines, where a head takes one line and a row the lines that
+    /// `lines` gives its file.
     ///
     /// A move down stops at the first top that shows the row, so the row lands
-    /// on the body's last line. A move up sets the top to the row, so the row
-    /// shows under its section's head.
-    pub fn scroll_into_view(&mut self, height: usize) {
+    /// on the body's last lines. A move up sets the top to the row, so the row
+    /// shows under its section's head. A row taller than the body stays at the
+    /// top.
+    pub fn scroll_into_view(&mut self, height: usize, lines: impl Fn(&FileRow) -> usize) {
         self.top = self.top.min(self.selected);
-        while self.top < self.selected && !self.shows_selected(height) {
+        while self.top < self.selected && !self.shows_selected(height, &lines) {
             self.top += 1;
         }
     }
 
-    /// Whether the selected row is among the body's first `height` lines.
-    fn shows_selected(&self, height: usize) -> bool {
-        self.body_lines()
-            .take(height)
-            .any(|line| matches!(line, BodyLine::Row(_, index, _) if index == self.selected))
+    /// Whether the selected row's lines all fall among the body's first
+    /// `height` lines.
+    fn shows_selected(&self, height: usize, lines: &impl Fn(&FileRow) -> usize) -> bool {
+        let mut used = 0;
+        for line in self.body_lines() {
+            used += match line {
+                BodyLine::Head(_) => 1,
+                BodyLine::Row(_, _, row) => lines(row),
+            };
+            if used > height {
+                return false;
+            }
+            if matches!(line, BodyLine::Row(_, index, _) if index == self.selected) {
+                return true;
+            }
+        }
+        false
     }
 }
 

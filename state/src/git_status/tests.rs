@@ -611,12 +611,26 @@ fn the_top_follows_the_selection_down_and_back_up() {
         .into_iter()
         .map(|selected| {
             panel.selected = selected;
-            panel.scroll_into_view(6);
+            panel.scroll_into_view(6, |_| 1);
             panel.top
         })
         .collect();
 
     assert_eq!(tops, [0, 4, 5, 5, 0]);
+}
+
+/// A row that takes three lines counts three, so a body of four lines scrolls
+/// until its section's head and the tall row fill it.
+#[test]
+fn a_tall_row_scrolls_the_body_by_its_lines() {
+    let mut panel = two_sections(3, 0);
+    panel.selected = 2;
+    panel.scroll_into_view(4, |row| match row.path.ends_with("s2.rs") {
+        true => 3,
+        false => 1,
+    });
+
+    assert_eq!(panel.top, 2);
 }
 
 /// A stage set where both sides edit the middle line, which leaves one chunk

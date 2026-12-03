@@ -27,7 +27,7 @@ use std::{
     str,
 };
 use stoat_state::{
-    display_map::DisplaySnapshot,
+    display_map::{DisplaySnapshot, WRAP_MARK},
     editor_state::EditorState,
     fuzzy,
     host::FsHost,
@@ -1959,6 +1959,59 @@ pub(crate) fn label_lines(label: &str, is_path: bool, width: usize, starts: &mut
             used = rest;
         }
         segment_start = end;
+    }
+}
+
+/// The styles a path's lines write in: its directory, the rest of it, and the
+/// Wrap Mark of each later line.
+pub(crate) struct PathStyles {
+    pub(crate) head: Style,
+    pub(crate) tail: Style,
+    pub(crate) mark: Style,
+}
+
+/// Write `label`'s lines, which start at the chars in `starts`, one a row from
+/// row `y`, stopping at row `bottom`.
+///
+/// The first line starts at `x`, and each later line [`WRAP_INDENT`] cells in,
+/// under the Wrap Mark on its third cell. A char before index `split` takes
+/// `styles.head` and the rest `styles.tail`.
+pub(crate) fn write_path_lines(
+    buf: &mut Buffer,
+    (x, y): (u16, u16),
+    bottom: u16,
+    label: &str,
+    split: usize,
+    starts: &[usize],
+    styles: PathStyles,
+) {
+    let total = label.chars().count();
+    for (line, &start) in starts.iter().enumerate() {
+        let row = y.saturating_add(u16::try_from(line).unwrap_or(u16::MAX));
+        if row >= bottom {
+            return;
+        }
+
+        let end = starts.get(line + 1).copied().unwrap_or(total);
+        let text_x = match line {
+            0 => x,
+            _ => {
+                write_str(buf, x + 2, row, WRAP_MARK, styles.mark);
+                x + WRAP_INDENT
+            },
+        };
+        let middle = split.clamp(start, end);
+        let head = &label[char_byte(label, start)..char_byte(label, middle)];
+        let tail = &label[char_byte(label, middle)..char_byte(label, end)];
+        let head_cells = u16::try_from(middle - start).unwrap_or(u16::MAX);
+        write_str(buf, text_x, row, head, styles.head);
+        write_str(
+            buf,
+            text_x.saturating_add(head_cells),
+            row,
+            tail,
+            styles.tail,
+        );
     }
 }
 
@@ -4264,6 +4317,42 @@ mod tests {
             ],
             [vec![0, 17, 30], vec![0, 17]],
         );
+    }
+
+    /// A path's first line writes from its start, and a later line four cells
+    /// in under the Wrap Mark, with the chars before the split in the head's
+    /// style and the rest in the tail's. No line writes on `bottom` or past it.
+    #[test]
+    fn path_lines_write_each_later_line_under_the_wrap_mark() {
+        let written = |bottom: u16| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 8, 3));
+            let styles = PathStyles {
+                head: Style::default().fg(Color::Red),
+                tail: Style::default().fg(Color::Green),
+                mark: Style::default().fg(Color::Blue),
+            };
+            write_path_lines(&mut buf, (0, 0), bottom, "a/b/cc", 4, &[0, 4], styles);
+            (0..3u16)
+                .flat_map(|y| (0..8u16).map(move |x| (x, y)))
+                .filter(|&cell| buf[cell].symbol() != " ")
+                .map(|cell| (cell, buf[cell].symbol().to_string(), buf[cell].fg))
+                .collect::<Vec<_>>()
+        };
+        let at = |x, y, symbol: &str, fg| ((x, y), symbol.to_string(), fg);
+        let first = vec![
+            at(0, 0, "a", Color::Red),
+            at(1, 0, "/", Color::Red),
+            at(2, 0, "b", Color::Red),
+            at(3, 0, "/", Color::Red),
+        ];
+        let mut both = first.clone();
+        both.extend([
+            at(2, 1, "\u{21b3}", Color::Blue),
+            at(4, 1, "c", Color::Green),
+            at(5, 1, "c", Color::Green),
+        ]);
+
+        assert_eq!([written(3), written(1)], [both, first]);
     }
 
     /// The Wrap Mark of a continuation line takes the foreground of

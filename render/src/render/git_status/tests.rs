@@ -1,10 +1,13 @@
-use super::{divergence_text, git_status_layout, note_text, render_git_status, GitStatusLayout};
+use super::{
+    divergence_text, git_status_layout, git_status_row_at, note_text, render_git_status,
+    GitStatusLayout,
+};
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     commits::PreviewDials,
     test_fixture,
 };
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::path::PathBuf;
 use stoat_state::{
     app::DEFAULT_KEYMAP,
@@ -541,4 +544,155 @@ fn islands_over(area: Rect) -> (GitStatusLayout, Vec<(Rect, [Edge; 4])>) {
 
     let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
     (layout, test_fixture::plate_islands(&theme, &scene))
+}
+
+/// The 60 char path that is too long for the room its note leaves in the 49
+/// column list.
+const LONG_PATH: &str = "/repo/stoat_tests/tests/editing/action_handlers_split_selection.rs";
+
+/// A conflicted file at `path` with `open` of its three chunks open.
+fn conflicted(path: &str, open: usize) -> FileRow {
+    FileRow {
+        path: PathBuf::from(path),
+        kind: RowKind::Unmerged,
+        note: Note::Open { open, total: 3 },
+        from_pause: false,
+    }
+}
+
+/// A panel of one conflicted section of [`LONG_PATH`] and `b.rs`.
+fn wrapped_panel() -> GitStatusPanel {
+    let mut panel = GitStatusPanel::default();
+    panel.land(GitStatusModel {
+        sections: vec![Section {
+            kind: SectionKind::Conflicted,
+            rows: vec![conflicted(LONG_PATH, 3), conflicted("/repo/b.rs", 1)],
+        }],
+        ..model(0)
+    });
+    panel
+}
+
+/// A paint of `panel` over `area` in `theme`, and the list it drew.
+fn paint(panel: &mut GitStatusPanel, theme: &Theme, area: Rect) -> (Buffer, Rect) {
+    let mut buf = Buffer::empty(area);
+    render_git_status(
+        panel,
+        theme,
+        area,
+        PreviewDials::shipped(),
+        &mut buf,
+        &mut ApcScene::new(),
+    );
+    let list = git_status_layout(area, panel.model.as_ref())
+        .expect("the box fits")
+        .list;
+    (buf, list)
+}
+
+/// A path too long for the room its note leaves wraps after its slashes, and
+/// each later line stands under the Wrap Mark. The bar and the selected row's
+/// fill run down every line, the directory takes the muted color and the rest
+/// the text color, and the next file's row starts under the last line.
+///
+/// The 49 column list leaves the path 36 chars beside `3 / 3 open`, so it
+/// breaks at chars 26 and 58.
+#[test]
+fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
+    let (config, _) = stoat_config::parse(
+        r##"theme t {
+            ui.list.selected.bg = "#123456";
+            ui.text.muted.fg = "#111111";
+            ui.text.fg = "#222222";
+            ui.virtual.wrap.fg = "#333333";
+        }"##,
+    );
+    let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+    let (buf, list) = paint(&mut wrapped_panel(), &theme, Rect::new(0, 0, 160, 50));
+    let rows: Vec<(String, Color)> = (list.y..list.y + 5)
+        .map(|y| {
+            let text = (list.left()..list.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            (text, buf[(list.x + 10, y)].bg)
+        })
+        .collect();
+    let inks = [(2, 1), (4, 2), (6, 2), (6, 3)].map(|(x, y)| buf[(list.x + x, list.y + y)].fg);
+    let (fill, none) = (Color::Rgb(0x12, 0x34, 0x56), Color::Reset);
+
+    assert_eq!(
+        (rows, inks),
+        (
+            [
+                (
+                    "\u{25be} conflicted 2             Enter merge \u{b7} o t file",
+                    none
+                ),
+                (
+                    "\u{258e}Ustoat_tests/tests/editing/           3 / 3 open",
+                    fill
+                ),
+                (
+                    "\u{258e}   \u{21b3} action_handlers_split_selection.           ",
+                    fill
+                ),
+                (
+                    "\u{258e}   \u{21b3} rs                                         ",
+                    fill
+                ),
+                (
+                    "\u{258e}Ub.rs                                 1 / 3 open",
+                    none
+                ),
+            ]
+            .map(|(text, bg)| (text.to_string(), bg))
+            .to_vec(),
+            [
+                Color::Rgb(0x11, 0x11, 0x11),
+                Color::Rgb(0x33, 0x33, 0x33),
+                Color::Rgb(0x22, 0x22, 0x22),
+                Color::Rgb(0x22, 0x22, 0x22),
+            ],
+        ),
+    );
+}
+
+/// A press on any line of a wrapped row names its file, and the row under it
+/// names the next file.
+#[test]
+fn a_press_on_a_wrapped_line_names_its_file() {
+    let area = Rect::new(0, 0, 160, 50);
+    let mut panel = wrapped_panel();
+    let (_, list) = paint(&mut panel, &bare_theme(), area);
+    let pressed: Vec<Option<usize>> = (list.y..list.y + 5)
+        .map(|y| git_status_row_at(&panel, area, list.x + 10, y))
+        .collect();
+
+    assert_eq!(pressed, [None, Some(0), Some(0), Some(0), Some(1)]);
+}
+
+/// The scroll counts the rows a wrapped file takes, so the selected long path
+/// shows whole at the foot of the five row list that a 70 by 20 window gives,
+/// under its section's head and the two files before it.
+#[test]
+fn a_wrapped_row_scrolls_into_view_by_its_rows() {
+    let mut model = model(5);
+    model.sections[0].rows.push(conflicted(LONG_PATH, 3));
+    let mut panel = GitStatusPanel::default();
+    panel.land(model);
+    panel.selected = 5;
+    paint(&mut panel, &bare_theme(), Rect::new(0, 0, 70, 20));
+
+    assert_eq!(panel.top, 3);
+}
+
+/// The compact box counts the rows each file takes. At 70 columns the list is
+/// 64 wide, so the long path breaks once, and the head, its two lines, and
+/// `b.rs` make four rows.
+#[test]
+fn the_compact_box_counts_wrapped_rows() {
+    let panel = wrapped_panel();
+    let layout = git_status_layout(Rect::new(0, 0, 70, 50), panel.model.as_ref());
+
+    assert_eq!(layout.map(|layout| layout.list.height), Some(4));
 }
