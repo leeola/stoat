@@ -1,6 +1,7 @@
 use crate::render::{
     blame::{BlameLines, BlamePaint},
-    chrome, commit_message,
+    chrome::{self, LabeledRing},
+    commit_message,
     commit_tray::{self, TrayLook},
     commits,
     diff_changes::{self, MergeNote},
@@ -354,7 +355,7 @@ pub(crate) fn render_pane(
         },
         View::Table(id) => {
             if let Some(state) = tables.get_mut(*id) {
-                table_view::render_table(pane, is_focused, state, frame, buf, scene);
+                table_view::render_table(pane, is_focused, state, buffers, frame, buf, scene);
             }
             dim_pane(pane.area, is_focused, frame, buf);
             return;
@@ -686,14 +687,14 @@ fn island_bottom(frame: FrameCtx<'_>) -> Edge {
 ///
 /// The ring is a backdrop panel one cell narrower than the text, so the pane's
 /// pool composite and its decorations still draw inside it. The label names
-/// `kind` on a chip in the first row, one cell inside the ring's right end. The
-/// chip's panel follows the ring, because a later panel's box hides an earlier
-/// panel's stroke, and that is how the label cuts the ring's top edge. A ring
-/// too narrow for the chip draws no label.
+/// `kind` on a chip in the first row, one cell inside the ring's right end.
 ///
 /// Only stoatty draws either, at [`BACKDROP_PANEL_PROTOCOL`] or later, under a
 /// theme that colors `ui.readonly.frame`, `ui.readonly.label`, and the editor
 /// surface.
+///
+/// See also:
+/// - [`chrome::labeled_ring`] for how the label cuts the ring.
 ///
 /// [`BACKDROP_PANEL_PROTOCOL`]: stoatty_protocol::BACKDROP_PANEL_PROTOCOL
 fn render_read_only_frame(
@@ -724,73 +725,23 @@ fn render_read_only_frame(
         width: text_area.width.saturating_sub(1),
         ..text_area
     };
-    Panel {
-        style: BorderStyle::Dashed,
-        border: ring_rgb,
-        corner_radius: READ_ONLY_RING_RADIUS,
-        fill: None,
-        shadow: PanelShadow::None_,
-        edges: Edge::symmetric(0, 0),
-        corners: 0,
-        fillets: 0,
-        fillet_radius: 2,
-        hatch: None,
-        above_pools: false,
-        backdrop: true,
-        anchor: None,
-    }
-    .draw_components(ring, scene);
-
     let label = match kind {
         ReadOnly::Compressed => "read only \u{b7} gzip",
         ReadOnly::Permission => "read only \u{b7} no write access",
         ReadOnly::Revision => "read only \u{b7} revision",
     };
-    let chip_width = label.chars().count() as u16 + 2;
-    let Some(x) = ring
-        .right()
-        .checked_sub(chip_width + 1)
-        .filter(|&x| x > ring.x)
-    else {
-        return;
-    };
-
-    // A cell glyph draws above a panel's fill, so the text under the chip
-    // blanks first.
-    let [r, g, b] = base_rgb;
-    let blank = Style::default().bg(Color::Rgb(r, g, b));
-    for col in x..x + chip_width {
-        text::write_cell(buf, col, ring.y, ' ', blank);
-    }
-    Panel {
-        style: BorderStyle::None_,
-        border: label_rgb,
-        corner_radius: 0,
-        fill: Some(base_rgb),
-        shadow: PanelShadow::None_,
+    let spec = LabeledRing {
+        style: BorderStyle::Dashed,
+        radius: READ_ONLY_RING_RADIUS,
         edges: Edge::symmetric(0, 0),
-        corners: 0,
-        fillets: 0,
-        fillet_radius: 2,
-        hatch: None,
-        above_pools: false,
-        backdrop: false,
-        anchor: None,
-    }
-    .draw_components(Rect::new(x, ring.y, chip_width, 1), scene);
-    TextRun {
-        col: 0,
-        row: 0,
-        scale: theme.type_scale(TypeRole::Small),
-        color: label_rgb,
-        bg: None,
-        text: label,
-        bold: false,
-        italic: false,
-        follow: 0,
-        anchor: None,
-    }
-    .render(Rect::new(x + 1, ring.y, 1, 1), buf, scene);
+        ring: ring_rgb,
+        label,
+        label_color: label_rgb,
+        base: base_rgb,
+        label_inset: 1,
+    };
+    let scale = theme.type_scale(TypeRole::Small);
+    chrome::labeled_ring(ring, &spec, scale, buf, scene);
 }
 
 /// The per-pane minimap strip that `pane` declares over content store

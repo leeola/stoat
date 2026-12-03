@@ -583,6 +583,20 @@ pub fn type_tag(table: &TableState, column: &Column) -> Option<&'static str> {
     inferred.or_else(|| column.kinds.dominant()).map(Kind::name)
 }
 
+/// The Frame Label of a raw `table`, which says what source backs the grid
+/// and how the view holds it.
+///
+/// The view shows the source's records as read into memory, and the grid edits
+/// none of them. A `compressed` source adds `gzip`, the format its text was
+/// decompressed from.
+pub fn frame_label(table: &TableState, compressed: bool) -> String {
+    let gzip = if compressed { " \u{b7} gzip" } else { "" };
+    format!(
+        "{} \u{b7} raw{gzip} \u{b7} in memory \u{b7} read only",
+        table.name
+    )
+}
+
 /// Take table `id` out of `ws`, the one place a table leaves the workspace.
 ///
 /// Its pending run drops with it, which stops the run.

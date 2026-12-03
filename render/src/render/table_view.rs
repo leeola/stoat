@@ -1,13 +1,17 @@
 //! Paints a table view's grid: a header of column names and Type Tags, a gutter
 //! of row numbers, and each record's cells colored by what they hold.
 
-use crate::render::{chrome, paint, text, FrameCtx, TypeScale};
+use crate::render::{
+    chrome::{self, LabeledRing},
+    paint, text, FrameCtx, TypeScale,
+};
 use ratatui::{
     buffer::Buffer,
     style::{Color, Modifier, Style},
 };
 use std::{borrow::Cow, ops::Range};
 use stoat_state::{
+    buffer_registry::{BufferRegistry, ReadOnly},
     kit::{
         shape::{self, Column},
         value::{Kind, Value},
@@ -17,6 +21,21 @@ use stoat_state::{
     theme::{scope, Theme, TypeRole},
 };
 use stoat_widgets::ApcScene;
+use stoatty_protocol::command::{BorderStyle, Edge};
+
+/// The corner radius of a raw table's ring, in logical pixels, as the
+/// TableFrames board draws it.
+const FRAME_RADIUS: u8 = 6;
+
+/// Where a raw table's ring stands inside its pane's outer cells, top, right,
+/// bottom, then left, which the TableFrames board sets in from the island by
+/// `margin: 8px 6px 6px`.
+const FRAME_EDGES: [Edge; 4] = [
+    Edge::Inset(8),
+    Edge::Inset(6),
+    Edge::Inset(6),
+    Edge::Inset(6),
+];
 
 /// A column the grid shows, its index in the result and the cells its text
 /// takes, from `at` to the cell before `end`.
@@ -101,14 +120,21 @@ impl CellStyles {
 /// the rows and whole columns it showed, which the cursor's view follows by.
 /// In a `focused` pane the cursor's row fills with `ui.table.row.cursor`, and
 /// its column's header cell and its own cell with `ui.table.column.cursor`.
+///
+/// Inside stoatty the grid sits in its Table Frame, a dashed ring with the
+/// Frame Label cut into its top edge, which says what source in `buffers`
+/// backs the grid.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
     state: &mut TableState,
+    buffers: &BufferRegistry,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
+    paint_frame(pane, state, buffers, frame, buf, scene);
+
     let regions = table::regions(pane.area, state.result.rows.len());
     // A count of columns from the last paint stops short where the columns
     // past it are wider, so the scroll moves on until the cursor's column is
@@ -174,6 +200,53 @@ pub(crate) fn render_table(
     if focused {
         paint_cursor(state, &columns, regions, frame.theme, buf);
     }
+}
+
+/// Declare the Table Frame of raw table `state` over `pane`'s area, a dashed
+/// ring set in from the island with the Frame Label cut into its top edge.
+///
+/// The ring runs through the outer cells that [`table::regions`] leaves clear,
+/// and the label takes the top row's. Only stoatty draws either, at the
+/// backdrop panel protocol or later, under a theme that colors
+/// `ui.table.frame.raw`, its label, and the editor surface.
+fn paint_frame(
+    pane: &Pane,
+    state: &TableState,
+    buffers: &BufferRegistry,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    if !scene.live() || !frame.backdrop_panels {
+        return;
+    }
+    let theme = frame.theme;
+    let fg = |name: &str| paint::style_rgb(theme.try_get(name).and_then(|style| style.fg));
+    let surface = theme
+        .try_get(scope::UI_BACKGROUND)
+        .and_then(|style| style.bg);
+    let (Some(ring), Some(label_color), Some(base)) = (
+        fg(scope::UI_TABLE_FRAME_RAW),
+        fg(scope::UI_TABLE_FRAME_RAW_LABEL),
+        paint::style_rgb(surface),
+    ) else {
+        return;
+    };
+
+    let compressed = buffers.read_only(state.buffer) == Some(ReadOnly::Compressed);
+    let label = table::frame_label(state, compressed);
+    let spec = LabeledRing {
+        style: BorderStyle::Dashed,
+        radius: FRAME_RADIUS,
+        edges: FRAME_EDGES,
+        ring,
+        label: &label,
+        label_color,
+        base,
+        label_inset: 1,
+    };
+    let scale = theme.type_scale(TypeRole::Small);
+    chrome::labeled_ring(pane.area, &spec, scale, buf, scene);
 }
 
 /// The columns of `widths` from column `first` that fit the grid, from the

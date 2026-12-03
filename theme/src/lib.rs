@@ -908,6 +908,18 @@ pub mod scope {
     ///
     /// A theme that leaves it unset marks the column with no fill.
     pub const UI_TABLE_COLUMN_CURSOR: &str = "ui.table.column.cursor";
+    /// The dashed ring a raw table view draws inside stoatty, set in from its
+    /// pane's island, which marks the grid as the source's records as read.
+    ///
+    /// A theme that leaves it unset draws no ring and no label.
+    pub const UI_TABLE_FRAME_RAW: &str = "ui.table.frame.raw";
+    /// The Frame Label a raw table view draws where it breaks the top edge of
+    /// [`UI_TABLE_FRAME_RAW`]'s ring, which says what source backs the grid and
+    /// how the view holds it.
+    ///
+    /// A theme that sets only `ui.table.frame.raw` colors the label and the
+    /// ring both, since a lookup broadens a scope to its parent.
+    pub const UI_TABLE_FRAME_RAW_LABEL: &str = "ui.table.frame.raw.label";
     /// A table view's cell that holds text, as its foreground.
     ///
     /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
@@ -2359,6 +2371,24 @@ mod tests {
                     [Some(rgb(0x333842)), Some(rgb(0x3e4452))],
                 ),
             ),
+        );
+    }
+
+    /// The ermine theme draws a raw table's ring and label in the read-only
+    /// frame's two colors, and default_dark leaves both unset, so it draws
+    /// neither.
+    #[test]
+    fn the_ermine_theme_colors_the_raw_table_frame() {
+        let [ermine, dark] = shipped_themes();
+        let fg = |name| ermine.try_get(name).and_then(|style| style.fg);
+        assert_eq!(
+            (
+                fg(scope::UI_TABLE_FRAME_RAW),
+                fg(scope::UI_TABLE_FRAME_RAW_LABEL),
+                dark.try_get(scope::UI_TABLE_FRAME_RAW),
+                dark.try_get(scope::UI_TABLE_FRAME_RAW_LABEL),
+            ),
+            (Some(rgb(0x8a7650)), Some(rgb(0xc9b383)), None, None),
         );
     }
 

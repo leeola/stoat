@@ -443,6 +443,8 @@ theme ermine_night inherits default_dark {
     ui.table.cell.date.fg   = green;
     ui.table.cell.null.fg   = dark_gray;
     ui.table.cell.mixed.fg  = yellow;
+    ui.table.frame.raw.fg   = readonly_line;
+    ui.table.frame.raw.label.fg = readonly;
 
     ui.preview.chip = { fg: special, bg: tint_special };
 

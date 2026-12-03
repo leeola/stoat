@@ -151,6 +151,30 @@ pub struct IslandFit {
     pub(crate) extra_row: bool,
 }
 
+/// A ring around an area with a label cut into its top edge near the right,
+/// which says what backs the area, as a read-only editor's and a raw table's
+/// do.
+///
+/// See also:
+/// - [`labeled_ring`] to declare one.
+pub(crate) struct LabeledRing<'a> {
+    pub(crate) style: BorderStyle,
+    /// The ring's corner radius, in logical pixels.
+    pub(crate) radius: u8,
+    /// Where the ring's sides stand against the area's outer cells, top,
+    /// right, bottom, then left.
+    pub(crate) edges: [Edge; 4],
+    /// The color of the ring's stroke.
+    pub(crate) ring: [u8; 3],
+    pub(crate) label: &'a str,
+    pub(crate) label_color: [u8; 3],
+    /// The surface under the ring, which fills the label's chip so the chip
+    /// hides the stroke behind the label.
+    pub(crate) base: [u8; 3],
+    /// The cells between the label's chip and the right end of the area.
+    pub(crate) label_inset: u16,
+}
+
 /// Size and center a modal box over `area` for content of `content` cells,
 /// returning `None` when `area` is too small to host `min`.
 ///
@@ -1098,6 +1122,85 @@ pub(crate) fn text(
             }
         },
     }
+}
+
+/// Declare `spec`'s ring around `area` and its label on `area`'s top row.
+///
+/// The ring is a backdrop panel, so the cells and the pools over `area` draw
+/// inside it. The label sits on a chip of the base color that ends
+/// `label_inset` cells before `area`'s right end, its text one cell into the
+/// chip at `scale`. The chip's panel follows the ring, because a later panel's
+/// box hides an earlier panel's stroke, and that is how the label cuts the
+/// ring's top edge. An area too narrow for the chip draws no label.
+pub(crate) fn labeled_ring(
+    area: Rect,
+    spec: &LabeledRing<'_>,
+    scale: u16,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    Panel {
+        style: spec.style,
+        border: spec.ring,
+        corner_radius: spec.radius,
+        fill: None,
+        shadow: PanelShadow::None_,
+        edges: spec.edges,
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: true,
+        anchor: None,
+    }
+    .draw_components(area, scene);
+
+    let chip_width = spec.label.chars().count() as u16 + 2;
+    let Some(x) = area
+        .right()
+        .checked_sub(chip_width + spec.label_inset)
+        .filter(|&x| x > area.x)
+    else {
+        return;
+    };
+
+    // A cell glyph draws above a panel's fill, so the text under the chip
+    // blanks first.
+    let [r, g, b] = spec.base;
+    let blank = Style::default().bg(Color::Rgb(r, g, b));
+    for col in x..x + chip_width {
+        render::text::write_cell(buf, col, area.y, ' ', blank);
+    }
+    Panel {
+        style: BorderStyle::None_,
+        border: spec.label_color,
+        corner_radius: 0,
+        fill: Some(spec.base),
+        shadow: PanelShadow::None_,
+        edges: Edge::symmetric(0, 0),
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: false,
+        anchor: None,
+    }
+    .draw_components(Rect::new(x, area.y, chip_width, 1), scene);
+    TextRun {
+        col: 0,
+        row: 0,
+        scale,
+        color: spec.label_color,
+        bg: None,
+        text: spec.label,
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+    }
+    .render(Rect::new(x + 1, area.y, 1, 1), buf, scene);
 }
 
 #[cfg(test)]

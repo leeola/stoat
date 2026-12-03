@@ -1,16 +1,26 @@
 use ratatui::style::{Color, Modifier};
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 use stoat::{
     app::DEFAULT_KEYMAP,
+    buffer_lifecycle,
     render::TypeScale,
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
-    test_harness::TestHarness,
+    test_harness::{self, TestHarness},
     theme::{scope, Theme, TypeRole},
 };
-use stoatty_protocol::command::{decode_stream, Command};
+use stoatty_protocol::{
+    command::{
+        decode_stream, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
+    },
+    BACKDROP_PANEL_PROTOCOL,
+};
 
 const ROW_CURSOR: Color = Color::Rgb(1, 2, 3);
 const COLUMN_CURSOR: Color = Color::Rgb(4, 5, 6);
+
+/// ermine_night's raw table ring and Frame Label colors.
+const RAW_RING: [u8; 3] = [0x8a, 0x76, 0x50];
+const RAW_LABEL: [u8; 3] = [0xc9, 0xb3, 0x83];
 
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
@@ -80,6 +90,87 @@ fn runs_of(h: &TestHarness, bg: Color) -> Vec<(u16, Range<u16>)> {
         }
     }
     runs
+}
+
+/// `h` at the backdrop panel protocol, where stoatty draws a raw table's frame,
+/// showing the file `name` that holds `bytes` as a table.
+fn shown_framed(mut h: TestHarness, name: &str, bytes: &[u8]) -> TestHarness {
+    h.stoat.stoatty_protocol = BACKDROP_PANEL_PROTOCOL;
+    let path = Path::new("/test").join(name);
+    h.fake_fs().insert_file(&path, bytes);
+    h.open_file(&path);
+    h.settle();
+    // A `.gz` name reads on the blocking pool, and the run loop installs it.
+    buffer_lifecycle::install_pending_opens(&mut h.stoat);
+    h.type_keys("space T");
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// The dashed panels and the runs in [`RAW_LABEL`] that `h`'s scene declares.
+fn frame_marks(h: &TestHarness) -> Vec<Command> {
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter(|command| match command {
+            Command::Panel(panel) => panel.style == BorderStyle::Dashed,
+            Command::TextRun(run) => run.color == RAW_LABEL,
+            _ => false,
+        })
+        .collect()
+}
+
+/// The ring and the label's run of a raw table in `h`'s focused pane whose
+/// Frame Label reads `label`.
+///
+/// The ring takes the pane's area, set in 8 px at the top and 6 px on the
+/// other sides. The label's chip ends one cell inside the area's right end,
+/// and the run starts one cell into the chip on the area's top row.
+fn ring_and_label(h: &TestHarness, label: &str) -> [Command; 2] {
+    let area = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).area
+    };
+    let chip = label.chars().count() as u16 + 2;
+    let x = area.right() - chip - 1;
+    [
+        Command::Panel(PanelCommand {
+            top: area.y,
+            left: area.x,
+            width: area.width,
+            height: area.height,
+            style: BorderStyle::Dashed,
+            border: RAW_RING,
+            corner_radius: 6,
+            fill: None,
+            shadow: PanelShadow::None_,
+            edges: [
+                Edge::Inset(8),
+                Edge::Inset(6),
+                Edge::Inset(6),
+                Edge::Inset(6),
+            ],
+            corners: 0,
+            fillets: 0,
+            fillet_radius: 2,
+            hatch: None,
+            above_pools: false,
+            backdrop: true,
+            anchor: None,
+        }),
+        Command::TextRun(TextRunCommand {
+            col: (x as i16 + 1) * 16,
+            row: area.y as i16 * 16,
+            scale: h.stoat.theme.type_scale(TypeRole::Small),
+            color: RAW_LABEL,
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: label.to_string(),
+        }),
+    ]
 }
 
 /// The text of the cells `cols` of row `y` of `h`'s frame.
@@ -490,5 +581,39 @@ fn a_pane_shrunk_past_the_cursor_fills_no_row() {
     assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
         (vec![], vec![(1, 5..19)]),
+    );
+}
+
+/// A raw table's grid sits in a dashed ring set in from the island, with its
+/// Frame Label cut into the ring's top edge near the right.
+#[test]
+fn a_raw_table_declares_a_dashed_ring_and_its_label() {
+    let h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
+    let label = "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only";
+
+    assert_eq!(frame_marks(&h), ring_and_label(&h, label));
+}
+
+/// A compressed source's Frame Label names gzip, the format its text was
+/// decompressed from.
+#[test]
+fn a_gzip_source_names_gzip() {
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    let h = shown_framed(TestHarness::default(), "sales.csv.gz", &bytes);
+    let label = "sales.csv.gz \u{b7} raw \u{b7} gzip \u{b7} in memory \u{b7} read only";
+
+    assert_eq!(frame_marks(&h), ring_and_label(&h, label));
+}
+
+/// default_dark leaves the frame's scopes unset, so its raw tables declare no
+/// ring, and the top row stays clear of a label.
+#[test]
+fn a_theme_without_the_frame_scopes_draws_no_frame() {
+    let h = themed(TestHarness::default(), DEFAULT_KEYMAP, "default_dark");
+    let h = shown_framed(h, "sales.csv", SALES_CSV.as_bytes());
+
+    assert_eq!(
+        (frame_marks(&h), rows(&h, 1)),
+        (vec![], vec![String::new()])
     );
 }
