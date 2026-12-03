@@ -649,15 +649,23 @@ const COLUMN_ORDER: [CommitColumn; COMMIT_COLUMNS] = [
     CommitColumn::Date,
 ];
 
-/// `scroll` clamped so the last page of `session`'s diff still fills `height`.
+/// `scroll` clamped so the last page of `doc`'s diff, painted `width` cells
+/// wide, still fills `height`.
 ///
 /// The diff's row count is only known once its session has built, so the wheel
 /// and the paging keys let the scroll run past the end and it is pulled back
 /// here. Split out from the renderer because a pooled preview page clamps
-/// against the same session without a live picker to mutate.
-pub(crate) fn clamped_preview_scroll(scroll: usize, doc: &DiffDocument, height: u16) -> usize {
-    let last_page = crate::render::commits::preview_row_count(doc).saturating_sub(height as usize);
-    scroll.min(last_page)
+/// against the same session without a live picker to mutate. A chunk label's
+/// path wraps by the width, so the count is taken at the width the diff is
+/// painted at.
+pub(crate) fn clamped_preview_scroll(
+    scroll: usize,
+    doc: &DiffDocument,
+    width: u16,
+    height: u16,
+) -> usize {
+    let rows = crate::render::commits::preview_row_count(doc, width);
+    scroll.min(rows.saturating_sub(usize::from(height)))
 }
 
 /// Paint the commit table into `list`, with its column labels in `header`,
@@ -875,13 +883,13 @@ pub(crate) fn render_patch_preview(
         Preview::Built(document) => {
             let grid = crate::render::picker::preview_grid(area, scene.scaled_cell(), [0; 4])
                 .filter(|_| scene.live());
-            if let Some((rows, _)) = grid {
-                *scroll = clamped_preview_scroll(*scroll, document, rows);
+            if let Some((rows, cols)) = grid {
+                *scroll = clamped_preview_scroll(*scroll, document, cols, rows);
                 crate::render::clear_surface(area, buf, theme);
                 return;
             }
 
-            *scroll = clamped_preview_scroll(*scroll, document, area.height);
+            *scroll = clamped_preview_scroll(*scroll, document, area.width, area.height);
             crate::render::commits::render_commit_preview(
                 document, theme, area, *scroll, dials, buf, scene,
             )

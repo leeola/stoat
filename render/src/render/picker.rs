@@ -1964,6 +1964,7 @@ pub(crate) fn label_lines(label: &str, is_path: bool, width: usize, starts: &mut
 
 /// The styles a path's lines write in: its directory, the rest of it, and the
 /// Wrap Mark of each later line.
+#[derive(Clone, Copy)]
 pub(crate) struct PathStyles {
     pub(crate) head: Style,
     pub(crate) tail: Style,
@@ -1973,9 +1974,7 @@ pub(crate) struct PathStyles {
 /// Write `label`'s lines, which start at the chars in `starts`, one a row from
 /// row `y`, stopping at row `bottom`.
 ///
-/// The first line starts at `x`, and each later line [`WRAP_INDENT`] cells in,
-/// under the Wrap Mark on its third cell. A char before index `split` takes
-/// `styles.head` and the rest `styles.tail`.
+/// Each line is written as [`write_path_line`] writes it.
 pub(crate) fn write_path_lines(
     buf: &mut Buffer,
     (x, y): (u16, u16),
@@ -1985,34 +1984,55 @@ pub(crate) fn write_path_lines(
     starts: &[usize],
     styles: PathStyles,
 ) {
-    let total = label.chars().count();
-    for (line, &start) in starts.iter().enumerate() {
+    for line in 0..starts.len() {
         let row = y.saturating_add(u16::try_from(line).unwrap_or(u16::MAX));
         if row >= bottom {
             return;
         }
-
-        let end = starts.get(line + 1).copied().unwrap_or(total);
-        let text_x = match line {
-            0 => x,
-            _ => {
-                write_str(buf, x + 2, row, WRAP_MARK, styles.mark);
-                x + WRAP_INDENT
-            },
-        };
-        let middle = split.clamp(start, end);
-        let head = &label[char_byte(label, start)..char_byte(label, middle)];
-        let tail = &label[char_byte(label, middle)..char_byte(label, end)];
-        let head_cells = u16::try_from(middle - start).unwrap_or(u16::MAX);
-        write_str(buf, text_x, row, head, styles.head);
-        write_str(
-            buf,
-            text_x.saturating_add(head_cells),
-            row,
-            tail,
-            styles.tail,
-        );
+        write_path_line(buf, (x, row), label, split, starts, line, styles);
     }
+}
+
+/// Write line `line` of `label`, whose lines start at the chars in `starts`,
+/// on row `y`.
+///
+/// The first line starts at `x`, and a later line [`WRAP_INDENT`] cells in,
+/// under the Wrap Mark on its third cell. A char before index `split` takes
+/// `styles.head` and the rest `styles.tail`. A `line` past the last writes
+/// nothing.
+///
+/// A list that scrolls by row draws the one line of a path its offset lands
+/// on, where [`write_path_lines`] draws a path from its first line.
+pub(crate) fn write_path_line(
+    buf: &mut Buffer,
+    (x, y): (u16, u16),
+    label: &str,
+    split: usize,
+    starts: &[usize],
+    line: usize,
+    styles: PathStyles,
+) {
+    let Some(&start) = starts.get(line) else {
+        return;
+    };
+    let end = starts
+        .get(line + 1)
+        .copied()
+        .unwrap_or_else(|| label.chars().count());
+    let text_x = match line {
+        0 => x,
+        _ => {
+            write_str(buf, x + 2, y, WRAP_MARK, styles.mark);
+            x + WRAP_INDENT
+        },
+    };
+
+    let middle = split.clamp(start, end);
+    let head = &label[char_byte(label, start)..char_byte(label, middle)];
+    let tail = &label[char_byte(label, middle)..char_byte(label, end)];
+    let head_cells = u16::try_from(middle - start).unwrap_or(u16::MAX);
+    write_str(buf, text_x, y, head, styles.head);
+    write_str(buf, text_x.saturating_add(head_cells), y, tail, styles.tail);
 }
 
 /// The byte offset of char `index` of `text`, or the length of `text` past its

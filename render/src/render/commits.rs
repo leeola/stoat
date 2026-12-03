@@ -24,7 +24,7 @@ use stoat_state::{
     host::{CommitFileChange, CommitFileChangeKind, CommitInfo},
     pane::Pane,
     review::{ReviewRow, ReviewSide},
-    review_session::DiffDocument,
+    review_session::{DiffDocument, ReviewChunk, ReviewFile},
     theme::TypeRole,
 };
 use stoat_widgets::{
@@ -1609,17 +1609,55 @@ fn clamped_line_scroll(doc: &DiffDocument, scroll: usize, height: u16) -> usize 
     scroll.min((total - last).max(total.saturating_sub(usize::from(height))))
 }
 
-/// Rows [`render_commit_preview`] would paint for `session` in full, counting
-/// each chunk's header alongside its diff rows.
+/// Rows [`render_commit_preview`] would paint for `doc` in full in a patch
+/// `width` cells wide, counting each chunk's label lines alongside its diff
+/// rows.
 ///
-/// A caller's `skip_rows` is measured in these, so this is what bounds it.
-pub fn preview_row_count(doc: &DiffDocument) -> usize {
+/// A label's path wraps onto as many lines as `width` leaves it, so the count
+/// holds for a patch painted at `width` alone. A caller's `skip_rows` is
+/// measured in these rows, so this is what bounds it.
+pub fn preview_row_count(doc: &DiffDocument, width: u16) -> usize {
+    let (mut suffix, mut starts) = (String::new(), Vec::new());
     doc.files
         .iter()
-        .flat_map(|file| file.chunks.iter())
-        .filter_map(|chunk_id| doc.chunks.get(chunk_id))
-        .map(|chunk| 1 + chunk.hunk.rows.len())
+        .flat_map(|file| file.chunks.iter().map(move |chunk_id| (file, chunk_id)))
+        .filter_map(|(file, chunk_id)| Some((file, doc.chunks.get(chunk_id)?)))
+        .map(|(file, chunk)| {
+            chunk_label(file, chunk, width, &mut suffix, &mut starts);
+            starts.len() + chunk.hunk.rows.len()
+        })
         .sum()
+}
+
+/// Write the suffix of `chunk`'s label into `suffix`, ` --- n/m --- lang`,
+/// and into `starts` the char each line of `file`'s path starts at in a label
+/// `width` cells wide, and return the path text the label shows.
+///
+/// The suffix stands whole after the path's first line, so that line holds the
+/// width the suffix leaves, and a later line
+/// [`WRAP_INDENT`](crate::render::picker::WRAP_INDENT) chars fewer, as
+/// [`label_lines`](crate::render::picker::label_lines) breaks a path. A label
+/// whose suffix leaves no room shows no path, on one line.
+fn chunk_label<'a>(
+    file: &'a ReviewFile,
+    chunk: &ReviewChunk,
+    width: u16,
+    suffix: &mut String,
+    starts: &mut Vec<usize>,
+) -> &'a str {
+    suffix.clear();
+    let (index, total) = (chunk.chunk_index_in_file + 1, file.chunks.len());
+    let language = file.language.as_ref().map_or("", |language| language.name);
+    write!(suffix, " --- {index}/{total} --- {language}")
+        .expect("writing to a String is infallible");
+
+    let room = usize::from(width).saturating_sub(suffix.chars().count());
+    let path = match room {
+        0 => "",
+        _ => file.rel_path.as_str(),
+    };
+    crate::render::picker::label_lines(path, true, room, starts);
+    path
 }
 
 /// The diff view's session dials, resolved for one preview paint.
@@ -1742,6 +1780,11 @@ fn paint_preview_side(
 /// `skip_rows` drops that many rows off the top, counting the same rows
 /// [`preview_row_count`] does, so a caller scrolls the diff by holding a row
 /// offset rather than by owning any of the painting.
+///
+/// A chunk's header reads its file's path, then its place among the file's
+/// chunks and its language. A path too long for `area` breaks after a `/` onto
+/// later lines under the Wrap Mark, and the place and the language stay on its
+/// first line.
 #[allow(clippy::too_many_arguments)]
 pub fn render_commit_preview(
     doc: &DiffDocument,
@@ -1787,6 +1830,15 @@ pub fn render_commit_preview(
     // caller's scroll lands on the same row it would have reached by counting
     // what it can see.
     let mut row = 0usize;
+    let (mut suffix, mut starts) = (String::new(), Vec::new());
+    let label_styles = PathStyles {
+        head: header_style,
+        tail: header_style,
+        mark: Style {
+            fg: crate::render::editor::wrap_mark_style(theme).fg,
+            ..Style::default()
+        },
+    };
 
     for file in &doc.files {
         for chunk_id in &file.chunks {
@@ -1795,37 +1847,46 @@ pub fn render_commit_preview(
             };
 
             // A page deep in a long commit would otherwise step every row above
-            // it and build a label for each chunk it never paints. The span is
-            // the one `preview_row_count` sums, so the caller's row numbering
-            // is unchanged, and the per-row check below still carries the one
-            // chunk the offset falls inside.
-            let chunk_rows = 1 + chunk.hunk.rows.len();
+            // it and paint each chunk only to drop it. The span is the one
+            // `preview_row_count` sums, the label's lines at this width and the
+            // diff's rows, so the caller's row numbering is unchanged, and the
+            // per-row checks below still carry the one chunk the offset falls
+            // inside.
+            let path = chunk_label(file, chunk, area.width, &mut suffix, &mut starts);
+            let chunk_rows = starts.len() + chunk.hunk.rows.len();
             if row + chunk_rows <= skip_rows {
                 row += chunk_rows;
                 continue;
             }
 
-            let file_total = file.chunks.len();
-            let lang_str = file
-                .language
-                .as_ref()
-                .map(|l| l.name.to_string())
-                .unwrap_or_default();
-            let label = format!(
-                "{} --- {}/{} --- {}",
-                file.rel_path,
-                chunk.chunk_index_in_file + 1,
-                file_total,
-                lang_str
-            );
-            let label_row = row;
-            row += 1;
-            if label_row >= skip_rows {
+            for line in 0..starts.len() {
+                let label_row = row;
+                row += 1;
+                if label_row < skip_rows {
+                    continue;
+                }
                 if y >= end_y {
                     return;
                 }
-                let label_trunc = truncate_to_cols(&label, area.width as usize);
-                write_str(buf, area.x, y, &label_trunc, header_style);
+                crate::render::picker::write_path_line(
+                    buf,
+                    (area.x, y),
+                    path,
+                    0,
+                    &starts,
+                    line,
+                    label_styles,
+                );
+                if line == 0 {
+                    let first = starts
+                        .get(1)
+                        .copied()
+                        .unwrap_or_else(|| path.chars().count());
+                    let x = area
+                        .x
+                        .saturating_add(u16::try_from(first).unwrap_or(u16::MAX));
+                    write_str_clipped(buf, x, y, &suffix, header_style, area.right());
+                }
                 y += 1;
             }
 
@@ -1995,10 +2056,10 @@ pub fn render_commit_preview(
 mod tests {
     use super::{
         body_rows, clamped_line_scroll, commit_list_width, file_at_line, file_columns,
-        file_path_lines, initials, paint_badges, paint_commit_meta, render_commit_detail_pane,
-        render_commit_files, render_commit_preview, render_file_preview, render_preview_label,
-        row_badges, stat_share, BadgeRow, BadgeStyles, PreviewDials, RefBadge, RefKind,
-        LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS,
+        file_path_lines, initials, paint_badges, paint_commit_meta, preview_row_count,
+        render_commit_detail_pane, render_commit_files, render_commit_preview, render_file_preview,
+        render_preview_label, row_badges, stat_share, BadgeRow, BadgeStyles, PreviewDials,
+        RefBadge, RefKind, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS,
     };
     use crate::render::{
         paint::{dim_rgb, luma, style_rgb},
@@ -2123,7 +2184,8 @@ mod tests {
 
     /// A page deep in a commit paints what the full render holds at that row,
     /// which is what lets the painter seek past whole chunks rather than
-    /// stepping every row above the offset.
+    /// stepping every row above the offset. A page whose offset falls inside a
+    /// wrapped chunk label paints the full render's rows from that row on too.
     #[test]
     fn a_skipped_preview_paints_the_rows_the_full_one_does() {
         let theme = rgb_theme();
@@ -2157,6 +2219,119 @@ mod tests {
                 "column {x} of the skipped page's first row",
             );
         }
+
+        let doc = wrapped_label_doc();
+        let rows = preview_row_count(&doc, 40);
+        let paint = |skip_rows| {
+            let height = u16::try_from(rows).expect("a preview of a few rows");
+            let area = Rect::new(0, 0, 40, height);
+            let mut buf = Buffer::empty(area);
+            let mut scene = stoat_widgets::ApcScene::new();
+            let dials = PreviewDials::shipped();
+            render_commit_preview(&doc, &theme, area, skip_rows, dials, &mut buf, &mut scene);
+            buf
+        };
+        let line = |buf: &Buffer, y: usize| {
+            let y = u16::try_from(y).expect("a row of the preview");
+            (0..40).map(|x| buf[(x, y)].clone()).collect::<Vec<_>>()
+        };
+        let wrapped = paint(0);
+        for skip_rows in 1..rows {
+            let skipped = paint(skip_rows);
+            assert_eq!(
+                (0..rows - skip_rows)
+                    .map(|y| line(&skipped, y))
+                    .collect::<Vec<_>>(),
+                (skip_rows..rows)
+                    .map(|y| line(&wrapped, y))
+                    .collect::<Vec<_>>(),
+                "the page that skips {skip_rows} rows",
+            );
+        }
+    }
+
+    /// A chunk label too long for the preview breaks its path after a `/`,
+    /// and the chunk's place and its language stay on the first line. Each
+    /// later line stands under the Wrap Mark in its color, and the preview's row
+    /// count takes in every line the label wraps onto. A preview two rows tall
+    /// draws the label's first two lines and none under them.
+    #[test]
+    fn a_long_chunk_label_wraps_its_path_and_keeps_the_count_on_the_first_line() {
+        let doc = wrapped_label_doc();
+        let theme = chip_theme(
+            r##"vcs.commit.sha = { fg: "#111111" };
+                ui.virtual.wrap = { fg: "#333333" };"##,
+        );
+        let paint = |height: u16| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 40, 12));
+            let mut scene = stoat_widgets::ApcScene::new();
+            let area = Rect::new(0, 0, 40, height);
+            let dials = PreviewDials::shipped();
+            render_commit_preview(&doc, &theme, area, 0, dials, &mut buf, &mut scene);
+            buf
+        };
+        let (full, short) = (paint(12), paint(2));
+        let rows: Vec<String> = (0..12)
+            .map(|y| row_text_at(&full, y))
+            .filter(|row| !row.is_empty())
+            .collect();
+        let short_rows: Vec<String> = (0..4).map(|y| row_text_at(&short, y)).collect();
+        let inks = [(0, 0), (19, 0), (2, 1), (4, 1)].map(|(x, y)| full[(x, y)].fg);
+        let gray = |level| Color::Rgb(level, level, level);
+        let label = [
+            "stoat_tests/tests/ --- 1/1 --- rust".to_string(),
+            format!("  {WRAP_MARK} editing/"),
+            format!("  {WRAP_MARK} action_handlers_spl"),
+            format!("  {WRAP_MARK} it_selection.rs"),
+        ];
+
+        assert_eq!(
+            (
+                rows.iter().take(4).cloned().collect::<Vec<_>>(),
+                rows.len(),
+                short_rows,
+                inks,
+            ),
+            (
+                label.to_vec(),
+                preview_row_count(&doc, 40),
+                vec![
+                    label[0].clone(),
+                    label[1].clone(),
+                    String::new(),
+                    String::new()
+                ],
+                [gray(0x11), gray(0x11), gray(0x33), gray(0x11)],
+            ),
+        );
+    }
+
+    /// A chunk label whose place and language fill the preview's width shows
+    /// no path, on one line cut at the preview's edge, rather than a line for
+    /// each of the path's chars.
+    #[test]
+    fn a_label_with_no_room_for_its_path_shows_its_place_alone() {
+        let doc = wrapped_label_doc();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 6));
+        let mut scene = stoat_widgets::ApcScene::new();
+        let area = Rect::new(0, 0, 15, 6);
+        let dials = PreviewDials::shipped();
+        render_commit_preview(&doc, &Theme::empty(), area, 0, dials, &mut buf, &mut scene);
+        let hunk_rows: usize = doc.chunks.values().map(|chunk| chunk.hunk.rows.len()).sum();
+
+        assert_eq!(
+            (row_text_at(&buf, 0), preview_row_count(&doc, 15)),
+            (" --- 1/1 --- ru".to_string(), 1 + hunk_rows),
+        );
+    }
+
+    /// A document of one Rust file whose path is too long for the chunk label
+    /// of a 40 column preview.
+    fn wrapped_label_doc() -> DiffDocument {
+        let path = "stoat_tests/tests/editing/action_handlers_split_selection.rs";
+        let mut doc = doc_of(&[(path, "a\n", "b\n")]);
+        doc.files[0].language = LanguageRegistry::standard().for_path(Path::new("/w/a.rs"));
+        doc
     }
 
     /// The first cell in `row` whose symbol is `ch`.

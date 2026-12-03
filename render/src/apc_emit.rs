@@ -2748,6 +2748,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 stoat,
                 picker.selected_commit().map(|c| c.sha.as_str()),
                 &session,
+                rect.width,
             ),
         };
         let scaled_cell = stoat.scaled_cell();
@@ -2771,7 +2772,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             pool: crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW,
             rect,
             scroll: panel.preview.scroll,
-            content_version: patch_version(stoat, panel.preview_key(), &session),
+            content_version: patch_version(stoat, panel.preview_key(), &session, rect.width),
         };
         let scaled_cell = stoat.scaled_cell();
         let dials = crate::render::commits::PreviewDials::from_stoat(stoat);
@@ -3154,17 +3155,19 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     }
 }
 
-/// The content version of a patch preview's pool.
+/// The content version of a patch preview's pool, a pool `width` cells wide.
 ///
 /// `identity` tells one patch from another, so a different patch refills the
 /// pages. A rebuilt patch whose length differs refills them too, as a theme
 /// change does. A dial step repaints every row it reaches, so every dial rides
-/// the version as well.
-fn patch_version(stoat: &Stoat, identity: impl Hash, session: &DiffDocument) -> u64 {
+/// the version as well. A chunk label wraps by the width, so a new width
+/// refills the pages.
+fn patch_version(stoat: &Stoat, identity: impl Hash, session: &DiffDocument, width: u16) -> u64 {
     let mut hasher = DefaultHasher::new();
     stoat.theme_epoch.hash(&mut hasher);
     identity.hash(&mut hasher);
-    crate::render::commits::preview_row_count(session).hash(&mut hasher);
+    width.hash(&mut hasher);
+    crate::render::commits::preview_row_count(session, width).hash(&mut hasher);
     stoat.diff_soften.hash(&mut hasher);
     stoat.diff_syntax.hash(&mut hasher);
     stoat.diff_bold.hash(&mut hasher);
@@ -3209,8 +3212,12 @@ fn emit_patch_pool(
         inset: [0, 0],
     };
     let (page_rows, page_cols) = (region.page_rows(), region.page_cols());
-    let scroll_row =
-        crate::render::commit_picker::clamped_preview_scroll(patch.scroll, session, page_rows);
+    let scroll_row = crate::render::commit_picker::clamped_preview_scroll(
+        patch.scroll,
+        session,
+        page_cols,
+        page_rows,
+    );
     pool::emit_into(
         out,
         state,

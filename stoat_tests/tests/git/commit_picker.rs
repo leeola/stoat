@@ -248,13 +248,19 @@ fn harness_with_preview() -> stoat::test_harness::TestHarness {
 /// A picker over one commit that adds a 60-line file, with its diff built.
 /// The diff outgrows the preview pane at both cell sizes, so a scroll past
 /// its end clamps short of row 0.
+///
+/// The file's path wraps its chunk label in the 94 column preview and fits
+/// on one line at the 169 columns of Preview Scale, so a clamp that counts
+/// rows at the wrong width lands on the wrong row.
 fn long_diff_harness() -> stoat::test_harness::TestHarness {
     let mut h = stoat::test_harness::TestHarness::default();
     h.resize(100, 24);
     let text: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+    let path =
+        "stoat_tests/tests/preview/a_chunk_label_long_enough_to_wrap_in_the_preview_but_not_at_preview_scale.txt";
     h.seed_linear_history(
         "/repo",
-        &[("a1b2c3d4", "feat: add a.txt", &[("a.txt", text.as_str())])],
+        &[("a1b2c3d4", "feat: add a file", &[(path, text.as_str())])],
     );
     h.fake_git()
         .add_repo("/repo")
@@ -392,6 +398,26 @@ fn the_commit_picker_preview_keeps_a_grid_pool_before_protocol_38() {
     );
 }
 
+/// Outside stoatty a scroll past the diff's end clamps by the rows the
+/// preview paints at its width, which count every line its wrapped chunk
+/// label takes.
+#[test]
+fn a_diff_preview_clamps_by_the_lines_its_wrapped_label_takes() {
+    let mut h = long_diff_harness();
+    h.stoat.commit_picker.as_mut().expect("open").preview_scroll = usize::MAX;
+    h.stoat.render();
+
+    let preview = layout(&h).preview.expect("the diff pane is present");
+    let diff_rows = selected_diff_rows(&h, preview.width);
+    let scroll = h.stoat.commit_picker.as_ref().expect("open").preview_scroll;
+
+    assert!(
+        diff_rows > selected_diff_rows(&h, u16::MAX),
+        "the chunk label wraps at the preview's width"
+    );
+    assert_eq!(scroll, diff_rows - usize::from(preview.height));
+}
+
 /// At Preview Scale the live diff leaves its cells blank for the resident
 /// pool, and the render clamps the scroll by the scaled rows the pool shows
 /// rather than by the rect's grid rows.
@@ -403,8 +429,8 @@ fn a_scaled_diff_preview_blanks_its_cells_and_clamps_by_scaled_rows() {
     let buf = h.stoat.render();
 
     let preview = layout(&h).preview.expect("the diff pane is present");
-    let (rows, _) = scaled_preview_grid(preview);
-    let diff_rows = selected_diff_rows(&h);
+    let (rows, cols) = scaled_preview_grid(preview);
+    let diff_rows = selected_diff_rows(&h, cols);
     let blank = stoat::render::surface_blank(&h.stoat.theme);
     let blanked = (preview.top()..preview.bottom())
         .all(|y| (preview.left()..preview.right()).all(|x| buf[(x, y)] == blank));
@@ -459,14 +485,15 @@ fn scaled_preview_grid(preview: ratatui::layout::Rect) -> (u16, u16) {
     )
 }
 
-/// The row count of the selected commit's built diff.
-fn selected_diff_rows(h: &stoat::test_harness::TestHarness) -> usize {
+/// The row count of the selected commit's built diff, painted `width` cells
+/// wide.
+fn selected_diff_rows(h: &stoat::test_harness::TestHarness, width: u16) -> usize {
     let picker = h.stoat.commit_picker.as_ref().expect("open");
     let sha = &picker.selected_commit().expect("a row is selected").sha;
     let Preview::Built(session) = picker.preview_sessions.get(sha) else {
         panic!("the selected commit's diff is built");
     };
-    stoat::render::commits::preview_row_count(session)
+    stoat::render::commits::preview_row_count(session, width)
 }
 
 /// What an emit from a stoatty sends for the diff's pool.
@@ -546,7 +573,7 @@ fn emitted_preview_pool(protocol: u32) -> EmittedPreview {
     EmittedPreview {
         region,
         row,
-        diff_rows: selected_diff_rows(&h),
+        diff_rows: selected_diff_rows(&h, region.page_cols()),
         first_page,
     }
 }
