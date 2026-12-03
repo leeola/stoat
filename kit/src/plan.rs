@@ -21,11 +21,29 @@ use crate::{
 use regex::Regex;
 use std::{collections::HashSet, mem, sync::Arc};
 
-/// A query lowered for the engine, the relation it reads and the steps its
-/// rows pass through.
+/// A query lowered for the engine, the source its rows come from and the
+/// steps they pass through.
+#[derive(Clone)]
 pub struct Plan {
-    pub relation: Arc<dyn Relation>,
+    pub source: PlanSource,
     pub steps: Vec<PlanStep>,
+    /// Each name or path a source of the text wrote that the catalog
+    /// answered, with the name of the relation it answered, in the order the
+    /// sources stand.
+    ///
+    /// The status line shows what each name became. A plan nested in another
+    /// as its source leaves this empty, since the outermost plan lists all.
+    pub resolved: Vec<(String, String)>,
+}
+
+/// Where a plan's rows come from.
+#[derive(Clone)]
+pub enum PlanSource {
+    /// A relation the catalog answered or implied.
+    Relation(Arc<dyn Relation>),
+    /// A query that runs first and feeds its rows to the plan's steps, a
+    /// `let` binding's or one in parentheses.
+    Plan(Box<Plan>),
 }
 
 impl Plan {
@@ -36,10 +54,23 @@ impl Plan {
     /// its own after the row's. A `group` gives its keys, then the fields its
     /// steps give, less those named as keys. An `at` keeps none, since its
     /// rows are what its path reaches, which `source` does not describe. Every
-    /// other step keeps a row's fields as they are. A result that keeps no
-    /// rows still has these as its columns.
+    /// other step keeps a row's fields as they are, and a query nested as the
+    /// plan's source gives its fields first. A result that keeps no rows still
+    /// has these as its columns.
     pub fn fields(&self, source: &[Arc<str>]) -> Vec<Arc<str>> {
-        fields_after(&self.steps, source)
+        match &self.source {
+            PlanSource::Plan(inner) => fields_after(&self.steps, &inner.fields(source)),
+            PlanSource::Relation(_) => fields_after(&self.steps, source),
+        }
+    }
+
+    /// The relation the plan's rows come from, through any query nested as
+    /// its source.
+    pub(crate) fn relation(&self) -> &Arc<dyn Relation> {
+        match &self.source {
+            PlanSource::Relation(relation) => relation,
+            PlanSource::Plan(inner) => inner.relation(),
+        }
     }
 }
 
@@ -252,6 +283,12 @@ struct Lowerer {
     /// Where the expression being lowered stands, which decides whether a
     /// fold or a path that reads the row may stand there.
     place: Place,
+    /// The `let` bindings in scope, the innermost last, each with its query's
+    /// plan, or `None` when that query did not lower.
+    lets: Vec<(String, Option<Plan>)>,
+    /// Each source the catalog answered and what it became, in the order the
+    /// sources stand, for [`Plan::resolved`].
+    resolved: Vec<(String, String)>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -289,43 +326,66 @@ enum Shape {
 /// lowers to [`Op::Unsupported`] with no diagnostic, so the run names it.
 pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
-        alias: query
-            .from
-            .as_ref()
-            .and_then(|source| source.alias.as_ref())
-            .map(|alias| alias.name.clone()),
+        alias: None,
         params: Vec::new(),
         place: Place::Record,
+        lets: Vec::new(),
+        resolved: Vec::new(),
         diagnostics: Vec::new(),
     };
-    for binding in &query.lets {
-        lowerer.error(
-            Code::Unsupported,
-            binding.span,
-            "a `let` binding cannot run yet",
-        );
-    }
-    let relation = lowerer.source(query, catalog);
-    let steps: Vec<PlanStep> = query
-        .steps
-        .iter()
-        .filter_map(|step| lowerer.step(step))
-        .collect();
-    check_order(query, &mut lowerer.diagnostics);
+    let plan = lowerer.query(query, catalog);
 
     let refused = lowerer
         .diagnostics
         .iter()
         .any(|diagnostic| diagnostic.code.severity() == Severity::Error);
-    match relation {
-        Some(relation) if !refused => Ok(Plan { relation, steps }),
+    match plan {
+        Some(plan) if !refused => Ok(Plan {
+            resolved: lowerer.resolved,
+            ..plan
+        }),
         _ => Err(lowerer.diagnostics),
     }
 }
 
 impl Lowerer {
-    /// The relation the query reads, through the catalog.
-    fn source(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<Arc<dyn Relation>> {
+    /// The plan of `query`, or `None` when its source does not resolve.
+    ///
+    /// Each `let` body lowers with the lets before it in scope, and they stay
+    /// in scope for the query's source, a query nested in it included.
+    fn query(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<Plan> {
+        let scope = self.lets.len();
+        for binding in &query.lets {
+            let bound = self.query(&binding.query, catalog);
+            self.lets.push((binding.name.name.clone(), bound));
+        }
+
+        let alias = query
+            .from
+            .as_ref()
+            .and_then(|source| source.alias.as_ref())
+            .map(|alias| alias.name.clone());
+        let outer = mem::replace(&mut self.alias, alias);
+        let source = self.source(query, catalog);
+        let steps = query
+            .steps
+            .iter()
+            .filter_map(|step| self.step(step))
+            .collect();
+        check_order(query, &mut self.diagnostics);
+        self.alias = outer;
+        self.lets.truncate(scope);
+
+        Some(Plan {
+            source: source?,
+            steps,
+            resolved: Vec::new(),
+        })
+    }
+
+    /// Where the query reads from, a `let` binding's plan, a query in
+    /// parentheses, or a relation the catalog answers or implies.
+    fn source(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<PlanSource> {
         let Some(source) = &query.from else {
             let relation = catalog.implied();
             if relation.is_none() {
@@ -339,29 +399,43 @@ impl Lowerer {
                     "the query names no source, and none is implied",
                 );
             }
-            return relation;
+            return relation.map(PlanSource::Relation);
         };
 
         let options = self.source_options(&source.options);
         let parts: Vec<String>;
         let (name, spelled) = match &source.kind {
             SourceKind::Name(idents) => {
+                let bound = match idents.as_slice() {
+                    [ident] => self
+                        .lets
+                        .iter()
+                        .rev()
+                        .find(|(name, _)| *name == ident.name)
+                        .map(|(_, plan)| plan.clone()),
+                    _ => None,
+                };
+                if let Some(plan) = bound {
+                    self.refuse_options(&options, "a `let` binding");
+                    return plan.map(|plan| PlanSource::Plan(Box::new(plan)));
+                }
                 parts = idents.iter().map(|ident| ident.name.clone()).collect();
                 (SourceName::Name(&parts), parts.join("."))
             },
             SourceKind::File(path) => (SourceName::File(path), path.clone()),
-            SourceKind::Query(_) => {
-                self.error(
-                    Code::Unsupported,
-                    source.span,
-                    "a query in parentheses cannot be a source yet",
-                );
-                return None;
+            SourceKind::Query(inner) => {
+                self.refuse_options(&options, "a query in parentheses");
+                return self
+                    .query(inner, catalog)
+                    .map(|plan| PlanSource::Plan(Box::new(plan)));
             },
         };
 
         let error = match catalog.resolve(name, &options) {
-            Ok(relation) => return Some(relation),
+            Ok(relation) => {
+                self.resolved.push((spelled, relation.name().to_string()));
+                return Some(PlanSource::Relation(relation));
+            },
             Err(error) => error,
         };
         let (code, message) = match error {
@@ -381,6 +455,18 @@ impl Lowerer {
         };
         self.error(code, source.span, message);
         None
+    }
+
+    /// Reports each of `options`, given to `source`, which has no adapter to
+    /// take them.
+    fn refuse_options(&mut self, options: &[SourceOption], source: &str) {
+        for option in options {
+            self.error(
+                Code::Option,
+                option.span,
+                format!("{source} takes no option `{}`", option.name),
+            );
+        }
     }
 
     /// The source's options as constants, reporting each that is no constant.
@@ -787,6 +873,8 @@ pub(crate) fn lower_text(text: &str) -> Expr {
         alias: None,
         params: Vec::new(),
         place: Place::Record,
+        lets: Vec::new(),
+        resolved: Vec::new(),
         diagnostics: Vec::new(),
     };
     let expr = lowerer.expr(&parse.node);
@@ -1138,7 +1226,7 @@ mod tests {
         syntax::parser::parse,
         value::Value,
     };
-    use std::{cell::RefCell, sync::Arc};
+    use std::{cell::RefCell, iter, sync::Arc};
 
     /// A catalog over documents by name, the first one implied.
     ///
@@ -1231,6 +1319,19 @@ mod tests {
             .collect()
     }
 
+    /// The relation `text` reads, then what each name its sources wrote
+    /// became, as `name -> relation`.
+    fn resolution(text: &str) -> Vec<String> {
+        let plan = planned(text, &shelf()).expect("the text plans");
+        iter::once(plan.relation().name().to_string())
+            .chain(
+                plan.resolved
+                    .iter()
+                    .map(|(name, relation)| format!("{name} -> {relation}")),
+            )
+            .collect()
+    }
+
     fn field(name: &str) -> Seg {
         Seg {
             kind: SegKind::Field(Arc::from(name)),
@@ -1277,7 +1378,7 @@ mod tests {
         .iter()
         .map(|text| {
             planned(text, &shelf)
-                .map(|plan| plan.relation.name().to_string())
+                .map(|plan| plan.relation().name().to_string())
                 .map_err(|diagnostics| {
                     diagnostics
                         .into_iter()
@@ -1409,7 +1510,10 @@ mod tests {
     #[test]
     fn the_alias_and_this_read_the_row() {
         let mut found = Vec::new();
-        for op in ops("from s = sales\nfilter s.qty > 1\nfilter this.qty > 1\nfilter `s`.qty > 1") {
+        for op in ops("from s = sales\nfilter s.qty > 1\nfilter this.qty > 1\nfilter `s`.qty > 1")
+            .into_iter()
+            .chain(ops("from (from s = sales | take 1)\nfilter s.qty > 1"))
+        {
             if let Op::Filter(expr) = op {
                 paths_in(&expr, &mut found);
             }
@@ -1420,6 +1524,7 @@ mod tests {
             [
                 (Root::Row, vec![field("qty")]),
                 (Root::Row, vec![field("qty")]),
+                (Root::Row, vec![field("s"), field("qty")]),
                 (Root::Row, vec![field("s"), field("qty")]),
             ],
         );
@@ -1560,11 +1665,12 @@ mod tests {
         let bare = Shelf::new(&[]);
         for (text, catalog, code) in [
             (
-                "let a = (from sales)\nfrom sales",
+                "let a = (from sales)\nfrom a header:false",
                 &shelf(),
-                Code::Unsupported,
+                Code::Option,
             ),
-            ("from (from sales)", &shelf(), Code::Unsupported),
+            ("from (from sales) header:false", &shelf(), Code::Option),
+            ("let w = (from nope)\nfrom w", &shelf(), Code::UnknownSource),
             ("from \"sales.csv\" header:(1 + 2)", &shelf(), Code::Option),
             ("filter (a ==", &shelf(), Code::Syntax),
             ("filter qty > 0", &bare, Code::UnknownSource),
@@ -1583,7 +1689,8 @@ mod tests {
     }
 
     /// A select's fields replace a row's and a derive's follow them, an `at`
-    /// leaves none, and every other step keeps them.
+    /// leaves none, and every other step keeps them. A nested source gives its
+    /// fields first.
     #[test]
     fn a_plan_gives_its_rows_fields() {
         let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
@@ -1606,6 +1713,7 @@ mod tests {
                 fields("aggregate {n = count this}"),
                 fields("group {k = a} (aggregate {n = count this})"),
                 fields("group {a} (take 1)"),
+                fields("from (from grid | select {b})\nderive {c = qty}"),
             ],
             [
                 vec!["a", "b"],
@@ -1617,6 +1725,7 @@ mod tests {
                 vec!["n"],
                 vec!["k", "n"],
                 vec!["a", "b"],
+                vec!["b", "c"],
             ],
         );
     }
@@ -1652,5 +1761,66 @@ mod tests {
         ] {
             assert_eq!(codes(text), expected, "{text:?}");
         }
+    }
+
+    /// A `let` takes a bare name before the catalog does, so the name reads
+    /// the binding's query rather than a relation. A later let of a name
+    /// shadows an earlier one, and a dotted name is the catalog's.
+    #[test]
+    fn a_let_shadows_the_catalog() {
+        assert_eq!(
+            [
+                resolution("let sales = (from grid)\nfrom sales"),
+                resolution("let a = (from grid)\nlet a = (from sales)\nfrom a"),
+                resolution("let crm = (from grid)\nfrom crm.orders"),
+            ],
+            [
+                vec!["grid", "grid -> grid"],
+                vec!["sales", "grid -> grid", "sales -> sales"],
+                vec!["crm.orders", "grid -> grid", "crm.orders -> crm.orders"],
+            ],
+        );
+    }
+
+    /// Each source the catalog answers lists what its name became, in the
+    /// order the sources stand, and an implied source lists nothing.
+    #[test]
+    fn resolved_lists_what_each_name_became() {
+        assert_eq!(
+            [
+                resolution("let a = (from csv)\nlet b = (from \"sales\")\nfrom (from crm.orders)"),
+                resolution("filter qty > 0"),
+            ],
+            [
+                vec![
+                    "crm.orders",
+                    "csv -> sales.csv",
+                    "sales -> sales",
+                    "crm.orders -> crm.orders"
+                ],
+                vec!["grid"],
+            ],
+        );
+    }
+
+    /// A `let` body sees the lets before it and not those after, a query in
+    /// parentheses sees the lets around it, and a let inside a nested query
+    /// ends with that query.
+    #[test]
+    fn a_let_sees_only_earlier_lets() {
+        assert_eq!(
+            [
+                codes("let b = (from a)\nlet a = (from grid)\nfrom b"),
+                codes("let a = (from grid)\nlet b = (from a)\nfrom b"),
+                codes("let a = (from grid)\nfrom (from a | take 1)"),
+                codes("let b = (let a = (from grid)\nfrom a)\nfrom a"),
+            ],
+            [
+                vec![Code::UnknownSource],
+                vec![],
+                vec![],
+                vec![Code::UnknownSource]
+            ],
+        );
     }
 }

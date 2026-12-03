@@ -8,7 +8,10 @@
 use crate::{
     diag::{Code, Diagnostic},
     eval::{self, Fold, Notes},
-    plan::{Bounds, Builtin, Expr, Field, Op, PathExpr, Plan, PlanStep, Seg, SegKind, SortKey},
+    plan::{
+        Bounds, Builtin, Expr, Field, Op, PathExpr, Plan, PlanSource, PlanStep, Seg, SegKind,
+        SortKey,
+    },
     source::Row,
     span::Span,
     value::{Kind, Record, Value},
@@ -30,6 +33,10 @@ type Rows<'a> = Box<dyn Iterator<Item = Row> + 'a>;
 
 /// One group's values of its keys, a missing value as `None`.
 type GroupKey = Vec<Option<Value>>;
+
+/// Each step's span and the notes its stages recorded, a nested source's
+/// steps before the steps they feed.
+type Ledger = Rc<RefCell<Vec<(Span, Notes)>>>;
 
 /// What a run sends, in the order it sends it.
 #[derive(Debug)]
@@ -82,7 +89,7 @@ pub struct Run<'a> {
     plan: &'a Plan,
     stream: Stream<'a>,
     scanned: Rc<Cell<u64>>,
-    notes: Rc<RefCell<Vec<Notes>>>,
+    notes: Ledger,
     sent: u64,
 }
 
@@ -93,25 +100,18 @@ impl Run<'_> {
             .notes
             .borrow_mut()
             .iter_mut()
-            .zip(&self.plan.steps)
-            .flat_map(|(notes, step)| {
-                notes.drain().into_iter().map(move |(text, count)| Note {
-                    step: step.span,
-                    text,
-                    count,
-                })
+            .flat_map(|(step, notes)| {
+                let step = *step;
+                notes
+                    .drain()
+                    .into_iter()
+                    .map(move |(text, count)| Note { step, text, count })
             })
             .collect();
-        let remade = self.plan.steps.iter().any(|step| {
-            matches!(
-                step.op,
-                Op::At { .. } | Op::Flatten(_) | Op::Group { .. } | Op::Aggregate(_)
-            )
-        });
         Summary {
             rows: self.sent,
             scanned: self.scanned.get(),
-            total: self.plan.relation.count().filter(|_| !remade),
+            total: self.plan.relation().count().filter(|_| !remakes(self.plan)),
             notes,
         }
     }
@@ -149,7 +149,7 @@ enum Stream<'a> {
 
 /// The notes of one step, which its stage adds to once per row.
 struct StepNotes {
-    all: Rc<RefCell<Vec<Notes>>>,
+    all: Ledger,
     step: usize,
     row: Notes,
 }
@@ -178,7 +178,7 @@ impl StepNotes {
         let mut all = self.all.borrow_mut();
         for (mut text, _) in self.row.drain() {
             text.insert_str(0, prefix);
-            all[self.step].add(text);
+            all[self.step].1.add(text);
         }
     }
 
@@ -206,14 +206,10 @@ impl StepNotes {
 /// first pull on, and no faster than the caller pulls.
 pub fn run(plan: &Plan) -> Run<'_> {
     let scanned = Rc::new(Cell::new(0));
-    let notes = Rc::new(RefCell::new(
-        iter::repeat_with(Notes::default)
-            .take(plan.steps.len())
-            .collect(),
-    ));
-    let stream = match pipeline(plan, &scanned, &notes) {
-        Ok(rows) => Stream::Flowing(rows),
-        Err(refusal) => Stream::Refused(refusal),
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let stream = match refusal(plan) {
+        Some(refusal) => Stream::Refused(refusal),
+        None => Stream::Flowing(pipeline(plan, &scanned, &notes)),
     };
     Run {
         plan,
@@ -224,44 +220,52 @@ pub fn run(plan: &Plan) -> Run<'_> {
     }
 }
 
-/// The chain of stages that yields `plan`'s rows, or the refusal of its first
-/// step the engine cannot run.
+/// The chain of stages that yields `plan`'s rows, a query nested as its
+/// source running first.
 ///
-/// The source is scanned on the first pull, so a refused plan reads nothing.
-fn pipeline<'a>(
-    plan: &'a Plan,
-    scanned: &Rc<Cell<u64>>,
-    notes: &Rc<RefCell<Vec<Notes>>>,
-) -> Result<Rows<'a>, Diagnostic> {
-    if let Some(refusal) = refusal(&plan.steps) {
-        return Err(refusal);
-    }
-
-    let source: Rows<'a> = {
-        let scanned = Rc::clone(scanned);
-        Box::new(
-            iter::once(Arc::clone(&plan.relation))
-                .flat_map(|relation| relation.scan())
-                .inspect(move |_| scanned.set(scanned.get() + 1)),
-        )
+/// The source is scanned on the first pull. Each step takes its slot of
+/// `notes` as its stage is built, so a nested source's steps come first.
+fn pipeline<'a>(plan: &'a Plan, scanned: &Rc<Cell<u64>>, notes: &Ledger) -> Rows<'a> {
+    let source: Rows<'a> = match &plan.source {
+        PlanSource::Relation(relation) => {
+            let scanned = Rc::clone(scanned);
+            Box::new(
+                iter::once(Arc::clone(relation))
+                    .flat_map(|relation| relation.scan())
+                    .inspect(move |_| scanned.set(scanned.get() + 1)),
+            )
+        },
+        PlanSource::Plan(inner) => pipeline(inner, scanned, notes),
     };
-    Ok(plan
-        .steps
-        .iter()
-        .enumerate()
-        .fold(source, |rows, (step, plan_step)| {
-            let notes = StepNotes {
-                all: Rc::clone(notes),
-                step,
-                row: Notes::default(),
-            };
-            stage(rows, &plan_step.op, notes)
-        }))
+
+    plan.steps.iter().fold(source, |rows, plan_step| {
+        let step = {
+            let mut all = notes.borrow_mut();
+            all.push((plan_step.span, Notes::default()));
+            all.len() - 1
+        };
+        let step_notes = StepNotes {
+            all: Rc::clone(notes),
+            step,
+            row: Notes::default(),
+        };
+        stage(rows, &plan_step.op, step_notes)
+    })
+}
+
+/// The refusal of the first step of `plan` the engine cannot run, a query
+/// nested as its source and a group's own steps included.
+fn refusal(plan: &Plan) -> Option<Diagnostic> {
+    let nested = match &plan.source {
+        PlanSource::Plan(inner) => refusal(inner),
+        PlanSource::Relation(_) => None,
+    };
+    nested.or_else(|| step_refusal(&plan.steps))
 }
 
 /// The refusal of the first step of `steps` the engine cannot run, a group's
 /// own steps included.
-fn refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
+fn step_refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
     steps.iter().find_map(|step| match &step.op {
         // FIXME: The engine runs no mutation step and no into step.
         Op::Unsupported(keyword) => Some(Diagnostic::new(
@@ -269,9 +273,22 @@ fn refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
             step.span,
             format!("the engine does not run `{keyword}` steps"),
         )),
-        Op::Group { steps, .. } => refusal(steps),
+        Op::Group { steps, .. } => step_refusal(steps),
         _ => None,
     })
+}
+
+/// Whether a step of `plan`, or of a query nested as its source, makes rows
+/// of its own, which the source's count does not hold.
+fn remakes(plan: &Plan) -> bool {
+    let nested = matches!(&plan.source, PlanSource::Plan(inner) if remakes(inner));
+    nested
+        || plan.steps.iter().any(|step| {
+            matches!(
+                step.op,
+                Op::At { .. } | Op::Flatten(_) | Op::Group { .. } | Op::Aggregate(_)
+            )
+        })
 }
 
 /// `rows` passed through the stage that runs `op`, which records its notes in
@@ -301,8 +318,8 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
         Op::Flatten(path) => Box::new(rows.flat_map(move |row| flatten(row, path))),
         Op::Group { keys, steps } => grouped(rows, keys, steps, notes),
         Op::Aggregate(fields) => aggregated(rows, fields, notes),
-        // `pipeline` refuses a plan that holds such a step before it builds
-        // any stage.
+        // `run` refuses a plan that holds such a step before it builds any
+        // stage.
         Op::Unsupported(_) => rows,
     }
 }
@@ -666,7 +683,7 @@ mod tests {
             json, Doc,
         },
         fixtures::{CI, ORDERS, SALES},
-        plan::{self, Op, Plan, PlanStep},
+        plan::{self, Op, Plan, PlanSource, PlanStep},
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
         syntax::parser,
@@ -1346,6 +1363,81 @@ mod tests {
         );
     }
 
+    /// A `let` binds a pipeline whose rows feed the query that reads it by
+    /// name, and the total stays the source's.
+    #[test]
+    fn a_let_binds_a_pipeline() {
+        let text = "let west = (from sales | filter region == \"west\")\nfrom west | take 2";
+        let (rows, summary) = ran(text, csv_doc(SALES));
+
+        assert_eq!(column(&rows, "order_id"), ["10241", "10242"]);
+        assert_eq!(
+            summary,
+            Summary {
+                rows: 2,
+                scanned: 2,
+                total: Some(10),
+                notes: vec![]
+            },
+        );
+    }
+
+    /// A query in parentheses runs first, and its rows feed the steps after
+    /// it. One that makes rows of its own leaves the run no total.
+    #[test]
+    fn a_parenthesized_source_runs_first() {
+        let text = "from (from sales | take 3) | filter qty > 5";
+        let (rows, summary) = ran(text, csv_doc(SALES));
+        let folded = "from (from sales | aggregate {n = count this}) | take 1";
+
+        assert_eq!(column(&rows, "order_id"), ["10241", "10242"]);
+        assert_eq!(
+            [summary, ran(folded, csv_doc(SALES)).1],
+            [
+                Summary {
+                    rows: 2,
+                    scanned: 3,
+                    total: Some(10),
+                    notes: vec![]
+                },
+                Summary {
+                    rows: 1,
+                    scanned: 10,
+                    total: None,
+                    notes: vec![]
+                },
+            ],
+        );
+    }
+
+    /// The notes of a nested source's steps come before those of the steps it
+    /// feeds, each under its own step.
+    #[test]
+    fn a_nested_source_counts_its_notes_first() {
+        let text = "from (from sales | filter qty >= 0) | filter revenue >= 0";
+        let stray = SALES
+            .replace(",stoat tee,6,", ",stoat tee,n/a,")
+            .replace(",649.00,", ",n/a,");
+        let (rows, summary) = ran(text, csv_doc(&stray));
+
+        assert_eq!(
+            column(&rows, "order_id"),
+            ["10242", "10243", "10244", "10245", "10247", "10248", "10249", "10250"],
+        );
+        assert_eq!(
+            summary.notes,
+            [
+                note(text, "filter qty >= 0", "skipped: qty is a string", 1),
+                note(
+                    text,
+                    "filter revenue >= 0",
+                    "skipped: revenue is a string",
+                    1
+                ),
+            ],
+        );
+    }
+
     #[test]
     fn notes_follow_step_order_and_count_rows() {
         let text = "filter revenue > 0\n\
@@ -1401,7 +1493,14 @@ mod tests {
 
     #[test]
     fn an_unsupported_step_is_the_only_event() {
-        let found = ["delete", "take 1\ndelete", "group {region} (delete)"].map(|text| {
+        let found = [
+            "delete",
+            "take 1\ndelete",
+            "group {region} (delete)",
+            "from (from x | delete)",
+            "let a = (from x | delete)\nfrom a",
+        ]
+        .map(|text| {
             let events = events(text, json_doc(ORDERS));
             let [Event::Error(error)] = events.as_slice() else {
                 panic!("{text:?} sends {events:?}");
@@ -1416,7 +1515,16 @@ mod tests {
             )
         };
 
-        assert_eq!(found, [refusal(0), refusal(7), refusal(16)]);
+        assert_eq!(
+            found,
+            [
+                refusal(0),
+                refusal(7),
+                refusal(16),
+                refusal(15),
+                refusal(18)
+            ]
+        );
     }
 
     #[test]
@@ -1426,23 +1534,31 @@ mod tests {
             span: Span::new(0, 6),
         };
         let unread = |steps| Plan {
-            relation: Arc::new(Unread),
+            source: PlanSource::Relation(Arc::new(Unread)),
             steps,
+            resolved: vec![],
+        };
+        let nested = |inner: Plan, steps| Plan {
+            source: PlanSource::Plan(Box::new(inner)),
+            steps,
+            resolved: vec![],
         };
         let take = || step(Op::Take { skip: 0, count: 1 });
 
         drop(run(&unread(vec![take()])));
+        drop(run(&nested(unread(vec![take()]), vec![take()])));
 
         assert_eq!(
             [
-                vec![take(), step(Op::Unsupported("delete"))],
-                vec![step(Op::Group {
+                unread(vec![take(), step(Op::Unsupported("delete"))]),
+                unread(vec![step(Op::Group {
                     keys: vec![],
                     steps: vec![take(), step(Op::Unsupported("delete"))],
-                })],
+                })]),
+                nested(unread(vec![step(Op::Unsupported("delete"))]), vec![take()]),
             ]
-            .map(|steps| outline(&run(&unread(steps)).collect::<Vec<_>>())),
-            [["error the engine does not run `delete` steps"]; 2],
+            .map(|plan| outline(&run(&plan).collect::<Vec<_>>())),
+            [["error the engine does not run `delete` steps"]; 3],
         );
     }
 }
