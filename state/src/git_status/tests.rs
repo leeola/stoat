@@ -39,6 +39,7 @@ fn row(rel: &str, kind: RowKind, note: Note) -> FileRow {
         kind,
         note,
         lines: LineCount::default(),
+        also_in: None,
         from_pause: false,
     }
 }
@@ -274,6 +275,9 @@ fn the_header_measures_against_the_upstream_or_names_the_commit() {
 /// A file that both sides of the index change lists under each, as git
 /// status lists it, and a deleted file back on disk lists untracked too. Each
 /// second row takes its place in path order among the section's rows.
+///
+/// The edited file's two rows each mark the other section, and the deleted
+/// file's two rows carry no mark.
 #[test]
 fn a_file_changed_on_both_sides_lists_twice() {
     let dir = tempfile::tempdir().expect("create a tempdir");
@@ -335,6 +339,7 @@ fn a_file_changed_on_both_sides_lists_twice() {
                         kind: RowKind::Modified,
                         note: Note::None,
                         lines: lines(1, 1),
+                        also_in: Some(SectionKind::Unstaged),
                         from_pause: false,
                     },
                     FileRow {
@@ -342,6 +347,7 @@ fn a_file_changed_on_both_sides_lists_twice() {
                         kind: RowKind::Deleted,
                         note: Note::None,
                         lines: lines(0, 1),
+                        also_in: None,
                         from_pause: false,
                     },
                 ],
@@ -354,6 +360,7 @@ fn a_file_changed_on_both_sides_lists_twice() {
                         kind: RowKind::Modified,
                         note: Note::None,
                         lines: lines(1, 1),
+                        also_in: None,
                         from_pause: false,
                     },
                     FileRow {
@@ -361,6 +368,7 @@ fn a_file_changed_on_both_sides_lists_twice() {
                         kind: RowKind::Modified,
                         note: Note::None,
                         lines: lines(1, 1),
+                        also_in: Some(SectionKind::Staged),
                         from_pause: false,
                     },
                 ],
@@ -372,6 +380,7 @@ fn a_file_changed_on_both_sides_lists_twice() {
                     kind: RowKind::Untracked,
                     note: Note::None,
                     lines: lines(1, 0),
+                    also_in: None,
                     from_pause: false,
                 }],
             ),

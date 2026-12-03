@@ -348,6 +348,7 @@ mod tests {
             kind: RowKind::Modified,
             note,
             lines: LineCount::default(),
+            also_in: None,
             from_pause,
         }
     }

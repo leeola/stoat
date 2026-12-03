@@ -38,6 +38,7 @@ fn model(rows: usize) -> GitStatusModel {
                     kind: RowKind::Modified,
                     note: Note::None,
                     lines: LineCount::default(),
+                    also_in: None,
                     from_pause: false,
                 })
                 .collect(),
@@ -421,6 +422,7 @@ fn each_note_reads_as_the_board_draws_it() {
         kind,
         note,
         lines: LineCount { added, deleted },
+        also_in: None,
         from_pause: false,
     };
     let notes = [
@@ -657,6 +659,7 @@ fn conflicted(path: &str, open: usize) -> FileRow {
         kind: RowKind::Unmerged,
         note: Note::Open { open, total: 3 },
         lines: LineCount::default(),
+        also_in: None,
         from_pause: false,
     }
 }

@@ -128,6 +128,12 @@ pub struct FileRow {
     /// Zero for a conflicted row and for a row of a rebase's conflict pause,
     /// whose note tells its open chunks or the side it took instead.
     pub lines: LineCount,
+    /// The other section that lists this file too, when both sides of the
+    /// index change it.
+    ///
+    /// `None` for a file deleted from the index and back on disk, which lists
+    /// as staged and untracked. Git reads those two rows as different files.
+    pub also_in: Option<SectionKind>,
     /// Whether the row lists a file that a rebase's conflict pause holds,
     /// rather than a file of the index or the working tree.
     ///
@@ -599,6 +605,7 @@ fn read_sections(
             kind: RowKind::Unmerged,
             path,
             lines: LineCount::default(),
+            also_in: None,
             from_pause: false,
         })
         .collect();
@@ -616,6 +623,7 @@ fn read_sections(
                 kind: RowKind::Modified,
                 note: *note,
                 lines: LineCount::default(),
+                also_in: None,
                 from_pause: true,
             }),
             None => conflicted.push(FileRow {
@@ -623,6 +631,7 @@ fn read_sections(
                 kind: RowKind::Unmerged,
                 path,
                 lines: LineCount::default(),
+                also_in: None,
                 from_pause: true,
             }),
         }
@@ -634,6 +643,7 @@ fn read_sections(
                 path: file.path,
                 kind: RowKind::Untracked,
                 note: Note::None,
+                also_in: None,
                 from_pause: false,
             });
             continue;
@@ -644,12 +654,14 @@ fn read_sections(
                 note: Note::None,
                 lines: line_count(unstaged_lines.get(&file.path)),
                 path: file.path,
+                also_in: None,
                 from_pause: false,
             });
             continue;
         }
 
         let kind = staged_kind(&file);
+        let split = kind != RowKind::Deleted && unstaged_lines.contains_key(&file.path);
         // A file that both sides of the index change lists once, under staged,
         // so the unstaged line stats find its second row, as git status lists
         // it twice. A file deleted from the index but present on disk is
@@ -661,6 +673,7 @@ fn read_sections(
                     kind: RowKind::Untracked,
                     note: Note::None,
                     lines: line_count(Some(lines)),
+                    also_in: None,
                     from_pause: false,
                 }),
                 _ => unstaged.push(FileRow {
@@ -668,6 +681,7 @@ fn read_sections(
                     kind: deletion_or_edit(&file.path, fs),
                     note: Note::None,
                     lines: line_count(Some(lines)),
+                    also_in: Some(SectionKind::Staged),
                     from_pause: false,
                 }),
             }
@@ -677,6 +691,7 @@ fn read_sections(
             lines: line_count(staged_lines.get(&file.path)),
             kind,
             path: file.path,
+            also_in: split.then_some(SectionKind::Unstaged),
             from_pause: false,
         });
     }
