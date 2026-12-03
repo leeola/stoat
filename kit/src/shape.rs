@@ -1,4 +1,5 @@
-//! Shapes a result's rows into the columns and cell texts a grid shows.
+//! Shapes a result's rows into the columns and cell texts a grid shows, and
+//! into the rows a tree of them shows.
 //!
 //! Records carry no columns of their own. A JSON record nests, and two
 //! records need not share a key, so the columns come from walking the rows.
@@ -9,11 +10,19 @@ use crate::{
     source::Row,
     value::{Kind, Value},
 };
-use std::{cmp::Reverse, collections::HashSet, slice, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    slice,
+    sync::Arc,
+};
 
 /// The longest path a nested record flattens to. A record deeper than this
 /// is one column.
 const MAX_DEPTH: usize = 4;
+
+/// The elements a closed list's tree row shows before it counts the rest.
+const PREVIEW: usize = 3;
 
 /// Every kind in the order [`Kind`] declares them, which is the order of
 /// [`KindCounts`]'s counts and the order that breaks a tie for the dominant
@@ -98,6 +107,54 @@ impl KindCounts {
     }
 }
 
+/// One row of a result drawn as a tree, a result row or a value somewhere
+/// inside one.
+///
+/// A result row sits at depth 0, and the fields of a record and the elements
+/// of a list sit one deeper than it, after it while it is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    pub depth: u16,
+    /// The result row's place in the result as `[n]`, a field's key, or an
+    /// element's place in its list as `[i]`.
+    pub label: String,
+    /// The value's type as the tree shows it.
+    ///
+    /// A record reads `object` and its count of keys, a list `array` and its
+    /// count of elements, each of the three number kinds `number`, and a
+    /// tagged value its tag.
+    pub kind: String,
+    /// The value as the tree shows it, empty for an open record or list.
+    ///
+    /// A scalar reads its cell text, a string in double quotes. A closed list
+    /// reads its first three elements, a record or a list among them as an
+    /// ellipsis in braces or brackets, then a count of the rest. A closed
+    /// record reads an ellipsis in braces.
+    pub value: String,
+    /// The node's place under its result row, such as `[0].customer.tier`,
+    /// which identifies the node from one run to the next.
+    pub path: String,
+    /// Whether the node is a record or a list with something in it.
+    pub expandable: bool,
+    /// Whether the node is open, with the rows inside it after it.
+    pub expanded: bool,
+    /// The index of the result row the node is in.
+    pub record: usize,
+    /// The index of the Path Column that reads the node, when one does.
+    pub column: Option<usize>,
+}
+
+/// How many keys a result's records hold, and how many of those keys are
+/// uneven across the records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    /// The Path Columns, one per key path any record holds.
+    pub keys: usize,
+    /// The columns that some rows lack, or whose values that are not null are
+    /// of more than one type.
+    pub warnings: usize,
+}
+
 /// The columns found so far, in the order their paths were first seen.
 #[derive(Default)]
 struct Found {
@@ -130,6 +187,76 @@ impl Found {
             path: path.to_vec(),
             kinds: KindCounts::default(),
         });
+    }
+}
+
+/// A walk of a result's rows into [`TreeRow`]s, depth first.
+struct Walk<'a> {
+    columns: HashMap<&'a [Arc<str>], usize>,
+    collapsed: &'a HashSet<String>,
+    expanded: &'a HashSet<String>,
+    /// The keys from the result row to the node walked, or `None` inside a
+    /// list, where no Path Column reads.
+    keys: Option<Vec<Arc<str>>>,
+    rows: Vec<TreeRow>,
+}
+
+impl Walk<'_> {
+    /// Adds the row of `value` at `path`, then the rows inside it when it is
+    /// open.
+    fn node(&mut self, value: &Value, label: String, path: String, depth: u16, record: usize) {
+        let kind = value.kind();
+        let expandable = matches!(kind, Kind::Record | Kind::List) && value.len() > Some(0);
+        let expanded = expandable
+            && match depth {
+                0 => !self.collapsed.contains(&path),
+                _ => self.expanded.contains(&path),
+            };
+        let column = self
+            .keys
+            .as_deref()
+            .and_then(|keys| self.columns.get(keys).copied());
+        self.rows.push(TreeRow {
+            depth,
+            label,
+            kind: kind_text(value),
+            value: if expanded {
+                String::new()
+            } else {
+                value_text(value)
+            },
+            path: path.clone(),
+            expandable,
+            expanded,
+            record,
+            column,
+        });
+        if !expanded {
+            return;
+        }
+
+        let depth = depth.saturating_add(1);
+        if kind == Kind::List {
+            let keys = self.keys.take();
+            for (index, element) in value.children().iter().enumerate() {
+                let label = format!("[{index}]");
+                let path = format!("{path}{label}");
+                self.node(element, label, path, depth, record);
+            }
+            self.keys = keys;
+            return;
+        }
+        for (key, field) in value.entries() {
+            let mut field_path = path.clone();
+            push_key(&mut field_path, &key);
+            if let Some(keys) = &mut self.keys {
+                keys.push(Arc::clone(&key));
+            }
+            self.node(&field, key.to_string(), field_path, depth, record);
+            if let Some(keys) = &mut self.keys {
+                keys.pop();
+            }
+        }
     }
 }
 
@@ -196,6 +323,95 @@ pub fn cell_text(value: &Value) -> String {
     }
 }
 
+/// The rows of a tree over the first `limit` of `rows`, each result row
+/// followed by the rows inside it while it is open, depth first.
+///
+/// A result row is open unless `collapsed` holds its path, and a record or a
+/// list inside one is open only while `expanded` holds its path. A closed or
+/// empty record or list has no rows under it. `columns` are the Path Columns
+/// of `rows`, which give each row its [`TreeRow::column`].
+pub fn tree_rows(
+    rows: &[Row],
+    columns: &[Column],
+    collapsed: &HashSet<String>,
+    expanded: &HashSet<String>,
+    limit: usize,
+) -> Vec<TreeRow> {
+    let mut walk = Walk {
+        columns: columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| (column.path.as_slice(), index))
+            .collect(),
+        collapsed,
+        expanded,
+        keys: Some(Vec::new()),
+        rows: Vec::new(),
+    };
+    for (record, row) in rows.iter().take(limit).enumerate() {
+        let label = format!("[{record}]");
+        walk.node(&row.value, label.clone(), label, 0, record);
+    }
+    walk.rows
+}
+
+/// The keys of a result of `rows` rows, which `columns` reads, and how many
+/// of them are uneven.
+///
+/// A column is uneven when some rows lack its key but not all do, or when its
+/// values that are not null are of more than one type, as [`schema_note`]
+/// tells types apart.
+pub fn profile(columns: &[Column], rows: usize) -> Profile {
+    let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+    let warnings = columns
+        .iter()
+        .filter(|column| {
+            let kinds = &column.kinds;
+            (kinds.missing > 0 && kinds.missing < rows) || of_many_types(kinds)
+        })
+        .count();
+    Profile {
+        keys: columns.len(),
+        warnings,
+    }
+}
+
+/// What a tree row of `value` under `column` says of the column's shape, in a
+/// result of `rows` rows, or `None` when the value stands as most rows hold
+/// it.
+///
+/// A key that some rows lack reads `only in 2 of 3`. Any other value that is
+/// not null and is of another type than the column's usual one reads `type:
+/// string here, number in 2 others`. Types read as [`TreeRow::kind`] writes
+/// them, so the three number kinds are one type, and counts group their
+/// thousands with commas.
+pub fn schema_note(column: &Column, value: &Value, rows: usize) -> Option<String> {
+    let kinds = &column.kinds;
+    if kinds.missing > 0 {
+        let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+        let present = rows.saturating_sub(kinds.missing);
+        return Some(format!(
+            "only in {} of {}",
+            thousands(present),
+            thousands(rows)
+        ));
+    }
+
+    let kind = value.kind();
+    if kind == Kind::Null {
+        return None;
+    }
+    let usual = usual_type(kinds)?;
+    if type_name(kind) == usual {
+        return None;
+    }
+    let here = value.tag().unwrap_or(type_name(kind));
+    Some(format!(
+        "type: {here} here, {usual} in {} others",
+        thousands(type_count(kinds, usual))
+    ))
+}
+
 /// The name of the column at `path`, written so it reads back as the path.
 ///
 /// A segment that is no plain name goes in backticks, as does a first
@@ -233,9 +449,144 @@ fn is_plain(segment: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The type a tree row reads for `value`, as [`TreeRow::kind`] describes.
+fn kind_text(value: &Value) -> String {
+    match value.kind() {
+        Kind::Record => match value.len().unwrap_or_default() {
+            1 => "object \u{b7} 1 key".to_string(),
+            keys => format!("object \u{b7} {keys} keys"),
+        },
+        Kind::List => format!("array \u{b7} {}", value.len().unwrap_or_default()),
+        Kind::Tagged => value.tag().unwrap_or_default().to_string(),
+        kind => type_name(kind).to_string(),
+    }
+}
+
+/// The value a closed tree row reads for `value`, as [`TreeRow::value`]
+/// describes.
+fn value_text(value: &Value) -> String {
+    match value.kind() {
+        Kind::Record if value.len() == Some(0) => "{}".to_string(),
+        Kind::Record => "{\u{2026}}".to_string(),
+        Kind::List => list_preview(value),
+        _ => scalar_text(value),
+    }
+}
+
+/// A closed list's first [`PREVIEW`] elements, then a count of the rest.
+///
+/// The elements are read by index, so a long list is not copied to show a
+/// few.
+fn list_preview(list: &Value) -> String {
+    let len = list.len().unwrap_or_default();
+    let mut text = String::from("[");
+    for index in 0..len.min(PREVIEW) {
+        let Some(element) = i64::try_from(index).ok().and_then(|at| list.index(at)) else {
+            break;
+        };
+        if index > 0 {
+            text.push_str(", ");
+        }
+        match element.kind() {
+            Kind::Record => text.push_str("{\u{2026}}"),
+            Kind::List => text.push_str("[\u{2026}]"),
+            _ => text.push_str(&scalar_text(&element)),
+        }
+    }
+    if len > PREVIEW {
+        text.push_str(&format!(", +{}", len - PREVIEW));
+    }
+    text.push(']');
+    text
+}
+
+/// The text a tree row shows for a value it shows whole, its cell text, with
+/// a string in double quotes.
+fn scalar_text(value: &Value) -> String {
+    let text = cell_text(value);
+    match value.kind() {
+        Kind::String => format!("\"{text}\""),
+        _ => text,
+    }
+}
+
+/// Appends `key` to the tree path `path` as a field, in backticks when it is
+/// no plain name, so a key holding a dot reads apart from two keys.
+fn push_key(path: &mut String, key: &str) {
+    path.push('.');
+    if is_plain(key) {
+        path.push_str(key);
+        return;
+    }
+    path.push('`');
+    path.push_str(key);
+    path.push('`');
+}
+
+/// The type most of a column's cells that are not null hold, the earlier
+/// [`Kind`] winning a tie, or `None` with no such cell.
+fn usual_type(kinds: &KindCounts) -> Option<&'static str> {
+    KINDS
+        .into_iter()
+        .filter(|&kind| kind != Kind::Null)
+        .map(type_name)
+        .filter(|&name| type_count(kinds, name) > 0)
+        .min_by_key(|&name| Reverse(type_count(kinds, name)))
+}
+
+/// The count of a column's cells of the type `name`, over every kind of it.
+fn type_count(kinds: &KindCounts, name: &str) -> u64 {
+    KINDS
+        .into_iter()
+        .filter(|&kind| type_name(kind) == name)
+        .map(|kind| kinds.count(kind))
+        .sum()
+}
+
+/// Whether a column's cells that are not null hold more than one type.
+fn of_many_types(kinds: &KindCounts) -> bool {
+    let mut present = KINDS
+        .into_iter()
+        .filter(|&kind| kind != Kind::Null && kinds.count(kind) > 0)
+        .map(type_name);
+    let first = present.next();
+    present.any(|name| Some(name) != first)
+}
+
+/// The name a tree gives the values of `kind`, `number` for the three number
+/// kinds and the JSON names for the rest.
+fn type_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Null => "null",
+        Kind::Bool => "boolean",
+        Kind::Int | Kind::Float | Kind::Decimal => "number",
+        Kind::String => "string",
+        Kind::Date => "date",
+        Kind::List => "array",
+        Kind::Record => "object",
+        Kind::Tagged => "tagged",
+    }
+}
+
+/// `count` with its thousands grouped by commas, such as `12,000`.
+fn thousands(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cell, cell_text, columns, header_columns, Column, KindCounts, KINDS};
+    use super::{
+        cell, cell_text, columns, header_columns, profile, schema_note, tree_rows, Column,
+        KindCounts, Profile, TreeRow, KINDS,
+    };
     use crate::{
         doc::{
             csv::{self, CsvOptions},
@@ -247,9 +598,11 @@ mod tests {
             ast::{ExprKind, SegmentKind},
             parser,
         },
+        temporal::Temporal,
         value::{Kind, Record, Tagged, Value},
     };
-    use std::sync::Arc;
+    use rust_decimal::Decimal;
+    use std::{collections::HashSet, str::FromStr, sync::Arc};
 
     fn scan(doc: Arc<Doc>) -> Vec<Row> {
         Arc::new(DocRelation(doc)).scan().collect()
@@ -302,6 +655,40 @@ mod tests {
             kinds.mixed(),
             kinds.numeric(),
         )
+    }
+
+    /// A tree row in brief, its record and depth, then `-` when it is open and
+    /// `+` when it is closed and opens, its label, type, value, path, and
+    /// column.
+    fn brief(row: &TreeRow) -> String {
+        let mark = match (row.expandable, row.expanded) {
+            (_, true) => '-',
+            (true, false) => '+',
+            (false, false) => ' ',
+        };
+        format!(
+            "{} {} {mark} {} | {} | {} | {} {:?}",
+            row.record, row.depth, row.label, row.kind, row.value, row.path, row.column
+        )
+    }
+
+    /// The tree rows of the first `limit` orders of [`ORDERS`] in brief, with
+    /// the paths `collapsed` and `expanded`.
+    fn orders_tree(collapsed: &[&str], expanded: &[&str], limit: usize) -> Vec<String> {
+        let rows = json_rows(ORDERS);
+        let paths = |paths: &[&str]| -> HashSet<String> {
+            paths.iter().map(|path| path.to_string()).collect()
+        };
+        tree_rows(
+            &rows,
+            &columns(&rows),
+            &paths(collapsed),
+            &paths(expanded),
+            limit,
+        )
+        .iter()
+        .map(brief)
+        .collect()
     }
 
     #[test]
@@ -526,6 +913,253 @@ mod tests {
                 column("`null`", "null"),
                 column("`b.c`", "b.c"),
             ],
+        );
+    }
+
+    /// A result row opens on its fields, and a record or a list among them
+    /// stays closed, a list reading its first elements.
+    #[test]
+    fn records_open_and_nested_containers_stay_closed() {
+        assert_eq!(
+            orders_tree(&[], &[], 3)[..8],
+            [
+                "0 0 - [0] | object \u{b7} 6 keys |  | [0] None",
+                "0 1   order_id | number | 10241 | [0].order_id Some(0)",
+                "0 1   status | string | \"paid\" | [0].status Some(1)",
+                "0 1 + customer | object \u{b7} 2 keys | {\u{2026}} | [0].customer None",
+                "0 1 + items | array \u{b7} 2 | [{\u{2026}}, {\u{2026}}] | [0].items Some(4)",
+                "0 1   coupon | string | \"ERM10\" | [0].coupon Some(5)",
+                "0 1   total | number | 52.00 | [0].total Some(6)",
+                "1 0 - [1] | object \u{b7} 5 keys |  | [1] None",
+            ],
+        );
+    }
+
+    /// A path in `expanded` opens its record or list, and the rows inside a
+    /// list are read by no Path Column.
+    #[test]
+    fn an_expanded_path_shows_its_children() {
+        assert_eq!(
+            orders_tree(&[], &["[0].customer", "[0].items", "[0].items[1]"], 1),
+            [
+                "0 0 - [0] | object \u{b7} 6 keys |  | [0] None",
+                "0 1   order_id | number | 10241 | [0].order_id Some(0)",
+                "0 1   status | string | \"paid\" | [0].status Some(1)",
+                "0 1 - customer | object \u{b7} 2 keys |  | [0].customer None",
+                "0 2   name | string | \"Ada\" | [0].customer.name Some(2)",
+                "0 2   tier | string | \"gold\" | [0].customer.tier Some(3)",
+                "0 1 - items | array \u{b7} 2 |  | [0].items Some(4)",
+                "0 2 + [0] | object \u{b7} 2 keys | {\u{2026}} | [0].items[0] None",
+                "0 2 - [1] | object \u{b7} 2 keys |  | [0].items[1] None",
+                "0 3   sku | string | \"tee\" | [0].items[1].sku None",
+                "0 3   qty | number | 1 | [0].items[1].qty None",
+                "0 1   coupon | string | \"ERM10\" | [0].coupon Some(5)",
+                "0 1   total | number | 52.00 | [0].total Some(6)",
+            ],
+        );
+    }
+
+    /// A result row in `collapsed` is one row, its record read in brief.
+    #[test]
+    fn a_collapsed_record_shows_one_row() {
+        assert_eq!(
+            orders_tree(&["[0]"], &[], 3)[..2],
+            [
+                "0 0 + [0] | object \u{b7} 6 keys | {\u{2026}} | [0] None",
+                "1 0 - [1] | object \u{b7} 5 keys |  | [1] None",
+            ],
+        );
+    }
+
+    /// Each kind reads its type and value as the StructRaw board writes them,
+    /// an empty record or list opens on nothing, and a key that is no plain
+    /// name goes in backticks in its path.
+    #[test]
+    fn kinds_read_as_the_board_writes_them() {
+        let record = |fields: Vec<(&str, Value)>| {
+            let fields = fields
+                .into_iter()
+                .map(|(key, value)| (Arc::from(key), value))
+                .collect();
+            Value::Record(Arc::new(Record::new(fields)))
+        };
+        let list = |elements: Vec<Value>| Value::List(Arc::from(elements));
+        let drop = Value::Tagged(Arc::new(Tagged {
+            tag: Arc::from("Drop"),
+            payload: Some(list(vec![Value::Int(8)])),
+        }));
+        let value = record(vec![
+            ("b", Value::Bool(true)),
+            ("n", Value::Null),
+            ("i", Value::Int(7)),
+            ("f", Value::Float(1.5)),
+            (
+                "d",
+                Value::Decimal(Decimal::from_str("52.00").expect("a decimal")),
+            ),
+            ("a key", Value::Str(Arc::from("x"))),
+            (
+                "t",
+                Value::Temporal(Temporal::parse("2026-10-13").expect("a date")),
+            ),
+            ("g", drop),
+            ("e", list(Vec::new())),
+            ("r", record(Vec::new())),
+            ("o", record(vec![("k", Value::Int(1))])),
+            (
+                "l",
+                list(vec![
+                    Value::Str(Arc::from("two")),
+                    record(Vec::new()),
+                    list(Vec::new()),
+                    Value::Int(4),
+                    Value::Int(5),
+                ]),
+            ),
+        ]);
+        let row = Row {
+            value,
+            origin: None,
+            depth: None,
+        };
+        let read: Vec<String> = tree_rows(&[row], &[], &HashSet::new(), &HashSet::new(), 1)
+            .iter()
+            .map(|row| {
+                format!(
+                    "{} | {} | {} | {}",
+                    row.path, row.kind, row.value, row.expandable
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            read,
+            [
+                "[0] | object \u{b7} 12 keys |  | true",
+                "[0].b | boolean | true | false",
+                "[0].n | null | null | false",
+                "[0].i | number | 7 | false",
+                "[0].f | number | 1.5 | false",
+                "[0].d | number | 52.00 | false",
+                "[0].`a key` | string | \"x\" | false",
+                "[0].t | date | 2026-10-13 | false",
+                "[0].g | Drop | Drop(8) | false",
+                "[0].e | array \u{b7} 0 | [] | false",
+                "[0].r | object \u{b7} 0 keys | {} | false",
+                "[0].o | object \u{b7} 1 key | {\u{2026}} | true",
+                "[0].l | array \u{b7} 5 | [\"two\", {\u{2026}}, [\u{2026}], +2] | true",
+            ],
+        );
+    }
+
+    /// A key some rows lack notes how many hold it, and a value of another type
+    /// than its column's usual one notes both types, with counts grouped by
+    /// thousands. A null and an int among floats note no type.
+    #[test]
+    fn schema_notes_name_partial_keys_and_stray_types() {
+        let rows = json_rows(ORDERS);
+        let orders = columns(&rows);
+        let mixed =
+            json_rows(r#"[{"x": 1.5, "v": "a"}, {"x": 2, "v": null}, {"x": 2.5, "v": "b"}]"#);
+        let mixed_columns = columns(&mixed);
+        let note = |rows: &[Row], columns: &[Column], row: usize, column: usize| {
+            let value = cell(&rows[row], &columns[column]).expect("a present cell");
+            schema_note(&columns[column], &value, rows.len())
+        };
+        let counted = |cells: &[(Option<Value>, usize)]| {
+            let mut kinds = KindCounts::default();
+            for (value, count) in cells {
+                (0..*count).for_each(|_| kinds.add(value.as_ref()));
+            }
+            Column {
+                name: "k".to_string(),
+                path: vec![Arc::from("k")],
+                kinds,
+            }
+        };
+        let word = Value::Str(Arc::from("w"));
+        let partial = counted(&[(Some(word.clone()), 1_034), (None, 118_966)]);
+        let stray = counted(&[(Some(Value::Int(1)), 1_500), (Some(word.clone()), 1)]);
+        let nulls = counted(&[(Some(Value::Null), 2), (Some(Value::Int(1)), 1)]);
+        let drop = Value::Tagged(Arc::new(Tagged {
+            tag: Arc::from("Drop"),
+            payload: None,
+        }));
+
+        assert_eq!(
+            [
+                note(&rows, &orders, 0, 5),
+                note(&rows, &orders, 2, 5),
+                note(&rows, &orders, 1, 6),
+                note(&rows, &orders, 0, 6),
+                note(&rows, &orders, 0, 0),
+                note(&mixed, &mixed_columns, 1, 0),
+                note(&mixed, &mixed_columns, 1, 1),
+                schema_note(&partial, &word, 120_000),
+                schema_note(&stray, &word, 1_501),
+                schema_note(&stray, &drop, 1_501),
+                schema_note(&nulls, &Value::Int(1), 3),
+            ],
+            [
+                Some("only in 2 of 3".to_string()),
+                Some("only in 2 of 3".to_string()),
+                Some("type: string here, number in 2 others".to_string()),
+                None,
+                None,
+                None,
+                None,
+                Some("only in 1,034 of 120,000".to_string()),
+                Some("type: string here, number in 1,500 others".to_string()),
+                Some("type: Drop here, number in 1,500 others".to_string()),
+                None,
+            ],
+        );
+    }
+
+    /// The profile counts a key per Path Column and warns of each column that
+    /// some rows lack, though not all, or whose values are of more than one
+    /// type, where nulls count as no type and an int among floats is one type.
+    #[test]
+    fn the_profile_counts_keys_and_warnings() {
+        let orders = json_rows(ORDERS);
+        let numbers = json_rows(r#"[{"x": 1, "n": null}, {"x": 1.5, "n": 2}]"#);
+        let mut absent = header_columns(&[Arc::from("gone")]);
+        (0..2).for_each(|_| absent[0].kinds.add(None));
+
+        assert_eq!(
+            [
+                profile(&columns(&orders), orders.len()),
+                profile(&columns(&numbers), numbers.len()),
+                profile(&absent, 2),
+            ],
+            [
+                Profile {
+                    keys: 7,
+                    warnings: 2
+                },
+                Profile {
+                    keys: 2,
+                    warnings: 0
+                },
+                Profile {
+                    keys: 1,
+                    warnings: 0
+                },
+            ],
+        );
+    }
+
+    /// Only the first `limit` result rows are walked.
+    #[test]
+    fn the_limit_stops_the_walk() {
+        let lengths = [0, 1, 9].map(|limit| orders_tree(&[], &[], limit).len());
+
+        assert_eq!(
+            (lengths, orders_tree(&[], &[], 1).pop()),
+            (
+                [0, 7, 20],
+                Some("0 1   total | number | 52.00 | [0].total Some(6)".to_string())
+            ),
         );
     }
 }
