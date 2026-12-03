@@ -1741,7 +1741,7 @@ fn tray_file(file: &ContextFile) -> TrayFile {
 
 /// The scope of a File Kind Tag's box and the scope its text takes where the
 /// theme gives it no box, the pairs the changes view's File Header reads.
-fn kind_scopes(tag: KindTag) -> (&'static str, &'static str) {
+pub(crate) fn kind_scopes(tag: KindTag) -> (&'static str, &'static str) {
     match tag {
         KindTag::Modified => (scope::DIFF_KIND_MODIFIED, scope::DIFF_MODIFIED),
         KindTag::New => (scope::DIFF_KIND_NEW, scope::DIFF_ADDED),

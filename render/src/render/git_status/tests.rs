@@ -1,13 +1,17 @@
 use super::{
     divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at, note_text,
-    render_git_status, GitStatusLayout, Painter,
+    render_git_status, row_tag, GitStatusLayout, Painter,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     commits::PreviewDials,
     test_fixture,
 };
-use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier},
+};
 use std::path::PathBuf;
 use stoat_state::{
     app::DEFAULT_KEYMAP,
@@ -18,6 +22,7 @@ use stoat_state::{
     },
     test_fixture::commit_preview::two_files,
     theme::{scope, Theme},
+    theme_colors::dim_rgb,
 };
 use stoat_widgets::ApcScene;
 use stoatty_protocol::command::{decode_stream, Command, Edge};
@@ -500,10 +505,10 @@ fn the_banner_rows_come_out_of_the_body_the_scroll_keeps() {
     assert_eq!((top(None), top(Some(banner))), (3, 6));
 }
 
-/// The banner's tag chip, each section's label, and each row's kind letter
-/// draw bold, as the boards draw them, and no other run of the panel does.
+/// The banner's tag chip and each section's label draw bold, as the boards
+/// draw them, and no other run of the panel does.
 #[test]
-fn the_tag_chip_the_section_label_and_the_kind_letters_draw_bold() {
+fn the_banner_chip_and_the_section_label_draw_bold() {
     let theme = ermine_night();
     let mut panel = GitStatusPanel::default();
     panel.land(GitStatusModel {
@@ -534,7 +539,163 @@ fn the_tag_chip_the_section_label_and_the_kind_letters_draw_bold() {
             _ => None,
         })
         .collect();
-    assert_eq!(bold, ["MERGE", "\u{271a} STAGED", "M", "M"]);
+    assert_eq!(bold, ["MERGE", "\u{271a} STAGED"]);
+}
+
+/// Each row leads with its File Kind Tag, and an unmerged row with `unm`.
+#[test]
+fn each_row_leads_with_its_kind_tag() {
+    let kinds = [
+        RowKind::Unmerged,
+        RowKind::Modified,
+        RowKind::Added,
+        RowKind::Deleted,
+        RowKind::Renamed,
+        RowKind::Untracked,
+    ];
+    let mut status = model(kinds.len());
+    status.sections[0].kind = SectionKind::Unstaged;
+    for (row, kind) in status.sections[0].rows.iter_mut().zip(kinds) {
+        row.kind = kind;
+    }
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, 160, 50));
+    let tags: Vec<String> = (1..=6)
+        .map(|row| {
+            (2..5)
+                .map(|x| buf[(list.x + x, list.y + row)].symbol())
+                .collect()
+        })
+        .collect();
+
+    assert_eq!(tags, ["unm", "mod", "new", "del", "mov", "unt"]);
+}
+
+/// A row's File Kind Tag stands on its box at the board's 15 px, past the bar
+/// 4 px in, and reads at the Small scale on the box's color.
+///
+/// This crate's test build draws every scale at a full cell, so the box holds
+/// 9 sixteenths of pad on each side of three cells of text.
+#[test]
+fn a_kind_tag_stands_on_its_box() {
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let area = Rect::new(0, 0, 160, 50);
+    let mut scene = ApcScene::new();
+    render_git_status(
+        &mut panel,
+        &ermine_night(),
+        area,
+        PreviewDials::shipped(),
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+
+    let commands = decode_stream(scene.buffer());
+    let bars: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.y == 97 || (bar.x, bar.y) == (55, 96) => {
+                Some((bar.x, bar.y, bar.width, bar.height, bar.color))
+            },
+            _ => None,
+        })
+        .collect();
+    let tag = commands.iter().find_map(|command| match command {
+        Command::TextRun(run) if run.text == "mod" && run.row == 96 => {
+            Some((run.col, run.scale, run.color, run.bg, run.bold))
+        },
+        _ => None,
+    });
+    assert_eq!(
+        (bars, tag),
+        (
+            vec![
+                (55, 96, 5, 16, [0x8f, 0xd1, 0x8a]),
+                (75, 97, 66, 14, [0x1f, 0x2a, 0x3d]),
+            ],
+            Some((84, 256, [0x7f, 0xb0, 0xff], Some([0x1f, 0x2a, 0x3d]), false)),
+        ),
+    );
+}
+
+/// An untracked row's bar blends toward the list's ground, fainter than a
+/// tracked row's, as the board draws it at 0.55 opacity. The second row reads
+/// the Island's ground, past the selected first row's fill.
+#[test]
+fn an_untracked_row_bar_is_fainter() {
+    let mut status = model(2);
+    status.sections[0].kind = SectionKind::Untracked;
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let area = Rect::new(0, 0, 160, 50);
+    let mut scene = ApcScene::new();
+    scene.set_nudge_protocol(true);
+    render_git_status(
+        &mut panel,
+        &ermine_night(),
+        area,
+        PreviewDials::shipped(),
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+
+    let bar = decode_stream(scene.buffer())
+        .into_iter()
+        .find_map(|command| match command {
+            Command::Bar(bar) if (bar.x, bar.y) == (55, 7 * 16) => Some(bar.color),
+            _ => None,
+        });
+    assert_eq!(
+        bar,
+        Some(dim_rgb([0xf2, 0x77, 0x7f], [0x17, 0x19, 0x1e], 0.45))
+    );
+}
+
+/// Without RGB colors to blend, a cell paint dims an untracked row's bar
+/// glyph and leaves a tracked row's as it is.
+#[test]
+fn a_cell_paint_dims_an_untracked_row_bar() {
+    let mut status = model(1);
+    let file = status.sections[0].rows[0].clone();
+    status.sections.push(Section {
+        kind: SectionKind::Untracked,
+        rows: vec![file],
+    });
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, 160, 50));
+
+    assert_eq!(
+        [list.y + 1, list.y + 3].map(|y| buf[(list.x, y)].modifier),
+        [Modifier::empty(), Modifier::DIM],
+    );
+}
+
+/// An unmerged row's `unm` tag takes the conflict chip's box and text, or its
+/// text alone in the conflicted section's color where the theme gives the
+/// chip no style.
+#[test]
+fn an_unmerged_row_tag_takes_the_conflict_chip() {
+    let (config, _) = stoat_config::parse(r##"theme t { vcs.status.conflicted.fg = "#010203"; }"##);
+    let unchipped = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+    let tag = |theme: &Theme| {
+        let (text, style) = row_tag(RowKind::Unmerged, theme);
+        (text, style.fg, style.bg)
+    };
+
+    assert_eq!(
+        [tag(&ermine_night()), tag(&unchipped)],
+        [
+            (
+                "unm",
+                Some(Color::Rgb(0xf2, 0x77, 0x7f)),
+                Some(Color::Rgb(0x33, 0x20, 0x1f)),
+            ),
+            ("unm", Some(Color::Rgb(1, 2, 3)), None),
+        ],
+    );
 }
 
 /// Each section head reads its edge, its glyph and caps label, its file count,
@@ -858,8 +1019,8 @@ fn paint(panel: &mut GitStatusPanel, theme: &Theme, area: Rect) -> (Buffer, Rect
 /// fill run down every line, the directory takes the muted color and the rest
 /// the text color, and the next file's row starts under the last line.
 ///
-/// The 42 column list leaves the path 29 chars beside `3 / 3 open`, so it
-/// breaks at chars 26 and 51.
+/// The 42 column list leaves the path 25 chars beside `3 / 3 open`, so it
+/// breaks at chars 18, 26, and 47.
 #[test]
 fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
     let (config, _) = stoat_config::parse(
@@ -872,7 +1033,7 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
     );
     let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
     let (buf, list) = paint(&mut wrapped_panel(), &theme, Rect::new(0, 0, 160, 50));
-    let rows: Vec<(String, Color)> = (list.y..list.y + 5)
+    let rows: Vec<(String, Color)> = (list.y..list.y + 6)
         .map(|y| {
             let text = (list.left()..list.right())
                 .map(|x| buf[(x, y)].symbol())
@@ -880,7 +1041,7 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
             (text, buf[(list.x + 10, y)].bg)
         })
         .collect();
-    let inks = [(2, 1), (4, 2), (6, 2), (6, 3)].map(|(x, y)| buf[(list.x + x, list.y + y)].fg);
+    let inks = [(6, 1), (8, 2), (10, 3), (10, 4)].map(|(x, y)| buf[(list.x + x, list.y + y)].fg);
     let (fill, none) = (Color::Rgb(0x12, 0x34, 0x56), Color::Reset);
 
     assert_eq!(
@@ -888,16 +1049,20 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
         (
             [
                 ("\u{258e} ! CONFLICTED 2 files    o ours  t theirs", none),
-                ("\u{258e}Ustoat_tests/tests/editing/    3 / 3 open", fill),
+                ("\u{258e} unm stoat_tests/tests/        3 / 3 open", fill),
                 (
-                    "\u{258e}   \u{21b3} action_handlers_split_sel           ",
+                    "\u{258e}       \u{21b3} editing/                        ",
                     fill
                 ),
                 (
-                    "\u{258e}   \u{21b3} ection.rs                           ",
+                    "\u{258e}       \u{21b3} action_handlers_split           ",
                     fill
                 ),
-                ("\u{258e}Ub.rs                          1 / 3 open", none),
+                (
+                    "\u{258e}       \u{21b3} _selection.rs                   ",
+                    fill
+                ),
+                ("\u{258e} unm b.rs                      1 / 3 open", none),
             ]
             .map(|(text, bg)| (text.to_string(), bg))
             .to_vec(),
@@ -918,11 +1083,11 @@ fn a_press_on_a_wrapped_line_names_its_file() {
     let area = Rect::new(0, 0, 160, 50);
     let mut panel = wrapped_panel();
     let (_, list) = paint(&mut panel, &bare_theme(), area);
-    let pressed: Vec<Option<usize>> = (list.y..list.y + 5)
+    let pressed: Vec<Option<usize>> = (list.y..list.y + 6)
         .map(|y| git_status_row_at(&panel, area, list.x + 10, y))
         .collect();
 
-    assert_eq!(pressed, [None, Some(0), Some(0), Some(0), Some(1)]);
+    assert_eq!(pressed, [None, Some(0), Some(0), Some(0), Some(0), Some(1)]);
 }
 
 /// The scroll counts the rows a wrapped file takes, so the selected long path

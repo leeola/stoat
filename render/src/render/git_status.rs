@@ -17,10 +17,10 @@
 //! plain text, and the small text draws at full size.
 
 use crate::render::{
-    self, chrome, commit_picker,
+    self, chrome, commit_picker, commit_tray,
     commits::PreviewDials,
     editor, file_finder,
-    paint::style_rgb,
+    paint::{dim_rgb, style_rgb},
     picker::{self, Footer, PathStyles, PlateHeader, FOOTER_ROWS},
     text::write_str,
     workspace_picker, TypeScale,
@@ -28,14 +28,14 @@ use crate::render::{
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
 use std::path::Path;
 use stoat_state::{
     git_status::{
         BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
-        RowKind, Section,
+        RowKind, Section, SectionKind,
     },
     picker::DEFAULT_LIST_SHARE,
     theme::{scope, Theme, TypeRole},
@@ -105,16 +105,33 @@ const CHIP_PAD: u16 = 6;
 const BANNER_BAR: u16 = 2;
 
 /// A file row's bar, the board's `margin-left: 4px; width: 3px`, in
-/// sixteenths.
-const ROW_BAR_X: i16 = 4;
-const ROW_BAR_WIDTH: u16 = 3;
+/// sixteenths of the 9 px cell, so the bar covers pixels 4 to 6 of its cell.
+const ROW_BAR_X: i16 = 7;
+const ROW_BAR_WIDTH: u16 = 5;
 
-/// Where the kind letter's field starts, after the row bar and an 8 px gap,
-/// in sixteenths.
-const KIND_X: u16 = 15;
+/// Where a row's File Kind Tag chip starts, the board's 15 px, in sixteenths.
+const TAG_X: u16 = 27;
 
-/// The cell a row's text starts in, after the row bar and the kind letter.
-const TEXT_CELL: u16 = 2;
+/// The chip's `padding: 0 5px` on each side of its tag, in sixteenths.
+const TAG_PAD: u16 = 9;
+
+/// The chip's top and height, its 16 px line in the 18 px row, in sixteenths.
+const TAG_TOP: i16 = 1;
+const TAG_HEIGHT: u16 = 14;
+
+/// The chip's corner radius, in pixels.
+const TAG_RADIUS: u8 = 4;
+
+/// The cell a row's tag starts in without a scene, after the bar glyph and a
+/// space.
+const TAG_CELL: u16 = 2;
+
+/// How far an untracked row's bar blends toward the row's ground, the board's
+/// `opacity: 0.55`.
+const UNTRACKED_BAR_FADE: f32 = 0.45;
+
+/// The cell a row's text starts in, the first cell past its tag.
+const TEXT_CELL: u16 = 6;
 
 /// The glyph a cell paint draws in place of a scene bar.
 const BAR_GLYPH: &str = "\u{258e}";
@@ -691,13 +708,14 @@ impl Painter<'_> {
         col + text_run::advance_sixteenths(text.chars().count(), self.caption)
     }
 
-    /// A file's bar in its section's color down every row of `rect`, its kind
-    /// letter and its note on the first row, and its path as a muted
+    /// A file's bar in its section's color down every row of `rect`, its File
+    /// Kind Tag chip and its note on the first row, and its path as a muted
     /// directory and the name on the lines that `path` breaks it into.
     ///
-    /// `path` holds the path, the chars of its directory, and the char each of
-    /// its lines starts at. A later line stands under the Wrap Mark, and a row
-    /// selected takes the selection's fill on every line.
+    /// An untracked row's bar blends toward the row's ground, fainter than a
+    /// tracked row's. `path` holds the path, the chars of its directory, and the
+    /// char each of its lines starts at. A later line stands under the Wrap Mark,
+    /// and a row selected takes the selection's fill on every line.
     fn file_row(
         &mut self,
         rect: Rect,
@@ -713,22 +731,45 @@ impl Painter<'_> {
                 }
             }
         }
-        self.bar(
-            rect,
-            ROW_BAR_X,
-            ROW_BAR_WIDTH,
-            self.theme.get(section.kind.scope(self.theme)),
-        );
+        let section_style = self.theme.get(section.kind.scope(self.theme));
+        let ground = style_rgb(Some(self.buf[(rect.x, rect.y)].bg));
+        let bar = match (section.kind, style_rgb(section_style.fg), ground) {
+            (SectionKind::Untracked, Some(fg), Some(ground)) => {
+                let [r, g, b] = dim_rgb(fg, ground, UNTRACKED_BAR_FADE);
+                Style {
+                    fg: Some(Color::Rgb(r, g, b)),
+                    ..section_style
+                }
+            },
+            (SectionKind::Untracked, _, _) => section_style.add_modifier(Modifier::DIM),
+            _ => section_style,
+        };
+        self.bar(rect, ROW_BAR_X, ROW_BAR_WIDTH, bar);
+
         let first = Rect { height: 1, ..rect };
-        let letter = file.kind.letter().to_string();
-        let kind_style = self
-            .theme
-            .get(file.kind.scope())
-            .add_modifier(Modifier::BOLD);
+        let (tag, tag_style) = row_tag(file.kind, self.theme);
+        let ink = Style {
+            fg: tag_style.fg,
+            ..Style::default()
+        };
         if self.live {
-            self.run(first, KIND_X, self.small, &letter, kind_style, None);
+            let fill = style_rgb(tag_style.bg);
+            if let Some(color) = fill {
+                Bar {
+                    x: TAG_X as i16,
+                    y: TAG_TOP,
+                    width: 2 * TAG_PAD
+                        + text_run::advance_sixteenths(tag.chars().count(), self.small),
+                    height: TAG_HEIGHT,
+                    color,
+                    radius: TAG_RADIUS,
+                    corners: 0,
+                }
+                .render(first, self.buf, self.scene);
+            }
+            self.run(first, TAG_X + TAG_PAD, self.small, tag, ink, fill);
         } else {
-            write_str(self.buf, first.x + 1, first.y, &letter, kind_style);
+            write_str(self.buf, first.x + TAG_CELL, first.y, tag, ink);
         }
 
         let styles = PathStyles {
@@ -1006,6 +1047,24 @@ fn note_text(file: &FileRow) -> Option<(String, &'static str)> {
                 .join(" ");
             Some((text, scope::UI_TEXT_MUTED))
         },
+    }
+}
+
+/// The text of a row's File Kind Tag and the style of its chip.
+///
+/// An unmerged row has no File Kind Tag, so it takes the chip shape with `unm`
+/// in the conflict chip's style, or its text alone in the conflicted
+/// section's color where the theme gives the chip no style.
+fn row_tag(kind: RowKind, theme: &Theme) -> (&'static str, Style) {
+    match kind.tag() {
+        Some(tag) => {
+            let (tag_scope, mark_scope) = commit_tray::kind_scopes(tag);
+            (tag.text(), theme.tag_style(tag_scope, mark_scope))
+        },
+        None => (
+            "unm",
+            theme.tag_style(scope::VCS_CONFLICT_CHIP, scope::VCS_STATUS_CONFLICTED),
+        ),
     }
 }
 

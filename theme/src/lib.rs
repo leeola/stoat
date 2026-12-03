@@ -1426,16 +1426,6 @@ pub mod scope {
         "vcs.status.band.unstaged",
         "vcs.status.band.untracked",
     ];
-    /// The kind letter of a git status panel row, in the order added,
-    /// modified, deleted, renamed, untracked, unmerged.
-    pub const VCS_STATUS_KIND: [&str; 6] = [
-        "vcs.status.kind.added",
-        "vcs.status.kind.modified",
-        "vcs.status.kind.deleted",
-        "vcs.status.kind.renamed",
-        "vcs.status.kind.untracked",
-        "vcs.status.kind.unmerged",
-    ];
 
     pub const VCS_COMMIT_SHA: &str = "vcs.commit.sha";
     pub const VCS_COMMIT_SUMMARY: &str = "vcs.commit.summary";
@@ -2646,30 +2636,28 @@ mod tests {
     }
 
     /// The ermine theme colors the merge view's conflict band and the merge
-    /// banner, and colors every kind letter.
+    /// banner.
     #[test]
-    fn the_ermine_theme_colors_the_merge_scopes_and_every_kind_letter() {
+    fn the_ermine_theme_colors_the_merge_scopes() {
         let [ermine, _] = shipped_themes();
-        let fg = |name: &str| ermine.try_get(name).and_then(|style| style.fg);
-        let colors = |name| (fg(name), ermine.try_get(name).and_then(|style| style.bg));
-
-        let unkinded: Vec<&str> = scope::VCS_STATUS_KIND
-            .into_iter()
-            .filter(|name| fg(name).is_none())
-            .collect();
+        let colors = |name| {
+            let style = ermine.try_get(name);
+            (
+                style.and_then(|style| style.fg),
+                style.and_then(|style| style.bg),
+            )
+        };
 
         assert_eq!(
             (
                 colors(scope::VCS_CONFLICT_BAND),
                 colors(scope::VCS_MERGE_BANNER),
-                unkinded,
             ),
             (
                 (Some(rgb(0xf2777f)), Some(rgb(0x2a1b1d))),
                 (Some(rgb(0xf59aa0)), Some(rgb(0x2a1d21))),
-                Vec::<&str>::new(),
             ),
-            "the band, the banner, and a color per kind",
+            "the band and the banner",
         );
     }
 

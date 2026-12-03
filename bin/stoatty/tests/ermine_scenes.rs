@@ -4555,7 +4555,7 @@ fn the_changes_view_s_tab_bar_names_the_merge() {
 /// and whose rule is row 7's last pixel row. Row 8 heads the conflicted
 /// section with its band under a gap that shows the list's Island. Columns 22
 /// to 29 lie between the count, which ends in column 20, and the keys, which
-/// start in column 31. Row 9 holds its file, whose bar sits 4/16 into column 3.
+/// start in column 31. Row 9 holds its file, whose bar sits 4 px into column 3.
 /// Row 46 is the key line, which spans the box.
 #[test]
 fn the_git_status_modal_names_the_merge_in_its_banner() {
@@ -4603,7 +4603,7 @@ fn the_git_status_modal_names_the_merge_in_its_banner() {
     expect_region(
         &shot,
         &mut home,
-        (x + 2, y, 2, height),
+        (x + 4, y, 3, height),
         DANGER,
         "conflicted_bar",
     );
@@ -4631,7 +4631,7 @@ fn the_git_status_modal_bars_each_file_in_its_section_color() {
 
     for (row, want, what) in [(6, SUCCESS, "staged_bar"), (8, DANGER, "unstaged_bar")] {
         let (x, y, _, height) = cell_rect(3, row, 1, 1);
-        expect_region(&shot, &mut home, (x + 2, y, 2, height), want, what);
+        expect_region(&shot, &mut home, (x + 4, y, 3, height), want, what);
     }
     expect_islands_apart(&shot, &mut home, 45, 40, "status_islands");
 }

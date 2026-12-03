@@ -3,6 +3,7 @@ use super::{
     OpBanner, OpKind, RebaseProgress, RepoTotals, RowKind, Section, SectionKind, SectionTotals,
 };
 use crate::{
+    commit_context::KindTag,
     host::{
         git::MergeState, CommitInfo, ConflictedFile, FakeFs, FakeGit, FakeRepoBuilder, FsHost,
         GitHost, LocalFs, LocalGit, RebaseTodoOp,
@@ -499,6 +500,31 @@ fn each_section_reads_its_git_status_color_scope() {
             ],
             scope::DIFF_UNTRACKED,
         ),
+    );
+}
+
+/// Each row kind takes the File Kind Tag the commit tray draws for it, and an
+/// unmerged row, whose conflict no tag describes, takes none.
+#[test]
+fn each_row_kind_takes_its_file_kind_tag() {
+    let kinds = [
+        RowKind::Unmerged,
+        RowKind::Modified,
+        RowKind::Added,
+        RowKind::Deleted,
+        RowKind::Renamed,
+        RowKind::Untracked,
+    ];
+    assert_eq!(
+        kinds.map(RowKind::tag),
+        [
+            None,
+            Some(KindTag::Modified),
+            Some(KindTag::New),
+            Some(KindTag::Deleted),
+            Some(KindTag::Moved),
+            Some(KindTag::Untracked),
+        ],
     );
 }
 

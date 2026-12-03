@@ -10,6 +10,7 @@
 //! editor state, so the panel runs it on the blocking pool.
 
 use crate::{
+    commit_context::KindTag,
     diff_map::MarkState,
     host::{
         git::MergeState, ChangedFile, ConflictedFile, FsHost, GitRepo, RebaseTodoOp, StagedKind,
@@ -173,7 +174,7 @@ pub struct FileRow {
     pub from_pause: bool,
 }
 
-/// What a row's change does to its file, as its kind letter names it.
+/// What a row's change does to its file, which its File Kind Tag shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Unmerged,
@@ -542,28 +543,16 @@ impl SectionKind {
 }
 
 impl RowKind {
-    /// The letter the row leads with, as git status names the change.
-    pub fn letter(self) -> char {
+    /// The File Kind Tag the row leads with, or `None` for an unmerged row,
+    /// whose change no tag describes until its conflict resolves.
+    pub fn tag(self) -> Option<KindTag> {
         match self {
-            Self::Unmerged => 'U',
-            Self::Modified => 'M',
-            Self::Added => 'A',
-            Self::Deleted => 'D',
-            Self::Renamed => 'R',
-            Self::Untracked => '?',
-        }
-    }
-
-    /// The scope the kind letter paints in.
-    pub fn scope(self) -> &'static str {
-        let [added, modified, deleted, renamed, untracked, unmerged] = scope::VCS_STATUS_KIND;
-        match self {
-            Self::Unmerged => unmerged,
-            Self::Modified => modified,
-            Self::Added => added,
-            Self::Deleted => deleted,
-            Self::Renamed => renamed,
-            Self::Untracked => untracked,
+            Self::Unmerged => None,
+            Self::Modified => Some(KindTag::Modified),
+            Self::Added => Some(KindTag::New),
+            Self::Deleted => Some(KindTag::Deleted),
+            Self::Renamed => Some(KindTag::Moved),
+            Self::Untracked => Some(KindTag::Untracked),
         }
     }
 }
