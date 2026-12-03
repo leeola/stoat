@@ -1273,30 +1273,11 @@ fn a_live_head_places_its_runs_and_drops_what_meets_its_keys() {
 
 /// The header reads the modal's label, the branch, how far it has moved
 /// against the branch it is measured from, and the repo total, and the key line
-/// reads the modal's keys.
+/// reads the modal's keys in the board's order.
 #[test]
 fn the_header_and_the_key_line_frame_the_rows() {
-    let theme = bare_theme();
-    let area = Rect::new(0, 0, 80, 40);
-    let mut panel = GitStatusPanel::default();
-    panel.land(GitStatusModel {
-        divergence: Divergence::AheadBehind(1, 0),
-        upstream: "vs main".to_string(),
-        ..model(2)
-    });
-    let mut buf = Buffer::empty(area);
-    let mut scene = ApcScene::new();
-    scene.set_live(false);
-    render_git_status(
-        &mut panel,
-        &theme,
-        area,
-        PreviewDials::shipped(),
-        &mut buf,
-        &mut scene,
-    );
+    let (buf, layout) = ahead_frame(Rect::new(0, 0, 160, 50));
 
-    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
     assert_eq!(
         (
             row_words(&buf, layout.inner),
@@ -1318,13 +1299,53 @@ fn the_header_and_the_key_line_frame_the_rows() {
             .map(String::from)
             .to_vec(),
             [
-                "Enter", "open", "s", "stage", "u", "unstage", "C", "commit", "C-d/C-u", "diff",
-                "Esc", "close",
+                "j", "k", "file", "s", "stage", "u", "unstage", "Enter", "open", "C", "commit",
+                "C-d", "C-u", "scroll", "Esc", "close",
             ]
             .map(String::from)
             .to_vec(),
         ),
     );
+}
+
+/// A key line too narrow for every hint keeps the hints that fit and drops
+/// the rest whole. At 80 columns the 72 cell line holds the first six hints,
+/// 66 cells, and not the seventh, which would end at 77.
+#[test]
+fn a_narrow_key_line_drops_its_last_hints_whole() {
+    let (buf, layout) = ahead_frame(Rect::new(0, 0, 80, 40));
+
+    assert_eq!(
+        row_words(&buf, layout.footer),
+        [
+            "j", "k", "file", "s", "stage", "u", "unstage", "Enter", "open", "C", "commit", "C-d",
+            "C-u", "scroll",
+        ],
+    );
+}
+
+/// A dead paint over `area` of two staged files on a branch one commit ahead
+/// of `main`, and the layout it drew in.
+fn ahead_frame(area: Rect) -> (Buffer, GitStatusLayout) {
+    let mut panel = GitStatusPanel::default();
+    panel.land(GitStatusModel {
+        divergence: Divergence::AheadBehind(1, 0),
+        upstream: "vs main".to_string(),
+        ..model(2)
+    });
+    let mut buf = Buffer::empty(area);
+    let mut scene = ApcScene::new();
+    scene.set_live(false);
+    render_git_status(
+        &mut panel,
+        &bare_theme(),
+        area,
+        PreviewDials::shipped(),
+        &mut buf,
+        &mut scene,
+    );
+    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    (buf, layout)
 }
 
 /// The words that `buf` holds along the first row of `row`.
