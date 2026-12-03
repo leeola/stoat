@@ -307,7 +307,7 @@ pub(super) fn close_for_covered_diff(stoat: &mut Stoat) -> bool {
 /// The next paint applies the hold. A file whose hunks are on the pool gets the
 /// hold again when they land, since the deleted-line blocks they bring move the
 /// cursor's display row.
-fn hold_screen_row(stoat: &mut Stoat, screen_row: u32) {
+pub(super) fn hold_screen_row(stoat: &mut Stoat, screen_row: u32) {
     let Some((editor, buffer_id)) = stoat.focused_editor_ids() else {
         return;
     };
@@ -699,9 +699,21 @@ pub fn respawn_diff_changes_panes(stoat: &mut Stoat) {
 /// Show a changes view in the focused pane, over the view the pane showed.
 ///
 /// A focused editor's cursor waits as the landing, so the changes view opens
-/// on that position once its file's excerpt is folded. An editor in the diff
-/// view leaves it first, so the editor comes back plain beneath the changes
-/// view, and the close returns to the diff.
+/// on that position once its file's excerpt is folded.
+///
+/// See also:
+/// - [`open_changes_view`], which opens on a landing the caller gives.
+pub(super) fn open_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
+    let landing = editor_landing(stoat);
+    open_changes_view(stoat, landing)
+}
+
+/// Show a changes view in the focused pane, over the view the pane showed,
+/// with `landing` waiting for its file's excerpt to fold.
+///
+/// An editor in the diff view leaves it first, so the editor comes back plain
+/// beneath the changes view, and the close returns to the diff. With no
+/// `landing` the view opens on the focus its stack held.
 ///
 /// A parked stack opens again with its excerpts, and the first pump lists the
 /// files anew against it, keeping the excerpts still listed.
@@ -709,14 +721,13 @@ pub fn respawn_diff_changes_panes(stoat: &mut Stoat) {
 /// An open re-reads the git state. It stales every diff map and the repository
 /// tally, since a commit or a write that no watcher event reported otherwise
 /// leaves the stack on the tree before it.
-pub(super) fn open_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
+pub(super) fn open_changes_view(stoat: &mut Stoat, landing: Option<Landing>) -> UpdateEffect {
     // Before the landing's map is wanted below, so that want reads fresh blobs
     // rather than landing superseded and diffing a second time.
     let ws = stoat.active_workspace_mut();
     ws.invalidate_all_diffs();
     ws.diff_warmed = false;
 
-    let landing = editor_landing(stoat);
     let (covered, covered_diff) = {
         let ws = stoat.active_workspace();
         let pane = ws.panes.pane(ws.panes.focus());

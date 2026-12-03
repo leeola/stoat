@@ -12,22 +12,35 @@ pub(crate) use crate::jumplist::push_jump;
 use crate::{
     app::{Stoat, UpdateEffect},
     editor_view,
-    jumplist::{live_jump, JumpEntry},
+    jumplist::{live_jump, JumpEntry, JumpView},
     pane::{FocusTarget, View},
 };
 
-/// Jump the focused pane to `entry`, re-showing its buffer when the pane is not
-/// already on it, then restoring the recorded selection set.
+/// Jump the focused pane to `entry` in the view the entry was taken in, and
+/// restore the recorded selection set.
 ///
 /// A no-op when the entry's buffer has been closed. Cross-buffer jumps reuse
 /// [`show_buffer_in_pane`](crate::buffer_lifecycle::show_buffer_in_pane), so an open buffer
 /// is re-shown without a disk read.
 ///
-/// Over a changes view, an entry in a file of the stack lands on that file's
-/// excerpt, and the changes view stays. An entry in any other file closes the
-/// changes view.
+/// An entry taken in the changes view lands on its file's excerpt in the
+/// focused changes view. With no changes view in focus, the parked stack opens
+/// again when it holds the file, with its folds and cursors as they stood.
+/// Otherwise the entry lands as a plain-file entry.
+///
+/// A plain-file or per-file diff entry shows its file in the pane, so a
+/// changes view there parks. A diff entry turns the diff view on.
+///
+/// A diff or changes view entry with a recorded screen row holds the cursor on
+/// that row. A plain-file landing, or a diff landing with no row, centers a
+/// cursor that left the view.
 pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
-    let in_stack = crate::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
+    if let JumpView::Changes { screen_row } = entry.view
+        && land_in_stack(stoat, &entry, screen_row)
+    {
+        return;
+    }
+
     let resolved = {
         let ws = stoat.active_workspace();
         let pane_id = match ws.focus {
@@ -38,7 +51,7 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
             View::Editor(eid) => ws.editors.get(eid).map(|e| e.buffer_id),
             _ => None,
         };
-        if in_stack || current_buffer == Some(entry.buffer_id) {
+        if current_buffer == Some(entry.buffer_id) {
             None
         } else {
             match ws.buffers.get(entry.buffer_id) {
@@ -63,24 +76,31 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
     }
 
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
-    let Some(editor) = super::focused_editor_mut(stoat) else {
-        return;
-    };
-
-    {
+    let in_diff = {
+        let Some(editor) = super::focused_editor_mut(stoat) else {
+            return;
+        };
         let snapshot = editor.display_map.snapshot();
         let buf_snap = snapshot.buffer_snapshot();
         editor
             .selections
             .replace_with(entry.selections.clone(), buf_snap);
+        editor.diff_view
+    };
+
+    if let JumpView::Diff { screen_row } = entry.view {
+        if !in_diff {
+            crate::workspace::diff::enter_diff_view(stoat);
+        }
+        if let Some(row) = screen_row {
+            super::diff_changes::hold_screen_row(stoat, row);
+            return;
+        }
     }
 
-    // The stack's paint sets each excerpt editor's scroll, and the key epilogue
-    // opens the fold over the cursor and scrolls the stack to it.
-    if in_stack {
+    let Some(editor) = super::focused_editor_mut(stoat) else {
         return;
-    }
-
+    };
     // A cross-buffer jump shows the entry's editor in the pane again, so the
     // center waits for the rows the next paint measures.
     if swapped_buffer {
@@ -88,6 +108,45 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
     } else {
         editor_view::land_jump(editor, scrolloff);
     }
+}
+
+/// Land `entry` on its file's excerpt in the changes view, with the cursor held
+/// on `screen_row` of the stack, and answer whether it landed.
+///
+/// The parked stack opens again only with no changes view in focus, since a
+/// focused one that lacks the file gives way to the file instead.
+fn land_in_stack(stoat: &mut Stoat, entry: &JumpEntry, screen_row: Option<u32>) -> bool {
+    let mut landed = crate::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
+    let reopen = !landed && {
+        let ws = stoat.active_workspace();
+        ws.focused_diff_changes_id().is_none()
+            && ws
+                .parked_diff_changes
+                .as_ref()
+                .and_then(|state| state.landing_excerpt(entry.buffer_id))
+                .is_some()
+    };
+    if reopen {
+        super::diff_changes::open_changes_view(stoat, None);
+        landed = crate::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
+    }
+    if !landed {
+        return false;
+    }
+
+    if let Some(editor) = super::focused_editor_mut(stoat) {
+        let snapshot = editor.display_map.snapshot();
+        editor
+            .selections
+            .replace_with(entry.selections.clone(), snapshot.buffer_snapshot());
+    }
+    // A fold that opens over the cursor sets a hold of its own. It opens here,
+    // before the entry's hold, rather than in the key epilogue after it.
+    crate::diff_changes::reveal_cursor(stoat);
+    if let Some(state) = stoat.active_workspace_mut().focused_diff_changes_mut() {
+        state.held_screen_row = screen_row.and_then(|row| u16::try_from(row).ok());
+    }
+    true
 }
 
 pub(super) fn save_selection(stoat: &mut Stoat) -> UpdateEffect {

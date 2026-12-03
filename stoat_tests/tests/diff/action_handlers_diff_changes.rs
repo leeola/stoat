@@ -571,6 +571,25 @@ fn opening_a_file_over_the_per_file_diff_records_a_diff_jump() {
     );
 }
 
+/// Fold the focused changes view's file at `index` to its header, or open a
+/// file folded there.
+fn toggle_file_at(h: &mut TestHarness, index: usize) {
+    let ws = h.stoat.active_workspace_mut();
+    let id = ws.focused_diff_changes_id().expect("a changes view");
+    let Workspace {
+        diff_changes_views,
+        editors,
+        ..
+    } = ws;
+    diff_changes::toggle_file(&mut diff_changes_views[id], editors, index);
+}
+
+/// Whether the focused changes view's first file is folded to its header.
+fn first_folded(h: &TestHarness) -> bool {
+    let state = h.stoat.active_workspace().focused_diff_changes();
+    state.expect("a changes view").excerpts[0].collapsed
+}
+
 /// A jump back into a file folded to its header opens the file, as every
 /// landing on a file does, and the cursor takes the place the jump left.
 #[test]
@@ -581,26 +600,12 @@ fn a_jump_back_into_a_folded_file_opens_it() {
     jumplist::push_jump(&mut h.stoat);
     h.type_keys("j j");
     let crossed = place(&mut h);
-    let first_folded = |h: &mut TestHarness| {
-        let ws = h.stoat.active_workspace_mut();
-        let id = ws.focused_diff_changes_id().expect("a changes view");
-        ws.diff_changes_views[id].excerpts[0].collapsed
-    };
-    {
-        let ws = h.stoat.active_workspace_mut();
-        let id = ws.focused_diff_changes_id().expect("a changes view");
-        let Workspace {
-            diff_changes_views,
-            editors,
-            ..
-        } = ws;
-        diff_changes::toggle_file(&mut diff_changes_views[id], editors, 0);
-    }
-    let folded = first_folded(&mut h);
+    toggle_file_at(&mut h, 0);
+    let folded = first_folded(&h);
 
     dispatch(&mut h.stoat, &stoat_action::JumpBackward);
     assert_eq!(
-        (crossed, folded, first_folded(&mut h), place(&mut h)),
+        (crossed, folded, first_folded(&h), place(&mut h)),
         (at("b.txt", 0), true, false, at("a.txt", 0)),
     );
 }
@@ -659,16 +664,7 @@ fn a_parked_stack_keeps_its_folds_through_a_file_open() {
     act(&mut h, &stoat_action::DiffChangesExpandDown);
     put_cursor(&mut h, 54);
     act(&mut h, &stoat_action::DiffChangesExpandAll);
-    {
-        let ws = h.stoat.active_workspace_mut();
-        let id = ws.focused_diff_changes_id().expect("a changes view");
-        let Workspace {
-            diff_changes_views,
-            editors,
-            ..
-        } = ws;
-        diff_changes::toggle_file(&mut diff_changes_views[id], editors, 1);
-    }
+    toggle_file_at(&mut h, 1);
     h.fake_fs().insert_file("/notes.txt", "notes\n");
     h.open_file(Path::new("/notes.txt"));
     h.settle();
@@ -727,6 +723,176 @@ fn a_second_park_releases_the_stack_parked_before() {
             (displaced.len(), live(&displaced)),
         ),
         (Some(parked), 0, (2, 0)),
+    );
+}
+
+/// A jump back to a place taken in the changes view, after a file opened over
+/// the view, opens the parked stack again at that place and screen row, with
+/// its folds as they stood. A jump forward from there shows the file again.
+#[test]
+fn a_jump_back_reopens_the_parked_stack_where_it_left() {
+    let mut h = folded_long_files();
+    toggle_file_at(&mut h, 0);
+    h.type_keys("j");
+    act(&mut h, &stoat_action::DiffChangesExpandAll);
+    h.type_keys("j j j j j j j j j j");
+    h.render_composited();
+    let left = (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat));
+    jumplist::push_jump(&mut h.stoat);
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.open_file(Path::new("/notes.txt"));
+    h.settle();
+
+    h.type_keys("ctrl-o");
+    h.render_composited();
+    let back = (
+        h.stoat.current_view(),
+        place(&mut h),
+        diff_changes::stack_screen_row(&mut h.stoat),
+        first_folded(&h),
+    );
+    h.type_keys("Tab");
+    assert_eq!(
+        (left, back, h.stoat.current_view(), focused_path(&h)),
+        (
+            (at("b.txt", 48), Some(13)),
+            (Some("diff_changes"), at("b.txt", 48), Some(13), true),
+            Some("file"),
+            Some(PathBuf::from("/notes.txt")),
+        ),
+    );
+}
+
+/// A jump back from the changes view to a place taken in the plain file shows
+/// that file, though the stack holds it, and parks the stack.
+#[test]
+fn a_jump_back_to_a_plain_file_place_leaves_the_stack() {
+    let mut h = two_files();
+    jumplist::push_jump(&mut h.stoat);
+    h.cover_with_diff_changes(false);
+    h.settle();
+
+    h.type_keys("ctrl-o");
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            focused_path(&h),
+            h.stoat.active_workspace().parked_diff_changes.is_some(),
+        ),
+        (Some("file"), Some(PathBuf::from("/repo/a.txt")), true),
+    );
+}
+
+/// A jump back within the changes view puts the cursor on the screen row it
+/// left, though the stack scrolled on into the other file in between.
+#[test]
+fn a_jump_back_within_the_stack_keeps_its_screen_row() {
+    let mut h = long_files(14);
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.render_composited();
+    h.type_keys("j j j j j");
+    h.render_composited();
+    let left = (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat));
+    jumplist::push_jump(&mut h.stoat);
+    h.type_keys("j j j j j j j j j j j j");
+    h.render_composited();
+    let crossed = (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat));
+
+    h.type_keys("ctrl-o");
+    h.render_composited();
+    assert_eq!(
+        (
+            left,
+            crossed,
+            (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat)),
+        ),
+        (
+            (at("a.txt", 42), Some(7)),
+            (at("b.txt", 44), Some(12)),
+            (at("a.txt", 42), Some(7)),
+        ),
+    );
+}
+
+/// A jump back to a row a fold hides again opens the fold, with the cursor on
+/// the screen row the jump left.
+#[test]
+fn a_jump_back_into_a_fold_holds_its_screen_row() {
+    let mut h = folded_long_files();
+    put_cursor(&mut h, 30);
+    h.type_keys("Escape");
+    h.render_composited();
+    h.type_keys("j j");
+    h.render_composited();
+    let left = (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat));
+    jumplist::push_jump(&mut h.stoat);
+    h.type_keys("j j j j j j j j j j j j j j j j");
+    h.render_composited();
+    let crossed = place(&mut h);
+
+    h.type_keys("ctrl-o");
+    h.render_composited();
+    assert_eq!(
+        (
+            left,
+            crossed,
+            (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat)),
+        ),
+        (
+            (at("a.txt", 32), Some(3)),
+            at("b.txt", 39),
+            (at("a.txt", 32), Some(3)),
+        ),
+    );
+}
+
+/// A jump back to a place in one file of the parked stack lands on that file,
+/// though the stack parked with another file in focus.
+#[test]
+fn a_reopened_stack_lands_on_the_jumps_file() {
+    let mut h = two_files();
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.cover_with_diff_changes(false);
+    h.settle();
+    jumplist::push_jump(&mut h.stoat);
+    h.type_keys("j j");
+    jumplist::push_jump(&mut h.stoat);
+    h.open_file(Path::new("/notes.txt"));
+    h.settle();
+
+    h.type_keys("2 ctrl-o");
+    assert_eq!(
+        (h.stoat.current_view(), place(&mut h)),
+        (Some("diff_changes"), at("a.txt", 0)),
+    );
+}
+
+/// A jump back to a place taken in the changes view, from a changes view that
+/// does not show the file, shows the file rather than opening the parked stack
+/// over that view.
+#[test]
+fn a_jump_back_from_a_stack_without_the_file_shows_the_file() {
+    let mut h = two_files();
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.cover_with_diff_changes(false);
+    h.settle();
+    jumplist::push_jump(&mut h.stoat);
+    h.open_file(Path::new("/notes.txt"));
+    h.settle();
+    h.fake_git().add_repo(PathBuf::from("/clean"));
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/clean");
+    h.cover_with_diff_changes(false);
+    h.settle();
+
+    dispatch(&mut h.stoat, &stoat_action::JumpBackward);
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            focused_path(&h),
+            h.stoat.active_workspace().diff_changes_views.len(),
+        ),
+        (Some("file"), Some(PathBuf::from("/repo/a.txt")), 0),
     );
 }
 

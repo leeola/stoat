@@ -242,6 +242,50 @@ fn a_diff_open_after_a_latched_switch_keeps_the_view_on_a_clean_file() {
     );
 }
 
+/// Whether the focused editor shows the diff, its cursor's buffer offset, and
+/// the row of the view the cursor sits on, after a paint.
+fn diff_place(h: &mut TestHarness) -> (bool, usize, u32) {
+    h.render_composited();
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
+    let snapshot = editor.display_map.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let head = buffer.resolve_anchor(&editor.selections.newest_anchor().head());
+    let row = stoat::editor_view::cursor_display_row(editor) - editor.scroll_row;
+    (editor.diff_view, head, row)
+}
+
+/// A jump back to a place taken in the per-file diff turns the diff on again,
+/// with the cursor on the row of the view it left, after the diff went off on
+/// another file.
+#[test]
+fn a_jump_back_into_the_per_file_diff_reopens_it_on_its_row() {
+    let mut h = TestHarness::with_size(80, 14);
+    let base: String = (1..=60).map(|n| format!("{n}\n")).collect();
+    let working = base.replace("\n41\n", "\nFORTY-ONE\n");
+    h.stage_review_scenario("/repo", &[("long.rs", &base, &working)]);
+    h.fake_fs().insert_file("/repo/clean.rs", b"same\n");
+    {
+        let mut builder = h.fake_git().add_repo("/repo").with_fs(h.fake_fs());
+        builder.head_file("clean.rs", "same\n");
+    }
+    h.open_file(Path::new("/repo/long.rs"));
+    run(&mut h, &stoat_action::DiffFiles { rev: None });
+    h.render_composited();
+    h.type_keys("j j j");
+    let left = diff_place(&mut h);
+    stoat::jumplist::push_jump(&mut h.stoat);
+    h.open_file(Path::new("/repo/clean.rs"));
+    run(&mut h, &stoat_action::DiffFiles { rev: None });
+    let off = diff_place(&mut h).0;
+
+    h.type_keys("ctrl-o");
+    h.settle();
+    assert_eq!(
+        (left, off, diff_place(&mut h)),
+        ((true, 128, 9), false, (true, 128, 9)),
+    );
+}
+
 /// The number of entries on the focused pane's jumplist.
 fn jump_count(h: &TestHarness) -> usize {
     let panes = &h.stoat.active_workspace().panes;

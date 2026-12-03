@@ -856,6 +856,18 @@ impl DiffChangesState {
         self.excerpts.get(self.focused)
     }
 
+    /// The index of the excerpt a jump into `buffer_id` lands on.
+    ///
+    /// `None` when no excerpt holds the buffer, when its excerpt waits on its
+    /// first fold, and when it holds an empty file, since none of those shows
+    /// a row a cursor stands on. A file folded to its header counts, since a
+    /// landing opens it.
+    pub fn landing_excerpt(&self, buffer_id: BufferId) -> Option<usize> {
+        self.excerpts.iter().position(|excerpt| {
+            excerpt.buffer_id == buffer_id && excerpt.folded_version.is_some() && !excerpt.empty
+        })
+    }
+
     /// The stack rows that hold the excerpts, between the lead and the tail
     /// pad rows, as of the last [`layout_stack`].
     ///
@@ -3808,9 +3820,7 @@ pub fn focus_stack_buffer(stoat: &mut Stoat, buffer_id: BufferId) -> bool {
     let Some(state) = diff_changes_views.get_mut(id) else {
         return false;
     };
-    let Some(index) = state.excerpts.iter().position(|excerpt| {
-        excerpt.buffer_id == buffer_id && excerpt.folded_version.is_some() && !excerpt.empty
-    }) else {
+    let Some(index) = state.landing_excerpt(buffer_id) else {
         return false;
     };
     if state.excerpts[index].collapsed {

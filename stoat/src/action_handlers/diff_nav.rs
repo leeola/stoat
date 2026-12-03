@@ -100,9 +100,9 @@ fn jumped_away(left_since_landing: bool, on_landing: bool) -> bool {
 /// Whether the focused split pane shows a changes view, where the buttons walk
 /// changes on every press.
 ///
-/// A jumplist entry applied in a changes view swaps the pane to a plain editor
-/// on the entry's file, since [`jump::apply_jump_entry`] reads the pane's
-/// buffer from an editor view alone. That drops the review surface. The view's
+/// A retrace there reaches entries taken outside the stack, and
+/// [`jump::apply_jump_entry`] shows such an entry's file in the pane and parks
+/// the stack. That drops the review surface the buttons walk. The view's
 /// excerpt hops record a landing on every crossing, so the walk is the answer
 /// there.
 fn in_changes_view(stoat: &Stoat) -> bool {
