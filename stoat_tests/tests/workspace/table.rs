@@ -1,5 +1,6 @@
+use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Position;
-use std::path::Path;
+use std::{ops::Range, path::Path, time::Duration};
 use stoat::{
     action_handlers::{self, pane},
     app::UpdateEffect,
@@ -154,7 +155,7 @@ fn a_buffer_edit_runs_the_table_again() {
     let id = table_over(&mut h, "sales.csv", SALES_CSV);
     h.settle();
     h.type_keys("x d");
-    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     let result = result(&h, id);
 
     assert_eq!(
@@ -163,6 +164,8 @@ fn a_buffer_edit_runs_the_table_again() {
     );
 }
 
+/// The error concerns the file rather than the query, so the query carries no
+/// mark of it.
 #[test]
 fn a_file_that_does_not_parse_keeps_the_last_rows_and_reports_its_place() {
     let mut h = TestHarness::default();
@@ -170,22 +173,25 @@ fn a_file_that_does_not_parse_keeps_the_last_rows_and_reports_its_place() {
     h.settle();
     set_text(&h, id, "[{]");
     h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     let result = result(&h, id);
     let diagnostics: Vec<(&str, &str)> = result
         .diagnostics
         .iter()
         .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.message.as_str()))
         .collect();
+    let marks = query_marks(&h, &h.stoat.active_workspace().tables[id]);
 
     assert_eq!(
-        (diagnostics, result.rows.len(), result.running),
+        (diagnostics, result.rows.len(), result.running, marks),
         (
             vec![(
                 "E-source",
                 "orders.json: line 1, column 3: expected a member name or '}'"
             )],
             3,
-            false
+            false,
+            vec![],
         ),
     );
 }
@@ -509,6 +515,7 @@ fn a_shorter_result_pulls_the_cursor_in() {
         .expect("a table");
     set_text(&h, id, "a,b\n1,2\n3,4\n5,6\n7,8\n9,10\n");
     h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     let table = focused_table(&h);
 
     assert_eq!((table.cursor, table.scroll), ((4, 1), (0, 0)));
@@ -662,4 +669,190 @@ fn leaving_the_query_from_a_chord_rests_its_mode() {
     h.type_keys("space a h Tab space a l");
 
     assert_eq!(h.stoat.active_workspace().editors[query].mode, "normal");
+}
+
+/// Types `text` at the end of the focused table's query and gives the grid
+/// back its keys.
+fn type_query(h: &mut TestHarness, text: &str) {
+    h.type_keys("i");
+    h.type_text(text);
+    h.type_keys("Escape Escape");
+}
+
+/// Replaces `range` of the focused table's query with `text`.
+fn edit_query(h: &TestHarness, range: Range<usize>, text: &str) {
+    let ws = h.stoat.active_workspace();
+    let table = ws.focused_table().expect("a focused table");
+    let query = ws
+        .buffers
+        .get(table.query_buffer)
+        .expect("the query buffer");
+    query.write().expect("poisoned").edit(range, text);
+}
+
+/// The `order_id` of each row of the focused table's result.
+fn order_ids(h: &TestHarness) -> Vec<String> {
+    focused_table(h)
+        .result
+        .rows
+        .iter()
+        .filter_map(|row| row.value.field("order_id"))
+        .map(|id| id.to_string())
+        .collect()
+}
+
+/// Each diagnostic on `table`'s query, with the bytes of the query it marks.
+fn query_marks(h: &TestHarness, table: &TableState) -> Vec<(Diagnostic, Range<usize>)> {
+    let ws = h.stoat.active_workspace();
+    let query = ws
+        .buffers
+        .get(table.query_buffer)
+        .expect("the query buffer");
+    let query = query.read().expect("poisoned");
+    let path = Path::new(table::QUERY_DIAGNOSTICS_PATH);
+    table
+        .diagnostics
+        .get(path)
+        .iter()
+        .zip(table.diagnostics.spans(path))
+        .map(|(diagnostic, span)| {
+            let (start, end) = span.anchors.expect("an anchored span");
+            let marked = query.resolve_anchor(&start)..query.resolve_anchor(&end);
+            (diagnostic.clone(), marked)
+        })
+        .collect()
+}
+
+/// A Kit error with `code` and `message`, as a table's query diagnostics hold
+/// one.
+fn kit_error(code: &str, message: &str) -> Diagnostic {
+    Diagnostic {
+        severity: Some(DiagnosticSeverity::ERROR),
+        code: Some(NumberOrString::String(code.into())),
+        source: Some("kit".into()),
+        message: message.into(),
+        ..Diagnostic::default()
+    }
+}
+
+#[test]
+fn a_typed_filter_narrows_the_grid() {
+    let mut h = sales_table(24);
+    type_query(&mut h, "filter region == \"west\"");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let summary = focused_table(&h).result.summary.as_ref();
+
+    assert_eq!(
+        (order_ids(&h), summary.and_then(|summary| summary.total)),
+        (
+            ["10241", "10242", "10246"].map(String::from).to_vec(),
+            Some(10)
+        ),
+    );
+}
+
+/// A run waits until the query holds still for the debounce, and each key
+/// starts the wait again.
+#[test]
+fn no_run_starts_before_the_debounce() {
+    let mut h = sales_table(24);
+    let calls = h.blocking_calls();
+    let almost = table::TABLE_RUN_DEBOUNCE - Duration::from_millis(1);
+    type_query(&mut h, "take");
+    h.advance_clock(almost);
+    type_query(&mut h, " 2");
+    h.advance_clock(almost);
+    let waiting = (order_ids(&h).len(), h.blocking_calls() - calls);
+    h.advance_clock(Duration::from_millis(1));
+
+    assert_eq!(
+        (waiting, order_ids(&h).len(), h.blocking_calls() - calls),
+        ((10, 0), 2, 1),
+    );
+}
+
+#[test]
+fn a_query_that_does_not_parse_keeps_the_rows_and_marks_its_span() {
+    let mut h = sales_table(24);
+    type_query(&mut h, "filter region ==");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        (order_ids(&h).len(), query_marks(&h, focused_table(&h))),
+        (
+            10,
+            vec![(kit_error("E-syntax", "expected an expression"), 16..16)]
+        ),
+    );
+}
+
+#[test]
+fn an_unknown_function_is_marked() {
+    let mut h = sales_table(24);
+    type_query(&mut h, "filter frob region");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error(
+                "E-name",
+                "`frob` is no function \u{2014} write a comparison such as `a == b`",
+            ),
+            7..18,
+        )],
+    );
+}
+
+#[test]
+fn fixing_the_query_clears_the_diagnostic() {
+    let mut h = sales_table(24);
+    type_query(&mut h, "filter region ==");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let marked = query_marks(&h, focused_table(&h)).len();
+    type_query(&mut h, " \"west\"");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        (
+            marked,
+            query_marks(&h, focused_table(&h)),
+            order_ids(&h).len()
+        ),
+        (1, vec![], 3),
+    );
+}
+
+#[test]
+fn a_step_the_engine_does_not_run_marks_that_step() {
+    let mut h = TestHarness::default();
+    open(&mut h, "orders.json", ORDERS_JSON);
+    h.type_keys("space T");
+    type_query(&mut h, "at items");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error("E-unsupported", "the engine does not run `at` steps"),
+            0..8,
+        )],
+    );
+}
+
+/// Text added at either edge of a mark falls outside it, so the mark keeps to
+/// the text the run found wrong.
+#[test]
+fn text_at_the_edges_of_a_mark_stays_outside_it() {
+    let mut h = sales_table(24);
+    type_query(&mut h, "filter frob region");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    edit_query(&h, 18..18, " x");
+    edit_query(&h, 7..7, "x");
+    let marked: Vec<_> = query_marks(&h, focused_table(&h))
+        .into_iter()
+        .map(|(_, marked)| (marked.start, marked.end))
+        .collect();
+
+    assert_eq!(marked, [(8, 19)]);
 }

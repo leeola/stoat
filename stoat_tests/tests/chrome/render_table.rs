@@ -7,6 +7,7 @@ use stoat::{
     app::DEFAULT_KEYMAP,
     buffer_lifecycle,
     render::TypeScale,
+    table::TABLE_RUN_DEBOUNCE,
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
     test_harness::{self, TestHarness},
     theme::{scope, Theme, TypeRole},
@@ -641,6 +642,7 @@ fn a_pane_shrunk_while_a_run_reads_fills_no_row() {
         buffer.edit(len..len, "10251,2026-10-05,east,den lamp,1,59.00,ada\n");
     }
     h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.resize(120, 10);
     h.snapshot();
 
@@ -891,4 +893,21 @@ fn a_focused_grid_draws_no_query_cursor() {
         .collect();
 
     assert_eq!(query_row, [(1, 1..119)]);
+}
+
+/// The focused query's line shows what is wrong with the query after its text,
+/// and the gutter marks the line as an error.
+#[test]
+fn the_focused_query_line_shows_its_message() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("filter region ==");
+    h.type_keys("Escape");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+
+    assert_eq!(
+        rows(&h, 2),
+        ["", " E 1  filter region ==   expected an expression"],
+    );
 }

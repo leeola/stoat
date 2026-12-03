@@ -8,21 +8,26 @@
 
 use crate::{
     app::Stoat,
-    buffer::{BufferId, SharedBuffer},
+    buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     cell_text,
+    diagnostics::{DiagnosticSet, PublishedSpan},
     editor_state::{EditorId, EditorState},
+    lsp::pending::Pending,
     pane::{PaneId, View},
     view_lifecycle,
     workspace::Workspace,
 };
+use lsp_types::{Diagnostic as LspDiagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Rect;
 use slotmap::new_key_type;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
+    slice,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    time::Duration,
 };
 use stoat_kit::{
     diag::{Code, Diagnostic, Severity},
@@ -39,7 +44,7 @@ use stoat_kit::{
     value::Kind,
 };
 use stoat_scheduler::{Executor, Task};
-use stoat_text::Rope;
+use stoat_text::{Bias, Point, Rope};
 use tokio::sync::{
     mpsc::{self, error::TryRecvError, UnboundedReceiver, UnboundedSender},
     Notify,
@@ -61,6 +66,18 @@ const QUERY_ROWS_MAX: u32 = 8;
 /// The fewest body rows the Query Editor leaves the grid, below which it gives
 /// up its own rows first.
 const BODY_ROWS_MIN: u16 = 3;
+
+/// How long the source and the query hold still before a run starts, so a
+/// filter takes hold a moment after the last key rather than once per key.
+pub const TABLE_RUN_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// The name a table's query diagnostics go under in its own
+/// [`TableState::diagnostics`], a key for that set and never a file.
+pub const QUERY_DIAGNOSTICS_PATH: &str = "kit-query";
+
+/// The language that finds a query's diagnostics, which each one gives as its
+/// source and the set keeps them under.
+const KIT_SOURCE: &str = "kit";
 
 new_key_type! {
     /// Identifies a table view's [`TableState`] in
@@ -187,8 +204,15 @@ pub struct TableState {
     /// The document of the buffer's text, with the buffer version it was
     /// read at, so a run over that version reads no text.
     doc: Option<(u64, Arc<Doc>)>,
-    /// The buffer version of the last run started.
-    ran: Option<u64>,
+    /// What the last run said is wrong with the query, under
+    /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
+    pub diagnostics: DiagnosticSet,
+    /// The source's and the query's buffer versions of the last run started.
+    ran: Option<(u64, u64)>,
+    /// The source and query versions that [`Self::debounce`] waits to run.
+    wanted: Option<(u64, u64)>,
+    /// The timer a change waits out before its run starts.
+    debounce: Pending<()>,
     pending: Option<PendingRun>,
 }
 
@@ -220,7 +244,10 @@ impl TableState {
             scroll: (0, 0),
             viewport: (0, 0),
             doc: None,
+            diagnostics: DiagnosticSet::default(),
             ran: None,
+            wanted: None,
+            debounce: Pending::default(),
             pending: None,
         }
     }
@@ -286,25 +313,48 @@ impl TableState {
         );
     }
 
-    /// Starts a run when the buffer's version moved since the last one,
-    /// answering whether it started one.
+    /// Starts a run of the `query` buffer's text over the source `buffer` once
+    /// either's version moved since the last run, answering whether it started
+    /// one.
+    ///
+    /// The first run starts at once. A later change waits until both versions
+    /// hold still for [`TABLE_RUN_DEBOUNCE`], each change arming the wait
+    /// again, so typing a query runs it once rather than once per key.
     fn refresh(
         &mut self,
         buffer: &SharedBuffer,
+        query: Option<&SharedBuffer>,
         executor: &Executor,
         redraw: &Arc<Notify>,
     ) -> bool {
-        let (version, rope) = {
-            let buffer = buffer.read().expect("buffer poisoned");
-            if self.ran == Some(buffer.version()) {
+        let source_version = buffer.read().expect("buffer poisoned").version();
+        let query_version =
+            query.map_or(0, |query| query.read().expect("buffer poisoned").version());
+        let versions = (source_version, query_version);
+        if self.ran == Some(versions) {
+            return false;
+        }
+        if self.ran.is_some() {
+            if self.wanted != Some(versions) {
+                self.wanted = Some(versions);
+                let timer = executor.timer(TABLE_RUN_DEBOUNCE);
+                self.debounce
+                    .arm(executor.spawn_with_redraw(Arc::clone(redraw), timer));
                 return false;
             }
-            (buffer.version(), buffer.rope().clone())
-        };
+            if self.debounce.poll(redraw).is_none() {
+                return false;
+            }
+        }
+
+        let rope = buffer.read().expect("buffer poisoned").rope().clone();
+        let query = query.map_or_else(String::new, |query| {
+            query.read().expect("buffer poisoned").rope().to_string()
+        });
         let doc = self
             .doc
             .as_ref()
-            .filter(|(read, _)| *read == version)
+            .filter(|(read, _)| *read == source_version)
             .map(|(_, doc)| Arc::clone(doc));
 
         let job = Job {
@@ -312,17 +362,19 @@ impl TableState {
             name: self.name.clone(),
             format: self.format,
             doc,
-            query: String::new(),
+            query,
         };
         self.pending = Some(PendingRun::start(executor, job, redraw));
-        self.ran = Some(version);
+        self.ran = Some(versions);
         self.result.running = true;
         true
     }
 
     /// Takes in every message the pending run has sent, answering whether
     /// there was one.
-    fn drain(&mut self) -> bool {
+    ///
+    /// A diagnostic about the query pins to `query`, the query's buffer.
+    fn drain(&mut self, query: Option<&SharedBuffer>) -> bool {
         let mut took = false;
         loop {
             let Some(pending) = self.pending.as_mut() else {
@@ -331,7 +383,7 @@ impl TableState {
             match pending.rx.try_recv() {
                 Ok(message) => {
                     took = true;
-                    self.take_in(message);
+                    self.take_in(message, query);
                 },
                 Err(TryRecvError::Empty) => return took,
                 Err(TryRecvError::Disconnected) => {
@@ -342,10 +394,11 @@ impl TableState {
         }
     }
 
-    fn take_in(&mut self, message: TableMsg) {
+    fn take_in(&mut self, message: TableMsg, query: Option<&SharedBuffer>) {
         match message {
-            TableMsg::Loaded(doc) => self.doc = self.ran.map(|version| (version, doc)),
+            TableMsg::Loaded(doc) => self.doc = self.ran.map(|(source, _)| (source, doc)),
             TableMsg::Refused(diagnostics) => {
+                self.publish_current(query, &diagnostics);
                 self.result.diagnostics = diagnostics;
                 self.result.running = false;
             },
@@ -365,9 +418,24 @@ impl TableState {
                 self.result.running = false;
             },
             TableMsg::Event(Event::Error(error)) => {
+                self.publish_current(query, slice::from_ref(&error));
                 self.result.diagnostics = vec![error];
                 self.result.running = false;
             },
+        }
+    }
+
+    /// Publish `diagnostics` against `query`'s text when it is still the text
+    /// the run read, so each one lands where the run found it.
+    ///
+    /// A query typed past the run waits for the run of its own text instead.
+    fn publish_current(&mut self, query: Option<&SharedBuffer>, diagnostics: &[Diagnostic]) {
+        let Some(query) = query else {
+            return;
+        };
+        let query = query.read().expect("buffer poisoned");
+        if self.ran.map(|(_, version)| version) == Some(query.version()) {
+            publish(self, &query.snapshot, diagnostics);
         }
     }
 
@@ -384,8 +452,8 @@ impl TableState {
         self.result.widths = column_widths(&self.result.columns, &self.result.rows, &tags);
     }
 
-    /// Empties what the run before sent, the first time the pending run sends
-    /// rows or ends.
+    /// Empties what the run before sent, its query's diagnostics too, the first
+    /// time the pending run sends rows or ends.
     fn clear_once(&mut self) {
         if let Some(pending) = self.pending.as_mut()
             && !pending.cleared
@@ -395,6 +463,9 @@ impl TableState {
                 running: self.result.running,
                 ..TableResult::default()
             };
+            let path = PathBuf::from(QUERY_DIAGNOSTICS_PATH);
+            self.diagnostics
+                .replace_from_server(path, KIT_SOURCE.into(), Vec::new(), Vec::new());
         }
     }
 }
@@ -610,9 +681,10 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         let Some(buffer) = ws.buffers.get(table.buffer) else {
             continue;
         };
-        moved |= table.refresh(&buffer, executor, redraw_notify);
-        mark_query_clean(ws.buffers.get(table.query_buffer));
-        if table.drain() {
+        let query = ws.buffers.get(table.query_buffer);
+        moved |= table.refresh(&buffer, query.as_ref(), executor, redraw_notify);
+        mark_query_clean(query.as_ref());
+        if table.drain(query.as_ref()) {
             moved = true;
             // A run sends its rows in batches, so the cursor waits for the run
             // to end before a shorter result pulls it in.
@@ -629,7 +701,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
 /// A query is never unsaved work, and the quit confirmation lists every dirty
 /// buffer. Marking clean seals an open undo group, so a query mid-insert waits
 /// for its session to close, which keeps a typed query one undo step.
-fn mark_query_clean(query: Option<SharedBuffer>) {
+fn mark_query_clean(query: Option<&SharedBuffer>) {
     let Some(query) = query else {
         return;
     };
@@ -640,6 +712,67 @@ fn mark_query_clean(query: Option<SharedBuffer>) {
     if closed_edit {
         query.write().expect("buffer poisoned").mark_clean();
     }
+}
+
+/// Publish `diagnostics` into `table`'s query set, each pinned to its span in
+/// `query`, the query's text the run read.
+///
+/// A span is clamped into the text. An empty one widens to the end of its
+/// line's text, so a mark where parsing stopped underlines the rest of the
+/// line. A fix follows its message.
+/// An `E-source` diagnostic concerns the document rather than the query, so
+/// it stays out of the set and the grid shows it.
+fn publish(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Diagnostic]) {
+    let (published, spans) = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code != Code::Source)
+        .map(|diagnostic| {
+            let (start, end) = span_in(&query.visible_text, diagnostic.span);
+            let message = match &diagnostic.fix {
+                Some(fix) => format!("{} \u{2014} {fix}", diagnostic.message),
+                None => diagnostic.message.clone(),
+            };
+            let severity = match diagnostic.code.severity() {
+                Severity::Error => DiagnosticSeverity::ERROR,
+                Severity::Warning => DiagnosticSeverity::WARNING,
+            };
+            let published = LspDiagnostic {
+                severity: Some(severity),
+                code: Some(NumberOrString::String(diagnostic.code.as_str().into())),
+                source: Some(KIT_SOURCE.into()),
+                message,
+                ..LspDiagnostic::default()
+            };
+            let anchors = (
+                query.anchor_at(start, Bias::Right),
+                query.anchor_at(end, Bias::Left),
+            );
+            (
+                published,
+                PublishedSpan {
+                    anchors: Some(anchors),
+                },
+            )
+        })
+        .unzip();
+    let path = PathBuf::from(QUERY_DIAGNOSTICS_PATH);
+    table
+        .diagnostics
+        .replace_from_server(path, KIT_SOURCE.into(), published, spans);
+}
+
+/// The start and end of `span` in `text`, clamped into it, with an empty span
+/// widened to the end of its line's text.
+fn span_in(text: &Rope, span: Span) -> (usize, usize) {
+    let len = text.len();
+    let start = usize::try_from(span.start).map_or(len, |start| start.min(len));
+    let end = usize::try_from(span.end).map_or(len, |end| end.clamp(start, len));
+    if end > start {
+        return (start, end);
+    }
+    let row = text.offset_to_point(start).row;
+    let line_end = text.point_to_offset(Point::new(row, text.line_len(row)));
+    (start, line_end.max(start))
 }
 
 /// The first of a span of `shown` rows or columns, out of `count`, that holds
@@ -900,13 +1033,18 @@ pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, read_doc, status, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState,
-        TableStatus,
+        column_widths, publish, read_doc, span_in, status, Job, PendingRun, Sink, SourceFormat,
+        TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
     };
-    use crate::{buffer::BufferId, editor_state::EditorId};
+    use crate::{
+        buffer::{BufferId, TextBuffer},
+        editor_state::EditorId,
+    };
     use futures::FutureExt;
+    use lsp_types::DiagnosticSeverity;
     use std::{
         iter,
+        path::Path,
         sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -999,7 +1137,7 @@ mod tests {
         let mut table = unloaded("sales.csv", SourceFormat::Csv);
         table.result.rows = csv_rows(SALES);
         table.result.running = true;
-        table.ran = Some(7);
+        table.ran = Some((7, 0));
         table.pending = Some(PendingRun {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1026,11 +1164,11 @@ mod tests {
             tx.send(TableMsg::Event(Event::Rows(batch.to_vec())))
                 .expect("the table listens");
         }
-        let took = table.drain();
+        let took = table.drain(None);
         let mid = (table.result.rows.len(), table.result.running);
         tx.send(done()).expect("the table listens");
         drop(tx);
-        table.drain();
+        table.drain(None);
 
         assert_eq!(
             (
@@ -1048,7 +1186,7 @@ mod tests {
     fn an_end_with_no_rows_empties_the_table() {
         let (mut table, tx) = fed();
         tx.send(done()).expect("the table listens");
-        table.drain();
+        table.drain(None);
 
         assert_eq!(
             (
@@ -1073,7 +1211,7 @@ mod tests {
         ] {
             tx.send(message).expect("the table listens");
         }
-        table.drain();
+        table.drain(None);
 
         assert_eq!(
             (
@@ -1296,5 +1434,32 @@ mod tests {
                 vec!["loaded 0", "header ", "done 0"],
             ],
         );
+    }
+
+    /// A span past the text clamps to its end, and an empty span inside a line
+    /// runs to the end of that line's text.
+    #[test]
+    fn query_spans_clamp_and_widen_to_the_line_end() {
+        let text = Rope::from("take 2\nfilter qty\n");
+        let spans = [(7, 13), (9, 9), (17, 17), (30, 40)]
+            .map(|(start, end)| span_in(&text, Span::new(start, end)));
+
+        assert_eq!(spans, [(7, 13), (9, 17), (17, 17), (18, 18)]);
+    }
+
+    #[test]
+    fn a_query_warning_keeps_its_severity() {
+        let mut table = unloaded("sales.csv", SourceFormat::Csv);
+        let query = TextBuffer::with_text(BufferId::new(2), "at ..* qty");
+        let warning = Diagnostic::new(Code::DescentScan, Span::new(0, 6), "every level is read");
+        publish(&mut table, &query.snapshot, &[warning]);
+        let severities: Vec<_> = table
+            .diagnostics
+            .get(Path::new(QUERY_DIAGNOSTICS_PATH))
+            .iter()
+            .map(|diagnostic| diagnostic.severity)
+            .collect();
+
+        assert_eq!(severities, [Some(DiagnosticSeverity::WARNING)]);
     }
 }

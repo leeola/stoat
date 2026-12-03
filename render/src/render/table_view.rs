@@ -13,7 +13,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
 };
 use slotmap::SlotMap;
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, path::Path};
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     editor_state::{EditorId, EditorState},
@@ -238,7 +238,8 @@ pub(crate) fn render_table(
 /// The rows fill with `ui.table.query`'s background, or stay on the editor
 /// surface under a theme that leaves it unset. Inside stoatty a hairline in
 /// `ui.divider` rules the query off from the grid. The editor draws as a
-/// focused one while the pane is `focused` and the query holds its focus.
+/// focused one while the pane is `focused` and the query holds its focus. The
+/// query's diagnostics draw on its text as a file's do.
 fn paint_query(
     state: &TableState,
     focused: bool,
@@ -291,7 +292,7 @@ fn paint_query(
         frame.mode == "insert",
         None,
         None,
-        None,
+        Some((Path::new(table::QUERY_DIAGNOSTICS_PATH), &state.diagnostics)),
         match scene.live() {
             true => Some(&mut *scene),
             false => None,
