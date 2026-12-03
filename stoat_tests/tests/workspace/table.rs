@@ -458,17 +458,22 @@ fn page_keys_step_the_rows_the_grid_shows() {
     );
 }
 
+/// The view scrolls down to the last row and column, and back up to the first.
 #[test]
 fn the_view_follows_the_cursor() {
     let mut h = sales_table(12);
     h.type_keys("G End");
     h.snapshot();
-    let table = focused_table(&h);
+    let down = {
+        let table = focused_table(&h);
+        (table.cursor, table.scroll.0 + usize::from(table.viewport.0))
+    };
+    h.type_keys("g Home");
 
     assert_eq!(
-        (table.cursor, table.scroll.0 + usize::from(table.viewport.0)),
-        ((9, 6), 10),
-        "the cursor's row ends the rows shown",
+        (down, focused_table(&h).scroll),
+        (((9, 6), 10), (0, 0)),
+        "the cursor's row ends the rows shown, and the view comes back up",
     );
 }
 

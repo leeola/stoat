@@ -212,8 +212,24 @@ impl TableState {
         self.clamp_cursor();
     }
 
-    /// Keep the cursor inside the result, the scroll short of showing space
-    /// past the result's end, and the view on the cursor.
+    /// Take a paint's body height of `rows` rows, and scroll the rows to keep
+    /// the cursor's row in view in it.
+    ///
+    /// A pane whose size moved scrolls here, where no key moved the cursor. A
+    /// pane that shrank scrolls down to the cursor's row, and one that grew
+    /// scrolls up as far as the rows fill it. While a run sends its rows the
+    /// scroll stays, since the rows so far are not the result's.
+    pub fn fit_rows(&mut self, rows: u16) {
+        self.viewport.0 = rows;
+        let count = self.result.rows.len();
+        if self.result.running || self.cursor.0 >= count {
+            return;
+        }
+        self.scroll.0 = fit_axis(self.cursor.0, self.scroll.0, count, rows);
+    }
+
+    /// Keep the cursor inside the result, and the view on the cursor with no
+    /// space past the result's end.
     fn clamp_cursor(&mut self) {
         let rows = self.result.rows.len();
         let columns = self.result.columns.len();
@@ -221,26 +237,9 @@ impl TableState {
             self.cursor.0.min(rows.saturating_sub(1)),
             self.cursor.1.min(columns.saturating_sub(1)),
         );
-
-        let last_page = (
-            rows.saturating_sub(usize::from(self.viewport.0)),
-            columns.saturating_sub(usize::from(self.viewport.1)),
-        );
         self.scroll = (
-            self.scroll.0.min(last_page.0),
-            self.scroll.1.min(last_page.1),
-        );
-        self.follow();
-    }
-
-    /// Move `scroll` the least that brings the cursor's row and column inside
-    /// the viewport of the last paint.
-    fn follow(&mut self) {
-        let rows = usize::from(self.viewport.0).max(1);
-        let columns = usize::from(self.viewport.1).max(1);
-        self.scroll = (
-            follow_axis(self.cursor.0, self.scroll.0, rows),
-            follow_axis(self.cursor.1, self.scroll.1, columns),
+            fit_axis(self.cursor.0, self.scroll.0, rows, self.viewport.0),
+            fit_axis(self.cursor.1, self.scroll.1, columns, self.viewport.1),
         );
     }
 
@@ -581,13 +580,18 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
     moved
 }
 
-/// The first of a span of `shown` rows or columns that holds `cursor`, moved
-/// from `first` the least that does.
-fn follow_axis(cursor: usize, first: usize, shown: usize) -> usize {
+/// The first of a span of `shown` rows or columns, out of `count`, that holds
+/// `cursor`, the one nearest `first` that does.
+///
+/// The span stops short of space past the last of `count`, so a result that
+/// shrank or a view that grew shows as much of the result as it holds. A view
+/// that shows none puts the cursor's row or column first.
+fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) -> usize {
+    let first = first.min(count.saturating_sub(usize::from(shown)));
     if cursor < first {
         return cursor;
     }
-    first.max((cursor + 1).saturating_sub(shown))
+    first.max((cursor + 1).saturating_sub(usize::from(shown).max(1)))
 }
 
 /// Split a table view's pane `area` into its header and body, for a result of

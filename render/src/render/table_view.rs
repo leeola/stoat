@@ -118,6 +118,7 @@ impl CellStyles {
 ///
 /// The grid shows its rows and columns from `state`'s scroll and writes back
 /// the rows and whole columns it showed, which the cursor's view follows by.
+/// A pane whose size moved scrolls the rows to keep the cursor's row in view.
 /// In a `focused` pane the cursor's row fills with `ui.table.row.cursor`, and
 /// its column's header cell and its own cell with `ui.table.column.cursor`.
 ///
@@ -136,6 +137,7 @@ pub(crate) fn render_table(
     paint_frame(pane, state, buffers, frame, buf, scene);
 
     let regions = table::regions(pane.area, state.result.rows.len());
+    state.fit_rows(regions.body.height);
     // A count of columns from the last paint stops short where the columns
     // past it are wider, so the scroll moves on until the cursor's column is
     // drawn whole.
@@ -148,10 +150,7 @@ pub(crate) fn render_table(
         state.scroll.1 += 1;
         columns = placed_columns(&state.result.widths, state.scroll.1, regions);
     }
-    state.viewport = (
-        regions.body.height,
-        u16::try_from(columns.len()).unwrap_or(u16::MAX),
-    );
+    state.viewport.1 = u16::try_from(columns.len()).unwrap_or(u16::MAX);
 
     let state = &*state;
     let result = &state.result;

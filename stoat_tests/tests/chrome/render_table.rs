@@ -597,19 +597,75 @@ fn a_cursor_past_the_rows_sent_fills_no_row() {
     );
 }
 
-/// A pane that shrinks under the cursor's row leaves the row past the last
-/// row of the frame, where a fill would write outside it, and draws no row
-/// until the cursor moves.
+/// A pane that shrinks under the cursor's row scrolls the rows, so the cursor's
+/// row, the tenth, is the last of the six rows the body holds.
 #[test]
-fn a_pane_shrunk_past_the_cursor_fills_no_row() {
+fn a_pane_shrunk_under_the_cursor_scrolls_to_its_row() {
     let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
     h.type_keys("G");
     h.resize(120, 10);
     h.snapshot();
 
     assert_eq!(
+        (
+            field(&h, 7, 1..5),
+            runs_of(&h, ROW_CURSOR),
+            runs_of(&h, COLUMN_CURSOR)
+        ),
+        (
+            " 10 ".to_string(),
+            vec![(7, 1..5), (7, 19..119)],
+            vec![(1, 5..19), (7, 5..19)]
+        ),
+    );
+}
+
+/// A pane that shrinks while a run reads keeps its scroll, since the rows so far
+/// are not the result's. The cursor's row then lies past the last row of the
+/// frame, where a fill would write outside it, so the row draws no fill.
+#[test]
+fn a_pane_shrunk_while_a_run_reads_fills_no_row() {
+    let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.type_keys("G");
+    h.hold_blocking();
+    {
+        let ws = h.stoat.active_workspace();
+        let table = ws.focused_table().expect("a table");
+        let buffer = ws.buffers.get(table.buffer).expect("the buffer");
+        let mut buffer = buffer.write().expect("poisoned");
+        let len = buffer.rope().len();
+        buffer.edit(len..len, "10251,2026-10-05,east,den lamp,1,59.00,ada\n");
+    }
+    h.settle();
+    h.resize(120, 10);
+    h.snapshot();
+
+    assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
         (vec![], vec![(1, 5..19)]),
+    );
+}
+
+/// A pane that grows scrolls back up as far as the rows fill it, so a grid
+/// scrolled to its last row shows its first rows again.
+#[test]
+fn a_grown_pane_shows_the_rows_above() {
+    let mut h = shown_as_table(TestHarness::with_size(120, 12), "sales.csv", SALES_CSV);
+    h.type_keys("G");
+    h.snapshot();
+    let scrolled = field(&h, 2, 1..5);
+    h.resize(120, 24);
+    h.snapshot();
+
+    assert_eq!(
+        (
+            scrolled,
+            (2..12).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>()
+        ),
+        (
+            "  3 ".to_string(),
+            (1..=10).map(|n| format!("{n:>3} ")).collect::<Vec<_>>()
+        ),
     );
 }
 
