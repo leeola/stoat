@@ -660,8 +660,8 @@ impl Painter<'_> {
     }
 
     /// The section's Section Header: its band under a gap, its edge in the
-    /// section's color, its caps label, its file count, what it compares, and
-    /// its keys at the right.
+    /// section's color, its caps label, its file count, what it compares, its
+    /// keys, and its totals at the right.
     ///
     /// The count and the compare text drop out from the first one that would
     /// run into the keys. Without a scene the band is the row's background and
@@ -687,7 +687,7 @@ impl Painter<'_> {
             }
             write_str(self.buf, row.x, row.y, BAR_GLYPH, color);
 
-            let mut right = row.right();
+            let mut right = self.head_totals(row, section);
             let mut keys_start = right;
             for &(name, does) in kind.keys().iter().rev() {
                 let start = right.saturating_sub(char_count(name) + 1 + char_count(does));
@@ -727,34 +727,91 @@ impl Painter<'_> {
 
         let scale = self.caption;
         let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
-        let mut right = (row.width * 16).saturating_sub(HEAD_PAD);
+        let mut right = self.head_totals(row, section);
         let mut keys_start = right;
         for &(name, does) in kind.keys().iter().rev() {
             let does = format!(" {does}");
             let start = right.saturating_sub(advance(name) + advance(&does));
-            let after_name = self.head_run(row, start, name, key);
-            self.head_run(row, after_name, &does, word);
+            let after_name = self.caption_run(row, start, HEAD_TEXT_DOWN, name, key);
+            self.caption_run(row, after_name, HEAD_TEXT_DOWN, &does, word);
             keys_start = start;
             right = start.saturating_sub(HEAD_PAD);
         }
 
-        let mut end = self.head_run(row, HEAD_PAD, kind.label(), label);
+        let mut end = self.caption_run(row, HEAD_PAD, HEAD_TEXT_DOWN, kind.label(), label);
         for (text, style) in parts.into_iter().filter(|(text, _)| !text.is_empty()) {
             let start = end + HEAD_PAD;
             if start + advance(text) + HEAD_PAD > keys_start {
                 break;
             }
-            end = self.head_run(row, start, text, style);
+            end = self.caption_run(row, start, HEAD_TEXT_DOWN, text, style);
         }
     }
 
-    /// Write `text` at the Caption scale on a section head, `col` sixteenths
-    /// into `row` and centered in the band under the head's gap, and return
-    /// where it ends.
-    fn head_run(&mut self, row: Rect, col: u16, text: &str, style: Style) -> u16 {
+    /// Draw the section's totals bold in its rows' count columns, and answer
+    /// where the head's keys end, in sixteenths into `row` on a live paint and
+    /// as a cell otherwise.
+    ///
+    /// The staged and unstaged sections set their added and deleted lines in
+    /// the plus and minus columns, and their keys end a gap before the plus
+    /// column. The untracked section sets its line count ending at the minus
+    /// column, and its keys end a gap before that. The conflicted section
+    /// draws no totals, and its keys end at the head's edge.
+    fn head_totals(&mut self, row: Rect, section: &Section) -> u16 {
+        let lines = section.totals().lines;
+        let [plus, minus] = self.count_columns(row);
+        let scale = self.caption;
+        let advance = |chars| text_run::advance_sixteenths(chars, scale);
+        let bold = |name| self.theme.get(name).add_modifier(Modifier::BOLD);
+        match section.kind {
+            SectionKind::Conflicted => match self.live {
+                true => (row.width * 16).saturating_sub(HEAD_PAD),
+                false => row.right(),
+            },
+            SectionKind::Staged | SectionKind::Unstaged => {
+                let counts = [
+                    (count('+', lines.added), bold(scope::DIFF_ADDED), plus),
+                    (
+                        count('\u{2212}', lines.deleted),
+                        bold(scope::DIFF_DELETED),
+                        minus,
+                    ),
+                ];
+                for (text, style, column) in counts {
+                    if !text.is_empty() {
+                        self.text_ending(row, column, &text, style, HEAD_TEXT_DOWN);
+                    }
+                }
+                match self.live {
+                    true => plus
+                        .0
+                        .saturating_sub(advance(usize::from(COUNT_CHARS)) + COUNT_GAP),
+                    false => row.right().saturating_sub(COUNT_CELLS),
+                }
+            },
+            SectionKind::Untracked => {
+                let text = lines_label(lines.added);
+                let style = bold(scope::UI_TEXT_MUTED);
+                self.text_ending(row, minus, &text, style, HEAD_TEXT_DOWN);
+                match self.live {
+                    true => minus
+                        .0
+                        .saturating_sub(advance(text.chars().count()) + COUNT_GAP),
+                    false => (row.x + minus.1).saturating_sub(char_count(&text) + 2),
+                }
+            },
+        }
+    }
+
+    /// Write `text` at the Caption scale, `col` sixteenths into `row` and
+    /// `down` sixteenths below its middle, and return where it ends.
+    ///
+    /// A section head passes [`HEAD_TEXT_DOWN`], so its text centers in the
+    /// band under the head's gap.
+    fn caption_run(&mut self, row: Rect, col: u16, down: i16, text: &str, style: Style) -> u16 {
         TextRun {
             col: i16::try_from(col).unwrap_or(i16::MAX),
-            row: HEAD_TEXT_DOWN,
+            row: down,
             scale: self.caption,
             color: rgb(style),
             bg: None,
@@ -852,7 +909,7 @@ impl Painter<'_> {
             RowTail::Lines(text) => {
                 let [_, minus] = self.count_columns(first);
                 let muted = self.theme.get(scope::UI_TEXT_MUTED);
-                self.text_ending(first, minus, &text, muted);
+                self.text_ending(first, minus, &text, muted, 0);
             },
             RowTail::Counts(plus, minus) => {
                 let counts = [(plus, scope::DIFF_ADDED), (minus, scope::DIFF_DELETED)];
@@ -861,7 +918,7 @@ impl Painter<'_> {
                 {
                     if !text.is_empty() {
                         let style = self.theme.get(count_scope);
-                        self.text_ending(first, column, &text, style);
+                        self.text_ending(first, column, &text, style, 0);
                     }
                 }
             },
@@ -955,18 +1012,19 @@ impl Painter<'_> {
     }
 
     /// Write `text` at the Caption scale so it ends `end` sixteenths into
-    /// `row`, or as cell text ending before cell `cell_end` of the row.
-    fn text_ending(&mut self, row: Rect, (end, cell_end): (u16, u16), text: &str, style: Style) {
+    /// `row` and sits `down` sixteenths below its middle, or as cell text
+    /// ending before cell `cell_end` of the row.
+    fn text_ending(
+        &mut self,
+        row: Rect,
+        (end, cell_end): (u16, u16),
+        text: &str,
+        style: Style,
+        down: i16,
+    ) {
         if self.live {
             let width = text_run::advance_sixteenths(text.chars().count(), self.caption);
-            self.run(
-                row,
-                end.saturating_sub(width),
-                self.caption,
-                text,
-                style,
-                None,
-            );
+            self.caption_run(row, end.saturating_sub(width), down, text, style);
             return;
         }
         let x = row.x + cell_end.saturating_sub(char_count(text));
@@ -1159,13 +1217,6 @@ enum RowTail {
 /// file's lines, and any other row counts the lines its side adds and
 /// deletes.
 fn row_tail(file: &FileRow) -> RowTail {
-    fn count(sign: char, lines: u32) -> String {
-        match lines {
-            0 => String::new(),
-            lines => format!("{sign}{lines}"),
-        }
-    }
-
     let note = |text: &str, note_scope| RowTail::Note(text.to_string(), note_scope);
     match file.note {
         Note::Open { open, total } => RowTail::Note(
@@ -1175,14 +1226,30 @@ fn row_tail(file: &FileRow) -> RowTail {
         Note::Resolved => note("resolved", scope::VCS_STATUS_STAGED),
         Note::TookOurs => note("took ours", scope::VCS_STATUS_STAGED),
         Note::TookTheirs => note("took theirs", scope::VCS_STATUS_STAGED),
-        Note::None if file.kind == RowKind::Untracked => RowTail::Lines(match file.lines.added {
-            1 => "1 line".to_string(),
-            lines => format!("{lines} lines"),
-        }),
+        Note::None if file.kind == RowKind::Untracked => {
+            RowTail::Lines(lines_label(file.lines.added))
+        },
         Note::None => RowTail::Counts(
             count('+', file.lines.added),
             count('\u{2212}', file.lines.deleted),
         ),
+    }
+}
+
+/// `lines` after `sign`, as a count column reads it, or empty at zero, so the
+/// column stands blank.
+fn count(sign: char, lines: u32) -> String {
+    match lines {
+        0 => String::new(),
+        lines => format!("{sign}{lines}"),
+    }
+}
+
+/// A count of `lines`, as an untracked row and the untracked head say it.
+fn lines_label(lines: u32) -> String {
+    match lines {
+        1 => "1 line".to_string(),
+        lines => format!("{lines} lines"),
     }
 }
 

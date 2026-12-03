@@ -562,6 +562,7 @@ fn the_counts_draw_in_the_added_and_deleted_colors() {
     let scale = theme.type_scale(TypeRole::Caption);
     let advance = |chars| text_run::advance_sixteenths(chars, scale) as i16;
     let right = list.right() as i16 * 16;
+    let first_row = (list.y + 1) as i16 * 16;
     let commands = decode_stream(scene.buffer());
     let empty = commands
         .iter()
@@ -570,7 +571,9 @@ fn the_counts_draw_in_the_added_and_deleted_colors() {
     let runs: Vec<(String, [u8; 3], i16)> = commands
         .into_iter()
         .filter_map(|command| match command {
-            Command::TextRun(run) if run.text == "+5" || run.text == "\u{2212}6" => {
+            Command::TextRun(run)
+                if run.row == first_row && (run.text == "+5" || run.text == "\u{2212}6") =>
+            {
                 let end = run.col + advance(run.text.chars().count());
                 Some((run.text, run.color, end))
             },
@@ -856,34 +859,168 @@ fn an_unmerged_row_tag_takes_the_conflict_chip() {
 }
 
 /// Each section head reads its edge, its glyph and caps label, its file count,
-/// what the section compares, and its key at the right, as the Sections board
-/// draws them.
+/// what the section compares, its key, and its totals at the right, as the
+/// Sections board draws them. In the 42 cell list the totals leave no room for
+/// the compare text, which the 64 cell list of the compact box still shows.
 #[test]
 fn a_section_head_reads_its_label_count_compare_and_key() {
     let mut status = model(2);
-    let file = status.sections[0].rows[0].clone();
-    status.sections.extend(
-        [SectionKind::Unstaged, SectionKind::Untracked].map(|kind| Section {
-            kind,
-            rows: vec![file.clone()],
-        }),
+    let rows = &mut status.sections[0].rows;
+    rows[0].lines = LineCount {
+        added: 6,
+        deleted: 1,
+    };
+    rows[1].lines = LineCount {
+        added: 19,
+        deleted: 0,
+    };
+    let file = rows[0].clone();
+    status.sections.extend([
+        Section {
+            kind: SectionKind::Unstaged,
+            rows: vec![FileRow {
+                lines: LineCount {
+                    added: 21,
+                    deleted: 8,
+                },
+                ..file.clone()
+            }],
+        },
+        Section {
+            kind: SectionKind::Untracked,
+            rows: vec![FileRow {
+                kind: RowKind::Untracked,
+                lines: LineCount {
+                    added: 68,
+                    deleted: 0,
+                },
+                ..file
+            }],
+        },
+    ]);
+    let heads = |width| {
+        let mut panel = GitStatusPanel::default();
+        panel.land(status.clone());
+        let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, width, 50));
+        let text = |y| {
+            (list.left()..list.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        [text(list.y), text(list.y + 3), text(list.y + 5)]
+    };
+    let [compact, ..] = heads(70);
+
+    assert_eq!(
+        (heads(160), compact),
+        (
+            [
+                "\u{258e} \u{271a} STAGED 2 files     u unstage  +25   \u{2212}1",
+                "\u{258e} \u{270e} UNSTAGED 1 file      s stage  +21   \u{2212}8",
+                "\u{258e} ? UNTRACKED 1 file       s add  68 lines",
+            ]
+            .map(String::from),
+            "\u{258e} \u{271a} STAGED 2 files vs HEAD                   u unstage  +25   \u{2212}1"
+                .to_string(),
+        ),
     );
+}
+
+/// A section head draws its totals bold in its rows' count columns, its plus
+/// total ending where its rows' plus counts end, and the untracked head draws
+/// its line count bold.
+#[test]
+fn a_section_head_totals_draw_bold_in_the_row_columns() {
+    let file = |rel: &str, kind, added, deleted| FileRow {
+        path: PathBuf::from("/repo").join(rel),
+        kind,
+        note: Note::None,
+        lines: LineCount { added, deleted },
+        also_in: None,
+        from_pause: false,
+    };
     let mut panel = GitStatusPanel::default();
-    panel.land(status);
-    let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, 160, 50));
-    let text = |y| {
-        (list.left()..list.right())
-            .map(|x| buf[(x, y)].symbol())
-            .collect::<String>()
+    panel.land(GitStatusModel {
+        sections: vec![
+            Section {
+                kind: SectionKind::Staged,
+                rows: vec![
+                    file("stoat/src/render/diff_status.rs", RowKind::Added, 19, 0),
+                    file("stoat/src/theme.rs", RowKind::Modified, 6, 1),
+                ],
+            },
+            Section {
+                kind: SectionKind::Unstaged,
+                rows: vec![
+                    file("config.stcfg", RowKind::Modified, 14, 2),
+                    file("stoat/src/render/chrome.rs", RowKind::Modified, 5, 6),
+                    file("stoat/src/theme.rs", RowKind::Modified, 2, 0),
+                ],
+            },
+            Section {
+                kind: SectionKind::Untracked,
+                rows: vec![
+                    file(
+                        "stoat_tests/tests/paint/minimap_diff_status_row.rs",
+                        RowKind::Untracked,
+                        26,
+                        0,
+                    ),
+                    file("themes/ermine-night.json", RowKind::Untracked, 42, 0),
+                ],
+            },
+        ],
+        ..model(0)
+    });
+    let area = Rect::new(0, 0, 160, 50);
+    let mut scene = ApcScene::new();
+    render_git_status(
+        &mut panel,
+        &ermine_night(),
+        area,
+        PreviewDials::shipped(),
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+
+    let runs: Vec<(String, i16, i16, bool, u16)> = decode_stream(scene.buffer())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) => Some((run.text, run.col, run.row, run.bold, run.scale)),
+            _ => None,
+        })
+        .collect();
+    let run = |text: &str| {
+        runs.iter()
+            .find(|run| run.0 == text)
+            .expect("the run draws")
+    };
+    let bold_beside = |label: &str| {
+        let row = run(label).2;
+        let mut bold: Vec<(i16, &str)> = runs
+            .iter()
+            .filter(|run| run.3 && run.2 == row)
+            .map(|run| (run.1, run.0.as_str()))
+            .collect();
+        bold.sort();
+        bold.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    let end = |text: &str| {
+        let run = run(text);
+        run.1 + text_run::advance_sixteenths(run.0.chars().count(), run.4) as i16
     };
 
     assert_eq!(
-        [text(list.y), text(list.y + 3), text(list.y + 5)],
-        [
-            "\u{258e} \u{271a} STAGED 2 files vs HEAD       u unstage",
-            "\u{258e} \u{270e} UNSTAGED 1 file vs index       s stage",
-            "\u{258e} ? UNTRACKED 1 file new to git      s add",
-        ],
+        (
+            bold_beside("\u{271a} STAGED"),
+            bold_beside("? UNTRACKED"),
+            end("+25"),
+        ),
+        (
+            vec!["\u{271a} STAGED", "+25", "\u{2212}1"],
+            vec!["? UNTRACKED", "68 lines"],
+            end("+6"),
+        ),
     );
 }
 
@@ -931,14 +1068,14 @@ fn one_file(kind: SectionKind) -> Section {
 }
 
 /// A head too narrow for every part keeps its count and drops its compare
-/// text, the first part that would run into its key. The band tints every
-/// cell of the row in a cell paint.
+/// text, the first part that would run into its key, which stands left of the
+/// totals' columns. The band tints every cell of the row in a cell paint.
 #[test]
 fn a_cell_head_drops_the_part_that_would_meet_its_keys() {
     let (config, _) =
         stoat_config::parse(r##"theme t { vcs.status.band.unstaged.bg = "#010203"; }"##);
     let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
-    let row = Rect::new(0, 0, 30, 1);
+    let row = Rect::new(0, 0, 40, 1);
     let mut buf = Buffer::empty(row);
     Painter {
         theme: &theme,
@@ -952,12 +1089,12 @@ fn a_cell_head_drops_the_part_that_would_meet_its_keys() {
 
     assert_eq!(
         (
-            (0..30).map(|x| buf[(x, 0)].symbol()).collect::<String>(),
-            (0..30).map(|x| buf[(x, 0)].bg).collect::<Vec<_>>(),
+            (0..40).map(|x| buf[(x, 0)].symbol()).collect::<String>(),
+            (0..40).map(|x| buf[(x, 0)].bg).collect::<Vec<_>>(),
         ),
         (
-            "\u{258e} \u{270e} UNSTAGED 1 file    s stage".to_string(),
-            vec![Color::Rgb(1, 2, 3); 30],
+            "\u{258e} \u{270e} UNSTAGED 1 file    s stage          ".to_string(),
+            vec![Color::Rgb(1, 2, 3); 40],
         ),
     );
 }
