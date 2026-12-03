@@ -35,8 +35,8 @@ use std::path::Path;
 use stoat_state::{
     file_tag,
     git_status::{
-        BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner, RowKind,
-        Section, SectionKind,
+        BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
+        RowKind, Section, SectionKind,
     },
     picker::DEFAULT_LIST_SHARE,
     theme::{scope, Theme, TypeRole},
@@ -54,7 +54,7 @@ use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 const HEADER_ROWS: u16 = 2;
 
 /// The modal's name, which leads the header.
-const LABEL: &str = "Status";
+const LABEL: &str = "git status";
 
 /// The list's columns in the largest box.
 ///
@@ -321,13 +321,8 @@ pub(crate) fn render_git_status(
 
     let panel = &*panel;
     let model = panel.model.as_ref();
-    let title = [(
-        model
-            .map(|model| format!("\u{2387} {}", model.branch.as_deref().unwrap_or("HEAD")))
-            .unwrap_or_default(),
-        theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD),
-    )];
-    let meta = model.map_or_else(Vec::new, |model| header_meta(model, theme));
+    let title = model.map_or_else(Vec::new, |model| header_title(model, theme));
+    let meta = model.map_or_else(Vec::new, |model| header_total(model, theme));
     let header = PlateHeader {
         label: LABEL,
         title: &title,
@@ -1180,35 +1175,89 @@ impl Painter<'_> {
     }
 }
 
-/// The header's meta, which names how far the branch has moved, what it is
-/// measured from, and how many file rows the sections list.
+/// The header's title, which tells the branch and how far it has moved.
 ///
-/// A part with no text, such as the divergence of a branch with nothing to
-/// measure from, is left out with its separator.
-fn header_meta(model: &GitStatusModel, theme: &Theme) -> Vec<(String, Style)> {
+/// The branch glyph stands dim before the branch, or before `HEAD` when no
+/// branch is checked out, and the measure follows muted when there is one.
+fn header_title(model: &GitStatusModel, theme: &Theme) -> Vec<(String, Style)> {
+    let mut title = vec![
+        ("\u{2387}".to_owned(), theme.get(scope::UI_TEXT_DISABLED)),
+        (
+            model.branch.clone().unwrap_or_else(|| "HEAD".to_owned()),
+            theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let measure = header_measure(model);
+    if !measure.is_empty() {
+        title.push((measure, theme.get(scope::UI_TEXT_MUTED)));
+    }
+    title
+}
+
+/// How far the branch has moved and what it is measured against, such as
+/// `↑7 ↓2 vs origin/main`, or empty with nothing to measure against.
+///
+/// A branch ahead or behind adds the branch it is measured against after its
+/// arrows, less the `vs ` the model stores for a branch with no upstream. Any
+/// other measure reads as [`divergence_text`] says it, since a level branch's
+/// text already holds the branch it equals.
+fn header_measure(model: &GitStatusModel) -> String {
+    let text = divergence_text(&model.divergence);
+    if !matches!(model.divergence, Divergence::AheadBehind(..)) {
+        return text;
+    }
+    let against = model
+        .upstream
+        .strip_prefix("vs ")
+        .unwrap_or(&model.upstream);
+    match against.is_empty() {
+        true => text,
+        false => format!("{text} vs {against}"),
+    }
+}
+
+/// The header's total of the working tree, in the git status colors.
+///
+/// It counts the distinct files the sections list, then the lines the staged
+/// and the unstaged sections add and delete, leaving out a count of none.
+/// When an untracked section is listed, its lines follow a divider in the
+/// modal's border color. A clean tree takes no total, since the list's clean
+/// mark says it.
+fn header_total(model: &GitStatusModel, theme: &Theme) -> Vec<(String, Style)> {
+    if model.sections.is_empty() {
+        return Vec::new();
+    }
+    let totals = model.totals();
     let muted = theme.get(scope::UI_TEXT_MUTED);
-    let files: usize = model
+    let bold = |name| theme.get(name).add_modifier(Modifier::BOLD);
+
+    let mut total = vec![
+        ("total ".to_owned(), muted),
+        (files_label(totals.files), bold(scope::UI_TEXT)),
+    ];
+    let LineCount { added, deleted } = totals.tracked;
+    if added > 0 {
+        total.push((format!(" +{added}"), bold(scope::DIFF_ADDED)));
+    }
+    if deleted > 0 {
+        total.push((format!(" \u{2212}{deleted}"), bold(scope::DIFF_DELETED)));
+    }
+    if model
         .sections
         .iter()
-        .map(|section| section.rows.len())
-        .sum();
-    let count = files_label(files);
-
-    let mut meta = Vec::new();
-    for part in [
-        divergence_text(&model.divergence),
-        model.upstream.clone(),
-        count,
-    ] {
-        if part.is_empty() {
-            continue;
-        }
-        if !meta.is_empty() {
-            meta.push((" \u{b7} ".to_owned(), muted));
-        }
-        meta.push((part, muted));
+        .any(|section| section.kind == SectionKind::Untracked)
+    {
+        let divider = Style {
+            fg: theme.get(scope::UI_MODAL_PICKER).fg,
+            ..Style::default()
+        };
+        total.extend([
+            (" \u{2502} ".to_owned(), divider),
+            (totals.untracked_lines.to_string(), bold(scope::UI_TEXT)),
+            (" untracked lines".to_owned(), muted),
+        ]);
     }
-    meta
+    total
 }
 
 /// A count of `files`, as the header and each section head say it.

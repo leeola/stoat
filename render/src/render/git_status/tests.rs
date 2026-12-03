@@ -1,6 +1,7 @@
 use super::{
-    divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at,
-    render_git_status, row_lines, row_tag, row_tail, GitStatusLayout, Painter, RowTail,
+    divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at, header_measure,
+    header_title, header_total, render_git_status, row_lines, row_tag, row_tail, GitStatusLayout,
+    Painter, RowTail,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -10,7 +11,7 @@ use crate::render::{
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Modifier},
+    style::{Color, Modifier, Style},
 };
 use std::path::{Path, PathBuf};
 use stoat_state::{
@@ -426,6 +427,129 @@ fn the_header_names_each_divergence_as_the_board_does() {
             "detached at 3e9f0aa",
             "3 / 7 onto main",
             "",
+        ],
+    );
+}
+
+/// The header's measure follows a branch's arrows with the branch they
+/// measure against, once, and the arrows alone with nothing named. Any other
+/// divergence reads as it stands.
+#[test]
+fn the_header_measures_against_the_named_branch() {
+    let measure = |divergence, upstream: &str| {
+        header_measure(&GitStatusModel {
+            divergence,
+            upstream: upstream.to_string(),
+            ..model(0)
+        })
+    };
+    let rebase = Divergence::Rebase {
+        done: 3,
+        total: 7,
+        onto: "main".to_string(),
+    };
+
+    assert_eq!(
+        [
+            measure(Divergence::Equal("origin/main".to_string()), "origin/main"),
+            measure(Divergence::AheadBehind(7, 2), "origin/ermine-tokens"),
+            measure(Divergence::AheadBehind(1, 0), "vs main"),
+            measure(Divergence::AheadBehind(0, 3), ""),
+            measure(Divergence::Detached("3e9f0aa".to_string()), ""),
+            measure(rebase, ""),
+            measure(Divergence::Unknown, ""),
+        ],
+        [
+            "= origin/main",
+            "\u{2191}7 \u{2193}2 vs origin/ermine-tokens",
+            "\u{2191}1 vs main",
+            "\u{2193}3",
+            "detached at 3e9f0aa",
+            "3 / 7 onto main",
+            "",
+        ],
+    );
+}
+
+/// The header's title reads `HEAD` after the branch glyph when HEAD is
+/// detached, and ends at the branch when there is nothing to measure against.
+#[test]
+fn the_header_title_reads_head_when_detached() {
+    let theme = bare_theme();
+    let texts = |branch: Option<&str>, divergence| {
+        let model = GitStatusModel {
+            branch: branch.map(String::from),
+            divergence,
+            ..model(0)
+        };
+        header_title(&model, &theme)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [
+            texts(None, Divergence::Detached("3e9f0aa".to_string())),
+            texts(Some("main"), Divergence::Unknown),
+        ],
+        [
+            vec!["\u{2387}", "HEAD", "detached at 3e9f0aa"],
+            vec!["\u{2387}", "main"],
+        ],
+    );
+}
+
+/// The header totals the board's seven rows as the board does, each part in
+/// its color: the distinct files, the tracked lines, and the untracked lines
+/// behind a divider. With no untracked section the total ends after the
+/// deleted lines, and a clean tree takes no total.
+#[test]
+fn the_header_totals_the_repo_in_the_git_status_colors() {
+    let (config, _) = stoat_config::parse(
+        r##"theme t {
+            ui.text.fg = "#010101";
+            ui.text.muted.fg = "#020202";
+            diff.added.fg = "#030303";
+            diff.deleted.fg = "#040404";
+            ui.modal.picker.fg = "#050505";
+        }"##,
+    );
+    let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+    let mut tracked = board_model();
+    tracked.sections.truncate(2);
+    let clean = GitStatusModel {
+        sections: Vec::new(),
+        ..model(0)
+    };
+    let fg = |n: u8| Style::default().fg(Color::Rgb(n, n, n));
+    let bold = |n: u8| fg(n).add_modifier(Modifier::BOLD);
+    let spans = |spans: &[(&str, Style)]| {
+        spans
+            .iter()
+            .map(|&(text, style)| (text.to_string(), style))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [&board_model(), &tracked, &clean].map(|model| header_total(model, &theme)),
+        [
+            spans(&[
+                ("total ", fg(2)),
+                ("6 files", bold(1)),
+                (" +46", bold(3)),
+                (" \u{2212}9", bold(4)),
+                (" \u{2502} ", fg(5)),
+                ("68", bold(1)),
+                (" untracked lines", fg(2)),
+            ]),
+            spans(&[
+                ("total ", fg(2)),
+                ("4 files", bold(1)),
+                (" +46", bold(3)),
+                (" \u{2212}9", bold(4)),
+            ]),
+            Vec::new(),
         ],
     );
 }
@@ -926,11 +1050,9 @@ fn a_section_head_reads_its_label_count_compare_and_key() {
     );
 }
 
-/// A section head draws its totals bold in its rows' count columns, its plus
-/// total ending where its rows' plus counts end, and the untracked head draws
-/// its line count bold.
-#[test]
-fn a_section_head_totals_draw_bold_in_the_row_columns() {
+/// The Changes board's seven rows: two staged, three unstaged, and two
+/// untracked, with `stoat/src/theme.rs` in both tracked sections.
+fn board_model() -> GitStatusModel {
     let file = |rel: &str, kind, added, deleted| FileRow {
         path: PathBuf::from("/repo").join(rel),
         kind,
@@ -939,8 +1061,7 @@ fn a_section_head_totals_draw_bold_in_the_row_columns() {
         also_in: None,
         from_pause: false,
     };
-    let mut panel = GitStatusPanel::default();
-    panel.land(GitStatusModel {
+    GitStatusModel {
         sections: vec![
             Section {
                 kind: SectionKind::Staged,
@@ -971,7 +1092,16 @@ fn a_section_head_totals_draw_bold_in_the_row_columns() {
             },
         ],
         ..model(0)
-    });
+    }
+}
+
+/// A section head draws its totals bold in its rows' count columns, its plus
+/// total ending where its rows' plus counts end, and the untracked head draws
+/// its line count bold.
+#[test]
+fn a_section_head_totals_draw_bold_in_the_row_columns() {
+    let mut panel = GitStatusPanel::default();
+    panel.land(board_model());
     let area = Rect::new(0, 0, 160, 50);
     let mut scene = ApcScene::new();
     render_git_status(
@@ -1141,8 +1271,9 @@ fn a_live_head_places_its_runs_and_drops_what_meets_its_keys() {
     );
 }
 
-/// The header names the modal, the branch, how far it has moved, what it is
-/// measured from, and the file count, and the key line names the modal's keys.
+/// The header reads the modal's label, the branch, how far it has moved
+/// against the branch it is measured from, and the repo total, and the key line
+/// reads the modal's keys.
 #[test]
 fn the_header_and_the_key_line_frame_the_rows() {
     let theme = bare_theme();
@@ -1173,14 +1304,14 @@ fn the_header_and_the_key_line_frame_the_rows() {
         ),
         (
             [
-                "Status",
+                "git",
+                "status",
                 "\u{2387}",
                 "main",
                 "\u{2191}1",
-                "\u{b7}",
                 "vs",
                 "main",
-                "\u{b7}",
+                "total",
                 "2",
                 "files",
             ]
