@@ -28,6 +28,33 @@ pub struct Plan {
     pub steps: Vec<PlanStep>,
 }
 
+impl Plan {
+    /// The fields each row of the plan's result holds, for a relation whose
+    /// rows each hold `source`.
+    ///
+    /// A `select` keeps its own fields, and a `derive` adds its own after the
+    /// row's. Every other step keeps a row's fields as they are. A result that
+    /// keeps no rows still has these as its columns.
+    pub fn fields(&self, source: &[Arc<str>]) -> Vec<Arc<str>> {
+        let mut fields = source.to_vec();
+        for step in &self.steps {
+            match &step.op {
+                Op::Select(selected) => {
+                    fields = selected
+                        .iter()
+                        .map(|field| Arc::clone(&field.name))
+                        .collect();
+                },
+                Op::Derive(derived) => {
+                    fields.extend(derived.iter().map(|field| Arc::clone(&field.name)));
+                },
+                Op::Filter(_) | Op::Sort(_) | Op::Take { .. } | Op::Unsupported(_) => {},
+            }
+        }
+        fields
+    }
+}
+
 /// One step of a plan, with the span of the step it came from, which marks
 /// its chip.
 #[derive(Clone, Debug)]
@@ -1258,5 +1285,34 @@ mod tests {
                     });
             assert_eq!(found, [code], "{text:?}");
         }
+    }
+
+    /// A select's fields replace a row's and a derive's follow them, and every
+    /// other step keeps them.
+    #[test]
+    fn a_plan_gives_its_rows_fields() {
+        let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
+        let fields = |text: &str| -> Vec<String> {
+            let plan = planned(text, &shelf()).expect("the text plans");
+            plan.fields(&source)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                fields(""),
+                fields("filter qty > 1\nsort {-qty}\ntake 2"),
+                fields("derive {c = qty}"),
+                fields("select {b, n = qty}\nderive {m = n}"),
+            ],
+            [
+                vec!["a", "b"],
+                vec!["a", "b"],
+                vec!["a", "b", "c"],
+                vec!["b", "n", "m"],
+            ],
+        );
     }
 }

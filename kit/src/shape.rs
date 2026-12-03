@@ -9,7 +9,7 @@ use crate::{
     source::Row,
     value::{Kind, Value},
 };
-use std::{cmp::Reverse, collections::HashSet, sync::Arc};
+use std::{cmp::Reverse, collections::HashSet, slice, sync::Arc};
 
 /// The longest path a nested record flattens to. A record deeper than this
 /// is one column.
@@ -160,6 +160,20 @@ pub fn columns(rows: &[Row]) -> Vec<Column> {
     columns
 }
 
+/// The columns of a result that holds no rows, whose rows would each be a
+/// record of `fields`, in the fields' order and with no cell counted.
+///
+/// Each column takes the name [`columns`] gives a field of a row, and a field
+/// that repeats an earlier one adds no column, as a repeated field of a row
+/// adds none there.
+pub fn header_columns(fields: &[Arc<str>]) -> Vec<Column> {
+    let mut found = Found::default();
+    for field in fields {
+        found.add(slice::from_ref(field));
+    }
+    found.columns
+}
+
 /// The value of `column` in `row`, or `None` where the row's value has no
 /// such path.
 pub fn cell(row: &Row, column: &Column) -> Option<Value> {
@@ -221,7 +235,7 @@ fn is_plain(segment: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cell, cell_text, columns, Column, KindCounts, KINDS};
+    use super::{cell, cell_text, columns, header_columns, Column, KindCounts, KINDS};
     use crate::{
         doc::{
             csv::{self, CsvOptions},
@@ -490,6 +504,28 @@ mod tests {
         assert_eq!(
             others.map(|value| cell_text(&value)),
             ["Drop(8, 24)", "null", "[0]", "{\u{2026}}"],
+        );
+    }
+
+    /// A header's fields give their columns the names a row's fields give theirs,
+    /// a repeated field adds no column, and no cell is counted.
+    #[test]
+    fn header_columns_spell_names_as_rows_do() {
+        let fields = ["order_id", "odd key", "null", "b.c", "order_id"].map(Arc::from);
+        let column = |name: &str, field: &str| Column {
+            name: name.to_string(),
+            path: vec![Arc::from(field)],
+            kinds: KindCounts::default(),
+        };
+
+        assert_eq!(
+            header_columns(&fields),
+            [
+                column("order_id", "order_id"),
+                column("`odd key`", "odd key"),
+                column("`null`", "null"),
+                column("`b.c`", "b.c"),
+            ],
         );
     }
 }

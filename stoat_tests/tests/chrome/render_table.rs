@@ -272,6 +272,8 @@ fn the_grid_shows_names_then_rows() {
     );
 }
 
+/// A result with no rows says why on its first body row, under the header of a
+/// CSV, which its document still holds.
 #[test]
 fn an_empty_result_says_why_on_its_first_row() {
     let rows_of = |name, text| rows(&shown_as_table(TestHarness::default(), name, text), 3);
@@ -279,7 +281,7 @@ fn an_empty_result_says_why_on_its_first_row() {
     assert_eq!(
         [rows_of("empty.csv", "a,b\n"), rows_of("bad.json", "[{]")],
         [
-            ["", "", "  no rows"],
+            ["", "      a string  b string", "  no rows"],
             [
                 "",
                 "",

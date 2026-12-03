@@ -307,17 +307,15 @@ impl TableState {
                 self.result.diagnostics = diagnostics;
                 self.result.running = false;
             },
+            TableMsg::Header(columns) => {
+                self.clear_once();
+                self.set_columns(columns);
+            },
             TableMsg::Event(Event::Rows(rows)) => {
                 self.clear_once();
                 self.result.rows.extend(rows);
-                self.result.columns = shape::columns(&self.result.rows);
-                let tags: Vec<_> = self
-                    .result
-                    .columns
-                    .iter()
-                    .map(|column| type_tag(self, column))
-                    .collect();
-                self.result.widths = column_widths(&self.result.columns, &self.result.rows, &tags);
+                let columns = shape::columns(&self.result.rows);
+                self.set_columns(columns);
             },
             TableMsg::Event(Event::Done(summary)) => {
                 self.clear_once();
@@ -329,6 +327,19 @@ impl TableState {
                 self.result.running = false;
             },
         }
+    }
+
+    /// Make `columns` the result's columns, each as wide as its name with its
+    /// Type Tag or its widest cell.
+    fn set_columns(&mut self, columns: Vec<Column>) {
+        self.result.columns = columns;
+        let tags: Vec<_> = self
+            .result
+            .columns
+            .iter()
+            .map(|column| type_tag(self, column))
+            .collect();
+        self.result.widths = column_widths(&self.result.columns, &self.result.rows, &tags);
     }
 
     /// Empties what the run before sent, the first time the pending run sends
@@ -393,6 +404,9 @@ enum TableMsg {
     Loaded(Arc<Doc>),
     /// Why the text or the query cannot run.
     Refused(Vec<Diagnostic>),
+    /// The columns of a run that keeps no rows, the document's header through
+    /// the query's steps, sent before the run's end.
+    Header(Vec<Column>),
     Event(Event),
 }
 
@@ -440,7 +454,7 @@ impl Job {
             sink.send(TableMsg::Refused(parse.diagnostics));
             return;
         }
-        let plan = match plan::plan(&parse.node, &OneDoc(doc)) {
+        let plan = match plan::plan(&parse.node, &OneDoc(Arc::clone(&doc))) {
             Ok(plan) => plan,
             Err(diagnostics) => {
                 sink.send(TableMsg::Refused(diagnostics));
@@ -448,7 +462,25 @@ impl Job {
             },
         };
 
+        // A grid draws its columns from its rows, so a run that keeps none
+        // sends the columns its rows would have had.
+        let mut kept = false;
         for event in run::run(&plan) {
+            match &event {
+                Event::Rows(rows) => kept |= !rows.is_empty(),
+                Event::Done(_) if !kept => {
+                    let header: Vec<Arc<str>> = doc
+                        .columns()
+                        .iter()
+                        .map(|column| Arc::clone(&column.name))
+                        .collect();
+                    let columns = shape::header_columns(&plan.fields(&header));
+                    if !sink.send(TableMsg::Header(columns)) {
+                        return;
+                    }
+                },
+                Event::Done(_) | Event::Error(_) => {},
+            }
             if !sink.send(TableMsg::Event(event)) {
                 return;
             }
@@ -826,6 +858,11 @@ mod tests {
                     let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
                     format!("refused {}", codes.join(" "))
                 },
+                TableMsg::Header(columns) => {
+                    let names: Vec<&str> =
+                        columns.iter().map(|column| column.name.as_str()).collect();
+                    format!("header {}", names.join(" "))
+                },
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
                 TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
                 TableMsg::Event(Event::Error(error)) => format!("error {}", error.code.as_str()),
@@ -1122,6 +1159,29 @@ mod tests {
                     facts: String::new(),
                     place: Some("2 / 2 \u{b7} qty".to_string()),
                 },
+            ],
+        );
+    }
+
+    /// A run that keeps no rows sends the columns its rows would have had
+    /// before its end, the header through the query's steps, and a source with
+    /// no header sends none.
+    #[test]
+    fn a_run_that_keeps_no_rows_sends_its_header() {
+        let kept = "filter qty > 100\nselect {qty, n = qty}";
+
+        assert_eq!(
+            [
+                sent(job("order_id,qty\n", SourceFormat::Csv, ""), false),
+                sent(job(SALES, SourceFormat::Csv, "filter qty > 100"), false),
+                sent(job(SALES, SourceFormat::Csv, kept), false),
+                sent(job("[]", SourceFormat::Json, ""), false),
+            ],
+            [
+                vec!["loaded 0", "header order_id qty", "done 0"],
+                vec!["loaded 2", "header order_id qty", "done 0"],
+                vec!["loaded 2", "header qty n", "done 0"],
+                vec!["loaded 0", "header ", "done 0"],
             ],
         );
     }
