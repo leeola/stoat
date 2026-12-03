@@ -1415,6 +1415,17 @@ pub mod scope {
     /// The commit or continue key of the git status panel's operation banner,
     /// and the note of a row whose conflict resolved.
     pub const VCS_STATUS_STAGED: &str = "vcs.status.staged";
+    /// The band behind each section head of the git status panel, in the order
+    /// conflicted, staged, unstaged, untracked.
+    ///
+    /// Only the background reads. A band left unset draws no band, so its head
+    /// stands on the list's own surface.
+    pub const VCS_STATUS_BAND: [&str; 4] = [
+        "vcs.status.band.conflicted",
+        "vcs.status.band.staged",
+        "vcs.status.band.unstaged",
+        "vcs.status.band.untracked",
+    ];
     /// The kind letter of a git status panel row, in the order added,
     /// modified, deleted, renamed, untracked, unmerged.
     pub const VCS_STATUS_KIND: [&str; 6] = [
@@ -2613,6 +2624,24 @@ mod tests {
         assert_eq!(
             [style(&ermine), style(&dark)],
             [Some((Some(rgb(0xe8bd6a)), Some(rgb(0x2e2a1e)))), None],
+        );
+    }
+
+    /// The ermine theme tints the band behind each git status section head,
+    /// and the default theme leaves every band unset.
+    #[test]
+    fn the_ermine_theme_tints_each_status_band() {
+        let bands = |theme: &Theme| {
+            scope::VCS_STATUS_BAND.map(|band| theme.try_get(band).and_then(|style| style.bg))
+        };
+        let [ermine, default] = shipped_themes();
+
+        assert_eq!(
+            (bands(&ermine), bands(&default)),
+            (
+                [0x2a1b1d, 0x18241b, 0x2a1b1d, 0x2a1b1d].map(|hex| Some(rgb(hex))),
+                [None; 4],
+            ),
         );
     }
 

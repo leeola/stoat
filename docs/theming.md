@@ -586,9 +586,11 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   the panel's banner and the note of a resolved row. The staged, unstaged, and
   untracked sections read `diff.staged`, `diff.unstaged`, and
   `diff.untracked`, and a theme that leaves `diff.untracked` unset paints the
-  untracked section in `diff.unstaged`. `vcs.status.kind.added`, `.modified`,
-  `.deleted`, `.renamed`, `.untracked`, and `.unmerged` color the kind letter
-  of each row.
+  untracked section in `diff.unstaged`. `vcs.status.band.conflicted`,
+  `.staged`, `.unstaged`, and `.untracked` tint the band behind each section's
+  head by their background, and a theme that leaves one unset draws that head
+  with no band. `vcs.status.kind.added`, `.modified`, `.deleted`, `.renamed`,
+  `.untracked`, and `.unmerged` color the kind letter of each row.
 - `chat.*` -- the agent chat panel.
 - `syntax.*` -- tree-sitter highlight captures (open-ended, with the fallback
   above).

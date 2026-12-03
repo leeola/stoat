@@ -1,6 +1,6 @@
 use super::{
     divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at, note_text,
-    render_git_status, GitStatusLayout,
+    render_git_status, GitStatusLayout, Painter,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -500,10 +500,10 @@ fn the_banner_rows_come_out_of_the_body_the_scroll_keeps() {
     assert_eq!((top(None), top(Some(banner))), (3, 6));
 }
 
-/// The banner's tag chip and each row's kind letter draw bold, as the
-/// VcsStatus board draws them, and no other run of the panel does.
+/// The banner's tag chip, each section's label, and each row's kind letter
+/// draw bold, as the boards draw them, and no other run of the panel does.
 #[test]
-fn the_tag_chip_and_the_kind_letters_draw_bold() {
+fn the_tag_chip_the_section_label_and_the_kind_letters_draw_bold() {
     let theme = ermine_night();
     let mut panel = GitStatusPanel::default();
     panel.land(GitStatusModel {
@@ -534,7 +534,156 @@ fn the_tag_chip_and_the_kind_letters_draw_bold() {
             _ => None,
         })
         .collect();
-    assert_eq!(bold, ["MERGE", "M", "M"]);
+    assert_eq!(bold, ["MERGE", "\u{271a} STAGED", "M", "M"]);
+}
+
+/// Each section head reads its edge, its glyph and caps label, its file count,
+/// what the section compares, and its key at the right, as the Sections board
+/// draws them.
+#[test]
+fn a_section_head_reads_its_label_count_compare_and_key() {
+    let mut status = model(2);
+    let file = status.sections[0].rows[0].clone();
+    status.sections.extend(
+        [SectionKind::Unstaged, SectionKind::Untracked].map(|kind| Section {
+            kind,
+            rows: vec![file.clone()],
+        }),
+    );
+    let mut panel = GitStatusPanel::default();
+    panel.land(status);
+    let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, 160, 50));
+    let text = |y| {
+        (list.left()..list.right())
+            .map(|x| buf[(x, y)].symbol())
+            .collect::<String>()
+    };
+
+    assert_eq!(
+        [text(list.y), text(list.y + 3), text(list.y + 5)],
+        [
+            "\u{258e} \u{271a} STAGED 2 files vs HEAD       u unstage",
+            "\u{258e} \u{270e} UNSTAGED 1 file vs index       s stage",
+            "\u{258e} ? UNTRACKED 1 file new to git      s add",
+        ],
+    );
+}
+
+/// A section head draws its band under a gap that shows the list's Island,
+/// with its edge in the section's color at the band's left.
+#[test]
+fn a_section_head_bands_its_row_under_a_gap() {
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let area = Rect::new(0, 0, 160, 50);
+    let mut scene = ApcScene::new();
+    render_git_status(
+        &mut panel,
+        &ermine_night(),
+        area,
+        PreviewDials::shipped(),
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+
+    let bars: Vec<_> = decode_stream(scene.buffer())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.y == 5 * 16 + 4 => {
+                Some((bar.x, bar.y, bar.width, bar.height, bar.color))
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bars,
+        [
+            (48, 84, 672, 12, [0x18, 0x24, 0x1b]),
+            (48, 84, 5, 12, [0x8f, 0xd1, 0x8a]),
+        ],
+    );
+}
+
+/// A section of `kind` holding one file.
+fn one_file(kind: SectionKind) -> Section {
+    Section {
+        kind,
+        rows: model(1).sections[0].rows.clone(),
+    }
+}
+
+/// A head too narrow for every part keeps its count and drops its compare
+/// text, the first part that would run into its key. The band tints every
+/// cell of the row in a cell paint.
+#[test]
+fn a_cell_head_drops_the_part_that_would_meet_its_keys() {
+    let (config, _) =
+        stoat_config::parse(r##"theme t { vcs.status.band.unstaged.bg = "#010203"; }"##);
+    let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+    let row = Rect::new(0, 0, 30, 1);
+    let mut buf = Buffer::empty(row);
+    Painter {
+        theme: &theme,
+        buf: &mut buf,
+        scene: &mut ApcScene::new(),
+        live: false,
+        caption: 256,
+        small: 256,
+    }
+    .section_head(row, &one_file(SectionKind::Unstaged));
+
+    assert_eq!(
+        (
+            (0..30).map(|x| buf[(x, 0)].symbol()).collect::<String>(),
+            (0..30).map(|x| buf[(x, 0)].bg).collect::<Vec<_>>(),
+        ),
+        (
+            "\u{258e} \u{270e} UNSTAGED 1 file    s stage".to_string(),
+            vec![Color::Rgb(1, 2, 3); 30],
+        ),
+    );
+}
+
+/// A live head's runs sit two sixteenths under the row's middle, centered in
+/// the band. Its keys stand in from the right edge and from each other by the
+/// head's pad, and a count that would run into them drops out.
+///
+/// At a full-cell scale each char advances 16 sixteenths, so the 36 cell row
+/// ends at 576 and `t theirs` ends at 562. `o ours` ends 14 short of 434,
+/// where `t` starts, and the count would end at 316, within 14 of 324.
+#[test]
+fn a_live_head_places_its_runs_and_drops_what_meets_its_keys() {
+    let theme = bare_theme();
+    let row = Rect::new(0, 0, 36, 1);
+    let mut scene = ApcScene::new();
+    Painter {
+        theme: &theme,
+        buf: &mut Buffer::empty(row),
+        scene: &mut scene,
+        live: true,
+        caption: 256,
+        small: 256,
+    }
+    .section_head(row, &one_file(SectionKind::Conflicted));
+
+    let runs: Vec<(String, i16, i16)> = decode_stream(scene.buffer())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) => Some((run.text, run.col, run.row)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("t", 434, 2),
+            (" theirs", 450, 2),
+            ("o", 324, 2),
+            (" ours", 340, 2),
+            ("! CONFLICTED", 14, 2),
+        ]
+        .map(|(text, col, row)| (text.to_string(), col, row)),
+    );
 }
 
 /// The header names the modal, the branch, how far it has moved, what it is
@@ -738,10 +887,7 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
         (rows, inks),
         (
             [
-                (
-                    "\u{25be} conflicted 2      Enter merge \u{b7} o t file",
-                    none
-                ),
+                ("\u{258e} ! CONFLICTED 2 files    o ours  t theirs", none),
                 ("\u{258e}Ustoat_tests/tests/editing/    3 / 3 open", fill),
                 (
                     "\u{258e}   \u{21b3} action_handlers_split_sel           ",

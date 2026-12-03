@@ -7,12 +7,14 @@
 //! the two sides it compares. Its header names the branch, how far it has
 //! moved, and how many files changed, and a key line ends it. Between them a
 //! banner names a merge or a rebase in progress, and each section lists its
-//! files under a head row.
+//! files under its Section Header, a band that holds its label, its file
+//! count, what it compares, and its keys.
 //!
-//! Under a live scene the bars, the rules, the tag chip, and the small text are
-//! scene components placed in sixteenths of a cell, as the board places them
-//! in pixels. Without a scene each one falls back to cells. A bar becomes a
-//! `▎`, the chip becomes plain text, and the small text draws at full size.
+//! Under a live scene the bars, the bands, the rules, the tag chip, and the
+//! small text are scene components placed in sixteenths of a cell, as the
+//! board places them in pixels. Without a scene each one falls back to cells.
+//! A bar becomes a `▎`, a band becomes its row's background, the chip becomes
+//! plain text, and the small text draws at full size.
 
 use crate::render::{
     self, chrome, commit_picker,
@@ -76,8 +78,22 @@ const BANNER_ROWS: u16 = 3;
 /// The board's 8 px padding and gaps, in sixteenths.
 const PAD: u16 = 8;
 
-/// The 6 px gap between a section head's title and its count, in sixteenths.
-const HEAD_GAP: u16 = 6;
+/// A section head's 8 px padding and gaps, in sixteenths of the 9 px cell.
+const HEAD_PAD: u16 = 14;
+
+/// A section head's 3 px edge, in sixteenths of the 9 px cell.
+const HEAD_EDGE: u16 = 5;
+
+/// The 4 px gap above a section head's band, in sixteenths of the 18 px row.
+const HEAD_TOP: u16 = 4;
+
+/// How far below the row's middle a section head's text sits, half the gap,
+/// so the text centers in the band, in sixteenths.
+const HEAD_TEXT_DOWN: i16 = 2;
+
+/// The cell a section head's label starts in without a scene, after its edge
+/// glyph and a space.
+const HEAD_TEXT_CELL: u16 = 2;
 
 /// The 12 px gap between two of the banner's keys, in sixteenths.
 const KEY_GAP: u16 = 12;
@@ -566,24 +582,113 @@ impl Painter<'_> {
         }
     }
 
-    /// The section's glyph and title in its color, its count, and its keys at
-    /// the right.
+    /// The section's Section Header: its band under a gap, its edge in the
+    /// section's color, its caps label, its file count, what it compares, and
+    /// its keys at the right.
+    ///
+    /// The count and the compare text drop out from the first one that would
+    /// run into the keys. Without a scene the band is the row's background and
+    /// the edge a bar glyph, with no gap.
     fn section_head(&mut self, row: Rect, section: &Section) {
-        let color = self.theme.get(section.kind.scope(self.theme));
-        let muted = self.theme.get(scope::UI_TEXT_MUTED);
-        let title = section.kind.title();
-        write_str(self.buf, row.x, row.y, "\u{25be}", color);
-        write_str(
-            self.buf,
-            row.x + TEXT_CELL,
-            row.y,
-            title,
-            color.add_modifier(Modifier::BOLD),
-        );
+        let kind = section.kind;
+        let color = self.theme.get(kind.scope(self.theme));
+        let band = self.theme.get(kind.band()).bg;
+        let label = color.add_modifier(Modifier::BOLD);
+        let count = files_label(section.rows.len());
+        let parts = [
+            (count.as_str(), self.theme.get(scope::UI_TEXT_DIM)),
+            (kind.compares(), self.theme.get(scope::UI_TEXT_DISABLED)),
+        ];
+        let key = self.theme.get(scope::UI_KEY_LABEL);
+        let word = self.theme.get(scope::UI_TEXT_MUTED);
 
-        let after_title = (TEXT_CELL + char_count(title)) * 16 + HEAD_GAP;
-        self.caption(row, after_title, &section.rows.len().to_string(), muted);
-        self.caption_right(row, section.kind.keys(), muted);
+        if !self.live {
+            if let Some(bg) = band {
+                for x in row.left()..row.right() {
+                    self.buf[(x, row.y)].set_bg(bg);
+                }
+            }
+            write_str(self.buf, row.x, row.y, BAR_GLYPH, color);
+
+            let mut right = row.right();
+            let mut keys_start = right;
+            for &(name, does) in kind.keys().iter().rev() {
+                let start = right.saturating_sub(char_count(name) + 1 + char_count(does));
+                write_str(self.buf, start, row.y, name, key);
+                write_str(self.buf, start + char_count(name) + 1, row.y, does, word);
+                keys_start = start;
+                right = start.saturating_sub(2);
+            }
+
+            let mut end = row.x + HEAD_TEXT_CELL;
+            write_str(self.buf, end, row.y, kind.label(), label);
+            end += char_count(kind.label());
+            for (text, style) in parts.into_iter().filter(|(text, _)| !text.is_empty()) {
+                let start = end + 1;
+                if start + char_count(text) + 1 > keys_start {
+                    break;
+                }
+                write_str(self.buf, start, row.y, text, style);
+                end = start + char_count(text);
+            }
+            return;
+        }
+
+        let head_bar = |width, color| Bar {
+            x: 0,
+            y: HEAD_TOP as i16,
+            width,
+            height: 16 - HEAD_TOP,
+            color,
+            radius: 0,
+            corners: 0,
+        };
+        if let Some(fill) = style_rgb(band) {
+            head_bar(row.width * 16, fill).render(row, self.buf, self.scene);
+        }
+        head_bar(HEAD_EDGE, rgb(color)).render(row, self.buf, self.scene);
+
+        let scale = self.caption;
+        let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+        let mut right = (row.width * 16).saturating_sub(HEAD_PAD);
+        let mut keys_start = right;
+        for &(name, does) in kind.keys().iter().rev() {
+            let does = format!(" {does}");
+            let start = right.saturating_sub(advance(name) + advance(&does));
+            let after_name = self.head_run(row, start, name, key);
+            self.head_run(row, after_name, &does, word);
+            keys_start = start;
+            right = start.saturating_sub(HEAD_PAD);
+        }
+
+        let mut end = self.head_run(row, HEAD_PAD, kind.label(), label);
+        for (text, style) in parts.into_iter().filter(|(text, _)| !text.is_empty()) {
+            let start = end + HEAD_PAD;
+            if start + advance(text) + HEAD_PAD > keys_start {
+                break;
+            }
+            end = self.head_run(row, start, text, style);
+        }
+    }
+
+    /// Write `text` at the Caption scale on a section head, `col` sixteenths
+    /// into `row` and centered in the band under the head's gap, and return
+    /// where it ends.
+    fn head_run(&mut self, row: Rect, col: u16, text: &str, style: Style) -> u16 {
+        TextRun {
+            col: i16::try_from(col).unwrap_or(i16::MAX),
+            row: HEAD_TEXT_DOWN,
+            scale: self.caption,
+            color: rgb(style),
+            bg: None,
+            text,
+            bold: style.add_modifier.contains(Modifier::BOLD),
+            italic: false,
+            follow: 0,
+            anchor: None,
+        }
+        .render(row, self.buf, self.scene);
+        col + text_run::advance_sixteenths(text.chars().count(), self.caption)
     }
 
     /// A file's bar in its section's color down every row of `rect`, its kind
@@ -829,10 +934,7 @@ fn header_meta(model: &GitStatusModel, theme: &Theme) -> Vec<(String, Style)> {
         .iter()
         .map(|section| section.rows.len())
         .sum();
-    let count = match files {
-        1 => "1 file".to_owned(),
-        files => format!("{files} files"),
-    };
+    let count = files_label(files);
 
     let mut meta = Vec::new();
     for part in [
@@ -849,6 +951,14 @@ fn header_meta(model: &GitStatusModel, theme: &Theme) -> Vec<(String, Style)> {
         meta.push((part, muted));
     }
     meta
+}
+
+/// A count of `files`, as the header and each section head say it.
+fn files_label(files: usize) -> String {
+    match files {
+        1 => "1 file".to_owned(),
+        files => format!("{files} files"),
+    }
 }
 
 /// The header's account of `divergence`, such as `↑7 ↓2` or `= origin/main`.

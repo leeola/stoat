@@ -480,23 +480,48 @@ impl Section {
 }
 
 impl SectionKind {
-    /// The title at the head of the section.
-    pub fn title(self) -> &'static str {
+    /// The glyph and caps label that lead the section's head.
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Conflicted => "conflicted",
-            Self::Staged => "staged",
-            Self::Unstaged => "unstaged",
-            Self::Untracked => "untracked",
+            Self::Conflicted => "! CONFLICTED",
+            Self::Staged => "\u{271a} STAGED",
+            Self::Unstaged => "\u{270e} UNSTAGED",
+            Self::Untracked => "? UNTRACKED",
         }
     }
 
-    /// The keys the section's head names for its rows.
-    pub fn keys(self) -> &'static str {
+    /// What the section's changes compare against, as its head says after the
+    /// file count, or empty for the conflicted section, whose files compare
+    /// two sides of a merge rather than one base.
+    pub fn compares(self) -> &'static str {
         match self {
-            Self::Conflicted => "Enter merge \u{b7} o t file",
-            Self::Staged => "u unstage",
-            Self::Unstaged => "s stage \u{b7} Enter diff",
-            Self::Untracked => "s add",
+            Self::Conflicted => "",
+            Self::Staged => "vs HEAD",
+            Self::Unstaged => "vs index",
+            Self::Untracked => "new to git",
+        }
+    }
+
+    /// The keys the section's head offers for its rows, each a key and the word
+    /// for what it does.
+    pub fn keys(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Conflicted => &[("o", "ours"), ("t", "theirs")],
+            Self::Staged => &[("u", "unstage")],
+            Self::Unstaged => &[("s", "stage")],
+            Self::Untracked => &[("s", "add")],
+        }
+    }
+
+    /// The scope of the band behind the section's head, which only its
+    /// background reads.
+    pub fn band(self) -> &'static str {
+        let [conflicted, staged, unstaged, untracked] = scope::VCS_STATUS_BAND;
+        match self {
+            Self::Conflicted => conflicted,
+            Self::Staged => staged,
+            Self::Unstaged => unstaged,
+            Self::Untracked => untracked,
         }
     }
 
