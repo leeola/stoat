@@ -836,6 +836,21 @@ impl DiffChangesState {
         excerpts
     }
 
+    /// Ready the stack to wait while no pane shows it, and answer the view it
+    /// covered.
+    ///
+    /// A parked stack covers no view and keeps no landing, held row, or pad
+    /// rows, since the changes view that takes it next brings its own. Its
+    /// excerpts keep their editors, folds, and cursors.
+    pub fn park(&mut self) -> Option<View> {
+        self.covered_diff = false;
+        self.pending_landing = None;
+        self.held_screen_row = None;
+        self.lead_rows = 0;
+        self.tail_rows = 0;
+        self.covered.take()
+    }
+
     /// The excerpt whose editor has focus, or `None` on an empty stack.
     pub fn focused_excerpt(&self) -> Option<&Excerpt> {
         self.excerpts.get(self.focused)
@@ -3736,17 +3751,18 @@ fn map_version(buffers: &BufferRegistry, id: BufferId) -> Option<usize> {
     buffer.diff_map.as_ref().map(DiffMap::version)
 }
 
-/// Take down the changes view that pane `pane_id` of `ws` shows, before a
-/// buffer opens in the pane, and put back the view it covered.
+/// Take down the changes view that pane `pane_id` of `ws` shows, park its
+/// stack, and put back the view it covered, before a buffer opens in the pane.
 ///
 /// The buffer then opens as a file over the covered view, which comes back in
 /// normal mode. A covered view that is gone leaves a scratch editor for the
 /// buffer's editor to replace, so the pane never closes under the open.
 ///
-/// The excerpt editors go at once, and each buffer only the stack opened waits
-/// for [`pump_diff_changes_stack`] to close it. A jump to an
-/// excerpt's own file therefore finds that buffer still open, and the pump
-/// keeps the buffer once the jump's editor holds it.
+/// The parked stack keeps its excerpts with their editors, folds, and
+/// cursors, and each buffer only the stack opened stays open, so the next
+/// changes view takes the stack as it stood. One stack parks at a time. A
+/// stack parked before gives way, its editors gone at once and each buffer
+/// only it opened waiting for [`pump_diff_changes_stack`] to close it.
 pub(crate) fn close_diff_changes_for_open(
     ws: &mut Workspace,
     executor: &Executor,
@@ -3755,9 +3771,11 @@ pub(crate) fn close_diff_changes_for_open(
     let Some(mut state) = take_down(ws, pane_id) else {
         return;
     };
-    dispose_excerpts(ws, state.drain_excerpts());
-    let view = state
-        .covered
+    let covered = state.park();
+    if let Some(mut displaced) = ws.parked_diff_changes.replace(state) {
+        dispose_excerpts(ws, displaced.drain_excerpts());
+    }
+    let view = covered
         .filter(|view| view_lifecycle::view_is_live(ws, Some(view)))
         .unwrap_or_else(|| view_lifecycle::scratch_editor_view(ws, executor.clone()));
     if let View::Editor(editor_id) = view
@@ -3767,7 +3785,7 @@ pub(crate) fn close_diff_changes_for_open(
         editor.pinned = false;
     }
     ws.panes.pane_mut(pane_id).view = view;
-    tracing::info!(target: "stoat::review", "changes view closed for a file open");
+    tracing::info!(target: "stoat::review", "changes view parked for a file open");
 }
 
 /// Move the focus of the focused changes view to the excerpt that shows
@@ -3838,14 +3856,15 @@ pub fn fold_row_placeholder(lines: u32) -> FoldPlaceholder {
 mod tests {
     use super::{
         conflict_starts, fold_edge, fold_excerpt, gap_fold, gaps, kept_runs, landing_row,
-        reveal_rows, scope_parts, DiffChangesState, ExcerptStats, ExpandDir, FoldEdge, ScopeParse,
-        ScopePart, ScopeRole,
+        reveal_rows, scope_parts, DiffChangesState, ExcerptStats, ExpandDir, FoldEdge, Landing,
+        ScopeParse, ScopePart, ScopeRole,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
         diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
         display_map::{FoldEnd, FoldScope, InlayPoint, ScopeMark},
         editor_state::EditorState,
+        pane::View,
         test_fixture::diff_changes::{map_of, numbered, scope_text},
         theme::FULL_CELL_SCALE,
     };
@@ -4402,6 +4421,42 @@ fn hint_width() -> u32 {
                 count("<<<<<<< a\n<<<<<<<"),
             ],
             [1, 1, 0, 0, 0, 2],
+        );
+    }
+
+    /// A parked stack answers the view it covered and keeps no landing, held
+    /// row, pad rows, or diff to return to.
+    #[test]
+    fn a_parked_stack_keeps_no_landing_hold_or_pad_rows() {
+        let shell = View::Label("shell".into());
+        let mut state = DiffChangesState {
+            covered: Some(shell.clone()),
+            covered_diff: true,
+            pending_landing: Some(Landing {
+                buffer_id: BufferId::new(1),
+                rel_path: "a.txt".to_string(),
+                row: 3,
+                column: 0,
+                screen_row: Some(2),
+            }),
+            held_screen_row: Some(4),
+            lead_rows: 2,
+            tail_rows: 3,
+            ..Default::default()
+        };
+        let covered = state.park();
+
+        assert_eq!(
+            (
+                covered,
+                state.covered,
+                state.covered_diff,
+                state.pending_landing,
+                state.held_screen_row,
+                state.lead_rows,
+                state.tail_rows,
+            ),
+            (Some(shell), None, false, None, None, 0, 0),
         );
     }
 }

@@ -844,8 +844,10 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// The displaced buffer becomes the pane's last accessed one, which is what
 /// [`goto_last_accessed`] switches back to.
 ///
-/// A changes view in the pane comes down first, and the buffer opens over the
-/// view the changes view covered, so that view is the one displaced.
+/// A changes view in the pane comes down first and its stack parks, so the
+/// next changes view takes the stack with its folds and cursors as they stood.
+/// The buffer opens over the view the changes view covered, so that view is
+/// the one displaced.
 ///
 /// A displaced Run pane ends as a pane close ends it, its running processes
 /// killed and its Cmds gone, unless another pane or a dock shows the same

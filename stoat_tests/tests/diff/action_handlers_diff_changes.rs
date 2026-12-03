@@ -627,6 +627,109 @@ fn a_jump_back_to_a_file_outside_the_stack_closes_the_view() {
     );
 }
 
+/// A file opened over a changes view parks the view's stack, so a buffer only
+/// the stack opened stays open while the stack waits.
+#[test]
+fn a_file_opened_over_the_changes_view_parks_its_stack() {
+    let mut h = two_files();
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.open_file(Path::new("/notes.txt"));
+    h.settle();
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (
+            ws.parked_diff_changes.is_some(),
+            ws.diff_changes_views.len(),
+            ws.buffers.id_for_path(Path::new("/repo/b.txt")).is_some(),
+            h.stoat.current_view(),
+        ),
+        (true, 0, true, Some("file")),
+    );
+}
+
+/// A file folded to its header and a fold opened in another file are as they
+/// were when the changes view comes back after a file opened over it.
+#[test]
+fn a_parked_stack_keeps_its_folds_through_a_file_open() {
+    let mut h = folded_long_files();
+    put_cursor(&mut h, 40);
+    act(&mut h, &stoat_action::DiffChangesExpandDown);
+    put_cursor(&mut h, 54);
+    act(&mut h, &stoat_action::DiffChangesExpandAll);
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let id = ws.focused_diff_changes_id().expect("a changes view");
+        let Workspace {
+            diff_changes_views,
+            editors,
+            ..
+        } = ws;
+        diff_changes::toggle_file(&mut diff_changes_views[id], editors, 1);
+    }
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.open_file(Path::new("/notes.txt"));
+    h.settle();
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+    h.settle();
+    let collapsed: Vec<bool> = h
+        .stoat
+        .active_workspace()
+        .focused_diff_changes()
+        .expect("the changes view")
+        .excerpts
+        .iter()
+        .map(|excerpt| excerpt.collapsed)
+        .collect();
+
+    assert_eq!(
+        (collapsed, shown_rows(&mut h)),
+        (vec![false, true], rows_of(&[0..=0, 37..=60])),
+    );
+}
+
+/// A file opened over a second changes view parks that view's stack in place
+/// of the one parked before, whose excerpt editors go with it.
+#[test]
+fn a_second_park_releases_the_stack_parked_before() {
+    let mut h = two_files();
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.fake_fs().insert_file("/more.txt", "more\n");
+    let editors_of = |state: &DiffChangesState| -> Vec<EditorId> {
+        state
+            .excerpts
+            .iter()
+            .map(|excerpt| excerpt.editor_id)
+            .collect()
+    };
+    let first = h.cover_with_diff_changes(false);
+    h.settle();
+    let displaced = editors_of(&h.stoat.active_workspace().diff_changes_views[first]);
+    h.open_file(Path::new("/notes.txt"));
+    h.settle();
+    let second = h.cover_with_diff_changes(false);
+    h.settle();
+    let parked = editors_of(&h.stoat.active_workspace().diff_changes_views[second]);
+    h.open_file(Path::new("/more.txt"));
+    let ws = h.stoat.active_workspace();
+    let live = |ids: &[EditorId]| {
+        ids.iter()
+            .filter(|&&id| ws.editors.contains_key(id))
+            .count()
+    };
+
+    assert_eq!(
+        (
+            ws.parked_diff_changes.as_ref().map(editors_of),
+            ws.diff_changes_views.len(),
+            (displaced.len(), live(&displaced)),
+        ),
+        (Some(parked), 0, (2, 0)),
+    );
+}
+
 /// Down at an excerpt's last row and Up at its first row cross into the
 /// neighboring file, as `j` and `k` do in normal mode. The entered file
 /// takes insert mode, and the file the cursor left returns to normal mode.

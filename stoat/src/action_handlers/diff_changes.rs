@@ -182,12 +182,7 @@ fn park_diff_changes(stoat: &mut Stoat) {
     let Some(mut state) = take_down(ws, focus) else {
         return;
     };
-    let covered = state.covered.take();
-    state.covered_diff = false;
-    state.pending_landing = None;
-    state.held_screen_row = None;
-    state.lead_rows = 0;
-    state.tail_rows = 0;
+    let covered = state.park();
     if let Some(mut displaced) = ws.parked_diff_changes.replace(state) {
         diff_changes::release_excerpts(stoat, displaced.drain_excerpts());
     }
