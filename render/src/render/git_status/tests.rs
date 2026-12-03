@@ -110,8 +110,8 @@ fn a_long_list_stops_at_half_the_window() {
 }
 
 /// A listed file opens the largest box, the window less two cells on each
-/// side. The list keeps its 49 columns, and the patch takes the rest past a
-/// one column gap, down to the 24 columns an 80 column window leaves it.
+/// side. The list keeps its 42 columns, and the patch takes the rest past a
+/// one column gap, down to the 31 columns an 80 column window leaves it.
 #[test]
 fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
     let parts = |width: u16| {
@@ -132,17 +132,17 @@ fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
             (
                 Rect::new(2, 2, 156, 46),
                 Rect::new(3, 3, 154, 44),
-                Rect::new(3, 5, 49, 41),
-                Some(Rect::new(53, 5, 104, 1)),
-                Some(Rect::new(53, 6, 104, 40)),
+                Rect::new(3, 5, 42, 41),
+                Some(Rect::new(46, 5, 111, 1)),
+                Some(Rect::new(46, 6, 111, 40)),
                 Rect::new(3, 46, 154, 2),
             ),
             (
                 Rect::new(2, 2, 76, 46),
                 Rect::new(3, 3, 74, 44),
-                Rect::new(3, 5, 49, 41),
-                Some(Rect::new(53, 5, 24, 1)),
-                Some(Rect::new(53, 6, 24, 40)),
+                Rect::new(3, 5, 42, 41),
+                Some(Rect::new(46, 5, 31, 1)),
+                Some(Rect::new(46, 6, 31, 40)),
                 Rect::new(3, 46, 74, 2),
             ),
         ],
@@ -191,8 +191,8 @@ fn the_caption_shows_the_file_and_its_two_sides() {
     assert_eq!(
         [
             caption_rows(model(1), Rect::new(0, 0, 160, 50)),
-            caption_rows(deep, Rect::new(0, 0, 80, 50)),
-            caption_rows(unstaged, Rect::new(0, 0, 80, 50)),
+            caption_rows(deep, Rect::new(0, 0, 73, 50)),
+            caption_rows(unstaged, Rect::new(0, 0, 73, 50)),
         ],
         [
             vec![vec!["0.rs", "HEAD", "\u{2192}", "index"]],
@@ -217,7 +217,7 @@ fn a_wrapped_caption_takes_its_rows_from_the_patch() {
     model.sections[0].rows[0].path = PathBuf::from(LONG_PATH);
     let mut panel = GitStatusPanel::default();
     panel.land(model);
-    let area = Rect::new(0, 0, 80, 50);
+    let area = Rect::new(0, 0, 73, 50);
     let one_row = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
     let (caption, preview) = one_row
         .caption
@@ -292,14 +292,24 @@ fn a_caption_leaves_the_patch_at_least_one_row() {
     );
 }
 
-/// A window under 80 columns cannot give the patch 24 columns beside the
-/// list, so a listed file keeps the compact box, which holds no patch.
+/// A window under 73 columns cannot give the patch 24 columns beside the
+/// list, so a listed file keeps the compact box, which holds no patch. A 73
+/// column window gives the patch its 24 columns.
 #[test]
-fn a_window_under_eighty_columns_keeps_the_compact_box() {
-    let layout = git_status_layout(Rect::new(0, 0, 79, 50), Some(&model(2))).expect("the box fits");
+fn a_window_under_seventy_three_columns_keeps_the_compact_box() {
+    let layout = |width| {
+        git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2))).expect("the box fits")
+    };
+    let narrow = layout(72);
     assert_eq!(
-        (layout.modal, layout.list, layout.preview),
-        (Rect::new(2, 14, 75, 8), Rect::new(3, 17, 73, 3), None),
+        (
+            (narrow.modal, narrow.list, narrow.preview),
+            layout(73).preview.map(|preview| preview.width),
+        ),
+        (
+            (Rect::new(2, 14, 68, 8), Rect::new(3, 17, 66, 3), None),
+            Some(24),
+        ),
     );
 }
 
@@ -331,11 +341,11 @@ fn the_patch_pane_reads_its_build_then_its_diff() {
     );
 }
 
-/// Both placeholders show in the 24 column pane of an 80 column window,
+/// Both placeholders show in the 24 column pane of a 73 column window,
 /// which starts past its own width.
 #[test]
 fn both_placeholders_show_in_the_narrowest_pane() {
-    let area = Rect::new(0, 0, 80, 50);
+    let area = Rect::new(0, 0, 73, 50);
     let mut panel = GitStatusPanel::default();
     panel.land(model(2));
     let loading = first_patch_row(&mut panel, area);
@@ -648,7 +658,7 @@ fn islands_over(area: Rect) -> (GitStatusLayout, Vec<(Rect, [Edge; 4])>) {
     (layout, test_fixture::plate_islands(&theme, &scene))
 }
 
-/// The 60 char path that is too long for the room its note leaves in the 49
+/// The 60 char path that is too long for the room its note leaves in the 42
 /// column list.
 const LONG_PATH: &str = "/repo/stoat_tests/tests/editing/action_handlers_split_selection.rs";
 
@@ -699,8 +709,8 @@ fn paint(panel: &mut GitStatusPanel, theme: &Theme, area: Rect) -> (Buffer, Rect
 /// fill run down every line, the directory takes the muted color and the rest
 /// the text color, and the next file's row starts under the last line.
 ///
-/// The 49 column list leaves the path 36 chars beside `3 / 3 open`, so it
-/// breaks at chars 26 and 58.
+/// The 42 column list leaves the path 29 chars beside `3 / 3 open`, so it
+/// breaks at chars 26 and 51.
 #[test]
 fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
     let (config, _) = stoat_config::parse(
@@ -729,25 +739,19 @@ fn a_path_too_long_for_its_row_wraps_under_the_wrap_mark() {
         (
             [
                 (
-                    "\u{25be} conflicted 2             Enter merge \u{b7} o t file",
+                    "\u{25be} conflicted 2      Enter merge \u{b7} o t file",
                     none
                 ),
+                ("\u{258e}Ustoat_tests/tests/editing/    3 / 3 open", fill),
                 (
-                    "\u{258e}Ustoat_tests/tests/editing/           3 / 3 open",
+                    "\u{258e}   \u{21b3} action_handlers_split_sel           ",
                     fill
                 ),
                 (
-                    "\u{258e}   \u{21b3} action_handlers_split_selection.           ",
+                    "\u{258e}   \u{21b3} ection.rs                           ",
                     fill
                 ),
-                (
-                    "\u{258e}   \u{21b3} rs                                         ",
-                    fill
-                ),
-                (
-                    "\u{258e}Ub.rs                                 1 / 3 open",
-                    none
-                ),
+                ("\u{258e}Ub.rs                          1 / 3 open", none),
             ]
             .map(|(text, bg)| (text.to_string(), bg))
             .to_vec(),

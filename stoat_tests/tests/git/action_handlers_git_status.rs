@@ -808,7 +808,7 @@ fn a_wrapped_caption_moves_the_patch_under_it() {
             surfaces.and_then(|surfaces| surfaces.preview),
             preview.y - one_row.y,
         ),
-        (Some(preview), Some(preview), 3),
+        (Some(preview), Some(preview), 1),
     );
 }
 

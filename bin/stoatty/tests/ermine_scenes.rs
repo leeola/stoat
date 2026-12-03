@@ -4550,7 +4550,7 @@ fn the_changes_view_s_tab_bar_names_the_merge() {
 /// its sections with the conflicted file.
 ///
 /// A listed file opens the largest box, 156 columns by 46 rows from column 2
-/// and row 2, so its list's cells span columns 3 to 51. Row 3 is the header.
+/// and row 2, so its list's cells span columns 3 to 44. Row 3 is the header.
 /// Rows 5 to 7 are the banner, whose bar is the first pixel column of column 3
 /// and whose rule is row 7's last pixel row. Row 8 heads the conflicted
 /// section on the list's Island, and row 9 holds its file, whose bar sits 4/16
@@ -4575,11 +4575,11 @@ fn the_git_status_modal_names_the_merge_in_its_banner() {
     expect_region(
         &shot,
         &mut home,
-        cell_rect(34, 5, 15, 3),
+        cell_rect(34, 5, 10, 3),
         TINT_MERGE,
         "banner_rows",
     );
-    let (x, y, width, _) = cell_rect(34, 7, 15, 1);
+    let (x, y, width, _) = cell_rect(34, 7, 10, 1);
     expect_region(
         &shot,
         &mut home,
@@ -4606,8 +4606,8 @@ fn the_git_status_modal_names_the_merge_in_its_banner() {
 ///
 /// The largest box has its header on row 3. With no banner, row 5 heads the
 /// staged section over its file on row 6, and row 7 heads the unstaged
-/// section over its file on row 8. The list ends before column 52, the
-/// separator column, and the patch starts at column 53. Row 40 is blank in
+/// section over its file on row 8. The list ends before column 45, the
+/// separator column, and the patch starts at column 46. Row 40 is blank in
 /// both, and on its middle pixel row the two Islands stand 8 px apart.
 #[test]
 fn the_git_status_modal_bars_each_file_in_its_section_color() {
@@ -4623,7 +4623,7 @@ fn the_git_status_modal_bars_each_file_in_its_section_color() {
         let (x, y, _, height) = cell_rect(3, row, 1, 1);
         expect_region(&shot, &mut home, (x + 2, y, 2, height), want, what);
     }
-    expect_islands_apart(&shot, &mut home, 52, 40, "status_islands");
+    expect_islands_apart(&shot, &mut home, 45, 40, "status_islands");
 }
 
 /// The Blame Column draws its surface 158 px wide from the pane's left edge

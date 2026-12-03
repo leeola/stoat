@@ -55,9 +55,9 @@ const LABEL: &str = "Status";
 
 /// The list's columns in the largest box.
 ///
-/// The VcsStatus board draws its rows in a 51 cell box, which leaves 49 inside
-/// the border. The list keeps them when the patch takes the rest of the box.
-const LIST_COLUMNS: u16 = 49;
+/// The Sections board draws the list 380 px wide, which is 42 cells of 9 px.
+/// The list keeps them when the patch takes the rest of the box.
+const LIST_COLUMNS: u16 = 42;
 
 /// The key line's hints, each a bound key and the word for what it does.
 const GIT_STATUS_HINTS: [(&str, &str); 6] = [
@@ -154,7 +154,7 @@ impl GitStatusLayout {
 /// small to host its box.
 ///
 /// A model that lists a file takes the largest box, the window less its margin,
-/// as code search and the commit picker take it. The list keeps the 49 columns
+/// as code search and the commit picker take it. The list keeps the 42 columns
 /// its rows were drawn for, and the patch takes the columns right of it past a
 /// one column gap, under a caption row. A window too narrow to give the patch
 /// [`picker::MIN_PANE_COLUMNS`] keeps the compact box.
@@ -390,7 +390,7 @@ pub fn git_status_row_at(
 /// patch right of it under its caption, or `None` when `area` cannot give the
 /// patch [`picker::MIN_PANE_COLUMNS`] and a row under the caption.
 ///
-/// A window under 80 columns cannot hold both.
+/// A window under 73 columns cannot hold both.
 fn large_layout(area: Rect) -> Option<GitStatusLayout> {
     let frame = file_finder::file_finder_layout(area, (u16::MAX, u16::MAX), 0, DEFAULT_LIST_SHARE)?;
     let footer = frame.footer?;
