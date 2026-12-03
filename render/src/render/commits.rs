@@ -2,7 +2,7 @@ use crate::render::{
     commit_picker::{graph_width, paint_commit_graph, tip_colors, GraphPaint},
     paint::{blend, render_empty_num, render_side_num, render_side_text, style_rgb},
     pane::ScreenSubject,
-    picker::line_strong,
+    picker::{line_strong, PathStyles},
     review::{paint_base_row, resolve_blend_bg, DiffColumns, DiffDials, DiffLayout},
     text::{clip_to_width, truncate_to_cols, wrap_text, write_cell, write_str, write_str_clipped},
     FrameCtx, TypeScale,
@@ -782,9 +782,10 @@ fn render_commit_detail_pane(
         return;
     }
     let changes = state.summaries.get(&sha);
-    let files_rows = changes
-        .map_or(1, |changes| 1 + changes.len())
-        .min(usize::from(end_y - files_y)) as u16;
+    let table = Rect::new(area.x, files_y, area.width, end_y - files_y);
+    let files_rows = changes.map_or(1, |changes| {
+        files_table_rows(changes, workspace_root, table, scene.live())
+    });
     let label_y = files_y + files_rows + 1;
     let preview_area = Rect::new(
         area.x,
@@ -1001,11 +1002,14 @@ fn body_rows(body: &str, width: usize) -> Vec<String> {
 /// The header row reads `files` and `vs parent`, with the commit's added and
 /// deleted counts at the right. A row per file follows while rows remain.
 ///
-/// A file row reads its kind letter in the diff
-/// color of its change, its directory in `ui.text.muted` and its name, then its
-/// counts, in columns as wide as the widest count. Inside stoatty a stat bar
-/// closes the row. The row of `current`, the file the preview stands on, fills
-/// `ui.list.current` from edge to edge.
+/// A file row reads its kind letter in the diff color of its change, its
+/// directory in `ui.text.muted` and its name, then its counts, in columns as
+/// wide as the widest count. Inside stoatty a stat bar closes the row.
+///
+/// A path too long for its column breaks after a `/` onto later lines under
+/// the Wrap Mark, and the letter, the counts, and the stat bar stay on its
+/// first line. The row of `current`, the file the preview stands on, fills
+/// `ui.list.current` from edge to edge down every line.
 fn render_commit_files(
     changes: &[CommitFileChange],
     current: Option<&str>,
@@ -1019,8 +1023,8 @@ fn render_commit_files(
     if area.height == 0 || area.width <= 2 * TEXT_INSET {
         return;
     }
-    let x0 = area.x + TEXT_INSET;
-    let end_x = area.x + area.width - TEXT_INSET;
+    let columns = file_columns(changes, area, scene.live());
+    let (x0, end_x) = (columns.x0, columns.end_x);
     let muted = theme.get(s::UI_TEXT_MUTED);
     let added = theme.get(s::DIFF_ADDED);
     let deleted = theme.get(s::DIFF_DELETED);
@@ -1040,26 +1044,6 @@ fn render_commit_files(
         write_str(buf, del_x, area.y, &total_del, deleted);
     }
 
-    let count_cols = |count: fn(&CommitFileChange) -> u32| {
-        changes
-            .iter()
-            .map(|change| {
-                count(change)
-                    .checked_ilog10()
-                    .map_or(1, |log| log as u16 + 1)
-                    + 1
-            })
-            .max()
-            .unwrap_or(2)
-    };
-    let (add_cols, del_cols) = (count_cols(|c| c.additions), count_cols(|c| c.deletions));
-    let bar_cols = match scene.live() {
-        true => STAT_BAR_CELLS + 1,
-        false => 0,
-    };
-    let del_end = end_x.saturating_sub(bar_cols);
-    let add_end = del_end.saturating_sub(del_cols + 1);
-    let path_end = add_end.saturating_sub(add_cols + 1);
     let largest = changes
         .iter()
         .map(|change| change.additions + change.deletions)
@@ -1067,32 +1051,62 @@ fn render_commit_files(
         .unwrap_or(0);
     let current_style = theme.get(s::UI_LIST_CURRENT);
     let text = theme.get(s::UI_TEXT);
+    let mark = Style {
+        fg: crate::render::editor::wrap_mark_style(theme).fg,
+        ..Style::default()
+    };
 
-    for (index, change) in changes
-        .iter()
-        .take(usize::from(area.height - 1))
-        .enumerate()
-    {
-        let y = area.y + 1 + index as u16;
+    let room = columns.path_room();
+    let (mut label, mut starts) = (String::new(), Vec::new());
+    let mut y = area.y + 1;
+    for change in changes {
+        if y >= area.bottom() {
+            break;
+        }
+        let split = file_path_lines(change, workspace_root, room, &mut label, &mut starts);
+        let lines = u16::try_from(starts.len()).unwrap_or(u16::MAX);
         if current.is_some_and(|path| Path::new(path) == change.rel_path) {
-            for col in area.x..area.x + area.width {
-                buf[(col, y)].set_style(current_style);
+            for row in y..y.saturating_add(lines).min(area.bottom()) {
+                for col in area.x..area.x + area.width {
+                    buf[(col, row)].set_style(current_style);
+                }
             }
         }
 
         let (kind, kind_scope) = kind_mark(change.kind);
         write_cell(buf, x0, y, kind, theme.get(kind_scope));
-        let path = stoat_state::paths::display_relative(&change.rel_path, workspace_root);
-        paint_file_path(buf, x0 + 2, path_end, y, &path, muted, text);
+        let styles = PathStyles {
+            head: muted,
+            tail: text,
+            mark,
+        };
+        let at = (x0 + 2, y);
+        crate::render::picker::write_path_lines(
+            buf,
+            at,
+            area.bottom(),
+            &label,
+            split,
+            &starts,
+            styles,
+        );
 
         let additions = format!("+{}", change.additions);
-        write_right(buf, add_end, y, add_cols, &additions, added);
+        write_right(buf, columns.add_end, y, columns.add_cols, &additions, added);
         let deletions = format!("\u{2212}{}", change.deletions);
-        write_right(buf, del_end, y, del_cols, &deletions, deleted);
-        if bar_cols > 0 {
+        write_right(
+            buf,
+            columns.del_end,
+            y,
+            columns.del_cols,
+            &deletions,
+            deleted,
+        );
+        if columns.bar_cols > 0 {
             let cells = Rect::new(end_x - STAT_BAR_CELLS, y, STAT_BAR_CELLS, 1);
             stat_bar(cells, change, largest, theme, buf, &mut *scene);
         }
+        y = y.saturating_add(lines);
     }
 }
 
@@ -1109,49 +1123,126 @@ fn kind_mark(kind: CommitFileChangeKind) -> (char, &'static str) {
     }
 }
 
-/// Paint `path` in row `y` from column `x` up to `end`, its directory in
-/// `dir_style` and its file name in `name_style`.
+/// Where the columns of a files table fall, as [`file_columns`] lays them out.
 ///
-/// A path wider than the room gives up the front of its directory to an
-/// ellipsis, so the file name stays whole. A name wider than the room alone is
-/// cut at its end.
-fn paint_file_path(
-    buf: &mut Buffer,
-    x: u16,
-    end: u16,
-    y: u16,
-    path: &str,
-    dir_style: Style,
-    name_style: Style,
-) {
-    let room = usize::from(end.saturating_sub(x));
-    if room == 0 {
-        return;
+/// Each `_end` is the column after its part, so a count right-aligns against
+/// its end.
+struct FileColumns {
+    /// The column of a row's kind letter, inside the table's left inset.
+    x0: u16,
+    /// The column after the room a path's first line takes.
+    path_end: u16,
+    add_end: u16,
+    del_end: u16,
+    /// The cells the widest added count takes, its sign included.
+    add_cols: u16,
+    del_cols: u16,
+    /// The cells the stat bar and its gap take, none outside stoatty.
+    bar_cols: u16,
+    /// The column after a row's text, inside the table's right inset.
+    end_x: u16,
+}
+
+impl FileColumns {
+    /// The chars a path's first line holds, from past its kind letter's gap to
+    /// the added count's gap.
+    fn path_room(&self) -> usize {
+        usize::from(self.path_end.saturating_sub(self.x0 + 2))
     }
-    let (dir, name) = match path.rfind('/') {
-        Some(slash) => path.split_at(slash + 1),
-        None => ("", path),
+}
+
+/// The columns of the files table over `changes` in `area`, with room for the
+/// stat bars under a `live` scene.
+///
+/// The counts take columns as wide as the widest count, and a path takes the
+/// room left of them.
+fn file_columns(changes: &[CommitFileChange], area: Rect, live: bool) -> FileColumns {
+    let count_cols = |count: fn(&CommitFileChange) -> u32| {
+        changes
+            .iter()
+            .map(|change| {
+                count(change)
+                    .checked_ilog10()
+                    .map_or(1, |log| log as u16 + 1)
+                    + 1
+            })
+            .max()
+            .unwrap_or(2)
     };
-    let (dir_cols, name_cols) = (dir.chars().count(), name.chars().count());
+    let (add_cols, del_cols) = (count_cols(|c| c.additions), count_cols(|c| c.deletions));
+    let bar_cols = match live {
+        true => STAT_BAR_CELLS + 1,
+        false => 0,
+    };
 
-    if dir_cols + name_cols <= room {
-        write_str(buf, x, y, dir, dir_style);
-        write_str(buf, x + dir_cols as u16, y, name, name_style);
-        return;
+    let x0 = area.x + TEXT_INSET;
+    let end_x = (area.x + area.width).saturating_sub(TEXT_INSET);
+    let del_end = end_x.saturating_sub(bar_cols);
+    let add_end = del_end.saturating_sub(del_cols + 1);
+    let path_end = add_end.saturating_sub(add_cols + 1);
+    FileColumns {
+        x0,
+        path_end,
+        add_end,
+        del_end,
+        add_cols,
+        del_cols,
+        bar_cols,
+        end_x,
     }
-    if name_cols >= room {
-        write_str_clipped(buf, x, y, name, name_style, end);
-        return;
-    }
+}
 
-    let kept = room - 1 - name_cols;
-    let tail = dir
-        .char_indices()
-        .nth(dir_cols - kept)
-        .map_or("", |(byte, _)| &dir[byte..]);
-    write_cell(buf, x, y, '\u{2026}', dir_style);
-    write_str(buf, x + 1, y, tail, dir_style);
-    write_str(buf, x + 1 + kept as u16, y, name, name_style);
+/// Write `change`'s path, as the table shows it under `workspace_root`, into
+/// `label`, and into `starts` the char each of its lines starts at with `room`
+/// chars on the first, answering the chars of its directory through its last
+/// `/`.
+///
+/// A later line holds [`WRAP_INDENT`](crate::render::picker::WRAP_INDENT)
+/// chars fewer, as [`label_lines`](crate::render::picker::label_lines) breaks a
+/// path. A table with no room for a path shows none, so the row keeps one
+/// line rather than a line for each char.
+fn file_path_lines(
+    change: &CommitFileChange,
+    workspace_root: &Path,
+    room: usize,
+    label: &mut String,
+    starts: &mut Vec<usize>,
+) -> usize {
+    label.clear();
+    if room > 0 {
+        label.push_str(&stoat_state::paths::display_relative(
+            &change.rel_path,
+            workspace_root,
+        ));
+    }
+    crate::render::picker::label_lines(label, true, room, starts);
+    label
+        .rfind('/')
+        .map_or(0, |at| label[..=at].chars().count())
+}
+
+/// The rows the files table over `changes` takes in `area`, its header row and
+/// every line of each file's row, at most `area`'s height.
+///
+/// It stops reading changes once the table fills `area`, so a commit of many
+/// files costs a frame no more than the rows it shows.
+fn files_table_rows(
+    changes: &[CommitFileChange],
+    workspace_root: &Path,
+    area: Rect,
+    live: bool,
+) -> u16 {
+    let room = file_columns(changes, area, live).path_room();
+    let (mut label, mut starts) = (String::new(), Vec::new());
+    let mut rows = 1u16;
+    for change in changes {
+        if rows >= area.height {
+            break;
+        }
+        file_path_lines(change, workspace_root, room, &mut label, &mut starts);
+        rows = rows.saturating_add(u16::try_from(starts.len()).unwrap_or(u16::MAX));
+    }
+    rows.min(area.height)
 }
 
 /// Draw a file row's stat bar over `cells`.
@@ -1903,10 +1994,11 @@ pub fn render_commit_preview(
 #[cfg(test)]
 mod tests {
     use super::{
-        body_rows, clamped_line_scroll, commit_list_width, file_at_line, initials, paint_badges,
-        paint_commit_meta, paint_file_path, render_commit_preview, render_file_preview,
-        render_preview_label, row_badges, stat_share, BadgeRow, BadgeStyles, PreviewDials,
-        RefBadge, RefKind, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS,
+        body_rows, clamped_line_scroll, commit_list_width, file_at_line, file_columns,
+        file_path_lines, initials, paint_badges, paint_commit_meta, render_commit_detail_pane,
+        render_commit_files, render_commit_preview, render_file_preview, render_preview_label,
+        row_badges, stat_share, BadgeRow, BadgeStyles, PreviewDials, RefBadge, RefKind,
+        LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS,
     };
     use crate::render::{
         paint::{dim_rgb, luma, style_rgb},
@@ -1915,7 +2007,7 @@ mod tests {
     use ratatui::{
         buffer::Buffer,
         layout::Rect,
-        style::{Color, Modifier, Style},
+        style::{Color, Modifier},
     };
     use std::{
         collections::HashMap,
@@ -1925,9 +2017,9 @@ mod tests {
     };
     use stoat_language::{Language, LanguageRegistry};
     use stoat_state::{
-        commit_list::CommitRefs,
-        display_map::highlights::HighlightStyle,
-        host::CommitInfo,
+        commit_list::{CommitListState, CommitRefs},
+        display_map::{highlights::HighlightStyle, WRAP_MARK},
+        host::{CommitFileChange, CommitFileChangeKind, CommitInfo, FakeGit, GitHost},
         review::{ReviewFileInput, ReviewHunk, ReviewRow, ReviewSide},
         review_session::DiffDocument,
         theme::{scope, Theme},
@@ -2305,22 +2397,190 @@ mod tests {
         );
     }
 
+    /// A path too long for its column breaks after a `/` onto a line under the
+    /// Wrap Mark, its directory muted and its name in the text color, and its
+    /// kind letter, its counts, and its stat bar stay on its first line. The
+    /// next file starts under its last line, and the fill of the file the
+    /// preview stands on covers every line of its row. A table too short for a
+    /// row's lines draws none of them past its bottom.
     #[test]
-    fn a_long_path_gives_up_the_front_of_its_directory() {
-        let paint = |width: u16| {
-            let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
-            let path = "stoat/src/render/commits.rs";
-            paint_file_path(&mut buf, 0, width, 0, path, Style::new(), Style::new());
-            row_text(&buf)
+    fn a_long_file_path_wraps_and_keeps_its_counts_on_the_first_line() {
+        let changes = [
+            change("stoat/src/render/commits.rs", 3, 1),
+            change("src/a.rs", 1, 1),
+        ];
+        let theme = chip_theme(
+            r##"ui.list.current = { bg: "#123456" };
+                ui.divider = { fg: "#010203" };
+                ui.text.muted = { fg: "#111111" };
+                ui.text = { fg: "#222222" };
+                ui.virtual.wrap = { fg: "#333333" };"##,
+        );
+        let paint = |height: u16| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 40, 5));
+            let mut scene = stoat_widgets::ApcScene::new();
+            render_commit_files(
+                &changes,
+                Some("stoat/src/render/commits.rs"),
+                Path::new("/repo"),
+                &theme,
+                Rect::new(0, 0, 40, height),
+                &mut buf,
+                &mut scene,
+            );
+            let mut bars: Vec<i16> = command::decode_stream(&scene.all_bytes())
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::Bar(bar) => Some(bar.y / 16),
+                    _ => None,
+                })
+                .collect();
+            bars.dedup();
+            let rows: Vec<(String, bool)> = (1..4)
+                .map(|y| {
+                    let text = row_text_at(&buf, y);
+                    let words: Vec<_> = text.split_whitespace().collect();
+                    (
+                        words.join(" "),
+                        buf[(39, y)].bg == Color::Rgb(0x12, 0x34, 0x56),
+                    )
+                })
+                .collect();
+            let inks = [(3, 1), (5, 2), (7, 2)].map(|(x, y)| buf[(x, y)].fg);
+            (rows, bars, inks)
         };
+        let row = |text: &str, filled| (text.to_string(), filled);
+        let first = row("M stoat/src/render/ +3 \u{2212}1", true);
+        let gray = |level| Color::Rgb(level, level, level);
+
         assert_eq!(
-            [paint(30), paint(12), paint(8)],
+            [paint(5), paint(2)],
             [
-                "stoat/src/render/commits.rs",
-                "\u{2026}/commits.rs",
-                "commits."
+                (
+                    vec![
+                        first.clone(),
+                        row(&format!("{WRAP_MARK} commits.rs"), true),
+                        row("M src/a.rs +1 \u{2212}1", false),
+                    ],
+                    vec![1, 3],
+                    [gray(0x11), gray(0x33), gray(0x22)],
+                ),
+                (
+                    vec![first, row("", false), row("", false)],
+                    vec![1],
+                    [gray(0x11), Color::Reset, Color::Reset],
+                ),
             ],
         );
+    }
+
+    /// A path's first line runs from past its kind letter's gap to the added
+    /// count's gap, and inside stoatty the stat bar takes its cells too.
+    #[test]
+    fn a_path_takes_the_room_left_of_its_counts() {
+        let changes = [change("a.rs", 3, 1)];
+        let room = |live| file_columns(&changes, Rect::new(0, 0, 40, 1), live).path_room();
+
+        assert_eq!([room(true), room(false)], [22, 30]);
+    }
+
+    /// The files table takes a row for each line of a wrapped path, so the
+    /// preview's label stands a row lower under a file whose path wraps.
+    #[test]
+    fn the_files_list_counts_wrapped_rows() {
+        let label_row = |path: &str| {
+            let buf = detail_pane(path, 20);
+            row_starting(&buf, "preview").expect("the label is painted")
+        };
+        let fits = label_row("src/a.rs");
+
+        assert_eq!(label_row("stoat/src/render/commits.rs"), fits + 1);
+    }
+
+    /// A files table with more lines than the pane has rows for stops at the
+    /// pane's bottom, so a wrapped path's later line never paints under it.
+    #[test]
+    fn a_files_table_that_fills_the_pane_stops_at_its_bottom() {
+        let path = "stoat/src/render/commits.rs";
+        let files_y = row_starting(&detail_pane(path, 20), "files").expect("the table is painted");
+        let bottom = files_y + 2;
+        let buf = detail_pane(path, bottom);
+        let words = |y: u16| {
+            let text = row_text_at(&buf, y);
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let mut rows = vec![
+            "files vs parent +3 \u{2212}1",
+            "M stoat/src/render/ +3 \u{2212}1",
+        ];
+        rows.resize(usize::from(20 - files_y), "");
+
+        assert_eq!((files_y..20).map(words).collect::<Vec<_>>(), rows);
+    }
+
+    /// The detail pane of a commit of one file at `path`, painted into the top
+    /// `height` rows of a 40 by 20 buffer.
+    fn detail_pane(path: &str, height: u16) -> Buffer {
+        let git = FakeGit::new();
+        git.add_repo("/repo");
+        let repo = git.discover(Path::new("/repo")).expect("the repo");
+        let mut state = CommitListState::new(PathBuf::from("/repo"), repo, 0);
+        state.commits = vec![CommitInfo {
+            sha: "c".into(),
+            short_sha: "c".into(),
+            summary: String::new(),
+            author_name: "A".into(),
+            author_email: String::new(),
+            time: 0,
+            parents: Vec::new(),
+        }];
+        state.summaries.insert("c".into(), vec![change(path, 3, 1)]);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 20));
+        render_commit_detail_pane(
+            &mut state,
+            Path::new("/repo"),
+            &Theme::empty(),
+            Rect::new(0, 0, 40, height),
+            PreviewDials::shipped(),
+            &mut buf,
+            &mut stoat_widgets::ApcScene::new(),
+        );
+        buf
+    }
+
+    /// The first row of `buf` whose text starts with `word`.
+    fn row_starting(buf: &Buffer, word: &str) -> Option<u16> {
+        (0..buf.area.height).find(|&y| row_text_at(buf, y).trim_start().starts_with(word))
+    }
+
+    /// A path breaks after a `/`, with the chars of its directory answered for
+    /// its muted head. A table with no room for a path shows none, on one line.
+    #[test]
+    fn a_file_path_breaks_after_a_slash_and_shows_none_without_room() {
+        let lines = |room: usize| {
+            let file = change("stoat/src/render/commits.rs", 3, 1);
+            let (mut label, mut starts) = (String::new(), Vec::new());
+            let split = file_path_lines(&file, Path::new("/repo"), room, &mut label, &mut starts);
+            (label, starts, split)
+        };
+
+        assert_eq!(
+            [lines(22), lines(0)],
+            [
+                ("stoat/src/render/commits.rs".to_string(), vec![0, 17], 17),
+                (String::new(), vec![0], 0),
+            ],
+        );
+    }
+
+    /// A modified file at `path` with `additions` and `deletions`.
+    fn change(path: &str, additions: u32, deletions: u32) -> CommitFileChange {
+        CommitFileChange {
+            rel_path: PathBuf::from(path),
+            kind: CommitFileChangeKind::Modified,
+            additions,
+            deletions,
+        }
     }
 
     #[test]
