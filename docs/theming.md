@@ -311,6 +311,11 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   and one that leaves the type unset draws the tags in the header's style.
 - `ui.table.row.number` -- the number of each row in a table view's gutter.
   A theme that leaves it unset draws the numbers in `ui.text`.
+- `ui.table.row.cursor`, `ui.table.column.cursor` -- the cursor of a focused
+  table view's grid. The row scope's background fills the cursor's row, and
+  the column scope's background fills its column's header cell and the
+  cursor's own cell. A theme that leaves one unset marks that part with no
+  fill.
 - `ui.table.cell.string`, `ui.table.cell.int`, `ui.table.cell.number`,
   `ui.table.cell.date`, `ui.table.cell.null`, `ui.table.cell.mixed` -- the
   foreground of a table view's cell by what it holds: text, an integer, a

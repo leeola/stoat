@@ -9,6 +9,9 @@ use stoat::{
 };
 use stoatty_protocol::command::{decode_stream, Command};
 
+const ROW_CURSOR: Color = Color::Rgb(1, 2, 3);
+const COLUMN_CURSOR: Color = Color::Rgb(4, 5, 6);
+
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
 fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
@@ -30,13 +33,18 @@ fn shown_in_cells(name: &str, text: &str) -> TestHarness {
 
 /// [`shown_in_cells`] under theme `theme` of the config `src`.
 fn shown_under(src: &str, theme: &str, name: &str, text: &str) -> TestHarness {
-    let mut h = TestHarness::with_size(120, 24);
+    let mut h = themed(TestHarness::with_size(120, 24), src, theme);
     h.stoat.stoatty = false;
+    shown_as_table(h, name, text)
+}
+
+/// `h` under theme `theme` of the config `src`.
+fn themed(mut h: TestHarness, src: &str, theme: &str) -> TestHarness {
     let (config, _) = stoat_config::parse(src);
     h.stoat.theme = Theme::from_config(&config.expect("the config parses"), theme)
         .expect("the theme loads")
         .into();
-    shown_as_table(h, name, text)
+    h
 }
 
 /// The first `count` rows of `h`'s frame as text, with the cells a stoatty bar
@@ -47,6 +55,31 @@ fn rows(h: &TestHarness, count: usize) -> Vec<String> {
         .take(count)
         .map(|line| line.replace('\u{2500}', " ").trim_end().to_string())
         .collect()
+}
+
+/// A theme over ermine_night that fills the cursor's row in [`ROW_CURSOR`] and
+/// its column in [`COLUMN_CURSOR`], colors no other surface takes.
+fn cursor_theme() -> String {
+    format!(
+        "{DEFAULT_KEYMAP}\ntheme marked inherits ermine_night {{ \
+         ui.table.row.cursor.bg = \"#010203\"; ui.table.column.cursor.bg = \"#040506\"; }}",
+    )
+}
+
+/// Each run of cells of `h`'s frame whose background is `bg`, as its row and
+/// its columns.
+fn runs_of(h: &TestHarness, bg: Color) -> Vec<(u16, Range<u16>)> {
+    let buf = h.rendered_buffer();
+    let mut runs: Vec<(u16, Range<u16>)> = Vec::new();
+    for y in buf.area.top()..buf.area.bottom() {
+        for x in (buf.area.left()..buf.area.right()).filter(|&x| buf[(x, y)].bg == bg) {
+            match runs.last_mut() {
+                Some((row, run)) if *row == y && run.end == x => run.end += 1,
+                _ => runs.push((y, x..x + 1)),
+            }
+        }
+    }
+    runs
 }
 
 /// The text of the cells `cols` of row `y` of `h`'s frame.
@@ -172,7 +205,9 @@ fn rows_stop_above_the_frame() {
 }
 
 /// Each name is followed by its Type Tag, the kind the reader inferred for
-/// the column, on a row that takes the header's surface from end to end.
+/// the column, on a row that takes the header's surface from end to end. The
+/// cursor's column, the first, takes its own fill, so the gap cell read sits
+/// after the second column.
 #[test]
 fn the_header_carries_names_and_type_tags() {
     let h = shown_in_cells("sales.csv", SALES_CSV);
@@ -180,7 +215,7 @@ fn the_header_carries_names_and_type_tags() {
     let bg = |x| Some(h.rendered_buffer()[(x, 1)].bg);
 
     assert_eq!(
-        (rows(&h, 2).pop(), [bg(1), bg(18), bg(118)]),
+        (rows(&h, 2).pop(), [bg(1), bg(30), bg(118)]),
         (
             Some(
                 "      order_id int  date date   region string  product string  qty int  \
@@ -321,5 +356,139 @@ fn rows_are_numbered_from_one() {
     assert_eq!(
         (2..12).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>(),
         (1..=10).map(|n| format!("{n:>3} ")).collect::<Vec<_>>(),
+    );
+}
+
+/// With the cursor on the second row of the date column, whose cells run from
+/// 19 to 30 after the gutter, the row fills from the gutter to the frame, and
+/// the column's header cell and the cursor's own cell take the column color.
+#[test]
+fn the_cursor_row_and_column_header_are_filled() {
+    let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.type_keys("j l");
+    h.snapshot();
+
+    assert_eq!(
+        (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
+        (
+            vec![(3, 1..19), (3, 31..119)],
+            vec![(1, 19..31), (3, 19..31)]
+        ),
+    );
+}
+
+/// A split leaves the table in the pane on the left and moves the focus to
+/// the file's text on the right. The unfocused pane fades every color, so
+/// the cursor's header cell and row read as the cells beside them.
+#[test]
+fn an_unfocused_table_draws_no_cursor() {
+    let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.type_action("SplitRight()");
+    h.snapshot();
+    let bg = |x, y| h.rendered_buffer()[(x, y)].bg;
+
+    assert_eq!(
+        (field(&h, 1, 6..14), [bg(10, 1), bg(10, 2)]),
+        ("order_id".to_string(), [bg(25, 1), bg(10, 3)]),
+    );
+}
+
+/// A frame 12 rows tall holds eight of the ten rows and five of the seven
+/// columns, so the last row and the last column scroll the grid to them.
+#[test]
+fn the_grid_draws_from_its_scroll() {
+    let mut h = shown_as_table(TestHarness::with_size(80, 12), "sales.csv", SALES_CSV);
+    h.type_keys("G End");
+    h.snapshot();
+
+    assert_eq!(
+        rows(&h, 11),
+        [
+            "",
+            "      region string  product string  qty int  revenue decimal  rep string",
+            "   3  south          ermine mug            4            56.00  mo",
+            "   4  south          stoat tee             2            48.00  ada",
+            "   5  east           ermine mug           10           140.00  sol",
+            "   6  west           den lamp             11           649.00  rue",
+            "   7  east           whisker pen          10            62.50  ada",
+            "   8  south          stoat tee             9           216.00  lin",
+            "   9  north          ermine mug            9           126.00  rue",
+            "  10  east           stoat tee            11           264.00  kai",
+            "",
+        ],
+    );
+}
+
+/// Inside stoatty a Type Tag draws over an opaque box of the background it is
+/// given, so the cursor's column, the first, gives its tag the cursor's fill
+/// and the others keep ermine_night's header surface.
+#[test]
+fn the_cursor_columns_tag_sits_on_its_fill() {
+    let h = themed(TestHarness::default(), &cursor_theme(), "marked");
+    let h = shown_as_table(h, "sales.csv", SALES_CSV);
+    let surface = [0x1b, 0x1d, 0x22];
+
+    assert_eq!(
+        decode_stream(&h.stoat.apc_scene.all_bytes())
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) if run.row == 16 => Some((run.text, run.bg)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [
+            ("int", [4, 5, 6]),
+            ("date", surface),
+            ("string", surface),
+            ("string", surface),
+            ("int", surface),
+        ]
+        .map(|(tag, bg)| (tag.to_string(), Some(bg))),
+    );
+}
+
+/// Five narrow columns fit the frame and the first wide one does not, so a
+/// step to the last column scrolls the grid by five, which still leaves it
+/// off past the wide one before it, and the scroll moves on until it shows.
+#[test]
+fn the_cursor_column_is_drawn_whole() {
+    let wide = "w".repeat(40);
+    let text = format!("a,b,c,d,e,f,g\n1,2,3,4,5,{wide},{wide}\n");
+    let mut h = shown_as_table(TestHarness::default(), "wide.csv", &text);
+    h.type_keys("End");
+    h.snapshot();
+    let body = format!("   1  {wide}");
+
+    assert_eq!(rows(&h, 3), ["", "      g string", body.as_str()]);
+}
+
+/// A cursor past the rows its run has sent, where it stands until the run of a
+/// shorter result ends, fills no row, and its column's header keeps its fill.
+#[test]
+fn a_cursor_past_the_rows_sent_fills_no_row() {
+    let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    let ws = h.stoat.active_workspace_mut();
+    ws.focused_table_mut().expect("a table").cursor = (10, 1);
+    h.snapshot();
+
+    assert_eq!(
+        (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
+        (vec![], vec![(1, 19..31)]),
+    );
+}
+
+/// A pane that shrinks under the cursor's row leaves the row past the last
+/// row of the frame, where a fill would write outside it, and draws no row
+/// until the cursor moves.
+#[test]
+fn a_pane_shrunk_past_the_cursor_fills_no_row() {
+    let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.type_keys("G");
+    h.resize(120, 10);
+    h.snapshot();
+
+    assert_eq!(
+        (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
+        (vec![], vec![(1, 5..19)]),
     );
 }

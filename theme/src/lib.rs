@@ -898,6 +898,16 @@ pub mod scope {
     /// A theme that leaves it unset draws the numbers in the [`UI_TEXT`]
     /// foreground.
     pub const UI_TABLE_ROW_NUMBER: &str = "ui.table.row.number";
+    /// The row of a focused table view's cursor, as the background of its
+    /// cells.
+    ///
+    /// A theme that leaves it unset marks the row with no fill.
+    pub const UI_TABLE_ROW_CURSOR: &str = "ui.table.row.cursor";
+    /// The column of a focused table view's cursor, as the background of its
+    /// header cell and of the cursor's own cell.
+    ///
+    /// A theme that leaves it unset marks the column with no fill.
+    pub const UI_TABLE_COLUMN_CURSOR: &str = "ui.table.column.cursor";
     /// A table view's cell that holds text, as its foreground.
     ///
     /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
@@ -2284,9 +2294,10 @@ mod tests {
 
     /// The ermine theme colors the table grid as the Tables boards do. Its
     /// header is bold on the hatch surface, its tags and row numbers are dim,
-    /// and each cell kind takes its own color. default_dark sets the header,
-    /// the tags, the numbers, the strings, and the nulls from its own roles and
-    /// leaves the other four kinds unset.
+    /// each cell kind takes its own color, and the cursor fills its row and its
+    /// column. default_dark sets the header, the tags, the numbers, the
+    /// strings, the nulls, and the cursor from its own roles and leaves the
+    /// other four kinds unset.
     #[test]
     fn the_ermine_theme_colors_the_table_grid() {
         let [ermine, dark] = shipped_themes();
@@ -2303,6 +2314,10 @@ mod tests {
             ]
             .map(|name| theme.try_get(name).and_then(|style| style.fg))
         };
+        let cursors = |theme: &Theme| {
+            [scope::UI_TABLE_ROW_CURSOR, scope::UI_TABLE_COLUMN_CURSOR]
+                .map(|name| theme.try_get(name).and_then(|style| style.bg))
+        };
         let header = |theme: &Theme| {
             theme
                 .try_get(scope::UI_TABLE_HEADER)
@@ -2310,30 +2325,39 @@ mod tests {
         };
 
         assert_eq!(
-            (header(&ermine), fgs(&ermine), header(&dark), fgs(&dark)),
             (
-                Some((Some(rgb(0xdfe2e8)), Some(rgb(0x1b1d22)), Modifier::BOLD)),
-                [
-                    Some(rgb(0x5b616d)),
-                    Some(rgb(0x5b616d)),
-                    Some(rgb(0xa3a9b5)),
-                    Some(rgb(0xf2a869)),
-                    Some(rgb(0xdfe2e8)),
-                    Some(rgb(0x8fd18a)),
-                    Some(rgb(0x838a98)),
-                    Some(rgb(0xe8bd6a)),
-                ],
-                Some((Some(rgb(0xfafafa)), Some(rgb(0x333842)), Modifier::BOLD)),
-                [
-                    Some(rgb(0xabb2bf)),
-                    Some(rgb(0xabb2bf)),
-                    Some(rgb(0x636d83)),
-                    None,
-                    None,
-                    None,
-                    Some(rgb(0xabb2bf)),
-                    None,
-                ],
+                (header(&ermine), fgs(&ermine), cursors(&ermine)),
+                (header(&dark), fgs(&dark), cursors(&dark)),
+            ),
+            (
+                (
+                    Some((Some(rgb(0xdfe2e8)), Some(rgb(0x1b1d22)), Modifier::BOLD)),
+                    [
+                        Some(rgb(0x5b616d)),
+                        Some(rgb(0x5b616d)),
+                        Some(rgb(0xa3a9b5)),
+                        Some(rgb(0xf2a869)),
+                        Some(rgb(0xdfe2e8)),
+                        Some(rgb(0x8fd18a)),
+                        Some(rgb(0x838a98)),
+                        Some(rgb(0xe8bd6a)),
+                    ],
+                    [Some(rgb(0x1c1f25)), Some(rgb(0x23324a))],
+                ),
+                (
+                    Some((Some(rgb(0xfafafa)), Some(rgb(0x333842)), Modifier::BOLD)),
+                    [
+                        Some(rgb(0xabb2bf)),
+                        Some(rgb(0xabb2bf)),
+                        Some(rgb(0x636d83)),
+                        None,
+                        None,
+                        None,
+                        Some(rgb(0xabb2bf)),
+                        None,
+                    ],
+                    [Some(rgb(0x333842)), Some(rgb(0x3e4452))],
+                ),
             ),
         );
     }

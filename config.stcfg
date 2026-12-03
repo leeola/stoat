@@ -166,6 +166,8 @@ theme default_dark {
     ui.table.header         = { fg: text, bg: subtle, modifiers: [bold] };
     ui.table.header.type.fg = dim;
     ui.table.row.number.fg  = dim;
+    ui.table.row.cursor.bg  = subtle;
+    ui.table.column.cursor.bg = selection;
     ui.table.cell.string.fg = muted;
     ui.table.cell.null.fg   = dim;
 
@@ -279,6 +281,7 @@ theme ermine_night inherits default_dark {
     let blame_age_2      = "#5d79a8";
     let blame_age_4      = "#a9c8ff";
     let blame_selected   = "#1b2230";
+    let table_cursor_row = "#1c1f25";
     let tint_accent      = "#223049";
     let tint_info        = "#1e3237";
     let tint_reveal      = "#1a2226";
@@ -432,6 +435,8 @@ theme ermine_night inherits default_dark {
     ui.table.header         = { fg: white, bg: hatch, modifiers: [bold] };
     ui.table.header.type.fg = disabled;
     ui.table.row.number.fg  = disabled;
+    ui.table.row.cursor.bg  = table_cursor_row;
+    ui.table.column.cursor.bg = select;
     ui.table.cell.string.fg = gray;
     ui.table.cell.int.fg    = number;
     ui.table.cell.number.fg = white;
@@ -1652,6 +1657,22 @@ on key {
     }
     view == table && mode == normal {
         q -> TableView() "close";
+        j -> TableDown() "row";
+        Down -> TableDown() "row";
+        k -> TableUp() "row";
+        Up -> TableUp() "row";
+        h -> TableLeft() "column";
+        Left -> TableLeft() "column";
+        l -> TableRight() "column";
+        Right -> TableRight() "column";
+        g -> TableFirstRow();
+        G -> TableLastRow();
+        Ctrl-f -> TablePageDown();
+        PageDown -> TablePageDown();
+        Ctrl-b -> TablePageUp();
+        PageUp -> TablePageUp();
+        Home -> TableFirstColumn();
+        End -> TableLastColumn();
     }
     view == rebase && mode == normal {
         Escape -> AbortRebase();

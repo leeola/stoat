@@ -153,7 +153,10 @@ use crate::{
             CloseTab, GotoTab, MoveTabLeft, MoveTabRight, NewTab, NextTab, PrevTab, RenameTab,
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
-        table::TableView,
+        table::{
+            TableDown, TableFirstColumn, TableFirstRow, TableLastColumn, TableLastRow, TableLeft,
+            TablePageDown, TablePageUp, TableRight, TableUp, TableView,
+        },
         terminal::Terminal,
         walkthrough::{
             OpenWalkthroughPicker, WalkthroughBackward, WalkthroughDone, WalkthroughForward,
@@ -1089,6 +1092,16 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     });
     add(CloseHelp::DEF, |_| Ok(Box::new(CloseHelp)));
     add(TableView::DEF, |_| Ok(Box::new(TableView)));
+    add(TableDown::DEF, |_| Ok(Box::new(TableDown)));
+    add(TableUp::DEF, |_| Ok(Box::new(TableUp)));
+    add(TableLeft::DEF, |_| Ok(Box::new(TableLeft)));
+    add(TableRight::DEF, |_| Ok(Box::new(TableRight)));
+    add(TableFirstRow::DEF, |_| Ok(Box::new(TableFirstRow)));
+    add(TableLastRow::DEF, |_| Ok(Box::new(TableLastRow)));
+    add(TablePageDown::DEF, |_| Ok(Box::new(TablePageDown)));
+    add(TablePageUp::DEF, |_| Ok(Box::new(TablePageUp)));
+    add(TableFirstColumn::DEF, |_| Ok(Box::new(TableFirstColumn)));
+    add(TableLastColumn::DEF, |_| Ok(Box::new(TableLastColumn)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1808,6 +1821,16 @@ mod tests {
         "DiffBack",
         "DiffForward",
         "TableView",
+        "TableDown",
+        "TableUp",
+        "TableLeft",
+        "TableRight",
+        "TableFirstRow",
+        "TableLastRow",
+        "TablePageDown",
+        "TablePageUp",
+        "TableFirstColumn",
+        "TableLastColumn",
     ];
 
     #[test]
@@ -2556,7 +2579,8 @@ mod tests {
         // + 1 CommitTrayStage.
         // + 1 CommitTrayOpen.
         // + 1 TableView.
-        assert_eq!(all().count(), 548);
+        // + 10 table cursor movements.
+        assert_eq!(all().count(), 558);
     }
 
     #[test]

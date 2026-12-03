@@ -52,3 +52,39 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
     ws.panes.pane_mut(focus).view = View::Table(id);
     UpdateEffect::Redraw
 }
+
+/// Move the focused table's cursor `rows` rows and `columns` columns, each
+/// times the count typed before the key.
+pub(super) fn step(stoat: &mut Stoat, rows: isize, columns: isize) -> UpdateEffect {
+    let count = isize::try_from(super::arming_count(stoat)).unwrap_or(isize::MAX);
+    on_focused_table(stoat, |table| {
+        table.move_cursor(rows.saturating_mul(count), columns.saturating_mul(count));
+    })
+}
+
+/// Put the focused table's cursor on `row` and `column`, keeping its own row
+/// or column where one is [`None`], and stopping on the last of either.
+pub(super) fn jump(stoat: &mut Stoat, row: Option<usize>, column: Option<usize>) -> UpdateEffect {
+    on_focused_table(stoat, |table| table.cursor_to(row, column))
+}
+
+/// Move the focused table's cursor `pages` pages of the rows its grid shows,
+/// down for a positive count and up for a negative one.
+pub(super) fn page(stoat: &mut Stoat, pages: isize) -> UpdateEffect {
+    on_focused_table(stoat, |table| {
+        let rows = isize::try_from(table.viewport.0.max(1)).unwrap_or(isize::MAX);
+        table.move_cursor(pages.saturating_mul(rows), 0);
+    })
+}
+
+/// Run `act` on the focused table and redraw, or do nothing with no table
+/// focused.
+fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {
+    match stoat.active_workspace_mut().focused_table_mut() {
+        Some(table) => {
+            act(table);
+            UpdateEffect::Redraw
+        },
+        None => UpdateEffect::None,
+    }
+}

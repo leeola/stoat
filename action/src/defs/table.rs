@@ -12,3 +12,117 @@ define_action!(
     ActionPriority::Common,
     command_name = "table"
 );
+
+define_action!(
+    TableDownDef,
+    TableDown,
+    "TableDown",
+    ActionKind::TableDown,
+    "move the table cursor down a row",
+    "Move the focused table view's cursor down a row, or as many rows as a \
+     count typed before the key. It stops on the last row, and the grid \
+     scrolls to keep it in view.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableUpDef,
+    TableUp,
+    "TableUp",
+    ActionKind::TableUp,
+    "move the table cursor up a row",
+    "Move the focused table view's cursor up a row, or as many rows as a \
+     count typed before the key. It stops on the first row, and the grid \
+     scrolls to keep it in view.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableLeftDef,
+    TableLeft,
+    "TableLeft",
+    ActionKind::TableLeft,
+    "move the table cursor left a column",
+    "Move the focused table view's cursor left a column, or as many columns \
+     as a count typed before the key. It stops on the first column, and the \
+     grid scrolls to keep it in view.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableRightDef,
+    TableRight,
+    "TableRight",
+    ActionKind::TableRight,
+    "move the table cursor right a column",
+    "Move the focused table view's cursor right a column, or as many columns \
+     as a count typed before the key. It stops on the last column, and the \
+     grid scrolls to keep it in view.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableFirstRowDef,
+    TableFirstRow,
+    "TableFirstRow",
+    ActionKind::TableFirstRow,
+    "move the table cursor to the first row",
+    "Move the focused table view's cursor to the first row of its column, \
+     and scroll the grid to its top.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableLastRowDef,
+    TableLastRow,
+    "TableLastRow",
+    ActionKind::TableLastRow,
+    "move the table cursor to the last row",
+    "Move the focused table view's cursor to the last row of its column, \
+     and scroll the grid to keep it in view.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TablePageDownDef,
+    TablePageDown,
+    "TablePageDown",
+    ActionKind::TablePageDown,
+    "move the table cursor down a page",
+    "Move the focused table view's cursor down as many rows as its grid \
+     shows, stopping on the last row.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TablePageUpDef,
+    TablePageUp,
+    "TablePageUp",
+    ActionKind::TablePageUp,
+    "move the table cursor up a page",
+    "Move the focused table view's cursor up as many rows as its grid \
+     shows, stopping on the first row.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableFirstColumnDef,
+    TableFirstColumn,
+    "TableFirstColumn",
+    ActionKind::TableFirstColumn,
+    "move the table cursor to the first column",
+    "Move the focused table view's cursor to the first column of its row, \
+     and scroll the grid to its left edge.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableLastColumnDef,
+    TableLastColumn,
+    "TableLastColumn",
+    ActionKind::TableLastColumn,
+    "move the table cursor to the last column",
+    "Move the focused table view's cursor to the last column of its row, \
+     and scroll the grid to keep it in view.",
+    ActionPriority::Rare
+);

@@ -1,6 +1,7 @@
 use std::path::Path;
 use stoat::{
     action_handlers::{self, pane},
+    app::UpdateEffect,
     buffer_lifecycle,
     editor_state::EditorId,
     pane::{PaneTree, View},
@@ -8,7 +9,7 @@ use stoat::{
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
     test_harness::TestHarness,
 };
-use stoat_action::{GotoLastAccessed, NewTab, SplitRight, TableView};
+use stoat_action::{GotoLastAccessed, NewTab, SplitRight, TableDown, TableView};
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it.
@@ -69,6 +70,40 @@ fn names(result: &TableResult) -> Vec<&str> {
         .collect()
 }
 
+/// Replaces the whole text of table `id`'s buffer with `text`.
+fn set_text(h: &TestHarness, id: TableId, text: &str) {
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.buffers.get(ws.tables[id].buffer).expect("the buffer");
+    let mut buffer = buffer.write().expect("poisoned");
+    let len = buffer.rope().len();
+    buffer.edit(0..len, text);
+}
+
+/// Shows `SALES_CSV` as a table in a harness 80 columns wide and `height`
+/// rows tall, painted once so the grid has a viewport.
+fn sales_table(height: u16) -> TestHarness {
+    let mut h = TestHarness::with_size(80, height);
+    open(&mut h, "sales.csv", SALES_CSV);
+    h.type_keys("space T");
+    h.settle();
+    h.snapshot();
+    h
+}
+
+fn focused_table(h: &TestHarness) -> &TableState {
+    h.stoat
+        .active_workspace()
+        .focused_table()
+        .expect("a focused table")
+}
+
+/// The cursor of a [`sales_table`] `height` rows tall after `keys`.
+fn cursor_after(height: u16, keys: &str) -> (usize, usize) {
+    let mut h = sales_table(height);
+    h.type_keys(keys);
+    focused_table(&h).cursor
+}
+
 #[test]
 fn a_table_loads_every_record_of_its_buffer() {
     let mut h = TestHarness::default();
@@ -114,13 +149,7 @@ fn a_file_that_does_not_parse_keeps_the_last_rows_and_reports_its_place() {
     let mut h = TestHarness::default();
     let id = table_over(&mut h, "orders.json", ORDERS_JSON);
     h.settle();
-    {
-        let ws = h.stoat.active_workspace();
-        let buffer = ws.buffers.get(ws.tables[id].buffer).expect("the buffer");
-        let mut buffer = buffer.write().expect("poisoned");
-        let len = buffer.rope().len();
-        buffer.edit(0..len, "[{]");
-    }
+    set_text(&h, id, "[{]");
     h.settle();
     let result = result(&h, id);
     let diagnostics: Vec<(&str, &str)> = result
@@ -378,4 +407,97 @@ fn leaving_the_table_from_a_chord_rests_its_mode() {
         (focused_view(&h), modes),
         (View::Editor(first), vec!["normal"])
     );
+}
+
+#[test]
+fn movement_keys_walk_the_cursor_and_stop_at_the_edges() {
+    let keys = [
+        "j j l",
+        "G",
+        "G j",
+        "5 j",
+        "End",
+        "G g",
+        "G k",
+        "End h",
+        "End Home",
+        "Down Right",
+        "G End Up Left",
+    ];
+
+    assert_eq!(
+        keys.map(|keys| cursor_after(24, keys)),
+        [
+            (2, 1),
+            (9, 0),
+            (9, 0),
+            (5, 0),
+            (0, 6),
+            (0, 0),
+            (8, 0),
+            (0, 5),
+            (0, 0),
+            (1, 1),
+            (8, 5),
+        ],
+    );
+}
+
+/// The page keys step as many rows as the grid shows, eight of the ten rows
+/// of the file in a harness 12 rows tall.
+#[test]
+fn page_keys_step_the_rows_the_grid_shows() {
+    let keys = ["Ctrl-f", "PageDown", "Ctrl-f j Ctrl-b", "PageDown j PageUp"];
+
+    assert_eq!(
+        (
+            focused_table(&sales_table(12)).viewport.0,
+            keys.map(|keys| cursor_after(12, keys)),
+        ),
+        (8, [(8, 0), (8, 0), (1, 0), (1, 0)]),
+    );
+}
+
+#[test]
+fn the_view_follows_the_cursor() {
+    let mut h = sales_table(12);
+    h.type_keys("G End");
+    h.snapshot();
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (table.cursor, table.scroll.0 + usize::from(table.viewport.0)),
+        ((9, 6), 10),
+        "the cursor's row ends the rows shown",
+    );
+}
+
+/// A run that sends fewer rows and columns pulls the cursor onto the last of
+/// each, and the scroll back as far as the shorter result leaves room for.
+#[test]
+fn a_shorter_result_pulls_the_cursor_in() {
+    let mut h = sales_table(12);
+    h.type_keys("G End");
+    let id = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("a table");
+    set_text(&h, id, "a,b\n1,2\n3,4\n5,6\n7,8\n9,10\n");
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!((table.cursor, table.scroll), ((4, 1), (0, 0)));
+}
+
+#[test]
+fn a_movement_key_redraws_only_on_a_table() {
+    let mut h = TestHarness::default();
+    open(&mut h, "sales.csv", SALES_CSV);
+    let off = action_handlers::dispatch(&mut h.stoat, &TableDown);
+    h.type_keys("space T");
+    h.settle();
+    let on = action_handlers::dispatch(&mut h.stoat, &TableDown);
+
+    assert_eq!([off, on], [UpdateEffect::None, UpdateEffect::Redraw]);
 }

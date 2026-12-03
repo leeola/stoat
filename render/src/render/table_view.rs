@@ -4,9 +4,9 @@
 use crate::render::{chrome, paint, text, FrameCtx, TypeScale};
 use ratatui::{
     buffer::Buffer,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 use stoat_state::{
     kit::{
         shape::{self, Column},
@@ -24,6 +24,13 @@ struct Placed {
     index: usize,
     at: u16,
     end: u16,
+}
+
+impl Placed {
+    /// The cells the column takes, its text and a cell on each side.
+    fn slot(&self) -> Range<u16> {
+        self.at - 1..self.end + 1
+    }
 }
 
 /// The styles a body cell takes by what it holds, each over `ui.text`, so a
@@ -89,17 +96,40 @@ impl CellStyles {
 ///
 /// A result with no rows writes `no rows` on the first body row, muted, or the
 /// first diagnostic's message when its run could not read or run.
+///
+/// The grid shows its rows and columns from `state`'s scroll and writes back
+/// the rows and whole columns it showed, which the cursor's view follows by.
+/// In a `focused` pane the cursor's row fills with `ui.table.row.cursor`, and
+/// its column's header cell and its own cell with `ui.table.column.cursor`.
 pub(crate) fn render_table(
     pane: &Pane,
-    state: &TableState,
+    focused: bool,
+    state: &mut TableState,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
+    let regions = table::regions(pane.area, state.result.rows.len());
+    // A count of columns from the last paint stops short where the columns
+    // past it are wider, so the scroll moves on until the cursor's column is
+    // drawn whole.
+    let mut columns = placed_columns(&state.result.widths, state.scroll.1, regions);
+    while state.scroll.1 < state.cursor.1
+        && columns
+            .last()
+            .is_none_or(|last| last.index < state.cursor.1)
+    {
+        state.scroll.1 += 1;
+        columns = placed_columns(&state.result.widths, state.scroll.1, regions);
+    }
+    state.viewport = (
+        regions.body.height,
+        u16::try_from(columns.len()).unwrap_or(u16::MAX),
+    );
+
+    let state = &*state;
     let result = &state.result;
-    let regions = table::regions(pane.area, result.rows.len());
-    let columns = placed_columns(&result.widths, regions);
-    paint_header(state, &columns, regions, frame.theme, buf, scene);
+    paint_header(state, &columns, focused, regions, frame.theme, buf, scene);
 
     if result.rows.is_empty() {
         if regions.body.height > 0 {
@@ -125,6 +155,7 @@ pub(crate) fn render_table(
         .rows
         .iter()
         .enumerate()
+        .skip(state.scroll.0)
         .zip(regions.body.top()..regions.body.bottom())
     {
         let ordinal = u32::try_from(index + 1).unwrap_or(u32::MAX);
@@ -139,13 +170,18 @@ pub(crate) fn render_table(
             text::write_str_clipped(buf, at, y, &content, style, placed.end);
         }
     }
+
+    if focused {
+        paint_cursor(state, &columns, regions, frame.theme, buf);
+    }
 }
 
-/// The columns of `widths` that fit the grid, from the cell after the gutter.
-fn placed_columns(widths: &[u16], regions: TableRegions) -> Vec<Placed> {
+/// The columns of `widths` from column `first` that fit the grid, from the
+/// cell after the gutter.
+fn placed_columns(widths: &[u16], first: usize, regions: TableRegions) -> Vec<Placed> {
     let mut columns = Vec::new();
     let mut x = regions.header.x.saturating_add(regions.gutter);
-    for (index, &width) in widths.iter().enumerate() {
+    for (index, &width) in widths.iter().enumerate().skip(first) {
         let end = x.saturating_add(width).saturating_add(2);
         if end > regions.header.right() {
             break;
@@ -160,11 +196,56 @@ fn placed_columns(widths: &[u16], regions: TableRegions) -> Vec<Placed> {
     columns
 }
 
+/// Fill the cursor's row with the row cursor's background, and the cursor's
+/// own cell with the column cursor's, where the grid shows them.
+fn paint_cursor(
+    state: &TableState,
+    columns: &[Placed],
+    regions: TableRegions,
+    theme: &Theme,
+    buf: &mut Buffer,
+) {
+    let (row, column) = state.cursor;
+    // A run sends its rows in batches, and the cursor stays past the rows a
+    // shorter result has sent until the run ends.
+    let shown_row = row
+        .checked_sub(state.scroll.0)
+        .filter(|_| row < state.result.rows.len())
+        .and_then(|shown| u16::try_from(shown).ok())
+        .map(|shown| regions.body.y.saturating_add(shown))
+        .filter(|&y| y < regions.body.bottom());
+    let Some(y) = shown_row else {
+        return;
+    };
+
+    let row_bg = theme.get(scope::UI_TABLE_ROW_CURSOR).bg;
+    fill(buf, regions.body.left()..regions.body.right(), y, row_bg);
+    if let Some(placed) = columns.iter().find(|placed| placed.index == column) {
+        let column_bg = theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg;
+        fill(buf, placed.slot(), y, column_bg);
+    }
+}
+
+/// Set the background of the cells `xs` of row `y` to `bg`, or leave them
+/// when `bg` is [`None`].
+fn fill(buf: &mut Buffer, xs: Range<u16>, y: u16, bg: Option<Color>) {
+    let Some(bg) = bg else {
+        return;
+    };
+    for x in xs {
+        buf[(x, y)].set_bg(bg);
+    }
+}
+
 /// Paint the header row of `state`'s grid with the names and tags of
 /// `columns`.
+///
+/// In a `focused` pane the cursor's column fills with the column cursor's
+/// background, its name and tag on it.
 fn paint_header(
     state: &TableState,
     columns: &[Placed],
+    focused: bool,
     regions: TableRegions,
     theme: &Theme,
     buf: &mut Buffer,
@@ -188,8 +269,21 @@ fn paint_header(
         chrome::hline_edge(buf, header.x, header.y, header.width, divider, scene);
     }
 
+    let cursor_bg = theme
+        .get(scope::UI_TABLE_COLUMN_CURSOR)
+        .bg
+        .filter(|_| focused);
     let scale = theme.type_scale(TypeRole::Small);
     for placed in columns {
+        // A tag draws over an opaque box of the bg it is given, so the cursor
+        // column's tag takes the cursor's bg along with its cells.
+        let style = match cursor_bg {
+            Some(bg) if placed.index == state.cursor.1 => {
+                fill(buf, placed.slot(), header.y, Some(bg));
+                style.bg(bg)
+            },
+            _ => style,
+        };
         let column = &state.result.columns[placed.index];
         let room = usize::from(placed.end - placed.at);
         let name = fitted(&column.name, room);

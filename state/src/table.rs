@@ -126,6 +126,14 @@ pub struct TableState {
     /// The keymap mode of the table's keys, `normal` when the table opens.
     pub mode: String,
     pub result: TableResult,
+    /// The cell the cursor stands on, its row and its column in
+    /// [`Self::result`].
+    pub cursor: (usize, usize),
+    /// The first row and the first column the grid shows.
+    pub scroll: (usize, usize),
+    /// The body rows and the whole columns the last paint showed, which the
+    /// view follows the cursor by and a page key steps.
+    pub viewport: (u16, u16),
     /// The document of the buffer's text, with the buffer version it was
     /// read at, so a run over that version reads no text.
     doc: Option<(u64, Arc<Doc>)>,
@@ -150,10 +158,69 @@ impl TableState {
             covered,
             mode: "normal".to_string(),
             result: TableResult::default(),
+            cursor: (0, 0),
+            scroll: (0, 0),
+            viewport: (0, 0),
             doc: None,
             ran: None,
             pending: None,
         }
+    }
+
+    /// Move the cursor `rows` rows down and `columns` columns right, a
+    /// negative step up or left, and scroll it into view.
+    ///
+    /// A step past the result's first or last row or column stops there.
+    pub fn move_cursor(&mut self, rows: isize, columns: isize) {
+        let (row, column) = self.cursor;
+        self.cursor_to(
+            Some(row.saturating_add_signed(rows)),
+            Some(column.saturating_add_signed(columns)),
+        );
+    }
+
+    /// Put the cursor on `row` and `column`, keeping the cursor's own row or
+    /// column where one is [`None`], and scroll it into view.
+    ///
+    /// A row or column past the result's last stops on the last.
+    pub fn cursor_to(&mut self, row: Option<usize>, column: Option<usize>) {
+        self.cursor = (
+            row.unwrap_or(self.cursor.0),
+            column.unwrap_or(self.cursor.1),
+        );
+        self.clamp_cursor();
+    }
+
+    /// Keep the cursor inside the result, the scroll short of showing space
+    /// past the result's end, and the view on the cursor.
+    fn clamp_cursor(&mut self) {
+        let rows = self.result.rows.len();
+        let columns = self.result.columns.len();
+        self.cursor = (
+            self.cursor.0.min(rows.saturating_sub(1)),
+            self.cursor.1.min(columns.saturating_sub(1)),
+        );
+
+        let last_page = (
+            rows.saturating_sub(usize::from(self.viewport.0)),
+            columns.saturating_sub(usize::from(self.viewport.1)),
+        );
+        self.scroll = (
+            self.scroll.0.min(last_page.0),
+            self.scroll.1.min(last_page.1),
+        );
+        self.follow();
+    }
+
+    /// Move `scroll` the least that brings the cursor's row and column inside
+    /// the viewport of the last paint.
+    fn follow(&mut self) {
+        let rows = usize::from(self.viewport.0).max(1);
+        let columns = usize::from(self.viewport.1).max(1);
+        self.scroll = (
+            follow_axis(self.cursor.0, self.scroll.0, rows),
+            follow_axis(self.cursor.1, self.scroll.1, columns),
+        );
     }
 
     /// Starts a run when the buffer's version moved since the last one,
@@ -449,9 +516,25 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             continue;
         };
         moved |= table.refresh(&buffer, executor, redraw_notify);
-        moved |= table.drain();
+        if table.drain() {
+            moved = true;
+            // A run sends its rows in batches, so the cursor waits for the run
+            // to end before a shorter result pulls it in.
+            if !table.result.running {
+                table.clamp_cursor();
+            }
+        }
     }
     moved
+}
+
+/// The first of a span of `shown` rows or columns that holds `cursor`, moved
+/// from `first` the least that does.
+fn follow_axis(cursor: usize, first: usize, shown: usize) -> usize {
+    if cursor < first {
+        return cursor;
+    }
+    first.max((cursor + 1).saturating_sub(shown))
 }
 
 /// Split a table view's pane `area` into its header and body, for a result of
