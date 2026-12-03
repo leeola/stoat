@@ -843,6 +843,71 @@ pub(super) fn land_pick(stoat: &mut Stoat, path: &Path) -> bool {
     true
 }
 
+/// Move the focused changes view's cursor to `offset` of the file at `path`,
+/// and answer whether the stack shows the row the offset sits on.
+///
+/// A row under a fold row, or in a file folded to its header, answers false
+/// and moves nothing, so the caller opens the file over the view instead. The
+/// move pushes no jumplist entry, which the caller records.
+pub(super) fn land_jump_in_stack(stoat: &mut Stoat, path: &Path, offset: usize) -> bool {
+    let buffer_id = {
+        let absolute = buffer_lifecycle::absolute_path(stoat, path);
+        stoat.active_workspace().buffers.id_for_path(&absolute)
+    };
+    let Some(buffer_id) = buffer_id else {
+        return false;
+    };
+    if !stack_shows_offset(stoat.active_workspace_mut(), buffer_id, offset) {
+        return false;
+    }
+
+    diff_changes::focus_stack_buffer(stoat, buffer_id);
+    cursor_motion::jump_to_offset(stoat, offset);
+    // An LSP answer lands from a pump that no key epilogue follows, so the
+    // stack follows the cursor here.
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+    diff_changes::follow_cursor(stoat, scrolloff);
+    tracing::info!(
+        target: "stoat::lsp",
+        path = %path.display(),
+        "jump landed in the changes view"
+    );
+    true
+}
+
+/// Whether the focused changes view of `ws` shows the row that `offset` of
+/// `buffer_id` sits on.
+fn stack_shows_offset(ws: &mut Workspace, buffer_id: BufferId, offset: usize) -> bool {
+    let Some(id) = ws.focused_diff_changes_id() else {
+        return false;
+    };
+    let Workspace {
+        diff_changes_views,
+        editors,
+        ..
+    } = ws;
+    let Some(excerpt) = diff_changes_views.get(id).and_then(|state| {
+        state
+            .excerpts
+            .iter()
+            .find(|excerpt| excerpt.buffer_id == buffer_id && excerpt.shows_rows())
+    }) else {
+        return false;
+    };
+    let Some(editor) = editors.get_mut(excerpt.editor_id) else {
+        return false;
+    };
+
+    let row = {
+        let snapshot = editor.display_map.snapshot();
+        let rope = snapshot.buffer_snapshot().rope();
+        rope.offset_to_point(offset.min(rope.len())).row
+    };
+    diff_changes::kept_rows(editor, &excerpt.revealed)
+        .iter()
+        .any(|run| run.contains(&row))
+}
+
 /// The focused excerpt's file, relative to the repository, and the buffer
 /// position of its cursor.
 ///

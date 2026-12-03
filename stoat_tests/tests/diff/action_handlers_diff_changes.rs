@@ -11,7 +11,7 @@ use stoat::{
             diff_changes_jump, diff_changes_scroll, diff_changes_step, respawn_diff_changes_panes,
             viewport_rows,
         },
-        dispatch, pane,
+        dispatch, lsp, pane,
     },
     apc_emit,
     app::{focused_editor_mut, UpdateEffect},
@@ -893,6 +893,118 @@ fn a_jump_back_from_a_stack_without_the_file_shows_the_file() {
             h.stoat.active_workspace().diff_changes_views.len(),
         ),
         (Some("file"), Some(PathBuf::from("/repo/a.txt")), 0),
+    );
+}
+
+/// A settled, painted changes view over [`deep_files`] after an LSP answer to
+/// `offset` of `path` landed, and the place and screen row the jump left.
+fn lsp_jump_from_the_stack(
+    path: &str,
+    offset: usize,
+) -> (TestHarness, ((String, u32), Option<u32>)) {
+    let mut h = deep_files();
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.render_composited();
+    let left = (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat));
+    lsp::apply_jump(&mut h.stoat, Path::new(path), offset, None);
+    (h, left)
+}
+
+/// An LSP jump from the changes view to a row the stack shows lands on that
+/// row in the stack, and a jump back returns to the row it left.
+#[test]
+fn an_lsp_jump_to_a_shown_row_stays_in_the_stack() {
+    let (mut h, left) = lsp_jump_from_the_stack("/repo/b.txt", 16);
+    let landed = (h.stoat.current_view(), place(&mut h));
+    h.type_keys("ctrl-o");
+    assert_eq!(
+        (left.0, landed, place(&mut h)),
+        (
+            at("a.txt", 5),
+            (Some("diff_changes"), at("b.txt", 8)),
+            at("a.txt", 5)
+        ),
+    );
+}
+
+/// An LSP jump from the changes view to a row under a fold row, or into a file
+/// outside the stack, opens the file and parks the stack. A jump back opens the
+/// stack again on the row and screen row it left.
+#[test]
+fn an_lsp_jump_off_the_shown_rows_opens_the_file() {
+    let jump = |path: &str, offset: usize| {
+        let (mut h, left) = lsp_jump_from_the_stack(path, offset);
+        let landed = (
+            h.stoat.current_view(),
+            focused_path(&h),
+            editor::focused_cursor_point(&mut h.stoat),
+            h.stoat.active_workspace().parked_diff_changes.is_some(),
+        );
+        h.type_keys("ctrl-o");
+        h.render_composited();
+        let back = (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat));
+        (landed, h.stoat.current_view(), left, back)
+    };
+    let stack_place = (at("a.txt", 5), Some(2));
+    assert_eq!(
+        [jump("/repo/b.txt", 8), jump("/notes.txt", 0)],
+        [
+            (
+                (
+                    Some("file"),
+                    Some(PathBuf::from("/repo/b.txt")),
+                    Point::new(4, 0),
+                    true
+                ),
+                Some("diff_changes"),
+                stack_place.clone(),
+                stack_place.clone(),
+            ),
+            (
+                (
+                    Some("file"),
+                    Some(PathBuf::from("/notes.txt")),
+                    Point::new(0, 0),
+                    true
+                ),
+                Some("diff_changes"),
+                stack_place.clone(),
+                stack_place,
+            ),
+        ],
+    );
+}
+
+/// An LSP jump to the changed row of a file folded to its header opens the
+/// file rather than the fold.
+#[test]
+fn an_lsp_jump_into_a_file_folded_to_its_header_opens_the_file() {
+    let mut h = deep_files();
+    h.cover_with_diff_changes(false);
+    h.settle();
+    toggle_file_at(&mut h, 1);
+    lsp::apply_jump(&mut h.stoat, Path::new("/repo/b.txt"), 16, None);
+    assert_eq!(
+        (h.stoat.current_view(), focused_path(&h)),
+        (Some("file"), Some(PathBuf::from("/repo/b.txt"))),
+    );
+}
+
+/// An LSP jump to a shown row below the stack's view scrolls the stack to the
+/// cursor, though no key follows the jump.
+#[test]
+fn an_lsp_jump_below_the_view_scrolls_the_stack_to_it() {
+    let mut h = long_files(14);
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.render_composited();
+    lsp::apply_jump(&mut h.stoat, Path::new("/repo/b.txt"), 127, None);
+    h.render_composited();
+    assert_eq!(
+        (place(&mut h), diff_changes::stack_screen_row(&mut h.stoat)),
+        (at("b.txt", 43), Some(11)),
     );
 }
 

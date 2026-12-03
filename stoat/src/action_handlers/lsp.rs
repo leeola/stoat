@@ -2316,12 +2316,19 @@ pub(crate) fn pump_lsp_jumps(stoat: &mut Stoat) -> bool {
 /// `offset`. Opening is a no-op when the file is already the pane's
 /// buffer.
 ///
+/// Over a changes view, a destination on a row the stack shows lands on that
+/// row of the stack, which follows the cursor, and the view stays. Any other
+/// destination opens its file in the pane, and the view's stack parks.
+///
 /// A `block` of bytes, the declaration a link names, frames in the pane per
 /// [`editor_view::frame_jump_on_block`]. A jump with no block lands per
 /// [`editor_view::land_jump`], centered when the cursor leaves the padding
 /// band.
 pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<ops::Range<usize>>) {
     super::jump::push_jump(stoat);
+    if super::diff_changes::land_jump_in_stack(stoat, path, offset) {
+        return;
+    }
 
     let buffer_before =
         crate::action_handlers::focused_editor_mut(stoat).map(|editor| editor.buffer_id);

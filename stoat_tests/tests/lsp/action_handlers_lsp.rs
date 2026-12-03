@@ -765,6 +765,14 @@ fn a_request_from_a_changes_view_names_the_excerpts_file_and_cursor() {
 /// the repository, so the stack lists no excerpt for it.
 const COVERED: &str = "/notes.txt";
 
+/// A nine-line file and the same file changed on its first line, so its
+/// excerpt shows row 0 and a fold row hides the rows below the change's
+/// context.
+const FOLDED: (&str, &str) = (
+    "1\n2\n3\n4\n5\n6\n7\n8\n9\n",
+    "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n",
+);
+
 /// Ask for a definition from a changes view over [`COVERED`]'s editor and
 /// `files`, answered by `target`'s path and row from the focused excerpt's
 /// first row, and settle the answer.
@@ -787,22 +795,24 @@ fn goto_from_a_changes_view(
     h
 }
 
-/// The view, the file and cursor of the focused editor, and the changes views
-/// left, after a jump.
+/// The view, the file and cursor of the focused editor, an excerpt's own in a
+/// changes view, and the changes views left, after a jump.
 fn landed(h: &mut TestHarness) -> (Option<&'static str>, PathBuf, Point, usize) {
+    let (_, buffer_id) = h.stoat.focused_editor_ids().expect("a focused editor");
+    let path = h.stoat.active_workspace().buffers.path_for(buffer_id);
+    let path = path.expect("a file").to_path_buf();
     (
         h.stoat.current_view(),
-        focused_buffer_path(h),
+        path,
         stoat::test_harness::editor::focused_cursor_point(&mut h.stoat),
         h.stoat.active_workspace().diff_changes_views.len(),
     )
 }
 
-/// A definition in another file, asked from the changes view, takes the
-/// changes view down and opens the file in its pane at the definition, over
-/// the editor the changes view covered, which a switch back shows again.
+/// A definition in another file, on a row the stack shows, lands on that row
+/// of the stack, and the changes view stays.
 #[test]
-fn a_definition_from_a_changes_view_opens_its_file_over_the_view() {
+fn a_definition_on_a_row_the_stack_shows_keeps_the_changes_view() {
     let mut h = goto_from_a_changes_view(
         &[
             ("lib.rs", "x\ny\n", "x\nY\n"),
@@ -810,6 +820,30 @@ fn a_definition_from_a_changes_view_opens_its_file_over_the_view() {
         ],
         "/repo/lib.rs",
         ("/repo/main.rs", 1),
+    );
+    assert_eq!(
+        landed(&mut h),
+        (
+            Some("diff_changes"),
+            PathBuf::from("/repo/main.rs"),
+            Point::new(1, 0),
+            1
+        ),
+    );
+}
+
+/// A definition in another file, on a row the stack does not show, takes the
+/// changes view down and opens the file in its pane at the definition, over
+/// the editor the changes view covered, which a switch back shows again.
+#[test]
+fn a_definition_from_a_changes_view_opens_its_file_over_the_view() {
+    let mut h = goto_from_a_changes_view(
+        &[
+            ("lib.rs", "x\ny\n", "x\nY\n"),
+            ("main.rs", FOLDED.0, FOLDED.1),
+        ],
+        "/repo/lib.rs",
+        ("/repo/main.rs", 7),
     );
     let jumped = landed(&mut h);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoLastAccessed);
@@ -819,7 +853,7 @@ fn a_definition_from_a_changes_view_opens_its_file_over_the_view() {
             (
                 Some("file"),
                 PathBuf::from("/repo/main.rs"),
-                Point::new(1, 0),
+                Point::new(7, 0),
                 0
             ),
             PathBuf::from(COVERED),
@@ -827,15 +861,15 @@ fn a_definition_from_a_changes_view_opens_its_file_over_the_view() {
     );
 }
 
-/// A definition in the excerpt's own file lands in a file editor at the
-/// definition, and the file's buffer stays open though the changes view
-/// opened it.
+/// A definition in the excerpt's own file, on a row a fold hides, lands in a
+/// file editor at the definition, and the file's buffer stays open though the
+/// changes view opened it.
 #[test]
 fn a_definition_in_the_excerpts_own_file_lands_in_a_file_editor() {
     let mut h = goto_from_a_changes_view(
-        &[("main.rs", "abc\ndef\nghi\n", "abc\nDEF\nghi\n")],
+        &[("main.rs", FOLDED.0, FOLDED.1)],
         "/repo/main.rs",
-        ("/repo/main.rs", 2),
+        ("/repo/main.rs", 7),
     );
     let open = h
         .stoat
@@ -849,7 +883,7 @@ fn a_definition_in_the_excerpts_own_file_lands_in_a_file_editor() {
             (
                 Some("file"),
                 PathBuf::from("/repo/main.rs"),
-                Point::new(2, 0),
+                Point::new(7, 0),
                 0
             ),
             true
