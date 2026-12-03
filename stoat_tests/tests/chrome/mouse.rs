@@ -1977,6 +1977,32 @@ fn a_click_on_a_conflict_row_selects_it_without_resolving_it() {
     );
 }
 
+/// A conflicted file whose path wraps takes a list row for each of its
+/// lines, so a press on its second line selects it rather than the file
+/// listed after it.
+#[test]
+fn a_click_on_a_wrapped_conflict_line_selects_its_file() {
+    let long = "stoat_tests/tests/editing/action_handlers_split_selection.rs";
+    let (mut h, list) = conflict_harness_over(
+        &[(long, "a0\n"), ("z.rs", "z0\n")],
+        &[(long, "a1\n"), ("z.rs", "z1\n")],
+    );
+    h.type_keys("j");
+    let stepped = conflict_state(&h);
+
+    h.stoat.update(mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        list.x + 2,
+        list.y + 1,
+    ));
+
+    assert_eq!(
+        (stepped, conflict_state(&h)),
+        ((2, 1, 0), (2, 0, 0)),
+        "the press on the first file's second line selects the first file"
+    );
+}
+
 /// An open boxed modal owns the wheel wherever the pointer sits, so the
 /// pane it covers never scrolls under it.
 #[test]

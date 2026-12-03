@@ -140,9 +140,26 @@ enum ScreenKind {
 impl ScreenSurfaces {
     /// The list row `mouse` lands on, or [`None`] off the list and past its
     /// last row.
-    fn row_at(&self, mouse: MouseEvent) -> Option<usize> {
+    ///
+    /// A conflicted file's row takes a line for each line its path wraps onto,
+    /// so the conflict screen's hit test walks the files of `stoat`'s paused
+    /// rebase rather than reading one row a file.
+    fn row_at(&self, stoat: &Stoat, mouse: MouseEvent) -> Option<usize> {
         if !self.list.contains(Position::new(mouse.column, mouse.row)) {
             return None;
+        }
+        if self.kind == ScreenKind::RebaseConflict {
+            let ws = stoat.active_workspace();
+            let RebasePause::Conflict { files, .. } = ws.rebase_active.as_ref()?.pause.as_ref()?
+            else {
+                return None;
+            };
+            return crate::render::conflict::conflict_row_at(
+                self.pane,
+                files,
+                &ws.git_root,
+                mouse.row,
+            );
         }
         let index = self.scroll_top + (mouse.row - self.list.y) as usize;
         (index < self.len).then_some(index)
@@ -238,7 +255,9 @@ pub(crate) fn screen_surfaces(stoat: &mut Stoat) -> Option<ScreenSurfaces> {
                 len: files.len(),
                 selected: *selected,
                 // The file list paints from its first entry and stops at the
-                // pane's bottom, so there is no window to offset by.
+                // pane's bottom, so there is no window to offset by. A file's
+                // row takes a line for each line its path wraps onto, so
+                // `row_at` walks the files' lines instead of counting rows.
                 scroll_top: 0,
                 detail: None,
                 strip: None,
@@ -276,7 +295,7 @@ fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEff
     let MouseEventKind::Down(button) = mouse.kind else {
         return Some(UpdateEffect::None);
     };
-    let Some(index) = surfaces.row_at(mouse) else {
+    let Some(index) = surfaces.row_at(stoat, mouse) else {
         return Some(UpdateEffect::None);
     };
 
