@@ -525,7 +525,7 @@ pub(super) fn toggle_diff_view(stoat: &mut Stoat) {
         return;
     }
 
-    let origin = super::focused_editor_mut(stoat).map(jumplist::live_entry);
+    let origin = jumplist::live_jump(stoat);
     if super::focused_editor_mut(stoat).is_none() {
         return;
     }

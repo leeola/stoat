@@ -1354,6 +1354,28 @@ pub fn cursor_stack_row(
     Some(excerpt.top + header_rows(excerpt) + editor_view::cursor_display_row(editor) as usize)
 }
 
+/// The row of the view that the focused changes view's cursor sits on.
+///
+/// `None` with no changes view focused, and when the cursor lies off the rows
+/// the stack's last paint showed. Lays the stack out first, so the row reads
+/// the excerpts as they stand.
+pub fn stack_screen_row(stoat: &mut Stoat) -> Option<u32> {
+    let ws = stoat.active_workspace_mut();
+    let id = ws.focused_diff_changes_id()?;
+    let Workspace {
+        diff_changes_views,
+        editors,
+        ..
+    } = ws;
+    let state = diff_changes_views.get_mut(id)?;
+    layout_stack(state, editors);
+    let row = cursor_stack_row(state, editors)?;
+    let screen_row = row
+        .checked_sub(state.scroll)
+        .filter(|&row| row < state.viewport_rows)?;
+    u32::try_from(screen_row).ok()
+}
+
 /// The signed `j` or `k` steps from the focused excerpt's cursor to the row
 /// before each excerpt's display row 0, one per excerpt in stack order.
 ///

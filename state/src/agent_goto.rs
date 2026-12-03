@@ -10,7 +10,7 @@ use crate::{
     app::Stoat,
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
-    jumplist::JumpEntry,
+    jumplist::{JumpEntry, JumpView},
     pane::{Axis, PaneId, View},
     view_lifecycle, walkthrough,
     walkthrough::{Point, Range, RangeSpec},
@@ -151,6 +151,7 @@ fn push_jump(ws: &mut Workspace, pane: PaneId) {
     let entry = JumpEntry {
         buffer_id: editor.buffer_id,
         selections: editor.selections.all_anchors().to_vec(),
+        view: JumpView::File,
     };
     let buffers = &ws.buffers;
     ws.panes.pane_mut(pane).jumplist.push(entry, buffers);

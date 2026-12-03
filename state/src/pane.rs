@@ -1886,7 +1886,10 @@ impl DoubleEndedIterator for Traverse<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{buffer_registry::BufferRegistry, jumplist::JumpEntry};
+    use crate::{
+        buffer_registry::BufferRegistry,
+        jumplist::{JumpEntry, JumpView},
+    };
     use serde::de::DeserializeOwned;
     use stoat_text::{Anchor, Selection, SelectionGoal};
 
@@ -1917,6 +1920,7 @@ mod tests {
                 reversed: false,
                 goal: SelectionGoal::None,
             }],
+            view: JumpView::File,
         };
         let shown = tree.pane_mut(pane);
         shown.prev_view = Some(View::Label("shell".into()));

@@ -94,7 +94,10 @@ pub(super) fn close_changes_view(stoat: &mut Stoat, to_covered_diff: bool) -> Up
         return UpdateEffect::None;
     }
     let landing = focused_target_selections(stoat);
-    let screen_row = landing.is_some().then(|| stack_screen_row(stoat)).flatten();
+    let screen_row = landing
+        .is_some()
+        .then(|| diff_changes::stack_screen_row(stoat))
+        .flatten();
 
     let ws = stoat.active_workspace_mut();
     let focus = ws.panes.focus();
@@ -251,7 +254,7 @@ pub(super) fn diff_changes_open(stoat: &mut Stoat) -> UpdateEffect {
         path = %rel_path,
         "changes view flips to the per-file diff"
     );
-    let screen_row = stack_screen_row(stoat);
+    let screen_row = diff_changes::stack_screen_row(stoat);
 
     if let Some(state) = stoat.active_workspace_mut().focused_diff_changes_mut() {
         let focused = state.focused;
@@ -407,7 +410,7 @@ pub fn diff_changes_jump(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
 /// is passed over. At either end of the stack the cursor stays, and the status
 /// row says that no more changes lie that way.
 pub(super) fn hop_excerpt(stoat: &mut Stoat, dir: ChangeDir, unit: ChangeUnit) -> UpdateEffect {
-    let origin = super::focused_editor_mut(stoat).map(jumplist::live_entry);
+    let origin = jumplist::live_jump(stoat);
     let ws = stoat.active_workspace_mut();
     let Some(id) = ws.focused_diff_changes_id() else {
         return UpdateEffect::None;
@@ -876,26 +879,6 @@ pub(super) fn no_target_status(ws: &Workspace) -> &'static str {
         Some(state) if state.excerpts.is_empty() && !ws.tally_pending() => "no changes",
         _ => "changes still loading",
     }
-}
-
-/// The row of the view that the focused changes view's cursor sits on.
-///
-/// `None` when the cursor lies off the rows the stack's last paint showed.
-fn stack_screen_row(stoat: &mut Stoat) -> Option<u32> {
-    let ws = stoat.active_workspace_mut();
-    let id = ws.focused_diff_changes_id()?;
-    let Workspace {
-        diff_changes_views,
-        editors,
-        ..
-    } = ws;
-    let state = diff_changes_views.get_mut(id)?;
-    diff_changes::layout_stack(state, editors);
-    let row = diff_changes::cursor_stack_row(state, editors)?;
-    let screen_row = row
-        .checked_sub(state.scroll)
-        .filter(|&row| row < state.viewport_rows)?;
-    u32::try_from(screen_row).ok()
 }
 
 /// The working directory of the repository that holds the active workspace.

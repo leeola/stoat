@@ -23,7 +23,7 @@ use stoat::{
     editor_state::EditorId,
     editor_view,
     host::NoopLsp,
-    jumplist,
+    jumplist::{self, JumpView},
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     run::pty::PtyNotification,
     term_session::TermId,
@@ -442,6 +442,132 @@ fn a_jump_back_lands_on_the_excerpt_it_left() {
     assert_eq!(
         (crossed, h.stoat.current_view(), place(&mut h)),
         (at("b.txt", 0), Some("diff_changes"), at("a.txt", 0)),
+    );
+}
+
+/// The view the focused pane's newest jump entry was taken in.
+fn back_view(h: &TestHarness) -> Option<JumpView> {
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    pane.jumplist.entries().last().map(|entry| entry.view)
+}
+
+/// A jump recorded on a painted changes view notes the view and the row of
+/// the stack's view its cursor sat on.
+#[test]
+fn a_jump_on_the_changes_view_records_the_view_and_its_row() {
+    let mut h = two_files();
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.render_composited();
+    let row = diff_changes::stack_screen_row(&mut h.stoat);
+    jumplist::push_jump(&mut h.stoat);
+
+    assert_eq!(
+        (back_view(&h), row),
+        (Some(JumpView::Changes { screen_row: row }), Some(1)),
+    );
+}
+
+/// A jump recorded in a plain file notes the file view, and one recorded in
+/// the per-file diff notes the diff and the row of the view its cursor sat on.
+#[test]
+fn a_jump_in_the_per_file_diff_records_the_diff_view() {
+    let mut h = two_files();
+    h.render_composited();
+    jumplist::push_jump(&mut h.stoat);
+    let plain = back_view(&h);
+    dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+    h.settle();
+    h.render_composited();
+    jumplist::push_jump(&mut h.stoat);
+
+    assert_eq!(
+        (plain, back_view(&h)),
+        (
+            Some(JumpView::File),
+            Some(JumpView::Diff {
+                screen_row: Some(0)
+            })
+        ),
+    );
+}
+
+/// A jump recorded while the per-file diff's cursor sits below the rows the
+/// view last painted records the diff with no row. Once a paint scrolls the
+/// view to the cursor, a jump counts its row from the view's top.
+#[test]
+fn a_diff_jump_counts_its_row_from_the_painted_view_top() {
+    let mut h = long_files(12);
+    h.open_file(Path::new("/repo/a.txt"));
+    dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+    h.settle();
+    h.render_composited();
+    {
+        let editor = focused_editor_mut(&mut h.stoat).expect("an editor");
+        let snapshot = editor.display_map.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        let offset = buffer.rope().point_to_offset(Point::new(55, 0));
+        editor.selections.set_block_cursor(offset, buffer);
+    }
+    jumplist::push_jump(&mut h.stoat);
+    h.render_composited();
+    h.type_keys("k");
+    jumplist::push_jump(&mut h.stoat);
+    let ws = h.stoat.active_workspace();
+    let views: Vec<JumpView> = ws.panes.pane(ws.panes.focus()).jumplist.entries()[1..]
+        .iter()
+        .map(|entry| entry.view)
+        .collect();
+
+    assert_eq!(
+        views,
+        [
+            JumpView::Diff { screen_row: None },
+            JumpView::Diff {
+                screen_row: Some(7)
+            },
+        ],
+    );
+}
+
+/// A change walk in the per-file diff notes its landing as one taken in the
+/// diff, at the row of the view the walk left its cursor on.
+#[test]
+fn a_change_walk_in_the_per_file_diff_lands_in_the_diff_view() {
+    let mut h = deep_files();
+    h.open_file(Path::new("/repo/a.txt"));
+    dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+    h.settle();
+    h.render_composited();
+    dispatch(&mut h.stoat, &stoat_action::GotoNextChange);
+    h.settle();
+    let ws = h.stoat.active_workspace();
+    let landing = ws.panes.pane(ws.panes.focus()).change_landing.as_ref();
+
+    assert_eq!(
+        landing.map(|landing| landing.entry.view),
+        Some(JumpView::Diff {
+            screen_row: Some(9)
+        })
+    );
+}
+
+/// A file opened over the per-file diff records the diff's place as a jump
+/// taken in the diff.
+#[test]
+fn opening_a_file_over_the_per_file_diff_records_a_diff_jump() {
+    let mut h = two_files();
+    dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+    h.settle();
+    h.render_composited();
+    h.open_file(Path::new("/repo/b.txt"));
+
+    assert_eq!(
+        back_view(&h),
+        Some(JumpView::Diff {
+            screen_row: Some(0)
+        })
     );
 }
 

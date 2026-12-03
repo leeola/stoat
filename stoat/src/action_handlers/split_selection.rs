@@ -30,7 +30,7 @@ pub(super) fn open(stoat: &mut Stoat, kind: RegexSelectKind) -> UpdateEffect {
         .unwrap_or((Arc::from([]), (0, 0.0)));
     // Captured before InputView::create moves focus onto the prompt's own
     // editor.
-    let origin_jump = super::focused_editor_mut(stoat).map(jumplist::live_entry);
+    let origin_jump = jumplist::live_jump(stoat);
 
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();

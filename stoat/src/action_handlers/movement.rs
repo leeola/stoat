@@ -3792,7 +3792,7 @@ pub fn goto_change_impl(
     let count = count as usize;
     let extend = stoat.in_select_mode();
     let center_off = stoat.settings.jump_scrolloff.unwrap_or(0);
-    let origin = focused_editor_mut(stoat).map(jumplist::live_entry);
+    let origin = jumplist::live_jump(stoat);
     let current_path = stoat.focused_editor_ids().and_then(|(_, buffer_id)| {
         stoat
             .active_workspace()

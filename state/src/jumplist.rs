@@ -17,12 +17,15 @@
 use crate::{
     app::{focused_editor_mut, Stoat},
     buffer_registry::BufferRegistry,
+    diff_changes,
     editor_state::EditorState,
+    editor_view,
     nav_list::NavList,
     pane::{FocusTarget, PaneId, View},
     workspace::WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
+use std::mem;
 use stoat_text::{Anchor, BufferId, Selection};
 
 /// Retained-entry cap. Once exceeded, the oldest entries drop from the front,
@@ -35,6 +38,31 @@ const JUMP_LIST_CAPACITY: usize = 30;
 pub struct JumpEntry {
     pub buffer_id: BufferId,
     pub selections: Vec<Selection<Anchor>>,
+    /// The view the position was taken in.
+    ///
+    /// A session saved before entries recorded it loads each entry as
+    /// [`JumpView::File`].
+    #[serde(default)]
+    pub view: JumpView,
+}
+
+/// The view a [`JumpEntry`] was taken in, so a walk back to the entry can tell
+/// a position read in a diff from one read in a plain file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum JumpView {
+    /// A plain file editor.
+    #[default]
+    File,
+    /// The per-file diff of the entry's buffer.
+    ///
+    /// `screen_row` is the row of the view the cursor sat on, `None` when it
+    /// sat off the rows the view last painted.
+    Diff { screen_row: Option<u32> },
+    /// The changes view, the stack of every changed file's excerpt.
+    ///
+    /// `screen_row` is the row of the stack's view the cursor sat on, `None`
+    /// when it sat off the rows the stack last painted.
+    Changes { screen_row: Option<u32> },
 }
 
 /// The selection set a change walk landed on, and the jumplist's push count at
@@ -177,13 +205,17 @@ impl JumpList {
     }
 }
 
-/// Whether two entries select the same buffer positions, comparing resolved
-/// offsets rather than anchors. Anchor identity carries a creation timestamp
-/// that defeats value equality, so two anchors at the same offset are unequal
-/// as values. A buffer that cannot be resolved compares unequal, so an
-/// unresolvable entry is never deduped away or skipped over.
+/// Whether two entries select the same buffer positions in the same kind of
+/// view, comparing resolved offsets rather than anchors. Anchor identity
+/// carries a creation timestamp that defeats value equality, so two anchors at
+/// the same offset are unequal as values. A buffer that cannot be resolved
+/// compares unequal, so an unresolvable entry is never deduped away or skipped
+/// over.
+///
+/// The view's screen row does not count, so a position read again from
+/// another scroll of the same view still dedups.
 fn same_shape(a: &JumpEntry, b: &JumpEntry, buffers: &BufferRegistry) -> bool {
-    if a.buffer_id != b.buffer_id {
+    if a.buffer_id != b.buffer_id || mem::discriminant(&a.view) != mem::discriminant(&b.view) {
         return false;
     }
     match (resolved_shape(a, buffers), resolved_shape(b, buffers)) {
@@ -215,12 +247,59 @@ fn resolved_shape(
     )
 }
 
-/// The current position of `editor` as a [`JumpEntry`].
+/// The current position of `editor` as a [`JumpEntry`] taken in a plain file.
+///
+/// See also:
+/// - [`live_jump`] for the focused editor's position with the view it sits in.
 pub fn live_entry(editor: &mut EditorState) -> JumpEntry {
     JumpEntry {
         buffer_id: editor.buffer_id,
         selections: editor.selections.all_anchors().to_vec(),
+        view: JumpView::File,
     }
+}
+
+/// The focused editor's position as a [`JumpEntry`], with the view it sits in.
+///
+/// The focused excerpt of a changes view records [`JumpView::Changes`], and
+/// an editor in a split pane that shows the per-file diff records
+/// [`JumpView::Diff`], each with the row of the view its cursor sits on. Any
+/// other editor records [`JumpView::File`]. `None` with no focused editor.
+pub fn live_jump(stoat: &mut Stoat) -> Option<JumpEntry> {
+    if stoat.active_workspace().focused_diff_changes_id().is_some() {
+        let screen_row = diff_changes::stack_screen_row(stoat);
+        let mut entry = focused_editor_mut(stoat).map(live_entry)?;
+        entry.view = JumpView::Changes { screen_row };
+        return Some(entry);
+    }
+
+    let ws = stoat.active_workspace();
+    let (in_pane, pane_diff) = match ws.focus {
+        FocusTarget::SplitPane => {
+            let pane = ws.panes.pane(ws.panes.focus());
+            (matches!(pane.view, View::Editor(_)), pane.diff_mode)
+        },
+        FocusTarget::Dock(_) => (false, false),
+    };
+    let editor = focused_editor_mut(stoat)?;
+    let mut entry = live_entry(editor);
+    if in_pane && (pane_diff || editor.diff_view) {
+        entry.view = JumpView::Diff {
+            screen_row: editor_screen_row(editor),
+        };
+    }
+    Some(entry)
+}
+
+/// The row of its view that `editor`'s cursor sits on, or `None` when the
+/// cursor sits off the rows the editor last painted, or the editor has not
+/// painted.
+fn editor_screen_row(editor: &mut EditorState) -> Option<u32> {
+    let rows = editor.viewport_rows?;
+    let top = editor.scroll_row;
+    editor_view::cursor_display_row(editor)
+        .checked_sub(top)
+        .filter(|&row| row < rows)
 }
 
 /// Record the focused editor's position on the focused pane's jumplist.
@@ -228,7 +307,7 @@ pub fn live_entry(editor: &mut EditorState) -> JumpEntry {
 /// A no-op when focus is on a dock. Every jump-shaped motion routes its origin
 /// through here, and the jumplist's resolved-shape dedup absorbs doubled pushes.
 pub fn push_jump(stoat: &mut Stoat) {
-    if let Some(entry) = focused_editor_mut(stoat).map(live_entry) {
+    if let Some(entry) = live_jump(stoat) {
         push_entry(stoat, entry);
     }
 }
@@ -266,7 +345,7 @@ pub fn push_entry(stoat: &mut Stoat, entry: JumpEntry) {
 /// Runs once the walk's origin is on the jumplist, so the count covers that
 /// push and only a later jump moves past it. A no-op when focus is on a dock.
 pub fn record_change_landing(stoat: &mut Stoat) {
-    let Some(entry) = focused_editor_mut(stoat).map(live_entry) else {
+    let Some(entry) = live_jump(stoat) else {
         return;
     };
     let ws = stoat.active_workspace_mut();
@@ -300,20 +379,24 @@ pub fn record_pane_switch(
 ) {
     let ws = &mut stoat.workspaces[workspace];
     let entry = {
-        let eid = match ws.panes.pane(target).view {
-            View::Editor(eid) => eid,
+        let pane = ws.panes.pane(target);
+        let (eid, pane_diff) = match pane.view {
+            View::Editor(eid) => (eid, pane.diff_mode),
             _ => return,
         };
-        let Some(editor) = ws.editors.get(eid) else {
+        let Some(editor) = ws.editors.get_mut(eid) else {
             return;
         };
         if editor.buffer_id == incoming {
             return;
         }
-        JumpEntry {
-            buffer_id: editor.buffer_id,
-            selections: editor.selections.all_anchors().to_vec(),
+        let mut entry = live_entry(editor);
+        if pane_diff || editor.diff_view {
+            entry.view = JumpView::Diff {
+                screen_row: editor_screen_row(editor),
+            };
         }
+        entry
     };
     let buffers = &ws.buffers;
     ws.panes.pane_mut(target).jumplist.push(entry, buffers);
@@ -341,6 +424,7 @@ mod tests {
                 reversed: false,
                 goal: SelectionGoal::None,
             }],
+            view: JumpView::File,
         }
     }
 
@@ -462,5 +546,83 @@ mod tests {
         jl.remove_buffer(a);
         assert_eq!(jl.entries().len(), 1);
         assert_eq!(jl.entries()[0].buffer_id, b);
+    }
+
+    /// A push at the back entry's offsets from another view records a second
+    /// entry, and one that differs from the back entry in its screen row alone
+    /// dedups.
+    #[test]
+    fn a_push_dedups_by_view_kind_and_not_by_screen_row() {
+        let (buffers, id) = one_buffer();
+        let taken_in = |view| JumpEntry {
+            view,
+            ..entry(&buffers, id, 4)
+        };
+        let mut jl = JumpList::default();
+        jl.push(taken_in(JumpView::File), &buffers);
+        jl.push(
+            taken_in(JumpView::Changes {
+                screen_row: Some(2),
+            }),
+            &buffers,
+        );
+        jl.push(
+            taken_in(JumpView::Changes {
+                screen_row: Some(5),
+            }),
+            &buffers,
+        );
+        let views: Vec<JumpView> = jl.entries().iter().map(|entry| entry.view).collect();
+
+        assert_eq!(
+            views,
+            [
+                JumpView::File,
+                JumpView::Changes {
+                    screen_row: Some(2)
+                }
+            ],
+        );
+    }
+
+    /// The self-skip passes only an entry of the live view, so a walk back from
+    /// another view at the back entry's offsets lands on that entry.
+    #[test]
+    fn backward_lands_on_an_entry_of_another_view_at_the_live_offsets() {
+        let (buffers, id) = one_buffer();
+        let mut jl = JumpList::default();
+        jl.push(entry(&buffers, id, 2), &buffers);
+        jl.push(entry(&buffers, id, 6), &buffers);
+        let live = JumpEntry {
+            view: JumpView::Diff {
+                screen_row: Some(1),
+            },
+            ..entry(&buffers, id, 6)
+        };
+        let back = jl.backward(live, &buffers, 1).expect("an entry to land on");
+
+        assert_eq!(
+            (resolved_shape(back, &buffers), back.view),
+            (Some(vec![(6, 6, false)]), JumpView::File),
+        );
+    }
+
+    /// A session saved before entries recorded their view loads each entry as
+    /// one taken in a plain file.
+    #[test]
+    fn an_entry_saved_without_its_view_loads_as_a_file_jump() {
+        let (buffers, id) = one_buffer();
+        let saved = ron::to_string(&entry(&buffers, id, 3)).expect("the entry serializes");
+        let older = saved.replace(",view:File", "");
+        let loaded: JumpEntry = ron::from_str(&older).expect("the entry deserializes");
+
+        assert_eq!(
+            (
+                older == saved,
+                loaded.view,
+                resolved_shape(&loaded, &buffers)
+            ),
+            (false, JumpView::File, Some(vec![(3, 3, false)])),
+        );
     }
 }

@@ -194,7 +194,7 @@ fn newest_selection(entry: &JumpEntry) -> Option<&Selection<Anchor>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buffer_registry::BufferRegistry;
+    use crate::{buffer_registry::BufferRegistry, jumplist::JumpView};
     use std::path::Path;
     use stoat_text::{Bias, BufferId, Selection, SelectionGoal};
 
@@ -211,6 +211,7 @@ mod tests {
                 reversed: false,
                 goal: SelectionGoal::None,
             }],
+            view: JumpView::File,
         }
     }
 

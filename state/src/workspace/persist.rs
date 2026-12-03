@@ -1132,7 +1132,7 @@ mod tests {
     use super::*;
     use crate::{
         host::FakeFs,
-        jumplist::{JumpEntry, JumpList},
+        jumplist::{JumpEntry, JumpList, JumpView},
         multi_buffer::MultiBuffer,
         pane::{Axis, DockSide, DockVisibility, FloatSize, Placement},
         rebase::{ActiveRebase, RebasePause},
@@ -2035,6 +2035,7 @@ mod tests {
                 reversed: false,
                 goal: SelectionGoal::None,
             }],
+            view: JumpView::File,
         }
     }
 

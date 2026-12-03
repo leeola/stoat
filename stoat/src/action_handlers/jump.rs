@@ -12,7 +12,7 @@ pub(crate) use crate::jumplist::push_jump;
 use crate::{
     app::{Stoat, UpdateEffect},
     editor_view,
-    jumplist::{live_entry, JumpEntry},
+    jumplist::{live_jump, JumpEntry},
     pane::{FocusTarget, View},
 };
 
@@ -98,7 +98,7 @@ pub(super) fn save_selection(stoat: &mut Stoat) -> UpdateEffect {
 
 pub(crate) fn jump_backward(stoat: &mut Stoat) -> UpdateEffect {
     let count = stoat.take_pending_count().unwrap_or(1) as usize;
-    let Some(live) = super::focused_editor_mut(stoat).map(live_entry) else {
+    let Some(live) = live_jump(stoat) else {
         return UpdateEffect::None;
     };
     let target = {

@@ -75,7 +75,7 @@ pub(super) fn open_conflict(stoat: &mut Stoat) {
             .path_for(buffer_id)
             .map(Path::to_path_buf)
     });
-    let origin = focused_editor_mut(stoat).map(jumplist::live_entry);
+    let origin = jumplist::live_jump(stoat);
     let git_root = stoat.active_workspace().git_root.clone();
 
     let source = ConflictSource {
