@@ -219,9 +219,9 @@ pub mod render_picker {
     use ratatui::{
         buffer::Buffer,
         layout::Rect,
-        style::{Color, Style},
+        style::{Color, Modifier, Style},
     };
-    use stoat_state::theme::Theme;
+    use stoat_state::theme::{scope, Theme};
     use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};
 
     /// The header a finder-like modal paints, its chip at the row's end.
@@ -346,9 +346,13 @@ pub mod render_picker {
             let (config, _) = stoat_config::parse(src);
             Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
         };
+        let title = [(
+            "two".to_owned(),
+            theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD),
+        )];
         let header = PlateHeader {
             label: "Commit",
-            title: "two",
+            title: &title,
             meta,
             chip: Some("preview \u{b7} read-only"),
         };

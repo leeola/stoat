@@ -20,7 +20,7 @@ use crate::render::{
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     widgets::{Block, Borders, StatefulWidget},
 };
 use std::mem;
@@ -109,9 +109,13 @@ pub(crate) fn render_commit_preview_modal(
     }
 
     let meta = meta_spans(preview, now_epoch, theme);
+    let title = [(
+        preview.commit.info.summary.clone(),
+        theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD),
+    )];
     let header = PlateHeader {
         label: LABEL,
-        title: &preview.commit.info.summary,
+        title: &title,
         meta: &meta,
         chip: Some(CHIP),
     };

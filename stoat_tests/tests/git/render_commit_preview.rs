@@ -1,4 +1,7 @@
-use ratatui::{layout::Rect, style::Color};
+use ratatui::{
+    layout::Rect,
+    style::{Color, Modifier},
+};
 use std::path::{Path, PathBuf};
 use stoat::{
     action_handlers::dispatch,
@@ -40,10 +43,10 @@ const TWO_COMMITS: &[CommitSpec<'static>] = &[
 
 /// Without components the box is cells inside a frame, which starts on the
 /// window's first row while the tab bar hides. Its header row reads the
-/// label and the subject, and from the right the meta and the read-only
-/// chip, and a rule closes the header. The key line on the inner rect's
-/// last row reads every key, and the border row under it is blank between
-/// its corners.
+/// label and the subject, both bold, and from the right the meta and the
+/// read-only chip, and a rule closes the header. The key line on the inner
+/// rect's last row reads every key, and the border row under it is blank
+/// between its corners.
 #[test]
 fn the_cell_box_reads_its_header_row_and_key_line() {
     let mut h = preview_open();
@@ -55,18 +58,29 @@ fn the_cell_box_reads_its_header_row_and_key_line() {
         .lines()
         .map(|row| row.chars().skip(1).take(118).collect())
         .collect();
+    let header = h.rendered_buffer();
+    let bold: String = (0..header.area.width)
+        .filter(|&x| header[(x, 1)].modifier.contains(Modifier::BOLD))
+        .map(|x| header[(x, 1)].symbol())
+        .collect();
     let meta = "fake \u{b7} 2023/11/14 22:13 \u{b7} against parent c1 \u{b7} 1 file +1 \u{2212}0";
     let keys = "j/k scroll  ]/[ file  c check out  p blame parent  P other parent  \
                 y copy sha  Esc back to blame";
     assert_eq!(
-        [&rows[0], &rows[1], &rows[2], &rows[22], &rows[23]],
-        [
-            &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(116)),
-            &format!("\u{2502}Commit two{meta:>84}  preview \u{b7} read-only \u{2502}"),
-            &format!("\u{2502}{}\u{2502}", "\u{2500}".repeat(116)),
-            &format!("\u{2502} {keys:<115}\u{2502}"),
-            &format!("\u{2514}{}\u{2518}", " ".repeat(116)),
-        ],
+        (
+            [&rows[0], &rows[1], &rows[2], &rows[22], &rows[23]],
+            bold.as_str(),
+        ),
+        (
+            [
+                &format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(116)),
+                &format!("\u{2502}Commit two{meta:>84}  preview \u{b7} read-only \u{2502}"),
+                &format!("\u{2502}{}\u{2502}", "\u{2500}".repeat(116)),
+                &format!("\u{2502} {keys:<115}\u{2502}"),
+                &format!("\u{2514}{}\u{2518}", " ".repeat(116)),
+            ],
+            "Committwo",
+        ),
     );
 }
 

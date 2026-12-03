@@ -569,16 +569,17 @@ fn query_window(query: &str, caret: usize, room: usize) -> (&str, Option<&str>, 
 pub(crate) struct PlateHeader<'a> {
     /// The modal's name, painted first.
     pub(crate) label: &'a str,
-    /// The item's name, bold after the label.
-    pub(crate) title: &'a str,
+    /// The item's name in styled spans, [`PLATE_HEADER_GAP`] apart under the
+    /// plate look and one column apart in cells.
+    pub(crate) title: &'a [(String, Style)],
     /// Styled spans that end left of the chip, each in its own color.
     pub(crate) meta: &'a [(String, Style)],
     /// A note that ends the row, boxed in `ui.preview.chip`.
     pub(crate) chip: Option<&'a str>,
 }
 
-/// Paint a header that names one item, which is the label, the bold title, and
-/// the meta and the chip at the row's right end.
+/// Paint a header that names one item, which is the label, the title's spans,
+/// and the meta and the chip at the row's right end.
 ///
 /// `inner` is the modal's rect inside its border. The header claims its first
 /// two rows, as [`filter_header`] does, so a caller's body starts at
@@ -586,8 +587,9 @@ pub(crate) struct PlateHeader<'a> {
 ///
 /// The title keeps [`MIN_QUERY_COLUMNS`], as a filter modal's query does. A row
 /// too narrow for the title and the parts right of it drops the chip first,
-/// then the meta. The title clips where the kept parts start. A theme with no
-/// `ui.preview.chip` style draws the chip's text plain in `ui.text.muted`.
+/// then the meta. The title clips where the kept parts start, and a span with
+/// no room left draws nothing. A theme with no `ui.preview.chip` style draws
+/// the chip's text plain in `ui.text.muted`.
 ///
 /// Under the plate look of [`plate_colors`](crate::render::chrome::plate_colors),
 /// the first row draws as runs in a 32 px band on the plate's ground, as
@@ -681,8 +683,14 @@ fn paint_title_row(
         right -= 1;
     }
 
-    let title = theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD);
-    write_str_clipped(buf, title_x, y, header.title, title, right);
+    let mut x = title_x;
+    for (text, style) in header.title {
+        if x >= right {
+            break;
+        }
+        write_str_clipped(buf, x, y, text, *style, right);
+        x = x.saturating_add(text.width() as u16 + 1);
+    }
 }
 
 /// Paint `header`'s parts into `inner`'s first row as a plate's header, runs
@@ -733,8 +741,6 @@ fn paint_plate_title_row(
         caption,
     );
     let label_text = clip_to_width(header.label, chars_in(end));
-    let title_room = chars_in(trailing.query_end.saturating_sub(title_x));
-    let title_text = clip_to_width(header.title, title_room);
 
     scene.nudge(PLATE_HEADER_NUDGE);
     if let Some(fill) = fill {
@@ -748,7 +754,6 @@ fn paint_plate_title_row(
         }
     };
     let bold = |style: Style| style.add_modifier.contains(Modifier::BOLD);
-    let text = style_rgb(theme.get(scope::UI_TEXT).fg);
 
     run(
         0,
@@ -757,7 +762,17 @@ fn paint_plate_title_row(
         (style_rgb(label.fg), ground),
         bold(label),
     );
-    run(title_x, title_text, ui, (text, ground), true);
+    let mut col = title_x;
+    for (part, style) in header.title {
+        let part = clip_to_width(part, chars_in(trailing.query_end.saturating_sub(col)));
+        if part.is_empty() {
+            break;
+        }
+        run(col, part, ui, (style_rgb(style.fg), ground), bold(*style));
+        col = col
+            .saturating_add(advance(part, ui))
+            .saturating_add(PLATE_HEADER_GAP);
+    }
     if let Some(mut col) = trailing.count {
         for (part, style) in header.meta {
             let colors = (style_rgb(style.fg), ground);
@@ -3221,6 +3236,80 @@ mod tests {
             [false, true].map(|nudges| [51, 50, 29, 28].map(|width| kept(width, nudges))),
             [[(true, true), (false, true), (false, true), (false, false)]; 2],
             "the chip goes first, then the meta, so the title keeps its floor",
+        );
+    }
+
+    /// A title of several spans sets each in its own style, one column apart
+    /// in cells and 14 sixteenths apart under the plate. A span clips where
+    /// the title's room ends, one column or 14 sixteenths clear of the meta,
+    /// and the spans after it draw nothing.
+    ///
+    /// In a 15 column row the cells' room ends at column 15 and the plate's at
+    /// 206 sixteenths, so both keep 10 chars of the long span.
+    #[test]
+    fn a_title_of_spans_sets_them_apart_until_its_room_ends() {
+        let theme = plate_header_theme();
+        let (muted, label) = (Color::Rgb(5, 5, 5), Color::Rgb(3, 3, 3));
+        let title = [
+            ("ab", Style::default().fg(muted)),
+            (
+                "cdefghijklmn",
+                Style::default().fg(label).add_modifier(Modifier::BOLD),
+            ),
+            ("xy", Style::default().fg(muted)),
+        ]
+        .map(|(text, style)| (text.to_owned(), style));
+        let meta = [("m".to_owned(), Style::default().fg(muted))];
+        let header = PlateHeader {
+            label: "",
+            title: &title,
+            meta: &meta,
+            chip: None,
+        };
+        let paint = |nudges| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 19, 6));
+            let mut scene = stoat_widgets::ApcScene::new();
+            scene.set_nudge_protocol(nudges);
+            plate_header(
+                &mut buf,
+                Rect::new(2, 1, 15, 4),
+                &header,
+                &theme,
+                &mut scene,
+            );
+            (buf, plate_commands(&scene))
+        };
+        let (buf, _) = paint(false);
+        let mut cells: Vec<(String, Color, bool)> = Vec::new();
+        for x in 2..17 {
+            let cell = &buf[(x, 1)];
+            let style = (cell.fg, cell.modifier.contains(Modifier::BOLD));
+            match cells.last_mut() {
+                Some((text, fg, bold)) if (*fg, *bold) == style => text.push_str(cell.symbol()),
+                _ => cells.push((cell.symbol().to_owned(), style.0, style.1)),
+            }
+        }
+
+        assert_eq!(
+            (cells, paint(true).1),
+            (
+                [
+                    ("ab", muted, false),
+                    (" ", Color::Reset, false),
+                    ("cdefghijkl", label, true),
+                    (" ", Color::Reset, false),
+                    ("m", muted, false),
+                ]
+                .map(|(text, fg, bold)| (text.to_owned(), fg, bold))
+                .to_vec(),
+                vec![
+                    Command::Nudge([1, 7]),
+                    plate_run(32, "ab", PLATE_MUTED, PLATE_GROUND, false),
+                    plate_run(78, "cdefghijkl", PLATE_LABEL, PLATE_GROUND, true),
+                    plate_run(252, "m", PLATE_MUTED, PLATE_GROUND, false),
+                    Command::Nudge([0, 0]),
+                ],
+            ),
         );
     }
 

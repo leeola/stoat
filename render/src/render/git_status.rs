@@ -321,9 +321,12 @@ pub(crate) fn render_git_status(
 
     let panel = &*panel;
     let model = panel.model.as_ref();
-    let title = model
-        .map(|model| format!("\u{2387} {}", model.branch.as_deref().unwrap_or("HEAD")))
-        .unwrap_or_default();
+    let title = [(
+        model
+            .map(|model| format!("\u{2387} {}", model.branch.as_deref().unwrap_or("HEAD")))
+            .unwrap_or_default(),
+        theme.get(scope::UI_TEXT).add_modifier(Modifier::BOLD),
+    )];
     let meta = model.map_or_else(Vec::new, |model| header_meta(model, theme));
     let header = PlateHeader {
         label: LABEL,
