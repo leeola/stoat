@@ -5033,13 +5033,12 @@ fn the_git_chord_marks_its_toggles() {
     assert_eq!(
         marks,
         [
-            (off.to_string(), inactive),
             (on.to_string(), active),
             (off.to_string(), inactive),
             (on.to_string(), active),
             (off.to_string(), inactive),
         ],
-        "a, d, and R are off, and c and f are on",
+        "f and c are on, and a and R are off",
     );
 }
 

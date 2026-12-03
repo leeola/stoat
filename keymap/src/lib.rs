@@ -4359,8 +4359,7 @@ mod tests {
     }
 
     /// The `~` pin holds the mode it is already in, so the chord's own arms
-    /// repeat. The pin is not a doubled `h`, because `h` inside the chord is
-    /// the HEAD diff.
+    /// repeat.
     ///
     /// Each arm chains SetMode(normal), which releases the chord unpinned and
     /// which the pin drops. Escape carries the switch alone, so it releases
@@ -4396,7 +4395,6 @@ mod tests {
             ('w', "ToggleStageFile"),
             ('W', "ToggleStageAll"),
             ('r', "ForceReloadAll"),
-            ('b', "DiffBaseToggle"),
         ] {
             let bound = keymap
                 .lookup(
@@ -4422,23 +4420,22 @@ mod tests {
         assert_eq!(esc[0].args[0].value, Value::Ident("normal".into()));
     }
 
+    /// The git chord leaves the diff keys to the diff chord, so none of them
+    /// binds under it, even in a repository with a change, a pair, and a diff
+    /// view to bind them for.
     #[test]
-    fn the_git_chord_binds_the_pair_diff_only_with_a_pair() {
+    fn the_git_chord_binds_no_diff_chord_key() {
         let config = parse_config(DEFAULT_KEYMAP);
         let keymap = Keymap::compile(&config);
-        let pressed = |pair| {
-            let state = TestState::new()
-                .set("mode", StateValue::String("space_git".into()))
-                .set("pair", StateValue::Bool(pair));
-            action_names(keymap.lookup(&state, &key_event(KeyCode::Char('D'), KeyModifiers::NONE)))
-        };
-        assert_eq!(
-            [pressed(true), pressed(false)],
-            [
-                Some(vec!["SetMode".to_string(), "DiffPair".to_string()]),
-                None
-            ],
-        );
+        let state = TestState::in_repo("space_git")
+            .set("changes", StateValue::Bool(true))
+            .set("pair", StateValue::Bool(true))
+            .set("view", StateValue::String("diff".into()));
+        let pressed = ['h', 'b', 'e', 'd', 'm', 'M', 'D'].map(|key| {
+            action_names(keymap.lookup(&state, &key_event(KeyCode::Char(key), KeyModifiers::NONE)))
+        });
+
+        assert_eq!(pressed, [None, None, None, None, None, None, None]);
     }
 
     /// `space d` opens the diff chord wherever a repository, a change, or a

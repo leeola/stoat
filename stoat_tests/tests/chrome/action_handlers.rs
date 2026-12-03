@@ -1630,7 +1630,7 @@ fn type_action_reaches_a_binding_gated_on_the_live_state() {
     assert_eq!(
         focused_editor_mut(&mut h.stoat).map(|editor| editor.diff_view),
         Some(true),
-        "space h D reaches DiffPair only under the live pair value",
+        "space d D reaches DiffPair only under the live pair value",
     );
 }
 

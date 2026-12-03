@@ -774,7 +774,7 @@ on init {
 #   changes        the focused buffer's diff holds at least one hunk, staged
 #                  or not
 #   pair_diff      the focused file diffs against another file, the pair
-#                  space h D set
+#                  space d p set
 #   comment        the cursor row opens with a line comment token of the
 #                  buffer's language
 #   blame          the focused pane shows the Blame Column
@@ -2216,8 +2216,7 @@ on key {
     # The goto chord. `a` mirrors the normal-mode `g a` so both spellings of
     # goto reach the last buffer, and n/p repeat the change hops that the
     # git submode below also carries. A second `g` pins the mode, so those hops
-    # repeat until Escape. The git chord pins on `~` instead, because `h` inside
-    # that chord is the HEAD diff.
+    # repeat until Escape. The git chord pins on `~`.
     #
     # The mouse side buttons ride the same hops, forward as p and back as n, so
     # a pinned chord walks changes from the mouse. The forward button sits above
@@ -2266,18 +2265,9 @@ on key {
     # `r` re-reads the open buffers, so an external tool's edits reach the diff
     # without leaving the chord. It spells the same verb `space r` does.
     #
-    # `i` and `h` point the diff at the index or at HEAD. `b` flips the diff
-    # base between the index and HEAD. `e` opens the base on the command line
-    # for editing.
-    #
     # `c` turns the change walk's wrap past the last changed file off and on.
     # While a review walk holds HEAD at a commit, `c` returns from it instead,
     # as `:done` does, and pops the stash a blame checkout made.
-    #
-    # `D` diffs the two files that two panes show, with the first pane's file
-    # as the base. It is bound only while two panes show two different files.
-    # Its mode switch leads, because the action moves focus to the second
-    # pane, and a switch after it lands on that pane's editor.
     #
     # `f` follows the whole working tree. Each file written outside the editor
     # opens in the diff view with the cursor on the change, until a second `f`
@@ -2312,7 +2302,6 @@ on key {
         ~ -> PinMode();
 
         git || changes {
-            d -> [DiffFiles(), SetMode(normal)];
             n -> [GotoNextChange(), SetMode(normal)];
             p -> [GotoPrevChange(), SetMode(normal)];
             MouseForward -> [GotoPrevChange(), SetMode(normal)];
@@ -2324,10 +2313,6 @@ on key {
         }
 
         git {
-            i -> [DiffAgainstIndex(), SetMode(normal)];
-            h -> [DiffAgainstHead(), SetMode(normal)];
-            b -> [DiffBaseToggle(), SetMode(normal)];
-            e -> [SetMode(normal), DiffBaseEdit()];
             f -> [FollowChanges(), SetMode(normal)];
             l -> GitLs();
             t -> [SetMode(normal), GitStatus()];
@@ -2341,15 +2326,6 @@ on key {
             S -> [ToggleStageLine(), SetMode(normal)];
         }
 
-        view == diff {
-            m -> [JumpToMoveSource(), SetMode(normal)];
-            M -> [JumpToMoveTarget(), SetMode(normal)];
-        }
-
-        pair {
-            D -> [SetMode(normal), DiffPair()];
-        }
-
         c -> [ChangeWalkWrap(), SetMode(normal)];
         checkout {
             c -> [ReviewDone(), SetMode(normal)] "return";
@@ -2357,10 +2333,9 @@ on key {
         r -> [ForceReloadAll(), SetMode(normal)];
         R -> [LiveReload(), SetMode(normal)];
     }
-    # The diff chord. It picks a diff layout, and it holds the diff arms the
-    # git chord also binds, so the diff keys sit under the diff letter. Each
-    # arm chains SetMode(normal), as the git chord's arms do, so the chord
-    # releases after one key.
+    # The diff chord. It picks a diff layout and a diff base. Each arm chains
+    # SetMode(normal), as the git chord's arms do, so the chord releases after
+    # one key.
     #
     # `f` opens the per-file diff and `c` opens the changes view, the hunk
     # list of every change. On a changes view `c` closes it. Once one is open,
@@ -2374,6 +2349,11 @@ on key {
     # between them, and `e` opens the base on the command line. A pair diff of
     # two files has no index or HEAD behind it, so these four bind only where
     # no pair stands behind the focused file.
+    #
+    # `D` and `p` diff the two files that two panes show, with the first pane's
+    # file as the base. They bind only while two panes show two different
+    # files. Their mode switch leads, because the action moves focus to the
+    # second pane, and a switch after it lands on that pane's editor.
     #
     # `r` turns on the git chord's `f` and `R` together, so a file written
     # outside the editor opens on its change, and every open buffer re-reads

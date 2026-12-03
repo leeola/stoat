@@ -64,7 +64,7 @@ fn diff_view_shows_fixture_change() {
         // Only the HEAD base shows it as a hunk with the committed line beside
         // it.
         handle
-            .send_keys("<Space>hh")
+            .send_keys("<Space>dh")
             .await
             .expect("diff against HEAD");
 

@@ -870,14 +870,14 @@ mod lsp_filter_tests {
     }
 
     #[test]
-    fn the_git_chord_box_lists_the_pair_diff_only_with_a_pair() {
+    fn the_diff_chord_box_lists_the_pair_diff_only_with_a_pair() {
         let mut h = TestHarness::with_size(150, 50);
-        h.stoat.set_focused_mode("space_git".into());
+        h.stoat.set_focused_mode("space_diff".into());
         let alone = box_text(&mut h);
         h.stoat.set_focused_mode("normal".into());
 
         h.open_side_by_side(("/pair/a.txt", "a\n"), ("/pair/b.txt", "b\n"));
-        h.stoat.set_focused_mode("space_git".into());
+        h.stoat.set_focused_mode("space_diff".into());
         let paired = box_text(&mut h);
 
         let row = short_desc("DiffPair");
