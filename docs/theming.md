@@ -355,6 +355,18 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   draws in the off scope's foreground and modifiers, inside stoatty in a
   hairline ring of `ui.divider`. default_dark draws the entries it can do as
   its chips are drawn and the others struck through in its dim text.
+- `ui.table.tree.key`, `ui.table.tree.note` -- the foregrounds of a table
+  view's tree, the keys of fields and lists' elements, and the schema notes
+  that flag a key only some records hold or a value of another type than its
+  key's usual one. A theme that leaves either unset draws it in `ui.text`, as
+  a record's own row reads its place either way. default_dark draws keys in
+  its accent and leaves the notes unset.
+- `ui.table.view.on`, `ui.table.view.off` -- the `tree` and `table` chips
+  after the word `view` in the chip strip of a JSON or NDJSON file's table
+  view, the shown layout's in the on scope and the other's in the off scope,
+  each with the foreground for its name and the background for its box.
+  default_dark lays both on its subtle surface, the shown one in its text
+  color and the other in its dim text.
 - `ui.pane_picker.badge` -- the digit badge the Pane Picker draws on each
   pane it reaches: the background is the fill, and the foreground is the
   digit and the border. A theme that leaves it unset fills the badge with the

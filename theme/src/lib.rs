@@ -1004,6 +1004,28 @@ pub mod scope {
     /// Inside stoatty a hairline ring in the [`UI_DIVIDER`] foreground stands
     /// around it.
     pub const UI_TABLE_CAPABILITY_OFF: &str = "ui.table.capability.off";
+    /// A key in a table view's tree, the label of a field or of a list's
+    /// element, as its foreground.
+    ///
+    /// A theme that leaves it unset draws keys in the [`UI_TEXT`] foreground.
+    /// A record's own row reads its place in [`UI_TEXT`] either way.
+    pub const UI_TABLE_TREE_KEY: &str = "ui.table.tree.key";
+    /// A schema note in a table view's tree, which flags a key only some
+    /// records hold or a value of another type than its key's usual one, as
+    /// its foreground.
+    ///
+    /// A theme that leaves it unset draws notes in the [`UI_TEXT`] foreground.
+    pub const UI_TABLE_TREE_NOTE: &str = "ui.table.tree.note";
+    /// The chip of the layout a table view of a JSON or NDJSON file shows,
+    /// `tree` or `table`, after the word `view` in its chip strip, with the
+    /// foreground for its name and the background for its box.
+    ///
+    /// A theme that leaves it unset draws the name in the [`UI_TEXT`]
+    /// foreground with no box.
+    pub const UI_TABLE_VIEW_ON: &str = "ui.table.view.on";
+    /// The chip of the layout a table view of a JSON or NDJSON file does not
+    /// show, drawn as [`UI_TABLE_VIEW_ON`] draws the shown one's.
+    pub const UI_TABLE_VIEW_OFF: &str = "ui.table.view.off";
     /// The chip in the Commit Preview's header that marks the preview read-only,
     /// with the foreground for its text and the background for its box.
     ///
@@ -2458,6 +2480,42 @@ mod tests {
                 dark.try_get(scope::UI_TABLE_FRAME_QUERY_LABEL),
             ),
             (Some(rgb(0x5d4f73)), Some(rgb(0xc59af0)), None, None),
+        );
+    }
+
+    /// The ermine theme draws a tree's keys blue and its notes yellow, and its
+    /// view chips white on the strong surface and dim on the hover one.
+    /// default_dark draws keys in its accent, leaves notes unset, and lays both
+    /// chips on its subtle surface.
+    #[test]
+    fn the_shipped_themes_color_the_tree_and_its_view_chips() {
+        let read = |theme: &Theme| {
+            [
+                scope::UI_TABLE_TREE_KEY,
+                scope::UI_TABLE_TREE_NOTE,
+                scope::UI_TABLE_VIEW_ON,
+                scope::UI_TABLE_VIEW_OFF,
+            ]
+            .map(|name| theme.try_get(name).map(|style| (style.fg, style.bg)))
+        };
+        let colors = |fg: u32, bg: Option<u32>| Some((Some(rgb(fg)), bg.map(rgb)));
+
+        assert_eq!(
+            shipped_themes().map(|theme| read(&theme)),
+            [
+                [
+                    colors(0x7fb0ff, None),
+                    colors(0xe8bd6a, None),
+                    colors(0xdfe2e8, Some(0x3e434e)),
+                    colors(0x838a98, Some(0x2c3039)),
+                ],
+                [
+                    colors(0x56b6c2, None),
+                    None,
+                    colors(0xfafafa, Some(0x333842)),
+                    colors(0xabb2bf, Some(0x333842)),
+                ],
+            ],
         );
     }
 

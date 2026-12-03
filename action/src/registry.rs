@@ -154,9 +154,10 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableDown, TableEditQuery, TableFirstColumn, TableFirstRow, TableFocusGrid,
-            TableFocusQuery, TableLastColumn, TableLastRow, TableLeft, TablePageDown, TablePageUp,
-            TableRight, TableRun, TableUp, TableView,
+            TableCollapse, TableDown, TableEditQuery, TableExpand, TableFirstColumn, TableFirstRow,
+            TableFocusGrid, TableFocusQuery, TableLastColumn, TableLastRow, TableLeft,
+            TablePageDown, TablePageUp, TableRight, TableRun, TableToggleLayout, TableUp,
+            TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1107,6 +1108,9 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableFocusQuery::DEF, |_| Ok(Box::new(TableFocusQuery)));
     add(TableFocusGrid::DEF, |_| Ok(Box::new(TableFocusGrid)));
     add(TableRun::DEF, |_| Ok(Box::new(TableRun)));
+    add(TableToggleLayout::DEF, |_| Ok(Box::new(TableToggleLayout)));
+    add(TableExpand::DEF, |_| Ok(Box::new(TableExpand)));
+    add(TableCollapse::DEF, |_| Ok(Box::new(TableCollapse)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1840,6 +1844,9 @@ mod tests {
         "TableFocusQuery",
         "TableFocusGrid",
         "TableRun",
+        "TableToggleLayout",
+        "TableExpand",
+        "TableCollapse",
     ];
 
     #[test]
@@ -2591,7 +2598,8 @@ mod tests {
         // + 10 table cursor movements.
         // + 3 table query focus.
         // + 1 TableRun.
-        assert_eq!(all().count(), 562);
+        // + 3 table tree layout.
+        assert_eq!(all().count(), 565);
     }
 
     #[test]

@@ -142,6 +142,9 @@ pub struct TreeRow {
     pub record: usize,
     /// The index of the Path Column that reads the node, when one does.
     pub column: Option<usize>,
+    /// The kind of the node's value, which picks the style its value draws
+    /// in.
+    pub value_kind: Kind,
 }
 
 /// How many keys a result's records hold, and how many of those keys are
@@ -230,6 +233,7 @@ impl Walk<'_> {
             expanded,
             record,
             column,
+            value_kind: kind,
         });
         if !expanded {
             return;
@@ -1026,8 +1030,12 @@ mod tests {
             .iter()
             .map(|row| {
                 format!(
-                    "{} | {} | {} | {}",
-                    row.path, row.kind, row.value, row.expandable
+                    "{} | {} | {} | {} | {}",
+                    row.path,
+                    row.kind,
+                    row.value,
+                    row.expandable,
+                    row.value_kind.name()
                 )
             })
             .collect();
@@ -1035,19 +1043,19 @@ mod tests {
         assert_eq!(
             read,
             [
-                "[0] | object \u{b7} 12 keys |  | true",
-                "[0].b | boolean | true | false",
-                "[0].n | null | null | false",
-                "[0].i | number | 7 | false",
-                "[0].f | number | 1.5 | false",
-                "[0].d | number | 52.00 | false",
-                "[0].`a key` | string | \"x\" | false",
-                "[0].t | date | 2026-10-13 | false",
-                "[0].g | Drop | Drop(8) | false",
-                "[0].e | array \u{b7} 0 | [] | false",
-                "[0].r | object \u{b7} 0 keys | {} | false",
-                "[0].o | object \u{b7} 1 key | {\u{2026}} | true",
-                "[0].l | array \u{b7} 5 | [\"two\", {\u{2026}}, [\u{2026}], +2] | true",
+                "[0] | object \u{b7} 12 keys |  | true | record",
+                "[0].b | boolean | true | false | bool",
+                "[0].n | null | null | false | null",
+                "[0].i | number | 7 | false | int",
+                "[0].f | number | 1.5 | false | float",
+                "[0].d | number | 52.00 | false | decimal",
+                "[0].`a key` | string | \"x\" | false | string",
+                "[0].t | date | 2026-10-13 | false | date",
+                "[0].g | Drop | Drop(8) | false | tagged",
+                "[0].e | array \u{b7} 0 | [] | false | list",
+                "[0].r | object \u{b7} 0 keys | {} | false | record",
+                "[0].o | object \u{b7} 1 key | {\u{2026}} | true | record",
+                "[0].l | array \u{b7} 5 | [\"two\", {\u{2026}}, [\u{2026}], +2] | true | list",
             ],
         );
     }

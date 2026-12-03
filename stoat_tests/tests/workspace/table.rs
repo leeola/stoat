@@ -15,7 +15,7 @@ use stoat::{
     keymap::{KeymapState, StateValue},
     keymap_state::StoatKeymapState,
     pane::{PaneTree, View},
-    table::{self, SourceFormat, TableFocus, TableId, TableResult, TableState},
+    table::{self, SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableState},
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
     test_harness::TestHarness,
 };
@@ -92,8 +92,14 @@ fn set_text(h: &TestHarness, id: TableId, text: &str) {
 /// Shows `SALES_CSV` as a table in a harness 80 columns wide and `height`
 /// rows tall, painted once so the grid has a viewport.
 fn sales_table(height: u16) -> TestHarness {
+    shown_table("sales.csv", SALES_CSV, height)
+}
+
+/// Shows `text` as the file `name` in a table in a harness 80 columns wide and
+/// `height` rows tall, painted once so the table has a viewport.
+fn shown_table(name: &str, text: &str, height: u16) -> TestHarness {
     let mut h = TestHarness::with_size(80, height);
-    open(&mut h, "sales.csv", SALES_CSV);
+    open(&mut h, name, text);
     h.type_keys("space T");
     h.settle();
     h.snapshot();
@@ -1110,5 +1116,119 @@ fn r_runs_the_query_again_after_the_other_file_changed() {
     assert_eq!(
         [waiting, texts(&h, "team")],
         [TEAMS.map(String::from), ADA_POLAR.map(String::from)],
+    );
+}
+
+/// The paths of the focused table's tree rows.
+fn tree_paths(h: &TestHarness) -> Vec<String> {
+    focused_table(h)
+        .tree
+        .iter()
+        .map(|row| row.path.clone())
+        .collect()
+}
+
+/// A JSON file's table opens as a tree, and `t` flips it to its grid and back,
+/// which the `table_layout` predicate follows. A CSV keeps its grid, and the
+/// status says why.
+#[test]
+fn a_json_table_opens_as_a_tree_and_t_flips_it() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    let mut seen = Vec::new();
+    for keys in ["", "t", "t"] {
+        h.type_keys(keys);
+        seen.push((focused_table(&h).layout, predicate(&h, "table_layout")));
+    }
+    let mut sales = sales_table(24);
+    sales.type_keys("t");
+
+    let layout = |name: &str| Some(StateValue::String(name.into()));
+    assert_eq!(
+        (
+            seen,
+            focused_table(&sales).layout,
+            sales.stoat.pending_message.as_deref(),
+        ),
+        (
+            vec![
+                (TableLayout::Tree, layout("tree")),
+                (TableLayout::Grid, layout("grid")),
+                (TableLayout::Tree, layout("tree")),
+            ],
+            TableLayout::Grid,
+            Some("tree view needs a json source"),
+        ),
+    );
+}
+
+/// `l` opens the row under the cursor and `h` closes it. A closed row's `h`
+/// steps out to its parent, and a record's `h` closes it to one row.
+#[test]
+fn l_opens_a_container_and_h_closes_it() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    h.type_keys("j j j");
+    let mut seen = Vec::new();
+    for key in ["l", "h", "h", "h"] {
+        h.type_keys(key);
+        let table = focused_table(&h);
+        seen.push((table.tree.len(), table.tree[table.tree_cursor].path.clone()));
+    }
+
+    assert_eq!(
+        seen,
+        [
+            (22, "[0].customer"),
+            (20, "[0].customer"),
+            (20, "[0]"),
+            (14, "[0]"),
+        ]
+        .map(|(rows, path)| (rows, path.to_string())),
+    );
+}
+
+/// The paths a tree shows open outlive a run, so a filter that keeps the first
+/// order keeps its customer open.
+#[test]
+fn expansion_survives_a_new_run() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    h.type_keys("j j j l");
+    type_query(&mut h, "filter order_id == 10241");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        tree_paths(&h),
+        [
+            "[0]",
+            "[0].order_id",
+            "[0].status",
+            "[0].customer",
+            "[0].customer.name",
+            "[0].customer.tier",
+            "[0].items",
+            "[0].coupon",
+            "[0].total",
+        ],
+    );
+}
+
+/// A run made while the grid shows reaches the tree once `t` flips back to it.
+#[test]
+fn the_tree_takes_a_run_made_in_the_grid() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    h.type_keys("t");
+    type_query(&mut h, "filter order_id == 10242");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("t");
+
+    assert_eq!(
+        tree_paths(&h),
+        [
+            "[0]",
+            "[0].order_id",
+            "[0].status",
+            "[0].customer",
+            "[0].items",
+            "[0].total",
+        ],
     );
 }

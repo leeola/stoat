@@ -171,3 +171,38 @@ define_action!(
      when the table's own file or its query changes.",
     ActionPriority::Rare
 );
+
+define_action!(
+    TableToggleLayoutDef,
+    TableToggleLayout,
+    "TableToggleLayout",
+    ActionKind::TableToggleLayout,
+    "flip the table between tree and table",
+    "Flip the focused table view of a JSON or NDJSON file between its tree, \
+     each record and the values inside it as rows of a path, a type, and a \
+     value, and its table of path columns. A CSV or TSV file has only its \
+     table.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableExpandDef,
+    TableExpand,
+    "TableExpand",
+    ActionKind::TableExpand,
+    "open the table tree's row",
+    "Open the record or list under the cursor of the focused table view's \
+     tree, or move to its first child when it is open already.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableCollapseDef,
+    TableCollapse,
+    "TableCollapse",
+    ActionKind::TableCollapse,
+    "close the table tree's row",
+    "Close the record or list under the cursor of the focused table view's \
+     tree, or move to its parent when it is closed already.",
+    ActionPriority::Rare
+);

@@ -239,6 +239,12 @@ fn field(h: &TestHarness, y: u16, cols: Range<u16>) -> String {
     cols.map(|x| buf[(x, y)].symbol().to_string()).collect()
 }
 
+/// The texts of row `y` of the tree in [`shown_in_cells`]'s frame under its
+/// four columns, each trimmed at its end.
+fn tree_cells(h: &TestHarness, y: u16) -> [String; 4] {
+    [6..35, 36..53, 54..77, 78..118].map(|cols| field(h, y, cols).trim_end().to_string())
+}
+
 /// The foreground of the cell at `(x, y)` of `h`'s frame.
 fn ink(h: &TestHarness, x: u16, y: u16) -> Color {
     h.rendered_buffer()[(x, y)].fg
@@ -310,7 +316,7 @@ fn the_grid_shows_names_then_rows() {
 }
 
 /// A result with no rows says why on its first body row, under the header of a
-/// CSV, which its document still holds.
+/// CSV, which its document still holds, and under a JSON file's tree header.
 #[test]
 fn an_empty_result_says_why_on_its_first_row() {
     let rows_of = |name, text| rows(&shown_as_table(TestHarness::default(), name, text), 5);
@@ -329,9 +335,9 @@ fn an_empty_result_says_why_on_its_first_row() {
             [
                 "",
                 "   1",
-                "  chips and the column menu write into th\u{2026}  \
+                "  view  tree   table  chips and the colum\u{2026}  \
                  sort   filter   SQL   join   edit",
-                "",
+                "      path                          type              value",
                 "  bad.json: line 1, column 3: expected a member name or '}'",
             ],
         ],
@@ -489,11 +495,13 @@ fn a_stray_cell_takes_the_mixed_color() {
     );
 }
 
-/// A record with no value at a column's path draws a dash there, and a null
-/// reads `null`, both in the null color.
+/// A record with no value at a column's path draws a dash there in the grid,
+/// and a null reads `null`, both in the null color.
 #[test]
 fn a_missing_cell_draws_a_dash() {
-    let h = shown_in_cells("orders.json", ORDERS_JSON);
+    let mut h = shown_in_cells("orders.json", ORDERS_JSON);
+    h.type_keys("t");
+    h.snapshot();
     let null = scope_fg(&h, scope::UI_TABLE_CELL_NULL);
 
     assert_eq!(
@@ -504,6 +512,100 @@ fn a_missing_cell_draws_a_dash() {
             ink(&h, 91, 6),
         ),
         ("\u{2014}   ".to_string(), null, "null".to_string(), null),
+    );
+}
+
+/// The tree reads each record's fields as rows of a label, a type, and a value,
+/// a closed record or list as a preview, and a key some records lack with its
+/// schema note.
+#[test]
+fn the_tree_draws_path_type_value_and_schema() {
+    let h = shown_in_cells("orders.json", ORDERS_JSON);
+
+    assert_eq!(
+        [3, 4, 5, 6, 7, 8, 9, 10].map(|y| tree_cells(&h, y)),
+        [
+            ["path", "type", "value", "schema"],
+            ["\u{25be} [0]", "object \u{b7} 6 keys", "", ""],
+            ["    order_id", "number", "10241", ""],
+            ["    status", "string", "\"paid\"", ""],
+            [
+                "  \u{25b8} customer",
+                "object \u{b7} 2 keys",
+                "{\u{2026}}",
+                ""
+            ],
+            [
+                "  \u{25b8} items",
+                "array \u{b7} 2",
+                "[{\u{2026}}, {\u{2026}}]",
+                ""
+            ],
+            [
+                "    coupon",
+                "string",
+                "\"ERM10\"",
+                "\u{25b2} only in 2 of 3"
+            ],
+            ["    total", "number", "52.00", ""],
+        ]
+        .map(|row| row.map(String::from)),
+    );
+}
+
+/// A tree draws a key in the key color and a record's place in the text
+/// color, a type in the header's type color, a string in the theme's string
+/// color, a number in the int color, a closed record in the null color, and a
+/// schema note in the note color.
+#[test]
+fn the_tree_colors_each_part() {
+    let h = shown_in_cells("orders.json", ORDERS_JSON);
+
+    assert_eq!(
+        [
+            ink(&h, 8, 4),
+            ink(&h, 10, 5),
+            ink(&h, 36, 5),
+            ink(&h, 54, 6),
+            ink(&h, 54, 5),
+            ink(&h, 54, 7),
+            ink(&h, 78, 9),
+        ],
+        [
+            scope::UI_TEXT,
+            scope::UI_TABLE_TREE_KEY,
+            scope::UI_TABLE_HEADER_TYPE,
+            "syntax.string",
+            scope::UI_TABLE_CELL_INT,
+            scope::UI_TABLE_CELL_NULL,
+            scope::UI_TABLE_TREE_NOTE,
+        ]
+        .map(|name| scope_fg(&h, name)),
+    );
+}
+
+/// A JSON table's strip reads `view` and the `tree` and `table` chips after
+/// its query's chips, the shown layout's chip on the on fill and the other on
+/// the off fill, and `t` swaps the fills.
+#[test]
+fn the_view_chips_show_the_layout() {
+    let mut h = shown_in_cells("orders.json", ORDERS_JSON);
+    let fills = |h: &TestHarness| {
+        let buf = h.rendered_buffer();
+        (buf[(8, 2)].bg, buf[(15, 2)].bg)
+    };
+    let tree = fills(&h);
+    h.type_keys("t");
+    h.snapshot();
+    let fill = |name| h.stoat.theme.get(name).bg.expect("a chip fill");
+    let (on, off) = (
+        fill(scope::UI_TABLE_VIEW_ON),
+        fill(scope::UI_TABLE_VIEW_OFF),
+    );
+
+    assert_eq!(
+        (field(&h, 2, 2..21), tree, fills(&h)),
+        ("view  tree   table ".to_string(), (on, off), (off, on)),
     );
 }
 
@@ -541,6 +643,21 @@ fn the_cursor_row_and_column_header_are_filled() {
             vec![(5, 1..19), (5, 31..119)],
             vec![(3, 19..31), (5, 19..31)]
         ),
+    );
+}
+
+/// The tree's cursor row fills from the gutter to the frame, and `j` moves the
+/// fill down a row.
+#[test]
+fn the_tree_cursor_row_is_filled() {
+    let mut h = shown_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
+    let top = runs_of(&h, ROW_CURSOR);
+    h.type_keys("j");
+    h.snapshot();
+
+    assert_eq!(
+        (top, runs_of(&h, ROW_CURSOR)),
+        (vec![(4, 1..119)], vec![(5, 1..119)]),
     );
 }
 
@@ -825,17 +942,44 @@ fn the_status_row_shows_the_cursor_place() {
     );
 }
 
-/// A JSON root array's facts count its elements.
+/// A JSON root array's facts count its elements and the keys they hold, and
+/// its grid's place counts the cursor's row and reads its column's name.
 #[test]
 fn a_json_table_counts_its_records() {
-    let h = shown_as_table(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
+    let mut h = shown_as_table(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
+    h.type_keys("t");
+    h.snapshot();
 
     assert_eq!(
         status_runs(&h),
         [
-            " NOR  (unnamed) orders.json  raw json  array of 3 objects ",
+            " NOR  (unnamed) orders.json  raw json  array of 3 objects \u{b7} 7 keys seen \u{b7} \
+             2 schema warnings ",
             " 1 / 3 \u{b7} order_id",
         ],
+    );
+}
+
+/// A JSON table's status row counts the keys its records hold and the uneven
+/// ones, and its tree's place reads the cursor row's path.
+#[test]
+fn the_status_row_counts_keys_and_warnings() {
+    let mut h = shown_as_table(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
+    let top = status_runs(&h).pop();
+    h.type_keys("j j");
+    h.snapshot();
+
+    assert_eq!(
+        (top, status_runs(&h)),
+        (
+            Some(" $[0]".to_string()),
+            vec![
+                " NOR  (unnamed) orders.json  raw json  array of 3 objects \u{b7} 7 keys seen \
+                 \u{b7} 2 schema warnings "
+                    .to_string(),
+                " $[0].status".to_string(),
+            ],
+        ),
     );
 }
 

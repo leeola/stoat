@@ -25,7 +25,7 @@ use stoat_state::{
         value::{Kind, Value},
     },
     pane::Pane,
-    table::{self, FrameKind, TableFocus, TableRegions, TableState},
+    table::{self, FrameKind, TableFocus, TableLayout, TableRegions, TableResult, TableState},
     theme::{scope, Theme, TypeRole},
     theme_colors::ResolvedChrome,
 };
@@ -58,6 +58,23 @@ const HINT_MIN: u16 = 4;
 /// The mark after a filtered column's name in the header, a small down
 /// triangle, which every face stoatty bundles draws.
 const FILTER_MARK: char = '\u{25bf}';
+
+/// The widths of a tree's `path`, `type`, and `value` columns in cells, as
+/// the StructRaw board sets them. The `schema` column takes the rest.
+const TREE_WIDTHS: [u16; 3] = [30, 18, 24];
+
+/// The names a tree's header row reads over its four columns.
+const TREE_HEADERS: [&str; 4] = ["path", "type", "value", "schema"];
+
+/// The mark before an open tree row's label, a small down triangle.
+const TREE_OPEN: &str = "\u{25be} ";
+
+/// The mark before the label of a closed tree row that opens, a small right
+/// triangle.
+const TREE_CLOSED: &str = "\u{25b8} ";
+
+/// The mark before a tree row's schema note, an up triangle.
+const TREE_NOTE_MARK: char = '\u{25b2}';
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -135,6 +152,51 @@ impl CellStyles {
     }
 }
 
+/// The styles of a tree row's parts, each over `ui.text`, so a theme that
+/// leaves a scope unset draws that part in the text color.
+struct TreeStyles {
+    text: Style,
+    key: Style,
+    kind: Style,
+    string: Style,
+    number: Style,
+    null: Style,
+    date: Style,
+    note: Style,
+}
+
+impl TreeStyles {
+    fn new(theme: &Theme) -> Self {
+        let text = theme.get(scope::UI_TEXT);
+        let over = |name| text.patch(theme.get(name));
+        Self {
+            text,
+            key: over(scope::UI_TABLE_TREE_KEY),
+            kind: over(scope::UI_TABLE_HEADER_TYPE),
+            string: over("syntax.string"),
+            number: over(scope::UI_TABLE_CELL_INT),
+            null: over(scope::UI_TABLE_CELL_NULL),
+            date: over(scope::UI_TABLE_CELL_DATE),
+            note: over(scope::UI_TABLE_TREE_NOTE),
+        }
+    }
+
+    /// The style a tree row's value takes by `kind`, a string in the
+    /// `syntax.string` foreground and every number in `ui.table.cell.int`.
+    ///
+    /// A closed record or list reads only a preview of what it holds, so it
+    /// takes the null style.
+    fn value(&self, kind: Kind) -> Style {
+        match kind {
+            Kind::String => self.string,
+            Kind::Int | Kind::Float | Kind::Decimal => self.number,
+            Kind::Null | Kind::List | Kind::Record => self.null,
+            Kind::Date => self.date,
+            Kind::Bool | Kind::Tagged => self.text,
+        }
+    }
+}
+
 /// Paint `state`'s grid over `pane`'s area, in cells.
 ///
 /// The header row fills with `ui.table.header` and holds each column's name,
@@ -175,25 +237,20 @@ pub(crate) fn render_table(
     });
     let regions = table::regions(pane.area, state.result.rows.len(), query_lines);
     state.fit_rows(regions.body.height);
-    // A count of columns from the last paint stops short where the columns
-    // past it are wider, so the scroll moves on until the cursor's column is
-    // drawn whole.
-    let mut columns = placed_columns(&state.result.widths, state.scroll.1, regions);
-    while state.scroll.1 < state.cursor.1
-        && columns
-            .last()
-            .is_none_or(|last| last.index < state.cursor.1)
-    {
-        state.scroll.1 += 1;
-        columns = placed_columns(&state.result.widths, state.scroll.1, regions);
-    }
-    state.viewport.1 = u16::try_from(columns.len()).unwrap_or(u16::MAX);
+    let columns = match state.layout {
+        TableLayout::Grid => fit_columns(state, regions),
+        TableLayout::Tree => Vec::new(),
+    };
 
     let state = &*state;
     let result = &state.result;
     paint_query(state, focused, regions.query, ctx, frame, buf, scene);
     paint_chips(state, regions.chips, frame.theme, buf, scene);
     let grid_focused = focused && state.focus == TableFocus::Grid;
+    if state.layout == TableLayout::Tree {
+        paint_tree(state, grid_focused, regions, frame.theme, buf, scene);
+        return;
+    }
     paint_header(
         state,
         &columns,
@@ -205,15 +262,7 @@ pub(crate) fn render_table(
     );
 
     if result.rows.is_empty() {
-        if regions.body.height > 0 {
-            let message = result
-                .diagnostics
-                .first()
-                .map_or("no rows", |diagnostic| diagnostic.message.as_str());
-            let muted = frame.theme.get(scope::UI_TEXT_MUTED);
-            let (at, y) = (regions.body.x + 1, regions.body.y);
-            text::write_str_clipped(buf, at, y, message, muted, regions.body.right());
-        }
+        paint_no_rows(result, regions.body, frame.theme, buf);
         return;
     }
 
@@ -247,6 +296,156 @@ pub(crate) fn render_table(
     if grid_focused {
         paint_cursor(state, &columns, regions, frame.theme, buf);
     }
+}
+
+/// The columns `state`'s grid shows over `regions` from its scroll, and how
+/// many it shows, which it writes back.
+///
+/// A count of columns from the last paint stops short where the columns past
+/// it are wider, so the scroll moves on until the cursor's column is drawn
+/// whole.
+fn fit_columns(state: &mut TableState, regions: TableRegions) -> Vec<Placed> {
+    let mut columns = placed_columns(&state.result.widths, state.scroll.1, regions);
+    while state.scroll.1 < state.cursor.1
+        && columns
+            .last()
+            .is_none_or(|last| last.index < state.cursor.1)
+    {
+        state.scroll.1 += 1;
+        columns = placed_columns(&state.result.widths, state.scroll.1, regions);
+    }
+    state.viewport.1 = u16::try_from(columns.len()).unwrap_or(u16::MAX);
+    columns
+}
+
+/// Write why `result` holds no rows on the first row of `body`, muted, the
+/// first diagnostic's message when its run could not read or run and `no
+/// rows` otherwise.
+fn paint_no_rows(result: &TableResult, body: Rect, theme: &Theme, buf: &mut Buffer) {
+    if body.height == 0 {
+        return;
+    }
+    let message = result
+        .diagnostics
+        .first()
+        .map_or("no rows", |diagnostic| diagnostic.message.as_str());
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    text::write_str_clipped(buf, body.x + 1, body.y, message, muted, body.right());
+}
+
+/// Paint `state`'s tree over its header and body, a header of [`TREE_HEADERS`]
+/// and then a row per tree row from the tree's scroll.
+///
+/// The columns start after the gutter's width, which stays blank, and take
+/// [`TREE_WIDTHS`], each text one cell in. A row's label is indented two
+/// cells per depth behind a mark of whether it opens, in `ui.table.tree.key`,
+/// or in `ui.text` for a record's own row. Its type reads in small type in
+/// `ui.table.header.type`, and its value in the style of its kind. A row that
+/// a Path Column reads ends in its schema note, in `ui.table.tree.note` behind
+/// a small up triangle. In a `focused` pane the cursor's row fills with
+/// `ui.table.row.cursor`.
+fn paint_tree(
+    state: &TableState,
+    focused: bool,
+    regions: TableRegions,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let body = regions.body;
+    let starts = tree_starts(regions);
+    let ends = [starts[1], starts[2], starts[3], body.right()].map(|end| end.saturating_sub(1));
+    let at = |column: usize| starts[column] + 1;
+    let room = |column: usize| usize::from(ends[column].saturating_sub(at(column)));
+    let header = regions.header;
+    if header.height > 0 {
+        let style = header_row(header, theme, buf, scene);
+        for (column, name) in TREE_HEADERS.into_iter().enumerate() {
+            let name = fitted(name, room(column));
+            text::write_str_clipped(buf, at(column), header.y, &name, style, ends[column]);
+        }
+    }
+
+    if state.tree.is_empty() {
+        paint_no_rows(&state.result, body, theme, buf);
+        return;
+    }
+    let styles = TreeStyles::new(theme);
+    let cursor_bg = theme.get(scope::UI_TABLE_ROW_CURSOR).bg.filter(|_| focused);
+    let surface = theme
+        .try_get(scope::UI_BACKGROUND)
+        .and_then(|style| style.bg);
+    let scale = theme.type_scale(TypeRole::Small);
+    let result = &state.result;
+
+    for ((index, row), y) in state
+        .tree
+        .iter()
+        .enumerate()
+        .skip(state.tree_scroll)
+        .zip(body.top()..body.bottom())
+    {
+        // The type's small run draws on a box of the bg it is given, so the
+        // row's fill lands first and the run takes it.
+        let bg = match cursor_bg {
+            Some(bg) if index == state.tree_cursor => {
+                fill(buf, body.left()..body.right(), y, Some(bg));
+                Some(bg)
+            },
+            _ => surface,
+        };
+
+        let mark = match (row.expanded, row.expandable) {
+            (true, _) => TREE_OPEN,
+            (false, true) => TREE_CLOSED,
+            (false, false) => "  ",
+        };
+        let indent = "  ".repeat(usize::from(row.depth));
+        let label = format!("{indent}{mark}{}", row.label);
+        let key = match row.depth {
+            0 => styles.text,
+            _ => styles.key,
+        };
+        text::write_str_clipped(buf, at(0), y, &fitted(&label, room(0)), key, ends[0]);
+        let kind = fitted(&row.kind, room(1));
+        chrome::text(
+            buf,
+            at(1),
+            y,
+            ends[1],
+            &kind,
+            styles.kind,
+            paint::style_rgb(bg),
+            scale,
+            scene,
+        );
+        let value = fitted(&row.value, room(2));
+        let value_style = styles.value(row.value_kind);
+        text::write_str_clipped(buf, at(2), y, &value, value_style, ends[2]);
+
+        let note = row.column.and_then(|column| {
+            let column = result.columns.get(column)?;
+            let value = shape::cell(result.rows.get(row.record)?, column)?;
+            shape::schema_note(column, &value, result.rows.len())
+        });
+        if let Some(note) = note {
+            let note = format!("{TREE_NOTE_MARK} {note}");
+            let note = fitted(&note, room(3));
+            text::write_str_clipped(buf, at(3), y, &note, styles.note, ends[3]);
+        }
+    }
+}
+
+/// Where each of a tree's four columns starts, after the gutter's width and
+/// then each of [`TREE_WIDTHS`].
+fn tree_starts(regions: TableRegions) -> [u16; 4] {
+    let mut x = regions.body.x.saturating_add(regions.gutter);
+    let mut starts = [x; 4];
+    for (start, width) in starts[1..].iter_mut().zip(TREE_WIDTHS) {
+        x = x.saturating_add(width);
+        *start = x;
+    }
+    starts
 }
 
 /// Paint the Query Editor over `area`, the query rows of `state`'s pane: their
@@ -417,8 +616,9 @@ fn tint_clauses(
 /// Strip from the right.
 ///
 /// The chips stop short of the count, and the ones that do not fit give way to
-/// a `+<n>` of how many are left off. The hint fills the cells between the two
-/// sides when [`HINT_MIN`] or more stay free. Inside stoatty a hairline in
+/// a `+<n>` of how many are left off. A JSON or NDJSON source's layout chips
+/// follow them, by [`paint_view_chips`]. The hint fills the cells between the
+/// two sides when [`HINT_MIN`] or more stay free. Inside stoatty a hairline in
 /// `ui.divider` rules the strip off from the header.
 fn paint_chips(
     state: &TableState,
@@ -434,6 +634,10 @@ fn paint_chips(
     let limit = start.saturating_sub(1);
     let left = area.x.saturating_add(1);
     let next = paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene);
+    let next = match state.format.structured() {
+        true => paint_view_chips(state.layout, next, area.y, limit, theme, buf, scene),
+        false => next,
+    };
 
     let free = limit.saturating_sub(next);
     if free >= HINT_MIN {
@@ -574,6 +778,51 @@ fn paint_strip_chips(
         text::write_str(buf, x, y, &format!(" {} ", chip.label), style);
         text::write_str(buf, x + label_width + 2, y, "\u{d7} ", style.patch(close));
         x += chip_width + 1;
+    }
+    x
+}
+
+/// Paint the muted word `view` and the layout chips ` tree ` and ` table `
+/// from column `x` of row `y`, and answer the column the next piece would
+/// take.
+///
+/// The chip of `layout` draws in `ui.table.view.on` and the other in
+/// `ui.table.view.off`. They draw only when all of them fit before `limit`.
+fn paint_view_chips(
+    layout: TableLayout,
+    x: u16,
+    y: u16,
+    limit: u16,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> u16 {
+    let chips = [
+        (" tree ", TableLayout::Tree),
+        (" table ", TableLayout::Grid),
+    ];
+    let width = chips
+        .iter()
+        .fold(cell_count("view") + 1, |width, (label, _)| {
+            width + cell_count(label) + 1
+        });
+    if x.saturating_add(width) > limit {
+        return x;
+    }
+
+    text::write_str(buf, x, y, "view", theme.get(scope::UI_TEXT_MUTED));
+    let mut x = x + cell_count("view") + 1;
+    let text_style = theme.get(scope::UI_TEXT);
+    for (label, shown) in chips {
+        let scope = match shown == layout {
+            true => scope::UI_TABLE_VIEW_ON,
+            false => scope::UI_TABLE_VIEW_OFF,
+        };
+        let width = cell_count(label);
+        let cells = Rect::new(x, y, width, 1);
+        let style = chrome::chip_cells(cells, text_style.patch(theme.get(scope)), scene);
+        text::write_str(buf, x, y, label, style);
+        x += width + 1;
     }
     x
 }
@@ -723,19 +972,10 @@ fn paint_header(
     if header.height == 0 {
         return;
     }
-    let text_style = theme.get(scope::UI_TEXT);
-    let style = text_style
-        .add_modifier(Modifier::BOLD)
-        .patch(theme.get(scope::UI_TABLE_HEADER));
-    let tag_style = text_style.patch(theme.get(scope::UI_TABLE_HEADER_TYPE));
-    for x in header.left()..header.right() {
-        buf[(x, header.y)].set_style(style);
-    }
-
-    let divider = theme.get(scope::UI_DIVIDER);
-    if scene.live() && paint::style_rgb(divider.fg).is_some() {
-        chrome::hline_edge(buf, header.x, header.y, header.width, divider, scene);
-    }
+    let style = header_row(header, theme, buf, scene);
+    let tag_style = theme
+        .get(scope::UI_TEXT)
+        .patch(theme.get(scope::UI_TABLE_HEADER_TYPE));
 
     let cursor_bg = theme
         .get(scope::UI_TABLE_COLUMN_CURSOR)
@@ -804,6 +1044,25 @@ fn paint_header(
             );
         }
     }
+}
+
+/// Fill the row `header` with the header style, ruled off by a hairline in
+/// `ui.divider` inside stoatty, and answer the style its names take, bold over
+/// `ui.table.header`.
+fn header_row(header: Rect, theme: &Theme, buf: &mut Buffer, scene: &mut ApcScene) -> Style {
+    let style = theme
+        .get(scope::UI_TEXT)
+        .add_modifier(Modifier::BOLD)
+        .patch(theme.get(scope::UI_TABLE_HEADER));
+    for x in header.left()..header.right() {
+        buf[(x, header.y)].set_style(style);
+    }
+
+    let divider = theme.get(scope::UI_DIVIDER);
+    if scene.live() && paint::style_rgb(divider.fg).is_some() {
+        chrome::hline_edge(buf, header.x, header.y, header.width, divider, scene);
+    }
+    style
 }
 
 /// Where text `chars` cells wide starts in `placed`, flush right for a column

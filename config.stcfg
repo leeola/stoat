@@ -177,6 +177,9 @@ theme default_dark {
     ui.table.chip.close.fg  = dim;
     ui.table.capability.on  = { fg: dim, bg: subtle };
     ui.table.capability.off = { fg: dim, modifiers: [crossed_out] };
+    ui.table.tree.key.fg    = accent;
+    ui.table.view.on        = { fg: text, bg: subtle };
+    ui.table.view.off       = { fg: dim, bg: subtle };
 
     ui.diagnostic.error.fg   = danger;
     ui.diagnostic.warning.fg = warning;
@@ -466,6 +469,10 @@ theme ermine_night inherits default_dark {
     ui.table.chip.close.fg  = disabled;
     ui.table.capability.on  = { fg: cyan, bg: tint_internal };
     ui.table.capability.off = { fg: disabled, modifiers: [crossed_out] };
+    ui.table.tree.key.fg    = blue;
+    ui.table.tree.note.fg   = yellow;
+    ui.table.view.on        = { fg: white, bg: strong };
+    ui.table.view.off       = { fg: dark_gray, bg: hover };
 
     ui.preview.chip = { fg: special, bg: tint_special };
 
@@ -775,6 +782,8 @@ on init {
 #   tabular        the focused file has a table view (csv, tsv, json, ndjson)
 #   table_focus    the part of the focused table view that takes the keys,
 #                  grid or query, absent with no table focused
+#   table_layout   the focused table view's layout, grid or tree, absent with
+#                  no table focused
 #   pair           exactly two split panes show two different files
 #   git            the workspace root is inside a git repository
 #   walkthrough    a walkthrough tour is open
@@ -1701,6 +1710,14 @@ on key {
         Home -> TableFirstColumn();
         End -> TableLastColumn();
         r -> TableRun() "run again";
+        t -> TableToggleLayout() "tree / table";
+    }
+    view == table && table_focus == grid && table_layout == tree && mode == normal {
+        l -> TableExpand() "open";
+        Right -> TableExpand() "open";
+        Enter -> TableExpand() "open";
+        h -> TableCollapse() "close";
+        Left -> TableCollapse() "close";
     }
     view == table && table_focus == query && mode == normal {
         Escape -> TableFocusGrid() "grid";

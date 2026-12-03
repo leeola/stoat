@@ -127,6 +127,30 @@ pub(super) fn run_again(stoat: &mut Stoat) -> UpdateEffect {
     on_focused_table(stoat, TableState::run_again)
 }
 
+/// Flip the focused table between its tree and its grid, or set a status
+/// that says a CSV or a TSV has no tree.
+pub(super) fn toggle_layout(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(table) = stoat.active_workspace_mut().focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    if !table.toggle_layout() {
+        stoat.set_status("tree view needs a json source");
+    }
+    UpdateEffect::Redraw
+}
+
+/// Open the tree row under the focused table's cursor, or step into it when
+/// it is open.
+pub(super) fn expand(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, TableState::expand)
+}
+
+/// Close the tree row under the focused table's cursor, or step out to its
+/// parent when it is closed.
+pub(super) fn collapse(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, TableState::collapse)
+}
+
 /// Run `act` on the focused table and redraw, or do nothing with no table
 /// focused.
 fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {

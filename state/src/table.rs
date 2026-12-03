@@ -27,7 +27,7 @@ use ratatui::layout::Rect;
 use slotmap::{new_key_type, SlotMap};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::Display,
     io,
     path::{Path, PathBuf},
@@ -47,7 +47,7 @@ use stoat_kit::{
     },
     plan,
     run::{self, Event, Summary},
-    shape::{self, Column},
+    shape::{self, Column, TreeRow},
     source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::parser,
@@ -80,6 +80,12 @@ const BODY_ROWS_MIN: u16 = 3;
 /// How long the source and the query hold still before a run starts, so a
 /// filter takes hold a moment after the last key rather than once per key.
 pub const TABLE_RUN_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// The records a table's tree walks, past which its last row counts the rest.
+///
+/// A record's tree rows are many, so a tree of every record of a large result
+/// would cost far more than the grid's one row per record.
+pub const TREE_RECORD_LIMIT: usize = 10_000;
 
 /// The name a table's query diagnostics go under in its own
 /// [`TableState::diagnostics`], a key for that set and never a file.
@@ -118,6 +124,12 @@ impl SourceFormat {
             SourceFormat::Json => "json",
             SourceFormat::Ndjson => "ndjson",
         }
+    }
+
+    /// Whether the format holds JSON records, which nest and need not share
+    /// their keys, so a table of it opens as a tree.
+    pub fn structured(self) -> bool {
+        matches!(self, SourceFormat::Json | SourceFormat::Ndjson)
     }
 }
 
@@ -207,6 +219,16 @@ pub enum TableFocus {
     Query,
 }
 
+/// How a table view lays its rows out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableLayout {
+    /// The rows as a grid of their Path Columns.
+    Grid,
+    /// Each record and the values inside it as rows of a path, a type, and a
+    /// value, which a JSON or NDJSON source opens in.
+    Tree,
+}
+
 /// Which frame a table view draws around its grid, by what its rows are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameKind {
@@ -263,6 +285,24 @@ pub struct TableState {
     /// The frame the grid draws in, by whether the last planned run's rows
     /// each map to one record of the source.
     pub frame: FrameKind,
+    /// How the table lays its rows out, a tree for a JSON or NDJSON source when
+    /// it opens and a grid for any other.
+    pub layout: TableLayout,
+    /// The rows of the tree of [`Self::result`], which the tree layout draws.
+    pub tree: Vec<TreeRow>,
+    /// The paths of the records the tree shows closed, each a result row's
+    /// `[n]`, which open by default.
+    pub tree_collapsed: HashSet<String>,
+    /// The paths of the values inside records that the tree shows open, which
+    /// stay closed by default.
+    ///
+    /// Both sets outlive a run, so a node keeps its state while a query
+    /// leaves its record at its place.
+    pub tree_expanded: HashSet<String>,
+    /// The tree row the cursor stands on.
+    pub tree_cursor: usize,
+    /// The first tree row the tree layout shows.
+    pub tree_scroll: usize,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
     /// The source and query versions that [`Self::debounce`] waits to run.
@@ -307,6 +347,15 @@ impl TableState {
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame: FrameKind::Raw,
+            layout: match format.structured() {
+                true => TableLayout::Tree,
+                false => TableLayout::Grid,
+            },
+            tree: Vec::new(),
+            tree_collapsed: HashSet::new(),
+            tree_expanded: HashSet::new(),
+            tree_cursor: 0,
+            tree_scroll: 0,
             ran: None,
             wanted: None,
             debounce: Pending::default(),
@@ -318,8 +367,15 @@ impl TableState {
     /// Move the cursor `rows` rows down and `columns` columns right, a
     /// negative step up or left, and scroll it into view.
     ///
-    /// A step past the result's first or last row or column stops there.
+    /// A step past the result's first or last row or column stops there. Under
+    /// the tree layout the cursor steps through the tree's rows, and a step of
+    /// columns does nothing.
     pub fn move_cursor(&mut self, rows: isize, columns: isize) {
+        if self.layout == TableLayout::Tree {
+            self.tree_cursor = self.tree_cursor.saturating_add_signed(rows);
+            self.clamp_tree();
+            return;
+        }
         let (row, column) = self.cursor;
         self.cursor_to(
             Some(row.saturating_add_signed(rows)),
@@ -330,8 +386,14 @@ impl TableState {
     /// Put the cursor on `row` and `column`, keeping the cursor's own row or
     /// column where one is [`None`], and scroll it into view.
     ///
-    /// A row or column past the result's last stops on the last.
+    /// A row or column past the result's last stops on the last. Under the tree
+    /// layout `row` is a row of the tree, and `column` does nothing.
     pub fn cursor_to(&mut self, row: Option<usize>, column: Option<usize>) {
+        if self.layout == TableLayout::Tree {
+            self.tree_cursor = row.unwrap_or(self.tree_cursor);
+            self.clamp_tree();
+            return;
+        }
         self.cursor = (
             row.unwrap_or(self.cursor.0),
             column.unwrap_or(self.cursor.1),
@@ -345,14 +407,92 @@ impl TableState {
     /// A pane whose size moved scrolls here, where no key moved the cursor. A
     /// pane that shrank scrolls down to the cursor's row, and one that grew
     /// scrolls up as far as the rows fill it. While a run sends its rows the
-    /// scroll stays, since the rows so far are not the result's.
+    /// scroll stays, since the rows so far are not the result's. Under the tree
+    /// layout the tree's rows scroll.
     pub fn fit_rows(&mut self, rows: u16) {
         self.viewport.0 = rows;
-        let count = self.result.rows.len();
-        if self.result.running || self.cursor.0 >= count {
+        let (cursor, scroll, count) = match self.layout {
+            TableLayout::Grid => (self.cursor.0, &mut self.scroll.0, self.result.rows.len()),
+            TableLayout::Tree => (self.tree_cursor, &mut self.tree_scroll, self.tree.len()),
+        };
+        if self.result.running || cursor >= count {
             return;
         }
-        self.scroll.0 = fit_axis(self.cursor.0, self.scroll.0, count, rows);
+        *scroll = fit_axis(cursor, *scroll, count, rows);
+    }
+
+    /// Flip the table between its grid and its tree, and answer whether it
+    /// flipped.
+    ///
+    /// Only a JSON or NDJSON source has a tree, so a CSV or a TSV keeps its
+    /// grid.
+    pub fn toggle_layout(&mut self) -> bool {
+        if !self.format.structured() {
+            return false;
+        }
+        self.layout = match self.layout {
+            TableLayout::Grid => TableLayout::Tree,
+            TableLayout::Tree => TableLayout::Grid,
+        };
+        if self.layout == TableLayout::Tree {
+            self.refresh_tree();
+        }
+        true
+    }
+
+    /// Open the tree row under the cursor, or move to its first child when it
+    /// is open already.
+    ///
+    /// A record opens by leaving [`Self::tree_collapsed`], and a value inside
+    /// one by joining [`Self::tree_expanded`]. A row with nothing in it stays,
+    /// and the grid layout does nothing.
+    pub fn expand(&mut self) {
+        let Some(row) = self.tree_row() else {
+            return;
+        };
+        if row.expanded {
+            self.move_cursor(1, 0);
+            return;
+        }
+        if !row.expandable {
+            return;
+        }
+        let (path, depth) = (row.path.clone(), row.depth);
+        match depth {
+            0 => self.tree_collapsed.remove(&path),
+            _ => self.tree_expanded.insert(path),
+        };
+        self.refresh_tree();
+    }
+
+    /// Close the tree row under the cursor, or move to its parent when it is
+    /// closed already.
+    ///
+    /// A record closes by joining [`Self::tree_collapsed`], and a value inside
+    /// one by leaving [`Self::tree_expanded`]. A closed record has no parent to
+    /// move to, and the grid layout does nothing.
+    pub fn collapse(&mut self) {
+        let Some(row) = self.tree_row() else {
+            return;
+        };
+        let (path, depth) = (row.path.clone(), row.depth);
+        if row.expanded {
+            match depth {
+                0 => self.tree_collapsed.insert(path),
+                _ => self.tree_expanded.remove(&path),
+            };
+            self.refresh_tree();
+            return;
+        }
+        let parent = depth.checked_sub(1).and_then(|parent| {
+            self.tree[..self.tree_cursor]
+                .iter()
+                .rposition(|row| row.depth == parent)
+        });
+        if let Some(parent) = parent {
+            self.tree_cursor = parent;
+            self.clamp_tree();
+        }
     }
 
     /// Forgets the last run, so the next pump runs the query again at once.
@@ -383,6 +523,63 @@ impl TableState {
             fit_axis(self.cursor.0, self.scroll.0, rows, self.viewport.0),
             fit_axis(self.cursor.1, self.scroll.1, columns, self.viewport.1),
         );
+    }
+
+    /// The tree row under the cursor, or `None` under the grid layout or with
+    /// no tree rows.
+    fn tree_row(&self) -> Option<&TreeRow> {
+        match self.layout {
+            TableLayout::Tree => self.tree.get(self.tree_cursor),
+            TableLayout::Grid => None,
+        }
+    }
+
+    /// Keep the tree's cursor on one of its rows, and the tree's view on the
+    /// cursor with no space past its last row.
+    fn clamp_tree(&mut self) {
+        let rows = self.tree.len();
+        self.tree_cursor = self.tree_cursor.min(rows.saturating_sub(1));
+        self.tree_scroll = fit_axis(self.tree_cursor, self.tree_scroll, rows, self.viewport.0);
+    }
+
+    /// Walk [`Self::result`] into [`Self::tree`] again, with the paths the tree
+    /// shows closed and open, and keep the cursor on a row once no run is
+    /// sending rows.
+    ///
+    /// A result of more than [`TREE_RECORD_LIMIT`] rows walks that many, and a
+    /// last row counts the rest. The cursor waits for a run's end, as the
+    /// grid's does, so a run's first batch does not pull it in.
+    fn refresh_tree(&mut self) {
+        let result = &self.result;
+        let mut tree = shape::tree_rows(
+            &result.rows,
+            &result.columns,
+            &self.tree_collapsed,
+            &self.tree_expanded,
+            TREE_RECORD_LIMIT,
+        );
+        let more = result.rows.len().saturating_sub(TREE_RECORD_LIMIT);
+        if more > 0 {
+            tree.push(TreeRow {
+                depth: 0,
+                label: String::new(),
+                kind: String::new(),
+                value: format!(
+                    "\u{2026} {} \u{b7} filter to narrow",
+                    counted(more, "more record")
+                ),
+                path: String::new(),
+                expandable: false,
+                expanded: false,
+                record: TREE_RECORD_LIMIT,
+                column: None,
+                value_kind: Kind::Null,
+            });
+        }
+        self.tree = tree;
+        if !self.result.running {
+            self.clamp_tree();
+        }
     }
 
     /// Reads the `query` buffer's text once its version moved since the last
@@ -1023,6 +1220,9 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             if !table.result.running {
                 table.clamp_cursor();
             }
+            if table.layout == TableLayout::Tree {
+                table.refresh_tree();
+            }
         }
     }
     moved
@@ -1238,27 +1438,45 @@ pub fn frame_label(table: &TableState, compressed: bool) -> String {
 /// place.
 ///
 /// A `compressed` source adds `gzip` to the kind. Counts group their
-/// thousands with commas, and the place counts rows from 1.
+/// thousands with commas, and the place counts rows from 1. Under the tree
+/// layout the place is the cursor row's path behind a `$`, such as
+/// `$[1].status`. A JSON or NDJSON source's facts go on to count the keys its
+/// result's records hold and the uneven ones, from [`shape::profile`].
 pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     let gzip = if compressed { " \u{b7} gzip" } else { "" };
     let result = &table.result;
-    let place = result
-        .columns
-        .get(table.cursor.1)
-        .filter(|_| !result.rows.is_empty())
-        .map(|column| {
-            format!(
-                "{} / {} \u{b7} {}",
-                cell_text::grouped(table.cursor.0 + 1),
-                cell_text::grouped(result.rows.len()),
-                column.name
-            )
-        });
+    let place = match table.layout {
+        TableLayout::Grid => result
+            .columns
+            .get(table.cursor.1)
+            .filter(|_| !result.rows.is_empty())
+            .map(|column| {
+                format!(
+                    "{} / {} \u{b7} {}",
+                    cell_text::grouped(table.cursor.0 + 1),
+                    cell_text::grouped(result.rows.len()),
+                    column.name
+                )
+            }),
+        TableLayout::Tree => table
+            .tree
+            .get(table.tree_cursor)
+            .filter(|row| !row.path.is_empty())
+            .map(|row| format!("${}", row.path)),
+    };
 
     let mut facts = table
         .doc
         .as_ref()
         .map_or_else(String::new, |(_, doc)| facts(table.format, doc));
+    if !facts.is_empty() && table.format.structured() && !result.columns.is_empty() {
+        let profile = shape::profile(&result.columns, result.rows.len());
+        facts.push_str(&format!(
+            " \u{b7} {} seen \u{b7} {}",
+            counted(profile.keys, "key"),
+            counted(profile.warnings, "schema warning")
+        ));
+    }
     for (name, target) in &table.resolved {
         facts.push_str(&format!(" \u{b7} {name} \u{2192} {target}"));
     }
@@ -1281,10 +1499,6 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 /// root array reads its elements, and any other root reads as one object.
 /// NDJSON reads its lines.
 fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
-    let counted = |n: usize, noun: &str| match n {
-        1 => format!("1 {noun}"),
-        n => format!("{} {noun}s", cell_text::grouped(n)),
-    };
     let header = |delimiter: &str| {
         let cols = counted(doc.columns().len(), "col");
         format!("{cols} \u{b7} {delimiter} \u{b7} header row")
@@ -1298,6 +1512,15 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
             _ => "1 object".to_string(),
         },
         SourceFormat::Ndjson => counted(doc.record_count(), "line"),
+    }
+}
+
+/// `n` and `noun`, the noun plural unless `n` is one, with the count's
+/// thousands grouped by commas, such as `1,200 lines`.
+fn counted(n: usize, noun: &str) -> String {
+    match n {
+        1 => format!("1 {noun}"),
+        n => format!("{} {noun}s", cell_text::grouped(n)),
     }
 }
 
@@ -1523,13 +1746,14 @@ pub fn column_widths(
 mod tests {
     use super::{
         column_widths, count_text, frame_label, header_marks, publish, read_doc, regions, span_in,
-        status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableMsg,
-        TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
+        status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableLayout,
+        TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
         editor_state::EditorId,
         host::FakeFs,
+        test_fixture::table::ORDERS_JSON,
     };
     use futures::FutureExt;
     use lsp_types::DiagnosticSeverity;
@@ -1551,6 +1775,7 @@ mod tests {
         source::{DocRelation, Relation, Row},
         span::Span,
         syntax::parser,
+        value::Value,
     };
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
@@ -2113,6 +2338,194 @@ mod tests {
                 ],
                 vec![10, 7],
             ),
+        );
+    }
+
+    /// A JSON table over `text` that read it and ran no query, its rows and
+    /// columns the records', with its tree walked.
+    fn json_table(text: &str) -> TableState {
+        let mut table = unloaded("orders.json", SourceFormat::Json);
+        let doc =
+            read_doc("orders.json", Arc::from(text), SourceFormat::Json).expect("the JSON reads");
+        table.result.rows = Arc::new(DocRelation(Arc::clone(&doc))).scan().collect();
+        table.result.columns = shape::columns(&table.result.rows);
+        table.doc = Some((0, doc));
+        table.refresh_tree();
+        table
+    }
+
+    /// Under the tree layout the cursor steps through the tree's rows, a step
+    /// of columns does nothing, it stops at either end, and the view keeps it
+    /// shown. The place reads the cursor row's path.
+    #[test]
+    fn the_tree_cursor_steps_its_rows_and_the_place_reads_its_path() {
+        let mut table = json_table(ORDERS_JSON);
+        table.fit_rows(4);
+        let mut seen = Vec::new();
+        let mut note = |table: &TableState| {
+            let place = status(table, false).place;
+            seen.push((table.tree_cursor, table.tree_scroll, place));
+        };
+        table.move_cursor(2, 5);
+        note(&table);
+        table.cursor_to(None, Some(3));
+        note(&table);
+        table.cursor_to(Some(usize::MAX), None);
+        note(&table);
+        table.move_cursor(-100, 0);
+        note(&table);
+        table.fit_rows(30);
+        table.cursor_to(Some(usize::MAX), None);
+        table.fit_rows(4);
+        note(&table);
+
+        let place = |path: &str| Some(path.to_string());
+        assert_eq!(
+            seen,
+            [
+                (2, 0, place("$[0].status")),
+                (2, 0, place("$[0].status")),
+                (19, 16, place("$[2].total")),
+                (0, 0, place("$[0]")),
+                (19, 16, place("$[2].total")),
+            ],
+        );
+    }
+
+    /// The tree's cursor waits out a run's batches, as the grid's does, and a
+    /// shorter tree pulls it in once the run ends.
+    #[test]
+    fn a_shorter_tree_pulls_the_cursor_in_once_the_run_ends() {
+        let mut table = json_table(ORDERS_JSON);
+        table.cursor_to(Some(15), None);
+        table.result.rows.truncate(1);
+        table.result.running = true;
+        table.refresh_tree();
+        let mid = (table.tree.len(), table.tree_cursor);
+        table.result.running = false;
+        table.refresh_tree();
+
+        assert_eq!(
+            (mid, (table.tree.len(), table.tree_cursor)),
+            ((7, 15), (7, 6))
+        );
+    }
+
+    /// `expand` opens a closed row and steps into an open one, `collapse`
+    /// closes an open row and steps out of a closed one to its nearest parent,
+    /// a leaf opens nothing, and a closed record has no parent. Under the grid
+    /// layout neither acts.
+    #[test]
+    fn expand_and_collapse_walk_the_tree() {
+        let mut table = json_table(ORDERS_JSON);
+        let mut seen = Vec::new();
+        let acts: [fn(&mut TableState); 6] = [
+            TableState::expand,
+            TableState::expand,
+            TableState::collapse,
+            TableState::collapse,
+            TableState::collapse,
+            TableState::expand,
+        ];
+        for act in acts {
+            act(&mut table);
+            seen.push((table.tree_cursor, table.tree.len()));
+        }
+        table.cursor_to(Some(8), None);
+        table.collapse();
+        seen.push((table.tree_cursor, table.tree.len()));
+        table.toggle_layout();
+        table.collapse();
+
+        assert_eq!(
+            (seen, table.tree_collapsed.len(), table.tree_expanded.len()),
+            (
+                vec![
+                    (1, 20),
+                    (1, 20),
+                    (0, 20),
+                    (0, 14),
+                    (0, 14),
+                    (0, 20),
+                    (7, 20)
+                ],
+                0,
+                0,
+            ),
+        );
+    }
+
+    /// A JSON or NDJSON table opens as a tree and flips between its tree and
+    /// its grid, and a CSV keeps its grid.
+    #[test]
+    fn only_a_structured_table_flips_its_layout() {
+        let mut csv = unloaded("sales.csv", SourceFormat::Csv);
+        let mut ndjson = unloaded("orders.ndjson", SourceFormat::Ndjson);
+        let opened = (csv.layout, ndjson.layout);
+        let csv_flips = csv.toggle_layout();
+        let flips = [ndjson.toggle_layout(), ndjson.toggle_layout()];
+
+        assert_eq!(
+            (opened, csv_flips, csv.layout, flips, ndjson.layout),
+            (
+                (TableLayout::Grid, TableLayout::Tree),
+                false,
+                TableLayout::Grid,
+                [true, true],
+                TableLayout::Tree,
+            ),
+        );
+    }
+
+    /// A tree of more records than [`TREE_RECORD_LIMIT`] walks that many and
+    /// ends in a row that counts the rest, a row with no place.
+    #[test]
+    fn a_tree_past_the_record_limit_counts_the_rest() {
+        let mut table = unloaded("numbers.ndjson", SourceFormat::Ndjson);
+        let row = Row {
+            value: Value::Int(1),
+            origin: None,
+            depth: None,
+        };
+        table.result.rows = vec![row; TREE_RECORD_LIMIT + 2];
+        table.result.columns = shape::columns(&table.result.rows);
+        table.refresh_tree();
+        table.cursor_to(Some(usize::MAX), None);
+        let last = table.tree.last().map(|row| row.value.as_str());
+
+        assert_eq!(
+            (
+                table.tree.len(),
+                last,
+                table.tree_cursor,
+                status(&table, false).place
+            ),
+            (
+                TREE_RECORD_LIMIT + 1,
+                Some("\u{2026} 2 more records \u{b7} filter to narrow"),
+                TREE_RECORD_LIMIT,
+                None
+            ),
+        );
+    }
+
+    /// A JSON table's facts go on to count the keys its result's records hold
+    /// and the uneven ones once a run has given it columns.
+    #[test]
+    fn json_facts_count_the_keys_seen() {
+        let text = "[{\"a\": 1}, {}]";
+        let mut unrun = unloaded("orders.json", SourceFormat::Json);
+        unrun.doc = json_table(text).doc;
+
+        assert_eq!(
+            [
+                status(&unrun, false).facts,
+                status(&json_table(text), false).facts,
+            ],
+            [
+                "array of 2 objects",
+                "array of 2 objects \u{b7} 1 key seen \u{b7} 1 schema warning",
+            ],
         );
     }
 }

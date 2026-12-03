@@ -8,7 +8,7 @@ use crate::{
     lsp::{registry::LspRegistry, LspSymbolKind},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    table::{self, TableFocus, TableState},
+    table::{self, TableFocus, TableLayout, TableState},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -56,6 +56,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "blame_card",
     "tabular",
     "table_focus",
+    "table_layout",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -89,6 +90,9 @@ pub struct Flags {
     /// Which part of the focused table view takes the keys, `grid` or `query`,
     /// or `None` with no table focused. See [`TableState::focus`].
     pub(crate) table_focus: Option<&'static str>,
+    /// The focused table view's layout, `grid` or `tree`, or `None` with no
+    /// table focused. See [`TableState::layout`].
+    pub(crate) table_layout: Option<&'static str>,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
     /// Whether the focused pane is detached into its own window.
@@ -157,6 +161,10 @@ impl Flags {
             table_focus: ws.focused_table().map(|table| match table.focus {
                 TableFocus::Grid => "grid",
                 TableFocus::Query => "query",
+            }),
+            table_layout: ws.focused_table().map(|table| match table.layout {
+                TableLayout::Grid => "grid",
+                TableLayout::Tree => "tree",
             }),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             detached: matches!(focused.placement, Placement::Window(_)),
@@ -232,6 +240,9 @@ pub struct StoatKeymapState<'a> {
     /// Which part of the focused table view takes the keys, `grid` or `query`.
     /// Absent with no table focused, so a bare `table_focus` reads false.
     table_focus: Option<StateValue>,
+    /// The focused table view's layout, `grid` or `tree`. Absent with no table
+    /// focused, so a bare `table_layout` reads false.
+    table_layout: Option<StateValue>,
     /// The number of split panes in the active tab.
     panes: StateValue,
     /// Whether the focused pane is detached into its own window.
@@ -338,6 +349,9 @@ impl<'a> StoatKeymapState<'a> {
             table_focus: flags
                 .table_focus
                 .map(|focus| StateValue::String(focus.into())),
+            table_layout: flags
+                .table_layout
+                .map(|layout| StateValue::String(layout.into())),
             panes: StateValue::Number(f64::from(flags.panes)),
             detached: StateValue::Bool(flags.detached),
             floating: StateValue::Bool(flags.floating),
@@ -489,6 +503,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "checkout" => Some(&self.checkout),
             "trail" => self.trail.as_ref(),
             "table_focus" => self.table_focus.as_ref(),
+            "table_layout" => self.table_layout.as_ref(),
             "panes" => Some(&self.panes),
             "detached" => Some(&self.detached),
             "floating" => Some(&self.floating),
