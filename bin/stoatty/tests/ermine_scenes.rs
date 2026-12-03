@@ -4088,15 +4088,14 @@ fn the_finder_ends_in_a_key_line_on_the_ground() {
 /// side, the ground inside and the shadowed panes outside, in the inner rect's
 /// first cell, which the plate's corner arcs leave whole. The line's keys end
 /// and its legend starts clear of pixel column 840.
+///
+/// The session's root reads `~/t/stoat-fixture-` and six more chars, as
+/// [`palette_frame`] places it, so it fits the path column on one line on
+/// every host, where a longer root would wrap and grow the box.
 #[test]
 fn the_session_picker_plate_ends_in_its_key_line() {
     let mut home = support::scratch_home();
-    let shot = settled_frame(
-        home.path(),
-        "basic-diff",
-        "unstaged.txt",
-        "<C-a><C-f><Settle>",
-    );
+    let shot = palette_frame(home.path(), "<C-a><C-f><Settle>");
 
     let (column, top, _, _) = cell_rect(41, 15, 1, 1);
     let (outside, inside) = (

@@ -2630,10 +2630,23 @@ fn workspace_picker_harness(names: &[&str]) -> (stoat::test_harness::TestHarness
     }
     h.type_action("SwitchWorkspace()");
 
-    let (_, inner) =
-        stoat::render::workspace_picker::workspace_picker_layout(h.stoat.size(), names.len())
-            .expect("the box fits 120 by 40");
+    let inner = picker_inner(&h);
     (h, inner)
+}
+
+/// The open workspace picker's inner rect, as the layout over the harness's
+/// window places the box.
+fn picker_inner(h: &stoat::test_harness::TestHarness) -> Rect {
+    let picker = h
+        .stoat
+        .workspace_picker
+        .as_ref()
+        .expect("the picker is open");
+    let size = h.stoat.size();
+    let rows = stoat::render::workspace_picker::session_rows(picker, size);
+    stoat::render::workspace_picker::workspace_picker_layout(size, rows)
+        .expect("the box fits 120 by 40")
+        .1
 }
 
 fn workspace_selected(h: &stoat::test_harness::TestHarness) -> Option<usize> {
@@ -2641,6 +2654,31 @@ fn workspace_selected(h: &stoat::test_harness::TestHarness) -> Option<usize> {
         .workspace_picker
         .as_ref()
         .map(|picker| picker.selected())
+}
+
+/// A session whose root wraps takes a list row for each line of it, so a
+/// press on its second line selects it rather than the session after it.
+///
+/// The list paints from row 3 of the inner rect, so row 4 holds the first
+/// session's second line.
+#[test]
+fn a_press_on_a_wrapped_session_line_selects_its_session() {
+    let mut h = stoat::test_harness::TestHarness::with_size(120, 40);
+    for _ in 0..2 {
+        h.type_action("NewWorkspace()");
+    }
+    let root = PathBuf::from("/tmp/a-root-long-enough/to-wrap-in-the-path/column-of-the/finder");
+    for workspace in h.stoat.workspaces.values_mut() {
+        workspace.git_root = root.clone();
+    }
+    h.type_action("SwitchWorkspace()");
+    h.type_keys("Down");
+    let stepped = workspace_selected(&h);
+
+    let inner = picker_inner(&h);
+    left_press(&mut h, inner.x + 10, inner.y + 4);
+
+    assert_eq!((stepped, workspace_selected(&h)), (Some(1), Some(0)));
 }
 
 /// A press on the last or the first painted workspace row selects it, and

@@ -1,7 +1,7 @@
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
     paint::style_rgb,
-    picker::{FilterHeader, Footer, FILTER_PROMPT, FOOTER_ROWS},
+    picker::{FilterHeader, Footer, ListWindow, PathStyles, FILTER_PROMPT, FOOTER_ROWS},
     text::{write_str, write_str_clipped},
     TypeScale,
 };
@@ -15,7 +15,7 @@ use std::path::Path;
 use stoat_state::{
     theme::TypeRole,
     workspace::Workspace,
-    workspace_picker::{WorkspacePicker, WorkspaceStatus},
+    workspace_picker::{PickerEntry, WorkspacePicker, WorkspaceStatus},
 };
 use stoat_widgets::text_run::{self, TextRun};
 
@@ -46,6 +46,18 @@ const FILLED_MARK: &str = "\u{25cf}";
 /// The ring that marks a saved session, in its row and in the footer legend.
 const SAVED_MARK: &str = "\u{25cb}";
 
+/// Cells of a row's name, two past its status mark.
+const NAME_W: u16 = 24;
+
+/// Cells of a row's open buffer count, right-aligned under its header.
+const BUF_W: u16 = 5;
+
+/// Cells of a row's run count.
+const RUN_W: u16 = 5;
+
+/// Cells of a row's editor count, which ends a cell short of the row's end.
+const EDIT_W: u16 = 6;
+
 /// Lay the workspace picker's modal out within `area`, returning its outer box
 /// and the inner rect holding the header and the rows, or [`None`] when `area`
 /// is too small to host it or there is nothing to list. The key line takes the
@@ -53,17 +65,91 @@ const SAVED_MARK: &str = "\u{25cb}";
 /// [`footer_rect`](crate::render::picker::footer_rect) gives it.
 ///
 /// The box is the boards' S size. It takes [`RECOMMENDED_COLUMNS`], and its
-/// list shows every session up to half `area`'s height less the box's other
-/// rows, past which the list scrolls. The box's top sits a third of the way
-/// down the room `area` leaves around it.
-pub fn workspace_picker_layout(area: Rect, entries_len: usize) -> Option<(Rect, Rect)> {
-    if entries_len == 0 {
+/// list takes `entry_rows` rows, such as the rows [`session_rows`] counts for
+/// every session, up to half `area`'s height less the box's other rows, past
+/// which the list scrolls. The box's top sits a third of the way down the room
+/// `area` leaves around it.
+pub fn workspace_picker_layout(area: Rect, entry_rows: usize) -> Option<(Rect, Rect)> {
+    if entry_rows == 0 {
         return None;
     }
-    let entry_rows = u16::try_from(entries_len)
+    let entry_rows = u16::try_from(entry_rows)
         .unwrap_or(u16::MAX)
         .min(max_list_rows(area));
     picker_box(area, 1 + HEADER_ROWS + entry_rows + FOOTER_ROWS)
+}
+
+/// The rows the session finder's list over `area` takes to show every entry
+/// whole, each entry as many rows as its root wraps onto.
+///
+/// It counts every entry, not the ones a query keeps, so the box keeps its size
+/// while a query narrows the list. An `area` too small for the box counts
+/// none.
+pub fn session_rows(picker: &WorkspacePicker, area: Rect) -> usize {
+    let Some((_, inner)) = picker_box(area, 1) else {
+        return 0;
+    };
+    let (_, path_w) = path_column(inner);
+    picker
+        .entries()
+        .iter()
+        .map(|entry| entry_lines(entry, path_w) as usize)
+        .sum()
+}
+
+/// The window of the entries a query keeps that the session finder's `list`
+/// shows, in a path column `path_w` cells wide, each entry as many rows as its
+/// root wraps onto.
+///
+/// The paint and the pointer both read it, so a press lands on the entry drawn
+/// under it.
+pub(crate) fn session_window(picker: &WorkspacePicker, list: Rect, path_w: u16) -> ListWindow {
+    let (entries, filtered) = (picker.entries(), picker.filtered());
+    crate::render::picker::window_from(
+        filtered.len(),
+        picker.selected(),
+        u32::from(list.height),
+        |i| entry_lines(&entries[filtered[i]], path_w),
+    )
+}
+
+/// The column where a row's path starts and the cells it takes, in a list
+/// whose rows span the columns of `rows`.
+///
+/// The path stands past the status mark and the name, and short of the counts
+/// at the row's right end.
+pub(crate) fn path_column(rows: Rect) -> (u16, u16) {
+    let edit_col_x = rows.x + rows.width.saturating_sub(1 + EDIT_W);
+    let buf_col_x = edit_col_x.saturating_sub(RUN_W + BUF_W);
+    let path_x = rows.x + 3 + NAME_W + 2;
+    (path_x, buf_col_x.saturating_sub(2).saturating_sub(path_x))
+}
+
+/// Write `entry`'s root into `label` as its row shows it, a `host:` prefix and
+/// then the path, and return the chars of the prefix.
+///
+/// A row whose window was last handed to another host reads `host:path`, since
+/// picking it goes to that host.
+fn root_label(entry: &PickerEntry, label: &mut String) -> usize {
+    label.clear();
+    if let Some(host) = &entry.remote_host {
+        label.push_str(host);
+        label.push(':');
+    }
+    let prefix = label.chars().count();
+    label.push_str(&stoat_state::paths::display_relative(
+        &entry.git_root,
+        Path::new(""),
+    ));
+    prefix
+}
+
+/// The lines `entry`'s row takes in a path column `path_w` cells wide.
+fn entry_lines(entry: &PickerEntry, path_w: u16) -> u32 {
+    let (mut label, mut starts) = (String::new(), Vec::new());
+    root_label(entry, &mut label);
+    crate::render::picker::label_lines(&label, true, usize::from(path_w), &mut starts);
+    u32::try_from(starts.len()).unwrap_or(u32::MAX)
 }
 
 /// The most list rows that the box over `area` shows, half `area`'s height
@@ -115,7 +201,8 @@ pub(crate) fn render_workspace_picker(
     buf: &mut Buffer,
     scene: &mut stoat_widgets::ApcScene,
 ) {
-    let Some((picker_area, inner)) = workspace_picker_layout(area, picker.entries().len()) else {
+    let Some((picker_area, inner)) = workspace_picker_layout(area, session_rows(picker, area))
+    else {
         return;
     };
 
@@ -157,18 +244,12 @@ pub(crate) fn render_workspace_picker(
         crate::render::chrome::modal_island(body, edges, plate, theme, buf, scene);
     }
 
-    const NAME_W: u16 = 24;
-    const BUF_W: u16 = 5;
-    const RUN_W: u16 = 5;
-    const EDIT_W: u16 = 6;
-
     let edit_col_x = inner.x + inner.width.saturating_sub(1 + EDIT_W);
     let run_col_x = edit_col_x.saturating_sub(RUN_W);
     let buf_col_x = run_col_x.saturating_sub(BUF_W);
     let marker_x = inner.x + 1;
     let name_x = marker_x + 2;
-    let path_x = name_x + NAME_W + 2;
-    let path_w = buf_col_x.saturating_sub(2).saturating_sub(path_x);
+    let (path_x, path_w) = path_column(inner);
 
     let right_pad = |label: &str, width: u16| format!("{:>w$}", label, w = width as usize);
 
@@ -220,39 +301,48 @@ pub(crate) fn render_workspace_picker(
     }
 
     let list = workspace_picker_list(inner);
-    let entries_top = list.y;
-    let rows = list.height as usize;
-    picker.viewport_rows = Some(rows);
+    let window = session_window(picker, list, path_w);
+    picker.viewport_rows = Some(window.whole(u32::from(list.height)).max(1));
     let selected = picker.selected();
     let entries = picker.entries();
+    let wrap_mark = Style {
+        fg: crate::render::editor::wrap_mark_style(theme).fg,
+        ..Style::default()
+    };
 
     // Reused across the painted rows rather than allocated per row, since a row
     // past the indexed block derives its offsets here.
     let mut derived = Vec::new();
     let mut matching = stoat_state::fuzzy::Scratch::default();
+    let (mut root, mut starts) = (String::new(), Vec::new());
 
-    let start = crate::render::picker::window_start(selected, rows);
-    for (i, &idx) in picker.filtered().iter().enumerate().skip(start).take(rows) {
+    let mut row = list.y;
+    for (i, &idx) in picker.filtered().iter().enumerate().skip(window.first) {
+        if row >= list.bottom() {
+            break;
+        }
         let entry = &entries[idx];
         let indices = picker.row_indices(i, &mut derived, &mut matching);
-        let row = entries_top + (i - start) as u16;
+        let host_chars = root_label(entry, &mut root);
+        crate::render::picker::label_lines(&root, true, usize::from(path_w), &mut starts);
+        let lines = u16::try_from(starts.len())
+            .unwrap_or(u16::MAX)
+            .min(list.bottom() - row);
+        let rect = Rect::new(inner.x, row, inner.width, lines);
         let status_style = match entry.status {
             WorkspaceStatus::Active => current_style,
             WorkspaceStatus::Background => row_style,
             WorkspaceStatus::Inactive => header_style,
         };
         let base_style = match i == selected {
-            true => crate::render::chrome::selected_row(
-                Rect::new(inner.x, row, inner.width, 1),
-                status_style,
-                true,
-                theme,
-                buf,
-                scene,
-            ),
+            true => {
+                crate::render::chrome::selected_row(rect, status_style, true, theme, buf, scene)
+            },
             false => {
-                for col in inner.x..inner.x + inner.width {
-                    buf[(col, row)].set_char(' ').set_style(status_style);
+                for y in rect.top()..rect.bottom() {
+                    for col in rect.left()..rect.right() {
+                        buf[(col, y)].set_char(' ').set_style(status_style);
+                    }
                 }
                 status_style
             },
@@ -280,20 +370,19 @@ pub(crate) fn render_workspace_picker(
             }
         }
 
-        let path = stoat_state::paths::display_relative(&entry.git_root, Path::new(""));
-        let host = entry
-            .remote_host
-            .as_deref()
-            .map(|h| format!("{h}:"))
-            .unwrap_or_default();
-        paint_root(
+        let styles = PathStyles {
+            head: base_style.patch(run_style),
+            tail: base_style,
+            mark: base_style.patch(wrap_mark),
+        };
+        crate::render::picker::write_path_lines(
             buf,
-            path_x,
-            row,
-            path_w,
-            (&host, base_style.patch(run_style)),
-            &path,
-            base_style,
+            (path_x, row),
+            list.bottom(),
+            &root,
+            host_chars,
+            &starts,
+            styles,
         );
 
         // An inactive row has no live runs or editors, so those counts blank
@@ -325,11 +414,17 @@ pub(crate) fn render_workspace_picker(
             &right_pad(&count(entry.editor_count, inactive), EDIT_W),
             base_style.patch(edit_style),
         );
+        row += lines;
     }
 
     if creating {
+        let root = stoat_state::paths::display_relative(&ws.git_root, Path::new(""));
+        crate::render::picker::label_lines(&root, true, usize::from(path_w), &mut starts);
+        let lines = u16::try_from(starts.len())
+            .unwrap_or(u16::MAX)
+            .min(list.height);
         let selected_style = crate::render::chrome::selected_row(
-            Rect::new(inner.x, entries_top, inner.width, 1),
+            Rect::new(inner.x, list.y, inner.width, lines),
             row_style,
             true,
             theme,
@@ -343,28 +438,25 @@ pub(crate) fn render_workspace_picker(
         write_str(
             buf,
             marker_x,
-            entries_top,
+            list.y,
             "+",
             plus_style.add_modifier(Modifier::BOLD),
         );
-        write_str_clipped(
-            buf,
-            name_x,
-            entries_top,
-            query,
-            selected_style,
-            name_x + NAME_W,
-        );
+        write_str_clipped(buf, name_x, list.y, query, selected_style, name_x + NAME_W);
 
-        let root = stoat_state::paths::display_relative(&ws.git_root, Path::new(""));
-        paint_root(
+        let styles = PathStyles {
+            head: selected_style,
+            tail: selected_style,
+            mark: selected_style.patch(wrap_mark),
+        };
+        crate::render::picker::write_path_lines(
             buf,
-            path_x,
-            entries_top,
-            path_w,
-            ("", selected_style),
+            (path_x, list.y),
+            list.bottom(),
             &root,
-            selected_style,
+            0,
+            &starts,
+            styles,
         );
     }
 
@@ -457,58 +549,11 @@ fn paint_marker(
     write_str(buf, x, row, glyph, glyph_style);
 }
 
-/// Paints `host` in its style and then `path` into the `width` cells of the
-/// path column from `x`.
-///
-/// A path too wide for what `host` leaves gives up its head to an ellipsis,
-/// per [`tail_within`].
-fn paint_root(
-    buf: &mut Buffer,
-    x: u16,
-    row: u16,
-    width: u16,
-    (host, host_style): (&str, Style),
-    path: &str,
-    style: Style,
-) {
-    let end = x + width;
-    write_str_clipped(buf, x, row, host, host_style, end);
-
-    let host_w = host.chars().count();
-    let path_x = x + host_w as u16;
-    match tail_within(path, (width as usize).saturating_sub(host_w)) {
-        Some(tail) => {
-            write_str_clipped(buf, path_x, row, "\u{2026}", style, end);
-            write_str_clipped(buf, path_x + 1, row, tail, style, end);
-        },
-        None => write_str_clipped(buf, path_x, row, path, style, end),
-    }
-}
-
-/// Returns the tail of `path` to paint after an ellipsis when `path` overflows
-/// `room` characters.
-///
-/// Returns [`None`] when `path` fits, or when `room` has no character left
-/// after the ellipsis. The tail stays, rather than the head, because the last
-/// segments of a root name the project.
-pub(crate) fn tail_within(path: &str, room: usize) -> Option<&str> {
-    let len = path.chars().count();
-    if len <= room || room <= 1 {
-        return None;
-    }
-
-    let dropped = len - (room - 1);
-    let start = path
-        .char_indices()
-        .nth(dropped)
-        .map_or(path.len(), |(byte, _)| byte);
-    Some(&path[start..])
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        render_workspace_picker, workspace_picker_layout, workspace_picker_list, HEADER_ROWS,
+        path_column, render_workspace_picker, session_rows, workspace_picker_layout,
+        workspace_picker_list, HEADER_ROWS,
     };
     use crate::render::{
         paint::style_rgb,
@@ -521,10 +566,11 @@ mod tests {
         style::{Color, Modifier},
     };
     use slotmap::SlotMap;
-    use std::{path::PathBuf, sync::Arc, time::UNIX_EPOCH};
+    use std::{ops::Range, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::BufferId,
+        display_map::WRAP_MARK,
         editor_state::EditorId,
         input_view::{InputView, SubmitTarget},
         run::RunState,
@@ -1186,35 +1232,233 @@ mod tests {
         );
     }
 
-    /// The tail of a root names the project, so a root wider than its column
-    /// gives up its head to an ellipsis.
+    /// A root wider than its column breaks after a `/` onto rows under the
+    /// Wrap Mark in its color in the path column, so no ellipsis stands in for
+    /// any of it. The selected session's box covers every line, and the half
+    /// page counts the one session the list shows whole rather than its rows.
     #[test]
-    fn a_root_wider_than_its_column_keeps_its_tail() {
-        let root = (0..8)
-            .fold(PathBuf::from("/tmp"), |root, n| {
-                root.join(format!("segment-{n}"))
+    fn a_root_wider_than_its_column_wraps_under_the_wrap_mark() {
+        let (mut workspaces, active) = workspaces_over(1, |_| long_root());
+        let mut picker = picker_for(&workspaces, active);
+        let (buf, panels) = wrapped_paint(&mut picker, &mut workspaces, active);
+
+        let area = buf.area;
+        let rows = session_rows(&picker, area);
+        let (_, inner) = workspace_picker_layout(area, rows).expect("the area hosts the modal");
+        let (path_x, path_w) = path_column(inner);
+        let first = (0..area.height)
+            .find(|&y| row_text(&buf, y).contains("ws00"))
+            .expect("the name column paints ws00");
+        let column = |y: u16| {
+            let text: String = (path_x..path_x + path_w)
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            text.trim_end().to_string()
+        };
+        let ellipses = buf
+            .content()
+            .iter()
+            .filter(|cell| cell.symbol() == "\u{2026}")
+            .count();
+
+        assert_eq!(
+            (
+                (first..first + 4).map(column).collect::<Vec<_>>(),
+                ellipses,
+                buf[(path_x + 2, first + 1)].fg,
+                panels,
+                picker.viewport_rows,
+            ),
+            (
+                vec![
+                    "/tmp/segment-0/segment-1/".to_string(),
+                    format!("  {WRAP_MARK} segment-2/segment-3/"),
+                    format!("  {WRAP_MARK} segment-4/segment-5/"),
+                    format!("  {WRAP_MARK} segment-6/segment-7/leaf"),
+                ],
+                0,
+                WRAP_FG,
+                vec![(first, 4)],
+                Some(1),
+            ),
+        );
+    }
+
+    /// The create row's root wraps under the Wrap Mark as a session's does,
+    /// and its box covers the lines the list has for it, a list as tall as the
+    /// three sessions' rows.
+    #[test]
+    fn a_create_row_wraps_its_root_on_the_rows_the_list_has() {
+        let (mut picker, mut workspaces, active) = picker_with("notes", |_| {});
+        workspaces[active].git_root = long_root();
+        let (buf, panels) = wrapped_paint(&mut picker, &mut workspaces, active);
+
+        let area = buf.area;
+        let rows = session_rows(&picker, area);
+        let (_, inner) = workspace_picker_layout(area, rows).expect("the area hosts the modal");
+        let list = workspace_picker_list(inner);
+        let (path_x, path_w) = path_column(inner);
+        let column = |y: u16| {
+            let text: String = (path_x..path_x + path_w)
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            text.trim_end().to_string()
+        };
+
+        assert_eq!(
+            (
+                (list.y..list.bottom()).map(column).collect::<Vec<_>>(),
+                buf[(path_x + 2, list.y + 1)].fg,
+                panels,
+            ),
+            (
+                vec![
+                    "/tmp/segment-0/segment-1/".to_string(),
+                    format!("  {WRAP_MARK} segment-2/segment-3/"),
+                    format!("  {WRAP_MARK} segment-4/segment-5/"),
+                ],
+                WRAP_FG,
+                vec![(list.y, 3)],
+            ),
+        );
+    }
+
+    /// A session the list's bottom cuts paints only the lines the list has,
+    /// and no session under it paints, so nothing lands under the box. The
+    /// rows of each session the list shows are its own, with nothing left of
+    /// what the cells held before, and every line of an unselected session
+    /// takes its row's style.
+    #[test]
+    fn a_session_cut_by_the_list_paints_nothing_under_the_box() {
+        let (mut workspaces, active) = workspaces_over(4, |_| long_root());
+        let mut picker = picker_for(&workspaces, active);
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        for cell in &mut buf.content {
+            cell.set_char('x');
+        }
+        let (config, _) = stoat_config::parse(r##"theme t { ui.prompt.bg = "#444444"; }"##);
+        let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+        let mut scene = ApcScene::new();
+        render_with(
+            &theme,
+            &mut picker,
+            &mut workspaces,
+            active,
+            &mut buf,
+            area,
+            &mut scene,
+        );
+
+        let rows = session_rows(&picker, area);
+        let (modal, inner) = workspace_picker_layout(area, rows).expect("the area hosts the modal");
+        let list = workspace_picker_list(inner);
+        let text = |rows: Range<u16>| rows.map(|y| row_text(&buf, y)).collect::<String>();
+        let inside: String = (list.y..list.bottom())
+            .map(|y| {
+                (inner.x..inner.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
             })
-            .join("leaf");
-        let (mut workspaces, active) = workspaces_over(1, |_| root.clone());
+            .collect();
+
+        assert_eq!(
+            (
+                text(modal.bottom()..area.height),
+                text(0..area.height).contains("ws03"),
+                inside.contains('x'),
+                (list.y..list.y + 4)
+                    .map(|y| buf[(inner.x, y)].bg)
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "x".repeat(usize::from(area.width * (area.height - modal.bottom()))),
+                false,
+                false,
+                vec![Color::Rgb(0x44, 0x44, 0x44); 4],
+            ),
+        );
+    }
+
+    /// The path column stands past the status mark, the name, and their gaps,
+    /// and ends two cells short of the counts at the row's right end.
+    #[test]
+    fn the_path_column_lies_between_the_name_and_the_counts() {
+        assert_eq!(path_column(Rect::new(1, 0, 78, 1)), (30, 30));
+    }
+
+    /// A session whose root wraps takes a row of the box for each line of it,
+    /// so the list grows by its later lines and the next session starts under
+    /// them.
+    #[test]
+    fn a_wrapped_session_takes_its_rows_from_the_box() {
+        let (mut workspaces, active) = workspaces_over(2, |i| match i {
+            0 => long_root(),
+            _ => PathBuf::from("/tmp/ws01"),
+        });
         let mut picker = picker_for(&workspaces, active);
 
         let area = Rect::new(0, 0, 100, 30);
         let mut buf = Buffer::empty(area);
         render(&mut picker, &mut workspaces, active, &mut buf, area);
 
-        let painted: Vec<String> = (0..area.height).map(|r| row_text(&buf, r)).collect();
-        let row = painted
-            .iter()
-            .find(|line| line.contains("ws00"))
-            .expect("the name column paints ws00");
-        let tail = row
-            .split_once('\u{2026}')
-            .and_then(|(_, rest)| rest.split(' ').next())
-            .unwrap_or_default();
-        assert!(
-            tail.ends_with("/leaf") && root.to_string_lossy().ends_with(tail),
-            "an ellipsis leads the root's tail: {row:?}",
+        let rows = session_rows(&picker, area);
+        let (_, inner) = workspace_picker_layout(area, rows).expect("the area hosts the modal");
+        let row_of = |name: &str| (0..area.height).find(|&y| row_text(&buf, y).contains(name));
+        let gap = row_of("ws00")
+            .zip(row_of("ws01"))
+            .map(|(first, second)| second - first);
+
+        assert_eq!(
+            (rows, workspace_picker_list(inner).height, gap),
+            (5, 5, Some(4)),
         );
+    }
+
+    /// A root of eight segments and a leaf, too long for the path column of
+    /// the box at 100 columns.
+    fn long_root() -> PathBuf {
+        (0..8)
+            .fold(PathBuf::from("/tmp"), |root, n| {
+                root.join(format!("segment-{n}"))
+            })
+            .join("leaf")
+    }
+
+    /// The foreground [`wrapped_paint`]'s theme gives the Wrap Mark.
+    const WRAP_FG: Color = Color::Rgb(0x33, 0x33, 0x33);
+
+    /// Paint `picker` at 100 by 30 in a live scene under a theme that colors
+    /// the selection and the Wrap Mark, and return the buffer and the top and
+    /// height of each selected box.
+    fn wrapped_paint(
+        picker: &mut WorkspacePicker,
+        workspaces: &mut SlotMap<WorkspaceId, Workspace>,
+        active: WorkspaceId,
+    ) -> (Buffer, Vec<(u16, u16)>) {
+        let (config, _) = stoat_config::parse(
+            r##"theme t {
+                ui.selection.bg = "#ff0000";
+                ui.virtual.wrap.fg = "#333333";
+            }"##,
+        );
+        let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        let mut scene = ApcScene::new();
+        render_with(
+            &theme, picker, workspaces, active, &mut buf, area, &mut scene,
+        );
+        let panels = command::decode_stream(scene.bytes())
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::Panel(panel) if panel.fill == style_rgb(Some(SELECTION_BG)) => {
+                    Some((panel.top, panel.height))
+                },
+                _ => None,
+            })
+            .collect();
+        (buf, panels)
     }
 
     /// The foregrounds [`parts_theme`] gives the parts of a row.

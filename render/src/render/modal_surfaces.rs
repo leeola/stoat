@@ -60,6 +60,9 @@ enum ListRows {
     /// row pitch apart under the rule of its column header, in the window
     /// that `window_start` derives from the rows on show.
     JobRows,
+    /// The session finder's entries, whose roots wrap onto more rows in the
+    /// window that `session_window` derives.
+    Sessions,
 }
 
 impl ModalSurfaces {
@@ -83,6 +86,13 @@ impl ModalSurfaces {
         let home = stoat.home.as_deref();
         let (rows, pixels) = match self.rows {
             ListRows::OnePerResult => return self.one_per_result(row),
+            ListRows::Sessions => {
+                let picker = stoat.workspace_picker.as_ref()?;
+                let (_, path_w) = crate::render::workspace_picker::path_column(self.list);
+                let window =
+                    crate::render::workspace_picker::session_window(picker, self.list, path_w);
+                return window.result_at(u32::from(row));
+            },
             ListRows::Commands => {
                 let palette = stoat.command_palette.as_ref()?;
                 let Some(metrics) = palette.row_metrics else {
@@ -482,14 +492,14 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
             let picker = stoat.workspace_picker.as_ref()?;
             let (_, inner) = crate::render::workspace_picker::workspace_picker_layout(
                 size,
-                picker.entries().len(),
+                crate::render::workspace_picker::session_rows(picker, size),
             )?;
             Some(ModalSurfaces {
                 list: crate::render::workspace_picker::workspace_picker_list(inner),
                 preview: None,
                 len: picker.filtered().len(),
                 selected: picker.selected(),
-                rows: ListRows::OnePerResult,
+                rows: ListRows::Sessions,
                 pool: None,
             })
         },
