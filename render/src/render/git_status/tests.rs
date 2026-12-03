@@ -1,6 +1,6 @@
 use super::{
-    divergence_text, git_status_layout, git_status_row_at, note_text, render_git_status,
-    GitStatusLayout,
+    divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at, note_text,
+    render_git_status, GitStatusLayout,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -11,6 +11,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::path::PathBuf;
 use stoat_state::{
     app::DEFAULT_KEYMAP,
+    display_map::WRAP_MARK,
     git_status::{
         Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner, OpKind, RowKind,
         Section, SectionKind,
@@ -148,12 +149,13 @@ fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
 
 /// The caption over the patch shows the selected row's path and the two
 /// sides its patch compares. A path too long for the room the sides leave
-/// keeps its tail behind an ellipsis. An unstaged row's sides, `index` and
-/// `tree`, take no more room than a staged row's, so the narrowest patch
-/// keeps the same tail of the path.
+/// breaks after a `/` and reads on across later rows under the Wrap Mark,
+/// with no ellipsis in place of any of it. An unstaged row's sides, `index`
+/// and `tree`, take no more room than a staged row's, so the narrowest patch
+/// breaks the path at the same places.
 #[test]
 fn the_caption_shows_the_file_and_its_two_sides() {
-    let caption_words = |model: GitStatusModel, area: Rect| {
+    let caption_rows = |model: GitStatusModel, area: Rect| {
         let mut panel = GitStatusPanel::default();
         panel.land(model);
         let mut buf = Buffer::empty(area);
@@ -167,26 +169,123 @@ fn the_caption_shows_the_file_and_its_two_sides() {
             &mut buf,
             &mut scene,
         );
-        let caption = git_status_layout(area, panel.model.as_ref())
+        let caption = git_status_panel_layout(area, &panel)
             .and_then(|layout| layout.caption)
             .expect("the largest box holds the caption");
-        row_words(&buf, caption)
+        (caption.top()..caption.bottom())
+            .map(|y| row_words(&buf, Rect { y, ..caption }))
+            .collect::<Vec<_>>()
     };
     let mut deep = model(1);
     deep.sections[0].rows[0].path = PathBuf::from("/repo/stoat/src/theme.rs");
     let mut unstaged = deep.clone();
     unstaged.sections[0].kind = SectionKind::Unstaged;
+    let rest = [
+        [WRAP_MARK, "src/"],
+        [WRAP_MARK, "theme"],
+        [WRAP_MARK, ".rs"],
+    ];
 
     assert_eq!(
         [
-            caption_words(model(1), Rect::new(0, 0, 160, 50)),
-            caption_words(deep, Rect::new(0, 0, 80, 50)),
-            caption_words(unstaged, Rect::new(0, 0, 80, 50)),
+            caption_rows(model(1), Rect::new(0, 0, 160, 50)),
+            caption_rows(deep, Rect::new(0, 0, 80, 50)),
+            caption_rows(unstaged, Rect::new(0, 0, 80, 50)),
         ],
         [
-            ["0.rs", "HEAD", "\u{2192}", "index"],
-            ["\u{2026}theme.rs", "HEAD", "\u{2192}", "index"],
-            ["\u{2026}theme.rs", "index", "\u{2192}", "tree"],
+            vec![vec!["0.rs", "HEAD", "\u{2192}", "index"]],
+            [vec!["stoat/", "HEAD", "\u{2192}", "index"]]
+                .into_iter()
+                .chain(rest.map(Vec::from))
+                .collect(),
+            [vec!["stoat/", "index", "\u{2192}", "tree"]]
+                .into_iter()
+                .chain(rest.map(Vec::from))
+                .collect(),
+        ],
+    );
+}
+
+/// A caption that wraps takes its rows from the top of the patch, which
+/// starts under its last line, and its rule moves under that line.
+#[test]
+fn a_wrapped_caption_takes_its_rows_from_the_patch() {
+    let mut model = model(1);
+    model.sections[0].kind = SectionKind::Unstaged;
+    model.sections[0].rows[0].path = PathBuf::from(LONG_PATH);
+    let mut panel = GitStatusPanel::default();
+    panel.land(model);
+    let area = Rect::new(0, 0, 80, 50);
+    let one_row = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    let (caption, preview) = one_row
+        .caption
+        .zip(one_row.preview)
+        .expect("the largest box holds the patch");
+
+    let mut scene = ApcScene::new();
+    render_git_status(
+        &mut panel,
+        &ermine_night(),
+        area,
+        PreviewDials::shipped(),
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+    let rules: Vec<_> = decode_stream(scene.buffer())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.x == caption.x as i16 * 16 && bar.height == 1 => Some(bar.y),
+            _ => None,
+        })
+        .collect();
+
+    let wrapped = git_status_panel_layout(area, &panel).expect("the box fits");
+    assert_eq!(
+        (wrapped.caption, wrapped.preview, rules),
+        (
+            Some(Rect {
+                height: 13,
+                ..caption
+            }),
+            Some(Rect {
+                y: caption.y + 13,
+                height: caption.height + preview.height - 13,
+                ..preview
+            }),
+            vec![(caption.y + 13) as i16 * 16 - 1],
+        ),
+    );
+}
+
+/// The caption grows to no fewer than one row, and to no more rows than
+/// leave the patch one.
+#[test]
+fn a_caption_leaves_the_patch_at_least_one_row() {
+    let layout = git_status_layout(Rect::new(0, 0, 80, 50), Some(&model(1))).expect("the box fits");
+    let (caption, preview) = layout
+        .caption
+        .zip(layout.preview)
+        .expect("the largest box holds the patch");
+    let rects = |layout: GitStatusLayout| (layout.caption, layout.preview);
+
+    assert_eq!(
+        [
+            rects(layout.with_caption_rows(0)),
+            rects(layout.with_caption_rows(u16::MAX)),
+        ],
+        [
+            (Some(caption), Some(preview)),
+            (
+                Some(Rect {
+                    height: caption.height + preview.height - 1,
+                    ..caption
+                }),
+                Some(Rect {
+                    y: preview.bottom() - 1,
+                    height: 1,
+                    ..preview
+                }),
+            ),
         ],
     );
 }
@@ -260,7 +359,7 @@ fn first_patch_row(panel: &mut GitStatusPanel, area: Rect) -> String {
         &mut buf,
         &mut scene,
     );
-    let preview = git_status_layout(area, panel.model.as_ref())
+    let preview = git_status_panel_layout(area, panel)
         .and_then(|layout| layout.preview)
         .expect("the largest box holds the patch");
     let text: String = (preview.left()..preview.right())

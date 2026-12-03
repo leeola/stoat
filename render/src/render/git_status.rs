@@ -20,7 +20,7 @@ use crate::render::{
     editor, file_finder,
     paint::style_rgb,
     picker::{self, Footer, PathStyles, PlateHeader, FOOTER_ROWS},
-    text::{write_str, write_str_clipped},
+    text::write_str,
     workspace_picker, TypeScale,
 };
 use ratatui::{
@@ -123,6 +123,32 @@ pub struct GitStatusLayout {
     pub(crate) footer: Rect,
 }
 
+impl GitStatusLayout {
+    /// This layout with its caption grown to `rows` rows from the top of the
+    /// patch under it.
+    ///
+    /// The caption and the patch each keep at least one row.
+    fn with_caption_rows(self, rows: u16) -> Self {
+        let (Some(caption), Some(preview)) = (self.caption, self.preview) else {
+            return self;
+        };
+        let rows = rows.clamp(1, caption.height + preview.height - 1);
+        let grow = rows.saturating_sub(caption.height);
+        Self {
+            caption: Some(Rect {
+                height: rows,
+                ..caption
+            }),
+            preview: Some(Rect {
+                y: preview.y + grow,
+                height: preview.height - grow,
+                ..preview
+            }),
+            ..self
+        }
+    }
+}
+
 /// Lay the modal out within `area`, the window, or [`None`] when `area` is too
 /// small to host its box.
 ///
@@ -160,6 +186,29 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
     })
 }
 
+/// Lay `panel` out within `area`, the window, as [`git_status_layout`] lays its
+/// model out, with the caption over the patch as tall as the selected row's
+/// path wraps.
+///
+/// The caption takes its rows from the top of the patch, which keeps at least
+/// one.
+pub fn git_status_panel_layout(area: Rect, panel: &GitStatusPanel) -> Option<GitStatusLayout> {
+    let layout = git_status_layout(area, panel.model.as_ref())?;
+    let (Some(caption), Some(model), Some((_, file)), Some((base, new))) = (
+        layout.caption,
+        panel.model.as_ref(),
+        panel.selected_row(),
+        panel.preview_sides(),
+    ) else {
+        return Some(layout);
+    };
+    let rel = file.path.strip_prefix(&model.root).unwrap_or(&file.path);
+    let sides = caption_sides(base.label(), new.label());
+    let (mut label, mut starts) = (String::new(), Vec::new());
+    caption_path(rel, &sides, caption.width, &mut label, &mut starts);
+    Some(layout.with_caption_rows(u16::try_from(starts.len()).unwrap_or(u16::MAX)))
+}
+
 /// Paint the modal over `area`, the window.
 ///
 /// The panel's top moves first, so the selected row shows in the list at the
@@ -175,7 +224,7 @@ pub(crate) fn render_git_status(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let Some(layout) = git_status_layout(area, panel.model.as_ref()) else {
+    let Some(layout) = git_status_panel_layout(area, panel) else {
         return;
     };
     let list = layout.list;
@@ -255,7 +304,7 @@ pub(crate) fn render_git_status(
         (layout.caption, panel.selected_row(), panel.preview_sides())
     {
         let rel = file.path.strip_prefix(&model.root).unwrap_or(&file.path);
-        painter.preview_caption(caption, rel, (base.label(), new.label()));
+        painter.preview_caption(caption, rel, &caption_sides(base.label(), new.label()));
     }
     let row = |y: u16| Rect::new(list.x, y, list.width, 1);
 
@@ -443,6 +492,24 @@ fn row_lines(file: &FileRow, root: &Path, width: u16) -> usize {
     starts.len()
 }
 
+/// The two sides a patch compares as the caption names them, `base → new`.
+fn caption_sides(base: &str, new: &str) -> String {
+    format!("{base} \u{2192} {new}")
+}
+
+/// Write `rel` into `label`, and into `starts` the char each of its lines
+/// starts at in a caption `width` cells wide beside `sides`.
+///
+/// The first line leaves room for the sides counted in cells. In the pixel look
+/// that is at most three cells more than their Caption-scale text needs, and it
+/// lets the layout break the path without a theme.
+fn caption_path(rel: &Path, sides: &str, width: u16, label: &mut String, starts: &mut Vec<usize>) {
+    let room = usize::from(width.saturating_sub(1 + char_count(sides) + 2));
+    label.clear();
+    label.push_str(&rel.to_string_lossy());
+    picker::label_lines(label, true, room, starts);
+}
+
 /// The painting context of one frame of the panel.
 struct Painter<'a> {
     theme: &'a Theme,
@@ -561,10 +628,7 @@ impl Painter<'_> {
         let styles = PathStyles {
             head: self.theme.get(scope::UI_TEXT_MUTED),
             tail: self.theme.get(scope::UI_TEXT),
-            mark: Style {
-                fg: editor::wrap_mark_style(self.theme).fg,
-                ..Style::default()
-            },
+            mark: self.wrap_mark(),
         };
         let at = (rect.x + TEXT_CELL, rect.y);
         picker::write_path_lines(self.buf, at, rect.bottom(), label, split, starts, styles);
@@ -574,30 +638,39 @@ impl Painter<'_> {
         }
     }
 
-    /// The patch's file at the left of `row` and the two sides it compares at
-    /// the right, as `base → new`, over a rule.
+    /// The patch's file down the rows of `rect`, the two sides it compares,
+    /// `sides`, at the right of the first row, and a rule under the last row.
     ///
-    /// A path too wide for the room the sides leave gives up its head to an
-    /// ellipsis and keeps its tail, which ends in the file's name.
-    fn preview_caption(&mut self, row: Rect, rel: &Path, (base, new): (&str, &str)) {
-        let sides = format!("{base} \u{2192} {new}");
-        self.caption_right(row, &sides, self.theme.get(scope::UI_TEXT_MUTED));
+    /// The path breaks after a `/` as [`caption_path`] breaks it, and each
+    /// later line stands under the Wrap Mark. Only the lines that fit in `rect`
+    /// draw.
+    fn preview_caption(&mut self, rect: Rect, rel: &Path, sides: &str) {
+        let first = Rect { height: 1, ..rect };
+        self.caption_right(first, sides, self.theme.get(scope::UI_TEXT_MUTED));
 
-        let x = row.x + 1;
-        let room = row
-            .width
-            .saturating_sub(1 + self.caption_right_cells(&sides) + 2);
-        let end = x + room;
-        let path = rel.to_string_lossy();
-        let style = self.theme.get(scope::UI_TEXT);
-        match workspace_picker::tail_within(&path, usize::from(room)) {
-            Some(tail) => {
-                write_str_clipped(self.buf, x, row.y, "\u{2026}", style, end);
-                write_str_clipped(self.buf, x + 1, row.y, tail, style, end);
-            },
-            None => write_str_clipped(self.buf, x, row.y, &path, style, end),
+        let (mut label, mut starts) = (String::new(), Vec::new());
+        caption_path(rel, sides, rect.width, &mut label, &mut starts);
+        let text = self.theme.get(scope::UI_TEXT);
+        let styles = PathStyles {
+            head: text,
+            tail: text,
+            mark: self.wrap_mark(),
+        };
+        let at = (rect.x + 1, rect.y);
+        picker::write_path_lines(self.buf, at, rect.bottom(), &label, 0, &starts, styles);
+        self.rule(Rect {
+            y: rect.bottom().saturating_sub(1),
+            height: 1,
+            ..rect
+        });
+    }
+
+    /// The style of the Wrap Mark that opens each later line of a path.
+    fn wrap_mark(&self) -> Style {
+        Style {
+            fg: editor::wrap_mark_style(self.theme).fg,
+            ..Style::default()
         }
-        self.rule(row);
     }
 
     /// The clean tree's mark.
@@ -632,16 +705,6 @@ impl Painter<'_> {
         }
         let x = row.right().saturating_sub(char_count(text)).max(row.x);
         write_str(self.buf, x, row.y, text, style);
-    }
-
-    /// The cells at a row's right that [`Self::caption_right`] takes for
-    /// `text`, its pad included.
-    fn caption_right_cells(&self, text: &str) -> u16 {
-        if self.live {
-            let width = text_run::advance_sixteenths(text.chars().count(), self.caption);
-            return (PAD + width).div_ceil(16);
-        }
-        char_count(text)
     }
 
     /// The tag chip over `chip`, its tag in the chrome color on `tint`'s

@@ -781,6 +781,37 @@ fn the_status_patch_is_pooled_and_retired() {
     );
 }
 
+/// A caption that wraps takes its rows from the top of the patch, so the
+/// patch's pool and the patch rect a press or a wheel reads both start under
+/// its last line.
+#[test]
+fn a_wrapped_caption_moves_the_patch_under_it() {
+    let mut h = repo_harness(|repo| {
+        repo.head_file("stoat/src/theme.rs", "a\n")
+            .unstaged_file("stoat/src/theme.rs", "b\n");
+    });
+    run(&mut h, ":git status");
+    let preview = status_preview(&h);
+    let one_row = {
+        let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+        git_status::git_status_layout(h.stoat.size(), panel.model.as_ref())
+            .and_then(|layout| layout.preview)
+            .expect("the largest box holds the patch")
+    };
+    let region = status_region(&emitted(&mut h))
+        .map(|region| Rect::new(region.left, region.top, region.width, region.height));
+    let surfaces = render::modal_surfaces::boxed_modal_surfaces(&h.stoat);
+
+    assert_eq!(
+        (
+            region,
+            surfaces.and_then(|surfaces| surfaces.preview),
+            preview.y - one_row.y,
+        ),
+        (Some(preview), Some(preview), 3),
+    );
+}
+
 /// Moving the selection retires the patch's pool until the new row's patch
 /// builds, so the pages of the row it left never draw over the new row's
 /// loading text.
@@ -924,7 +955,7 @@ fn patch_scroll(h: &TestHarness) -> usize {
 /// places it.
 fn status_preview(h: &TestHarness) -> Rect {
     let panel = h.stoat.git_status.as_ref().expect("the panel is open");
-    git_status::git_status_layout(h.stoat.size(), panel.model.as_ref())
+    git_status::git_status_panel_layout(h.stoat.size(), panel)
         .and_then(|layout| layout.preview)
         .expect("the largest box holds the patch")
 }

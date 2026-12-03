@@ -516,9 +516,10 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
         // maps it instead. The surfaces stand while the window is too small
         // for the box, so a press never reaches the panes under the modal.
         ActiveModal::GitStatus => {
-            let layout = stoat.git_status.as_ref().and_then(|panel| {
-                crate::render::git_status::git_status_layout(size, panel.model.as_ref())
-            });
+            let layout = stoat
+                .git_status
+                .as_ref()
+                .and_then(|panel| crate::render::git_status::git_status_panel_layout(size, panel));
             Some(ModalSurfaces {
                 list: layout.map_or(Rect::default(), |layout| layout.list),
                 preview: layout.and_then(|layout| layout.preview),

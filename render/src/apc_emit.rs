@@ -1007,9 +1007,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .git_status
         .as_ref()
         .filter(|panel| matches!(panel.preview(), Preview::Built(_)))
-        .and_then(|panel| {
-            crate::render::git_status::git_status_layout(stoat.size(), panel.model.as_ref())
-        })
+        .and_then(|panel| crate::render::git_status::git_status_panel_layout(stoat.size(), panel))
         .and_then(|layout| layout.preview);
 
     // The completion popup is cursor-anchored: its inner list region pools
