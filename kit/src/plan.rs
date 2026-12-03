@@ -13,13 +13,18 @@ use crate::{
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
-        self, BinaryOp, ExprKind, Item, Lit, MetaField, Opt, Query, SegmentKind, SourceKind, Step,
-        StepKind, UnaryOp,
+        self, BinaryOp, ExprKind, Item, JoinOn, Lit, MetaField, Opt, Query, SegmentKind, Source,
+        SourceKind, Step, StepKind, UnaryOp,
     },
     value::Value,
 };
 use regex::Regex;
-use std::{collections::HashSet, mem, sync::Arc};
+use std::{
+    collections::HashSet,
+    fmt::{self, Debug, Formatter},
+    mem,
+    sync::Arc,
+};
 
 /// A query lowered for the engine, the source its rows come from and the
 /// steps they pass through.
@@ -44,6 +49,18 @@ pub enum PlanSource {
     /// A query that runs first and feeds its rows to the plan's steps, a
     /// `let` binding's or one in parentheses.
     Plan(Box<Plan>),
+}
+
+/// Writes a relation by its name and a nested query by its steps.
+impl Debug for PlanSource {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            PlanSource::Relation(relation) => {
+                f.debug_tuple("Relation").field(&relation.name()).finish()
+            },
+            PlanSource::Plan(plan) => f.debug_tuple("Plan").field(&plan.steps).finish(),
+        }
+    }
 }
 
 impl Plan {
@@ -113,6 +130,18 @@ pub enum Op {
     },
     /// Folds every record into one record of these fields.
     Aggregate(Vec<Field>),
+    /// Pairs each record with the records of `right` that `on` matches, each
+    /// pair one record of the two sides under their names.
+    ///
+    /// `side` keeps the records that match nothing, with the other side's
+    /// name absent.
+    Join {
+        right: PlanSource,
+        left: Arc<str>,
+        right_name: Arc<str>,
+        side: JoinSide,
+        on: JoinCond,
+    },
     /// A step the engine cannot run yet, by its keyword. The run reports it
     /// rather than reading past it.
     Unsupported(&'static str),
@@ -146,6 +175,30 @@ impl Bounds {
         depth: (1, u32::MAX),
         nested: true,
     };
+}
+
+/// Which records a `join` keeps that match nothing, as its `side:` option
+/// sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinSide {
+    /// Only the pairs that match.
+    Inner,
+    /// The pairs, then each left record that matched nothing.
+    Left,
+    /// The pairs, then each right record that matched nothing.
+    Right,
+    /// The pairs, then the unmatched records of both sides.
+    Full,
+}
+
+/// How a `join` decides that two records match.
+#[derive(Clone, Debug)]
+pub enum JoinCond {
+    /// Equal values of each pair of expressions, the first over the left
+    /// record and the second over the right, which the run hashes.
+    Keys(Vec<(Expr, Expr)>),
+    /// A condition over the joined record, which the run tests on every pair.
+    Expr(Expr),
 }
 
 /// A named value of a `select`, a `derive`, or a record.
@@ -206,13 +259,21 @@ pub struct PathExpr {
 }
 
 /// Where a path starts reading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Root {
     /// The row the step reads.
     Row,
     /// The parameter of an enclosing lambda, by the lambda's depth, from 0
     /// for the outermost.
     Param(u32),
+    /// The joined record that a `join` of these two side names made, for a
+    /// path that starts with no side's name.
+    ///
+    /// The path reads the first of the record itself, the left side's
+    /// record, and the right side's record that holds its first field, so a
+    /// field a later step added comes first and the left side wins a name
+    /// both sides hold.
+    Sides { left: Arc<str>, right: Arc<str> },
 }
 
 /// One segment of a [`PathExpr`], which `descent` marks as reached through
@@ -289,6 +350,12 @@ struct Lowerer {
     /// Each source the catalog answered and what it became, in the order the
     /// sources stand, for [`Plan::resolved`].
     resolved: Vec<(String, String)>,
+    /// The name of the records the steps read, the left side's name for the
+    /// query's next join.
+    records: Arc<str>,
+    /// The side names of the join whose records the steps read, until a step
+    /// gives the records a new shape.
+    sides: Option<(Arc<str>, Arc<str>)>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -331,6 +398,8 @@ pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic
         place: Place::Record,
         lets: Vec::new(),
         resolved: Vec::new(),
+        records: Arc::from("left"),
+        sides: None,
         diagnostics: Vec::new(),
     };
     let plan = lowerer.query(query, catalog);
@@ -360,20 +429,26 @@ impl Lowerer {
             self.lets.push((binding.name.name.clone(), bound));
         }
 
-        let alias = query
-            .from
-            .as_ref()
+        let from = query.from.as_ref();
+        let alias = from
             .and_then(|source| source.alias.as_ref())
             .map(|alias| alias.name.clone());
-        let outer = mem::replace(&mut self.alias, alias);
+        let records = from
+            .and_then(side_name)
+            .unwrap_or_else(|| Arc::from("left"));
+        let outer = (
+            mem::replace(&mut self.alias, alias),
+            mem::replace(&mut self.records, records),
+            self.sides.take(),
+        );
         let source = self.source(query, catalog);
         let steps = query
             .steps
             .iter()
-            .filter_map(|step| self.step(step))
+            .filter_map(|step| self.step(step, catalog))
             .collect();
         check_order(query, &mut self.diagnostics);
-        self.alias = outer;
+        (self.alias, self.records, self.sides) = outer;
         self.lets.truncate(scope);
 
         Some(Plan {
@@ -383,8 +458,8 @@ impl Lowerer {
         })
     }
 
-    /// Where the query reads from, a `let` binding's plan, a query in
-    /// parentheses, or a relation the catalog answers or implies.
+    /// Where the query reads from, the source of its `from` or the one the
+    /// catalog implies.
     fn source(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<PlanSource> {
         let Some(source) = &query.from else {
             let relation = catalog.implied();
@@ -401,7 +476,12 @@ impl Lowerer {
             }
             return relation.map(PlanSource::Relation);
         };
+        self.named_source(source, catalog)
+    }
 
+    /// Where `source` reads from, a `let` binding's plan, a query in
+    /// parentheses, or a relation the catalog answers.
+    fn named_source(&mut self, source: &Source, catalog: &dyn Catalog) -> Option<PlanSource> {
         let options = self.source_options(&source.options);
         let parts: Vec<String>;
         let (name, spelled) = match &source.kind {
@@ -492,16 +572,28 @@ impl Lowerer {
         lowered
     }
 
-    /// The plan step of `step`, or `None` for a step that does not parse.
-    fn step(&mut self, step: &Step) -> Option<PlanStep> {
+    /// The plan step of `step`, or `None` for a step that does not parse or a
+    /// `join` whose source does not resolve.
+    ///
+    /// A step that gives the records a new shape ends the side names of the
+    /// join before it.
+    fn step(&mut self, step: &Step, catalog: &dyn Catalog) -> Option<PlanStep> {
         let Some(keyword) = step.kind.keyword() else {
             self.error(Code::Syntax, step.span, "this step does not parse");
             return None;
         };
         let op = match &step.kind {
             StepKind::At(path) => {
+                let op = self.at(path, &step.options);
+                self.sides = None;
                 return Some(PlanStep {
-                    op: self.at(path, &step.options),
+                    op,
+                    span: step.span,
+                });
+            },
+            StepKind::Join { source, on } => {
+                return Some(PlanStep {
+                    op: self.join(source, on, &step.options, step.span, catalog)?,
                     span: step.span,
                 });
             },
@@ -515,7 +607,7 @@ impl Lowerer {
             StepKind::Flatten(path) => self.flatten(path),
             StepKind::Group { by, pipeline } => Op::Group {
                 keys: self.fields(&by.items),
-                steps: self.group_steps(pipeline),
+                steps: self.group_steps(pipeline, catalog),
             },
             StepKind::Aggregate(tuple) => Op::Aggregate(self.aggregate(&tuple.items)),
             _ => {
@@ -525,6 +617,9 @@ impl Lowerer {
                 });
             },
         };
+        if matches!(op, Op::Select(_) | Op::Group { .. } | Op::Aggregate(_)) {
+            self.sides = None;
+        }
 
         for option in &step.options {
             self.error(
@@ -566,8 +661,10 @@ impl Lowerer {
                 self.error(Code::Arg, option.span, message);
             }
         }
+        let lowered = self.path(path);
+        self.refuse_sides("at", &lowered, path.span);
         Op::At {
-            path: self.path(path),
+            path: lowered,
             bounds,
         }
     }
@@ -576,6 +673,7 @@ impl Lowerer {
     /// `order.items`, for each element to take the place of the list.
     fn flatten(&mut self, path: &ast::Path) -> Op {
         let lowered = self.path(path);
+        self.refuse_sides("flatten", &lowered, path.span);
         let fields = !lowered.segments.is_empty()
             && lowered
                 .segments
@@ -591,6 +689,138 @@ impl Lowerer {
         Op::Flatten(lowered)
     }
 
+    /// Reports a path of `keyword`, `at` or `flatten`, that reads a join's
+    /// sides without naming one, since those steps read the joined record
+    /// itself.
+    fn refuse_sides(&mut self, keyword: &str, path: &PathExpr, span: Span) {
+        if let Root::Sides { left, .. } = &path.root {
+            self.error(
+                Code::Arg,
+                span,
+                format!(
+                    "after a `join`, `{keyword}` takes a path that starts with a side's name, \
+                     such as `{left}.{}`",
+                    path.text
+                ),
+            );
+        }
+    }
+
+    /// Lowers a `join` of `source` on `on`, or `None` when `source` does not
+    /// resolve.
+    ///
+    /// The records the steps read are the left side and `source` the right,
+    /// each under its name, which must differ. The steps after it read the
+    /// joined records through those names.
+    fn join(
+        &mut self,
+        source: &Source,
+        on: &JoinOn,
+        options: &[Opt],
+        span: Span,
+        catalog: &dyn Catalog,
+    ) -> Option<Op> {
+        let side = self.join_side(options);
+        let left = match self.sides {
+            Some(_) => Arc::from("left"),
+            None => Arc::clone(&self.records),
+        };
+        let right_name = side_name(source).unwrap_or_else(|| Arc::from("right"));
+        if left == right_name {
+            let mut diagnostic = Diagnostic::new(
+                Code::Name,
+                span,
+                format!("both sides of the join are named `{left}`"),
+            );
+            diagnostic.fix = Some("give one side an alias".to_string());
+            self.diagnostics.push(diagnostic);
+        }
+
+        let right = self.named_source(source, catalog);
+        let on = self.join_cond(on, &left, &right_name);
+        self.alias = None;
+        self.sides = Some((Arc::clone(&left), Arc::clone(&right_name)));
+        Some(Op::Join {
+            right: right?,
+            left,
+            right_name,
+            side,
+            on,
+        })
+    }
+
+    /// The records a join keeps that match nothing, from its `side:` option,
+    /// reporting any other option or word.
+    fn join_side(&mut self, options: &[Opt]) -> JoinSide {
+        let mut side = JoinSide::Inner;
+        for option in options {
+            match (option.name.name.as_str(), bare_word(&option.value)) {
+                ("side", Some("left")) => side = JoinSide::Left,
+                ("side", Some("right")) => side = JoinSide::Right,
+                ("side", Some("full")) => side = JoinSide::Full,
+                ("side", _) => {
+                    self.error(
+                        Code::Arg,
+                        option.span,
+                        "`side` takes `left`, `right`, or `full`",
+                    );
+                },
+                (name, _) => {
+                    self.error(
+                        Code::Arg,
+                        option.span,
+                        format!("`join` takes no option `{name}`"),
+                    );
+                },
+            }
+        }
+        side
+    }
+
+    /// Lowers a join's condition, to key pairs for `(==field)` or for
+    /// equalities between a path under each side's name, and else to an
+    /// expression over the joined record.
+    ///
+    /// A left key reads the left records as the steps before the join read
+    /// them, and a right key reads the right records with no name of this
+    /// query in scope.
+    fn join_cond(&mut self, on: &JoinOn, left: &Arc<str>, right: &Arc<str>) -> JoinCond {
+        let expr = match on {
+            JoinOn::Same(path) => {
+                return JoinCond::Keys(vec![(Expr::Path(self.path(path)), self.right_key(path))]);
+            },
+            JoinOn::Expr(expr) => expr,
+        };
+        if let Some(pairs) = key_paths(expr, left, right) {
+            return JoinCond::Keys(
+                pairs
+                    .into_iter()
+                    .map(|(left, right)| {
+                        let left = Expr::Path(self.path(&unprefixed(left)));
+                        (left, self.right_key(&unprefixed(right)))
+                    })
+                    .collect(),
+            );
+        }
+
+        let outer = (
+            self.alias.take(),
+            self.sides.replace((Arc::clone(left), Arc::clone(right))),
+        );
+        let cond = self.expr(expr);
+        (self.alias, self.sides) = outer;
+        JoinCond::Expr(cond)
+    }
+
+    /// A join's right key, which reads the right records with no alias or
+    /// side name of this query in scope.
+    fn right_key(&mut self, path: &ast::Path) -> Expr {
+        let outer = (self.alias.take(), self.sides.take());
+        let key = Expr::Path(self.path(path));
+        (self.alias, self.sides) = outer;
+        key
+    }
+
     /// The fields of an `aggregate`, where each item folds every record.
     fn aggregate(&mut self, items: &[Item]) -> Vec<Field> {
         let place = mem::replace(&mut self.place, Place::Aggregate);
@@ -601,7 +831,7 @@ impl Lowerer {
 
     /// The steps of a `group`, which run over each group's records, so its
     /// query takes no `from` and no `let`.
-    fn group_steps(&mut self, query: &Query) -> Vec<PlanStep> {
+    fn group_steps(&mut self, query: &Query, catalog: &dyn Catalog) -> Vec<PlanStep> {
         for binding in &query.lets {
             self.error(
                 Code::Order,
@@ -620,7 +850,7 @@ impl Lowerer {
         let steps = query
             .steps
             .iter()
-            .filter_map(|step| self.step(step))
+            .filter_map(|step| self.step(step, catalog))
             .collect();
         check_order(query, &mut self.diagnostics);
         steps
@@ -665,7 +895,7 @@ impl Lowerer {
             },
             ExprKind::Path(path) => {
                 let path = self.path(path);
-                if self.place == Place::Aggregate && path.root == Root::Row {
+                if self.place == Place::Aggregate && !matches!(path.root, Root::Param(_)) {
                     self.error(
                         Code::Order,
                         expr.span,
@@ -732,8 +962,9 @@ impl Lowerer {
                 SegmentKind::Field(ident) if !ident.quoted => match self.param(&ident.name) {
                     Some(depth) => (Root::Param(depth), rest),
                     None if self.alias.as_deref() == Some(ident.name.as_str()) => (Root::Row, rest),
-                    None => (Root::Row, all),
+                    None => (self.field_root(&ident.name), all),
                 },
+                SegmentKind::Field(ident) => (self.field_root(&ident.name), all),
                 _ => (Root::Row, all),
             },
             _ => (Root::Row, all),
@@ -742,6 +973,23 @@ impl Lowerer {
             root,
             segments: rest.iter().filter_map(seg).collect(),
             text: Arc::from(path.to_string()),
+        }
+    }
+
+    /// Where a path whose first segment is the field `name` starts reading.
+    ///
+    /// Before a join it reads the row. After one, a side name reads that side
+    /// of the joined record, and any other field reads the sides.
+    fn field_root(&self, name: &str) -> Root {
+        let Some((left, right)) = &self.sides else {
+            return Root::Row;
+        };
+        if **left == *name || **right == *name {
+            return Root::Row;
+        }
+        Root::Sides {
+            left: Arc::clone(left),
+            right: Arc::clone(right),
         }
     }
 
@@ -875,6 +1123,8 @@ pub(crate) fn lower_text(text: &str) -> Expr {
         place: Place::Record,
         lets: Vec::new(),
         resolved: Vec::new(),
+        records: Arc::from("left"),
+        sides: None,
         diagnostics: Vec::new(),
     };
     let expr = lowerer.expr(&parse.node);
@@ -897,6 +1147,9 @@ fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
         match &step.op {
             Op::At { .. } => fields.clear(),
             Op::Select(selected) | Op::Aggregate(selected) => fields = names(selected),
+            Op::Join {
+                left, right_name, ..
+            } => fields = vec![Arc::clone(left), Arc::clone(right_name)],
             Op::Derive(derived) => fields.extend(names(derived)),
             Op::Group { keys, steps } => {
                 let own = fields_after(steps, &fields);
@@ -1102,6 +1355,83 @@ fn level(expr: &ast::Expr) -> Option<u32> {
         return None;
     };
     u32::try_from(level).ok().filter(|&level| level >= 1)
+}
+
+/// The name a source's records go by in a `join`, or `None` for a query in
+/// parentheses with no alias.
+///
+/// The name is the source's alias, else the last part of its dotted name,
+/// else its file's name up to the first `.`.
+fn side_name(source: &Source) -> Option<Arc<str>> {
+    if let Some(alias) = &source.alias {
+        return Some(Arc::from(alias.name.as_str()));
+    }
+    let name = match &source.kind {
+        SourceKind::Name(idents) => idents.last()?.name.as_str(),
+        SourceKind::File(path) => path.rsplit(['/', '\\']).next()?.split('.').next()?,
+        SourceKind::Query(_) => return None,
+    };
+    (!name.is_empty()).then(|| Arc::from(name))
+}
+
+/// The key pairs of a join condition that is `==` between a path under the
+/// left side's name and one under the right side's, in either order, or `&&`
+/// of such, each left path first, or `None` for any other condition.
+fn key_paths<'e>(
+    expr: &'e ast::Expr,
+    left: &str,
+    right: &str,
+) -> Option<Vec<(&'e ast::Path, &'e ast::Path)>> {
+    match &unparen(expr).kind {
+        ExprKind::Binary {
+            op: BinaryOp::And,
+            left: a,
+            right: b,
+        } => {
+            let mut pairs = key_paths(a, left, right)?;
+            pairs.extend(key_paths(b, left, right)?);
+            Some(pairs)
+        },
+        ExprKind::Binary {
+            op: BinaryOp::Eq,
+            left: a,
+            right: b,
+        } => {
+            let (ExprKind::Path(a), ExprKind::Path(b)) = (&unparen(a).kind, &unparen(b).kind)
+            else {
+                return None;
+            };
+            if under(a, left) && under(b, right) {
+                Some(vec![(a, b)])
+            } else if under(a, right) && under(b, left) {
+                Some(vec![(b, a)])
+            } else {
+                None
+            }
+        },
+        _ => None,
+    }
+}
+
+/// Whether `path` reads a field of the record named `name`, such as
+/// `s.rep` under `s`.
+fn under(path: &ast::Path, name: &str) -> bool {
+    let [first, _, ..] = path.segments.as_slice() else {
+        return false;
+    };
+    !first.descent
+        && matches!(&first.kind, SegmentKind::Field(ident) if !ident.quoted && ident.name == name)
+}
+
+/// `path` without its first segment, the name of the side it reads.
+fn unprefixed(path: &ast::Path) -> ast::Path {
+    let rest = &path.segments[1..];
+    ast::Path {
+        segments: rest.to_vec(),
+        span: rest
+            .first()
+            .map_or(path.span, |first| first.span.to(path.span)),
+    }
 }
 
 /// The constant a source option's value lowers to, or `None` for one that is
@@ -1343,7 +1673,7 @@ mod tests {
     /// from and the segments it reads.
     fn paths_in(expr: &Expr, found: &mut Vec<(Root, Vec<Seg>)>) {
         match expr {
-            Expr::Path(path) => found.push((path.root, path.segments.clone())),
+            Expr::Path(path) => found.push((path.root.clone(), path.segments.clone())),
             Expr::Call { args, .. } | Expr::List(args) => {
                 args.iter().for_each(|arg| paths_in(arg, found))
             },
@@ -1437,6 +1767,10 @@ mod tests {
             ("flatten ..items", Code::Arg),
             ("flatten this", Code::Arg),
             ("flatten depth:1 items", Code::Arg),
+            ("join side:inner r = sales (==qty)", Code::Arg),
+            ("join wide:true r = sales (==qty)", Code::Arg),
+            ("join r = sales (==qty)\nat items", Code::Arg),
+            ("join r = sales (==qty)\nflatten items", Code::Arg),
         ] {
             assert_eq!(codes(text), [code], "{text:?}");
         }
@@ -1714,6 +2048,7 @@ mod tests {
                 fields("group {k = a} (aggregate {n = count this})"),
                 fields("group {a} (take 1)"),
                 fields("from (from grid | select {b})\nderive {c = qty}"),
+                fields("join r = sales (==qty)"),
             ],
             [
                 vec!["a", "b"],
@@ -1726,6 +2061,7 @@ mod tests {
                 vec!["k", "n"],
                 vec!["a", "b"],
                 vec!["b", "c"],
+                vec!["left", "r"],
             ],
         );
     }
@@ -1821,6 +2157,57 @@ mod tests {
                 vec![],
                 vec![Code::UnknownSource]
             ],
+        );
+    }
+
+    /// Two sides of one name could not be told apart after the join, and an
+    /// alias on either tells them apart. A second join's left side is the
+    /// joined record, named `left`.
+    #[test]
+    fn sides_of_one_name_are_refused() {
+        let refusal = |text: &str| -> Vec<(Code, Option<String>)> {
+            planned(text, &shelf())
+                .err()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|diagnostic| (diagnostic.code, diagnostic.fix))
+                .collect()
+        };
+        let named = vec![(Code::Name, Some("give one side an alias".to_string()))];
+
+        assert_eq!(
+            [
+                refusal("from sales\njoin sales (==qty)"),
+                refusal("from sales\njoin r = sales (==qty)"),
+                refusal("from s = sales\njoin r = sales (==qty)\njoin left = grid (==qty)"),
+                refusal("from s = sales\njoin r = sales (==qty)\njoin g = grid (==qty)"),
+                refusal("from \"sales.csv\"\njoin \"sales\" (==qty)"),
+                refusal("from crm.orders\njoin shop.orders (==qty)"),
+            ],
+            [
+                named.clone(),
+                vec![],
+                named.clone(),
+                vec![],
+                named.clone(),
+                named
+            ],
+        );
+    }
+
+    /// A step that gives joined records a new shape ends their side names,
+    /// so `at` and `flatten` read a bare path again.
+    #[test]
+    fn a_reshaping_step_ends_the_sides() {
+        assert_eq!(
+            [
+                codes("join r = sales (==qty)\nat r.items"),
+                codes("join r = sales (==qty)\nat r.items\nflatten tags"),
+                codes("join r = sales (==qty)\nselect {items = r.items}\nflatten items"),
+                codes("join r = sales (==qty)\naggregate {n = count this}\nat n"),
+                codes("join r = sales (==qty)\ngroup {k = r.qty} (take 1)\nflatten items"),
+            ],
+            [[] as [Code; 0]; 5],
         );
     }
 }

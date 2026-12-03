@@ -52,6 +52,16 @@ pub(crate) mod fixtures {
                                     10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
                                     10250,2026-10-04,east,stoat tee,11,264.00,kai\n";
 
+    /// The six reps [`SALES`] credits its sales to, by `id`, each with a name
+    /// and a team.
+    pub(crate) const REPS: &str = "id,name,team\n\
+                                   ada,Ada,north\n\
+                                   rue,Rue,west\n\
+                                   mo,Mo,south\n\
+                                   sol,Sol,west\n\
+                                   lin,Lin,north\n\
+                                   kai,Kai,south\n";
+
     /// Three orders as the StructRaw board draws them, an array of JSON
     /// records with nested records, lists, a missing key, and a null.
     pub(crate) const ORDERS: &str = r#"[

@@ -9,8 +9,8 @@ use crate::{
     diag::{Code, Diagnostic},
     eval::{self, Fold, Notes},
     plan::{
-        Bounds, Builtin, Expr, Field, Op, PathExpr, Plan, PlanSource, PlanStep, Seg, SegKind,
-        SortKey,
+        Bounds, Builtin, Expr, Field, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource, PlanStep,
+        Seg, SegKind, SortKey,
     },
     source::Row,
     span::Span,
@@ -198,6 +198,96 @@ impl StepNotes {
     }
 }
 
+/// What a join stage holds between pulls, the right side once it is read and
+/// which of its rows the left rows have matched.
+struct JoinState<'a> {
+    /// The right side, until the first pull reads it whole.
+    unread: Option<Rows<'a>>,
+    rights: Vec<Row>,
+    /// The right rows by their key values, for a join on keys.
+    keyed: HashMap<Vec<Value>, Vec<usize>>,
+    matched: Vec<bool>,
+    /// The left rows that matched nothing, for a join that keeps them.
+    unmatched: Vec<Row>,
+    names: (&'a Arc<str>, &'a Arc<str>),
+    side: JoinSide,
+    on: &'a JoinCond,
+    notes: StepNotes,
+}
+
+impl JoinState<'_> {
+    /// Reads the right side whole, once, and indexes it by key.
+    fn read_right(&mut self) {
+        let Some(unread) = self.unread.take() else {
+            return;
+        };
+        self.rights = unread.collect();
+        self.matched = vec![false; self.rights.len()];
+        if let JoinCond::Keys(keys) = self.on {
+            for (at, row) in self.rights.iter().enumerate() {
+                if let Some(key) = key_of(keys.iter().map(|(_, right)| right), row, &mut self.notes)
+                {
+                    self.keyed.entry(key).or_default().push(at);
+                }
+            }
+        }
+    }
+
+    /// The pairs `row` makes with the right rows, in the right side's order.
+    fn probe(&mut self, row: Row) -> Vec<Row> {
+        self.read_right();
+        let mut pairs = Vec::new();
+        match self.on {
+            JoinCond::Keys(keys) => {
+                let ats = key_of(keys.iter().map(|(left, _)| left), &row, &mut self.notes)
+                    .and_then(|key| self.keyed.get(&key))
+                    .cloned()
+                    .unwrap_or_default();
+                for at in ats {
+                    self.matched[at] = true;
+                    pairs.push(pair(self.names, Some(&row), Some(&self.rights[at])));
+                }
+            },
+            JoinCond::Expr(cond) => {
+                for (at, right) in self.rights.iter().enumerate() {
+                    let joined = pair(self.names, Some(&row), Some(right));
+                    let keep = eval::truthy(self.notes.eval(cond, &joined).as_ref());
+                    self.notes.count_row("");
+                    if keep {
+                        self.matched[at] = true;
+                        pairs.push(joined);
+                    }
+                }
+            },
+        }
+
+        if pairs.is_empty() && matches!(self.side, JoinSide::Left | JoinSide::Full) {
+            self.unmatched.push(row);
+        }
+        pairs
+    }
+
+    /// The rows that matched nothing that the join keeps, the left ones and
+    /// then the right ones, each in its side's order.
+    fn rest(&mut self) -> Vec<Row> {
+        self.read_right();
+        let mut rest: Vec<Row> = mem::take(&mut self.unmatched)
+            .iter()
+            .map(|row| pair(self.names, Some(row), None))
+            .collect();
+        if matches!(self.side, JoinSide::Right | JoinSide::Full) {
+            rest.extend(
+                self.rights
+                    .iter()
+                    .zip(&self.matched)
+                    .filter(|(_, matched)| !**matched)
+                    .map(|(row, _)| pair(self.names, None, Some(row))),
+            );
+        }
+        rest
+    }
+}
+
 /// Runs `plan` as a stream of events the caller pulls.
 ///
 /// The rows come in batches of at most 512, in result order, and then one
@@ -226,18 +316,7 @@ pub fn run(plan: &Plan) -> Run<'_> {
 /// The source is scanned on the first pull. Each step takes its slot of
 /// `notes` as its stage is built, so a nested source's steps come first.
 fn pipeline<'a>(plan: &'a Plan, scanned: &Rc<Cell<u64>>, notes: &Ledger) -> Rows<'a> {
-    let source: Rows<'a> = match &plan.source {
-        PlanSource::Relation(relation) => {
-            let scanned = Rc::clone(scanned);
-            Box::new(
-                iter::once(Arc::clone(relation))
-                    .flat_map(|relation| relation.scan())
-                    .inspect(move |_| scanned.set(scanned.get() + 1)),
-            )
-        },
-        PlanSource::Plan(inner) => pipeline(inner, scanned, notes),
-    };
-
+    let source = source_rows(&plan.source, scanned, notes);
     plan.steps.iter().fold(source, |rows, plan_step| {
         let step = {
             let mut all = notes.borrow_mut();
@@ -253,18 +332,37 @@ fn pipeline<'a>(plan: &'a Plan, scanned: &Rc<Cell<u64>>, notes: &Ledger) -> Rows
     })
 }
 
+/// The rows `source` gives, through its own pipeline when it is a query,
+/// counting each row read from a relation in `scanned`.
+fn source_rows<'a>(source: &'a PlanSource, scanned: &Rc<Cell<u64>>, notes: &Ledger) -> Rows<'a> {
+    match source {
+        PlanSource::Relation(relation) => {
+            let scanned = Rc::clone(scanned);
+            Box::new(
+                iter::once(Arc::clone(relation))
+                    .flat_map(|relation| relation.scan())
+                    .inspect(move |_| scanned.set(scanned.get() + 1)),
+            )
+        },
+        PlanSource::Plan(inner) => pipeline(inner, scanned, notes),
+    }
+}
+
 /// The refusal of the first step of `plan` the engine cannot run, a query
 /// nested as its source and a group's own steps included.
 fn refusal(plan: &Plan) -> Option<Diagnostic> {
-    let nested = match &plan.source {
+    source_refusal(&plan.source).or_else(|| step_refusal(&plan.steps))
+}
+
+fn source_refusal(source: &PlanSource) -> Option<Diagnostic> {
+    match source {
         PlanSource::Plan(inner) => refusal(inner),
         PlanSource::Relation(_) => None,
-    };
-    nested.or_else(|| step_refusal(&plan.steps))
+    }
 }
 
 /// The refusal of the first step of `steps` the engine cannot run, a group's
-/// own steps included.
+/// own steps and a join's source included.
 fn step_refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
     steps.iter().find_map(|step| match &step.op {
         // FIXME: The engine runs no mutation step and no into step.
@@ -274,6 +372,7 @@ fn step_refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
             format!("the engine does not run `{keyword}` steps"),
         )),
         Op::Group { steps, .. } => step_refusal(steps),
+        Op::Join { right, .. } => source_refusal(right),
         _ => None,
     })
 }
@@ -286,7 +385,11 @@ fn remakes(plan: &Plan) -> bool {
         || plan.steps.iter().any(|step| {
             matches!(
                 step.op,
-                Op::At { .. } | Op::Flatten(_) | Op::Group { .. } | Op::Aggregate(_)
+                Op::At { .. }
+                    | Op::Flatten(_)
+                    | Op::Group { .. }
+                    | Op::Aggregate(_)
+                    | Op::Join { .. }
             )
         })
 }
@@ -318,6 +421,16 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
         Op::Flatten(path) => Box::new(rows.flat_map(move |row| flatten(row, path))),
         Op::Group { keys, steps } => grouped(rows, keys, steps, notes),
         Op::Aggregate(fields) => aggregated(rows, fields, notes),
+        Op::Join {
+            right,
+            left,
+            right_name,
+            side,
+            on,
+        } => {
+            let right = source_rows(right, &Rc::new(Cell::new(0)), &notes.all);
+            joined(rows, right, (left, right_name), *side, on, notes)
+        },
         // `run` refuses a plan that holds such a step before it builds any
         // stage.
         Op::Unsupported(_) => rows,
@@ -476,6 +589,70 @@ fn replace(value: &Value, segments: &[Seg], element: Value) -> Value {
         fields[slot].1 = replace(&fields[slot].1, rest, element);
     }
     record(fields)
+}
+
+/// A stage that pairs each row of `left` with the rows of `right` that `on`
+/// matches, reading `right` whole on its first pull and `left` as pulled.
+///
+/// The rows that matched nothing follow the pairs when `side` keeps them, the
+/// left ones first.
+fn joined<'a>(
+    left: Rows<'a>,
+    right: Rows<'a>,
+    names: (&'a Arc<str>, &'a Arc<str>),
+    side: JoinSide,
+    on: &'a JoinCond,
+    notes: StepNotes,
+) -> Rows<'a> {
+    let state = Rc::new(RefCell::new(JoinState {
+        unread: Some(right),
+        rights: Vec::new(),
+        keyed: HashMap::new(),
+        matched: Vec::new(),
+        unmatched: Vec::new(),
+        names,
+        side,
+        on,
+        notes,
+    }));
+    let pairs = {
+        let state = Rc::clone(&state);
+        left.flat_map(move |row| state.borrow_mut().probe(row))
+    };
+    let rest = iter::once(()).flat_map(move |()| state.borrow_mut().rest());
+    Box::new(pairs.chain(rest))
+}
+
+/// The values of `keys` over `row`, or `None` when one is missing or null,
+/// which matches nothing.
+fn key_of<'e>(
+    keys: impl Iterator<Item = &'e Expr>,
+    row: &Row,
+    notes: &mut StepNotes,
+) -> Option<Vec<Value>> {
+    let key = keys
+        .map(|expr| {
+            notes
+                .eval(expr, row)
+                .filter(|value| value.kind() != Kind::Null)
+        })
+        .collect();
+    notes.count_row("");
+    key
+}
+
+/// The joined row of a `left` and a `right` row, each under its side's name,
+/// and one left out when it is absent, with no origin.
+fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>) -> Row {
+    let fields = [(names.0, left), (names.1, right)]
+        .into_iter()
+        .filter_map(|(name, row)| Some((Arc::clone(name), row?.value.clone())))
+        .collect();
+    Row {
+        value: record(fields),
+        origin: None,
+        depth: None,
+    }
 }
 
 /// A stage that reads all of `rows` on its first pull, then runs `steps` over
@@ -682,7 +859,7 @@ mod tests {
             csv::{self, CsvOptions},
             json, Doc,
         },
-        fixtures::{CI, ORDERS, SALES},
+        fixtures::{CI, ORDERS, REPS, SALES},
         plan::{self, Op, Plan, PlanSource, PlanStep},
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
@@ -706,6 +883,57 @@ mod tests {
         ) -> Result<Arc<dyn Relation>, SourceError> {
             self.implied().ok_or(SourceError::Unknown)
         }
+    }
+
+    /// A catalog of documents by the name or the path a source writes, the
+    /// first one implied.
+    struct Docs(Vec<(&'static str, Arc<Doc>)>);
+
+    impl Catalog for Docs {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            let (_, doc) = self.0.first()?;
+            Some(Arc::new(DocRelation(Arc::clone(doc))))
+        }
+
+        fn resolve(
+            &self,
+            source: SourceName<'_>,
+            _: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            let name = match source {
+                SourceName::Name(parts) => parts.join("."),
+                SourceName::File(path) => path.to_string(),
+            };
+            let (_, doc) = self
+                .0
+                .iter()
+                .find(|(known, _)| *known == name)
+                .ok_or(SourceError::Unknown)?;
+            Ok(Arc::new(DocRelation(Arc::clone(doc))))
+        }
+    }
+
+    /// [`SALES`] as `sales` and [`REPS`] as `reps`.
+    fn sales_and_reps() -> Docs {
+        Docs(vec![("sales", csv_doc(SALES)), ("reps", csv_doc(REPS))])
+    }
+
+    /// Orders 10241 through 10245 of [`SALES`] as `a`, and orders 10244
+    /// through 10250 as `b`, each of `b`'s reps in capitals.
+    fn overlapping_sales() -> Docs {
+        let lines: Vec<&str> = SALES.lines().collect();
+        let a = format!("{}\n", [&lines[..1], &lines[1..6]].concat().join("\n"));
+        let b = format!("{}\n", [&lines[..1], &lines[4..]].concat().join("\n"));
+        let b = b
+            .lines()
+            .map(|line| match line.rsplit_once(',') {
+                Some((head, rep)) if !line.starts_with("order_id") => {
+                    format!("{head},{}\n", rep.to_uppercase())
+                },
+                _ => format!("{line}\n"),
+            })
+            .collect::<String>();
+        Docs(vec![("a", csv_doc(&a)), ("b", csv_doc(&b))])
     }
 
     /// A relation that fails the test when it is scanned.
@@ -743,13 +971,24 @@ mod tests {
 
     /// The events of `text` run over `doc`.
     fn events(text: &str, doc: Arc<Doc>) -> Vec<Event> {
-        let plan = plan::plan(&parser::parse(text).node, &OneDoc(doc)).expect("the text plans");
+        events_in(text, &OneDoc(doc))
+    }
+
+    /// The events of `text` run over the sources `catalog` answers.
+    fn events_in(text: &str, catalog: &dyn Catalog) -> Vec<Event> {
+        let plan = plan::plan(&parser::parse(text).node, catalog).expect("the text plans");
         run(&plan).collect()
     }
 
     /// The rows and the summary of `text` run over `doc`.
     fn ran(text: &str, doc: Arc<Doc>) -> (Vec<Row>, Summary) {
-        let mut events = events(text, doc);
+        ran_in(text, &OneDoc(doc))
+    }
+
+    /// The rows and the summary of `text` run over the sources `catalog`
+    /// answers.
+    fn ran_in(text: &str, catalog: &dyn Catalog) -> (Vec<Row>, Summary) {
+        let mut events = events_in(text, catalog);
         let Some(Event::Done(summary)) = events.pop() else {
             panic!("{text:?} ends without Done: {events:?}");
         };
@@ -1438,6 +1677,253 @@ mod tests {
         );
     }
 
+    /// A join on keys pairs each left row with the right rows whose keys
+    /// equal its own, whichever side each key is written on.
+    #[test]
+    fn a_key_join_pairs_matching_rows() {
+        let found = [
+            "from s = sales | join r = reps (s.rep == r.id) | select {s.order_id, r.team}",
+            "from s = sales | join r = reps (r.id == s.rep && s.region == r.team) \
+             | select {s.order_id, r.team}",
+        ]
+        .map(|text| shown(&ran_in(text, &sales_and_reps()).0));
+
+        assert_eq!(
+            found,
+            [
+                vec![
+                    "- {s.order_id = 10241, r.team = north}",
+                    "- {s.order_id = 10242, r.team = west}",
+                    "- {s.order_id = 10243, r.team = south}",
+                    "- {s.order_id = 10244, r.team = north}",
+                    "- {s.order_id = 10245, r.team = west}",
+                    "- {s.order_id = 10246, r.team = west}",
+                    "- {s.order_id = 10247, r.team = north}",
+                    "- {s.order_id = 10248, r.team = north}",
+                    "- {s.order_id = 10249, r.team = west}",
+                    "- {s.order_id = 10250, r.team = south}",
+                ],
+                vec![
+                    "- {s.order_id = 10242, r.team = west}",
+                    "- {s.order_id = 10243, r.team = south}",
+                    "- {s.order_id = 10246, r.team = west}",
+                ],
+            ],
+        );
+    }
+
+    /// `(==rep)` joins on the field both sides call `rep`, and each side goes
+    /// by its source's name.
+    #[test]
+    fn the_same_field_shorthand_joins_on_it() {
+        let docs = Docs(vec![
+            ("sales", csv_doc(SALES)),
+            ("reps", csv_doc(&REPS.replacen("id,", "rep,", 1))),
+        ]);
+        let text = "from sales | join reps (==rep) | select {sales.order_id, reps.name}";
+
+        assert_eq!(
+            column(&ran_in(text, &docs).0, "reps.name"),
+            ["Ada", "Rue", "Mo", "Ada", "Sol", "Rue", "Ada", "Lin", "Rue", "Kai"],
+        );
+    }
+
+    #[test]
+    fn spec_r3_joins_groups_and_sorts() {
+        let text = "from s = sales\n\
+                    join r = reps (s.rep == r.id)\n\
+                    group {r.name, r.team} (\n\
+                    aggregate {revenue = sum s.revenue, orders = count this}\n\
+                    )\n\
+                    sort {-revenue}";
+
+        assert_eq!(
+            shown(&ran_in(text, &sales_and_reps()).0),
+            [
+                "- {r.name = Rue, r.team = west, revenue = 901.00, orders = 3}",
+                "- {r.name = Kai, r.team = south, revenue = 264.00, orders = 1}",
+                "- {r.name = Ada, r.team = north, revenue = 254.50, orders = 3}",
+                "- {r.name = Lin, r.team = north, revenue = 216.00, orders = 1}",
+                "- {r.name = Sol, r.team = west, revenue = 140.00, orders = 1}",
+                "- {r.name = Mo, r.team = south, revenue = 56.00, orders = 1}",
+            ],
+        );
+    }
+
+    /// A left join keeps each left row that matched nothing, with no right
+    /// side, so a filter on the right side's key finds the rows only in the
+    /// left.
+    #[test]
+    fn a_left_join_keeps_unmatched_rows_with_the_other_side_missing() {
+        let last_month: String = SALES
+            .lines()
+            .take(8)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let docs = Docs(vec![
+            ("sales.csv", csv_doc(SALES)),
+            ("sales_last_month.csv", csv_doc(&last_month)),
+        ]);
+        let text = "from s = \"sales.csv\"\n\
+                    join side:left old = \"sales_last_month.csv\" (s.order_id == old.order_id)\n\
+                    filter missing old.order_id\n\
+                    select {s.order_id, old}";
+
+        assert_eq!(
+            shown(&ran_in(text, &docs).0),
+            [
+                "- {s.order_id = 10248}",
+                "- {s.order_id = 10249}",
+                "- {s.order_id = 10250}",
+            ],
+        );
+    }
+
+    /// A `side:` keeps the rows that matched nothing on the sides it covers,
+    /// after the pairs, the left ones first, whether the condition is keys or
+    /// an expression.
+    #[test]
+    fn a_full_join_keeps_both_sides() {
+        let found = [
+            "side:full b (==order_id)",
+            "side:right b (==order_id)",
+            "side:left b (==order_id)",
+            "b (==order_id)",
+            "side:full b (a.order_id == b.order_id && true)",
+        ]
+        .map(|join| {
+            let text = format!("from a | join {join} | select {{x = a.order_id, y = b.order_id}}");
+            shown(&ran_in(&text, &overlapping_sales()).0)
+        });
+        let pairs = ["- {x = 10244, y = 10244}", "- {x = 10245, y = 10245}"];
+        let left = ["- {x = 10241}", "- {x = 10242}", "- {x = 10243}"];
+        let right = [
+            "- {y = 10246}",
+            "- {y = 10247}",
+            "- {y = 10248}",
+            "- {y = 10249}",
+            "- {y = 10250}",
+        ];
+
+        assert_eq!(
+            found,
+            [
+                [&pairs[..], &left, &right].concat(),
+                [&pairs[..], &right].concat(),
+                [&pairs[..], &left].concat(),
+                pairs.to_vec(),
+                [&pairs[..], &left, &right].concat(),
+            ],
+        );
+    }
+
+    /// A null key matches nothing, not even another null, so a left join
+    /// keeps its row alone, whichever way the keys are written.
+    #[test]
+    fn a_null_key_matches_nothing() {
+        let docs = Docs(vec![
+            ("sales", csv_doc(&SALES.replace(",lin\n", ",\n"))),
+            ("reps", csv_doc(&format!("{REPS},Nobody,east\n"))),
+        ]);
+        let found = [
+            "s.rep == r.id",
+            "r.id == s.rep",
+            "s.rep == r.id && r.id == s.rep",
+        ]
+        .map(|on| {
+            let text = format!(
+                "from s = sales | join side:left r = reps ({on}) \
+                 | filter s.order_id == 10248 | select {{s.order_id, r.name}}"
+            );
+            shown(&ran_in(&text, &docs).0)
+        });
+
+        assert_eq!(found, [["- {s.order_id = 10248}"]; 3]);
+    }
+
+    /// A condition that is no equality of keys runs on every pair, over the
+    /// joined record.
+    #[test]
+    fn an_expression_condition_tests_every_pair() {
+        let found = [
+            "s.qty > 10 && r.team == \"west\"",
+            "qty > 10 && team == \"west\"",
+        ]
+        .map(|on| {
+            let text =
+                format!("from s = sales | join r = reps ({on}) | select {{s.order_id, r.id}}");
+            shown(&ran_in(&text, &sales_and_reps()).0)
+        });
+        let pairs = [
+            "- {s.order_id = 10246, r.id = rue}",
+            "- {s.order_id = 10246, r.id = sol}",
+            "- {s.order_id = 10250, r.id = rue}",
+            "- {s.order_id = 10250, r.id = sol}",
+        ];
+
+        assert_eq!(found, [pairs, pairs]);
+    }
+
+    /// A path that starts with no side's name reads a field the joined record
+    /// holds itself first, such as one a `derive` added, then the left side's
+    /// field, then the right side's.
+    #[test]
+    fn unqualified_paths_read_the_left_side_first() {
+        let derived = "from s = sales | join r = reps (s.rep == r.id) \
+                       | derive {rep = text.upper rep} | select {order_id, team, rep} | take 2";
+        let full = "from a | join side:full b (==order_id) | select {order_id, rep}";
+
+        assert_eq!(
+            [
+                shown(&ran_in(derived, &sales_and_reps()).0),
+                column(&ran_in(full, &overlapping_sales()).0, "rep"),
+            ],
+            [
+                vec![
+                    "- {order_id = 10241, team = north, rep = ADA}",
+                    "- {order_id = 10242, team = west, rep = RUE}",
+                ],
+                vec!["ada", "sol", "ada", "rue", "mo", "RUE", "ADA", "LIN", "RUE", "KAI"],
+            ],
+        );
+    }
+
+    /// A joined row stands for two records, so it has no origin, and a run
+    /// with a join has no total. The right side's reads are no part of the
+    /// scan.
+    #[test]
+    fn joined_rows_have_no_origin() {
+        let (rows, summary) = ran_in(
+            "from s = sales | join r = reps (s.rep == r.id)",
+            &sales_and_reps(),
+        );
+
+        assert_eq!(
+            shown(&rows[..1]),
+            [
+                "- {s = {order_id = 10241, date = 2026-10-13, region = west, product = stoat tee, \
+                 qty = 6, revenue = 144.00, rep = ada}, r = {id = ada, name = Ada, team = north}}"
+            ],
+        );
+        assert_eq!(
+            (
+                rows.iter()
+                    .filter(|row| row.origin.is_some() || row.depth.is_some())
+                    .count(),
+                summary
+            ),
+            (
+                0,
+                Summary {
+                    rows: 10,
+                    scanned: 10,
+                    total: None,
+                    notes: vec![]
+                }
+            ),
+        );
+    }
+
     #[test]
     fn notes_follow_step_order_and_count_rows() {
         let text = "filter revenue > 0\n\
@@ -1499,6 +1985,7 @@ mod tests {
             "group {region} (delete)",
             "from (from x | delete)",
             "let a = (from x | delete)\nfrom a",
+            "join r = (from x | delete) (==a)",
         ]
         .map(|text| {
             let events = events(text, json_doc(ORDERS));
@@ -1522,7 +2009,8 @@ mod tests {
                 refusal(7),
                 refusal(16),
                 refusal(15),
-                refusal(18)
+                refusal(18),
+                refusal(19),
             ]
         );
     }

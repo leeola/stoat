@@ -213,9 +213,12 @@ impl Frame<'_> {
             return self.row.depth.map(|depth| Value::Int(i64::from(depth)));
         }
 
-        let start = match path.root {
+        let start = match &path.root {
             Root::Row => self.row.value.clone(),
-            Root::Param(depth) => self.params.get(usize::try_from(depth).ok()?)?.clone(),
+            Root::Param(depth) => self.params.get(usize::try_from(*depth).ok()?)?.clone(),
+            Root::Sides { left, right } => {
+                side_holding(&self.row.value, left, right, &path.segments)?
+            },
         };
         let mut out = Vec::new();
         if walk(start, &path.segments, Bounds::UNBOUNDED, None, &mut out) {
@@ -511,6 +514,27 @@ impl Frame<'_> {
 /// Whether a value reads as true, which only `true` does.
 pub(crate) fn truthy(value: Option<&Value>) -> bool {
     matches!(value.and_then(Value::scalar), Some(Scalar::Bool(true)))
+}
+
+/// The record a path that starts with no side's name reads from a joined
+/// record, the first of `joined` itself, its `left` side, and its `right`
+/// side that holds the path's first field.
+fn side_holding(joined: &Value, left: &str, right: &str, segments: &[Seg]) -> Option<Value> {
+    let Some(Seg {
+        kind: SegKind::Field(first),
+        ..
+    }) = segments.first()
+    else {
+        return None;
+    };
+    [
+        Some(joined.clone()),
+        joined.field(left),
+        joined.field(right),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|side| side.field(first).is_some())
 }
 
 /// Pushes each value `segments` reach from `value` onto `out`, and returns
