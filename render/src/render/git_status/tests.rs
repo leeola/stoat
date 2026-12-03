@@ -13,8 +13,8 @@ use stoat_state::{
     app::DEFAULT_KEYMAP,
     display_map::WRAP_MARK,
     git_status::{
-        Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner, OpKind, RowKind,
-        Section, SectionKind,
+        Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner, OpKind,
+        RowKind, Section, SectionKind,
     },
     test_fixture::commit_preview::two_files,
     theme::{scope, Theme},
@@ -37,6 +37,7 @@ fn model(rows: usize) -> GitStatusModel {
                     path: PathBuf::from(format!("/repo/{i}.rs")),
                     kind: RowKind::Modified,
                     note: Note::None,
+                    lines: LineCount::default(),
                     from_pause: false,
                 })
                 .collect(),
@@ -415,26 +416,25 @@ fn the_header_names_each_divergence_as_the_board_does() {
 
 #[test]
 fn each_note_reads_as_the_board_draws_it() {
+    let noted = |kind, note, added, deleted| FileRow {
+        path: PathBuf::from("/repo/a.rs"),
+        kind,
+        note,
+        lines: LineCount { added, deleted },
+        from_pause: false,
+    };
     let notes = [
-        Note::Open { open: 2, total: 4 },
-        Note::Resolved,
-        Note::TookOurs,
-        Note::TookTheirs,
-        Note::Lines {
-            added: 5,
-            deleted: 6,
-        },
-        Note::Lines {
-            added: 6,
-            deleted: 0,
-        },
-        Note::Lines {
-            added: 0,
-            deleted: 3,
-        },
-        Note::None,
+        noted(RowKind::Unmerged, Note::Open { open: 2, total: 4 }, 0, 0),
+        noted(RowKind::Modified, Note::Resolved, 3, 1),
+        noted(RowKind::Modified, Note::TookOurs, 0, 0),
+        noted(RowKind::Modified, Note::TookTheirs, 0, 0),
+        noted(RowKind::Modified, Note::None, 5, 6),
+        noted(RowKind::Added, Note::None, 6, 0),
+        noted(RowKind::Deleted, Note::None, 0, 3),
+        noted(RowKind::Renamed, Note::None, 0, 0),
+        noted(RowKind::Untracked, Note::None, 9, 0),
     ]
-    .map(note_text);
+    .map(|file| note_text(&file));
     let text = |text: &str, scope| Some((text.to_string(), scope));
     assert_eq!(
         notes,
@@ -446,6 +446,7 @@ fn each_note_reads_as_the_board_draws_it() {
             text("+5 \u{2212}6", scope::UI_TEXT_MUTED),
             text("+6", scope::UI_TEXT_MUTED),
             text("\u{2212}3", scope::UI_TEXT_MUTED),
+            None,
             None,
         ],
     );
@@ -655,6 +656,7 @@ fn conflicted(path: &str, open: usize) -> FileRow {
         path: PathBuf::from(path),
         kind: RowKind::Unmerged,
         note: Note::Open { open, total: 3 },
+        lines: LineCount::default(),
         from_pause: false,
     }
 }

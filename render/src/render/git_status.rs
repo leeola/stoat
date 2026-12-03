@@ -32,7 +32,8 @@ use ratatui::{
 use std::path::Path;
 use stoat_state::{
     git_status::{
-        BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner, Section,
+        BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
+        RowKind, Section,
     },
     picker::DEFAULT_LIST_SHARE,
     theme::{scope, Theme, TypeRole},
@@ -474,7 +475,7 @@ fn row_path(
     label: &mut String,
     starts: &mut Vec<usize>,
 ) -> usize {
-    let note_cells = note_text(file.note).map_or(0, |(text, _)| char_count(&text) + 1);
+    let note_cells = note_text(file).map_or(0, |(text, _)| char_count(&text) + 1);
     let room = usize::from(width.saturating_sub(TEXT_CELL + note_cells));
     let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
     label.clear();
@@ -633,7 +634,7 @@ impl Painter<'_> {
         let at = (rect.x + TEXT_CELL, rect.y);
         picker::write_path_lines(self.buf, at, rect.bottom(), label, split, starts, styles);
 
-        if let Some((text, note_scope)) = note_text(file.note) {
+        if let Some((text, note_scope)) = note_text(file) {
             self.caption_right(first, &text, self.theme.get(note_scope));
         }
     }
@@ -868,12 +869,15 @@ fn divergence_text(divergence: &Divergence) -> String {
     }
 }
 
-/// The text of `note` and the scope it paints in, or `None` for no note.
+/// The text at the right end of `file`'s row and the scope it paints in, or
+/// `None` for no text.
 ///
-/// A line count leaves out a side that changes no line, so an addition alone
-/// reads `+6`.
-fn note_text(note: Note) -> Option<(String, &'static str)> {
-    match note {
+/// A row with no note reads its line counts, leaving out a side that changes
+/// no line, so an addition alone reads `+6`. An untracked row reads none, and
+/// neither does a row that changes no line, as a pure move or a mode change
+/// does.
+fn note_text(file: &FileRow) -> Option<(String, &'static str)> {
+    match file.note {
         Note::Open { open, total } => Some((
             format!("{open} / {total} open"),
             scope::VCS_STATUS_CONFLICTED,
@@ -881,7 +885,9 @@ fn note_text(note: Note) -> Option<(String, &'static str)> {
         Note::Resolved => Some(("resolved".to_string(), scope::VCS_STATUS_STAGED)),
         Note::TookOurs => Some(("took ours".to_string(), scope::VCS_STATUS_STAGED)),
         Note::TookTheirs => Some(("took theirs".to_string(), scope::VCS_STATUS_STAGED)),
-        Note::Lines { added, deleted } => {
+        Note::None if file.kind == RowKind::Untracked || file.lines == LineCount::default() => None,
+        Note::None => {
+            let LineCount { added, deleted } = file.lines;
             let text = [('+', added), ('\u{2212}', deleted)]
                 .into_iter()
                 .filter(|(_, count)| *count > 0)
@@ -890,7 +896,6 @@ fn note_text(note: Note) -> Option<(String, &'static str)> {
                 .join(" ");
             Some((text, scope::UI_TEXT_MUTED))
         },
-        Note::None => None,
     }
 }
 

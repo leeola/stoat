@@ -1,6 +1,6 @@
 use super::{
-    merge_banner, BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, OpBanner,
-    OpKind, RebaseProgress, RowKind, Section, SectionKind,
+    merge_banner, BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note,
+    OpBanner, OpKind, RebaseProgress, RowKind, Section, SectionKind,
 };
 use crate::{
     host::{
@@ -38,6 +38,7 @@ fn row(rel: &str, kind: RowKind, note: Note) -> FileRow {
         path: Path::new(ROOT).join(rel),
         kind,
         note,
+        lines: LineCount::default(),
         from_pause: false,
     }
 }
@@ -46,6 +47,15 @@ fn row(rel: &str, kind: RowKind, note: Note) -> FileRow {
 fn from_pause(row: FileRow) -> FileRow {
     FileRow {
         from_pause: true,
+        ..row
+    }
+}
+
+/// `row` with its side of the index adding `added` lines and deleting
+/// `deleted`.
+fn lined(row: FileRow, added: u32, deleted: u32) -> FileRow {
+    FileRow {
+        lines: LineCount { added, deleted },
         ..row
     }
 }
@@ -70,9 +80,9 @@ fn entry(op: RebaseTodoOp, sha: &str) -> RebaseEntry {
 }
 
 /// The board's dirty state. A branch with no upstream measures against local
-/// `main`, and each side's files carry that side's line counts, except the
-/// untracked file, which carries none. A tracked file gone from disk reads as
-/// a deletion.
+/// `main`, each side's files carry that side's line counts, and the untracked
+/// file carries its line count. A tracked file gone from disk reads as a
+/// deletion.
 #[test]
 fn a_dirty_repo_lists_each_side_with_its_lines_against_main() {
     let model = read(
@@ -108,42 +118,29 @@ fn a_dirty_repo_lists_each_side_with_its_lines_against_main() {
             sections: vec![
                 section(
                     SectionKind::Staged,
-                    vec![row(
-                        "stoat/src/theme.rs",
-                        RowKind::Modified,
-                        Note::Lines {
-                            added: 6,
-                            deleted: 0
-                        },
+                    vec![lined(
+                        row("stoat/src/theme.rs", RowKind::Modified, Note::None),
+                        6,
+                        0,
                     )],
                 ),
                 section(
                     SectionKind::Unstaged,
                     vec![
-                        row(
-                            "gone.rs",
-                            RowKind::Deleted,
-                            Note::Lines {
-                                added: 0,
-                                deleted: 1
-                            },
-                        ),
-                        row(
-                            "stoat/src/render/chrome.rs",
-                            RowKind::Modified,
-                            Note::Lines {
-                                added: 5,
-                                deleted: 6
-                            },
+                        lined(row("gone.rs", RowKind::Deleted, Note::None), 0, 1),
+                        lined(
+                            row("stoat/src/render/chrome.rs", RowKind::Modified, Note::None),
+                            5,
+                            6,
                         ),
                     ],
                 ),
                 section(
                     SectionKind::Untracked,
-                    vec![row(
-                        "themes/ermine-night.json",
-                        RowKind::Untracked,
-                        Note::None
+                    vec![lined(
+                        row("themes/ermine-night.json", RowKind::Untracked, Note::None),
+                        9,
+                        0,
                     )],
                 ),
             ],
@@ -203,7 +200,7 @@ fn a_merge_in_progress_leads_with_its_banner_and_conflicts() {
                     SectionKind::Staged,
                     vec![
                         row("docs.md", RowKind::Modified, Note::None),
-                        row("pool.md", RowKind::Modified, Note::Resolved),
+                        lined(row("pool.md", RowKind::Modified, Note::Resolved), 3, 1),
                     ],
                 ),
             ],
@@ -326,7 +323,7 @@ fn a_file_changed_on_both_sides_lists_twice() {
         &HashMap::new(),
     );
     let at = |rel: &str| root.join(rel);
-    let lines = |added, deleted| Note::Lines { added, deleted };
+    let lines = |added, deleted| LineCount { added, deleted };
     assert_eq!(
         model.sections,
         [
@@ -336,13 +333,15 @@ fn a_file_changed_on_both_sides_lists_twice() {
                     FileRow {
                         path: at("both.rs"),
                         kind: RowKind::Modified,
-                        note: lines(1, 1),
+                        note: Note::None,
+                        lines: lines(1, 1),
                         from_pause: false,
                     },
                     FileRow {
                         path: at("gone.rs"),
                         kind: RowKind::Deleted,
-                        note: lines(0, 1),
+                        note: Note::None,
+                        lines: lines(0, 1),
                         from_pause: false,
                     },
                 ],
@@ -353,13 +352,15 @@ fn a_file_changed_on_both_sides_lists_twice() {
                     FileRow {
                         path: at("a.rs"),
                         kind: RowKind::Modified,
-                        note: lines(1, 1),
+                        note: Note::None,
+                        lines: lines(1, 1),
                         from_pause: false,
                     },
                     FileRow {
                         path: at("both.rs"),
                         kind: RowKind::Modified,
-                        note: lines(1, 1),
+                        note: Note::None,
+                        lines: lines(1, 1),
                         from_pause: false,
                     },
                 ],
@@ -370,6 +371,7 @@ fn a_file_changed_on_both_sides_lists_twice() {
                     path: at("gone.rs"),
                     kind: RowKind::Untracked,
                     note: Note::None,
+                    lines: lines(1, 0),
                     from_pause: false,
                 }],
             ),

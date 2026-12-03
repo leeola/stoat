@@ -321,7 +321,7 @@ mod tests {
     use crate::{
         commit_list::Preview,
         git_status::{
-            Divergence, FileRow, GitStatusModel, GitStatusPanel, Note, RowKind, Section,
+            Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, RowKind, Section,
             SectionKind,
         },
         review_session::DiffDocument,
@@ -347,6 +347,7 @@ mod tests {
             path: PathBuf::from("/repo").join(name),
             kind: RowKind::Modified,
             note,
+            lines: LineCount::default(),
             from_pause,
         }
     }

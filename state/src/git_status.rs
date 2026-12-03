@@ -123,6 +123,11 @@ pub struct FileRow {
     pub path: PathBuf,
     pub kind: RowKind,
     pub note: Note,
+    /// The lines the row's side of the index adds and deletes.
+    ///
+    /// Zero for a conflicted row and for a row of a rebase's conflict pause,
+    /// whose note tells its open chunks or the side it took instead.
+    pub lines: LineCount,
     /// Whether the row lists a file that a rebase's conflict pause holds,
     /// rather than a file of the index or the working tree.
     ///
@@ -157,12 +162,17 @@ pub enum Note {
     TookOurs,
     /// A conflicted file the panel resolved whole to their side, then staged.
     TookTheirs,
-    /// The lines the row's side of the index adds and deletes.
-    Lines {
-        added: u32,
-        deleted: u32,
-    },
     None,
+}
+
+/// The lines one side of the index adds to a file and deletes from it.
+///
+/// An untracked file counts every line as added, and a binary file counts
+/// none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineCount {
+    pub added: u32,
+    pub deleted: u32,
 }
 
 /// What the status panel shows of a rebase that stoat runs, copied off the
@@ -588,6 +598,7 @@ fn read_sections(
                 .map_or(Note::None, |stages| open_note(&stages, languages)),
             kind: RowKind::Unmerged,
             path,
+            lines: LineCount::default(),
             from_pause: false,
         })
         .collect();
@@ -604,12 +615,14 @@ fn read_sections(
                 path,
                 kind: RowKind::Modified,
                 note: *note,
+                lines: LineCount::default(),
                 from_pause: true,
             }),
             None => conflicted.push(FileRow {
                 note: open_note(file, languages),
                 kind: RowKind::Unmerged,
                 path,
+                lines: LineCount::default(),
                 from_pause: true,
             }),
         }
@@ -617,6 +630,7 @@ fn read_sections(
     for file in repo.changed_files() {
         if file.untracked {
             untracked.push(FileRow {
+                lines: line_count(unstaged_lines.get(&file.path)),
                 path: file.path,
                 kind: RowKind::Untracked,
                 note: Note::None,
@@ -627,7 +641,8 @@ fn read_sections(
         if !file.staged {
             unstaged.push(FileRow {
                 kind: unstaged_kind(&file, fs),
-                note: lines_note(unstaged_lines.get(&file.path)),
+                note: Note::None,
+                lines: line_count(unstaged_lines.get(&file.path)),
                 path: file.path,
                 from_pause: false,
             });
@@ -645,21 +660,21 @@ fn read_sections(
                     path: file.path.clone(),
                     kind: RowKind::Untracked,
                     note: Note::None,
+                    lines: line_count(Some(lines)),
                     from_pause: false,
                 }),
                 _ => unstaged.push(FileRow {
                     path: file.path.clone(),
                     kind: deletion_or_edit(&file.path, fs),
-                    note: lines_note(Some(lines)),
+                    note: Note::None,
+                    lines: line_count(Some(lines)),
                     from_pause: false,
                 }),
             }
         }
         staged.push(FileRow {
-            note: resolved
-                .get(&file.path)
-                .copied()
-                .unwrap_or_else(|| lines_note(staged_lines.get(&file.path))),
+            note: resolved.get(&file.path).copied().unwrap_or(Note::None),
+            lines: line_count(staged_lines.get(&file.path)),
             kind,
             path: file.path,
             from_pause: false,
@@ -694,13 +709,13 @@ fn open_note(stages: &ConflictedFile, languages: &LanguageRegistry) -> Note {
     }
 }
 
-/// The note for a side's line counts, or no note when the side changes no
-/// line, as a pure move or a mode change does.
-fn lines_note(lines: Option<&(u32, u32)>) -> Note {
-    match lines {
-        Some(&(added, deleted)) if added > 0 || deleted > 0 => Note::Lines { added, deleted },
-        _ => Note::None,
-    }
+/// The line counts of a side's entry for a file, zero for a file the side does
+/// not list.
+fn line_count(lines: Option<&(u32, u32)>) -> LineCount {
+    lines.map_or_else(LineCount::default, |&(added, deleted)| LineCount {
+        added,
+        deleted,
+    })
 }
 
 /// The kind of a staged file's change, which the index records against HEAD.
