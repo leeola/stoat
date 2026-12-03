@@ -526,6 +526,55 @@ fn a_press_on_the_tray_moves_no_cursor() {
     assert_eq!(editor.selections.identity(), before);
 }
 
+/// A notch of the wheel over the tray, here on its files column, scrolls the
+/// tray's commits a notch's three rows, held where the window ends on the last
+/// of eight, and leaves the 80 line message under the tray where it was. A
+/// notch up scrolls back to the newest. A notch over the message's text, or on
+/// the float's status row under the tray, scrolls the message three rows and
+/// not the commits.
+#[test]
+fn a_wheel_over_the_tray_scrolls_its_commits_and_not_the_message() {
+    let mut h = tray_harness(false);
+    seed_eight_past_main(&mut h);
+    h.seed_focused_buffer(&"message line\n".repeat(80));
+    h.stoat.render();
+    let (area, _) = message(&h);
+    let (column, tray_row, text_row) = (area.x + 10, area.bottom() - 2, area.y + 2);
+    let width = usize::from(area.width - area.width / 2);
+    let mut reads = Vec::new();
+    for (kind, row) in [
+        (MouseEventKind::ScrollDown, tray_row),
+        (MouseEventKind::ScrollUp, tray_row),
+        (MouseEventKind::ScrollDown, text_row),
+        (MouseEventKind::ScrollDown, area.bottom()),
+    ] {
+        h.stoat.update(mouse_event(kind, column, row));
+        let buf = h.stoat.render();
+        let (area, editor) = message(&h);
+        let wait = h.stoat.active_workspace().commit_wait.as_ref();
+        let scroll = wait.expect("the open draft").tray.recent_scroll;
+        reads.push((
+            scroll,
+            right_column(&buf, area, editor, 1..2),
+            editor.scroll_row,
+        ));
+    }
+    let head = |range: &str| {
+        let meta = format!("since main \u{b7} 8 \u{b7} {range} ");
+        vec![spread(" Recent on ermine", &meta, width)]
+    };
+
+    assert_eq!(
+        reads,
+        [
+            (2, head("3\u{2013}8"), 0),
+            (0, head("1\u{2013}6"), 0),
+            (0, head("1\u{2013}6"), 3),
+            (0, head("1\u{2013}6"), 6),
+        ],
+    );
+}
+
 /// A pane too short for a file row of the tray draws none, and the message
 /// keeps every row.
 #[test]

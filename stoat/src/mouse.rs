@@ -875,6 +875,26 @@ fn on_foot_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
         && mouse.row >= pane.area.bottom().saturating_sub(editor.foot_rows)
 }
 
+/// Whether row `row` of pane `pane` lies on the Commit Context tray that the
+/// pane draws at its foot.
+///
+/// A float's header and status rows stand outside its area, so a row past
+/// the area's bottom is no tray row.
+fn over_tray(stoat: &Stoat, pane: PaneId, row: u16) -> bool {
+    let ws = stoat.active_workspace();
+    if !ws.shows_commit_draft(pane) {
+        return false;
+    }
+    let pane = ws.panes.pane(pane);
+    let View::Editor(id) = pane.view else {
+        return false;
+    };
+    ws.editors.get(id).is_some_and(|editor| {
+        let tray = pane.area.bottom().saturating_sub(editor.foot_rows)..pane.area.bottom();
+        editor.foot_rows > 0 && tray.contains(&row)
+    })
+}
+
 /// What [`handle_conflict_press`] made of a press.
 enum ConflictPress {
     /// The press took a pick, reset a chunk, or opened or closed the chip
@@ -1832,6 +1852,18 @@ pub fn handle_mouse_scroll(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> 
     let Some(target) = target_at(stoat, mouse.column, mouse.row) else {
         return UpdateEffect::None;
     };
+
+    // The tray covers the message's last rows, so a notch over it scrolls
+    // its commits and never the text it hides.
+    if let PanelHit::Pane(pane) = target
+        && over_tray(stoat, pane, mouse.row)
+    {
+        let steps = take_whole_notches(stoat, lines);
+        if steps == 0 {
+            return UpdateEffect::None;
+        }
+        return action_handlers::git_commit::commit_tray_wheel(stoat, pane, steps);
+    }
     let ws = stoat.active_workspace();
 
     // Snapshot the view and pane area under the cursor so the scroll below

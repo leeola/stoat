@@ -1,7 +1,7 @@
 use crate::{
     action_handlers::review::{self, emit_review_error_badge},
     agent_ipc::{self, BridgeOutcome},
-    app::{Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, PREVIEW_WHEEL_ROWS},
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
     commit_context::{self, FileSide, KindTag},
@@ -125,6 +125,24 @@ pub(super) fn commit_tray_scroll(stoat: &mut Stoat, dir: isize) -> UpdateEffect 
             UpdateEffect::Redraw
         },
         _ => UpdateEffect::None,
+    }
+}
+
+/// Scroll the commits of the Commit Context tray that `pane` draws by `steps`
+/// wheel notches, positive toward older commits.
+///
+/// A notch is [`PREVIEW_WHEEL_ROWS`] rows, the step a notch scrolls every
+/// other preview. The tray need not hold the keys, since a pointer over it
+/// asks for its commits whatever has the keys.
+pub(crate) fn commit_tray_wheel(stoat: &mut Stoat, pane: PaneId, steps: i32) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let window = tray_window(ws, pane);
+    match ws.commit_wait.as_mut() {
+        Some(wait) => {
+            wait.scroll_recent(steps as isize * PREVIEW_WHEEL_ROWS as isize, window);
+            UpdateEffect::Redraw
+        },
+        None => UpdateEffect::None,
     }
 }
 
