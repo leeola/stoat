@@ -17,7 +17,7 @@ use rust_decimal::{
     prelude::{FromPrimitive, ToPrimitive},
     Decimal,
 };
-use std::{collections::HashMap, mem, str::FromStr, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, mem, str::FromStr, sync::Arc};
 
 /// The notes a run collects, each a reason rows were skipped or a value
 /// came out null, with how often it happened.
@@ -25,6 +25,23 @@ use std::{collections::HashMap, mem, str::FromStr, sync::Arc};
 pub struct Notes {
     counts: Vec<(String, u64)>,
     index: HashMap<String, usize>,
+}
+
+/// The running state of a fold such as `sum revenue`, which takes its
+/// argument's value at each record in turn and gives the fold's value at the
+/// end.
+pub(crate) struct Fold {
+    func: Builtin,
+    /// The values taken that were present and not null, which `count` gives.
+    count: u64,
+    /// The numbers `sum` and `average` added.
+    numbers: u64,
+    /// The sum of those numbers, `None` once it overflows.
+    total: Option<Num>,
+    /// Whether every number added was a decimal, which keeps an average one.
+    decimal: bool,
+    /// The least or the greatest value taken, for `min` and `max`.
+    best: Option<Value>,
 }
 
 /// One evaluation's view, the row and the parameters of the lambdas in
@@ -62,6 +79,84 @@ impl Notes {
     }
 }
 
+impl Fold {
+    pub(crate) fn new(func: Builtin) -> Fold {
+        Fold {
+            func,
+            count: 0,
+            numbers: 0,
+            total: Some(Num::Int(0)),
+            decimal: true,
+            best: None,
+        }
+    }
+
+    /// Takes `value`, what the fold's argument `arg` read at one record, and
+    /// answers why the fold skips it, when it does.
+    ///
+    /// A missing value and a null are passed over with no reason. `sum` and
+    /// `average` skip any other value that is no number, for a reason such as
+    /// `revenue is a string`.
+    pub(crate) fn take(&mut self, arg: &Expr, value: Option<Value>) -> Option<String> {
+        let value = value.filter(|value| value.kind() != Kind::Null)?;
+        self.count += 1;
+        match self.func {
+            Builtin::Sum | Builtin::Average => {
+                let Some(added) = number(&value) else {
+                    return Some(match path_text(arg) {
+                        Some(path) => format!("{path} is {}", a_kind(value.kind())),
+                        None => format!("{} does not add", value.kind().name()),
+                    });
+                };
+                self.numbers += 1;
+                self.decimal &= matches!(added, Num::Decimal(_));
+                self.total = self
+                    .total
+                    .and_then(|total| compute(BinaryOp::Add, total, added))
+                    .as_ref()
+                    .and_then(number);
+            },
+            Builtin::Min | Builtin::Max => {
+                let wanted = if self.func == Builtin::Min {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+                if self
+                    .best
+                    .as_ref()
+                    .is_none_or(|best| value.sort_cmp(best) == wanted)
+                {
+                    self.best = Some(value);
+                }
+            },
+            _ => {},
+        }
+        None
+    }
+
+    /// The fold's value over every record it took.
+    ///
+    /// `sum` of no number is 0. `min`, `max`, and `average` of nothing are
+    /// null, as is a sum that overflows. An average is a decimal when every
+    /// number it took is one, and a float otherwise.
+    pub(crate) fn finish(self) -> Value {
+        let numbers = i64::try_from(self.numbers).unwrap_or(i64::MAX);
+        match (self.func, self.total) {
+            (Builtin::Count, _) => Value::Int(i64::try_from(self.count).unwrap_or(i64::MAX)),
+            (Builtin::Sum, Some(total)) => total.value(),
+            // An average of nothing divides 0 by 0, which `compute` answers
+            // with `None`, so it is null.
+            (Builtin::Average, Some(total)) if self.decimal => {
+                compute(BinaryOp::Div, total, Num::Int(numbers)).unwrap_or(Value::Null)
+            },
+            (Builtin::Average, Some(total)) => Value::Float(total.float() / numbers as f64),
+            (Builtin::Min | Builtin::Max, _) => self.best.unwrap_or(Value::Null),
+            _ => Value::Null,
+        }
+    }
+}
+
 /// Evaluates `expr` over `row`, adding a note to `notes` for each comparison
 /// that could not be made and each value that came out null for a reason.
 ///
@@ -82,6 +177,9 @@ impl Frame<'_> {
             Expr::Path(path) => self.path(path),
             Expr::Call { func, args } => self.call(*func, args),
             Expr::Lambda(_) | Expr::Range { .. } => None,
+            // A fold reads every record, so the aggregate stage replaces it
+            // with its value before an evaluation over one record.
+            Expr::Aggregate { .. } => None,
             Expr::Not(inner) => Some(Value::Bool(!truthy(self.value(inner).as_ref()))),
             Expr::Neg(inner) => Some(self.negate(inner)),
             Expr::Binary { op, left, right } => self.binary(*op, left, right),
@@ -588,6 +686,14 @@ impl Num {
             Num::Int(int) => Some(Decimal::from(int)),
             Num::Decimal(decimal) => Some(decimal),
             Num::Float(_) => None,
+        }
+    }
+
+    fn value(self) -> Value {
+        match self {
+            Num::Int(int) => Value::Int(int),
+            Num::Decimal(decimal) => Value::Decimal(decimal),
+            Num::Float(float) => Value::Float(float),
         }
     }
 }

@@ -7,8 +7,8 @@
 
 use crate::{
     diag::{Code, Diagnostic},
-    eval::{self, Notes},
-    plan::{Bounds, Expr, Field, Op, PathExpr, Plan, Seg, SegKind, SortKey},
+    eval::{self, Fold, Notes},
+    plan::{Bounds, Builtin, Expr, Field, Op, PathExpr, Plan, PlanStep, Seg, SegKind, SortKey},
     source::Row,
     span::Span,
     value::{Kind, Record, Value},
@@ -16,6 +16,7 @@ use crate::{
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
+    collections::{hash_map::Entry, HashMap},
     iter, mem,
     rc::Rc,
     sync::Arc,
@@ -26,6 +27,9 @@ const BATCH: usize = 512;
 
 /// A chain of stages that yields a run's rows, with the source innermost.
 type Rows<'a> = Box<dyn Iterator<Item = Row> + 'a>;
+
+/// One group's values of its keys, a missing value as `None`.
+type GroupKey = Vec<Option<Value>>;
 
 /// What a run sends, in the order it sends it.
 #[derive(Debug)]
@@ -50,8 +54,8 @@ pub struct Summary {
     /// The source's row count, which the result's rows are a part of, when
     /// the source knows it without a scan.
     ///
-    /// A run with an `at` or a `flatten` has none, since those steps make rows
-    /// of their own that the count does not hold.
+    /// A run with an `at`, a `flatten`, a `group`, or an `aggregate` has none,
+    /// since those steps make rows of their own that the count does not hold.
     pub total: Option<u64>,
     /// Why steps skipped rows or computed nulls, in step order.
     pub notes: Vec<Note>,
@@ -98,11 +102,12 @@ impl Run<'_> {
                 })
             })
             .collect();
-        let remade = self
-            .plan
-            .steps
-            .iter()
-            .any(|step| matches!(step.op, Op::At { .. } | Op::Flatten(_)));
+        let remade = self.plan.steps.iter().any(|step| {
+            matches!(
+                step.op,
+                Op::At { .. } | Op::Flatten(_) | Op::Group { .. } | Op::Aggregate(_)
+            )
+        });
         Summary {
             rows: self.sent,
             scanned: self.scanned.get(),
@@ -181,6 +186,16 @@ impl StepNotes {
     fn forget_row(&mut self) {
         self.row.drain();
     }
+
+    /// Notes for another stage of the same step, such as a step a `group`
+    /// runs over one of its groups.
+    fn again(&self) -> StepNotes {
+        StepNotes {
+            all: Rc::clone(&self.all),
+            step: self.step,
+            row: Notes::default(),
+        }
+    }
 }
 
 /// Runs `plan` as a stream of events the caller pulls.
@@ -218,7 +233,11 @@ fn pipeline<'a>(
     scanned: &Rc<Cell<u64>>,
     notes: &Rc<RefCell<Vec<Notes>>>,
 ) -> Result<Rows<'a>, Diagnostic> {
-    let mut rows: Rows<'a> = {
+    if let Some(refusal) = refusal(&plan.steps) {
+        return Err(refusal);
+    }
+
+    let source: Rows<'a> = {
         let scanned = Rc::clone(scanned);
         Box::new(
             iter::once(Arc::clone(&plan.relation))
@@ -226,47 +245,66 @@ fn pipeline<'a>(
                 .inspect(move |_| scanned.set(scanned.get() + 1)),
         )
     };
+    Ok(plan
+        .steps
+        .iter()
+        .enumerate()
+        .fold(source, |rows, (step, plan_step)| {
+            let notes = StepNotes {
+                all: Rc::clone(notes),
+                step,
+                row: Notes::default(),
+            };
+            stage(rows, &plan_step.op, notes)
+        }))
+}
 
-    for (step, plan_step) in plan.steps.iter().enumerate() {
-        let mut step_notes = StepNotes {
-            all: Rc::clone(notes),
-            step,
-            row: Notes::default(),
-        };
+/// The refusal of the first step of `steps` the engine cannot run, a group's
+/// own steps included.
+fn refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
+    steps.iter().find_map(|step| match &step.op {
+        // FIXME: The engine runs no mutation step and no into step.
+        Op::Unsupported(keyword) => Some(Diagnostic::new(
+            Code::Unsupported,
+            step.span,
+            format!("the engine does not run `{keyword}` steps"),
+        )),
+        Op::Group { steps, .. } => refusal(steps),
+        _ => None,
+    })
+}
 
-        rows = match &plan_step.op {
-            Op::At { path, bounds } => Box::new(rows.flat_map(move |row| at(&row, path, *bounds))),
-            Op::Filter(expr) => Box::new(rows.filter(move |row| {
-                let keep = eval::truthy(step_notes.eval(expr, row).as_ref());
-                if keep {
-                    step_notes.forget_row();
-                } else {
-                    step_notes.count_row("skipped: ");
-                }
-                keep
-            })),
-            Op::Sort(keys) => sorted(rows, keys, step_notes),
-            Op::Take { skip, count } => Box::new(rows.skip(whole(*skip)).take(whole(*count))),
-            Op::Select(fields) => Box::new(rows.map(move |row| Row {
-                value: record(step_notes.fields(fields, &row)),
-                ..row
-            })),
-            Op::Derive(fields) => Box::new(rows.map(move |row| {
-                let derived = step_notes.fields(fields, &row);
-                derive(row, derived)
-            })),
-            Op::Flatten(path) => Box::new(rows.flat_map(move |row| flatten(row, path))),
-            // FIXME: The engine runs no mutation step and no into step.
-            Op::Unsupported(keyword) => {
-                return Err(Diagnostic::new(
-                    Code::Unsupported,
-                    plan_step.span,
-                    format!("the engine does not run `{keyword}` steps"),
-                ));
-            },
-        };
+/// `rows` passed through the stage that runs `op`, which records its notes in
+/// `notes`.
+fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
+    match op {
+        Op::At { path, bounds } => Box::new(rows.flat_map(move |row| at(&row, path, *bounds))),
+        Op::Filter(expr) => Box::new(rows.filter(move |row| {
+            let keep = eval::truthy(notes.eval(expr, row).as_ref());
+            if keep {
+                notes.forget_row();
+            } else {
+                notes.count_row("skipped: ");
+            }
+            keep
+        })),
+        Op::Sort(keys) => sorted(rows, keys, notes),
+        Op::Take { skip, count } => Box::new(rows.skip(whole(*skip)).take(whole(*count))),
+        Op::Select(fields) => Box::new(rows.map(move |row| Row {
+            value: record(notes.fields(fields, &row)),
+            ..row
+        })),
+        Op::Derive(fields) => Box::new(rows.map(move |row| {
+            let derived = notes.fields(fields, &row);
+            derive(row, derived)
+        })),
+        Op::Flatten(path) => Box::new(rows.flat_map(move |row| flatten(row, path))),
+        Op::Group { keys, steps } => grouped(rows, keys, steps, notes),
+        Op::Aggregate(fields) => aggregated(rows, fields, notes),
+        // `pipeline` refuses a plan that holds such a step before it builds
+        // any stage.
+        Op::Unsupported(_) => rows,
     }
-    Ok(rows)
 }
 
 /// The rows `at` moves `row` to.
@@ -361,11 +399,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         origin,
         depth,
     } = row;
-    let mut fields = if value.kind() == Kind::Record {
-        value.entries()
-    } else {
-        vec![(Arc::from("this"), value)]
-    };
+    let mut fields = fields_of(value);
     fields.extend(derived);
 
     Row {
@@ -425,6 +459,193 @@ fn replace(value: &Value, segments: &[Seg], element: Value) -> Value {
         fields[slot].1 = replace(&fields[slot].1, rest, element);
     }
     record(fields)
+}
+
+/// A stage that reads all of `rows` on its first pull, then runs `steps` over
+/// each group of the rows that agree on `keys`, in the order each group's
+/// first row came.
+fn grouped<'a>(
+    rows: Rows<'a>,
+    keys: &'a [Field],
+    steps: &'a [PlanStep],
+    notes: StepNotes,
+) -> Rows<'a> {
+    let mut input = Some((rows, notes));
+    let mut output: Rows<'a> = Box::new(iter::empty());
+    Box::new(iter::from_fn(move || {
+        if let Some((rows, mut notes)) = input.take() {
+            let groups = gather(rows, keys, &mut notes);
+            output = Box::new(groups.into_iter().flat_map(move |(key, members)| {
+                let members: Rows<'a> = Box::new(members.into_iter());
+                steps
+                    .iter()
+                    .fold(members, |rows, step| stage(rows, &step.op, notes.again()))
+                    .map(move |row| keyed(keys, &key, row))
+            }));
+        }
+        output.next()
+    }))
+}
+
+/// `rows` gathered into groups by their values of `keys`, each group in the
+/// order its first row came.
+fn gather(
+    rows: impl Iterator<Item = Row>,
+    keys: &[Field],
+    notes: &mut StepNotes,
+) -> Vec<(GroupKey, Vec<Row>)> {
+    let mut index: HashMap<GroupKey, usize> = HashMap::new();
+    let mut groups: Vec<(GroupKey, Vec<Row>)> = Vec::new();
+    for row in rows {
+        let key: GroupKey = keys
+            .iter()
+            .map(|field| notes.eval(&field.expr, &row))
+            .collect();
+        notes.count_row("");
+
+        match index.entry(key) {
+            Entry::Occupied(slot) => groups[*slot.get()].1.push(row),
+            Entry::Vacant(slot) => {
+                groups.push((slot.key().clone(), vec![row]));
+                slot.insert(groups.len() - 1);
+            },
+        }
+    }
+    groups
+}
+
+/// The row a group's steps gave, led by the fields of the group's `key`.
+///
+/// A key that is missing is left out, and a field of the row named as a key
+/// gives way to the key. The row has no origin, since it stands for a group.
+fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
+    let mut fields: Vec<(Arc<str>, Value)> = keys
+        .iter()
+        .zip(key)
+        .filter_map(|(field, value)| Some((Arc::clone(&field.name), value.clone()?)))
+        .collect();
+    fields.extend(
+        fields_of(row.value)
+            .into_iter()
+            .filter(|(name, _)| !keys.iter().any(|field| field.name == *name)),
+    );
+
+    Row {
+        value: record(fields),
+        origin: None,
+        depth: None,
+    }
+}
+
+/// A stage that reads all of `rows` on its first pull, then yields one row of
+/// `fields` over all of them.
+fn aggregated<'a>(rows: Rows<'a>, fields: &'a [Field], mut notes: StepNotes) -> Rows<'a> {
+    let mut input = Some(rows);
+    Box::new(iter::from_fn(move || {
+        Some(aggregate(input.take()?, fields, &mut notes))
+    }))
+}
+
+/// The one row of `fields` over every row of `rows`, with no origin.
+///
+/// Every fold of every field reads its argument at a row before the next row,
+/// so a row's notes count once however many folds skip it. The rest of each
+/// field then evaluates over the folds' values.
+fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut StepNotes) -> Row {
+    let mut folds: Vec<(&Expr, Fold)> = Vec::new();
+    for field in fields {
+        folded(&field.expr, &mut |func, arg| {
+            folds.push((arg, Fold::new(func)));
+            Value::Null
+        });
+    }
+    for row in rows {
+        for (arg, fold) in &mut folds {
+            let value = notes.eval(arg, &row);
+            if let Some(reason) = fold.take(arg, value) {
+                notes.row.add(format!("skipped: {reason}"));
+            }
+        }
+        notes.count_row("");
+    }
+
+    let mut values = folds.into_iter().map(|(_, fold)| fold.finish());
+    let no_record = Row {
+        value: Value::Null,
+        origin: None,
+        depth: None,
+    };
+    let fields = fields
+        .iter()
+        .filter_map(|field| {
+            let expr = folded(&field.expr, &mut |_, _| {
+                values.next().unwrap_or(Value::Null)
+            });
+            let value = notes.eval(&expr, &no_record);
+            notes.count_row("");
+            Some((Arc::clone(&field.name), value?))
+        })
+        .collect();
+
+    Row {
+        value: record(fields),
+        origin: None,
+        depth: None,
+    }
+}
+
+/// `expr` with each fold in it replaced by the value `fold` gives it, in the
+/// order the folds stand in `expr`.
+fn folded<'e>(expr: &'e Expr, fold: &mut impl FnMut(Builtin, &'e Expr) -> Value) -> Expr {
+    match expr {
+        Expr::Aggregate { func, arg } => Expr::Const(fold(*func, arg)),
+        Expr::Const(_) | Expr::Path(_) => expr.clone(),
+        Expr::Call { func, args } => Expr::Call {
+            func: *func,
+            args: args.iter().map(|arg| folded(arg, fold)).collect(),
+        },
+        Expr::Lambda(body) => Expr::Lambda(Box::new(folded(body, fold))),
+        Expr::Not(inner) => Expr::Not(Box::new(folded(inner, fold))),
+        Expr::Neg(inner) => Expr::Neg(Box::new(folded(inner, fold))),
+        Expr::Binary { op, left, right } => Expr::Binary {
+            op: *op,
+            left: Box::new(folded(left, fold)),
+            right: Box::new(folded(right, fold)),
+        },
+        Expr::Match { subject, pattern } => Expr::Match {
+            subject: Box::new(folded(subject, fold)),
+            pattern: pattern.clone(),
+        },
+        Expr::Range { low, high } => Expr::Range {
+            low: Box::new(folded(low, fold)),
+            high: Box::new(folded(high, fold)),
+        },
+        Expr::List(elements) => Expr::List(
+            elements
+                .iter()
+                .map(|element| folded(element, fold))
+                .collect(),
+        ),
+        Expr::Record(fields) => Expr::Record(
+            fields
+                .iter()
+                .map(|field| Field {
+                    name: Arc::clone(&field.name),
+                    expr: folded(&field.expr, fold),
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// The fields of `value`, or one field `this` that holds it when it is no
+/// record.
+fn fields_of(value: Value) -> Vec<(Arc<str>, Value)> {
+    if value.kind() == Kind::Record {
+        value.entries()
+    } else {
+        vec![(Arc::from("this"), value)]
+    }
 }
 
 fn record(fields: Vec<(Arc<str>, Value)>) -> Value {
@@ -946,6 +1167,185 @@ mod tests {
         );
     }
 
+    /// Each fold reads every row, `count this` counts them, and a fold passes
+    /// over a missing or null value. The folds of no row give 0 for `sum` and
+    /// `count` and null for the rest. The one row has no origin and no total
+    /// beside it.
+    #[test]
+    fn aggregate_folds_the_whole_input() {
+        let text = "aggregate {revenue = sum revenue, orders = count this, top = max qty, \
+                    low = min rep}";
+        let (rows, summary) = ran(text, csv_doc(SALES));
+        let none = "filter qty > 100\n\
+                    aggregate {s = sum revenue, n = count this, top = max qty, avg = average qty}";
+        let coupons = "aggregate {coupons = count coupon, low = min coupon}";
+
+        assert_eq!(
+            [
+                shown(&rows),
+                shown(&ran(none, csv_doc(SALES)).0),
+                shown(&ran(coupons, json_doc(ORDERS)).0),
+            ],
+            [
+                ["- {revenue = 1831.50, orders = 10, top = 11, low = ada}"],
+                ["- {s = 0, n = 0, top = null, avg = null}"],
+                ["- {coupons = 1, low = ERM10}"],
+            ],
+        );
+        assert_eq!(
+            summary,
+            Summary {
+                rows: 1,
+                scanned: 10,
+                total: None,
+                notes: vec![]
+            },
+        );
+    }
+
+    /// Each group gives the rows its steps make of its records, led by its
+    /// keys, and a missing key is left out of its group's rows.
+    #[test]
+    fn group_runs_its_pipeline_per_key() {
+        let text = "group {region} (aggregate {n = count this})\nsort {-n, region}";
+        let (rows, summary) = ran(text, csv_doc(SALES));
+
+        assert_eq!(
+            summary,
+            Summary {
+                rows: 4,
+                scanned: 10,
+                total: None,
+                notes: vec![]
+            },
+        );
+        assert_eq!(
+            [
+                shown(&rows),
+                shown(
+                    &ran(
+                        "group {coupon} (aggregate {n = count this})",
+                        json_doc(ORDERS)
+                    )
+                    .0
+                ),
+            ],
+            [
+                vec![
+                    "- {region = east, n = 3}",
+                    "- {region = south, n = 3}",
+                    "- {region = west, n = 3}",
+                    "- {region = north, n = 1}",
+                ],
+                vec![
+                    "- {coupon = ERM10, n = 1}",
+                    "- {n = 1}",
+                    "- {coupon = null, n = 1}"
+                ],
+            ],
+        );
+    }
+
+    /// A filter after `group` reads the groups' rows, in the order each group
+    /// first came.
+    #[test]
+    fn a_filter_after_group_filters_groups() {
+        let text = "group {region} (aggregate {n = count this})\nfilter n >= 3";
+
+        assert_eq!(
+            column(&ran(text, csv_doc(SALES)).0, "region"),
+            ["west", "south", "east"],
+        );
+    }
+
+    /// Operators and functions work over folds as over any value, and an
+    /// operator's note counts once. An average is a decimal when every number
+    /// it takes is one, and a float otherwise.
+    #[test]
+    fn average_and_arithmetic_combine() {
+        let text = "aggregate {avg = sum revenue / count this, mean = average revenue, \
+                    qty = average qty, big = max qty > 10, top = text.upper (max rep), \
+                    bad = max rep + 1}";
+        let (rows, summary) = ran(text, csv_doc(SALES));
+        let mixed = "aggregate {m = average ((as decimal d) ?? v), n = average (as decimal d)}\n\
+                     derive {t = m.@type, u = n.@type}";
+
+        assert_eq!(
+            [
+                shown(&rows),
+                shown(&ran(mixed, json_doc(r#"[{"v": 1}, {"d": "2.50"}]"#)).0),
+            ],
+            [
+                ["- {avg = 183.15, mean = 183.15, qty = 8.1, big = true, top = SOL, bad = null}"],
+                ["- {m = 1.75, n = 2.50, t = float, u = decimal}"],
+            ],
+        );
+        assert_eq!(
+            summary.notes,
+            [note(text, text, "string and int do not compute", 1)],
+        );
+    }
+
+    /// A fold skips a value that is no number, and a row counts once under
+    /// its step however many folds skip it. A group's folds count under the
+    /// `group`.
+    #[test]
+    fn sum_skips_and_notes_a_stray_value() {
+        let stray = json_doc(
+            r#"[{"k": "a", "v": 1}, {"k": "a", "v": "x"}, {"k": "b", "v": "y"},
+                {"k": "b", "v": 2}]"#,
+        );
+        let flat = "aggregate {s = sum v, m = average v}";
+        let group = "group {k} (aggregate {s = sum v})";
+        let grouped = format!("take 10\n{group}");
+        let [(flat_rows, flat_summary), (grouped_rows, grouped_summary)] =
+            [flat, &grouped].map(|text| ran(text, Arc::clone(&stray)));
+
+        assert_eq!(
+            [shown(&flat_rows), shown(&grouped_rows)],
+            [
+                vec!["- {s = 3, m = 1.5}"],
+                vec!["- {k = a, s = 1}", "- {k = b, s = 2}"],
+            ],
+        );
+        assert_eq!(
+            [flat_summary.notes, grouped_summary.notes],
+            [
+                vec![note(flat, flat, "skipped: v is a string", 2)],
+                vec![note(&grouped, group, "skipped: v is a string", 2)],
+            ],
+        );
+    }
+
+    /// A key that notes something counts its note once per row under the
+    /// `group`, and rows whose keys are all null share one group.
+    #[test]
+    fn a_group_counts_its_key_notes_once_per_row() {
+        let text = "group {k = as int \"x\"} (aggregate {n = count this})";
+        let (rows, summary) = ran(text, csv_doc(SALES));
+
+        assert_eq!(shown(&rows), ["- {k = null, n = 10}"]);
+        assert_eq!(
+            summary.notes,
+            [note(text, text, "cannot read \"x\" as int", 10)],
+        );
+    }
+
+    /// A group's rows stand for many records, so none has an origin. Each
+    /// leads with its keys, and a field of the row named as a key gives way.
+    #[test]
+    fn grouped_rows_have_no_origin() {
+        assert_eq!(
+            shown(&ran("group {region} (take 1)", csv_doc(SALES)).0),
+            [
+                "- {region = west, order_id = 10241, date = 2026-10-13, product = stoat tee, qty = 6, revenue = 144.00, rep = ada}",
+                "- {region = south, order_id = 10243, date = 2026-10-03, product = ermine mug, qty = 4, revenue = 56.00, rep = mo}",
+                "- {region = east, order_id = 10245, date = 2026-10-31, product = ermine mug, qty = 10, revenue = 140.00, rep = sol}",
+                "- {region = north, order_id = 10249, date = 2026-10-19, product = ermine mug, qty = 9, revenue = 126.00, rep = rue}",
+            ],
+        );
+    }
+
     #[test]
     fn notes_follow_step_order_and_count_rows() {
         let text = "filter revenue > 0\n\
@@ -1001,7 +1401,7 @@ mod tests {
 
     #[test]
     fn an_unsupported_step_is_the_only_event() {
-        let found = ["delete", "take 1\ndelete"].map(|text| {
+        let found = ["delete", "take 1\ndelete", "group {region} (delete)"].map(|text| {
             let events = events(text, json_doc(ORDERS));
             let [Event::Error(error)] = events.as_slice() else {
                 panic!("{text:?} sends {events:?}");
@@ -1016,7 +1416,7 @@ mod tests {
             )
         };
 
-        assert_eq!(found, [refusal(0), refusal(7)]);
+        assert_eq!(found, [refusal(0), refusal(7), refusal(16)]);
     }
 
     #[test]
@@ -1034,10 +1434,15 @@ mod tests {
         drop(run(&unread(vec![take()])));
 
         assert_eq!(
-            outline(
-                &run(&unread(vec![take(), step(Op::Unsupported("delete"))])).collect::<Vec<_>>()
-            ),
-            ["error the engine does not run `delete` steps"],
+            [
+                vec![take(), step(Op::Unsupported("delete"))],
+                vec![step(Op::Group {
+                    keys: vec![],
+                    steps: vec![take(), step(Op::Unsupported("delete"))],
+                })],
+            ]
+            .map(|steps| outline(&run(&unread(steps)).collect::<Vec<_>>())),
+            [["error the engine does not run `delete` steps"]; 2],
         );
     }
 }

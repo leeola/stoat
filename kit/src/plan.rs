@@ -19,7 +19,7 @@ use crate::{
     value::Value,
 };
 use regex::Regex;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, mem, sync::Arc};
 
 /// A query lowered for the engine, the relation it reads and the steps its
 /// rows pass through.
@@ -32,33 +32,14 @@ impl Plan {
     /// The fields each row of the plan's result holds, for a relation whose
     /// rows each hold `source`.
     ///
-    /// A `select` keeps its own fields, and a `derive` adds its own after the
-    /// row's. An `at` keeps none, since its rows are what its path reaches,
-    /// which `source` does not describe. Every other step keeps a row's fields
-    /// as they are. A result that keeps no rows still has these as its
-    /// columns.
+    /// A `select` or an `aggregate` keeps its own fields, and a `derive` adds
+    /// its own after the row's. A `group` gives its keys, then the fields its
+    /// steps give, less those named as keys. An `at` keeps none, since its
+    /// rows are what its path reaches, which `source` does not describe. Every
+    /// other step keeps a row's fields as they are. A result that keeps no
+    /// rows still has these as its columns.
     pub fn fields(&self, source: &[Arc<str>]) -> Vec<Arc<str>> {
-        let mut fields = source.to_vec();
-        for step in &self.steps {
-            match &step.op {
-                Op::At { .. } => fields.clear(),
-                Op::Select(selected) => {
-                    fields = selected
-                        .iter()
-                        .map(|field| Arc::clone(&field.name))
-                        .collect();
-                },
-                Op::Derive(derived) => {
-                    fields.extend(derived.iter().map(|field| Arc::clone(&field.name)));
-                },
-                Op::Filter(_)
-                | Op::Sort(_)
-                | Op::Take { .. }
-                | Op::Flatten(_)
-                | Op::Unsupported(_) => {},
-            }
-        }
-        fields
+        fields_after(&self.steps, source)
     }
 }
 
@@ -93,6 +74,14 @@ pub enum Op {
     /// Makes one record per element of the list at the path, each with its
     /// element in the list's place.
     Flatten(PathExpr),
+    /// Runs `steps` over each group of records that agree on `keys`, each
+    /// record they give led by its group's keys.
+    Group {
+        keys: Vec<Field>,
+        steps: Vec<PlanStep>,
+    },
+    /// Folds every record into one record of these fields.
+    Aggregate(Vec<Field>),
     /// A step the engine cannot run yet, by its keyword. The run reports it
     /// rather than reading past it.
     Unsupported(&'static str),
@@ -143,6 +132,12 @@ pub enum Expr {
     Call {
         func: Builtin,
         args: Vec<Expr>,
+    },
+    /// A fold such as `sum revenue` of its argument across every record,
+    /// which only an `aggregate` item holds.
+    Aggregate {
+        func: Builtin,
+        arg: Box<Expr>,
     },
     /// A function of one parameter, which the paths of its body read as
     /// [`Root::Param`].
@@ -254,7 +249,24 @@ struct Lowerer {
     /// The parameters of the lambdas around the expression being lowered,
     /// outermost first.
     params: Vec<String>,
+    /// Where the expression being lowered stands, which decides whether a
+    /// fold or a path that reads the row may stand there.
+    place: Place,
     diagnostics: Vec<Diagnostic>,
+}
+
+/// Where an expression stands, for the folds and paths it may hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// An expression over one record, where a path reads the record and a
+    /// fold cannot stand.
+    Record,
+    /// An `aggregate` item outside any fold. It reads no one record, so a fold
+    /// stands there and a path that reads the row does not.
+    Aggregate,
+    /// A fold's argument, an expression over one record that no other fold
+    /// can stand in.
+    Fold,
 }
 
 /// How a built-in takes its arguments.
@@ -267,7 +279,7 @@ enum Shape {
     /// `tag`, a name and an optional payload.
     Tag,
     /// A function that folds rows, which only `aggregate` allows.
-    Aggregate,
+    Aggregate(Builtin),
 }
 
 /// Lowers `query` to a plan that reads from the relation `catalog` resolves.
@@ -283,6 +295,7 @@ pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic
             .and_then(|source| source.alias.as_ref())
             .map(|alias| alias.name.clone()),
         params: Vec::new(),
+        place: Place::Record,
         diagnostics: Vec::new(),
     };
     for binding in &query.lets {
@@ -414,6 +427,11 @@ impl Lowerer {
             StepKind::Select(tuple) => Op::Select(self.fields(&tuple.items)),
             StepKind::Derive(tuple) => Op::Derive(self.fields(&tuple.items)),
             StepKind::Flatten(path) => self.flatten(path),
+            StepKind::Group { by, pipeline } => Op::Group {
+                keys: self.fields(&by.items),
+                steps: self.group_steps(pipeline),
+            },
+            StepKind::Aggregate(tuple) => Op::Aggregate(self.aggregate(&tuple.items)),
             _ => {
                 return Some(PlanStep {
                     op: Op::Unsupported(keyword),
@@ -487,6 +505,41 @@ impl Lowerer {
         Op::Flatten(lowered)
     }
 
+    /// The fields of an `aggregate`, where each item folds every record.
+    fn aggregate(&mut self, items: &[Item]) -> Vec<Field> {
+        let place = mem::replace(&mut self.place, Place::Aggregate);
+        let fields = self.fields(items);
+        self.place = place;
+        fields
+    }
+
+    /// The steps of a `group`, which run over each group's records, so its
+    /// query takes no `from` and no `let`.
+    fn group_steps(&mut self, query: &Query) -> Vec<PlanStep> {
+        for binding in &query.lets {
+            self.error(
+                Code::Order,
+                binding.span,
+                "a `group` runs its steps over each group's records, so they take no `let`",
+            );
+        }
+        if let Some(source) = &query.from {
+            self.error(
+                Code::Order,
+                source.span,
+                "a `group` runs its steps over each group's records, so they take no `from`",
+            );
+        }
+
+        let steps = query
+            .steps
+            .iter()
+            .filter_map(|step| self.step(step))
+            .collect();
+        check_order(query, &mut self.diagnostics);
+        steps
+    }
+
     fn take(&mut self, expr: &ast::Expr, span: Span) -> Op {
         let Some((skip, count)) = take_bounds(expr) else {
             self.error(
@@ -524,7 +577,21 @@ impl Lowerer {
                     "a duration stands only as an option, such as `timeout:10seconds`",
                 ),
             },
-            ExprKind::Path(path) => Expr::Path(self.path(path)),
+            ExprKind::Path(path) => {
+                let path = self.path(path);
+                if self.place == Place::Aggregate && path.root == Root::Row {
+                    self.error(
+                        Code::Order,
+                        expr.span,
+                        format!(
+                            "`{text}` reads one record, so in `aggregate` it stands only in a \
+                             fold, such as `max {text}`",
+                            text = path.text
+                        ),
+                    );
+                }
+                Expr::Path(path)
+            },
             ExprKind::Call { func, args } => self.call(func, args, expr.span),
             ExprKind::Lambda { param, body } => {
                 self.params.push(param.name.clone());
@@ -612,14 +679,7 @@ impl Lowerer {
         };
 
         match shape {
-            Shape::Aggregate => {
-                self.error(
-                    Code::Order,
-                    span,
-                    format!("`{name}` folds rows, so it stands only in `aggregate`"),
-                );
-                Expr::Const(Value::Null)
-            },
+            Shape::Aggregate(func) => self.fold(func, &name, args, span),
             Shape::Cast => match (args, args.first().and_then(cast_type)) {
                 ([_, value], Some(cast)) => Expr::Call {
                     func: Builtin::As(cast),
@@ -652,6 +712,29 @@ impl Lowerer {
             },
             Shape::Fixed(builtin, _) => self.bind(builtin, args),
         }
+    }
+
+    /// Binds a fold such as `sum revenue`, which stands only in an `aggregate`
+    /// item outside any other fold, and takes one argument.
+    fn fold(&mut self, func: Builtin, name: &str, args: &[ast::Expr], span: Span) -> Expr {
+        let refusal = match (self.place, args) {
+            (Place::Aggregate, [arg]) => {
+                self.place = Place::Fold;
+                let arg = self.expr(arg);
+                self.place = Place::Aggregate;
+                return Expr::Aggregate {
+                    func,
+                    arg: Box::new(arg),
+                };
+            },
+            (Place::Aggregate, _) => {
+                return self.refuse(span, format!("`{name}` takes 1 argument"))
+            },
+            (Place::Fold, _) => format!("`{name}` folds rows, so it cannot stand in another fold"),
+            (Place::Record, _) => format!("`{name}` folds rows, so it stands only in `aggregate`"),
+        };
+        self.error(Code::Order, span, refusal);
+        Expr::Const(Value::Null)
     }
 
     fn bind(&mut self, func: Builtin, args: &[ast::Expr]) -> Expr {
@@ -703,6 +786,7 @@ pub(crate) fn lower_text(text: &str) -> Expr {
     let mut lowerer = Lowerer {
         alias: None,
         params: Vec::new(),
+        place: Place::Record,
         diagnostics: Vec::new(),
     };
     let expr = lowerer.expr(&parse.node);
@@ -712,6 +796,33 @@ pub(crate) fn lower_text(text: &str) -> Expr {
         lowerer.diagnostics
     );
     expr
+}
+
+/// The fields of each row after `steps`, for rows that each hold `source`.
+fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
+    let names = |fields: &[Field]| -> Vec<Arc<str>> {
+        fields.iter().map(|field| Arc::clone(&field.name)).collect()
+    };
+
+    let mut fields = source.to_vec();
+    for step in steps {
+        match &step.op {
+            Op::At { .. } => fields.clear(),
+            Op::Select(selected) | Op::Aggregate(selected) => fields = names(selected),
+            Op::Derive(derived) => fields.extend(names(derived)),
+            Op::Group { keys, steps } => {
+                let own = fields_after(steps, &fields);
+                fields = names(keys);
+                fields.extend(
+                    own.into_iter()
+                        .filter(|name| !keys.iter().any(|key| key.name == *name)),
+                );
+            },
+            Op::Filter(_) | Op::Sort(_) | Op::Take { .. } | Op::Flatten(_) | Op::Unsupported(_) => {
+            },
+        }
+    }
+    fields
 }
 
 /// Reports each step that stands where its kind cannot run.
@@ -985,7 +1096,11 @@ fn shape(name: &str) -> Option<Shape> {
         "text.length" => Shape::Fixed(Builtin::TextLength, 1),
         "text.replace" => Shape::Fixed(Builtin::TextReplace, 3),
         "text.extract" => Shape::Fixed(Builtin::TextExtract, 3),
-        "sum" | "count" | "min" | "max" | "average" => Shape::Aggregate,
+        "sum" => Shape::Aggregate(Builtin::Sum),
+        "count" => Shape::Aggregate(Builtin::Count),
+        "min" => Shape::Aggregate(Builtin::Min),
+        "max" => Shape::Aggregate(Builtin::Max),
+        "average" => Shape::Aggregate(Builtin::Average),
         _ => return None,
     })
 }
@@ -1131,7 +1246,10 @@ mod tests {
             Expr::Call { args, .. } | Expr::List(args) => {
                 args.iter().for_each(|arg| paths_in(arg, found))
             },
-            Expr::Lambda(inner) | Expr::Not(inner) | Expr::Neg(inner) => paths_in(inner, found),
+            Expr::Lambda(inner)
+            | Expr::Not(inner)
+            | Expr::Neg(inner)
+            | Expr::Aggregate { arg: inner, .. } => paths_in(inner, found),
             Expr::Binary { left, right, .. }
             | Expr::Range {
                 low: left,
@@ -1485,6 +1603,9 @@ mod tests {
                 fields("select {b, n = qty}\nderive {m = n}"),
                 fields("at items\nderive {c = qty}"),
                 fields("flatten items"),
+                fields("aggregate {n = count this}"),
+                fields("group {k = a} (aggregate {n = count this})"),
+                fields("group {a} (take 1)"),
             ],
             [
                 vec!["a", "b"],
@@ -1493,7 +1614,43 @@ mod tests {
                 vec!["b", "n", "m"],
                 vec!["c"],
                 vec!["a", "b"],
+                vec!["n"],
+                vec!["k", "n"],
+                vec!["a", "b"],
             ],
         );
+    }
+
+    /// A fold stands only in an `aggregate` item outside any other fold, with
+    /// one argument, and a path there that reads the row stands only in a
+    /// fold. A group's query runs over its group's records, so it takes no
+    /// source and no binding, and its steps keep their order rules.
+    #[test]
+    fn an_aggregate_outside_aggregate_is_refused() {
+        for (text, expected) in [
+            ("derive {s = sum qty}", &[Code::Order][..]),
+            ("group {r} (sort {sum qty})", &[Code::Order]),
+            ("aggregate {s = sum (count qty)}", &[Code::Order]),
+            ("aggregate {s = sum qty qty}", &[Code::Arg]),
+            ("aggregate {r = region}", &[Code::Order]),
+            (
+                "aggregate {r = max region, n = any [1] (v -> v == count this)}",
+                &[],
+            ),
+            (
+                "group {r} (from sales\naggregate {n = count this})",
+                &[Code::Order],
+            ),
+            (
+                "group {r} (let a = (from sales)\naggregate {n = count this})",
+                &[Code::Order],
+            ),
+            (
+                "group {r} (aggregate {n = count this}\nset {n = 0})",
+                &[Code::Provenance],
+            ),
+        ] {
+            assert_eq!(codes(text), expected, "{text:?}");
+        }
     }
 }
