@@ -11,6 +11,7 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
+    widgets::StatefulWidget,
 };
 use slotmap::SlotMap;
 use std::{borrow::Cow, ops::Range, path::Path};
@@ -28,7 +29,8 @@ use stoat_state::{
     theme::{scope, Theme, TypeRole},
     theme_colors::ResolvedChrome,
 };
-use stoat_widgets::{panel::Panel, ApcScene};
+use stoat_text::Point;
+use stoat_widgets::{bar::Bar, panel::Panel, ApcScene};
 use stoatty_protocol::command::{BorderStyle, Edge};
 
 /// The corner radius of a raw table's ring, in logical pixels, as the
@@ -52,6 +54,10 @@ const STRIP_HINT: &str =
 /// The fewest cells left free between the chip strip's two sides that take
 /// its hint.
 const HINT_MIN: u16 = 4;
+
+/// The mark after a filtered column's name in the header, a small down
+/// triangle, which every face stoatty bundles draws.
+const FILTER_MARK: char = '\u{25bf}';
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -250,7 +256,9 @@ pub(crate) fn render_table(
 /// surface under a theme that leaves it unset. Inside stoatty a hairline in
 /// `ui.divider` rules the query off from the grid. The editor draws as a
 /// focused one while the pane is `focused` and the query holds its focus. The
-/// query's diagnostics draw on its text as a file's do.
+/// query's diagnostics draw on its text as a file's do. The rows a Filter or
+/// Sort Chip's clause takes are tinted after the editor paints, by
+/// [`tint_clauses`].
 fn paint_query(
     state: &TableState,
     focused: bool,
@@ -268,6 +276,7 @@ fn paint_query(
     for y in area.top()..area.bottom() {
         fill(buf, area.left()..area.right(), y, surface);
     }
+    let body = buf[(area.x, area.y)].bg;
     let divider = theme.get(scope::UI_DIVIDER);
     if scene.live() && paint::style_rgb(divider.fg).is_some() {
         let y = area.bottom() - 1;
@@ -327,6 +336,80 @@ fn paint_query(
         None,
         false,
     );
+    tint_clauses(state, editor, area, body, theme, buf, scene);
+}
+
+/// Tint each row of the query in `area` that the clause of a Filter or Sort
+/// Chip takes, in the chip's background, the first chip's where two take a row.
+///
+/// The editor paints first, and only the cells it left on the query's `body`
+/// background take the tint, so a selection, a search match, and the cursor
+/// keep their own. A wrapped line tints each row it takes. Inside stoatty a bar
+/// in the chip's foreground marks the row's left edge.
+fn tint_clauses(
+    state: &TableState,
+    editor: &mut EditorState,
+    area: Rect,
+    body: Color,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let snapshot = editor.display_map.snapshot();
+    let rope = snapshot.buffer_snapshot().rope();
+    let mut tinted: Vec<u16> = Vec::new();
+
+    for chip in &state.chips {
+        let scope = match chip.kind {
+            ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
+            ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
+            _ => continue,
+        };
+        let style = theme.get(scope);
+        let Some(tint) = style.bg else {
+            continue;
+        };
+        let span = chip.span.range();
+        let first = rope.offset_to_point(span.start.min(rope.len())).row;
+        let last = rope.offset_to_point(span.end.min(rope.len())).row;
+        let top = snapshot.buffer_to_display(Point::new(first, 0)).row;
+        let end = Point::new(last, rope.line_len(last));
+        let bottom = snapshot.buffer_to_display(end).row;
+
+        for row in top..=bottom {
+            let Some(y) = row
+                .checked_sub(editor.scroll_row)
+                .and_then(|row| u16::try_from(row).ok())
+                .filter(|&row| row < area.height)
+                .map(|row| area.y + row)
+            else {
+                continue;
+            };
+            if tinted.contains(&y) {
+                continue;
+            }
+            tinted.push(y);
+
+            for x in area.left()..area.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.bg == body {
+                    cell.set_bg(tint);
+                }
+            }
+            if let Some(color) = paint::style_rgb(style.fg).filter(|_| scene.live()) {
+                Bar {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 16,
+                    color,
+                    radius: 0,
+                    corners: 0,
+                }
+                .render(Rect::new(area.x, y, 1, 1), buf, scene);
+            }
+        }
+    }
 }
 
 /// Paint the chip strip over `area`, the row between `state`'s query and its
@@ -608,11 +691,13 @@ fn fill(buf: &mut Buffer, xs: Range<u16>, y: u16, bg: Option<Color>) {
     }
 }
 
-/// Paint the header row of `state`'s grid with the names and tags of
+/// Paint the header row of `state`'s grid with the names, marks, and tags of
 /// `columns`.
 ///
-/// In a `focused` pane the cursor's column fills with the column cursor's
-/// background, its name and tag on it.
+/// A column a Filter Chip tests carries [`FILTER_MARK`] after its name in the
+/// filter chip's foreground, and one a Sort Chip orders by carries the sort's
+/// arrow in the sort chip's. In a `focused` pane the cursor's column fills
+/// with the column cursor's background, its name, marks, and tag on it.
 fn paint_header(
     state: &TableState,
     columns: &[Placed],
@@ -659,14 +744,48 @@ fn paint_header(
         let room = usize::from(placed.end - placed.at);
         let name = fitted(&column.name, room);
         let name_chars = name.chars().count();
+        let marks = table::header_marks(&state.chips, &column.name);
+        let mark_chars = match name_chars + marks.cells() <= room {
+            true => marks.cells(),
+            false => 0,
+        };
         let tag = table::type_tag(state, column)
-            .filter(|tag| name_chars + 1 + tag.chars().count() <= room);
-        let label_chars = name_chars + tag.map_or(0, |tag| 1 + tag.chars().count());
+            .filter(|tag| name_chars + mark_chars + 1 + tag.chars().count() <= room);
+        let label_chars = name_chars + mark_chars + tag.map_or(0, |tag| 1 + tag.chars().count());
 
         let at = aligned(placed, column, label_chars);
         text::write_str_clipped(buf, at, header.y, &name, style, placed.end);
+        let mut x = at + u16::try_from(name_chars).unwrap_or(u16::MAX);
+        if mark_chars > 0 {
+            let mark_style = |scope| Style {
+                fg: theme.get(scope).fg.or(style.fg),
+                ..style
+            };
+            if marks.filtered {
+                let mark = format!(" {FILTER_MARK}");
+                text::write_str(
+                    buf,
+                    x,
+                    header.y,
+                    &mark,
+                    mark_style(scope::UI_TABLE_CHIP_FILTER),
+                );
+                x += 2;
+            }
+            if let Some(arrow) = marks.sorted {
+                let mark = format!(" {arrow}");
+                text::write_str(
+                    buf,
+                    x,
+                    header.y,
+                    &mark,
+                    mark_style(scope::UI_TABLE_CHIP_SORT),
+                );
+                x += 2;
+            }
+        }
         if let Some(tag) = tag {
-            let tag_x = at + u16::try_from(name_chars + 1).unwrap_or(u16::MAX);
+            let tag_x = x + 1;
             let bg = paint::style_rgb(style.bg);
             chrome::text(
                 buf, tag_x, header.y, placed.end, tag, tag_style, bg, scale, scene,

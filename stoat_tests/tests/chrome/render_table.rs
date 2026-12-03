@@ -1186,3 +1186,142 @@ fn an_empty_query_shows_the_count_alone() {
         )
     );
 }
+
+/// The rows of a filter's clause take the filter chip's background and a sort's
+/// the sort chip's, out past the end of the text.
+#[test]
+fn a_filter_line_takes_the_filter_tint_and_a_sort_line_the_sort_tint() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+    let bg = |y| Some(h.rendered_buffer()[(100, y)].bg);
+    let tint = |name| h.stoat.theme.get(name).bg;
+
+    assert_eq!(
+        [bg(1), bg(2)],
+        [
+            tint(scope::UI_TABLE_CHIP_FILTER),
+            tint(scope::UI_TABLE_CHIP_SORT)
+        ],
+    );
+}
+
+/// A clause written across two lines tints both, and the line of a step that is
+/// no filter or sort keeps the query's surface.
+#[test]
+fn a_two_line_step_tints_both_rows() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter (region ==\n\"west\")\ntake 2");
+    let bg = |y| Some(h.rendered_buffer()[(100, y)].bg);
+    let filter = h.stoat.theme.get(scope::UI_TABLE_CHIP_FILTER).bg;
+    let surface = h.stoat.theme.get(scope::UI_TABLE_QUERY).bg;
+
+    assert_eq!([bg(1), bg(2), bg(3)], [filter, filter, surface]);
+}
+
+/// A filtered column's name carries the filter mark and a sorted one's the
+/// sort's arrow, each in its chip's foreground, and a column neither reads
+/// carries none.
+#[test]
+fn filtered_and_sorted_columns_carry_their_marks() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+
+    assert_eq!(
+        (rows(&h, 5).pop(), ink(&h, 39, 4), ink(&h, 82, 4)),
+        (
+            Some(
+                "      order_id int  date date   region \u{25bf} string  product string  qty int  \
+                 revenue \u{25bc} decimal  rep string"
+                    .to_string()
+            ),
+            scope_fg(&h, scope::UI_TABLE_CHIP_FILTER),
+            scope_fg(&h, scope::UI_TABLE_CHIP_SORT),
+        ),
+    );
+}
+
+/// Inside stoatty each clause row carries a bar in its chip's foreground at the
+/// query's left edge, the first chip's on a row two chips share.
+#[test]
+fn a_clause_row_carries_its_chips_bar_inside_stoatty() {
+    let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+    ran_query(
+        &mut h,
+        "filter region == \"west\"\nsort {-revenue}\nfilter qty > 1 | sort {date}",
+    );
+    let bars: Vec<_> = decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.width == 4 => Some((bar.x, bar.y, bar.height, bar.color)),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        bars,
+        [
+            (16, 16, 16, [0xe8, 0xbd, 0x6a]),
+            (16, 32, 16, [0x7f, 0xb0, 0xff]),
+            (16, 48, 16, [0xe8, 0xbd, 0x6a]),
+        ],
+    );
+}
+
+/// A selection on a tinted row keeps its own background, and the cells past
+/// the text take the tint.
+#[test]
+fn a_tint_leaves_a_selection_its_own_background() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+    // Writing the query leaves its cursor on the last line, the sort's, which `x`
+    // selects.
+    h.type_keys("Tab x");
+    h.snapshot();
+    let bg = |x| Some(h.rendered_buffer()[(x, 2)].bg);
+
+    assert_eq!(
+        [bg(8), bg(100)],
+        [
+            h.stoat.theme.get(scope::UI_SELECTION_EDITOR).bg,
+            h.stoat.theme.get(scope::UI_TABLE_CHIP_SORT).bg
+        ],
+    );
+}
+
+/// A filter typed before its run lands widens its column for the mark at
+/// once, so the column keeps its Type Tag.
+#[test]
+fn a_mark_widens_its_column_before_the_run() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    {
+        let ws = h.stoat.active_workspace();
+        let table = ws.focused_table().expect("a table");
+        let query = ws.buffers.get(table.query_buffer).expect("the query");
+        query
+            .write()
+            .expect("poisoned")
+            .edit(0..0, "filter region == \"west\"");
+    }
+    h.settle();
+    h.snapshot();
+
+    let header =
+        "      order_id int  date date   region \u{25bf} string  product string  qty int  \
+                  revenue decimal  rep string";
+
+    assert_eq!(rows(&h, 4).pop(), Some(header.to_string()));
+}
+
+/// A name that fills its column at the widest a column draws leaves no room
+/// for a mark, which drops rather than writing past the column.
+#[test]
+fn a_mark_drops_where_the_name_fills_its_column() {
+    let name = "n".repeat(44);
+    let mut h = shown_in_cells("wide.csv", &format!("{name}\na\nb\n"));
+    ran_query(&mut h, &format!("filter {name} == \"a\""));
+
+    assert_eq!(
+        rows(&h, 4).pop(),
+        Some(format!("      {}\u{2026}", "n".repeat(39))),
+    );
+}

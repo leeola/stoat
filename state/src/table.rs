@@ -31,7 +31,7 @@ use std::{
     time::Duration,
 };
 use stoat_kit::{
-    chip::{self, Chip},
+    chip::{self, Chip, ChipKind},
     diag::{Code, Diagnostic, Severity},
     doc::{
         csv::{self, CsvOptions},
@@ -127,6 +127,24 @@ pub struct TableRegions {
     /// The cells of the row numbers at the left of the header and the body,
     /// where the columns start after.
     pub gutter: u16,
+}
+
+/// The marks after a column's name in a table's header, which say that the
+/// query's chips filter or sort by the column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeaderMarks {
+    /// Whether a Filter Chip tests the column.
+    pub filtered: bool,
+    /// The arrow of the first Sort Chip that orders by the column, the one its
+    /// label ends in.
+    pub sorted: Option<char>,
+}
+
+impl HeaderMarks {
+    /// The cells the marks take, a space and a glyph for each.
+    pub fn cells(self) -> usize {
+        2 * (usize::from(self.filtered) + usize::from(self.sorted.is_some()))
+    }
 }
 
 /// What a table's runs have sent, which the grid draws.
@@ -366,7 +384,14 @@ impl TableState {
             tokens,
             Arc::clone(&styles.interner),
         );
-        self.chips = chip::chips(&parser::parse(&text).node);
+        let chips = chip::chips(&parser::parse(&text).node);
+        let remarked = self.result.columns.iter().any(|column| {
+            header_marks(&self.chips, &column.name) != header_marks(&chips, &column.name)
+        });
+        self.chips = chips;
+        if remarked {
+            self.fit_widths();
+        }
         self.query_read = Some(version);
         true
     }
@@ -497,17 +522,23 @@ impl TableState {
         }
     }
 
-    /// Make `columns` the result's columns, each as wide as its name with its
-    /// Type Tag or its widest cell.
+    /// Make `columns` the result's columns, measured by [`Self::fit_widths`].
     fn set_columns(&mut self, columns: Vec<Column>) {
         self.result.columns = columns;
+        self.fit_widths();
+    }
+
+    /// Measure each of the result's columns as wide as its name with the marks
+    /// the chips put after it and its Type Tag, or its widest cell.
+    fn fit_widths(&mut self) {
         let tags: Vec<_> = self
             .result
             .columns
             .iter()
             .map(|column| type_tag(self, column))
             .collect();
-        self.result.widths = column_widths(&self.result.columns, &self.result.rows, &tags);
+        self.result.widths =
+            column_widths(&self.result.columns, &self.result.rows, &self.chips, &tags);
     }
 
     /// Empties what the run before sent, its query's diagnostics too, the first
@@ -937,6 +968,22 @@ pub fn type_tag(table: &TableState, column: &Column) -> Option<&'static str> {
     inferred.or_else(|| column.kinds.dominant()).map(Kind::name)
 }
 
+/// The marks `chips` put after the name of the column `name` in a table's
+/// header.
+///
+/// A chip marks the column it reads, the one a filter condition tests against
+/// a literal or a sort key orders by as a bare path.
+pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
+    let marks = |chip: &&Chip, kind| chip.kind == kind && chip.column.as_deref() == Some(name);
+    HeaderMarks {
+        filtered: chips.iter().any(|chip| marks(&chip, ChipKind::Filter)),
+        sorted: chips
+            .iter()
+            .find(|chip| marks(chip, ChipKind::Sort))
+            .and_then(|chip| chip.label.chars().last()),
+    }
+}
+
 /// The Frame Label of a raw `table`, which says what source backs the grid
 /// and how the view holds it.
 ///
@@ -1147,9 +1194,15 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
 /// The width of each column in cells, the wider of its header and its widest
 /// cell text among the first 200 rows, kept from 3 to 40.
 ///
-/// A column's header is its name, then a space and its tag in `tags` when it
-/// has one, so a header that fits its column shows its Type Tag.
-pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) -> Vec<u16> {
+/// A column's header is its name, then the marks `chips` put after it, then a
+/// space and its tag in `tags` when it has one, so a header that fits its
+/// column shows its marks and its Type Tag.
+pub fn column_widths(
+    columns: &[Column],
+    rows: &[Row],
+    chips: &[Chip],
+    tags: &[Option<&str>],
+) -> Vec<u16> {
     columns
         .iter()
         .zip(tags)
@@ -1161,7 +1214,9 @@ pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) ->
                 .map(|value| shape::cell_text(&value).chars().count())
                 .max()
                 .unwrap_or(0);
-            let header = column.name.chars().count() + tag.map_or(0, |tag| 1 + tag.chars().count());
+            let header = column.name.chars().count()
+                + header_marks(chips, &column.name).cells()
+                + tag.map_or(0, |tag| 1 + tag.chars().count());
             u16::try_from(header.max(widest))
                 .unwrap_or(u16::MAX)
                 .clamp(MIN_WIDTH, MAX_WIDTH)
@@ -1172,8 +1227,9 @@ pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, count_text, publish, read_doc, regions, scope_of, span_in, status, Job,
-        PendingRun, Sink, SourceFormat, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
+        column_widths, count_text, header_marks, publish, read_doc, regions, scope_of, span_in,
+        status, HeaderMarks, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState,
+        TableStatus, QUERY_DIAGNOSTICS_PATH,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1192,13 +1248,14 @@ mod tests {
         },
     };
     use stoat_kit::{
+        chip,
         diag::{Code, Diagnostic},
         doc::Doc,
         run::{Event, Note, Summary},
         shape,
         source::{DocRelation, Relation, Row},
         span::Span,
-        syntax::highlight::TokenClass,
+        syntax::{highlight::TokenClass, parser},
     };
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
@@ -1464,9 +1521,9 @@ mod tests {
 
         assert_eq!(
             [
-                column_widths(&columns, &rows, &untagged),
-                column_widths(&columns, &rows[200..], &untagged),
-                column_widths(&columns, &rows, &[Some("int"), None, None]),
+                column_widths(&columns, &rows, &[], &untagged),
+                column_widths(&columns, &rows[200..], &[], &untagged),
+                column_widths(&columns, &rows, &[], &[Some("int"), None, None]),
             ],
             [[3, 3, 4], [3, 3, 40], [6, 3, 4]],
         );
@@ -1685,6 +1742,37 @@ mod tests {
         assert_eq!(
             [rows(7, 1), rows(8, 1), rows(8, 2), rows(9, 2)],
             [(1, 0, 2, 2), (1, 1, 2, 3), (1, 1, 2, 3), (2, 1, 3, 4)],
+        );
+    }
+
+    /// A column's header reserves two cells for each mark the chips put after its
+    /// name, one for its filters however many there are and one for its sort.
+    #[test]
+    fn marks_widen_their_columns() {
+        let rows = csv_rows(SALES);
+        let columns = shape::columns(&rows);
+        let query = parser::parse("filter qty > 1 && qty < 9\nsort {-qty, order_id}");
+        let chips = chip::chips(&query.node);
+        let marks: Vec<_> = columns
+            .iter()
+            .map(|column| header_marks(&chips, &column.name))
+            .collect();
+
+        assert_eq!(
+            (marks, column_widths(&columns, &rows, &chips, &[None, None])),
+            (
+                vec![
+                    HeaderMarks {
+                        filtered: false,
+                        sorted: Some('\u{25b2}'),
+                    },
+                    HeaderMarks {
+                        filtered: true,
+                        sorted: Some('\u{25bc}'),
+                    },
+                ],
+                vec![10, 7],
+            ),
         );
     }
 }
