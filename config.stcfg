@@ -2279,7 +2279,7 @@ on key {
     # lands, with the pane and the cursor left where they are, until a second
     # `R` stops it.
     #
-    # `t` opens the git status modal, which lists the changed files by section
+    # `i` opens the git status modal, which lists the changed files by section
     # under the branch and any merge or rebase in progress, with the selected
     # file's diff beside them.
     #
@@ -2313,9 +2313,9 @@ on key {
         }
 
         git {
+            i -> [SetMode(normal), GitStatus()];
             f -> [FollowChanges(), SetMode(normal)];
             l -> GitLs();
-            t -> [SetMode(normal), GitStatus()];
             a -> [ToggleBlame(), SetMode(normal)];
             w -> [ToggleStageFile(), SetMode(normal)];
             W -> [ToggleStageAll(), SetMode(normal)];

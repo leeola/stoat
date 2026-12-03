@@ -4714,6 +4714,33 @@ mod tests {
         }
     }
 
+    /// The git chord opens the git status modal on `i`, inside a repository
+    /// only, and `t` binds nothing. The mode switch leads, so it lands before
+    /// the modal takes the keys.
+    #[test]
+    fn the_git_chord_opens_git_status_on_i() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+        let in_repo = TestState::in_repo("space_git");
+        let outside = TestState::new().set("mode", StateValue::String("space_git".into()));
+        let pressed = |state: &TestState, key| {
+            action_names(keymap.lookup(state, &key_event(KeyCode::Char(key), KeyModifiers::NONE)))
+        };
+
+        assert_eq!(
+            [
+                pressed(&in_repo, 'i'),
+                pressed(&in_repo, 't'),
+                pressed(&outside, 'i'),
+            ],
+            [
+                Some(vec!["SetMode".to_string(), "GitStatus".to_string()]),
+                None,
+                None
+            ],
+        );
+    }
+
     /// The diff chord's `r` turns following and live reload on together, and
     /// only inside a repository, as the git chord's follow keys do.
     #[test]

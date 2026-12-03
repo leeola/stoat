@@ -285,7 +285,7 @@ fn an_edit_starts_the_rest_again() {
 #[test]
 fn a_rest_under_a_modal_opens_nothing() {
     let mut h = blamed_repo("one\ntwo\n");
-    h.type_keys("space h t");
+    h.type_keys("space h i");
     h.advance_clock(BLAME_CARD_REST);
     assert_eq!((h.stoat.git_status.is_some(), card_line(&h)), (true, None));
 }
