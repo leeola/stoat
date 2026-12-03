@@ -33,6 +33,7 @@ use crate::{
         GitHost,
     },
     input_history::InputHistory,
+    kit_syntax,
     pane::{DockId, DockPanel, DockSide, FocusTarget, PaneId, PaneTree, Placement, View},
     rebase::{ActiveRebase, RebaseState},
     review_approval::ApprovedRows,
@@ -438,6 +439,12 @@ pub struct Workspace {
     /// the scheduling loop owes them one more parse however current their
     /// syntax version looks. Emptied when a whole-file walk lands.
     partial_token_buffers: std::collections::HashSet<BufferId>,
+    /// The buffer version each grammarless buffer's tokens were lexed at, such
+    /// as a `.kit` file's.
+    ///
+    /// Such a buffer has no syntax version for the parse driver to compare, so
+    /// this is what says its tokens are current.
+    lexed: HashMap<BufferId, u64>,
     /// How many buffer snapshots the parse driver cloned.
     ///
     /// A clone the gates then discard costs only time, so a test needs the
@@ -650,6 +657,7 @@ impl Workspace {
             parse_jobs: HashMap::new(),
             warmed_languages: std::collections::HashSet::new(),
             partial_token_buffers: std::collections::HashSet::new(),
+            lexed: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             parse_snapshot_clones: std::cell::Cell::new(0),
             diff: DiffState::default(),
@@ -1389,6 +1397,7 @@ impl Workspace {
     pub fn release_buffer(&mut self, id: BufferId, path: Option<&Path>) {
         self.cancel_parse_job(id);
         self.partial_token_buffers.remove(&id);
+        self.lexed.remove(&id);
         self.index_jobs.remove(&id);
         self.index_extractions.remove(&id);
         self.index_debounce.remove(&id);
@@ -1521,6 +1530,7 @@ impl Workspace {
     pub fn holds_buffer_state(&self, id: BufferId, path: Option<&Path>) -> bool {
         self.parse_jobs.contains_key(&id)
             || self.partial_token_buffers.contains(&id)
+            || self.lexed.contains_key(&id)
             || self.index_jobs.contains_key(&id)
             || self.index_extractions.contains_key(&id)
             || self.index_debounce.contains_key(&id)
@@ -2099,6 +2109,7 @@ impl Workspace {
                 continue;
             }
             let Some(lang) = self.buffers.language_for(buffer_id) else {
+                installed.extend(self.lex_kit_buffer(buffer_id, cur_version, syntax_styles));
                 continue;
             };
 
@@ -2203,6 +2214,62 @@ impl Workspace {
         self.visible_buffers = protected;
 
         installed
+    }
+
+    /// Color `buffer_id`'s text as Kit when it is a `.kit` file whose tokens
+    /// are not of `version`, and answer the landing.
+    ///
+    /// A `.kit` file has no grammar for the parse pipeline, so its text is
+    /// lexed here on the run loop, which [`kit_syntax::LEX_LIMIT`] keeps short.
+    /// The tokens go where a parse's go, to the registry and to each editor of
+    /// the buffer, so a later split seeds from them and a theme switch recolors
+    /// them. An eviction drops the stored tokens and keeps the version, so a
+    /// buffer shown again lexes again.
+    fn lex_kit_buffer(
+        &mut self,
+        buffer_id: BufferId,
+        version: u64,
+        styles: &SyntaxStyles,
+    ) -> Option<ParseLanding> {
+        if !self
+            .buffers
+            .path_for(buffer_id)
+            .is_some_and(kit_syntax::is_kit_path)
+        {
+            return None;
+        }
+        if self.lexed.get(&buffer_id) == Some(&version)
+            && self.buffers.tokens_for(buffer_id).is_some()
+        {
+            return None;
+        }
+        let snapshot = {
+            let shared = self.buffers.get(buffer_id)?;
+            let buffer = shared.read().expect("buffer poisoned");
+            if buffer.snapshot.visible_text.len() > kit_syntax::LEX_LIMIT {
+                return None;
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            self.parse_snapshot_clones
+                .set(self.parse_snapshot_clones.get() + 1);
+            buffer.snapshot.clone()
+        };
+
+        let channel = kit_syntax::channel(&snapshot, styles);
+        self.buffers.store_tokens(buffer_id, channel.clone());
+        for editor in self.editors.values_mut() {
+            if editor.buffer_id == buffer_id {
+                editor
+                    .display_map
+                    .set_semantic_token_channel(buffer_id, channel.clone(), true);
+            }
+        }
+        self.lexed.insert(buffer_id, version);
+        Some(ParseLanding {
+            buffer_id,
+            changed_rows: None,
+            restyle: ParseRestyle::Onscreen,
+        })
     }
 
     /// Take one parse's result into the registry and every editor showing its

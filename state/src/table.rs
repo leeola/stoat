@@ -13,7 +13,8 @@ use crate::{
     diagnostics::{DiagnosticSet, PublishedSpan},
     display_map::syntax_theme::SyntaxStyles,
     editor_state::{EditorId, EditorState},
-    lsp::{pending::Pending, semantic_tokens},
+    kit_syntax,
+    lsp::pending::Pending,
     pane::{PaneId, View},
     view_lifecycle,
     workspace::Workspace,
@@ -42,10 +43,7 @@ use stoat_kit::{
     shape::{self, Column},
     source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
     span::Span,
-    syntax::{
-        highlight::{self, TokenClass},
-        parser,
-    },
+    syntax::parser,
     value::Kind,
 };
 use stoat_scheduler::{Executor, Task};
@@ -362,28 +360,21 @@ impl TableState {
         let Some(query) = query else {
             return false;
         };
-        let (version, text, tokens) = {
+        let (version, text, colors) = {
             let query = query.read().expect("buffer poisoned");
             if self.query_read == Some(query.version()) {
                 return false;
             }
-            let text = query.rope().to_string();
-            let items: Vec<_> = highlight::classify(&text)
-                .into_iter()
-                .map(|(span, class)| (span.range(), Some(scope_of(class)), None))
-                .collect();
-            let (tokens, _, _) = semantic_tokens::anchor_tokens(&items, &query.snapshot, styles);
-            (query.version(), text, tokens)
+            let colors = kit_syntax::channel(&query.snapshot, styles);
+            (query.version(), query.rope().to_string(), colors)
         };
         let Some(editor) = editors.get_mut(self.query_editor) else {
             return false;
         };
 
-        editor.display_map.set_semantic_token_highlights(
-            self.query_buffer,
-            tokens,
-            Arc::clone(&styles.interner),
-        );
+        editor
+            .display_map
+            .set_semantic_token_channel(self.query_buffer, colors, true);
         let chips = chip::chips(&parser::parse(&text).node);
         let remarked = self.result.columns.iter().any(|column| {
             header_marks(&self.chips, &column.name) != header_marks(&chips, &column.name)
@@ -806,27 +797,6 @@ fn mark_query_clean(query: Option<&SharedBuffer>) {
     }
 }
 
-/// The syntax theme key a query token of `class` draws in.
-///
-/// The keys are the ones a tree-sitter capture resolves through, so a query
-/// colors under every theme as a file in another language does.
-fn scope_of(class: TokenClass) -> &'static str {
-    match class {
-        TokenClass::Keyword => "keyword",
-        TokenClass::Function => "function",
-        TokenClass::Option => "attribute",
-        TokenClass::Meta => "variable.special",
-        TokenClass::Field => "property",
-        TokenClass::String => "string",
-        TokenClass::Number => "number",
-        TokenClass::Constant => "constant.builtin",
-        TokenClass::Comment => "comment",
-        TokenClass::Operator => "operator",
-        TokenClass::Bracket => "punctuation.bracket",
-        TokenClass::Delimiter => "punctuation.delimiter",
-    }
-}
-
 /// Publish `diagnostics` into `table`'s query set, each pinned to its span in
 /// `query`, the query's text the run read.
 ///
@@ -1227,13 +1197,12 @@ pub fn column_widths(
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, count_text, header_marks, publish, read_doc, regions, scope_of, span_in,
-        status, HeaderMarks, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState,
-        TableStatus, QUERY_DIAGNOSTICS_PATH,
+        column_widths, count_text, header_marks, publish, read_doc, regions, span_in, status,
+        HeaderMarks, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState, TableStatus,
+        QUERY_DIAGNOSTICS_PATH,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
-        display_map::syntax_theme,
         editor_state::EditorId,
     };
     use futures::FutureExt;
@@ -1255,7 +1224,7 @@ mod tests {
         shape,
         source::{DocRelation, Relation, Row},
         span::Span,
-        syntax::{highlight::TokenClass, parser},
+        syntax::parser,
     };
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
@@ -1660,31 +1629,6 @@ mod tests {
             .collect();
 
         assert_eq!(severities, [Some(DiagnosticSeverity::WARNING)]);
-    }
-
-    /// Every class draws through a key the syntax theme knows, so no token of a
-    /// query goes uncolored for a misspelled key.
-    #[test]
-    fn every_query_class_has_a_theme_key() {
-        let unknown: Vec<TokenClass> = [
-            TokenClass::Keyword,
-            TokenClass::Function,
-            TokenClass::Option,
-            TokenClass::Meta,
-            TokenClass::Field,
-            TokenClass::String,
-            TokenClass::Number,
-            TokenClass::Constant,
-            TokenClass::Comment,
-            TokenClass::Operator,
-            TokenClass::Bracket,
-            TokenClass::Delimiter,
-        ]
-        .into_iter()
-        .filter(|class| syntax_theme::highlight_id_for_key(scope_of(*class)).is_none())
-        .collect();
-
-        assert_eq!(unknown, Vec::<TokenClass>::new());
     }
 
     /// A count gives the source's total beside it when the two differ, groups

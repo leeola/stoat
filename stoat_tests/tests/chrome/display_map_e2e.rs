@@ -158,3 +158,87 @@ fn snapshot_open_rust_file_with_fold() {
     h.fold_focused(Point::new(1, 7)..Point::new(1, 12));
     h.assert_snapshot("snapshot_open_rust_file_with_fold");
 }
+
+/// The foreground of the first cell holding `symbol` on the first row of `h`'s
+/// frame whose text holds `row_text`.
+fn row_fg(
+    h: &stoat::test_harness::TestHarness,
+    row_text: &str,
+    symbol: &str,
+) -> Option<ratatui::style::Color> {
+    let buf = h.rendered_buffer();
+    let area = buf.area;
+    let row = (area.top()..area.bottom())
+        .map(|y| {
+            (area.left()..area.right())
+                .map(|x| &buf[(x, y)])
+                .collect::<Vec<_>>()
+        })
+        .find(|cells| {
+            let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+            text.contains(row_text)
+        })?;
+    row.into_iter()
+        .find(|cell| cell.symbol() == symbol)
+        .map(|cell| cell.fg)
+}
+
+/// A `.kit` file has no grammar, and Kit's own lexer colors it, its step word,
+/// its string, and its comment each in its theme color. The line read is the
+/// second, clear of the cursor, which opens on the first.
+#[test]
+fn a_kit_file_draws_keywords_strings_and_comments_in_theme_colors() {
+    let mut h = stoat::test_harness::TestHarness::with_size(60, 6);
+    h.stoat.stoatty = false;
+    let path = h.write_file("q.kit", "take 2\nfilter region == \"west\" # note\n");
+    h.open_file(&path);
+    h.snapshot();
+    let theme = |key| h.stoat.theme.get(key).fg;
+
+    assert_eq!(
+        ["f", "\"", "#"].map(|symbol| row_fg(&h, "filter region", symbol)),
+        [
+            theme("syntax.keyword"),
+            theme("syntax.string"),
+            theme("syntax.comment")
+        ],
+    );
+}
+
+/// Each edit lexes the file again on the next pass, so a typed line draws in
+/// its colors with no wait on a parse.
+#[test]
+fn typing_recolors_a_kit_file_with_no_wait() {
+    let mut h = stoat::test_harness::TestHarness::with_size(60, 6);
+    h.stoat.stoatty = false;
+    let path = h.write_file("q.kit", "filter a\n");
+    h.open_file(&path);
+    h.type_keys("o");
+    h.type_text("take 7");
+    h.snapshot();
+    let theme = |key| h.stoat.theme.get(key).fg;
+
+    assert_eq!(
+        ["t", "7"].map(|symbol| row_fg(&h, "take 7", symbol)),
+        [theme("syntax.keyword"), theme("syntax.constant.numeric")],
+    );
+}
+
+/// A `.kit` file longer than the lexer takes stays plain, drawn as a file of
+/// no language is. The comment read is on the second line, clear of the
+/// cursor, which opens on the first.
+#[test]
+fn a_kit_file_over_the_limit_stays_plain() {
+    let text = format!("take 1\n{}", "# x\n".repeat(512 * 1024 / 4));
+    let hash_fg = |name: &str| {
+        let mut h = stoat::test_harness::TestHarness::with_size(60, 6);
+        h.stoat.stoatty = false;
+        let path = h.write_file(name, &text);
+        h.open_file(&path);
+        h.snapshot();
+        row_fg(&h, "# x", "#")
+    };
+    let plain = hash_fg("big.txt");
+
+    assert_eq!((hash_fg("big.kit"), plain.is_some()), (plain, true));
+}

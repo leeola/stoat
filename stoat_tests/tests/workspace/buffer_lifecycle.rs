@@ -1576,3 +1576,23 @@ fn a_large_crlf_file_installs_its_rope_and_its_ending() {
         "and the rope holds the file with one terminator byte per line gone",
     );
 }
+
+/// A `.kit` file keeps the version its tokens were lexed at, which closing it
+/// drops with the rest of its state.
+#[test]
+fn closing_a_kit_buffer_releases_its_lexed_version() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = h.write_file("q.kit", "filter a\n");
+    h.open_file(&path);
+    h.snapshot();
+    let buffer_id = focused_buffer_id(&mut h.stoat);
+    let holds = |h: &TestHarness| {
+        h.stoat
+            .active_workspace()
+            .holds_buffer_state(buffer_id, Some(&path))
+    };
+    let open = holds(&h);
+
+    assert_eq!(dispatch(&mut h.stoat, &CloseBuffer), UpdateEffect::Redraw);
+    assert_eq!((open, holds(&h)), (true, false));
+}

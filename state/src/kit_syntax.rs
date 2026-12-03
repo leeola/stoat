@@ -1,0 +1,105 @@
+//! The colors of Kit text, which has no tree-sitter grammar.
+//!
+//! Kit classes its own tokens, and this module turns those classes into the
+//! token channel a parse fills for a language with a grammar. A table's Query
+//! Editor and a `.kit` file both take their colors from here, so the two color
+//! a query one way.
+
+use crate::{
+    buffer::TextBufferSnapshot,
+    display_map::{highlights::BufferSemanticTokens, syntax_theme::SyntaxStyles},
+    lsp::semantic_tokens,
+};
+use std::{path::Path, sync::Arc};
+use stoat_kit::syntax::highlight::{self, TokenClass};
+
+/// The longest text, in bytes, that a `.kit` file is colored at, past which it
+/// stays plain.
+///
+/// The lex runs on the run loop. A query is a few lines, so the bound only
+/// keeps a large file named `.kit` from stalling a frame.
+pub(crate) const LEX_LIMIT: usize = 512 * 1024;
+
+/// The token channel that colors `snapshot`'s text as Kit, each token in its
+/// class's syntax theme key.
+pub(crate) fn channel(
+    snapshot: &TextBufferSnapshot,
+    styles: &SyntaxStyles,
+) -> BufferSemanticTokens {
+    let text = snapshot.visible_text.to_string();
+    let items: Vec<_> = highlight::classify(&text)
+        .into_iter()
+        .map(|(span, class)| (span.range(), Some(scope_of(class)), None))
+        .collect();
+    let (tokens, ends, _) = semantic_tokens::anchor_tokens(&items, snapshot, styles);
+    BufferSemanticTokens::with_resolved_ends(tokens, Arc::clone(&styles.interner), &ends)
+}
+
+/// Whether `path` is a Kit file, by its `kit` extension in any case.
+pub(crate) fn is_kit_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("kit"))
+}
+
+/// The syntax theme key a Kit token of `class` draws in.
+///
+/// The keys are the ones a tree-sitter capture resolves through, so Kit colors
+/// under every theme as a file in another language does.
+fn scope_of(class: TokenClass) -> &'static str {
+    match class {
+        TokenClass::Keyword => "keyword",
+        TokenClass::Function => "function",
+        TokenClass::Option => "attribute",
+        TokenClass::Meta => "variable.special",
+        TokenClass::Field => "property",
+        TokenClass::String => "string",
+        TokenClass::Number => "number",
+        TokenClass::Constant => "constant.builtin",
+        TokenClass::Comment => "comment",
+        TokenClass::Operator => "operator",
+        TokenClass::Bracket => "punctuation.bracket",
+        TokenClass::Delimiter => "punctuation.delimiter",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_kit_path, scope_of};
+    use crate::display_map::syntax_theme;
+    use std::path::Path;
+    use stoat_kit::syntax::highlight::TokenClass;
+
+    /// Every class draws through a key the syntax theme knows, so no Kit token
+    /// goes uncolored for a misspelled key.
+    #[test]
+    fn every_class_has_a_theme_key() {
+        let unknown: Vec<TokenClass> = [
+            TokenClass::Keyword,
+            TokenClass::Function,
+            TokenClass::Option,
+            TokenClass::Meta,
+            TokenClass::Field,
+            TokenClass::String,
+            TokenClass::Number,
+            TokenClass::Constant,
+            TokenClass::Comment,
+            TokenClass::Operator,
+            TokenClass::Bracket,
+            TokenClass::Delimiter,
+        ]
+        .into_iter()
+        .filter(|class| syntax_theme::highlight_id_for_key(scope_of(*class)).is_none())
+        .collect();
+
+        assert_eq!(unknown, Vec::<TokenClass>::new());
+    }
+
+    #[test]
+    fn a_kit_path_is_known_by_its_extension_in_any_case() {
+        assert_eq!(
+            ["q.kit", "Q.KIT", "dir/q.Kit", "q.kitty", "kit", "q.txt"]
+                .map(|path| is_kit_path(Path::new(path))),
+            [true, true, true, false, false, false],
+        );
+    }
+}

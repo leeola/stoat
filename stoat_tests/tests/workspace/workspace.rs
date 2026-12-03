@@ -575,6 +575,52 @@ fn a_settled_buffer_clones_no_snapshot_to_decide_it_is_settled() {
     );
 }
 
+/// A `.kit` file lexes when its text moves, which earns a frame, and a pass
+/// over it unedited lexes nothing and earns none.
+#[test]
+fn a_kit_file_lexes_once_per_edit() {
+    let mut h = TestHarness::with_size(24, 4);
+    let path = h.write_file("q.kit", "filter a\n");
+    h.open_file(&path);
+    h.stoat.drive_parse_jobs();
+    let clones = |h: &TestHarness| h.stoat.active_workspace().parse_snapshot_clones.get();
+    let settled = clones(&h);
+    let idle = h.stoat.drive_parse_jobs();
+    {
+        let ws = h.stoat.active_workspace();
+        let id = ws.buffers.id_for_path(&path).expect("the buffer opened");
+        let buffer = ws.buffers.get(id).expect("the buffer");
+        buffer.write().expect("poisoned").edit(0..0, "take 1\n");
+    }
+    let edited = h.stoat.drive_parse_jobs();
+    let again = h.stoat.drive_parse_jobs();
+
+    assert_eq!(
+        (idle, edited, again, clones(&h) - settled),
+        (false, true, false, 1),
+    );
+}
+
+/// A `.kit` file whose tokens a hidden-buffer eviction dropped lexes again when
+/// it shows again.
+#[test]
+fn an_evicted_kit_file_lexes_again_when_shown() {
+    let mut h = TestHarness::with_size(24, 4);
+    h.stoat.settings.highlight_retention = Some(0);
+    let first = h.write_file("a.kit", "filter a\n");
+    let second = h.write_file("b.kit", "take 1\n");
+    h.open_file(&first);
+    h.stoat.drive_parse_jobs();
+    h.open_file(&second);
+    h.stoat.drive_parse_jobs();
+    let clones = |h: &TestHarness| h.stoat.active_workspace().parse_snapshot_clones.get();
+    let hidden = clones(&h);
+    h.open_file(&first);
+    h.stoat.drive_parse_jobs();
+
+    assert_eq!(clones(&h) - hidden, 1);
+}
+
 /// A just-opened buffer parses on the blocking pool however small it is, so
 /// the run loop never waits on tree-sitter.
 ///
