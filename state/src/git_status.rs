@@ -19,7 +19,9 @@ use crate::{
     workspace::diff,
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
+    iter::Sum,
+    ops::Add,
     path::{Path, PathBuf},
 };
 use stoat_language::LanguageRegistry;
@@ -105,6 +107,33 @@ pub struct Section {
     /// The section's files in path order. Never empty, since an empty section
     /// is left out.
     pub rows: Vec<FileRow>,
+}
+
+/// What a section's header sums of its rows: the files it lists and the lines
+/// they change.
+///
+/// A conflicted row adds its file and no line, since its counts stay zero
+/// while it waits for its conflict to resolve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SectionTotals {
+    pub files: usize,
+    pub lines: LineCount,
+}
+
+/// What the panel's header sums of the whole working tree.
+///
+/// Untracked lines stay apart from the tracked counts, since every line of a
+/// new file counts as added, and a few new files would swamp the count of the
+/// lines the edits change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RepoTotals {
+    /// The distinct files every section lists, so a file that two sections
+    /// list counts once.
+    pub files: usize,
+    /// The lines the staged and the unstaged sections add and delete.
+    pub tracked: LineCount,
+    /// The lines of the untracked files.
+    pub untracked_lines: u32,
 }
 
 /// The four sections git status sorts a changed file into.
@@ -393,6 +422,29 @@ impl GitStatusModel {
             sections,
         }
     }
+
+    /// What the panel's header sums of every section.
+    pub fn totals(&self) -> RepoTotals {
+        let files = self
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .map(|row| row.path.as_path())
+            .collect::<BTreeSet<&Path>>()
+            .len();
+        let lines = |kind| {
+            self.sections
+                .iter()
+                .find(|section| section.kind == kind)
+                .map_or_else(LineCount::default, |section| section.totals().lines)
+        };
+
+        RepoTotals {
+            files,
+            tracked: lines(SectionKind::Staged) + lines(SectionKind::Unstaged),
+            untracked_lines: lines(SectionKind::Untracked).added,
+        }
+    }
 }
 
 impl OpKind {
@@ -410,6 +462,17 @@ impl OpKind {
         match self {
             Self::Merge => scope::VCS_MERGE_BANNER,
             Self::Rebase => scope::VCS_REBASE_BANNER,
+        }
+    }
+}
+
+impl Section {
+    /// The files the section lists and the lines its rows change, as its
+    /// header shows them.
+    pub fn totals(&self) -> SectionTotals {
+        SectionTotals {
+            files: self.rows.len(),
+            lines: self.rows.iter().map(|row| row.lines).sum(),
         }
     }
 }
@@ -470,6 +533,23 @@ impl RowKind {
             Self::Renamed => renamed,
             Self::Untracked => untracked,
         }
+    }
+}
+
+impl Add for LineCount {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            added: self.added + other.added,
+            deleted: self.deleted + other.deleted,
+        }
+    }
+}
+
+impl Sum for LineCount {
+    fn sum<I: Iterator<Item = Self>>(counts: I) -> Self {
+        counts.fold(Self::default(), Add::add)
     }
 }
 

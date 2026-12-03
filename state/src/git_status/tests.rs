@@ -1,6 +1,6 @@
 use super::{
     merge_banner, BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note,
-    OpBanner, OpKind, RebaseProgress, RowKind, Section, SectionKind,
+    OpBanner, OpKind, RebaseProgress, RepoTotals, RowKind, Section, SectionKind, SectionTotals,
 };
 use crate::{
     host::{
@@ -385,6 +385,87 @@ fn a_file_changed_on_both_sides_lists_twice() {
                 }],
             ),
         ],
+    );
+}
+
+/// The Sections board's working tree: two staged files, three unstaged files
+/// with one of them staged too, and two untracked files.
+fn board_model() -> GitStatusModel {
+    let file = |rel, kind, added, deleted| lined(row(rel, kind, Note::None), added, deleted);
+    let also = |file_row: FileRow, other: SectionKind| FileRow {
+        also_in: Some(other),
+        ..file_row
+    };
+    GitStatusModel {
+        root: PathBuf::from(ROOT),
+        branch: None,
+        divergence: Divergence::Unknown,
+        upstream: String::new(),
+        op: None,
+        sections: vec![
+            section(
+                SectionKind::Staged,
+                vec![
+                    file("stoat/src/render/diff_status.rs", RowKind::Added, 19, 0),
+                    also(
+                        file("stoat/src/theme.rs", RowKind::Modified, 6, 1),
+                        SectionKind::Unstaged,
+                    ),
+                ],
+            ),
+            section(
+                SectionKind::Unstaged,
+                vec![
+                    file("config.stcfg", RowKind::Modified, 14, 2),
+                    file("stoat/src/render/chrome.rs", RowKind::Modified, 5, 6),
+                    also(
+                        file("stoat/src/theme.rs", RowKind::Modified, 2, 0),
+                        SectionKind::Staged,
+                    ),
+                ],
+            ),
+            section(
+                SectionKind::Untracked,
+                vec![
+                    file(
+                        "stoat_tests/tests/paint/minimap_diff_status_row.rs",
+                        RowKind::Untracked,
+                        26,
+                        0,
+                    ),
+                    file("themes/ermine-night.json", RowKind::Untracked, 42, 0),
+                ],
+            ),
+        ],
+    }
+}
+
+/// Each section header sums its rows' files and lines, as the Sections board
+/// draws them.
+#[test]
+fn each_section_totals_its_rows() {
+    let totals: Vec<SectionTotals> = board_model().sections.iter().map(Section::totals).collect();
+    let sums = |files, added, deleted| SectionTotals {
+        files,
+        lines: LineCount { added, deleted },
+    };
+    assert_eq!(totals, [sums(2, 25, 1), sums(3, 21, 8), sums(2, 68, 0)]);
+}
+
+/// The header's repo total counts the file both sides change once, and keeps
+/// the untracked lines apart from the tracked counts.
+#[test]
+fn the_repo_total_counts_a_split_file_once_and_keeps_untracked_lines_apart() {
+    assert_eq!(
+        board_model().totals(),
+        RepoTotals {
+            files: 6,
+            tracked: LineCount {
+                added: 46,
+                deleted: 9
+            },
+            untracked_lines: 68,
+        },
     );
 }
 
