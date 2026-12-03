@@ -239,9 +239,9 @@ fn scope_fg(h: &TestHarness, name: &str) -> Color {
 
 /// The grid draws a four-cell gutter of row numbers, then each column as wide
 /// as its name and Type Tag or its widest cell, a column of numbers flush
-/// right, under the Query Editor's one empty line. Inside stoatty the tags draw
-/// as small text runs and a hairline rules the header off, which the frame's
-/// text draws as `─` past the names.
+/// right, under the Query Editor's one empty line and the chip strip. Inside
+/// stoatty the tags draw as small text runs and a hairline rules the header
+/// off, which the frame's text draws as `─` past the names.
 #[test]
 fn the_grid_shows_names_then_rows() {
     let h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
@@ -249,10 +249,12 @@ fn the_grid_shows_names_then_rows() {
     let text = h.rendered_text();
 
     assert_eq!(
-        rows(&h, 5),
+        rows(&h, 6),
         [
             "",
             "   1",
+            "  chips and the column menu wri\u{2026} 10 rows \
+             \u{2502}  sort   filter   SQL   join   edit",
             "      order_id int  date date   region string  product string  qty int",
             "   1         10241  2026-10-13  west           stoat tee             6",
             "   2         10242  2026-10-12  west           ermine mug            9",
@@ -260,13 +262,13 @@ fn the_grid_shows_names_then_rows() {
     );
     assert_eq!(
         text.lines()
-            .nth(2)
+            .nth(3)
             .map(|row| row.chars().take(6).collect::<String>()),
         Some(format!(" {}", "\u{2500}".repeat(5))),
         "the hairline under the header's gutter",
     );
     assert_eq!(
-        [buf[(6, 2)].modifier, buf[(13, 3)].modifier],
+        [buf[(6, 3)].modifier, buf[(13, 4)].modifier],
         [Modifier::BOLD, Modifier::empty()],
         "header and first row style",
     );
@@ -275,7 +277,7 @@ fn the_grid_shows_names_then_rows() {
         decode_stream(&h.stoat.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
-                Command::TextRun(run) if run.row == 32 => Some((run.text, run.scale)),
+                Command::TextRun(run) if run.row == 48 => Some((run.text, run.scale)),
                 _ => None,
             })
             .collect::<Vec<_>>(),
@@ -295,15 +297,24 @@ fn the_grid_shows_names_then_rows() {
 /// CSV, which its document still holds.
 #[test]
 fn an_empty_result_says_why_on_its_first_row() {
-    let rows_of = |name, text| rows(&shown_as_table(TestHarness::default(), name, text), 4);
+    let rows_of = |name, text| rows(&shown_as_table(TestHarness::default(), name, text), 5);
 
     assert_eq!(
         [rows_of("empty.csv", "a,b\n"), rows_of("bad.json", "[{]")],
         [
-            ["", "   1", "      a string  b string", "  no rows"],
             [
                 "",
                 "   1",
+                "  chips and the column menu writ\u{2026} 0 rows \
+                 \u{2502}  sort   filter   SQL   join   edit",
+                "      a string  b string",
+                "  no rows",
+            ],
+            [
+                "",
+                "   1",
+                "  chips and the column menu write into th\u{2026}  \
+                 sort   filter   SQL   join   edit",
                 "",
                 "  bad.json: line 1, column 3: expected a member name or '}'",
             ],
@@ -317,7 +328,7 @@ fn an_empty_result_says_why_on_its_first_row() {
 fn a_column_that_ends_past_the_frame_is_left_off() {
     let header = |width| {
         let h = TestHarness::with_size(width, 24);
-        rows(&shown_as_table(h, "sales.csv", SALES_CSV), 3).pop()
+        rows(&shown_as_table(h, "sales.csv", SALES_CSV), 4).pop()
     };
 
     assert_eq!(
@@ -352,10 +363,10 @@ fn rows_stop_above_the_frame() {
 fn the_header_carries_names_and_type_tags() {
     let h = shown_in_cells("sales.csv", SALES_CSV);
     let surface = h.stoat.theme.get(scope::UI_TABLE_HEADER).bg;
-    let bg = |x| Some(h.rendered_buffer()[(x, 2)].bg);
+    let bg = |x| Some(h.rendered_buffer()[(x, 3)].bg);
 
     assert_eq!(
-        (rows(&h, 3).pop(), [bg(1), bg(30), bg(118)]),
+        (rows(&h, 4).pop(), [bg(1), bg(30), bg(118)]),
         (
             Some(
                 "      order_id int  date date   region string  product string  qty int  \
@@ -373,7 +384,7 @@ fn the_header_carries_names_and_type_tags() {
 fn a_csv_column_of_empty_cells_keeps_its_read_tag() {
     let h = shown_in_cells("sparse.csv", "a,b\n1,\n2,\n");
 
-    assert_eq!(rows(&h, 3).pop(), Some("      a int  b string".to_string()));
+    assert_eq!(rows(&h, 4).pop(), Some("      a int  b string".to_string()));
 }
 
 /// A name and tag too wide for the widest column keep the name and drop the
@@ -383,7 +394,7 @@ fn a_header_too_wide_for_its_column_drops_its_tag() {
     let name = format!("{}nam", "long_".repeat(7));
     let h = shown_in_cells("wide.csv", &format!("{name}\na\nb\n"));
 
-    assert_eq!(rows(&h, 3).pop(), Some(format!("      {name}")));
+    assert_eq!(rows(&h, 4).pop(), Some(format!("      {name}")));
 }
 
 /// A cell longer than the widest column ends in U+2026 at the column's end.
@@ -392,7 +403,7 @@ fn a_cell_too_long_for_its_column_ends_in_an_ellipsis() {
     let h = shown_in_cells("note.csv", &format!("note\n{}\n", "x".repeat(50)));
 
     assert_eq!(
-        rows(&h, 4).pop(),
+        rows(&h, 5).pop(),
         Some(format!("   1  {}\u{2026}", "x".repeat(39))),
     );
 }
@@ -408,7 +419,7 @@ fn numbers_align_right_and_text_left() {
     ];
 
     assert_eq!(
-        (3..13)
+        (4..14)
             .map(|y| (field(&h, y, 63..70), field(&h, y, 32..45)))
             .collect::<Vec<_>>(),
         qty.iter()
@@ -431,10 +442,10 @@ fn cells_take_their_kind_color() {
 
     assert_eq!(
         [
-            ink(&h, 13, 3),
-            ink(&h, 32, 3),
-            ink(&h, 20, 3),
-            ink(&h, 81, 3)
+            ink(&h, 13, 4),
+            ink(&h, 32, 4),
+            ink(&h, 20, 4),
+            ink(&h, 81, 4)
         ],
         [
             scope::UI_TABLE_CELL_INT,
@@ -453,7 +464,7 @@ fn a_stray_cell_takes_the_mixed_color() {
     let h = shown_in_cells("sales.csv", &SALES_CSV.replacen(",6,", ",n/a,", 1));
 
     assert_eq!(
-        (field(&h, 3, 63..70), ink(&h, 67, 3), field(&h, 2, 63..70)),
+        (field(&h, 4, 63..70), ink(&h, 67, 4), field(&h, 3, 63..70)),
         (
             "    n/a".to_string(),
             scope_fg(&h, scope::UI_TABLE_CELL_MIXED),
@@ -471,10 +482,10 @@ fn a_missing_cell_draws_a_dash() {
 
     assert_eq!(
         (
-            field(&h, 4, 91..95),
-            ink(&h, 91, 4),
             field(&h, 5, 91..95),
             ink(&h, 91, 5),
+            field(&h, 6, 91..95),
+            ink(&h, 91, 6),
         ),
         ("\u{2014}   ".to_string(), null, "null".to_string(), null),
     );
@@ -485,7 +496,7 @@ fn a_missing_cell_draws_a_dash() {
 fn a_theme_without_a_header_style_draws_bold_names() {
     let h = shown_under("theme bare { }", "bare", "sales.csv", SALES_CSV);
 
-    assert_eq!(h.rendered_buffer()[(6, 2)].modifier, Modifier::BOLD);
+    assert_eq!(h.rendered_buffer()[(6, 3)].modifier, Modifier::BOLD);
 }
 
 /// Each row's number stands right-aligned in the gutter, from 1.
@@ -494,7 +505,7 @@ fn rows_are_numbered_from_one() {
     let h = shown_in_cells("sales.csv", SALES_CSV);
 
     assert_eq!(
-        (3..13).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>(),
+        (4..14).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>(),
         (1..=10).map(|n| format!("{n:>3} ")).collect::<Vec<_>>(),
     );
 }
@@ -511,8 +522,8 @@ fn the_cursor_row_and_column_header_are_filled() {
     assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
         (
-            vec![(4, 1..19), (4, 31..119)],
-            vec![(2, 19..31), (4, 19..31)]
+            vec![(5, 1..19), (5, 31..119)],
+            vec![(3, 19..31), (5, 19..31)]
         ),
     );
 }
@@ -528,14 +539,14 @@ fn an_unfocused_table_draws_no_cursor() {
     let bg = |x, y| h.rendered_buffer()[(x, y)].bg;
 
     assert_eq!(
-        (field(&h, 2, 6..14), [bg(10, 2), bg(10, 3)]),
-        ("order_id".to_string(), [bg(25, 2), bg(10, 4)]),
+        (field(&h, 3, 6..14), [bg(10, 3), bg(10, 4)]),
+        ("order_id".to_string(), [bg(25, 3), bg(10, 5)]),
     );
 }
 
-/// A frame 12 rows tall holds seven of the ten rows under the query and five
-/// of the seven columns, so the last row and the last column scroll the grid
-/// to them.
+/// A frame 12 rows tall holds six of the ten rows under the query and the chip
+/// strip, and five of the seven columns, so the last row and the last column
+/// scroll the grid to them.
 #[test]
 fn the_grid_draws_from_its_scroll() {
     let mut h = shown_as_table(TestHarness::with_size(80, 12), "sales.csv", SALES_CSV);
@@ -547,8 +558,9 @@ fn the_grid_draws_from_its_scroll() {
         [
             "",
             "   1",
+            "  chips and the column menu wri\u{2026} 10 rows \
+             \u{2502}  sort   filter   SQL   join   edit",
             "      region string  product string  qty int  revenue decimal  rep string",
-            "   4  south          stoat tee             2            48.00  ada",
             "   5  east           ermine mug           10           140.00  sol",
             "   6  west           den lamp             11           649.00  rue",
             "   7  east           whisker pen          10            62.50  ada",
@@ -573,7 +585,7 @@ fn the_cursor_columns_tag_sits_on_its_fill() {
         decode_stream(&h.stoat.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
-                Command::TextRun(run) if run.row == 32 => Some((run.text, run.bg)),
+                Command::TextRun(run) if run.row == 48 => Some((run.text, run.bg)),
                 _ => None,
             })
             .collect::<Vec<_>>(),
@@ -600,7 +612,17 @@ fn the_cursor_column_is_drawn_whole() {
     h.snapshot();
     let body = format!("   1  {wide}");
 
-    assert_eq!(rows(&h, 4), ["", "   1", "      g string", body.as_str()]);
+    assert_eq!(
+        rows(&h, 5),
+        [
+            "",
+            "   1",
+            "  chips and the column menu write\u{2026} 1 row \
+             \u{2502}  sort   filter   SQL   join   edit",
+            "      g string",
+            body.as_str(),
+        ],
+    );
 }
 
 /// A cursor past the rows its run has sent, where it stands until the run of a
@@ -614,12 +636,13 @@ fn a_cursor_past_the_rows_sent_fills_no_row() {
 
     assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
-        (vec![], vec![(2, 19..31)]),
+        (vec![], vec![(3, 19..31)]),
     );
 }
 
 /// A pane that shrinks under the cursor's row scrolls the rows, so the cursor's
-/// row, the tenth, is the last of the five rows the body holds under the query.
+/// row, the tenth, is the last of the four rows the body holds under the query
+/// and the chip strip.
 #[test]
 fn a_pane_shrunk_under_the_cursor_scrolls_to_its_row() {
     let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
@@ -636,7 +659,7 @@ fn a_pane_shrunk_under_the_cursor_scrolls_to_its_row() {
         (
             " 10 ".to_string(),
             vec![(7, 1..5), (7, 19..119)],
-            vec![(2, 5..19), (7, 5..19)]
+            vec![(3, 5..19), (7, 5..19)]
         ),
     );
 }
@@ -664,7 +687,7 @@ fn a_pane_shrunk_while_a_run_reads_fills_no_row() {
 
     assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
-        (vec![], vec![(2, 5..19)]),
+        (vec![], vec![(3, 5..19)]),
     );
 }
 
@@ -675,17 +698,17 @@ fn a_grown_pane_shows_the_rows_above() {
     let mut h = shown_as_table(TestHarness::with_size(120, 12), "sales.csv", SALES_CSV);
     h.type_keys("G");
     h.snapshot();
-    let scrolled = field(&h, 3, 1..5);
+    let scrolled = field(&h, 4, 1..5);
     h.resize(120, 24);
     h.snapshot();
 
     assert_eq!(
         (
             scrolled,
-            (3..13).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>()
+            (4..14).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>()
         ),
         (
-            "  4 ".to_string(),
+            "  5 ".to_string(),
             (1..=10).map(|n| format!("{n:>3} ")).collect::<Vec<_>>()
         ),
     );
@@ -826,10 +849,11 @@ fn a_table_before_its_first_read_shows_no_facts() {
     assert_eq!(status_runs(&h), [" NOR  (unnamed) sales.csv  raw csv "]);
 }
 
-/// A two-line query takes the two rows between the frame's top row and the
-/// header, its text and the cells after it on the query's surface.
+/// A two-line query takes the two rows between the frame's top row and the chip
+/// strip, its text and the cells after it on the query's surface, and the strip
+/// holds its two steps' chips above the header.
 #[test]
-fn the_query_rows_sit_between_the_label_and_the_header() {
+fn the_query_rows_sit_between_the_label_and_the_strip() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
     {
         let ws = h.stoat.active_workspace();
@@ -845,12 +869,14 @@ fn the_query_rows_sit_between_the_label_and_the_header() {
     let bg = |x, y| Some(h.rendered_buffer()[(x, y)].bg);
 
     assert_eq!(
-        (rows(&h, 4), [bg(6, 1), bg(20, 1), bg(6, 2)]),
+        (rows(&h, 5), [bg(6, 1), bg(20, 1), bg(6, 2)]),
         (
             [
                 "",
                 "   1  take 2",
                 "   2  select {qty}",
+                "   take 2 \u{d7}   select {qty} \u{d7}  chips and the column menu write into the \
+                 \u{2026} 10 rows \u{2502}  sort   filter   SQL   join   edit",
                 "      order_id int  date date   region string  product string  qty int  \
                  revenue decimal  rep string",
             ]
@@ -959,4 +985,204 @@ fn a_query_that_grows_a_line_shows_both() {
     let frame = h.render_composited();
 
     assert_eq!(frame_rows(&frame, 3), ["", "   1  take 2", "   2"]);
+}
+
+/// Replaces the focused table's query with `text` and waits out the run's
+/// debounce, so the frame shows the rows the query keeps.
+fn ran_query(h: &mut TestHarness, text: &str) {
+    {
+        let ws = h.stoat.active_workspace();
+        let table = ws.focused_table().expect("a table");
+        let query = ws.buffers.get(table.query_buffer).expect("the query");
+        let mut query = query.write().expect("poisoned");
+        let len = query.rope().len();
+        query.edit(0..len, text);
+    }
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+}
+
+/// The strip reads each kind of chip after its word, the hint, the count of the
+/// rows the run kept out of the file's, then the Capability Strip.
+#[test]
+fn the_strip_reads_chips_then_count_then_capabilities() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+    let strip = "  filter  region = west \u{d7}  sort  revenue \u{25bc} \u{d7}  chips and the \
+                 column\u{2026} 3 of 10 rows \u{2502}  sort   filter   SQL   join   edit";
+
+    assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
+}
+
+/// A kind's word stands before its first chip and not again.
+#[test]
+fn each_kind_of_chip_has_one_word() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 5 && qty < 11\nsort {-qty, date}");
+    let strip = "  filter  qty > 5 \u{d7}   qty < 11 \u{d7}  sort  qty \u{25bc} \u{d7}   \
+                 date \u{25b2} \u{d7}  chips \u{2026} 6 of 10 rows \u{2502}  sort   filter   \
+                 SQL   join   edit";
+
+    assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
+}
+
+/// A label cell of each kind of chip takes its kind's colors, and the close
+/// mark takes the close color on its chip's box. A mutation's chip and an
+/// `into`'s take the step colors.
+#[test]
+fn chips_take_their_kind_colors() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(
+        &mut h,
+        "filter qty > 1 | sort {date} | at x | take 2 | delete | into out",
+    );
+    let cell = |x| {
+        let cell = &h.rendered_buffer()[(x, 2)];
+        (Some(cell.fg), Some(cell.bg))
+    };
+    let colors = |name| {
+        let style = h.stoat.theme.get(name);
+        (style.fg, style.bg)
+    };
+    let step = colors(scope::UI_TABLE_CHIP_STEP);
+
+    assert_eq!(
+        (
+            rows(&h, 3).pop(),
+            [
+                cell(10),
+                cell(27),
+                cell(38),
+                cell(44),
+                cell(55),
+                cell(66),
+                cell(18)
+            ]
+        ),
+        (
+            Some(
+                "  filter  qty > 1 \u{d7}  sort  date \u{25b2} \u{d7}   x \u{d7}   take 2 \u{d7}   \
+                 delete \u{d7}   out \u{d7}  10 rows \u{2502}  sort   filter   SQL   join   edit"
+                    .to_string()
+            ),
+            [
+                colors(scope::UI_TABLE_CHIP_FILTER),
+                colors(scope::UI_TABLE_CHIP_SORT),
+                colors(scope::UI_TABLE_CHIP_SCOPE),
+                step,
+                step,
+                step,
+                (
+                    colors(scope::UI_TABLE_CHIP_CLOSE).0,
+                    colors(scope::UI_TABLE_CHIP_FILTER).1
+                ),
+            ],
+        ),
+    );
+}
+
+/// A row a filter skips is counted beside the rows it kept, in the mixed color.
+#[test]
+fn a_skip_is_counted_beside_the_rows() {
+    let mut h = shown_in_cells("sales.csv", &SALES_CSV.replacen(",6,", ",n/a,", 1));
+    ran_query(&mut h, "filter qty >= 3");
+
+    assert_eq!(
+        (rows(&h, 3).pop(), ink(&h, 54, 2)),
+        (
+            Some(
+                "  filter  qty \u{2265} 3 \u{d7}  chips and the co\u{2026} 8 of 10 rows \u{b7} 1 \
+                 skipped: qty is a string \u{2502}  sort   filter   SQL   join   edit"
+                    .to_string()
+            ),
+            scope_fg(&h, scope::UI_TABLE_CELL_MIXED)
+        ),
+    );
+}
+
+/// An entry of the Capability Strip that the source cannot do is struck
+/// through, and one it can is not.
+#[test]
+fn an_unlit_capability_is_struck() {
+    let h = shown_in_cells("sales.csv", SALES_CSV);
+    let modifier = |x| h.rendered_buffer()[(x, 2)].modifier;
+    let struck = Modifier::CROSSED_OUT;
+
+    assert_eq!(
+        (field(&h, 2, 83..118), [84, 91, 100, 106, 113].map(modifier)),
+        (
+            " sort   filter   SQL   join   edit ".to_string(),
+            [Modifier::empty(), Modifier::empty(), struck, struck, struck]
+        ),
+    );
+}
+
+/// Chips that do not fit before the count give way to a count of how many are
+/// left off.
+#[test]
+fn chips_past_the_count_are_counted() {
+    let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 1 && qty > 2 && qty > 3 && qty > 4");
+
+    let strip = "  filter  qty > 1 \u{d7}  +3     8 of 10 rows \u{2502}  sort   filter   SQL   \
+                 join   edit";
+
+    assert_eq!(rows(&h, 3).pop(), Some(strip.to_string()));
+}
+
+/// Inside stoatty each chip and each lit capability draws in a box of its
+/// color and each unlit capability in a hairline ring, and a hairline under the
+/// strip rules it off, which the frame's text draws as a rule glyph in the
+/// strip's margin.
+#[test]
+fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
+    let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 1");
+    let panels: Vec<_> = decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Panel(panel) if panel.top == 2 => {
+                Some((panel.left, panel.width, panel.style, panel.fill))
+            },
+            _ => None,
+        })
+        .collect();
+    let lit = Some([0x1b, 0x2a, 0x2d]);
+    let margin = h
+        .rendered_text()
+        .lines()
+        .nth(2)
+        .map(|row| row.chars().take(2).collect::<String>());
+
+    assert_eq!(
+        (panels, margin),
+        (
+            vec![
+                (72, 6, BorderStyle::Light, None),
+                (65, 6, BorderStyle::Light, None),
+                (59, 5, BorderStyle::Light, None),
+                (50, 8, BorderStyle::None_, lit),
+                (43, 6, BorderStyle::None_, lit),
+                (9, 11, BorderStyle::None_, Some([0x29, 0x25, 0x1b])),
+            ],
+            Some(" \u{2500}".to_string()),
+        ),
+    );
+}
+
+/// With no query the strip draws no chip, and the count reads the rows alone,
+/// as many as the file holds.
+#[test]
+fn an_empty_query_shows_the_count_alone() {
+    let h = shown_in_cells("sales.csv", SALES_CSV);
+
+    assert_eq!(
+        rows(&h, 3).pop(),
+        Some(
+            "  chips and the column menu write into the query \u{b7} edits re-derive the \
+             \u{2026} 10 rows \u{2502}  sort   filter   SQL   join   edit"
+                .to_string()
+        )
+    );
 }

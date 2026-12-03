@@ -332,6 +332,22 @@ The typed UI scopes, by group (syntax scopes are open-ended):
 - `ui.table.query` -- the rows of a table view's Query Editor, above its
   grid, as their background. A theme that leaves it unset leaves the query on
   the editor surface, as default_dark does.
+- `ui.table.chip.filter`, `ui.table.chip.sort`, `ui.table.chip.scope`,
+  `ui.table.chip.step`, `ui.table.chip.close` -- the chips of a table view's
+  chip strip, the row under its Query Editor: one per condition of the
+  query's filter, one per key of its sort, one per `at` or `flatten`, and one
+  per other step. Each kind's foreground draws its chips' labels and its
+  background their boxes, and the close scope's foreground draws the mark that
+  ends each chip. A theme that leaves a kind unset draws its labels in
+  `ui.text` with no box, and one that leaves the close unset draws the mark in
+  its chip's color. default_dark draws every kind in its dim text on its
+  subtle surface.
+- `ui.table.capability.on`, `ui.table.capability.off` -- the entries of a
+  table view's Capability Strip, at the right end of its chip strip. What the
+  table's source can do draws as a chip in the on scope, and what it cannot
+  draws in the off scope's foreground and modifiers, inside stoatty in a
+  hairline ring of `ui.divider`. default_dark draws the entries it can do as
+  its chips are drawn and the others struck through in its dim text.
 - `ui.pane_picker.badge` -- the digit badge the Pane Picker draws on each
   pane it reaches: the background is the fill, and the foreground is the
   digit and the border. A theme that leaves it unset fills the badge with the

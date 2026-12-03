@@ -957,6 +957,40 @@ pub mod scope {
     /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
     /// foreground.
     pub const UI_TABLE_CELL_MIXED: &str = "ui.table.cell.mixed";
+    /// A Filter Chip in a table view's chip strip, one condition of the query's
+    /// filter, with the foreground for its label and the background for its
+    /// box.
+    ///
+    /// A theme that leaves it unset draws the label in the [`UI_TEXT`]
+    /// foreground with no box.
+    pub const UI_TABLE_CHIP_FILTER: &str = "ui.table.chip.filter";
+    /// A Sort Chip in a table view's chip strip, one key of the query's sort,
+    /// drawn as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
+    pub const UI_TABLE_CHIP_SORT: &str = "ui.table.chip.sort";
+    /// A Scope Chip in a table view's chip strip, an `at` or a `flatten`, drawn
+    /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
+    pub const UI_TABLE_CHIP_SCOPE: &str = "ui.table.chip.scope";
+    /// The chip of any other step in a table view's chip strip, such as a
+    /// `select`, a mutation, or an `into`, drawn as [`UI_TABLE_CHIP_FILTER`]
+    /// draws a filter's.
+    pub const UI_TABLE_CHIP_STEP: &str = "ui.table.chip.step";
+    /// The close mark that ends each chip in a table view's chip strip, as its
+    /// foreground.
+    ///
+    /// A theme that leaves it unset draws the mark in its chip's foreground.
+    pub const UI_TABLE_CHIP_CLOSE: &str = "ui.table.chip.close";
+    /// An entry of a table view's Capability Strip that its source can do, with
+    /// the foreground for its name and the background for its box.
+    ///
+    /// A theme that leaves it unset draws the name in the [`UI_TEXT`]
+    /// foreground with no box.
+    pub const UI_TABLE_CAPABILITY_ON: &str = "ui.table.capability.on";
+    /// An entry of a table view's Capability Strip that its source cannot do,
+    /// with the foreground and the modifiers for its name.
+    ///
+    /// Inside stoatty a hairline ring in the [`UI_DIVIDER`] foreground stands
+    /// around it.
+    pub const UI_TABLE_CAPABILITY_OFF: &str = "ui.table.capability.off";
     /// The chip in the Commit Preview's header that marks the preview read-only,
     /// with the foreground for its text and the background for its box.
     ///
@@ -2407,6 +2441,57 @@ mod tests {
                 .and_then(|style| style.bg)
         };
         assert_eq!([bg(&ermine), bg(&dark)], [Some(rgb(0x141619)), None]);
+    }
+
+    /// The ermine theme draws a table's chips and Capability Strip in the Tables
+    /// boards' colors: amber filters, blue sorts, cyan scopes and lit entries,
+    /// gray steps, and struck entries in the disabled gray. default_dark draws
+    /// every chip and lit entry in its dim text on its subtle surface.
+    #[test]
+    fn the_ermine_theme_colors_the_chip_strip() {
+        let [ermine, dark] = shipped_themes();
+        let styles = |theme: &Theme| {
+            [
+                scope::UI_TABLE_CHIP_FILTER,
+                scope::UI_TABLE_CHIP_SORT,
+                scope::UI_TABLE_CHIP_SCOPE,
+                scope::UI_TABLE_CHIP_STEP,
+                scope::UI_TABLE_CHIP_CLOSE,
+                scope::UI_TABLE_CAPABILITY_ON,
+                scope::UI_TABLE_CAPABILITY_OFF,
+            ]
+            .map(|name| {
+                theme
+                    .try_get(name)
+                    .map(|style: Style| (style.fg, style.bg, style.add_modifier))
+            })
+        };
+        let none = Modifier::empty();
+        let (dim, subtle) = (Some(rgb(0xabb2bf)), Some(rgb(0x333842)));
+
+        assert_eq!(
+            [styles(&ermine), styles(&dark)],
+            [
+                [
+                    Some((Some(rgb(0xe8bd6a)), Some(rgb(0x29251b)), none)),
+                    Some((Some(rgb(0x7fb0ff)), Some(rgb(0x1d2433)), none)),
+                    Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
+                    Some((Some(rgb(0xa3a9b5)), Some(rgb(0x252830)), none)),
+                    Some((Some(rgb(0x5b616d)), None, none)),
+                    Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
+                    Some((Some(rgb(0x5b616d)), None, Modifier::CROSSED_OUT)),
+                ],
+                [
+                    Some((dim, subtle, none)),
+                    Some((dim, subtle, none)),
+                    Some((dim, subtle, none)),
+                    Some((dim, subtle, none)),
+                    Some((dim, None, none)),
+                    Some((dim, subtle, none)),
+                    Some((dim, None, Modifier::CROSSED_OUT)),
+                ],
+            ],
+        );
     }
 
     /// The ermine theme draws the Commit Preview's read-only chip in the special

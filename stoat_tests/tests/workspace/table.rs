@@ -468,8 +468,8 @@ fn movement_keys_walk_the_cursor_and_stop_at_the_edges() {
     );
 }
 
-/// The page keys step as many rows as the grid shows, seven of the ten rows
-/// of the file under the query in a harness 12 rows tall.
+/// The page keys step as many rows as the grid shows, six of the ten rows of
+/// the file under the query and the chip strip in a harness 12 rows tall.
 #[test]
 fn page_keys_step_the_rows_the_grid_shows() {
     let keys = ["Ctrl-f", "PageDown", "Ctrl-f j Ctrl-b", "PageDown j PageUp"];
@@ -479,7 +479,7 @@ fn page_keys_step_the_rows_the_grid_shows() {
             focused_table(&sales_table(12)).viewport.0,
             keys.map(|keys| cursor_after(12, keys)),
         ),
-        (7, [(7, 0), (7, 0), (1, 0), (1, 0)]),
+        (6, [(6, 0), (6, 0), (1, 0), (1, 0)]),
     );
 }
 

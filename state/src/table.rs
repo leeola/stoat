@@ -31,6 +31,7 @@ use std::{
     time::Duration,
 };
 use stoat_kit::{
+    chip::{self, Chip},
     diag::{Code, Diagnostic, Severity},
     doc::{
         csv::{self, CsvOptions},
@@ -114,9 +115,11 @@ impl SourceFormat {
 /// Where a table view's grid draws in its pane, inside a frame one cell wide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableRegions {
-    /// The rows of the Query Editor, between the frame's top row and the
-    /// header.
+    /// The rows of the Query Editor, under the frame's top row.
     pub query: Rect,
+    /// The row of the chip strip, between the query and the header, which a
+    /// pane too short for both leaves to the query.
+    pub chips: Rect,
     /// The row of the column names.
     pub header: Rect,
     /// The rows of records under the header.
@@ -196,6 +199,9 @@ pub struct TableState {
     /// The scratch buffer the Query Editor shows, which holds the query's
     /// text.
     pub query_buffer: BufferId,
+    /// The chips of the query's text, which the chip strip draws. The pump
+    /// lists them again after each edit of the query.
+    pub chips: Vec<Chip>,
     pub result: TableResult,
     /// The cell the cursor stands on, its row and its column in
     /// [`Self::result`].
@@ -217,9 +223,9 @@ pub struct TableState {
     wanted: Option<(u64, u64)>,
     /// The timer a change waits out before its run starts.
     debounce: Pending<()>,
-    /// The query buffer version whose classes the query's editor colors its
-    /// text by.
-    colored: Option<u64>,
+    /// The query buffer version that the query's colors and [`Self::chips`] were
+    /// read from.
+    query_read: Option<u64>,
     pending: Option<PendingRun>,
 }
 
@@ -246,6 +252,7 @@ impl TableState {
             focus: TableFocus::Grid,
             query_editor,
             query_buffer,
+            chips: Vec::new(),
             result: TableResult::default(),
             cursor: (0, 0),
             scroll: (0, 0),
@@ -255,7 +262,7 @@ impl TableState {
             ran: None,
             wanted: None,
             debounce: Pending::default(),
-            colored: None,
+            query_read: None,
             pending: None,
         }
     }
@@ -321,13 +328,14 @@ impl TableState {
         );
     }
 
-    /// Colors the `query` buffer's text by Kit's classes once its version moved
-    /// since the last coloring, answering whether it colored.
+    /// Reads the `query` buffer's text once its version moved since the last
+    /// read, coloring it by Kit's classes and listing its chips, and answers
+    /// whether it read.
     ///
     /// The query buffer has no language, so the parse pipeline leaves its token
-    /// channel to the table. Coloring runs ahead of the debounce, so the colors
-    /// keep up with typing while a run waits.
-    fn color_query(
+    /// channel to the table. The read runs ahead of the debounce, so the colors
+    /// and the chips keep up with typing while a run waits.
+    fn read_query(
         &mut self,
         query: Option<&SharedBuffer>,
         editors: &mut SlotMap<EditorId, EditorState>,
@@ -336,9 +344,9 @@ impl TableState {
         let Some(query) = query else {
             return false;
         };
-        let (version, tokens) = {
+        let (version, text, tokens) = {
             let query = query.read().expect("buffer poisoned");
-            if self.colored == Some(query.version()) {
+            if self.query_read == Some(query.version()) {
                 return false;
             }
             let text = query.rope().to_string();
@@ -347,7 +355,7 @@ impl TableState {
                 .map(|(span, class)| (span.range(), Some(scope_of(class)), None))
                 .collect();
             let (tokens, _, _) = semantic_tokens::anchor_tokens(&items, &query.snapshot, styles);
-            (query.version(), tokens)
+            (query.version(), text, tokens)
         };
         let Some(editor) = editors.get_mut(self.query_editor) else {
             return false;
@@ -358,7 +366,8 @@ impl TableState {
             tokens,
             Arc::clone(&styles.interner),
         );
-        self.colored = Some(version);
+        self.chips = chip::chips(&parser::parse(&text).node);
+        self.query_read = Some(version);
         true
     }
 
@@ -692,14 +701,14 @@ impl Catalog for OneDoc {
     }
 }
 
-/// Colors each query of the active workspace's tables that changed, starts a
+/// Reads each query of the active workspace's tables that changed, starts a
 /// run for each table whose buffer or query changed since its last run, and
 /// takes in what the runs have sent.
 ///
 /// A table of the active tab whose buffer has left the registry closes back
 /// to the view it covered, and one elsewhere stays as it is. Answers whether a
-/// table closed, a query was colored, a run started, or a message came in, so
-/// a caller that drives the pumps to rest stops once nothing moves.
+/// table closed, a query was read, a run started, or a message came in, so a
+/// caller that drives the pumps to rest stops once nothing moves.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let Stoat {
         workspaces,
@@ -733,7 +742,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             continue;
         };
         let query = ws.buffers.get(table.query_buffer);
-        moved |= table.color_query(query.as_ref(), &mut ws.editors, syntax_styles);
+        moved |= table.read_query(query.as_ref(), &mut ws.editors, syntax_styles);
         moved |= table.refresh(&buffer, query.as_ref(), executor, redraw_notify);
         mark_query_clean(query.as_ref());
         if table.drain(query.as_ref()) {
@@ -862,15 +871,16 @@ fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) -> usize {
     first.max((cursor + 1).saturating_sub(usize::from(shown).max(1)))
 }
 
-/// Split a table view's pane `area` into its query, header, and body, for a
-/// result of `rows` rows and a query of `query_lines` lines.
+/// Split a table view's pane `area` into its query, chip strip, header, and
+/// body, for a result of `rows` rows and a query of `query_lines` lines.
 ///
 /// A row at the top and the bottom and a column at each side stay clear for
 /// the frame. The query takes the first rows inside them, one per line of its
-/// text, at least one and at most eight, and never so many that the body keeps
-/// fewer than three rows. The header is the row after the query, and the rest
-/// is the body. The gutter holds the widest row number, at least two digits,
-/// with a cell on each side of it.
+/// text, at least one and at most eight, and the chip strip the row after it.
+/// Neither takes a row the body needs to keep three, and the strip takes its
+/// row after the query's first line and ahead of its second. The header is
+/// the next row, and the rest is the body. The gutter holds the widest row
+/// number, at least two digits, with a cell on each side of it.
 pub fn regions(area: Rect, rows: usize, query_lines: u32) -> TableRegions {
     let inner = Rect {
         x: area.x.saturating_add(1),
@@ -879,23 +889,30 @@ pub fn regions(area: Rect, rows: usize, query_lines: u32) -> TableRegions {
         height: area.height.saturating_sub(2),
     };
     let room = inner.height.saturating_sub(1).saturating_sub(BODY_ROWS_MIN);
+    let chip_rows = u16::from(room >= 2);
     let query_rows = u16::try_from(query_lines.clamp(1, QUERY_ROWS_MAX))
         .unwrap_or(u16::MAX)
-        .min(room);
-    let below = inner.height.saturating_sub(query_rows);
+        .min(room - chip_rows);
+    let top = query_rows + chip_rows;
+    let below = inner.height.saturating_sub(top);
     let digits = rows.checked_ilog10().map_or(1, |log| log + 1).max(2);
     TableRegions {
         query: Rect {
             height: query_rows,
             ..inner
         },
-        header: Rect {
+        chips: Rect {
             y: inner.y.saturating_add(query_rows),
+            height: chip_rows,
+            ..inner
+        },
+        header: Rect {
+            y: inner.y.saturating_add(top),
             height: below.min(1),
             ..inner
         },
         body: Rect {
-            y: inner.y.saturating_add(query_rows).saturating_add(1),
+            y: inner.y.saturating_add(top).saturating_add(1),
             height: below.saturating_sub(1),
             ..inner
         },
@@ -990,6 +1007,55 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
         },
         SourceFormat::Ndjson => counted(doc.record_count(), "line"),
     }
+}
+
+/// The chip strip's count of the rows `table`'s last run kept, such as `3 of
+/// 10 rows`, and the notes after it, each a step's count of the rows it
+/// skipped and why, such as `1 skipped: qty is a string`.
+///
+/// The count reads `records` for a JSON or NDJSON source and `rows` for a
+/// delimited one, and gives the source's total when the source knows it and
+/// the run kept another number. Both are empty until a run ends. The strip
+/// colors the notes apart from the count.
+pub fn count_text(table: &TableState) -> (String, String) {
+    let Some(summary) = &table.result.summary else {
+        return (String::new(), String::new());
+    };
+    let grouped = |n: u64| cell_text::grouped(usize::try_from(n).unwrap_or(usize::MAX));
+    let (count, last) = match summary.total.filter(|&total| total != summary.rows) {
+        Some(total) => (
+            format!("{} of {}", grouped(summary.rows), grouped(total)),
+            total,
+        ),
+        None => (grouped(summary.rows), summary.rows),
+    };
+    let noun = match (table.format, last) {
+        (SourceFormat::Json | SourceFormat::Ndjson, 1) => "record",
+        (SourceFormat::Json | SourceFormat::Ndjson, _) => "records",
+        (_, 1) => "row",
+        _ => "rows",
+    };
+    let notes = summary
+        .notes
+        .iter()
+        .map(|note| format!(" \u{b7} {} {}", grouped(note.count), note.text))
+        .collect();
+    (format!("{count} {noun}"), notes)
+}
+
+/// The Capability Strip of a raw file's table, each entry with whether the
+/// table can do it.
+///
+/// The engine sorts and filters a raw file's records, and a raw file has no
+/// SQL, no joins, and no edits.
+pub fn capabilities() -> [(&'static str, bool); 5] {
+    [
+        ("sort", true),
+        ("filter", true),
+        ("SQL", false),
+        ("join", false),
+        ("edit", false),
+    ]
 }
 
 /// Put a table over `buffer` into `ws`, with its query in an editor over a
@@ -1106,8 +1172,8 @@ pub fn column_widths(columns: &[Column], rows: &[Row], tags: &[Option<&str>]) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, publish, read_doc, scope_of, span_in, status, Job, PendingRun, Sink,
-        SourceFormat, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
+        column_widths, count_text, publish, read_doc, regions, scope_of, span_in, status, Job,
+        PendingRun, Sink, SourceFormat, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1116,6 +1182,7 @@ mod tests {
     };
     use futures::FutureExt;
     use lsp_types::DiagnosticSeverity;
+    use ratatui::layout::Rect;
     use std::{
         iter,
         path::Path,
@@ -1127,7 +1194,7 @@ mod tests {
     use stoat_kit::{
         diag::{Code, Diagnostic},
         doc::Doc,
-        run::{Event, Summary},
+        run::{Event, Note, Summary},
         shape,
         source::{DocRelation, Relation, Row},
         span::Span,
@@ -1561,5 +1628,63 @@ mod tests {
         .collect();
 
         assert_eq!(unknown, Vec::<TokenClass>::new());
+    }
+
+    /// A count gives the source's total beside it when the two differ, groups
+    /// its thousands, counts one in the singular, reads records for JSON, and
+    /// lists each note.
+    #[test]
+    fn counts_read_their_rows_and_notes() {
+        let counted = |format, rows, total, notes: Vec<Note>| {
+            let mut table = unloaded("t", format);
+            table.result.summary = Some(Summary {
+                rows,
+                scanned: rows,
+                total,
+                notes,
+            });
+            count_text(&table)
+        };
+        let skip = Note {
+            step: Span::new(0, 6),
+            text: "skipped: qty is a string".into(),
+            count: 1,
+        };
+
+        assert_eq!(
+            [
+                count_text(&unloaded("t", SourceFormat::Csv)),
+                counted(SourceFormat::Csv, 3, Some(10), Vec::new()),
+                counted(SourceFormat::Csv, 10, Some(10), Vec::new()),
+                counted(SourceFormat::Ndjson, 1, None, Vec::new()),
+                counted(SourceFormat::Json, 12_000, Some(60_000), vec![skip]),
+            ],
+            [
+                (String::new(), String::new()),
+                ("3 of 10 rows".to_string(), String::new()),
+                ("10 rows".to_string(), String::new()),
+                ("1 record".to_string(), String::new()),
+                (
+                    "12,000 of 60,000 records".to_string(),
+                    " \u{b7} 1 skipped: qty is a string".to_string()
+                ),
+            ],
+        );
+    }
+
+    /// The chip strip takes the row under the query once a pane has room for both
+    /// over the body's three rows, and ahead of the query's second line.
+    #[test]
+    fn the_strip_takes_a_row_after_the_querys_first() {
+        let rows = |height, lines| {
+            let regions = regions(Rect::new(0, 0, 40, height), 10, lines);
+            let (query, chips) = (regions.query.height, regions.chips.height);
+            (query, chips, regions.chips.y, regions.header.y)
+        };
+
+        assert_eq!(
+            [rows(7, 1), rows(8, 1), rows(8, 2), rows(9, 2)],
+            [(1, 0, 2, 2), (1, 1, 2, 3), (1, 1, 2, 3), (2, 1, 3, 4)],
+        );
     }
 }

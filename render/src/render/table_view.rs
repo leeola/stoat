@@ -19,6 +19,7 @@ use stoat_state::{
     editor_state::{EditorId, EditorState},
     editor_view,
     kit::{
+        chip::{Chip, ChipKind},
         shape::{self, Column},
         value::{Kind, Value},
     },
@@ -27,7 +28,7 @@ use stoat_state::{
     theme::{scope, Theme, TypeRole},
     theme_colors::ResolvedChrome,
 };
-use stoat_widgets::ApcScene;
+use stoat_widgets::{panel::Panel, ApcScene};
 use stoatty_protocol::command::{BorderStyle, Edge};
 
 /// The corner radius of a raw table's ring, in logical pixels, as the
@@ -43,6 +44,14 @@ const FRAME_EDGES: [Edge; 4] = [
     Edge::Inset(6),
     Edge::Inset(6),
 ];
+
+/// The hint the chip strip draws between its chips and its count.
+const STRIP_HINT: &str =
+    "chips and the column menu write into the query \u{b7} edits re-derive the chips";
+
+/// The fewest cells left free between the chip strip's two sides that take
+/// its hint.
+const HINT_MIN: u16 = 4;
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -177,6 +186,7 @@ pub(crate) fn render_table(
     let state = &*state;
     let result = &state.result;
     paint_query(state, focused, regions.query, ctx, frame, buf, scene);
+    paint_chips(state, regions.chips, frame.theme, buf, scene);
     let grid_focused = focused && state.focus == TableFocus::Grid;
     paint_header(
         state,
@@ -317,6 +327,177 @@ fn paint_query(
         None,
         false,
     );
+}
+
+/// Paint the chip strip over `area`, the row between `state`'s query and its
+/// header, with the query's chips from the left and its count and Capability
+/// Strip from the right.
+///
+/// The chips stop short of the count, and the ones that do not fit give way to
+/// a `+<n>` of how many are left off. The hint fills the cells between the two
+/// sides when [`HINT_MIN`] or more stay free. Inside stoatty a hairline in
+/// `ui.divider` rules the strip off from the header.
+fn paint_chips(
+    state: &TableState,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    if area.height == 0 {
+        return;
+    }
+    let start = paint_strip_end(state, area, theme, buf, scene);
+    let limit = start.saturating_sub(1);
+    let left = area.x.saturating_add(1);
+    let next = paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene);
+
+    let free = limit.saturating_sub(next);
+    if free >= HINT_MIN {
+        let hint = fitted(STRIP_HINT, usize::from(free));
+        text::write_str(buf, next, area.y, &hint, theme.get(scope::UI_TEXT_DISABLED));
+    }
+    // Without a live scene the hairline falls back to a row of glyphs, which
+    // would write over the strip.
+    let divider = theme.get(scope::UI_DIVIDER);
+    if scene.live() && paint::style_rgb(divider.fg).is_some() {
+        chrome::hline_edge(buf, area.x, area.y, area.width, divider, scene);
+    }
+}
+
+/// Paint the chip strip's right side over row `area`, the count of `state`'s
+/// rows and the Capability Strip, and answer the column it starts at.
+///
+/// The pieces stand one cell apart, and one cell in from the right end. Each
+/// entry of the Capability Strip comes first, then a divider, then the count
+/// with its notes in the `ui.table.cell.mixed` foreground. A piece that does
+/// not fit leaves off itself and every piece left of it.
+fn paint_strip_end(
+    state: &TableState,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> u16 {
+    let (left, y) = (area.x.saturating_add(1), area.y);
+    let text_style = theme.get(scope::UI_TEXT);
+    let divider = theme.get(scope::UI_DIVIDER);
+    let fit = |start: u16, width: u16| {
+        start
+            .checked_sub(width.saturating_add(1))
+            .filter(|&at| at >= left)
+    };
+
+    let mut start = area.right();
+    for (name, lit) in table::capabilities().into_iter().rev() {
+        let width = cell_count(name) + 2;
+        let Some(at) = fit(start, width) else {
+            return start;
+        };
+        let scope = match lit {
+            true => scope::UI_TABLE_CAPABILITY_ON,
+            false => scope::UI_TABLE_CAPABILITY_OFF,
+        };
+        let cells = Rect::new(at, y, width, 1);
+        let style = chrome::chip_cells(cells, text_style.patch(theme.get(scope)), scene);
+        if let Some(ring) = paint::style_rgb(divider.fg).filter(|_| !lit && scene.live()) {
+            Panel {
+                style: BorderStyle::Light,
+                fill: None,
+                ..Panel::chip(ring)
+            }
+            .draw_components(cells, scene);
+        }
+        text::write_str(buf, at, y, &format!(" {name} "), style);
+        start = at;
+    }
+
+    let (count, notes) = table::count_text(state);
+    if count.is_empty() {
+        return start;
+    }
+    let Some(line) = fit(start, 1) else {
+        return start;
+    };
+    let width = cell_count(&count) + cell_count(&notes);
+    let Some(at) = fit(line, width) else {
+        return start;
+    };
+    chrome::vline(buf, line, y, 1, divider, scene);
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    text::write_str(buf, at, y, &count, muted);
+    let mixed = theme.get(scope::UI_TABLE_CELL_MIXED).fg.or(muted.fg);
+    text::write_str(
+        buf,
+        at + cell_count(&count),
+        y,
+        &notes,
+        Style { fg: mixed, ..muted },
+    );
+    at
+}
+
+/// Paint `chips` left to right from column `x` of row `y`, each piece a cell
+/// past the one before it and short of column `limit`, and answer the column
+/// the next piece would take.
+///
+/// The word `filter` stands before the first Filter Chip and `sort` before the
+/// first Sort Chip. Each chip reads its label and a close mark over a box in
+/// its kind's background, a mutation's and an `into`'s in the step style.
+fn paint_strip_chips(
+    chips: &[Chip],
+    mut x: u16,
+    y: u16,
+    limit: u16,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> u16 {
+    let text_style = theme.get(scope::UI_TEXT);
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    let close = theme.get(scope::UI_TABLE_CHIP_CLOSE);
+    let (mut filtered, mut sorted) = (false, false);
+
+    for (index, chip) in chips.iter().enumerate() {
+        let word = match chip.kind {
+            ChipKind::Filter if !filtered => Some("filter"),
+            ChipKind::Sort if !sorted => Some("sort"),
+            _ => None,
+        };
+        let word_width = word.map_or(0, |word| cell_count(word) + 1);
+        let label_width = cell_count(&chip.label);
+        let chip_width = label_width + 4;
+        if x.saturating_add(word_width).saturating_add(chip_width) > limit {
+            let more = format!("+{}", chips.len() - index);
+            text::write_str_clipped(buf, x, y, &more, muted, limit);
+            return x.saturating_add(cell_count(&more) + 1);
+        }
+
+        if let Some(word) = word {
+            text::write_str(buf, x, y, word, muted);
+            x += word_width;
+        }
+        filtered |= chip.kind == ChipKind::Filter;
+        sorted |= chip.kind == ChipKind::Sort;
+
+        let scope = match chip.kind {
+            ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
+            ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
+            ChipKind::Scope => scope::UI_TABLE_CHIP_SCOPE,
+            ChipKind::Step | ChipKind::Mutation | ChipKind::Sink => scope::UI_TABLE_CHIP_STEP,
+        };
+        let cells = Rect::new(x, y, chip_width, 1);
+        let style = chrome::chip_cells(cells, text_style.patch(theme.get(scope)), scene);
+        text::write_str(buf, x, y, &format!(" {} ", chip.label), style);
+        text::write_str(buf, x + label_width + 2, y, "\u{d7} ", style.patch(close));
+        x += chip_width + 1;
+    }
+    x
+}
+
+/// The cells `text` takes, one per character.
+fn cell_count(text: &str) -> u16 {
+    u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
 }
 
 /// Declare the Table Frame of raw table `state` over `pane`'s area, a dashed

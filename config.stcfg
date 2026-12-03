@@ -170,6 +170,13 @@ theme default_dark {
     ui.table.column.cursor.bg = selection;
     ui.table.cell.string.fg = muted;
     ui.table.cell.null.fg   = dim;
+    ui.table.chip.filter    = { fg: dim, bg: subtle };
+    ui.table.chip.sort      = { fg: dim, bg: subtle };
+    ui.table.chip.scope     = { fg: dim, bg: subtle };
+    ui.table.chip.step      = { fg: dim, bg: subtle };
+    ui.table.chip.close.fg  = dim;
+    ui.table.capability.on  = { fg: dim, bg: subtle };
+    ui.table.capability.off = { fg: dim, modifiers: [crossed_out] };
 
     ui.diagnostic.error.fg   = danger;
     ui.diagnostic.warning.fg = warning;
@@ -306,6 +313,8 @@ theme ermine_night inherits default_dark {
     let strip_text       = "#3a3f49";
     let cmd_ghost        = "#695481";
     let tint_internal    = "#1b2a2d";
+    let tint_filter      = "#29251b";
+    let tint_sort        = "#1d2433";
 
     let black     = base;
     let white     = "#dfe2e8";
@@ -447,6 +456,13 @@ theme ermine_night inherits default_dark {
     ui.table.frame.raw.fg   = readonly_line;
     ui.table.frame.raw.label.fg = readonly;
     ui.table.query.bg       = table_query;
+    ui.table.chip.filter    = { fg: yellow, bg: tint_filter };
+    ui.table.chip.sort      = { fg: blue, bg: tint_sort };
+    ui.table.chip.scope     = { fg: cyan, bg: tint_internal };
+    ui.table.chip.step      = { fg: gray, bg: overlay };
+    ui.table.chip.close.fg  = disabled;
+    ui.table.capability.on  = { fg: cyan, bg: tint_internal };
+    ui.table.capability.off = { fg: disabled, modifiers: [crossed_out] };
 
     ui.preview.chip = { fg: special, bg: tint_special };
 
