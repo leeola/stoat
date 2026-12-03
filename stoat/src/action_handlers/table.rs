@@ -5,7 +5,7 @@ use crate::{
     action_handlers::pane,
     app::{Stoat, UpdateEffect},
     pane::{FocusTarget, View},
-    table::{self, TableState},
+    table::{self, TableFocus, TableState},
 };
 
 /// Open a table view over the focused data file's editor, or close a focused
@@ -15,6 +15,7 @@ use crate::{
 /// the close to show again. A focus that is neither a table nor an editor of a
 /// file a table reads sets a status that says so.
 pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
+    let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let focus = ws.panes.focus();
     if let Some(id) = ws.focused_table_id() {
@@ -46,9 +47,7 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
         editor.mode = "normal".to_string();
     }
     let covered = Some(View::Editor(editor_id));
-    let id = ws
-        .tables
-        .insert(TableState::new(buffer, name, format, covered));
+    let id = table::insert_table(ws, executor, buffer, name, format, covered);
     ws.panes.pane_mut(focus).view = View::Table(id);
     UpdateEffect::Redraw
 }
@@ -75,6 +74,51 @@ pub(super) fn page(stoat: &mut Stoat, pages: isize) -> UpdateEffect {
         let rows = isize::try_from(table.viewport.0.max(1)).unwrap_or(isize::MAX);
         table.move_cursor(pages.saturating_mul(rows), 0);
     })
+}
+
+/// Give the focused table's query the keys in insert mode, with its cursor at
+/// the end of its text.
+pub(super) fn edit_query(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let Some(table) = ws.focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    table.focus = TableFocus::Query;
+    let editor_id = table.query_editor;
+    if let Some(editor) = ws.editors.get_mut(editor_id) {
+        let snapshot = editor.display_map.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        editor
+            .selections
+            .set_block_cursor(buffer.rope().len(), buffer);
+    }
+    stoat.transition_mode("insert".to_string());
+    UpdateEffect::Redraw
+}
+
+/// Give the focused table's query the keys in normal mode.
+pub(super) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(table) = stoat.active_workspace_mut().focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    table.focus = TableFocus::Query;
+    stoat.set_focused_mode("normal".to_string());
+    UpdateEffect::Redraw
+}
+
+/// Leave the focused table's query in normal mode and give the grid the keys.
+///
+/// The mode is set while the query still holds the focus, so it lands on the
+/// query's editor rather than on the grid.
+pub(super) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
+    if stoat.active_workspace().focused_table().is_none() {
+        return UpdateEffect::None;
+    }
+    stoat.set_focused_mode("normal".to_string());
+    if let Some(table) = stoat.active_workspace_mut().focused_table_mut() {
+        table.focus = TableFocus::Grid;
+    }
+    UpdateEffect::Redraw
 }
 
 /// Run `act` on the focused table and redraw, or do nothing with no table

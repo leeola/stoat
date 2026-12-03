@@ -326,9 +326,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
 - `ui.table.frame.raw`, `ui.table.frame.raw.label` -- the dashed ring a raw
   table view draws inside stoatty, set in from its pane's island, and the
   Frame Label cut into its top edge, which reads the source's file name,
-  `raw`, `gzip` for a compressed file, and `in memory` and `read only`. A theme that sets only
-  the ring colors the label too. default_dark leaves both unset, so its table
-  views draw neither.
+  `raw`, `gzip` for a compressed file, and `in memory` and `read only`. A
+  theme that sets only the ring colors the label too. default_dark leaves both
+  unset, so its table views draw neither.
+- `ui.table.query` -- the rows of a table view's Query Editor, above its
+  grid, as their background. A theme that leaves it unset leaves the query on
+  the editor surface, as default_dark does.
 - `ui.pane_picker.badge` -- the digit badge the Pane Picker draws on each
   pane it reaches: the background is the fill, and the foreground is the
   digit and the border. A theme that leaves it unset fills the badge with the

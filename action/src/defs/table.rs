@@ -126,3 +126,36 @@ define_action!(
      and scroll the grid to keep it in view.",
     ActionPriority::Rare
 );
+
+define_action!(
+    TableEditQueryDef,
+    TableEditQuery,
+    "TableEditQuery",
+    ActionKind::TableEditQuery,
+    "edit the table's query",
+    "Give the focused table view's Query Editor the keys in insert mode, with \
+     its cursor at the end of the query's text.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableFocusQueryDef,
+    TableFocusQuery,
+    "TableFocusQuery",
+    ActionKind::TableFocusQuery,
+    "focus the table's query",
+    "Give the focused table view's Query Editor the keys in normal mode, where \
+     the editor's motions and edits act on the query.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableFocusGridDef,
+    TableFocusGrid,
+    "TableFocusGrid",
+    ActionKind::TableFocusGrid,
+    "focus the table's grid",
+    "Give the focused table view's grid the keys, leaving its Query Editor in \
+     normal mode.",
+    ActionPriority::Rare
+);

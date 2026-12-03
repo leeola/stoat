@@ -8,7 +8,7 @@ use crate::{
     lsp::{registry::LspRegistry, LspSymbolKind},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    table,
+    table::{self, TableFocus, TableState},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -55,6 +55,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "blame",
     "blame_card",
     "tabular",
+    "table_focus",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -85,6 +86,9 @@ pub struct Flags {
     /// The call-graph trail's phase, `armed` or `path`, or `None` with no
     /// trail. See [`Workspace::trail`].
     pub(crate) trail: Option<&'static str>,
+    /// Which part of the focused table view takes the keys, `grid` or `query`,
+    /// or `None` with no table focused. See [`TableState::focus`].
+    pub(crate) table_focus: Option<&'static str>,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
     /// Whether the focused pane is detached into its own window.
@@ -150,6 +154,10 @@ impl Flags {
             walkthrough: ws.walkthrough.is_some(),
             checkout: ws.review_walk.is_some(),
             trail: ws.trail.as_ref().and_then(|trail| trail.phase()),
+            table_focus: ws.focused_table().map(|table| match table.focus {
+                TableFocus::Grid => "grid",
+                TableFocus::Query => "query",
+            }),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             detached: matches!(focused.placement, Placement::Window(_)),
             floating: ws.panes.is_floating(ws.panes.focus()),
@@ -221,6 +229,9 @@ pub struct StoatKeymapState<'a> {
     /// The call-graph trail's phase, `armed` or `path`. Absent with no trail,
     /// so a bare `trail` reads false.
     trail: Option<StateValue>,
+    /// Which part of the focused table view takes the keys, `grid` or `query`.
+    /// Absent with no table focused, so a bare `table_focus` reads false.
+    table_focus: Option<StateValue>,
     /// The number of split panes in the active tab.
     panes: StateValue,
     /// Whether the focused pane is detached into its own window.
@@ -324,6 +335,9 @@ impl<'a> StoatKeymapState<'a> {
             walkthrough: StateValue::Bool(flags.walkthrough),
             checkout: StateValue::Bool(flags.checkout),
             trail: flags.trail.map(|phase| StateValue::String(phase.into())),
+            table_focus: flags
+                .table_focus
+                .map(|focus| StateValue::String(focus.into())),
             panes: StateValue::Number(f64::from(flags.panes)),
             detached: StateValue::Bool(flags.detached),
             floating: StateValue::Bool(flags.floating),
@@ -474,6 +488,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "walkthrough" => Some(&self.walkthrough),
             "checkout" => Some(&self.checkout),
             "trail" => self.trail.as_ref(),
+            "table_focus" => self.table_focus.as_ref(),
             "panes" => Some(&self.panes),
             "detached" => Some(&self.detached),
             "floating" => Some(&self.floating),
@@ -548,12 +563,14 @@ pub fn focused_pane_pinned(ws: &Workspace) -> bool {
 /// [`cursor_token`] and [`focus_flags`] both derive their fields from.
 ///
 /// A changes view resolves to its focused excerpt, so the editor's chords,
-/// staging keys included, bind there. `None` when the focused pane shows no
+/// staging keys included, bind there, and a table view to its query's editor
+/// while the query holds the focus. `None` when the focused pane shows no
 /// editor or its editor is gone.
 pub fn resolve_focus(ws: &Workspace) -> Option<(&EditorState, BufferId)> {
     let editor_id = match ws.panes.pane(ws.panes.focus()).view {
         View::Editor(editor_id) => editor_id,
         View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
+        View::Table(id) => ws.tables.get(id)?.focused_query()?,
         _ => return None,
     };
     let editor = ws.editors.get(editor_id)?;
@@ -702,8 +719,10 @@ fn focused_view(ws: &Workspace) -> Option<&View> {
 /// The focused pane's kind as a `pane` predicate value.
 ///
 /// A changes view with an excerpt answers `editor`, since its focused
-/// excerpt's editor takes the keys, so the editor's chords bind there. The
-/// `view` predicate still names the changes view, so its own block applies.
+/// excerpt's editor takes the keys, so the editor's chords bind there. A table
+/// view whose query holds the focus answers `editor` too. The `view`
+/// predicate still reads the changes view or the table, so its own block
+/// applies.
 pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
     let view = focused_view(ws)?;
     if let View::DiffChanges(id) = view
@@ -711,6 +730,15 @@ pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
             .diff_changes_views
             .get(*id)
             .is_some_and(|state| !state.excerpts.is_empty())
+    {
+        return Some("editor");
+    }
+    if let View::Table(id) = view
+        && ws
+            .tables
+            .get(*id)
+            .and_then(TableState::focused_query)
+            .is_some()
     {
         return Some("editor");
     }

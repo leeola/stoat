@@ -920,6 +920,10 @@ pub mod scope {
     /// A theme that sets only `ui.table.frame.raw` colors the label and the
     /// ring both, since a lookup broadens a scope to its parent.
     pub const UI_TABLE_FRAME_RAW_LABEL: &str = "ui.table.frame.raw.label";
+    /// The rows of a table view's Query Editor, as their background.
+    ///
+    /// A theme that leaves it unset leaves the query on the editor surface.
+    pub const UI_TABLE_QUERY: &str = "ui.table.query";
     /// A table view's cell that holds text, as its foreground.
     ///
     /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
@@ -2390,6 +2394,19 @@ mod tests {
             ),
             (Some(rgb(0x8a7650)), Some(rgb(0xc9b383)), None, None),
         );
+    }
+
+    /// The ermine theme lays a table's Query Editor on a surface darker than the
+    /// editor's, and default_dark leaves the query on the editor surface.
+    #[test]
+    fn the_ermine_theme_colors_the_query_surface() {
+        let [ermine, dark] = shipped_themes();
+        let bg = |theme: &Theme| {
+            theme
+                .try_get(scope::UI_TABLE_QUERY)
+                .and_then(|style| style.bg)
+        };
+        assert_eq!([bg(&ermine), bg(&dark)], [Some(rgb(0x141619)), None]);
     }
 
     /// The ermine theme draws the Commit Preview's read-only chip in the special

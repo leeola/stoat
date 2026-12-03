@@ -1,11 +1,14 @@
+use ratatui::layout::Position;
 use std::path::Path;
 use stoat::{
     action_handlers::{self, pane},
     app::UpdateEffect,
     buffer_lifecycle,
     editor_state::EditorId,
+    keymap::{KeymapState, StateValue},
+    keymap_state::StoatKeymapState,
     pane::{PaneTree, View},
-    table::{self, SourceFormat, TableId, TableResult, TableState},
+    table::{self, SourceFormat, TableFocus, TableId, TableResult, TableState},
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
     test_harness::TestHarness,
 };
@@ -25,10 +28,10 @@ fn open(h: &mut TestHarness, name: &str, text: &str) -> EditorId {
 fn table_over(h: &mut TestHarness, name: &str, text: &str) -> TableId {
     let editor = open(h, name, text);
     let format = table::source_format(Path::new(name)).expect("a table format");
+    let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let buffer = ws.editors[editor].buffer_id;
-    ws.tables
-        .insert(TableState::new(buffer, name.to_string(), format, None))
+    table::insert_table(ws, executor, buffer, name.to_string(), format, None)
 }
 
 fn focused_view(h: &TestHarness) -> View {
@@ -95,6 +98,22 @@ fn focused_table(h: &TestHarness) -> &TableState {
         .active_workspace()
         .focused_table()
         .expect("a focused table")
+}
+
+/// The text of the focused table's query.
+fn query_text(h: &TestHarness) -> String {
+    let ws = h.stoat.active_workspace();
+    let table = ws.focused_table().expect("a focused table");
+    let query = ws
+        .buffers
+        .get(table.query_buffer)
+        .expect("the query buffer");
+    query.read().expect("poisoned").rope().to_string()
+}
+
+/// The value of the keymap predicate `field`.
+fn predicate(h: &TestHarness, field: &str) -> Option<StateValue> {
+    StoatKeymapState::from_stoat(&h.stoat).get(field).cloned()
 }
 
 /// The cursor of a [`sales_table`] `height` rows tall after `keys`.
@@ -443,8 +462,8 @@ fn movement_keys_walk_the_cursor_and_stop_at_the_edges() {
     );
 }
 
-/// The page keys step as many rows as the grid shows, eight of the ten rows
-/// of the file in a harness 12 rows tall.
+/// The page keys step as many rows as the grid shows, seven of the ten rows
+/// of the file under the query in a harness 12 rows tall.
 #[test]
 fn page_keys_step_the_rows_the_grid_shows() {
     let keys = ["Ctrl-f", "PageDown", "Ctrl-f j Ctrl-b", "PageDown j PageUp"];
@@ -454,7 +473,7 @@ fn page_keys_step_the_rows_the_grid_shows() {
             focused_table(&sales_table(12)).viewport.0,
             keys.map(|keys| cursor_after(12, keys)),
         ),
-        (8, [(8, 0), (8, 0), (1, 0), (1, 0)]),
+        (7, [(7, 0), (7, 0), (1, 0), (1, 0)]),
     );
 }
 
@@ -505,4 +524,142 @@ fn a_movement_key_redraws_only_on_a_table() {
     let on = action_handlers::dispatch(&mut h.stoat, &TableDown);
 
     assert_eq!([off, on], [UpdateEffect::None, UpdateEffect::Redraw]);
+}
+
+/// `i` gives the query the keys in insert mode, and two escapes, one out of
+/// insert mode and one out of the query, give them back to the grid.
+#[test]
+fn i_types_into_the_query_and_escape_returns_to_the_grid() {
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.type_text("take 2");
+    let typed = (
+        query_text(&h),
+        h.stoat.focused_mode().to_string(),
+        predicate(&h, "table_focus"),
+    );
+    h.type_keys("Escape Escape j");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            typed,
+            table.focus,
+            table.cursor,
+            predicate(&h, "table_focus")
+        ),
+        (
+            (
+                "take 2".to_string(),
+                "insert".to_string(),
+                Some(StateValue::String("query".into()))
+            ),
+            TableFocus::Grid,
+            (1, 0),
+            Some(StateValue::String("grid".into())),
+        ),
+    );
+}
+
+/// With the query focused, the editor's keys act on its text, its flags read
+/// the query, as `has_selection` after `x`, and its chords bind, as `v` into
+/// select mode.
+#[test]
+fn editor_keys_reach_the_query() {
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.type_text("take 2");
+    h.type_keys("Escape Escape Tab x");
+    let selected = predicate(&h, "has_selection");
+    h.type_keys("d");
+    let deleted = query_text(&h);
+    h.type_keys("u v");
+
+    assert_eq!(
+        (selected, deleted, query_text(&h), h.stoat.focused_mode()),
+        (
+            Some(StateValue::Bool(true)),
+            String::new(),
+            "take 2".to_string(),
+            "select"
+        ),
+    );
+}
+
+/// A typed query leaves no unsaved buffer once its insert ends, and the
+/// insert stays one undo step.
+#[test]
+fn the_query_is_never_unsaved() {
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.type_text("take 2");
+    h.type_keys("Escape");
+    let dirty = h.stoat.active_workspace().buffers.dirty_buffers().len();
+    h.type_keys("u");
+
+    assert_eq!((dirty, query_text(&h)), (0, String::new()));
+}
+
+#[test]
+fn closing_the_table_drops_the_query_editor_and_buffer() {
+    let mut h = sales_table(24);
+    let (editor, buffer) = {
+        let table = focused_table(&h);
+        (table.query_editor, table.query_buffer)
+    };
+    let held = h.stoat.active_workspace().editor_referenced(editor);
+    h.type_keys("q");
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (
+            held,
+            ws.editors.contains_key(editor),
+            ws.buffers.get(buffer).is_none()
+        ),
+        (true, false, true),
+    );
+}
+
+#[test]
+fn the_terminal_cursor_sits_in_the_focused_query() {
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.snapshot();
+    let query = {
+        let panes = &h.stoat.active_workspace().panes;
+        table::regions(panes.pane(panes.focus()).area, 10, 1).query
+    };
+
+    assert_eq!(
+        h.stoat
+            .primary_cursor_screen_pos()
+            .map(|(x, y)| query.contains(Position::new(x, y))),
+        Some(true),
+    );
+}
+
+/// `i` puts the query's cursor after its text, so what it types adds to the
+/// query.
+#[test]
+fn i_adds_to_the_end_of_the_query() {
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.type_text("take 2");
+    h.type_keys("Escape Escape i");
+    h.type_text(" x");
+
+    assert_eq!(query_text(&h), "take 2 x");
+}
+
+/// A key that moves the focus off the query mid-chord leaves the query in
+/// normal mode, so the chord does not come back with the focus.
+#[test]
+fn leaving_the_query_from_a_chord_rests_its_mode() {
+    let mut h = sales_table(24);
+    let query = focused_table(&h).query_editor;
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.type_keys("space a h Tab space a l");
+
+    assert_eq!(h.stoat.active_workspace().editors[query].mode, "normal");
 }

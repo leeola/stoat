@@ -63,6 +63,7 @@ use crate::{
     session_log::SessionLog,
     ssh,
     symbol_finder::SymbolFinder,
+    table::TableState,
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
     theme_colors::{self, ResolvedChrome},
@@ -5318,7 +5319,8 @@ impl Stoat {
     }
 
     /// Absolute terminal cell `(col, row)` of the primary cursor when the
-    /// focused pane is a document editor or a changes view, else `None`.
+    /// focused pane is a document editor, a changes view, or a table view whose
+    /// query holds the focus, else `None`.
     ///
     /// Returns the position render's `render_editor_with_overlay`
     /// recorded while painting the current frame, so it is exactly where the
@@ -5348,6 +5350,7 @@ impl Stoat {
         let pane_editor = match focused_pane.view {
             View::Editor(id) => id,
             View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
+            View::Table(id) => ws.tables.get(id)?.focused_query()?,
             _ => return None,
         };
         if focused_id != pane_editor {
@@ -5641,9 +5644,10 @@ impl Stoat {
     /// focus with no switch at all. Without this reset, the view it left keeps
     /// the chord mode, and the chord comes back with focus.
     ///
-    /// An editor, a run pane, or a changes view's focused excerpt keeps a
-    /// primary mode, `insert` or `select`, and a pinned chord, which the reader
-    /// holds on purpose. A commits, terminal, or agent view has no primary mode
+    /// An editor, a run pane, a changes view's focused excerpt, or a table's
+    /// query while it holds the focus keeps a primary mode, `insert` or
+    /// `select`, and a pinned chord, which the reader holds on purpose. A
+    /// commits, terminal, or agent view, or a table's grid, has no primary mode
     /// but normal, so any other mode ends. A changes view with no excerpt holds
     /// its chord on the fallback mode, which ends the same way.
     ///
@@ -5676,12 +5680,14 @@ impl Stoat {
                 None
             },
             Some(View::Table(id)) => {
-                if let Some(table) = ws.tables.get_mut(*id)
+                let query = ws.tables.get(*id).and_then(TableState::focused_query);
+                if query.is_none()
+                    && let Some(table) = ws.tables.get_mut(*id)
                     && table.mode != "normal"
                 {
                     table.mode = "normal".into();
                 }
-                None
+                query
             },
             Some(View::DiffChanges(id)) => {
                 let editor = ws
@@ -7360,6 +7366,10 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
             let editor_id = ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id;
             ws.editors.get_mut(editor_id)
         },
+        View::Table(id) => {
+            let editor_id = ws.tables.get(id)?.focused_query()?;
+            ws.editors.get_mut(editor_id)
+        },
         _ => None,
     }
 }
@@ -7369,7 +7379,8 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
 ///
 /// A plain editor pane answers its editor. A changes view answers its focused
 /// excerpt's editor, folded or not, so an edit there changes the excerpt's
-/// file. A run pane's input editor and a dock take no editing key from the
+/// file. A table view answers its query's editor while the query holds
+/// the focus. A run pane's input editor and a dock take no editing key from the
 /// handlers that read this, so they answer `None`, as every other view does.
 ///
 /// See also:
@@ -7381,6 +7392,10 @@ pub fn pane_editor_ids(ws: &Workspace) -> Option<(EditorId, BufferId)> {
         View::DiffChanges(id) => {
             let excerpt = ws.diff_changes_views.get(id)?.focused_excerpt()?;
             Some((excerpt.editor_id, excerpt.buffer_id))
+        },
+        View::Table(id) => {
+            let table = ws.tables.get(id)?;
+            Some((table.focused_query()?, table.query_buffer))
         },
         _ => None,
     }

@@ -222,8 +222,9 @@ fn scope_fg(h: &TestHarness, name: &str) -> Color {
 
 /// The grid draws a four-cell gutter of row numbers, then each column as wide
 /// as its name and Type Tag or its widest cell, a column of numbers flush
-/// right. Inside stoatty the tags draw as small text runs and a hairline rules
-/// the header off, which the frame's text draws as `─` past the names.
+/// right, under the Query Editor's one empty line. Inside stoatty the tags draw
+/// as small text runs and a hairline rules the header off, which the frame's
+/// text draws as `─` past the names.
 #[test]
 fn the_grid_shows_names_then_rows() {
     let h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
@@ -231,9 +232,10 @@ fn the_grid_shows_names_then_rows() {
     let text = h.rendered_text();
 
     assert_eq!(
-        rows(&h, 4),
+        rows(&h, 5),
         [
             "",
+            "   1",
             "      order_id int  date date   region string  product string  qty int",
             "   1         10241  2026-10-13  west           stoat tee             6",
             "   2         10242  2026-10-12  west           ermine mug            9",
@@ -241,13 +243,13 @@ fn the_grid_shows_names_then_rows() {
     );
     assert_eq!(
         text.lines()
-            .nth(1)
+            .nth(2)
             .map(|row| row.chars().take(6).collect::<String>()),
         Some(format!(" {}", "\u{2500}".repeat(5))),
         "the hairline under the header's gutter",
     );
     assert_eq!(
-        [buf[(6, 1)].modifier, buf[(13, 2)].modifier],
+        [buf[(6, 2)].modifier, buf[(13, 3)].modifier],
         [Modifier::BOLD, Modifier::empty()],
         "header and first row style",
     );
@@ -256,7 +258,7 @@ fn the_grid_shows_names_then_rows() {
         decode_stream(&h.stoat.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
-                Command::TextRun(run) if run.row == 16 => Some((run.text, run.scale)),
+                Command::TextRun(run) if run.row == 32 => Some((run.text, run.scale)),
                 _ => None,
             })
             .collect::<Vec<_>>(),
@@ -276,14 +278,15 @@ fn the_grid_shows_names_then_rows() {
 /// CSV, which its document still holds.
 #[test]
 fn an_empty_result_says_why_on_its_first_row() {
-    let rows_of = |name, text| rows(&shown_as_table(TestHarness::default(), name, text), 3);
+    let rows_of = |name, text| rows(&shown_as_table(TestHarness::default(), name, text), 4);
 
     assert_eq!(
         [rows_of("empty.csv", "a,b\n"), rows_of("bad.json", "[{]")],
         [
-            ["", "      a string  b string", "  no rows"],
+            ["", "   1", "      a string  b string", "  no rows"],
             [
                 "",
+                "   1",
                 "",
                 "  bad.json: line 1, column 3: expected a member name or '}'",
             ],
@@ -297,7 +300,7 @@ fn an_empty_result_says_why_on_its_first_row() {
 fn a_column_that_ends_past_the_frame_is_left_off() {
     let header = |width| {
         let h = TestHarness::with_size(width, 24);
-        rows(&shown_as_table(h, "sales.csv", SALES_CSV), 2).pop()
+        rows(&shown_as_table(h, "sales.csv", SALES_CSV), 3).pop()
     };
 
     assert_eq!(
@@ -332,10 +335,10 @@ fn rows_stop_above_the_frame() {
 fn the_header_carries_names_and_type_tags() {
     let h = shown_in_cells("sales.csv", SALES_CSV);
     let surface = h.stoat.theme.get(scope::UI_TABLE_HEADER).bg;
-    let bg = |x| Some(h.rendered_buffer()[(x, 1)].bg);
+    let bg = |x| Some(h.rendered_buffer()[(x, 2)].bg);
 
     assert_eq!(
-        (rows(&h, 2).pop(), [bg(1), bg(30), bg(118)]),
+        (rows(&h, 3).pop(), [bg(1), bg(30), bg(118)]),
         (
             Some(
                 "      order_id int  date date   region string  product string  qty int  \
@@ -353,7 +356,7 @@ fn the_header_carries_names_and_type_tags() {
 fn a_csv_column_of_empty_cells_keeps_its_read_tag() {
     let h = shown_in_cells("sparse.csv", "a,b\n1,\n2,\n");
 
-    assert_eq!(rows(&h, 2).pop(), Some("      a int  b string".to_string()));
+    assert_eq!(rows(&h, 3).pop(), Some("      a int  b string".to_string()));
 }
 
 /// A name and tag too wide for the widest column keep the name and drop the
@@ -363,7 +366,7 @@ fn a_header_too_wide_for_its_column_drops_its_tag() {
     let name = format!("{}nam", "long_".repeat(7));
     let h = shown_in_cells("wide.csv", &format!("{name}\na\nb\n"));
 
-    assert_eq!(rows(&h, 2).pop(), Some(format!("      {name}")));
+    assert_eq!(rows(&h, 3).pop(), Some(format!("      {name}")));
 }
 
 /// A cell longer than the widest column ends in U+2026 at the column's end.
@@ -372,7 +375,7 @@ fn a_cell_too_long_for_its_column_ends_in_an_ellipsis() {
     let h = shown_in_cells("note.csv", &format!("note\n{}\n", "x".repeat(50)));
 
     assert_eq!(
-        rows(&h, 3).pop(),
+        rows(&h, 4).pop(),
         Some(format!("   1  {}\u{2026}", "x".repeat(39))),
     );
 }
@@ -388,7 +391,7 @@ fn numbers_align_right_and_text_left() {
     ];
 
     assert_eq!(
-        (2..12)
+        (3..13)
             .map(|y| (field(&h, y, 63..70), field(&h, y, 32..45)))
             .collect::<Vec<_>>(),
         qty.iter()
@@ -411,10 +414,10 @@ fn cells_take_their_kind_color() {
 
     assert_eq!(
         [
-            ink(&h, 13, 2),
-            ink(&h, 32, 2),
-            ink(&h, 20, 2),
-            ink(&h, 81, 2)
+            ink(&h, 13, 3),
+            ink(&h, 32, 3),
+            ink(&h, 20, 3),
+            ink(&h, 81, 3)
         ],
         [
             scope::UI_TABLE_CELL_INT,
@@ -433,7 +436,7 @@ fn a_stray_cell_takes_the_mixed_color() {
     let h = shown_in_cells("sales.csv", &SALES_CSV.replacen(",6,", ",n/a,", 1));
 
     assert_eq!(
-        (field(&h, 2, 63..70), ink(&h, 67, 2), field(&h, 1, 63..70)),
+        (field(&h, 3, 63..70), ink(&h, 67, 3), field(&h, 2, 63..70)),
         (
             "    n/a".to_string(),
             scope_fg(&h, scope::UI_TABLE_CELL_MIXED),
@@ -451,10 +454,10 @@ fn a_missing_cell_draws_a_dash() {
 
     assert_eq!(
         (
-            field(&h, 3, 91..95),
-            ink(&h, 91, 3),
             field(&h, 4, 91..95),
             ink(&h, 91, 4),
+            field(&h, 5, 91..95),
+            ink(&h, 91, 5),
         ),
         ("\u{2014}   ".to_string(), null, "null".to_string(), null),
     );
@@ -465,7 +468,7 @@ fn a_missing_cell_draws_a_dash() {
 fn a_theme_without_a_header_style_draws_bold_names() {
     let h = shown_under("theme bare { }", "bare", "sales.csv", SALES_CSV);
 
-    assert_eq!(h.rendered_buffer()[(6, 1)].modifier, Modifier::BOLD);
+    assert_eq!(h.rendered_buffer()[(6, 2)].modifier, Modifier::BOLD);
 }
 
 /// Each row's number stands right-aligned in the gutter, from 1.
@@ -474,7 +477,7 @@ fn rows_are_numbered_from_one() {
     let h = shown_in_cells("sales.csv", SALES_CSV);
 
     assert_eq!(
-        (2..12).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>(),
+        (3..13).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>(),
         (1..=10).map(|n| format!("{n:>3} ")).collect::<Vec<_>>(),
     );
 }
@@ -491,8 +494,8 @@ fn the_cursor_row_and_column_header_are_filled() {
     assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
         (
-            vec![(3, 1..19), (3, 31..119)],
-            vec![(1, 19..31), (3, 19..31)]
+            vec![(4, 1..19), (4, 31..119)],
+            vec![(2, 19..31), (4, 19..31)]
         ),
     );
 }
@@ -508,13 +511,14 @@ fn an_unfocused_table_draws_no_cursor() {
     let bg = |x, y| h.rendered_buffer()[(x, y)].bg;
 
     assert_eq!(
-        (field(&h, 1, 6..14), [bg(10, 1), bg(10, 2)]),
-        ("order_id".to_string(), [bg(25, 1), bg(10, 3)]),
+        (field(&h, 2, 6..14), [bg(10, 2), bg(10, 3)]),
+        ("order_id".to_string(), [bg(25, 2), bg(10, 4)]),
     );
 }
 
-/// A frame 12 rows tall holds eight of the ten rows and five of the seven
-/// columns, so the last row and the last column scroll the grid to them.
+/// A frame 12 rows tall holds seven of the ten rows under the query and five
+/// of the seven columns, so the last row and the last column scroll the grid
+/// to them.
 #[test]
 fn the_grid_draws_from_its_scroll() {
     let mut h = shown_as_table(TestHarness::with_size(80, 12), "sales.csv", SALES_CSV);
@@ -525,8 +529,8 @@ fn the_grid_draws_from_its_scroll() {
         rows(&h, 11),
         [
             "",
+            "   1",
             "      region string  product string  qty int  revenue decimal  rep string",
-            "   3  south          ermine mug            4            56.00  mo",
             "   4  south          stoat tee             2            48.00  ada",
             "   5  east           ermine mug           10           140.00  sol",
             "   6  west           den lamp             11           649.00  rue",
@@ -552,7 +556,7 @@ fn the_cursor_columns_tag_sits_on_its_fill() {
         decode_stream(&h.stoat.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
-                Command::TextRun(run) if run.row == 16 => Some((run.text, run.bg)),
+                Command::TextRun(run) if run.row == 32 => Some((run.text, run.bg)),
                 _ => None,
             })
             .collect::<Vec<_>>(),
@@ -579,7 +583,7 @@ fn the_cursor_column_is_drawn_whole() {
     h.snapshot();
     let body = format!("   1  {wide}");
 
-    assert_eq!(rows(&h, 3), ["", "      g string", body.as_str()]);
+    assert_eq!(rows(&h, 4), ["", "   1", "      g string", body.as_str()]);
 }
 
 /// A cursor past the rows its run has sent, where it stands until the run of a
@@ -593,12 +597,12 @@ fn a_cursor_past_the_rows_sent_fills_no_row() {
 
     assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
-        (vec![], vec![(1, 19..31)]),
+        (vec![], vec![(2, 19..31)]),
     );
 }
 
 /// A pane that shrinks under the cursor's row scrolls the rows, so the cursor's
-/// row, the tenth, is the last of the six rows the body holds.
+/// row, the tenth, is the last of the five rows the body holds under the query.
 #[test]
 fn a_pane_shrunk_under_the_cursor_scrolls_to_its_row() {
     let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
@@ -615,7 +619,7 @@ fn a_pane_shrunk_under_the_cursor_scrolls_to_its_row() {
         (
             " 10 ".to_string(),
             vec![(7, 1..5), (7, 19..119)],
-            vec![(1, 5..19), (7, 5..19)]
+            vec![(2, 5..19), (7, 5..19)]
         ),
     );
 }
@@ -642,7 +646,7 @@ fn a_pane_shrunk_while_a_run_reads_fills_no_row() {
 
     assert_eq!(
         (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
-        (vec![], vec![(1, 5..19)]),
+        (vec![], vec![(2, 5..19)]),
     );
 }
 
@@ -653,17 +657,17 @@ fn a_grown_pane_shows_the_rows_above() {
     let mut h = shown_as_table(TestHarness::with_size(120, 12), "sales.csv", SALES_CSV);
     h.type_keys("G");
     h.snapshot();
-    let scrolled = field(&h, 2, 1..5);
+    let scrolled = field(&h, 3, 1..5);
     h.resize(120, 24);
     h.snapshot();
 
     assert_eq!(
         (
             scrolled,
-            (2..12).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>()
+            (3..13).map(|y| field(&h, y, 1..5)).collect::<Vec<_>>()
         ),
         (
-            "  3 ".to_string(),
+            "  4 ".to_string(),
             (1..=10).map(|n| format!("{n:>3} ")).collect::<Vec<_>>()
         ),
     );
@@ -802,4 +806,89 @@ fn a_table_before_its_first_read_shows_no_facts() {
     let h = shown_as_table(h, "sales.csv", SALES_CSV);
 
     assert_eq!(status_runs(&h), [" NOR  (unnamed) sales.csv  raw csv "]);
+}
+
+/// A two-line query takes the two rows between the frame's top row and the
+/// header, its text and the cells after it on the query's surface.
+#[test]
+fn the_query_rows_sit_between_the_label_and_the_header() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    {
+        let ws = h.stoat.active_workspace();
+        let table = ws.focused_table().expect("a table");
+        let query = ws.buffers.get(table.query_buffer).expect("the query");
+        query
+            .write()
+            .expect("poisoned")
+            .edit(0..0, "take 2\nselect {qty}");
+    }
+    h.snapshot();
+    let surface = h.stoat.theme.get(scope::UI_TABLE_QUERY).bg;
+    let bg = |x, y| Some(h.rendered_buffer()[(x, y)].bg);
+
+    assert_eq!(
+        (rows(&h, 4), [bg(6, 1), bg(20, 1), bg(6, 2)]),
+        (
+            [
+                "",
+                "   1  take 2",
+                "   2  select {qty}",
+                "      order_id int  date date   region string  product string  qty int  \
+                 revenue decimal  rep string",
+            ]
+            .map(String::from)
+            .to_vec(),
+            [surface; 3],
+        ),
+    );
+}
+
+/// Inside stoatty the query's line numbers draw over a box of the query's
+/// surface, which ermine_night darkens from the editor surface.
+#[test]
+fn the_query_gutter_sits_on_the_query_surface() {
+    let h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+
+    assert_eq!(
+        decode_stream(&h.stoat.apc_scene.all_bytes())
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) if run.row == 16 => Some((run.text, run.bg)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [("1".to_string(), Some([0x14, 0x16, 0x19]))],
+    );
+}
+
+/// While the query holds the focus, the grid draws no cursor of its own.
+#[test]
+fn a_focused_query_takes_the_cursor_off_the_grid() {
+    let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.type_keys("Tab");
+    h.snapshot();
+
+    assert_eq!(
+        (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
+        (vec![], vec![]),
+    );
+}
+
+/// While the grid holds the focus, the query draws no cursor of its own, so
+/// its row keeps the query's surface from the gutter to the frame.
+#[test]
+fn a_focused_grid_draws_no_query_cursor() {
+    let h = shown_in_cells("sales.csv", SALES_CSV);
+    let surface = h
+        .stoat
+        .theme
+        .get(scope::UI_TABLE_QUERY)
+        .bg
+        .expect("the query surface");
+    let query_row: Vec<_> = runs_of(&h, surface)
+        .into_iter()
+        .filter(|(row, _)| *row == 1)
+        .collect();
+
+    assert_eq!(query_row, [(1, 1..119)]);
 }

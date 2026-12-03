@@ -577,4 +577,7 @@ action_kinds! {
     TablePageUp,
     TableFirstColumn,
     TableLastColumn,
+    TableEditQuery,
+    TableFocusQuery,
+    TableFocusGrid,
 }

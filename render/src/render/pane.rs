@@ -15,7 +15,7 @@ use crate::render::{
     },
     review,
     run_pane::render_run_pane,
-    table_view,
+    table_view::{self, TableCtx},
     term_pane::render_term_pane,
     text,
     undercurl::UndercurlBatch,
@@ -356,7 +356,12 @@ pub(crate) fn render_pane(
         },
         View::Table(id) => {
             if let Some(state) = tables.get_mut(*id) {
-                table_view::render_table(pane, is_focused, state, buffers, frame, buf, scene);
+                let ctx = TableCtx {
+                    editors: &mut *editors,
+                    buffers,
+                    undercurls: &mut *undercurls,
+                };
+                table_view::render_table(pane, is_focused, state, ctx, frame, buf, scene);
             }
             dim_pane(pane.area, is_focused, frame, buf);
             return;

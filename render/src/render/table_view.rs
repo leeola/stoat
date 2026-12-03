@@ -3,22 +3,28 @@
 
 use crate::render::{
     chrome::{self, LabeledRing},
-    paint, text, FrameCtx, TypeScale,
+    editor, paint, text,
+    undercurl::UndercurlBatch,
+    FrameCtx, TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
+    layout::Rect,
     style::{Color, Modifier, Style},
 };
+use slotmap::SlotMap;
 use std::{borrow::Cow, ops::Range};
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
+    editor_state::{EditorId, EditorState},
     kit::{
         shape::{self, Column},
         value::{Kind, Value},
     },
     pane::Pane,
-    table::{self, TableRegions, TableState},
+    table::{self, TableFocus, TableRegions, TableState},
     theme::{scope, Theme, TypeRole},
+    theme_colors::ResolvedChrome,
 };
 use stoat_widgets::ApcScene;
 use stoatty_protocol::command::{BorderStyle, Edge};
@@ -36,6 +42,17 @@ const FRAME_EDGES: [Edge; 4] = [
     Edge::Inset(6),
     Edge::Inset(6),
 ];
+
+/// What a table view's paint reads beside its own state.
+///
+/// The editors hold the Query Editor's editor, the buffers hold the source and
+/// the query's text, and the frame's undercurl batch takes the query editor's
+/// undercurls with every other pane's.
+pub(crate) struct TableCtx<'a> {
+    pub(crate) editors: &'a mut SlotMap<EditorId, EditorState>,
+    pub(crate) buffers: &'a BufferRegistry,
+    pub(crate) undercurls: &'a mut UndercurlBatch,
+}
 
 /// A column the grid shows, its index in the result and the cells its text
 /// takes, from `at` to the cell before `end`.
@@ -129,14 +146,18 @@ pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
     state: &mut TableState,
-    buffers: &BufferRegistry,
+    ctx: TableCtx<'_>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    paint_frame(pane, state, buffers, frame, buf, scene);
+    paint_frame(pane, state, ctx.buffers, frame, buf, scene);
 
-    let regions = table::regions(pane.area, state.result.rows.len());
+    let query_lines = ctx.buffers.get(state.query_buffer).map_or(1, |query| {
+        let query = query.read().expect("buffer poisoned");
+        query.rope().max_point().row + 1
+    });
+    let regions = table::regions(pane.area, state.result.rows.len(), query_lines);
     state.fit_rows(regions.body.height);
     // A count of columns from the last paint stops short where the columns
     // past it are wider, so the scroll moves on until the cursor's column is
@@ -154,7 +175,17 @@ pub(crate) fn render_table(
 
     let state = &*state;
     let result = &state.result;
-    paint_header(state, &columns, focused, regions, frame.theme, buf, scene);
+    paint_query(state, focused, regions.query, ctx, frame, buf, scene);
+    let grid_focused = focused && state.focus == TableFocus::Grid;
+    paint_header(
+        state,
+        &columns,
+        grid_focused,
+        regions,
+        frame.theme,
+        buf,
+        scene,
+    );
 
     if result.rows.is_empty() {
         if regions.body.height > 0 {
@@ -196,9 +227,88 @@ pub(crate) fn render_table(
         }
     }
 
-    if focused {
+    if grid_focused {
         paint_cursor(state, &columns, regions, frame.theme, buf);
     }
+}
+
+/// Paint the Query Editor over `area`, the query rows of `state`'s pane: their
+/// surface, the hairline under them, and the query's editor.
+///
+/// The rows fill with `ui.table.query`'s background, or stay on the editor
+/// surface under a theme that leaves it unset. Inside stoatty a hairline in
+/// `ui.divider` rules the query off from the grid. The editor draws as a
+/// focused one while the pane is `focused` and the query holds its focus.
+fn paint_query(
+    state: &TableState,
+    focused: bool,
+    area: Rect,
+    ctx: TableCtx<'_>,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    if area.height == 0 {
+        return;
+    }
+    let theme = frame.theme;
+    let surface = theme.get(scope::UI_TABLE_QUERY).bg;
+    for y in area.top()..area.bottom() {
+        fill(buf, area.left()..area.right(), y, surface);
+    }
+    let divider = theme.get(scope::UI_DIVIDER);
+    if scene.live() && paint::style_rgb(divider.fg).is_some() {
+        let y = area.bottom() - 1;
+        chrome::hline_edge(buf, area.x, y, area.width, divider, scene);
+    }
+
+    let Some(editor) = ctx.editors.get_mut(state.query_editor) else {
+        return;
+    };
+    let text_style = theme.get(scope::UI_TEXT);
+    let fallback = surface.map_or(text_style, |bg| text_style.bg(bg));
+    // The frame resolves the gutter's colors once, against the editor surface,
+    // so a query on a surface of its own resolves its own, or its line numbers
+    // would sit on a strip of the editor surface.
+    let query_chrome = surface.map(|_| ResolvedChrome {
+        rich_gutter: editor::resolve_rich_gutter(theme, fallback),
+        gutter_bg: editor::gutter_background(theme, fallback),
+        severity: frame.chrome.severity.clone(),
+        diff_marks: frame.chrome.diff_marks,
+        blame: frame.chrome.blame.clone(),
+        cursor_line: frame.chrome.cursor_line,
+    });
+    editor::render_editor_with_overlay(
+        editor,
+        area,
+        fallback,
+        theme,
+        query_chrome.as_ref().unwrap_or(frame.chrome),
+        buf,
+        focused && state.focus == TableFocus::Query,
+        false,
+        frame.line_numbers,
+        frame.mode == "insert",
+        None,
+        None,
+        None,
+        match scene.live() {
+            true => Some(&mut *scene),
+            false => None,
+        },
+        frame.terminal_cursor_editor == Some(state.query_editor),
+        Some(&mut *ctx.undercurls),
+        0.0,
+        frame.diff_dials,
+        frame.wrap_mode,
+        frame.wrap_column,
+        frame.scrolloff,
+        &[],
+        false,
+        None,
+        None,
+        false,
+    );
 }
 
 /// Declare the Table Frame of raw table `state` over `pane`'s area, a dashed

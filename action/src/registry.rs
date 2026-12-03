@@ -154,8 +154,9 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableDown, TableFirstColumn, TableFirstRow, TableLastColumn, TableLastRow, TableLeft,
-            TablePageDown, TablePageUp, TableRight, TableUp, TableView,
+            TableDown, TableEditQuery, TableFirstColumn, TableFirstRow, TableFocusGrid,
+            TableFocusQuery, TableLastColumn, TableLastRow, TableLeft, TablePageDown, TablePageUp,
+            TableRight, TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1102,6 +1103,9 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TablePageUp::DEF, |_| Ok(Box::new(TablePageUp)));
     add(TableFirstColumn::DEF, |_| Ok(Box::new(TableFirstColumn)));
     add(TableLastColumn::DEF, |_| Ok(Box::new(TableLastColumn)));
+    add(TableEditQuery::DEF, |_| Ok(Box::new(TableEditQuery)));
+    add(TableFocusQuery::DEF, |_| Ok(Box::new(TableFocusQuery)));
+    add(TableFocusGrid::DEF, |_| Ok(Box::new(TableFocusGrid)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1831,6 +1835,9 @@ mod tests {
         "TablePageUp",
         "TableFirstColumn",
         "TableLastColumn",
+        "TableEditQuery",
+        "TableFocusQuery",
+        "TableFocusGrid",
     ];
 
     #[test]
@@ -2580,7 +2587,8 @@ mod tests {
         // + 1 CommitTrayOpen.
         // + 1 TableView.
         // + 10 table cursor movements.
-        assert_eq!(all().count(), 558);
+        // + 3 table query focus.
+        assert_eq!(all().count(), 561);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer},
     cell_text,
+    editor_state::{EditorId, EditorState},
     pane::{PaneId, View},
     view_lifecycle,
     workspace::Workspace,
@@ -53,6 +54,14 @@ const MIN_WIDTH: u16 = 3;
 /// The widest a column draws, in cells.
 const MAX_WIDTH: u16 = 40;
 
+/// The most rows the Query Editor takes above the grid, past which its text
+/// scrolls.
+const QUERY_ROWS_MAX: u32 = 8;
+
+/// The fewest body rows the Query Editor leaves the grid, below which it gives
+/// up its own rows first.
+const BODY_ROWS_MIN: u16 = 3;
+
 new_key_type! {
     /// Identifies a table view's [`TableState`] in
     /// [`Workspace::tables`](crate::workspace::Workspace::tables).
@@ -84,6 +93,9 @@ impl SourceFormat {
 /// Where a table view's grid draws in its pane, inside a frame one cell wide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableRegions {
+    /// The rows of the Query Editor, between the frame's top row and the
+    /// header.
+    pub query: Rect,
     /// The row of the column names.
     pub header: Rect,
     /// The rows of records under the header.
@@ -133,6 +145,15 @@ pub struct TableStatus {
     pub place: Option<String>,
 }
 
+/// Which part of a table view takes the keys, its grid or its query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableFocus {
+    Grid,
+    /// The Query Editor above the grid, a real editor whose keys and mode are
+    /// its own.
+    Query,
+}
+
 /// A table view over one buffer, which reads the buffer's text as a document
 /// and shows a query's rows over it.
 pub struct TableState {
@@ -144,8 +165,16 @@ pub struct TableState {
     /// The view the table covers in its pane, which closing the table shows
     /// again.
     pub covered: Option<View>,
-    /// The keymap mode of the table's keys, `normal` when the table opens.
+    /// The keymap mode of the grid's keys, `normal` when the table opens. The
+    /// query's editor keeps a mode of its own.
     pub mode: String,
+    /// Which part takes the keys, the grid when the table opens.
+    pub focus: TableFocus,
+    /// The Query Editor's editor, which the table owns with its buffer.
+    pub query_editor: EditorId,
+    /// The scratch buffer the Query Editor shows, which holds the query's
+    /// text.
+    pub query_buffer: BufferId,
     pub result: TableResult,
     /// The cell the cursor stands on, its row and its column in
     /// [`Self::result`].
@@ -165,12 +194,17 @@ pub struct TableState {
 
 impl TableState {
     /// A table over `buffer` that has run nothing yet, which the next pump
-    /// reads.
+    /// reads, with its query in `query_editor` over `query_buffer`.
+    ///
+    /// See also:
+    /// - [`insert_table`] to make the query's editor and buffer and put the table into a workspace.
     pub fn new(
         buffer: BufferId,
         name: String,
         format: SourceFormat,
         covered: Option<View>,
+        query_editor: EditorId,
+        query_buffer: BufferId,
     ) -> Self {
         Self {
             buffer,
@@ -178,6 +212,9 @@ impl TableState {
             format,
             covered,
             mode: "normal".to_string(),
+            focus: TableFocus::Grid,
+            query_editor,
+            query_buffer,
             result: TableResult::default(),
             cursor: (0, 0),
             scroll: (0, 0),
@@ -226,6 +263,12 @@ impl TableState {
             return;
         }
         self.scroll.0 = fit_axis(self.cursor.0, self.scroll.0, count, rows);
+    }
+
+    /// The query's editor while the query holds the focus, when the pane's
+    /// editor keys and its mode are the query editor's.
+    pub fn focused_query(&self) -> Option<EditorId> {
+        (self.focus == TableFocus::Query).then_some(self.query_editor)
     }
 
     /// Keep the cursor inside the result, and the view on the cursor with no
@@ -568,6 +611,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             continue;
         };
         moved |= table.refresh(&buffer, executor, redraw_notify);
+        mark_query_clean(ws.buffers.get(table.query_buffer));
         if table.drain() {
             moved = true;
             // A run sends its rows in batches, so the cursor waits for the run
@@ -578,6 +622,24 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         }
     }
     moved
+}
+
+/// Mark a table's query buffer clean once its edit closes.
+///
+/// A query is never unsaved work, and the quit confirmation lists every dirty
+/// buffer. Marking clean seals an open undo group, so a query mid-insert waits
+/// for its session to close, which keeps a typed query one undo step.
+fn mark_query_clean(query: Option<SharedBuffer>) {
+    let Some(query) = query else {
+        return;
+    };
+    let closed_edit = {
+        let query = query.read().expect("buffer poisoned");
+        query.dirty && !query.group_open()
+    };
+    if closed_edit {
+        query.write().expect("buffer poisoned").mark_clean();
+    }
 }
 
 /// The first of a span of `shown` rows or columns, out of `count`, that holds
@@ -594,29 +656,41 @@ fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) -> usize {
     first.max((cursor + 1).saturating_sub(usize::from(shown).max(1)))
 }
 
-/// Split a table view's pane `area` into its header and body, for a result of
-/// `rows` rows.
+/// Split a table view's pane `area` into its query, header, and body, for a
+/// result of `rows` rows and a query of `query_lines` lines.
 ///
 /// A row at the top and the bottom and a column at each side stay clear for
-/// the frame. The first row inside them is the header, and the rest is the
-/// body. The gutter holds the widest row number, at least two digits, with a
-/// cell on each side of it.
-pub fn regions(area: Rect, rows: usize) -> TableRegions {
+/// the frame. The query takes the first rows inside them, one per line of its
+/// text, at least one and at most eight, and never so many that the body keeps
+/// fewer than three rows. The header is the row after the query, and the rest
+/// is the body. The gutter holds the widest row number, at least two digits,
+/// with a cell on each side of it.
+pub fn regions(area: Rect, rows: usize, query_lines: u32) -> TableRegions {
     let inner = Rect {
         x: area.x.saturating_add(1),
         y: area.y.saturating_add(1),
         width: area.width.saturating_sub(2),
         height: area.height.saturating_sub(2),
     };
+    let room = inner.height.saturating_sub(1).saturating_sub(BODY_ROWS_MIN);
+    let query_rows = u16::try_from(query_lines.clamp(1, QUERY_ROWS_MAX))
+        .unwrap_or(u16::MAX)
+        .min(room);
+    let below = inner.height.saturating_sub(query_rows);
     let digits = rows.checked_ilog10().map_or(1, |log| log + 1).max(2);
     TableRegions {
+        query: Rect {
+            height: query_rows,
+            ..inner
+        },
         header: Rect {
-            height: inner.height.min(1),
+            y: inner.y.saturating_add(query_rows),
+            height: below.min(1),
             ..inner
         },
         body: Rect {
-            y: inner.y.saturating_add(1),
-            height: inner.height.saturating_sub(1),
+            y: inner.y.saturating_add(query_rows).saturating_add(1),
+            height: below.saturating_sub(1),
             ..inner
         },
         gutter: u16::try_from(digits).unwrap_or(u16::MAX).saturating_add(2),
@@ -712,11 +786,36 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
     }
 }
 
+/// Put a table over `buffer` into `ws`, with its query in an editor over a
+/// scratch buffer of its own, and answer its id.
+///
+/// See also:
+/// - [`take_table`], where the table leaves with its query's editor and buffer.
+pub fn insert_table(
+    ws: &mut Workspace,
+    executor: Executor,
+    buffer: BufferId,
+    name: String,
+    format: SourceFormat,
+    covered: Option<View>,
+) -> TableId {
+    let (query_buffer, shared) = ws.buffers.new_scratch();
+    let editor = EditorState::new(query_buffer, shared, executor, ws.redraw_notify.clone());
+    let query_editor = ws.editors.insert(editor);
+    let table = TableState::new(buffer, name, format, covered, query_editor, query_buffer);
+    ws.tables.insert(table)
+}
+
 /// Take table `id` out of `ws`, the one place a table leaves the workspace.
 ///
-/// Its pending run drops with it, which stops the run.
+/// Its pending run drops with it, which stops the run. Its query's editor
+/// and scratch buffer leave with it, so no close leaves the query's text
+/// behind as a buffer of its own.
 pub fn take_table(ws: &mut Workspace, id: TableId) -> Option<TableState> {
-    ws.tables.remove(id)
+    let table = ws.tables.remove(id)?;
+    ws.editors.remove(table.query_editor);
+    ws.buffers.remove(table.query_buffer);
+    Some(table)
 }
 
 /// Close the table that pane `pane_id` shows and put back the view it
@@ -804,7 +903,7 @@ mod tests {
         column_widths, read_doc, status, Job, PendingRun, Sink, SourceFormat, TableMsg, TableState,
         TableStatus,
     };
-    use crate::buffer::BufferId;
+    use crate::{buffer::BufferId, editor_state::EditorId};
     use futures::FutureExt;
     use std::{
         iter,
@@ -879,16 +978,25 @@ mod tests {
         Arc::new(DocRelation(csv(text))).scan().collect()
     }
 
+    /// A table over buffer 1 named `name`, in no pane, with no run and no query
+    /// text.
+    fn unloaded(name: &str, format: SourceFormat) -> TableState {
+        let query_editor = EditorId::default();
+        TableState::new(
+            BufferId::new(1),
+            name.to_string(),
+            format,
+            None,
+            query_editor,
+            BufferId::new(2),
+        )
+    }
+
     /// A table over the rows of a run before, whose pending run takes in what
     /// the returned sender sends.
     fn fed() -> (TableState, UnboundedSender<TableMsg>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut table = TableState::new(
-            BufferId::new(1),
-            "sales.csv".to_string(),
-            SourceFormat::Csv,
-            None,
-        );
+        let mut table = unloaded("sales.csv", SourceFormat::Csv);
         table.result.rows = csv_rows(SALES);
         table.result.running = true;
         table.ran = Some(7);
@@ -1107,7 +1215,7 @@ mod tests {
     #[test]
     fn status_facts_follow_the_format() {
         let facts = |format, text: Option<&str>| {
-            let mut table = TableState::new(BufferId::new(1), "t".to_string(), format, None);
+            let mut table = unloaded("t", format);
             table.doc = text.map(|text| {
                 let doc = read_doc("t", Arc::from(text), format).expect("the text reads");
                 (0, doc)
@@ -1142,7 +1250,7 @@ mod tests {
     #[test]
     fn status_reads_the_kind_and_the_place() {
         let name = "sales.csv.gz".to_string();
-        let mut table = TableState::new(BufferId::new(1), name.clone(), SourceFormat::Csv, None);
+        let mut table = unloaded(&name, SourceFormat::Csv);
         table.result.columns = shape::columns(&csv_rows(SALES));
         let empty = status(&table, true);
         table.result.rows = csv_rows(SALES);

@@ -1142,8 +1142,9 @@ impl Workspace {
 
     /// The editor in the focused pane or dock, and the buffer it shows.
     ///
-    /// A run pane counts through its input editor, and a changes view through
-    /// its focused excerpt, so an empty stack has none. A modal or a paused
+    /// A run pane counts through its input editor, a changes view through its
+    /// focused excerpt, so an empty stack has none, and a table view through its
+    /// query while the query holds the focus. A modal or a paused
     /// rebase takes input ahead of the pane but is not part of it, so
     /// [`crate::app::Stoat::focused_editor_ids`] checks those first.
     pub fn focused_editor(&self) -> Option<(EditorId, BufferId)> {
@@ -1160,6 +1161,10 @@ impl Workspace {
             View::DiffChanges(id) => {
                 let excerpt = self.diff_changes_views.get(*id)?.focused_excerpt()?;
                 Some((excerpt.editor_id, excerpt.buffer_id))
+            },
+            View::Table(id) => {
+                let table = self.tables.get(*id)?;
+                Some((table.focused_query()?, table.query_buffer))
             },
             _ => None,
         }
@@ -1193,7 +1198,8 @@ impl Workspace {
     }
 
     /// Whether any pane, in any tab, shows `editor_id`, a changes view holds
-    /// it as an excerpt, the parked one included, or a table covers it.
+    /// it as an excerpt, the parked one included, or a table covers it or holds
+    /// it as its query's editor.
     pub fn editor_referenced(&self, editor_id: EditorId) -> bool {
         let in_pane = self.pane_trees().any(|tree| {
             tree.shown_panes()
@@ -1210,10 +1216,9 @@ impl Workspace {
                         .iter()
                         .any(|excerpt| excerpt.editor_id == editor_id)
                 })
-            || self
-                .tables
-                .values()
-                .any(|table| table.covered == Some(View::Editor(editor_id)))
+            || self.tables.values().any(|table| {
+                table.covered == Some(View::Editor(editor_id)) || table.query_editor == editor_id
+            })
     }
 
     /// Whether a pane in any tab, split, floating, or detached into a window, or
