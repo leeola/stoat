@@ -1490,3 +1490,181 @@ fn the_compact_box_counts_wrapped_rows() {
 
     assert_eq!(layout.map(|layout| layout.list.height), Some(4));
 }
+
+/// A panel whose staged `a.rs` is also unstaged, over an unstaged section of
+/// `a.rs`, also staged, and `b.rs`.
+fn split_panel() -> GitStatusPanel {
+    let file = |name: &str, also_in| FileRow {
+        path: Path::new("/repo").join(name),
+        kind: RowKind::Modified,
+        note: Note::None,
+        lines: LineCount::default(),
+        also_in,
+        from_pause: false,
+    };
+    let mut panel = GitStatusPanel::default();
+    panel.land(GitStatusModel {
+        sections: vec![
+            Section {
+                kind: SectionKind::Staged,
+                rows: vec![file("a.rs", Some(SectionKind::Unstaged))],
+            },
+            Section {
+                kind: SectionKind::Unstaged,
+                rows: vec![file("a.rs", Some(SectionKind::Staged)), file("b.rs", None)],
+            },
+        ],
+        ..model(0)
+    });
+    panel
+}
+
+/// A split file's row tells, on a line of its own under its path, which other
+/// section lists the file, and the next row starts under that line.
+#[test]
+fn a_split_file_row_names_its_other_section() {
+    let mut panel = split_panel();
+    let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, 160, 50));
+    let rows: Vec<String> = (list.y..list.y + 7)
+        .map(|y| {
+            let text: String = (list.left()..list.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            text.trim_end().to_string()
+        })
+        .collect();
+
+    assert_eq!(
+        rows,
+        [
+            "\u{258e} \u{271a} STAGED 1 file      u unstage",
+            "\u{258e} mod a.rs",
+            "\u{258e}     also unstaged",
+            "\u{258e} \u{270e} UNSTAGED 2 files     s stage",
+            "\u{258e} mod a.rs",
+            "\u{258e}     also staged",
+            "\u{258e} mod b.rs",
+        ],
+    );
+}
+
+/// A live paint draws a split file's line as a Small run in the disabled text
+/// color, where the path's text starts.
+#[test]
+fn a_live_also_line_runs_where_the_path_starts() {
+    let theme = ermine_night();
+    let area = Rect::new(0, 0, 160, 50);
+    let mut panel = split_panel();
+    let mut scene = ApcScene::new();
+    render_git_status(
+        &mut panel,
+        &theme,
+        area,
+        PreviewDials::shipped(),
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+    let list = git_status_layout(area, panel.model.as_ref())
+        .expect("the box fits")
+        .list;
+    let runs: Vec<(String, i16, i16, u16, [u8; 3])> = decode_stream(scene.buffer())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) if run.text.starts_with("also") => {
+                Some((run.text, run.col, run.row, run.scale, run.color))
+            },
+            _ => None,
+        })
+        .collect();
+    let at = |text: &str, y: u16| {
+        let col = (list.x + 6) as i16 * 16;
+        let small = theme.type_scale(TypeRole::Small);
+        (
+            text.to_string(),
+            col,
+            y as i16 * 16,
+            small,
+            [0x5b, 0x61, 0x6d],
+        )
+    };
+
+    assert_eq!(
+        runs,
+        [
+            at("also unstaged", list.y + 2),
+            at("also staged", list.y + 5)
+        ],
+    );
+}
+
+/// A press on a split file's line under its path answers the file, as a press
+/// on its path does.
+#[test]
+fn a_press_on_an_also_line_names_its_file() {
+    let area = Rect::new(0, 0, 160, 50);
+    let mut panel = split_panel();
+    let (_, list) = paint(&mut panel, &bare_theme(), area);
+    let pressed: Vec<Option<usize>> = (list.y..list.y + 7)
+        .map(|y| git_status_row_at(&panel, area, list.x + 10, y))
+        .collect();
+
+    assert_eq!(
+        pressed,
+        [None, Some(0), Some(0), None, Some(1), Some(1), Some(2)]
+    );
+}
+
+/// The compact box counts a split file's line under its path. At 70 columns
+/// the two heads, the two split rows of two lines, and `b.rs` make seven rows.
+#[test]
+fn the_compact_box_counts_an_also_line() {
+    let panel = split_panel();
+    let layout = git_status_layout(Rect::new(0, 0, 70, 50), panel.model.as_ref());
+
+    assert_eq!(layout.map(|layout| layout.list.height), Some(7));
+}
+
+/// The scroll counts a split file's line under its path, so the third of three
+/// split rows shows whole at the foot of the five row list that a 70 by 20
+/// window gives, under its section's head and the row before it.
+#[test]
+fn an_also_line_counts_in_the_scroll() {
+    let mut model = model(3);
+    for row in &mut model.sections[0].rows {
+        row.also_in = Some(SectionKind::Unstaged);
+    }
+    let mut panel = GitStatusPanel::default();
+    panel.land(model);
+    panel.selected = 2;
+    paint(&mut panel, &bare_theme(), Rect::new(0, 0, 70, 20));
+
+    assert_eq!(panel.top, 1);
+}
+
+/// A split row cut at the list's foot shows its path's line, and its line
+/// under the path draws nothing on the key line under the list.
+///
+/// At 70 by 20 the list is five rows, so after the head and three short rows
+/// only the split row's path shows.
+#[test]
+fn an_also_line_cut_at_the_list_foot_draws_nothing_under_it() {
+    let rows = |also_in| {
+        let mut status = model(4);
+        status.sections[0].rows[3].also_in = also_in;
+        let mut panel = GitStatusPanel::default();
+        panel.land(status);
+        let (buf, list) = paint(&mut panel, &bare_theme(), Rect::new(0, 0, 70, 20));
+        [list.bottom() - 1, list.bottom()].map(|y| {
+            let text: String = (list.left()..list.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            text.trim_end().to_string()
+        })
+    };
+    let [_, foot] = rows(None);
+
+    assert_eq!(
+        rows(Some(SectionKind::Unstaged)),
+        ["\u{258e} mod 3.rs".to_string(), foot]
+    );
+}

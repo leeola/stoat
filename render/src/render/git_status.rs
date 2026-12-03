@@ -387,7 +387,8 @@ pub(crate) fn render_git_status(
             },
             BodyLine::Row(section, index, file) => {
                 let split = row_path(file, &model.root, list.width, &mut label, &mut starts);
-                let lines = u16::try_from(starts.len()).unwrap_or(u16::MAX);
+                let lines = starts.len() + usize::from(also_text(file).is_some());
+                let lines = u16::try_from(lines).unwrap_or(u16::MAX);
                 let rect = Rect::new(list.x, y, list.width, lines.min(list.bottom() - y));
                 let selected = index == panel.selected;
                 painter.file_row(rect, section, file, selected, (&label, split, &starts));
@@ -401,9 +402,10 @@ pub(crate) fn render_git_status(
 /// `column` and `row` shows, or `None` off every file row.
 ///
 /// The answer reads the layout and the panel's [`GitStatusPanel::top`] that
-/// the last paint drew with, so a press names the row drawn under it. A row
-/// whose path wraps names its file on each of its lines. A section head, the
-/// header, the banner, and the key line name no row.
+/// the last paint drew with, so a press names the row drawn under it. Every
+/// line of a file's row answers its file: each line its path wraps to, and a
+/// split file's line under them. A section head, the header, the banner, and
+/// the key line name no row.
 pub fn git_status_row_at(
     panel: &GitStatusPanel,
     area: Rect,
@@ -486,9 +488,9 @@ fn body_top(list: Rect, model: Option<&GitStatusModel>) -> u16 {
 /// Rows the list's content takes in a list `width` cells wide, before the box
 /// clips it.
 ///
-/// A file takes the rows its path wraps to. Before the first read lands the
-/// list is one blank row, so the box opens at once rather than when the read
-/// lands.
+/// A file takes the rows its path wraps to, and a split file one more. Before
+/// the first read lands the list is one blank row, so the box opens at once
+/// rather than when the read lands.
 fn list_rows(model: Option<&GitStatusModel>, width: u16) -> u16 {
     let Some(model) = model else {
         return 1;
@@ -536,10 +538,23 @@ fn row_path(
 }
 
 /// The rows `file`'s row takes in a list `width` cells wide.
+///
+/// A row takes the lines its path wraps to, and a split file's row one more
+/// under them for its other section.
 fn row_lines(file: &FileRow, root: &Path, width: u16) -> usize {
     let (mut label, mut starts) = (String::new(), Vec::new());
     row_path(file, root, width, &mut label, &mut starts);
-    starts.len()
+    starts.len() + usize::from(also_text(file).is_some())
+}
+
+/// The text of the line under a split file's path, which tells which other
+/// section lists the file, or `None` for a file that one section alone lists.
+fn also_text(file: &FileRow) -> Option<&'static str> {
+    match file.also_in {
+        Some(SectionKind::Staged) => Some("also staged"),
+        Some(SectionKind::Unstaged) => Some("also unstaged"),
+        _ => None,
+    }
 }
 
 /// The char of `label` that its name's extension starts at, and the scope of
@@ -834,6 +849,9 @@ impl Painter<'_> {
     /// tracked row's. `path` holds the path, the chars of its directory, and the
     /// char each of its lines starts at. A later line stands under the Wrap Mark,
     /// and a row selected takes the selection's fill on every line.
+    ///
+    /// Under a split file's path, a line in the disabled text color tells which
+    /// other section lists the file.
     fn file_row(
         &mut self,
         rect: Rect,
@@ -900,6 +918,25 @@ impl Painter<'_> {
         if let Some((from, tag_scope)) = suffix_from(label) {
             let style = self.theme.get(tag_scope);
             restyle_suffix(self.buf, at, rect.bottom(), label, starts, (from, style));
+        }
+
+        let also_y = rect
+            .y
+            .saturating_add(u16::try_from(starts.len()).unwrap_or(u16::MAX));
+        if let Some(text) = also_text(file)
+            && also_y < rect.bottom()
+        {
+            let style = self.theme.get(scope::UI_TEXT_DISABLED);
+            if self.live {
+                let line = Rect {
+                    y: also_y,
+                    height: 1,
+                    ..rect
+                };
+                self.run(line, TEXT_CELL * 16, self.small, text, style, None);
+            } else {
+                write_str(self.buf, rect.x + TEXT_CELL, also_y, text, style);
+            }
         }
 
         match row_tail(file) {
