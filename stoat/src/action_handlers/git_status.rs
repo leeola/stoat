@@ -60,6 +60,26 @@ pub(super) fn git_status_step(stoat: &mut Stoat, delta: isize) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
+/// Turn the bold dial of the panel's own pair, which bolds every change span
+/// of its stack.
+pub(super) fn git_status_bold(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(panel) = stoat.git_status.as_mut() else {
+        return UpdateEffect::None;
+    };
+    panel.dials.bold = !panel.dials.bold;
+    UpdateEffect::Redraw
+}
+
+/// Turn the syntax dial of the panel's own pair, which paints its stack's
+/// syntax colors.
+pub(super) fn git_status_syntax(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(panel) = stoat.git_status.as_mut() else {
+        return UpdateEffect::None;
+    };
+    panel.dials.syntax = !panel.dials.syntax;
+    UpdateEffect::Redraw
+}
+
 /// Close the panel and open the selected file.
 ///
 /// A conflicted file opens in the conflict view, a staged or unstaged file in

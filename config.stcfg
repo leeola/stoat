@@ -926,6 +926,11 @@ on key {
         S -> GitStatusSkip();
         Ctrl-d -> PickerDetailDown();
         Ctrl-u -> PickerDetailUp();
+        # The dial chords turn the panel's own pair. This block's two atoms
+        # outrank the one atom of the view blocks that bind the same chords,
+        # so a diff view under the panel keeps its dials.
+        Cmd-9 -> GitStatusBold();
+        Cmd-0 -> GitStatusSyntax();
     }
     # The Commit Context tray takes the keys as a modal does, so the commit
     # message's normal-mode keys, all bound under `!modal`, are unbound while

@@ -1,4 +1,5 @@
-use ratatui::layout::Rect;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{layout::Rect, style::Modifier};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -8,11 +9,11 @@ use std::{
 use stoat::{
     action_handlers::dispatch,
     apc_emit,
-    app::Stoat,
+    app::{Stoat, UpdateEffect},
     badge::BadgeSource,
     git_status::{
         stack::{StackNote, StatusStack},
-        GitStatusModel, Note, SectionKind,
+        GitStatusModel, Note, SectionKind, StatusDials,
     },
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
@@ -1230,6 +1231,142 @@ fn the_stack_pool_s_version_follows_the_panel_s_pair_and_not_the_session_s() {
         [session == rest, pair == session, version(&h) == pair],
         [true, false, false],
     );
+}
+
+/// The dial chords turn the panel's pair, bold then syntax, and leave the
+/// session's dials as they were.
+#[test]
+fn the_dial_chords_turn_the_panel_s_pair_and_leave_the_session_s() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let dials = |h: &TestHarness| {
+        let pair = pair(h);
+        (
+            pair.bold,
+            pair.syntax,
+            h.stoat.diff_bold,
+            h.stoat.diff_syntax,
+        )
+    };
+    let mut seen = vec![dials(&h)];
+    for ch in ['9', '0', '9', '0'] {
+        dial_chord(&mut h, ch);
+        seen.push(dials(&h));
+    }
+
+    assert_eq!(
+        seen,
+        [
+            (true, false, false, true),
+            (false, false, false, true),
+            (false, true, false, true),
+            (true, true, false, true),
+            (true, false, false, true),
+        ],
+    );
+}
+
+/// A panel opened again after its dials turned starts on the changed nodes
+/// alone again.
+#[test]
+fn a_reopened_panel_starts_on_changed_nodes_again() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    dial_chord(&mut h, '9');
+    dial_chord(&mut h, '0');
+    let turned = pair(&h);
+    press(&mut h, "Escape");
+    run(&mut h, ":git status");
+
+    assert_eq!(
+        (turned, pair(&h)),
+        (
+            StatusDials {
+                bold: false,
+                syntax: true,
+            },
+            StatusDials::default(),
+        ),
+    );
+}
+
+/// Over a diff view the dial chords turn the panel's pair while the panel is
+/// open, and the view's dials once it closes.
+#[test]
+fn the_dial_chords_over_a_diff_view_turn_the_panel_and_then_the_view() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    press(&mut h, "enter");
+    run(&mut h, ":git status");
+    let session = |h: &TestHarness| (h.stoat.diff_bold, h.stoat.diff_syntax);
+    dial_chord(&mut h, '9');
+    dial_chord(&mut h, '0');
+    let open = (session(&h), pair(&h));
+    press(&mut h, "Escape");
+    dial_chord(&mut h, '9');
+    dial_chord(&mut h, '0');
+
+    assert_eq!(
+        (h.stoat.current_view(), open, session(&h)),
+        (
+            Some("diff"),
+            (
+                (false, true),
+                StatusDials {
+                    bold: false,
+                    syntax: true,
+                },
+            ),
+            (true, false),
+        ),
+    );
+}
+
+/// Each dial chord asks for a repaint, and the stack repaints. The unstaged
+/// file's first changed row reads its change spans bold in the frame before
+/// super-9 and super-0 and none bold in the frame after.
+#[test]
+fn a_dial_chord_repaints_the_stack() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let before = bold_cells(&mut h);
+    let effects = ['9', '0'].map(|ch| dial_chord(&mut h, ch));
+
+    assert_eq!(
+        (effects, before.as_str(), bold_cells(&mut h).as_str()),
+        (
+            [UpdateEffect::Redraw, UpdateEffect::Redraw],
+            "stagededit",
+            ""
+        ),
+    );
+}
+
+/// Press super with `ch`, as a dial chord arrives over the pty.
+fn dial_chord(h: &mut TestHarness, ch: char) -> UpdateEffect {
+    let chord = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::SUPER);
+    h.stoat.update(Event::Key(chord))
+}
+
+/// The open panel's own bold and syntax pair.
+fn pair(h: &TestHarness) -> StatusDials {
+    h.stoat
+        .git_status
+        .as_ref()
+        .expect("the panel is open")
+        .dials
+}
+
+/// The text of the bold cells of the stack's first changed row, the pane's
+/// row under the selected file's File Header, in the harness's next frame.
+fn bold_cells(h: &mut TestHarness) -> String {
+    let buf = h.stoat.render();
+    let pane = status_preview(h);
+    (pane.x..pane.right())
+        .map(|x| &buf[(x, pane.y + 1)])
+        .filter(|cell| cell.modifier.contains(Modifier::BOLD))
+        .map(|cell| cell.symbol())
+        .collect()
 }
 
 /// Run the blocking work held so far, hold the work that comes after it, and

@@ -3759,6 +3759,41 @@ mod tests {
         }
     }
 
+    /// The git status modal takes the dial chords from the view under it, so
+    /// they turn the panel's pair over a diff view and over a plain pane alike.
+    #[test]
+    fn the_status_modal_takes_the_dial_chords_from_the_view_under_it() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let chords = |pairs: &[(&str, &str)]| {
+            let state = pairs.iter().fold(TestState::new(), |state, &(key, value)| {
+                state.set(key, StateValue::String(value.into()))
+            });
+            ['9', '0'].map(|c| {
+                let bound = keymap
+                    .lookup(&state, &key_event(KeyCode::Char(c), KeyModifiers::SUPER))
+                    .unwrap_or_else(|| panic!("super-{c} is bound"));
+                bound[0].name.clone()
+            })
+        };
+
+        assert_eq!(
+            [
+                chords(&[("mode", "normal"), ("view", "diff")]),
+                chords(&[
+                    ("mode", "normal"),
+                    ("view", "diff"),
+                    ("modal", "git_status")
+                ]),
+                chords(&[("mode", "normal"), ("modal", "git_status")]),
+            ],
+            [
+                ["DiffBold", "DiffSyntax"],
+                ["GitStatusBold", "GitStatusSyntax"],
+                ["GitStatusBold", "GitStatusSyntax"],
+            ],
+        );
+    }
+
     #[test]
     fn ctrl_a_enters_the_prefix_from_insert_but_not_from_a_prompt() {
         let config = parse_config(DEFAULT_KEYMAP);

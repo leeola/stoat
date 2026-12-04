@@ -148,3 +148,27 @@ define_action!(
      so and nothing changes.",
     ActionPriority::Rare
 );
+
+define_action!(
+    GitStatusBoldDef,
+    GitStatusBold,
+    "GitStatusBold",
+    ActionKind::GitStatusBold,
+    "turn bold changes in the git status panel",
+    "Turn the bold on every change span of the git status panel's diff on \
+     or off. The panel keeps this dial apart from the diff view's, and every \
+     open starts with it on.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    GitStatusSyntaxDef,
+    GitStatusSyntax,
+    "GitStatusSyntax",
+    ActionKind::GitStatusSyntax,
+    "turn syntax colors in the git status panel",
+    "Turn the syntax colors of the git status panel's diff on or off. The \
+     panel keeps this dial apart from the diff view's, and every open starts \
+     with it off.",
+    ActionPriority::Rare
+);
