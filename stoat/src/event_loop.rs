@@ -18,7 +18,7 @@ use crate::{
     buffer_registry::OpenOrigin,
     button_repeat,
     commit_preview::{self},
-    debounce,
+    debounce, double_click,
     editor_state::ScrollGlide,
     editor_view,
     git_jobs::{self},
@@ -393,17 +393,18 @@ impl EventLoop for Stoat {
             mods,
         } = event
         {
-            button_repeat::note_press(
-                self,
-                PressSource::Window {
-                    window,
-                    kind,
-                    col,
-                    row,
-                    mods,
-                },
-            );
-            return self.handle_aux_mouse(window, kind, col, row, mods);
+            let source = PressSource::Window {
+                window,
+                kind,
+                col,
+                row,
+                mods,
+            };
+            button_repeat::note_press(self, source);
+            double_click::note_press(self, source);
+            let effect = self.handle_aux_mouse(window, kind, col, row, mods);
+            self.double_press = None;
+            return effect;
         }
 
         // A terminal predating the delivery mode reads the claim as the
@@ -1028,6 +1029,7 @@ impl EventLoop for Stoat {
             },
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 self.button_repeat = None;
+                self.click = None;
                 let scrolloff = self.settings.scrolloff.unwrap_or(3);
 
                 // A key pressed mid wheel-glide first clamps the anchored cursor
@@ -2385,10 +2387,14 @@ fn handle_pool_mouse(
 /// reset the chord mode of a pane that the event took the focus from.
 fn route_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
     button_repeat::note_press(stoat, PressSource::Terminal(mouse));
+    double_click::note_press(stoat, PressSource::Terminal(mouse));
     let workspace_before = stoat.active_workspace;
     let focus_before = stoat.active_workspace().focus;
     let pane_before = stoat.active_workspace().panes.focus();
     let effect = mouse::handle_mouse(stoat, mouse);
+    // A press that no handler took leaves the pair unread, and a repeat's
+    // replay of it must find none.
+    stoat.double_press = None;
     stoat.rest_left_pane(workspace_before, focus_before, pane_before);
     effect
 }

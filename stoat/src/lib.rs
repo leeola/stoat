@@ -1,5 +1,6 @@
 pub mod action_handlers;
 pub mod button_repeat;
+pub mod double_click;
 pub mod event_loop;
 // Materializes real sample repositories on disk for the CLI by design.
 #[cfg(feature = "fixture")]

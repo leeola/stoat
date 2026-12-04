@@ -21,6 +21,7 @@ use crate::{
     diff_changes,
     diff_changes::{DiffChangesId, DiffChangesState},
     display_map::DisplaySnapshot,
+    double_click,
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
     event_loop::EventLoop,
@@ -2339,7 +2340,8 @@ fn conflict_hover_at(
 }
 
 /// Collapse the focused editor's selection to a block cursor on the cell at
-/// `col`/`row`, returning the buffer it landed in.
+/// `col`/`row`, returning the buffer it landed in and the buffer offset of
+/// the cursor.
 ///
 /// [`None`] when the cell maps to no text position, such as a click in the
 /// diagnostic gutter, leaving the cursor where it was.
@@ -2349,7 +2351,7 @@ fn place_cursor_at_click(
     area: Rect,
     col: u16,
     row: u16,
-) -> Option<BufferId> {
+) -> Option<(BufferId, usize)> {
     let offset = editor_screen_to_offset(stoat, editor_id, area, col, row)?;
 
     let ws = stoat.active_workspace_mut();
@@ -2357,7 +2359,7 @@ fn place_cursor_at_click(
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     editor.selections.set_block_cursor(offset, buf_snap);
-    Some(editor.buffer_id)
+    Some((editor.buffer_id, offset))
 }
 
 fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, row: u16) -> bool {
@@ -2367,23 +2369,25 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
 
     match kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            let Some(buffer_id) = place_cursor_at_click(stoat, editor_id, area, col, row) else {
+            let Some((buffer_id, offset)) = place_cursor_at_click(stoat, editor_id, area, col, row)
+            else {
                 return false;
             };
+            // The completed pair arms no drag, so a pointer that moves while
+            // the second press is held selects nothing in the file the jump
+            // leaves.
+            if double_click::landed(stoat, editor_id, offset) {
+                stoat.editor_drag = None;
+                action_handlers::lsp::goto_definition(stoat);
+                return true;
+            }
             stoat.editor_drag = Some((editor_id, buffer_id, false));
             true
         },
-        // Middle and right click drive the cursor-based LSP handlers, so
-        // they place the cursor first and the request reads the clicked
-        // symbol. Neither arms editor_drag, since a following Drag belongs
-        // to whatever left-button selection was in progress.
-        MouseEventKind::Down(MouseButton::Middle) => {
-            if place_cursor_at_click(stoat, editor_id, area, col, row).is_none() {
-                return false;
-            }
-            action_handlers::lsp::goto_definition(stoat);
-            true
-        },
+        // A right click drives the cursor-based hover request, so it places
+        // the cursor first and the request reads the clicked symbol. It arms
+        // no editor_drag, since a following Drag belongs to whatever
+        // left-button selection was in progress.
         MouseEventKind::Down(MouseButton::Right) => {
             if place_cursor_at_click(stoat, editor_id, area, col, row).is_none() {
                 return false;

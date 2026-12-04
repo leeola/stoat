@@ -32,6 +32,7 @@ use stoat::{
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     buffer::BufferId,
     buffer_registry::OpenOrigin,
+    button_repeat,
     code_index::build::IndexUpdate,
     code_search,
     commit_list::CommitListState,
@@ -39,6 +40,7 @@ use stoat::{
     debounce::{FS_WATCH_DEBOUNCE, INDEX_EDIT_DEBOUNCE},
     diff_changes::{DiffChangesState, Excerpt, RevealFlash},
     display_map::DisplayPoint,
+    double_click,
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
     host::{FsEventKind, FsHost},
@@ -85,7 +87,7 @@ use stoat::{
     EventLoop,
 };
 use stoat_action::OpenFile;
-use stoat_config::{LineNumbers, MinimapMode, Settings};
+use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
 use stoat_text::{Bias, Point, SelectionGoal};
 use stoatty_protocol::{
     command::{self, PoolKind, PoolRegionCommand, ScrimCommand},
@@ -9673,6 +9675,7 @@ fn a_press_outside_the_hover_closes_it_and_still_lands() {
         let mut h = stoat::test_harness::TestHarness::default();
         let _ = open_scratch_file(&mut h, "buffer text\nsecond line\n");
         h.stoat.pending_hover = Some(hover_sel_popup(&["hello world"], 0));
+        let head = h.primary_head_offset();
 
         // Column 2 of row 0 sits left of the popup's rect, which starts at
         // x 9, so the press is outside it and inside the editor.
@@ -9683,10 +9686,15 @@ fn a_press_outside_the_hover_closes_it_and_still_lands() {
             h.stoat.pending_hover.is_none() && !h.stoat.pending_hover_request.is_pending(),
             "{button:?} outside the popup closes it and its in-flight request"
         );
+        let aimed = match button {
+            MouseButton::Left => 2,
+            _ => head,
+        };
         assert_eq!(
             h.primary_head_offset(),
-            2,
-            "{button:?} still places the cursor where it was aimed"
+            aimed,
+            "a left press still places the cursor where it was aimed, and a middle \
+             press places no cursor ({button:?})"
         );
     }
 }
@@ -17387,34 +17395,55 @@ fn open_file_with_lsp(h: &mut stoat::test_harness::TestHarness) -> PathBuf {
     path
 }
 
-#[test]
-fn middle_click_jumps_to_the_clicked_symbols_definition() {
+/// A left press and its release.
+fn left_click(h: &mut stoat::test_harness::TestHarness, column: u16, row: u16) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        h.stoat.update(mouse_event(kind, column, row));
+    }
+}
+
+/// [`open_file_with_lsp`] with definitions at line 1, column 1 and at the end
+/// of line 1, and the focused pane's area.
+///
+/// A single click on `(area.x + 1, area.y + 1)` puts the cursor on that
+/// column, offsets `(5, 6)`. A jump from either place lands on line 2,
+/// offsets `(8, 9)`.
+fn double_click_harness() -> (stoat::test_harness::TestHarness, Rect) {
     let mut h = stoat::test_harness::TestHarness::default();
     let path = open_file_with_lsp(&mut h);
     let uri = path.to_str().expect("utf8 path");
-    h.fake_lsp().set_definition(uri, 1, 1, uri, 2, 0);
-
+    for column in [1, 3] {
+        h.fake_lsp().set_definition(uri, 1, column, uri, 2, 0);
+    }
     let area = focused_editor_pane_area(&h);
-    h.stoat.update(mouse_event(
-        MouseEventKind::Down(MouseButton::Middle),
-        area.x + 1,
-        area.y + 1,
-    ));
+    (h, area)
+}
+
+#[test]
+fn a_double_click_jumps_to_the_clicked_symbols_definition() {
+    let (mut h, area) = double_click_harness();
+    for _ in 0..2 {
+        left_click(&mut h, area.x + 1, area.y + 1);
+    }
     h.settle();
 
-    assert!(
-        h.stoat.location_picker.is_none(),
-        "a single target skips the picker"
-    );
     assert_eq!(
-        focused_primary_offsets(&mut h),
-        (8, 9),
-        "the jump landed on line 3, so the request read the clicked cell"
+        (
+            h.stoat.location_picker.is_none(),
+            focused_primary_offsets(&mut h),
+            h.stoat.editor_drag
+        ),
+        (true, (8, 9), None),
+        "a single target skips the picker, the jump read the clicked cell, \
+         and the second press armed no drag"
     );
 }
 
 #[test]
-fn middle_click_with_several_definitions_opens_the_picker() {
+fn a_double_click_with_several_definitions_opens_the_picker() {
     let mut h = stoat::test_harness::TestHarness::default();
     let path = open_file_with_lsp(&mut h);
     let uri = path.to_str().expect("utf8 path");
@@ -17422,15 +17451,154 @@ fn middle_click_with_several_definitions_opens_the_picker() {
         .set_definitions(uri, 0, 0, &[(uri, 1, 0), (uri, 2, 0)]);
 
     let area = focused_editor_pane_area(&h);
-    h.stoat.update(mouse_event(
-        MouseEventKind::Down(MouseButton::Middle),
-        area.x,
-        area.y,
-    ));
+    for _ in 0..2 {
+        left_click(&mut h, area.x, area.y);
+    }
     h.settle();
 
     let picker = h.stoat.location_picker.as_ref().expect("picker open");
     assert_eq!(picker.entries().len(), 2);
+}
+
+/// The interval runs from press to press, and a pair exactly the interval
+/// apart counts, under the default and under the setting.
+#[test]
+fn the_interval_setting_bounds_a_double_click() {
+    let ms = std::time::Duration::from_millis(1);
+    let offsets = [
+        (None, double_click::DEFAULT_INTERVAL),
+        (None, double_click::DEFAULT_INTERVAL + ms),
+        (Some(100), ms * 100),
+        (Some(100), ms * 101),
+    ]
+    .map(|(setting, gap)| {
+        let (mut h, area) = double_click_harness();
+        h.stoat.settings.mouse_double_click_interval = setting;
+        left_click(&mut h, area.x + 1, area.y + 1);
+        h.advance_clock(gap);
+        left_click(&mut h, area.x + 1, area.y + 1);
+        h.settle();
+        focused_primary_offsets(&mut h)
+    });
+    assert_eq!(offsets, [(8, 9), (5, 6), (8, 9), (5, 6)]);
+}
+
+/// Every cell past a line's end puts the cursor on the line's end, so only
+/// the cell tells two presses there apart.
+#[test]
+fn a_double_click_needs_both_presses_on_one_cell() {
+    let offsets = [(1, 2), (5, 6)].map(|(first, second)| {
+        let (mut h, area) = double_click_harness();
+        left_click(&mut h, area.x + first, area.y + 1);
+        left_click(&mut h, area.x + second, area.y + 1);
+        h.settle();
+        focused_primary_offsets(&mut h)
+    });
+    assert_eq!(
+        offsets,
+        [(6, 7), (7, 8)],
+        "two cells on line 1's text, then two cells past its end"
+    );
+}
+
+#[test]
+fn a_key_a_wheel_notch_or_another_button_between_two_presses_breaks_the_pair() {
+    let between: [fn(u16, u16) -> Event; 4] = [
+        |_, _| Event::Key(key(KeyCode::Esc)),
+        |x, y| mouse_event(MouseEventKind::ScrollDown, x, y),
+        |x, y| mouse_event(MouseEventKind::Down(MouseButton::Right), x, y),
+        |x, y| mouse_event(MouseEventKind::Down(MouseButton::Middle), x, y),
+    ];
+    let offsets = between.map(|event| {
+        let (mut h, area) = double_click_harness();
+        let (x, y) = (area.x + 1, area.y + 1);
+        left_click(&mut h, x, y);
+        h.stoat.update(event(x, y));
+        left_click(&mut h, x, y);
+        h.settle();
+        focused_primary_offsets(&mut h)
+    });
+    assert_eq!(
+        offsets,
+        [(5, 6); 4],
+        "after a key, a wheel notch, a right press, and a middle press"
+    );
+}
+
+#[test]
+fn a_drag_between_two_presses_breaks_the_pair() {
+    let (mut h, area) = double_click_harness();
+    let (x, y) = (area.x + 1, area.y + 1);
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), x),
+        (MouseEventKind::Drag(MouseButton::Left), x + 1),
+        (MouseEventKind::Up(MouseButton::Left), x + 1),
+    ] {
+        h.stoat.update(mouse_event(kind, column, y));
+    }
+    left_click(&mut h, x, y);
+    h.settle();
+    assert_eq!(focused_primary_offsets(&mut h), (5, 6));
+}
+
+/// A completed pair is spent, so the press after it starts a new pair.
+#[test]
+fn a_third_press_starts_a_new_pair() {
+    let (mut h, area) = double_click_harness();
+    let offsets: Vec<_> = (0..4)
+        .map(|_| {
+            left_click(&mut h, area.x + 1, area.y + 1);
+            h.settle();
+            focused_primary_offsets(&mut h)
+        })
+        .collect();
+    assert_eq!(offsets, [(5, 6), (8, 9), (5, 6), (8, 9)]);
+}
+
+/// A held left button that `mouse.repeat_buttons` lists replays its press,
+/// and no replay reads as the second press of a pair.
+#[test]
+fn a_held_left_button_that_repeats_is_no_double_click() {
+    let (mut h, area) = double_click_harness();
+    h.stoat.settings.mouse_repeat_buttons = Some(vec![RepeatButton::Left]);
+    h.stoat.update(mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 1,
+        area.y + 1,
+    ));
+    for _ in 0..3 {
+        h.advance_clock(button_repeat::DEFAULT_DELAY);
+        h.stoat.drive_background();
+    }
+    h.settle();
+    assert_eq!(focused_primary_offsets(&mut h), (5, 6));
+}
+
+#[test]
+fn a_middle_press_places_no_cursor_and_asks_no_server() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let path = open_file_with_lsp(&mut h);
+    let uri = path.to_str().expect("utf8 path");
+    // A request from the pressed cell or from the cursor would jump to
+    // line 2.
+    h.fake_lsp().set_definition(uri, 1, 1, uri, 2, 0);
+    h.fake_lsp().set_definition(uri, 0, 0, uri, 2, 0);
+    let area = focused_editor_pane_area(&h);
+    let before = focused_primary_offsets(&mut h);
+
+    h.stoat.update(mouse_event(
+        MouseEventKind::Down(MouseButton::Middle),
+        area.x + 1,
+        area.y + 1,
+    ));
+    h.settle();
+    assert_eq!(
+        (
+            focused_primary_offsets(&mut h),
+            h.stoat.location_picker.is_none()
+        ),
+        (before, true),
+    );
 }
 
 #[test]

@@ -137,6 +137,6 @@ fn window_button(button: IpcMouseButton) -> RepeatButton {
     }
 }
 
-fn millis_or(setting: Option<u32>, default: Duration) -> Duration {
+pub(crate) fn millis_or(setting: Option<u32>, default: Duration) -> Duration {
     setting.map_or(default, |ms| Duration::from_millis(u64::from(ms)))
 }

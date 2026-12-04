@@ -653,6 +653,19 @@ pub struct ButtonRepeat {
     pub _timer: stoat_scheduler::Task<()>,
 }
 
+/// The last left press, held so the next one can be told as the second press
+/// of a double click.
+pub struct Click {
+    /// The aux window the press arrived in, `None` for the terminal's own
+    /// grid, and the cell it landed on there.
+    pub cell: (Option<u32>, u16, u16),
+    /// When the press arrived, on the scheduler clock.
+    pub at: std::time::Instant,
+    /// The editor and buffer offset the press put a cursor on, or `None` when
+    /// it put none.
+    pub placed: Option<(EditorId, usize)>,
+}
+
 impl UpdateEffect {
     /// Combine two effects, keeping the more urgent outcome.
     ///
@@ -1611,6 +1624,17 @@ pub struct Stoat {
     /// dropping the repeat cancels the wake, as replacing
     /// [`Self::pending_message_expiry`] does.
     pub button_repeat: Option<ButtonRepeat>,
+    /// The last left press, while the next one may still pair with it as a
+    /// double click. `None` when no pair is pending.
+    ///
+    /// A key press, a wheel notch, a press of another button, and a left drag
+    /// to another cell clear it, and a completed pair spends it.
+    pub click: Option<Click>,
+    /// The cursor place the first press of a pair landed on, set only while
+    /// the second press of that pair is routed.
+    ///
+    /// The press that lands on this place completes the double click.
+    pub double_press: Option<(EditorId, usize)>,
     /// Sub-notch wheel travel held for the consumers that step by whole
     /// notches: a keymap wheel binding, the boxed modals, the hover popup, and
     /// a run pane.
@@ -3003,6 +3027,8 @@ impl Stoat {
             cmd_tick_due: None,
             wheel_binding_last: None,
             button_repeat: None,
+            click: None,
+            double_press: None,
             wheel_line_remainder: 0.0,
             change_walk_wrap: true,
             pending_count: None,
