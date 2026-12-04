@@ -67,8 +67,10 @@ impl PatchSide {
 /// The stack of every listed row and the build that makes it.
 ///
 /// The stack follows the selection, its window starting at the selected row's
-/// File Header, until a free scroll detaches it. A new read's build leaves the
-/// last read's stack on show until it lands.
+/// File Header, until a free scroll detaches it. A free scroll of a current
+/// stack selects the file at the stack's first row, while the window stays on
+/// the scroll. A new read's build leaves the last read's stack on show until
+/// it lands.
 #[derive(Default)]
 pub struct StackState {
     /// The read count of the last build armed, which the stack on show was
@@ -79,7 +81,8 @@ pub struct StackState {
     stack: Option<Arc<StatusStack>>,
     /// The first row a detached stack shows.
     pub scroll: usize,
-    /// Whether a free scroll took the stack off the selection.
+    /// Whether a free scroll holds the window at [`Self::scroll`] rather than
+    /// at the selected row's File Header.
     pub detached: bool,
     load: Pending<StatusStack>,
 }
@@ -312,6 +315,10 @@ impl GitStatusPanel {
     /// row's File Header, where its window stands, and a stale one from the
     /// held scroll, where its window stands. The scroll stops at the stack's
     /// top here, and the window holds it to the stack's last page.
+    ///
+    /// A free scroll of a current stack selects the file at the stack's first
+    /// row, while the window stays on the scroll. A stale stack moves no
+    /// selection, since its files follow the last read's rows.
     pub fn scroll_stack(&mut self, rows: isize) {
         if !self.stack.detached {
             self.stack.scroll = match self.stack() {
@@ -322,6 +329,17 @@ impl GitStatusPanel {
             self.stack.detached = true;
         }
         self.stack.scroll = self.stack.scroll.saturating_add_signed(rows);
+
+        // A scroll past the window's stop reads the last file, which the
+        // clamped window shows too, since the stop is never above the last
+        // file's header.
+        let file = self
+            .stack()
+            .filter(|shown| shown.current)
+            .map(|shown| shown.stack.file_at(self.stack.scroll));
+        if let Some(file) = file {
+            self.selected = file;
+        }
     }
 
     /// Scroll the view on show by `rows`, down for a positive count.
@@ -755,6 +773,36 @@ mod tests {
                 (false, Some(second)),
             ],
         );
+    }
+
+    /// A free scroll selects the file whose rows stand on the stack's first
+    /// row, back and forth across a File Header, and a scroll past the last
+    /// page selects the last file. The stack stays off the selection.
+    #[test]
+    fn a_free_scroll_selects_the_file_on_the_stack_s_first_row() {
+        let mut panel = two_row_panel();
+        panel.show_stack(stack_of(&["a.rs", "b.rs"]));
+        let second = panel.stack().expect("the stack shows").stack.headers[1];
+        let scrolled = [second as isize, -1, isize::MAX].map(|rows| {
+            panel.scroll_stack(rows);
+            (panel.selected, panel.stack.detached)
+        });
+
+        assert_eq!(scrolled, [(1, true), (0, true), (1, true)]);
+    }
+
+    /// A free scroll of a stack that another read left stale moves no
+    /// selection, since its files follow the last read's rows.
+    #[test]
+    fn a_free_scroll_of_a_stale_stack_moves_no_selection() {
+        let mut panel = two_row_panel();
+        panel.show_stack(stack_of(&["a.rs", "b.rs"]));
+        let second = panel.stack().expect("the stack shows").stack.headers[1];
+        let model = panel.model.clone().expect("a model landed");
+        panel.land(model);
+        panel.scroll_stack(second as isize);
+
+        assert_eq!(panel.selected, 0);
     }
 
     /// A stack is current while the read it was built for holds, through a

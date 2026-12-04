@@ -2729,12 +2729,21 @@ fn the_wheel_walks_the_git_status_selection_by_its_travel() {
 }
 
 /// The wheel over the git status stack scrolls it three rows a notch and
-/// leaves the selection put. A notch over the list walks the selection, and
-/// the stack follows it to the next file's File Header.
+/// selects the file whose rows stand on its first row. Notches inside the
+/// first file keep it selected, the notch that carries the second file's File
+/// Header to the top selects that file, and one notch back up selects the
+/// first file again. A notch over the list walks the selection, and the stack
+/// follows it to the next file's File Header.
 #[test]
-fn the_wheel_over_the_git_status_stack_scrolls_it_and_keeps_the_selection() {
+fn the_wheel_over_the_git_status_stack_selects_the_file_at_its_top() {
     let mut h = git_status_harness_of(100, 24, 2, 60);
     let (list, pane) = (git_status_list(&h), git_status_pane(&h));
+    let header = h
+        .stoat
+        .git_status
+        .as_ref()
+        .and_then(|panel| panel.stack())
+        .map(|shown| shown.stack.headers[1]);
     let notch = |h: &mut stoat::test_harness::TestHarness, at: Rect, lines: f32| {
         let kind = match lines > 0.0 {
             true => MouseEventKind::ScrollDown,
@@ -2752,14 +2761,13 @@ fn the_wheel_over_the_git_status_stack_scrolls_it_and_keeps_the_selection() {
     notch(&mut h, pane, 1.0);
     let down = notch(&mut h, pane, 1.0);
     let up = notch(&mut h, pane, -1.0);
+    let past = (0..header.unwrap_or(0))
+        .map(|_| notch(&mut h, pane, 1.0))
+        .find(|(scroll, _)| *scroll >= header)
+        .expect("the notches carry the second file's header to the top");
+    let back = notch(&mut h, pane, -1.0);
     notch(&mut h, list, 1.0);
     h.settle();
-    let header = h
-        .stoat
-        .git_status
-        .as_ref()
-        .and_then(|panel| panel.stack())
-        .map(|shown| shown.stack.headers[1]);
 
     assert_eq!(
         [
@@ -2768,6 +2776,11 @@ fn the_wheel_over_the_git_status_stack_scrolls_it_and_keeps_the_selection() {
             (git_status_stack_scroll(&mut h), git_status_selected(&h))
         ],
         [(Some(6), Some(0)), (Some(3), Some(0)), (header, Some(1))],
+    );
+    assert_eq!(
+        [past.1, back.1],
+        [Some(1), Some(0)],
+        "the selection at the second file's header and one notch above it"
     );
 }
 

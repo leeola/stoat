@@ -3,10 +3,11 @@
 //! A clean tree shows the session finder's box on the Modal Plate, a third of
 //! the way down the window. A tree with a changed file shows the largest box,
 //! with every listed file's diff in one stack beside the list, since a modal
-//! that shows a diff takes the room a diff needs. The stack scrolls so the
-//! selected row's File Header is its first row, and a strip row over it counts
-//! the files and says what each section compares. With the minimap on, the
-//! stack's minimap strip stands on an Island of its own right of the stack.
+//! that shows a diff takes the room a diff needs. The stack opens on the
+//! selected row's File Header, and a scroll of the stack moves the selection
+//! to the file at its top. A strip row over it counts the files and says what
+//! each section compares. With the minimap on, the stack's minimap strip
+//! stands on an Island of its own right of the stack.
 //!
 //! The header reads the branch, how far it has moved, and how many files
 //! changed, and a key line ends the box. Between them a banner tells of a
@@ -399,10 +400,11 @@ pub(crate) fn render_git_status(
 ///
 /// In the changes view a window off the stack's top gives the pane's first row
 /// to the row that counts the files above it. The selected row's File Header
-/// carries the focus edge, since the panel's keys act on it, so a free scroll
-/// moves no edge. A stack that a newer read left stale paints no edge, since
-/// its files follow the last read's rows. The files view paints the selected
-/// file alone over the whole pane, with no edge.
+/// carries the focus edge, since the panel's keys act on it. A free scroll
+/// leaves that header above the window until the scroll stops on a header. A
+/// stack that a newer read left stale paints no edge, since its files follow
+/// the last read's rows. The files view paints the selected file alone over
+/// the whole pane, with no edge.
 ///
 /// Until the view's stack lands, the pane reads `loading diff...`.
 fn paint_stack(

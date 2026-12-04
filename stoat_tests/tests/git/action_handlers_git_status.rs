@@ -1881,12 +1881,13 @@ fn the_stack_pool_lies_under_the_strip_row() {
     );
 }
 
-/// A free scroll moves no focus edge, which stays on the selected file's File
-/// Header, the one the keys act on. Four half pages down, from row 28, the
-/// pane shows the second file's header at row 31 and no edge. A step that
-/// selects that file puts the edge on its header, under the row above.
+/// The focus edge stands on the selected file's File Header, the one the keys
+/// act on, so a free scroll that leaves that header above the window shows no
+/// edge. Four half pages down reach row 28, still inside the first file, so
+/// it stays selected with its header above the window. A step selects the
+/// second file and seats its header under the row above, with the edge.
 #[test]
-fn a_free_scroll_keeps_the_focus_edge_on_the_selected_file() {
+fn a_free_scroll_leaves_no_focus_edge_until_a_header_takes_the_top() {
     let mut h = changed_files(3);
     run(&mut h, ":git status");
     let pane = status_preview(&h);
@@ -2121,6 +2122,39 @@ fn a_free_scroll_holds_until_the_selection_moves() {
     });
 
     assert_eq!(steps, [(true, half), (false, headers[1])]);
+}
+
+/// A free scroll that carries a File Header to the stack's first row selects
+/// that header's file, and a scroll back above the header selects the file
+/// before it. A step then seats the next file's header at the top.
+///
+/// Each file takes 31 rows, so five half pages of 7 rows pass the second
+/// file's header and four stop short of it.
+#[test]
+fn ctrl_d_past_a_file_header_selects_that_file() {
+    let mut h = changed_files(3);
+    run(&mut h, ":git status");
+    let headers = stack(&h).expect("the stack built").headers.clone();
+    let half = usize::from(status_preview(&h).height / 2);
+    for _ in 0..4 {
+        h.type_keys("ctrl-d");
+    }
+    let mut after = |key: &str| {
+        h.type_keys(key);
+        (stack_scroll(&mut h), selected(&h))
+    };
+    let past = after("ctrl-d");
+    let back = after("ctrl-u");
+    let stepped = after("j");
+
+    assert_eq!(
+        [past, back, stepped],
+        [
+            (5 * half, Some(1)),
+            (4 * half, Some(0)),
+            (headers[1], Some(1))
+        ],
+    );
 }
 
 /// The detail keys step the stack by half the pane's grid rows, before the
