@@ -312,7 +312,7 @@ impl CompiledKey {
 /// stoatty sends each platform chord as super, Cmd on macOS and Ctrl
 /// elsewhere. A `Cmd` binding therefore fires on Ctrl off macOS, and the label
 /// names the key the user presses.
-fn platform_modifier_label(macos: bool) -> &'static str {
+pub fn platform_modifier_label(macos: bool) -> &'static str {
     match macos {
         true => "Cmd",
         false => "C",

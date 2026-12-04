@@ -1,15 +1,17 @@
 //! The strip row over the git status stack.
 //!
-//! The row leads with the view tabs and the key that switches them, and ends
-//! with the stack's caption. One row cannot hold every part beside a long
-//! caption, so each part carries a drop rank, and the parts of the lowest rank
-//! still shown leave until the rest fit.
+//! The row leads with the view tabs and the key that switches them, then the
+//! panel's look and the keys that turn its dials, and ends with the stack's
+//! caption. One row cannot hold every part beside a long caption, so each part
+//! carries a drop rank, and the parts of the lowest rank still shown leave
+//! until the rest fit.
 
 use super::{Painter, PAD};
 use crate::render::{paint::style_rgb, text::write_str};
 use ratatui::{layout::Rect, style::Style, widgets::StatefulWidget};
 use stoat_state::{
-    git_status::StatusView,
+    git_status::{StatusDials, StatusView},
+    keymap,
     theme::{scope, Theme},
 };
 use stoat_widgets::{bar::Bar, text_run};
@@ -26,6 +28,14 @@ const TAB_GAP: u16 = 4;
 /// The rank of `Tab switch`, which leaves first, since the key line shows the
 /// same key.
 pub(super) const DROP_SWITCH: u8 = 0;
+
+/// The rank of the keys that turn the dials and step the font, which leave
+/// after `Tab switch`.
+pub(super) const DROP_KEYS: u8 = 1;
+
+/// The rank of the divider and the chip that shows the panel's look, which
+/// leave together.
+pub(super) const DROP_DIAL: u8 = 3;
 
 /// The rank of the caption, which leaves after every other part that leaves.
 pub(super) const DROP_CAPTION: u8 = 4;
@@ -49,6 +59,20 @@ pub(super) struct Part {
     /// The part's drop rank. The parts of the lowest rank still shown leave
     /// first, and a part of rank [`KEEP`] never leaves.
     pub(super) drop: u8,
+}
+
+impl Part {
+    /// A left part of `spans` ranked `drop`, with no box and no padding.
+    pub(super) fn plain(spans: Vec<(String, Style)>, drop: u8) -> Self {
+        Self {
+            spans,
+            chip: None,
+            padded: false,
+            tight: false,
+            right: false,
+            drop,
+        }
+    }
 }
 
 /// The strip's spacing in sixteenths, for a live paint or a cell one.
@@ -140,17 +164,53 @@ pub(super) fn tab_parts(view: StatusView, theme: &Theme) -> Vec<Part> {
     vec![
         tab("changes", StatusView::Changes, false),
         tab("files", StatusView::Files, true),
-        Part {
-            spans: vec![
+        Part::plain(
+            vec![
                 ("Tab".to_owned(), theme.get(scope::UI_KEY_LABEL)),
                 (" switch".to_owned(), muted),
             ],
-            chip: None,
-            padded: false,
-            tight: false,
-            right: false,
-            drop: DROP_SWITCH,
+            DROP_SWITCH,
+        ),
+    ]
+}
+
+/// The divider in the modal's border color, the chip that shows the look of
+/// `dials`, and the keys that turn the dials and step the font.
+///
+/// The dial keys take the platform modifier's label, as the key hints do. The
+/// font chords are Ctrl on every platform.
+pub(super) fn dial_parts(dials: StatusDials, theme: &Theme) -> Vec<Part> {
+    let chip = theme.get(scope::UI_CHIP);
+    let key = theme.get(scope::UI_KEY_LABEL);
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    let border = Style {
+        fg: theme.get(scope::UI_MODAL_PICKER).fg,
+        ..Style::default()
+    };
+    let label = Style {
+        fg: chip.fg,
+        ..Style::default()
+    };
+    let modifier = keymap::platform_modifier_label(cfg!(target_os = "macos"));
+
+    vec![
+        Part::plain(vec![("\u{2502}".to_owned(), border)], DROP_DIAL),
+        Part {
+            chip: Some(chip),
+            padded: true,
+            ..Part::plain(vec![(dials.label().to_owned(), label)], DROP_DIAL)
         },
+        Part::plain(
+            vec![
+                (format!("{modifier}-9"), key),
+                (" \u{b7} ".to_owned(), muted),
+                (format!("{modifier}-0"), key),
+                (" syntax \u{b7} ".to_owned(), muted),
+                ("C-_ C-+".to_owned(), key),
+                (" size".to_owned(), muted),
+            ],
+            DROP_KEYS,
+        ),
     ]
 }
 
@@ -299,13 +359,7 @@ fn draw(
 
 #[cfg(test)]
 mod tests {
-    use super::{kept, Metrics, Part, DROP_CAPTION, DROP_SWITCH, KEEP};
-
-    /// A rank between the switch's and the caption's.
-    const AFTER_SWITCH: u8 = 1;
-
-    /// A rank between [`AFTER_SWITCH`] and the caption's.
-    const BEFORE_CAPTION: u8 = 3;
+    use super::{kept, Metrics, Part, DROP_CAPTION, DROP_DIAL, DROP_KEYS, DROP_SWITCH, KEEP};
 
     /// A part of no text, ranked `drop`.
     fn part(drop: u8, tight: bool, right: bool) -> Part {
@@ -328,8 +382,8 @@ mod tests {
             part(KEEP, false, false),
             part(KEEP, true, false),
             part(DROP_SWITCH, false, false),
-            part(BEFORE_CAPTION, false, false),
-            part(AFTER_SWITCH, false, false),
+            part(DROP_DIAL, false, false),
+            part(DROP_KEYS, false, false),
             part(DROP_CAPTION, false, true),
         ];
         let widths = [100, 80, 150, 200, 400, 300];
@@ -354,8 +408,8 @@ mod tests {
     fn a_rank_leaves_whole() {
         let parts = [
             part(KEEP, false, false),
-            part(AFTER_SWITCH, false, false),
-            part(AFTER_SWITCH, false, false),
+            part(DROP_KEYS, false, false),
+            part(DROP_KEYS, false, false),
         ];
 
         assert_eq!(

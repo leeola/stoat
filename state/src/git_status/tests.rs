@@ -531,6 +531,22 @@ fn an_opened_panel_takes_the_view_it_is_given() {
     );
 }
 
+/// Each pair of dials reads as the look it paints, the label the strip's chip
+/// shows.
+#[test]
+fn each_dial_pair_names_its_look() {
+    let pairs = [(true, false), (false, true), (true, true), (false, false)];
+    assert_eq!(
+        pairs.map(|(bold, syntax)| StatusDials { bold, syntax }.label()),
+        [
+            "changed nodes",
+            "syntax colors",
+            "syntax colors, bold",
+            "plain"
+        ],
+    );
+}
+
 /// Each row kind takes the File Kind Tag the commit tray draws for it, and an
 /// unmerged row, whose conflict no tag describes, takes none.
 #[test]

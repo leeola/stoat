@@ -1423,6 +1423,67 @@ fn shown_view(h: &TestHarness) -> StatusView {
     h.stoat.git_status.as_ref().expect("the panel is open").view
 }
 
+/// A dial chord renames the strip's chip. Super-0 turns the panel's syntax on
+/// beside its bold, and the chip reads `syntax colors, bold` where it read
+/// `changed nodes`.
+#[test]
+fn a_dial_chord_renames_the_strip_s_chip() {
+    let mut h = half_staged_harness();
+    h.resize(160, 40);
+    run(&mut h, ":git status");
+    let before = strip_text(&mut h);
+    dial_chord(&mut h, '0');
+    let looks =
+        |text: String| ["changed nodes", "syntax colors, bold"].map(|look| text.contains(look));
+
+    assert_eq!(
+        [looks(before), looks(strip_text(&mut h))],
+        [[true, false], [false, true]],
+    );
+}
+
+/// The font chords that the strip lists step stoatty's font with the panel
+/// open, and the panel stays open.
+#[test]
+fn the_font_chords_reach_the_terminal_with_the_panel_open() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    h.type_keys("ctrl-+ ctrl-_");
+    let mut bytes = Vec::new();
+    while let Ok(batch) = rx.try_recv() {
+        bytes.extend(batch);
+    }
+    let steps: Vec<Command> = command::decode_stream(&bytes)
+        .into_iter()
+        .filter(|sent| matches!(sent, Command::FontStep { .. }))
+        .collect();
+
+    assert_eq!(
+        (steps, h.stoat.git_status.is_some()),
+        (
+            vec![
+                Command::FontStep { delta: 1 },
+                Command::FontStep { delta: -1 },
+            ],
+            true,
+        ),
+    );
+}
+
+/// The text of the strip row over the stack in the harness's next frame, the
+/// scene composited into its cells.
+fn strip_text(h: &mut TestHarness) -> String {
+    let buf = h.render_composited();
+    let strip = status_layout(h)
+        .strip
+        .expect("the largest box holds the strip row");
+    (strip.x..strip.right())
+        .map(|x| buf[(x, strip.y)].symbol())
+        .collect()
+}
+
 /// Run the blocking work held so far, hold the work that comes after it, and
 /// settle, which lands the work that ran and starts what its landing queues.
 fn step_held(h: &mut TestHarness) {

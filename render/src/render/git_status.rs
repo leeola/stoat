@@ -346,14 +346,12 @@ pub(crate) fn render_git_status(
         small: theme.type_scale(TypeRole::Small),
     };
     if let Some(row) = layout.strip {
+        let caption = vec![(stack_caption(model), theme.get(scope::UI_TEXT_DIM))];
         let mut parts = strip::tab_parts(panel.view, theme);
+        parts.extend(strip::dial_parts(panel.dials, theme));
         parts.push(Part {
-            spans: vec![(stack_caption(model), theme.get(scope::UI_TEXT_DIM))],
-            chip: None,
-            padded: false,
-            tight: false,
             right: true,
-            drop: strip::DROP_CAPTION,
+            ..Part::plain(caption, strip::DROP_CAPTION)
         });
         strip::paint(&mut painter, row, &parts);
     }

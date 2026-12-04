@@ -27,7 +27,8 @@ use stoat_state::{
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner, OpKind,
         RowKind, Section, SectionKind, StatusDials, StatusView,
     },
-    theme::{scope, Theme, TypeRole},
+    keymap,
+    theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
     theme_colors::dim_rgb,
 };
 use stoat_widgets::{text_run, ApcScene};
@@ -190,13 +191,18 @@ fn the_strip_row_names_what_each_section_compares() {
     );
 }
 
-/// The strip row leads with the view tabs and `Tab switch` and ends with the
-/// caption. A row too short for them all gives up `Tab switch` first, then the
-/// caption, and keeps the tabs. The 111 cell strip of a 160 column window
-/// holds all 52 cells, the 51 cell strip of a 100 column window the tabs and
-/// the caption, 41, and the 31 cell strip of an 80 column window the tabs.
+/// The strip row leads with the view tabs, `Tab switch`, the divider, the
+/// dial chip, and the dial keys, and ends with the caption. A row too short
+/// for them all gives up `Tab switch`, then the keys, then the divider with
+/// the chip, then the caption, and keeps the tabs. A 160 column window's 111
+/// cell strip holds them all and a 146 column window's 97 cell strip all but
+/// `Tab switch`. A 130 column window's 81 cell strip also gives up the keys, a
+/// 100 column window's 51 cell strip the dial, and an 80 column window's 31
+/// cell strip the caption.
 #[test]
-fn the_strip_leads_with_the_tabs_and_ends_with_the_caption() {
+fn the_strip_gives_up_its_parts_in_rank_order() {
+    let modifier = keymap::platform_modifier_label(cfg!(target_os = "macos"));
+    let (nine, zero) = (format!("{modifier}-9"), format!("{modifier}-0"));
     let strip_words = |width: u16| {
         let mut panel = GitStatusPanel::default();
         panel.land(model(2));
@@ -206,14 +212,22 @@ fn the_strip_leads_with_the_tabs_and_ends_with_the_caption() {
             layout.strip.expect("the largest box holds the strip row"),
         )
     };
+    let tabs = ["changes", "files"];
+    let switch = ["Tab", "switch"];
+    let dial = ["\u{2502}", "changed", "nodes"];
+    let keys = [
+        &nine, "\u{b7}", &zero, "syntax", "\u{b7}", "C-_", "C-+", "size",
+    ];
     let caption = ["2", "files", "\u{b7}", "staged", "vs", "HEAD"];
 
     assert_eq!(
-        [strip_words(160), strip_words(100), strip_words(80)],
+        [160, 146, 130, 100, 80].map(strip_words),
         [
-            [["changes", "files", "Tab", "switch"].as_slice(), &caption].concat(),
-            [["changes", "files"].as_slice(), &caption].concat(),
-            vec!["changes", "files"],
+            [&tabs[..], &switch, &dial, &keys, &caption].concat(),
+            [&tabs[..], &dial, &keys, &caption].concat(),
+            [&tabs[..], &dial, &caption].concat(),
+            [&tabs[..], &caption].concat(),
+            tabs.to_vec(),
         ],
     );
 }
@@ -231,42 +245,13 @@ fn the_active_tab_is_the_chip_and_the_other_is_muted() {
     let strip = |view: StatusView| {
         let mut panel = GitStatusPanel::opened(view);
         panel.land(model(2));
-        let area = Rect::new(0, 0, 160, 50);
-        let mut scene = ApcScene::new();
-        render_git_status(
-            &mut panel,
-            &ermine_night(),
-            area,
-            PreviewDials::shipped(),
-            None,
-            &mut Buffer::empty(area),
-            &mut scene,
-        );
-        let row = git_status_layout(area, panel.model.as_ref(), false)
-            .and_then(|layout| layout.strip)
-            .expect("the largest box holds the strip row");
-        let (top, left) = (row.y as i16 * 16, row.x as i16 * 16);
-        let (mut bars, mut runs) = (Vec::new(), Vec::new());
-        for command in decode_stream(scene.buffer()) {
-            match command {
-                Command::Bar(bar) if bar.y == top && bar.x >= left => {
-                    bars.push((bar.x - left, bar.width, bar.color, bar.radius));
-                },
-                Command::TextRun(run) if run.row == top && run.col >= left => {
-                    let end = run.col - left
-                        + text_run::advance_sixteenths(run.text.chars().count(), run.scale) as i16;
-                    runs.push((run.col - left, run.text.to_string(), run.color, end));
-                },
-                _ => {},
-            }
-        }
-        let caption = runs.pop().expect("the caption's run");
-        let lead: Vec<_> = runs
-            .into_iter()
-            .map(|(col, text, color, _)| (col, text, color))
+        let scene = strip_scene(&mut panel);
+        let lead: Vec<_> = scene.runs[..4]
+            .iter()
+            .map(|(col, text, color, _)| (*col, text.clone(), *color))
             .collect();
-        let room = row.width as i16 * 16;
-        (bars, lead, (room - caption.3, caption.2))
+        let (_, _, color, end) = scene.runs.last().expect("the caption's run");
+        (scene.bars[0], lead, (scene.room - end, *color))
     };
     let (text, muted) = ([0xdf, 0xe2, 0xe8], [0x83, 0x8a, 0x98]);
     let wash = [0x24, 0x35, 0x52];
@@ -283,10 +268,128 @@ fn the_active_tab_is_the_chip_and_the_other_is_muted() {
     assert_eq!(
         [strip(StatusView::Changes), strip(StatusView::Files)],
         [
-            (vec![(0, 134, wash, 4)], lead(text, muted), dim_end),
-            (vec![(138, 102, wash, 4)], lead(muted, text), dim_end),
+            ((0, 134, wash, 4), lead(text, muted), dim_end),
+            ((138, 102, wash, 4), lead(muted, text), dim_end),
         ],
     );
+}
+
+/// Under a live scene the divider after ` switch` takes the modal's border
+/// color, and the chip after it shows the look of the panel's dials on a
+/// rounded `ui.chip` bar as wide as its text and its pads. The keys after the
+/// chip read in the key color between muted words.
+///
+/// This crate's test build draws every role at a full cell, so the divider
+/// stands 18 sixteenths past ` switch`, at 436, the chip 18 past the divider,
+/// at 470, and the keys 18 past the chip of `changed nodes`, at 718.
+#[test]
+fn the_chip_names_the_panel_s_look() {
+    let chip = |bold: bool, syntax: bool| {
+        let mut panel = GitStatusPanel::default();
+        panel.dials = StatusDials { bold, syntax };
+        panel.land(model(2));
+        let scene = strip_scene(&mut panel);
+        let run = |at: usize| {
+            let (col, text, color, _) = &scene.runs[at];
+            (*col, text.clone(), *color)
+        };
+        (run(4), scene.bars[1], run(5).1)
+    };
+    let bar = |label: &str| {
+        let text = text_run::advance_sixteenths(label.chars().count(), FULL_CELL_SCALE);
+        (470, text + 22, [0x24, 0x35, 0x52], 4)
+    };
+    let divider = (436, "\u{2502}".to_string(), [0x3e, 0x43, 0x4e]);
+    let looks = [
+        "changed nodes",
+        "syntax colors",
+        "syntax colors, bold",
+        "plain",
+    ];
+    let keys = {
+        let mut panel = GitStatusPanel::default();
+        panel.land(model(2));
+        let scene = strip_scene(&mut panel);
+        let texts: Vec<_> = scene.runs[6..12]
+            .iter()
+            .map(|(_, text, color, _)| (text.clone(), *color))
+            .collect();
+        (scene.runs[6].0, texts)
+    };
+    let modifier = keymap::platform_modifier_label(cfg!(target_os = "macos"));
+    let (key, muted) = ([0x6c, 0xc7, 0xd6], [0x83, 0x8a, 0x98]);
+
+    assert_eq!(
+        (
+            [(true, false), (false, true), (true, true), (false, false)]
+                .map(|(bold, syntax)| chip(bold, syntax)),
+            keys,
+        ),
+        (
+            looks.map(|look| (divider.clone(), bar(look), look.to_string())),
+            (
+                718,
+                vec![
+                    (format!("{modifier}-9"), key),
+                    (" \u{b7} ".to_string(), muted),
+                    (format!("{modifier}-0"), key),
+                    (" syntax \u{b7} ".to_string(), muted),
+                    ("C-_ C-+".to_string(), key),
+                    (" size".to_string(), muted),
+                ],
+            ),
+        ),
+    );
+}
+
+/// The bars and the text runs a live paint of a panel draws on its strip row.
+struct StripScene {
+    /// Each bar's column, width, color, and radius.
+    bars: Vec<(i16, u16, [u8; 3], u8)>,
+    /// Each run's column, text, color, and the column it ends at.
+    runs: Vec<(i16, String, [u8; 3], i16)>,
+    /// The row's width.
+    room: i16,
+}
+
+/// A live paint of `panel` at 160 by 50 in `ermine_night`, read off its strip
+/// row in sixteenths from the row's left edge.
+fn strip_scene(panel: &mut GitStatusPanel) -> StripScene {
+    let area = Rect::new(0, 0, 160, 50);
+    let mut scene = ApcScene::new();
+    render_git_status(
+        panel,
+        &ermine_night(),
+        area,
+        PreviewDials::shipped(),
+        None,
+        &mut Buffer::empty(area),
+        &mut scene,
+    );
+    let row = git_status_layout(area, panel.model.as_ref(), false)
+        .and_then(|layout| layout.strip)
+        .expect("the largest box holds the strip row");
+    let (top, left) = (row.y as i16 * 16, row.x as i16 * 16);
+
+    let (mut bars, mut runs) = (Vec::new(), Vec::new());
+    for command in decode_stream(scene.buffer()) {
+        match command {
+            Command::Bar(bar) if bar.y == top && bar.x >= left => {
+                bars.push((bar.x - left, bar.width, bar.color, bar.radius));
+            },
+            Command::TextRun(run) if run.row == top && run.col >= left => {
+                let advance = text_run::advance_sixteenths(run.text.chars().count(), run.scale);
+                let col = run.col - left;
+                runs.push((col, run.text.to_string(), run.color, col + advance as i16));
+            },
+            _ => {},
+        }
+    }
+    StripScene {
+        bars,
+        runs,
+        room: row.width as i16 * 16,
+    }
 }
 
 /// A cell paint boxes the lit tab in `ui.chip`'s colors on every cell it

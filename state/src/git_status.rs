@@ -279,6 +279,18 @@ pub struct StatusDials {
     pub syntax: bool,
 }
 
+impl StatusDials {
+    /// The name of the look this pair paints, which the strip's chip shows.
+    pub fn label(self) -> &'static str {
+        match (self.bold, self.syntax) {
+            (true, false) => "changed nodes",
+            (false, true) => "syntax colors",
+            (true, true) => "syntax colors, bold",
+            (false, false) => "plain",
+        }
+    }
+}
+
 impl Default for StatusDials {
     fn default() -> Self {
         Self {
