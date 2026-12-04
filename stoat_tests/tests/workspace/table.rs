@@ -1697,3 +1697,55 @@ fn the_menu_sorts_toward_its_entry() {
         ],
     );
 }
+
+/// Replaces the focused table's query with `text` as one edit.
+fn set_query(h: &TestHarness, text: &str) {
+    let ws = h.stoat.active_workspace();
+    let table = ws.focused_table().expect("a focused table");
+    let query = ws
+        .buffers
+        .get(table.query_buffer)
+        .expect("the query buffer");
+    let mut query = query.write().expect("poisoned");
+    let len = query.rope().len();
+    query.edit(0..len, text);
+}
+
+/// Runs the palette command `name`.
+fn run_command(h: &mut TestHarness, name: &str) {
+    h.type_keys(":");
+    h.type_text(name);
+    h.type_keys("Enter");
+}
+
+/// The format command rewrites the query as one edit, which `u` takes back
+/// whole, and a second run on a formatted query writes nothing. A query that
+/// does not parse stays as it is, and the status says why.
+#[test]
+fn the_format_command_rewrites_the_query_as_one_undo_step() {
+    let mut h = sales_table(24);
+    let raw = "filter  region=='west'|sort{ - revenue }";
+    set_query(&h, raw);
+    run_command(&mut h, "format-query");
+    let formatted = query_text(&h);
+    run_command(&mut h, "format-query");
+    write(&mut h, "u");
+    let undone = query_text(&h);
+    set_query(&h, "filter (");
+    run_command(&mut h, "format-query");
+
+    assert_eq!(
+        (
+            formatted,
+            undone,
+            query_text(&h),
+            h.stoat.pending_message.as_deref()
+        ),
+        (
+            "filter region == \"west\"\nsort {-revenue}".to_string(),
+            raw.to_string(),
+            "filter (".to_string(),
+            Some("the query does not parse"),
+        ),
+    );
+}

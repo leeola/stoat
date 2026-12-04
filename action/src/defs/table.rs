@@ -336,3 +336,17 @@ define_action!(
      values into.",
     ActionPriority::Rare
 );
+
+define_action!(
+    TableFormatQueryDef,
+    TableFormatQuery,
+    "TableFormatQuery",
+    ActionKind::TableFormatQuery,
+    "format the table's query",
+    "Rewrite the focused table view's query in Kit's layout, each step on a \
+     line of its own with its strings in double quotes, keeping its comments \
+     and the line breaks inside its brackets. A query that does not parse \
+     stays as it is.",
+    ActionPriority::Normal,
+    command_name = "format-query"
+);

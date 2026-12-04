@@ -157,10 +157,10 @@ use crate::{
         table::{
             TableCollapse, TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
             TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
-            TableLastColumn, TableLastRow, TableLeft, TableMenuAccept, TableMenuClose,
-            TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp, TableRedoQuery,
-            TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout, TableUndoQuery,
-            TableUp, TableView,
+            TableFormatQuery, TableLastColumn, TableLastRow, TableLeft, TableMenuAccept,
+            TableMenuClose, TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp,
+            TableRedoQuery, TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout,
+            TableUndoQuery, TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1125,6 +1125,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableMenuPrev::DEF, |_| Ok(Box::new(TableMenuPrev)));
     add(TableMenuClose::DEF, |_| Ok(Box::new(TableMenuClose)));
     add(TableMenuAccept::DEF, |_| Ok(Box::new(TableMenuAccept)));
+    add(TableFormatQuery::DEF, |_| Ok(Box::new(TableFormatQuery)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1878,6 +1879,7 @@ mod tests {
         "TableMenuPrev",
         "TableMenuClose",
         "TableMenuAccept",
+        "TableFormatQuery",
     ];
 
     #[test]
@@ -2634,7 +2636,8 @@ mod tests {
         // + 3 table tree layout.
         // + 6 table query writes.
         // + 5 table column menu.
-        assert_eq!(all().count(), 579);
+        // + 1 TableFormatQuery.
+        assert_eq!(all().count(), 580);
     }
 
     #[test]

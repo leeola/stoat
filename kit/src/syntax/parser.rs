@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-mod expr;
+pub(crate) mod expr;
 pub(crate) mod step;
 
 /// What the parser read from a text, and what it could not read.

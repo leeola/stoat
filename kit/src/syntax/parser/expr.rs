@@ -698,7 +698,7 @@ fn is_plain(path: &Path) -> bool {
 }
 
 /// Whether a token can end a range, as `10` ends `3..10`.
-fn is_bound(kind: TokenKind) -> bool {
+pub(crate) fn is_bound(kind: TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date

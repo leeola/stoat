@@ -733,6 +733,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableMenuPrev => table::step_menu(stoat, false),
         ActionKind::TableMenuClose => table::close_menu(stoat),
         ActionKind::TableMenuAccept => table::accept_menu(stoat),
+        ActionKind::TableFormatQuery => table::format_query(stoat),
         ActionKind::BlameCard => blame::open_card(stoat, true),
         ActionKind::BlameCardClose => blame::close_card(stoat),
         ActionKind::BlameCopySha => blame::copy_sha(stoat),

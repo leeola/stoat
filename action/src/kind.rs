@@ -598,4 +598,5 @@ action_kinds! {
     TableMenuPrev,
     TableMenuClose,
     TableMenuAccept,
+    TableFormatQuery,
 }

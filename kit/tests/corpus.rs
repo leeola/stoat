@@ -5,7 +5,7 @@
 //! fails here names a parser fault, and the parser takes the fix. Each block
 //! stays byte for byte as the spec writes it.
 
-use stoat_kit::syntax::parser;
+use stoat_kit::syntax::{format, parser};
 
 /// Each Kit block of the spec by name, the lines between its fences.
 const CORPUS: &[(&str, &str)] = &[
@@ -81,6 +81,26 @@ fn printing_reaches_a_fixed_point() {
             let once = parser::parse(text).node.to_string();
             let twice = parser::parse(&once);
             twice.node.to_string() != once || !twice.diagnostics.is_empty()
+        })
+        .map(|(name, _)| *name)
+        .collect();
+
+    assert_eq!(failing, Vec::<&str>::new());
+}
+
+/// Each block formats, its formatted text reads as the same query, and the
+/// formatted text formats to itself.
+#[test]
+fn formatting_keeps_the_meaning_and_is_stable() {
+    let printed = |text: &str| parser::parse(text).node.to_string();
+    let failing: Vec<&str> = CORPUS
+        .iter()
+        .filter(|(_, text)| {
+            let Ok(formatted) = format::format(text) else {
+                return true;
+            };
+            printed(&formatted) != printed(text)
+                || format::format(&formatted) != Ok(formatted.clone())
         })
         .map(|(name, _)| *name)
         .collect();

@@ -8,7 +8,7 @@ use crate::{
         chip,
         edit::{self, TextEdit},
         shape,
-        syntax::{ast::Query, parser},
+        syntax::{ast::Query, format, parser},
         value::Value,
     },
     pane::{FocusTarget, View},
@@ -190,6 +190,21 @@ pub(super) fn undo_query(stoat: &mut Stoat) -> UpdateEffect {
 /// Redo the focused table's query edit that the last undo took back.
 pub(super) fn redo_query(stoat: &mut Stoat) -> UpdateEffect {
     step_query_history(stoat, |query| query.redo().is_some())
+}
+
+/// Rewrite the focused table's query in Kit's layout as one edit, or set a
+/// status that says it does not parse.
+///
+/// A query already in the layout takes no edit.
+pub(super) fn format_query(stoat: &mut Stoat) -> UpdateEffect {
+    write_query(stoat, |text, _| match format::format(text) {
+        Ok(formatted) if formatted != text => Ok(TextEdit {
+            range: 0..text.len(),
+            text: formatted,
+        }),
+        Ok(_) => Ok(TextEdit::default()),
+        Err(_) => Err("the query does not parse"),
+    })
 }
 
 /// Open the Column Menu on the focused table's cursor column, under the table

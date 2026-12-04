@@ -87,8 +87,7 @@ impl Parser<'_> {
     /// Whether the next token is a `(` that opens a query, as it does when a
     /// step word, `from`, or `let` follows it.
     pub(super) fn opens_query(&self) -> bool {
-        self.paren_word()
-            .is_some_and(|word| spells_step(word) || word == "from" || word == "let")
+        self.paren_word().is_some_and(starts_query)
     }
 
     /// Reads one step, its keyword, its options, and its argument.
@@ -495,6 +494,12 @@ impl Parser<'_> {
 /// Whether `word` starts a step.
 pub(crate) fn spells_step(word: &str) -> bool {
     STEP_WORDS.contains(&word)
+}
+
+/// Whether `word`, first after a `(`, makes the parentheses hold a query, as
+/// a step word, `from`, and `let` do.
+pub(crate) fn starts_query(word: &str) -> bool {
+    spells_step(word) || word == "from" || word == "let"
 }
 
 /// A query with no parts, which stands at `offset` for one that is missing.
