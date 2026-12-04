@@ -22,6 +22,7 @@ use crate::{
         density::{self, Density, Tier},
         diff_changes::{self, DiffChangesStrip},
         diff_view::{self, DiffViewStrip},
+        git_status::{self, GitStatusStrip},
         rows::RailUpdate,
         BuildWindow, EdgeSource, RowMark, LINES_PER_CELL, SINGLE_MINIMAP_STRIP_ID,
     },
@@ -45,8 +46,9 @@ use stoat_text::{Bias, Rope};
 
 /// Assign a `content_id` to each visible split-editor buffer that a minimap
 /// strip renders, to the strip of each visible diff view or conflict view
-/// editor, and to the active workspace's changes view strip while an changes
-/// view shows, so the declare widget reads the id while the frame paints.
+/// editor, to the active workspace's changes view strip while an changes
+/// view shows, and to the git status panel's stack strip while the panel is
+/// open, so the declare widget reads the id while the frame paints.
 ///
 /// The summaries themselves sync afterward at the frame seam in
 /// [`emit_minimap`]. A no-op with the minimap off.
@@ -66,9 +68,16 @@ pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
         diff_view_strips,
         minimap_next_content_id,
         executor,
+        git_status,
+        git_status_strip,
         ..
     } = stoat;
     let ws = &workspaces[ws_id];
+
+    if git_status.is_some() && git_status_strip.is_none() {
+        *git_status_strip = Some(GitStatusStrip::new(*minimap_next_content_id));
+        *minimap_next_content_id += 1;
+    }
 
     // Each strip takes a second id for the Coverage Rail it shows when its rows
     // do not fit, since a sync has no way to the counter.
@@ -247,6 +256,11 @@ pub fn emit_minimap(stoat: &mut Stoat) {
             .get(&ws_id)
             .is_some_and(DiffChangesStrip::build_pending);
     }
+    git_status::sync_git_status_strip(stoat, &mut out);
+    stoat.minimap_build_pending |= stoat
+        .git_status_strip
+        .as_ref()
+        .is_some_and(GitStatusStrip::build_pending);
     for (id, strip_id) in diff_changes_views {
         if let Some(strip_id) = strip_id {
             diff_changes::emit_diff_changes_thumb(stoat, ws_id, id, strip_id, &mut out);

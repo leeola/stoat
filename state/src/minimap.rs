@@ -38,6 +38,7 @@ pub mod density;
 pub mod diff_changes;
 pub mod diff_view;
 pub mod emit;
+pub mod git_status;
 mod row_set;
 mod rows;
 

@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use stoat::{
     action_handlers::dispatch,
@@ -15,6 +16,7 @@ use stoat::{
     },
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
+    minimap::{emit, git_status::GitStatusStrip, ClassTable},
     pool_state::non_pane_pool::GIT_STATUS_PREVIEW,
     rebase::{ConflictResolution, RebasePause},
     render::{
@@ -22,8 +24,10 @@ use stoat::{
         git_status::{self, GitStatusLayout},
     },
     test_harness::TestHarness,
+    theme::Theme,
     EventLoop,
 };
+use stoat_config::MinimapMode;
 use stoatty_protocol::{
     command::{self, Command, PoolDropCommand, PoolKind, PoolRegionCommand},
     POOL_SCALE_PROTOCOL,
@@ -1012,6 +1016,96 @@ fn an_empty_read_drops_a_stack_build_in_flight() {
     assert_eq!(stack_files(&h), Vec::new());
 }
 
+/// The open panel's stack takes a minimap strip, whose store the minimap
+/// fills with a line per stack row, and closing the panel drops the store.
+#[test]
+fn closing_the_panel_drops_the_store() {
+    let mut h = half_staged_harness();
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    run(&mut h, ":git status");
+    let rows = stack(&h).expect("the stack built").rows.len();
+    let opened = minimap_frame(&mut h);
+    let id = strip_id(&h);
+    h.type_keys("Escape");
+    let closed = minimap_frame(&mut h);
+    let dropped: Vec<u32> = closed
+        .iter()
+        .filter_map(|sent| match sent {
+            Command::MinimapDrop(drop) => Some(drop.content_id),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        (strip_splices(&opened, id), dropped),
+        (vec![(0, 0, rows)], vec![id]),
+    );
+}
+
+/// A stale stack starts no pass over the strip, which keeps the last read's
+/// lines until the read's own stack lands and its pass sends that stack's.
+#[test]
+fn the_strip_waits_for_the_read_s_own_stack() {
+    let mut h = half_staged_harness();
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    run(&mut h, ":git status");
+    minimap_frame(&mut h);
+    let id = strip_id(&h);
+    h.hold_blocking();
+    h.type_keys("s");
+    step_held(&mut h);
+    step_held(&mut h);
+    let stale = strip_splices(&minimap_frame(&mut h), id);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (stale, strip_splices(&minimap_frame(&mut h), id)),
+        (Vec::new(), vec![(0, 2, 2)]),
+    );
+}
+
+/// A class table that gives the syntax scopes other classes, as a theme that
+/// colors other scopes builds, sends the strip's lines again, though the read
+/// stays.
+#[test]
+fn a_class_table_change_sends_the_strip_again() {
+    let mut h = half_staged_harness();
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    run(&mut h, ":git status");
+    minimap_frame(&mut h);
+    let id = strip_id(&h);
+    h.stoat.minimap_class_table = ClassTable::from_theme(&Theme::empty());
+
+    assert_eq!(strip_splices(&minimap_frame(&mut h), id), [(0, 2, 2)]);
+}
+
+/// A pass that its budget stops before the stack's last row keeps the frames
+/// coming until a later one sends the rest. The 601 rows of a file of 600
+/// added lines take two slices.
+#[test]
+fn a_long_stack_keeps_frames_coming_until_its_strip_fills() {
+    let long: String = (1..=600).map(|line| format!("line {line}\n")).collect();
+    let mut h = repo_harness(|repo| {
+        repo.modified("long.txt", "", &long);
+    });
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    run(&mut h, ":git status");
+    h.stoat.render();
+    let strip = h
+        .stoat
+        .git_status_strip
+        .as_mut()
+        .expect("the open panel holds a strip");
+    strip.budget = Duration::ZERO;
+    let pending = [(); 2].map(|()| {
+        minimap_frame(&mut h);
+        h.stoat.minimap_build_pending
+    });
+
+    assert_eq!(pending, [true, false]);
+}
+
 /// Run the blocking work held so far, hold the work that comes after it, and
 /// settle, which lands the work that ran and starts what its landing queues.
 fn step_held(h: &mut TestHarness) {
@@ -1416,4 +1510,41 @@ fn page_edges(commands: &[Command]) -> usize {
         .iter()
         .filter(|sent| matches!(sent, Command::Bar(bar) if bar.x == 0 && bar.width == 6))
         .count()
+}
+
+/// The minimap frames of the harness's next frame, a paint that gives each
+/// strip its store and then the minimap's emit.
+fn minimap_frame(h: &mut TestHarness) -> Vec<Command> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    h.stoat.render();
+    emit::emit_minimap(&mut h.stoat);
+    let mut commands = Vec::new();
+    while let Ok(batch) = rx.try_recv() {
+        commands.extend(command::decode_stream(&batch));
+    }
+    commands
+}
+
+/// The content id of the open panel's stack strip.
+fn strip_id(h: &TestHarness) -> u32 {
+    h.stoat
+        .git_status_strip
+        .as_ref()
+        .map(GitStatusStrip::content_id)
+        .expect("the open panel holds a strip")
+}
+
+/// The `(start, removed, lines)` of every splice among `commands` that the
+/// store `id` takes.
+fn strip_splices(commands: &[Command], id: u32) -> Vec<(u32, u32, usize)> {
+    commands
+        .iter()
+        .filter_map(|sent| match sent {
+            Command::MinimapLines(splice) if splice.content_id == id => {
+                Some((splice.start, splice.removed, splice.lines.len()))
+            },
+            _ => None,
+        })
+        .collect()
 }

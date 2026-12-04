@@ -1146,6 +1146,9 @@ pub struct Stoat {
     pub workspace_picker: Option<WorkspacePicker>,
     /// The git status panel, or `None` while it is closed.
     pub git_status: Option<GitStatusPanel>,
+    /// The minimap strip of the git status panel's stack, from the first frame
+    /// the panel shows with the minimap on until a frame finds it closed.
+    pub git_status_strip: Option<crate::minimap::git_status::GitStatusStrip>,
     /// The Glance of a Job, or `None` while it is closed.
     pub job_glance: Option<crate::jobs::Glance>,
     /// The Job List, or `None` while it is closed.
@@ -2879,6 +2882,7 @@ impl Stoat {
             symbol_finder: None,
             workspace_picker: None,
             git_status: None,
+            git_status_strip: None,
             job_glance: None,
             job_list: None,
             job_submit: false,

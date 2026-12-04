@@ -1309,7 +1309,7 @@ fn text_mark(
 
 /// A full-weight mark of `class` over strip columns `start..end`, clamped to
 /// the strip's columns, or `None` when no column of it is left.
-fn mark_run(class: EdgeClass, start: u32, end: u32, table: &ClassTable) -> Option<Run> {
+pub(super) fn mark_run(class: EdgeClass, start: u32, end: u32, table: &ClassTable) -> Option<Run> {
     let (start, end) = (start.min(MAX_COLUMNS), end.min(MAX_COLUMNS));
     (start < end).then(|| Run {
         start_col: start as u8,
