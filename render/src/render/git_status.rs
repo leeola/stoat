@@ -49,6 +49,8 @@ use stoat_widgets::{
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
+pub mod stack;
+
 /// Rows the header takes inside the border above the list, the title row and
 /// the row under it, as [`picker::plate_header`] claims them.
 const HEADER_ROWS: u16 = 2;

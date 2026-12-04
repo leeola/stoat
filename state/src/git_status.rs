@@ -519,6 +519,28 @@ impl SectionKind {
         }
     }
 
+    /// The text of the section's chip in the File Header of a file the stack
+    /// shows, its head's glyph and its name in lower case.
+    pub fn chip(self) -> &'static str {
+        match self {
+            Self::Conflicted => "! conflicted",
+            Self::Staged => "\u{271a} staged",
+            Self::Unstaged => "\u{270e} unstaged",
+            Self::Untracked => "? untracked",
+        }
+    }
+
+    /// The scope of the section's chip in a File Header of the stack.
+    pub fn chip_scope(self) -> &'static str {
+        let [conflicted, staged, unstaged, untracked] = scope::VCS_STATUS_CHIP;
+        match self {
+            Self::Conflicted => conflicted,
+            Self::Staged => staged,
+            Self::Unstaged => unstaged,
+            Self::Untracked => untracked,
+        }
+    }
+
     /// The scope of the band behind the section's head, which only its
     /// background reads.
     pub fn band(self) -> &'static str {

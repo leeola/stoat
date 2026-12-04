@@ -501,6 +501,10 @@ theme ermine_night inherits default_dark {
     vcs.status.band.staged.bg     = tint_ours;
     vcs.status.band.unstaged.bg   = tint_conflict;
     vcs.status.band.untracked.bg  = tint_conflict;
+    vcs.status.chip.conflicted = { fg: danger, bg: tint_conflict };
+    vcs.status.chip.staged     = { fg: success, bg: tint_ours };
+    vcs.status.chip.unstaged   = { fg: danger, bg: tint_conflict };
+    vcs.status.chip.untracked  = { fg: danger, bg: tint_conflict };
 
     diff.modified.fg = accent;
     diff.moved.fg    = accent;

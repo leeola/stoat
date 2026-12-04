@@ -595,6 +595,25 @@ impl DiffLayout {
         two_column_min: 0,
     };
 
+    /// The git status stack's gutter for `digits`-wide numbers: a lane cell,
+    /// the line number, then the text.
+    ///
+    /// The lane takes the side's first cell and the number the next `digits`
+    /// cells, and the text starts on the cell after them. For four digits the
+    /// text starts 45 px in where the board draws it 41 px in, since text
+    /// starts on a whole cell. The stack splits at every width, as the patch
+    /// the [`Self::REVIEW`] gutter lays out does.
+    pub(crate) fn stack(digits: u16) -> Self {
+        Self {
+            gutter_w: digits + 1,
+            num_off: 1,
+            status_off: 0,
+            sep_off: None,
+            rich: None,
+            two_column_min: 0,
+        }
+    }
+
     /// Offsets of the number, status, and rule columns from a side's start.
     fn offsets(&self) -> (u16, u16, Option<u16>) {
         (self.num_off, self.status_off, self.sep_off)

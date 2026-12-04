@@ -589,7 +589,10 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   untracked section in `diff.unstaged`. `vcs.status.band.conflicted`,
   `.staged`, `.unstaged`, and `.untracked` tint the band behind each section's
   head by their background, and a theme that leaves one unset draws that head
-  with no band. Each row's File Kind Tag reads the `diff.kind.*` scope of its
+  with no band. `vcs.status.chip.conflicted`, `.staged`, `.unstaged`, and
+  `.untracked` color the chip of a file's section in its File Header in the
+  git status stack, and a theme that leaves one unset draws the chip's
+  text alone in the section's color. Each row's File Kind Tag reads the `diff.kind.*` scope of its
   kind, as the commit tray's tags do, and an unmerged row's tag reads
   `vcs.conflict.chip`.
 - `chat.*` -- the agent chat panel.

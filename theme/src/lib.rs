@@ -1426,6 +1426,16 @@ pub mod scope {
         "vcs.status.band.unstaged",
         "vcs.status.band.untracked",
     ];
+    /// The chip of each section in the File Header of a file the git status
+    /// stack shows, in the order conflicted, staged, unstaged, untracked.
+    ///
+    /// A chip left unset draws its text alone, in the section's color.
+    pub const VCS_STATUS_CHIP: [&str; 4] = [
+        "vcs.status.chip.conflicted",
+        "vcs.status.chip.staged",
+        "vcs.status.chip.unstaged",
+        "vcs.status.chip.untracked",
+    ];
 
     pub const VCS_COMMIT_SHA: &str = "vcs.commit.sha";
     pub const VCS_COMMIT_SUMMARY: &str = "vcs.commit.summary";
@@ -2630,6 +2640,31 @@ mod tests {
             (bands(&ermine), bands(&default)),
             (
                 [0x2a1b1d, 0x18241b, 0x2a1b1d, 0x2a1b1d].map(|hex| Some(rgb(hex))),
+                [None; 4],
+            ),
+        );
+    }
+
+    /// The ermine theme colors the chip of each git status section, and the
+    /// default theme leaves every chip unset.
+    #[test]
+    fn the_ermine_theme_colors_the_status_chips() {
+        let chips = |theme: &Theme| {
+            scope::VCS_STATUS_CHIP
+                .map(|chip| theme.try_get(chip).map(|style: Style| (style.fg, style.bg)))
+        };
+        let [ermine, default] = shipped_themes();
+        let chip = |fg, bg| Some((Some(rgb(fg)), Some(rgb(bg))));
+
+        assert_eq!(
+            (chips(&ermine), chips(&default)),
+            (
+                [
+                    chip(0xf2777f, 0x2a1b1d),
+                    chip(0x8fd18a, 0x18241b),
+                    chip(0xf2777f, 0x2a1b1d),
+                    chip(0xf2777f, 0x2a1b1d),
+                ],
                 [None; 4],
             ),
         );
