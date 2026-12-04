@@ -479,8 +479,8 @@ fn cells_take_their_kind_color() {
     );
 }
 
-/// A word in a column the reader read as integers takes the mixed color, and
-/// the column's tag stays `int`.
+/// A word in a column the reader read as integers takes the mixed color and
+/// its quotes, and the column's tag stays `int`.
 #[test]
 fn a_stray_cell_takes_the_mixed_color() {
     let h = shown_in_cells("sales.csv", &SALES_CSV.replacen(",6,", ",n/a,", 1));
@@ -488,7 +488,7 @@ fn a_stray_cell_takes_the_mixed_color() {
     assert_eq!(
         (field(&h, 4, 63..70), ink(&h, 67, 4), field(&h, 3, 63..70)),
         (
-            "    n/a".to_string(),
+            "  \"n/a\"".to_string(),
             scope_fg(&h, scope::UI_TABLE_CELL_MIXED),
             "qty int".to_string(),
         ),
@@ -512,6 +512,62 @@ fn a_missing_cell_draws_a_dash() {
             ink(&h, 91, 6),
         ),
         ("\u{2014}   ".to_string(), null, "null".to_string(), null),
+    );
+}
+
+/// A string in a column of numbers keeps its quotes and draws in the mixed
+/// color, so its stray type reads at a glance, where the column's numbers
+/// read bare in the number color. The `total` column ends at 117, its
+/// numbers flush right.
+#[test]
+fn a_stray_string_keeps_its_quotes() {
+    let mut h = shown_in_cells("orders.json", ORDERS_JSON);
+    h.type_keys("t");
+    h.snapshot();
+    let number = scope_fg(&h, scope::UI_TABLE_CELL_NUMBER);
+    let mixed = scope_fg(&h, scope::UI_TABLE_CELL_MIXED);
+
+    assert_eq!(
+        (
+            field(&h, 4, 110..117),
+            ink(&h, 112, 4),
+            field(&h, 5, 110..117),
+            ink(&h, 110, 5),
+        ),
+        (
+            "  52.00".to_string(),
+            number,
+            "\"59.00\"".to_string(),
+            mixed
+        ),
+    );
+}
+
+/// A list cell shows its count, as `[2]` for an order of two items, under
+/// the `items` header at column 79.
+#[test]
+fn a_list_cell_shows_its_count() {
+    let mut h = shown_in_cells("orders.json", ORDERS_JSON);
+    h.type_keys("t");
+    h.snapshot();
+
+    assert_eq!(
+        (4..7).map(|y| field(&h, y, 79..82)).collect::<Vec<_>>(),
+        ["[2]", "[1]", "[3]"],
+    );
+}
+
+/// A record's fields head the grid as Path Columns, each headed by its path,
+/// as `customer.name` and `customer.tier` are.
+#[test]
+fn path_columns_head_the_grid() {
+    let mut h = shown_in_cells("orders.json", ORDERS_JSON);
+    h.type_keys("t");
+    h.snapshot();
+
+    assert_eq!(
+        [field(&h, 3, 35..48), field(&h, 3, 57..70)],
+        ["customer.name", "customer.tier"],
     );
 }
 

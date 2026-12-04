@@ -133,7 +133,8 @@ impl CellStyles {
     ///
     /// A null reads `null` and a cell with no value a dash, both in the null
     /// style. A value of another kind than most of the column's takes the mixed
-    /// style, and any other value the style of its kind.
+    /// style, a string among them in quotes, and any other value the style of
+    /// its kind.
     fn of(&self, value: Option<&Value>, column: &Column) -> (Cow<'static, str>, Style) {
         let Some(value) = value else {
             return (Cow::Borrowed("\u{2014}"), self.null);
@@ -148,7 +149,8 @@ impl CellStyles {
             Kind::Date => self.date,
             Kind::Bool | Kind::List | Kind::Record | Kind::Tagged => self.text,
         };
-        (Cow::Owned(shape::cell_text(value)), style)
+        let text = shape::cell_text(value, shape::stray_string(value, column));
+        (Cow::Owned(text), style)
     }
 }
 

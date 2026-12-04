@@ -1710,7 +1710,8 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
 }
 
 /// The width of each column in cells, the wider of its header and its widest
-/// cell text among the first 200 rows, kept from 3 to 40.
+/// cell text among the first 200 rows, kept from 3 to 40. A stray string's
+/// text counts its quotes, as its grid cell shows them.
 ///
 /// A column's header is its name, then the marks `chips` put after it, then a
 /// space and its tag in `tags` when it has one, so a header that fits its
@@ -1729,7 +1730,10 @@ pub fn column_widths(
                 .iter()
                 .take(WIDTH_SAMPLE)
                 .filter_map(|row| shape::cell(row, column))
-                .map(|value| shape::cell_text(&value).chars().count())
+                .map(|value| {
+                    let quote = shape::stray_string(&value, column);
+                    shape::cell_text(&value, quote).chars().count()
+                })
                 .max()
                 .unwrap_or(0);
             let header = column.name.chars().count()
@@ -2072,6 +2076,22 @@ mod tests {
             ],
             [[3, 3, 4], [3, 3, 40], [6, 3, 4]],
         );
+    }
+
+    /// A string in a column of numbers counts its quotes in the column's width,
+    /// since its grid cell shows them, so `"12345"` makes the column 7 wide.
+    #[test]
+    fn a_stray_string_counts_its_quotes_in_the_width() {
+        let doc = read_doc(
+            "rows.json",
+            Arc::from(r#"[{"n": 1}, {"n": "12345"}, {"n": 2}]"#),
+            SourceFormat::Json,
+        )
+        .expect("the JSON reads");
+        let rows: Vec<Row> = Arc::new(DocRelation(doc)).scan().collect();
+        let columns = shape::columns(&rows);
+
+        assert_eq!(column_widths(&columns, &rows, &[], &[None]), [7]);
     }
 
     #[test]

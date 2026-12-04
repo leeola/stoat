@@ -315,16 +315,25 @@ pub fn cell(row: &Row, column: &Column) -> Option<Value> {
     Some(value)
 }
 
-/// The text a grid cell shows for `value`.
+/// The text a cell shows for `value`, a string in double quotes when `quote`
+/// holds.
 ///
 /// A scalar and a tagged value show their display text, a list its length,
 /// such as `[2]`, and a record an ellipsis in braces.
-pub fn cell_text(value: &Value) -> String {
+pub fn cell_text(value: &Value, quote: bool) -> String {
     match value.kind() {
         Kind::List => format!("[{}]", value.len().unwrap_or_default()),
         Kind::Record => "{\u{2026}}".to_string(),
+        Kind::String if quote => format!("\"{value}\""),
         _ => value.to_string(),
     }
+}
+
+/// Whether `value` is a string in `column` where most cells hold another
+/// kind, which a grid cell shows in quotes so its stray type reads at a
+/// glance.
+pub fn stray_string(value: &Value, column: &Column) -> bool {
+    value.kind() == Kind::String && column.kinds.dominant() != Some(Kind::String)
 }
 
 /// The rows of a tree over the first `limit` of `rows`, each result row
@@ -473,7 +482,7 @@ fn value_text(value: &Value) -> String {
         Kind::Record if value.len() == Some(0) => "{}".to_string(),
         Kind::Record => "{\u{2026}}".to_string(),
         Kind::List => list_preview(value),
-        _ => scalar_text(value),
+        _ => cell_text(value, true),
     }
 }
 
@@ -494,7 +503,7 @@ fn list_preview(list: &Value) -> String {
         match element.kind() {
             Kind::Record => text.push_str("{\u{2026}}"),
             Kind::List => text.push_str("[\u{2026}]"),
-            _ => text.push_str(&scalar_text(&element)),
+            _ => text.push_str(&cell_text(&element, true)),
         }
     }
     if len > PREVIEW {
@@ -502,16 +511,6 @@ fn list_preview(list: &Value) -> String {
     }
     text.push(']');
     text
-}
-
-/// The text a tree row shows for a value it shows whole, its cell text, with
-/// a string in double quotes.
-fn scalar_text(value: &Value) -> String {
-    let text = cell_text(value);
-    match value.kind() {
-        Kind::String => format!("\"{text}\""),
-        _ => text,
-    }
 }
 
 /// Appends `key` to the tree path `path` as a field, in backticks when it is
@@ -634,7 +633,8 @@ mod tests {
                 columns
                     .iter()
                     .map(|column| {
-                        cell(row, column).map_or_else(|| "-".to_string(), |value| cell_text(&value))
+                        cell(row, column)
+                            .map_or_else(|| "-".to_string(), |value| cell_text(&value, false))
                     })
                     .collect()
             })
@@ -893,7 +893,7 @@ mod tests {
             [["10241", "paid", "Ada", "gold", "[2]", "ERM10", "52.00"]],
         );
         assert_eq!(
-            others.map(|value| cell_text(&value)),
+            others.map(|value| cell_text(&value, false)),
             ["Drop(8, 24)", "null", "[0]", "{\u{2026}}"],
         );
     }
