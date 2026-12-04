@@ -28,6 +28,7 @@ pub mod diag;
 pub mod doc;
 pub mod edit;
 pub mod eval;
+pub mod hover;
 pub mod plan;
 pub mod reference;
 pub mod run;

@@ -17,9 +17,10 @@ use lsp_types::{
     Diagnostic, DiagnosticOptions, DiagnosticServerCapabilities, DiagnosticSeverity,
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
     DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-    DocumentFormattingParams, FullDocumentDiagnosticReport, InitializeResult, NumberOrString,
-    OneOf, Position, PositionEncodingKind, Range, RelatedFullDocumentDiagnosticReport,
-    ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
+    DocumentFormattingParams, FullDocumentDiagnosticReport, Hover, HoverContents, HoverParams,
+    HoverProviderCapability, InitializeResult, MarkupContent, MarkupKind, NumberOrString, OneOf,
+    Position, PositionEncodingKind, Range, RelatedFullDocumentDiagnosticReport, ServerCapabilities,
+    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
 };
 use std::{
     collections::HashMap,
@@ -29,6 +30,7 @@ use std::{
 use stoat_kit::{
     check,
     diag::{Diagnostic as KitDiagnostic, Severity},
+    hover,
     syntax::format,
 };
 
@@ -67,6 +69,7 @@ static KIT_CAPABILITIES: LazyLock<Arc<ServerCapabilities>> = LazyLock::new(|| {
             DiagnosticOptions::default(),
         )),
         document_formatting_provider: Some(OneOf::Left(true)),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
         ..ServerCapabilities::default()
     })
 });
@@ -145,6 +148,28 @@ impl LspHost for KitLsp {
             .and_then(|text| format_edit(text));
         Ok(edit.map(|edit| vec![edit]))
     }
+
+    async fn hover(&self, params: HoverParams) -> io::Result<Option<Hover>> {
+        let TextDocumentPositionParams {
+            text_document,
+            position,
+        } = params.text_document_position_params;
+        let result = {
+            let docs = self.docs.lock().expect("kit docs poisoned");
+            let Some(text) = docs.get(&text_document.uri) else {
+                return Ok(None);
+            };
+            let lines = LineIndex::new(text);
+            hover::hover(text, lines.offset(position)).map(|(span, value)| Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value,
+                }),
+                range: Some(lines.range(span.range())),
+            })
+        };
+        Ok(result)
+    }
 }
 
 /// The diagnostics of the query `text`, each at its range of lines and byte
@@ -206,11 +231,13 @@ mod tests {
         Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
         DidOpenTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
         DocumentDiagnosticReportResult, DocumentFormattingParams, FullDocumentDiagnosticReport,
-        NumberOrString, Position, Range, RelatedFullDocumentDiagnosticReport,
-        TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem, TextEdit, Uri,
+        Hover, HoverContents, HoverParams, MarkupContent, MarkupKind, NumberOrString, Position,
+        Range, RelatedFullDocumentDiagnosticReport, TextDocumentContentChangeEvent,
+        TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, TextEdit, Uri,
         VersionedTextDocumentIdentifier,
     };
     use std::str::FromStr;
+    use stoat_kit::hover;
     use stoat_scheduler::TestScheduler;
 
     fn uri() -> Uri {
@@ -376,5 +403,35 @@ mod tests {
         let edits = TestScheduler::new().block_on(async { format_request(&KitLsp::new()).await });
 
         assert_eq!(edits, None);
+    }
+
+    /// A hover answers the Markdown Kit gives the word under the position, over
+    /// the word's range, here on the second line.
+    #[test]
+    fn hover_answers_markdown_over_the_word() {
+        TestScheduler::new().block_on(async {
+            let server = KitLsp::new();
+            let text = "filter a\ntake 5";
+            open(&server, text).await;
+            let params = HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri() },
+                    position: Position::new(1, 1),
+                },
+                work_done_progress_params: Default::default(),
+            };
+            let (_, value) = hover::hover(text, 10).expect("a hover over `take`");
+
+            assert_eq!(
+                server.hover(params).await.expect("a hover"),
+                Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value,
+                    }),
+                    range: Some(Range::new(Position::new(1, 0), Position::new(1, 4))),
+                }),
+            );
+        });
     }
 }

@@ -4,7 +4,7 @@ use ratatui::{buffer::Buffer, style::Style};
 use std::{path::PathBuf, time::Duration};
 use stoat::{
     action_handlers, app, cursor_motion,
-    test_fixture::{open_buffer, seed},
+    test_fixture::{open_buffer, open_kit_with_server, seed},
     test_harness::TestHarness,
     theme::scope,
     EventLoop,
@@ -825,4 +825,23 @@ fn box_rows(h: &TestHarness, buf: &Buffer) -> Vec<String> {
                 .collect()
         })
         .collect()
+}
+
+/// The hover key over a step's word in a `.kit` buffer shows the step's
+/// usage and its line from Kit's reference.
+#[test]
+fn a_kit_keyword_hovers_with_its_usage() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.allow_host_swap();
+    open_kit_with_server(&mut h);
+    h.type_text("take");
+    h.type_keys("escape");
+
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::Hover);
+    h.settle();
+
+    assert_eq!(
+        hover_body(&h),
+        "take 5..10\n\nkeeps the first n records, or a slice counted from 1",
+    );
 }
