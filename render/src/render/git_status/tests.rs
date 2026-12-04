@@ -1,7 +1,7 @@
 use super::{
     divergence_text, git_status_layout, git_status_row_at, header_measure, header_title,
-    header_total, render_git_status, row_lines, row_tag, row_tail, status_minimap, GitStatusLayout,
-    Painter, RowTail,
+    header_total, render_git_status, row_lines, row_tag, row_tail, stack_caption, status_minimap,
+    GitStatusLayout, Painter, RowTail,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -25,7 +25,7 @@ use stoat_state::{
     git_status::{
         stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner, OpKind,
-        RowKind, Section, SectionKind, StatusDials,
+        RowKind, Section, SectionKind, StatusDials, StatusView,
     },
     theme::{scope, Theme, TypeRole},
     theme_colors::dim_rgb,
@@ -161,23 +161,10 @@ fn a_listed_file_opens_the_largest_box_with_a_stack_beside_the_list() {
     );
 }
 
-/// The strip row over the stack counts the distinct files the sections list,
-/// and then says what the stack compares for each section, in list order.
-///
-/// A clause that the row has no room for drops out whole, with every clause
-/// after it. The 24 column pane of a 73 column window ends its strip at the
-/// staged clause, which fills it. The 26 column pane of a 75 column window
-/// has no room for the conflicted clause, so it drops the untracked clause
-/// after it too, though that one would fit.
+/// The strip row's caption counts the distinct files the sections list, and
+/// then says what the stack compares for each section, in list order.
 #[test]
 fn the_strip_row_names_what_each_section_compares() {
-    let strip_text = |model: &GitStatusModel, width: u16| {
-        let mut panel = GitStatusPanel::default();
-        panel.land(model.clone());
-        let (buf, layout) = dead_paint(&mut panel, Rect::new(0, 0, width, 50));
-        let strip = layout.strip.expect("the largest box holds the strip row");
-        row_words(&buf, strip).join(" ")
-    };
     let staged_and_untracked = with_untracked(model(2));
     let one_conflict = GitStatusModel {
         sections: vec![Section {
@@ -190,57 +177,157 @@ fn the_strip_row_names_what_each_section_compares() {
 
     assert_eq!(
         [
-            strip_text(&staged_and_untracked, 160),
-            strip_text(&one_conflict, 160),
-            strip_text(&staged_and_untracked, 73),
-            strip_text(&conflict_and_untracked, 75),
-        ],
+            &staged_and_untracked,
+            &one_conflict,
+            &conflict_and_untracked
+        ]
+        .map(stack_caption),
         [
             "3 files \u{b7} staged vs HEAD \u{b7} untracked whole",
             "1 file \u{b7} conflicted vs HEAD",
-            "3 files \u{b7} staged vs HEAD",
-            "2 files",
+            "2 files \u{b7} conflicted vs HEAD \u{b7} untracked whole",
         ],
     );
 }
 
-/// Under a live scene the strip's caption is a run in `ui.text.dim` that
-/// ends a pad short of the row's right edge. In the 24 column pane of a 73
-/// column window the pad leaves no room for the clause that a dead paint's
-/// cells fit, so the run holds the file count alone.
+/// The strip row leads with the view tabs and `Tab switch` and ends with the
+/// caption. A row too short for them all gives up `Tab switch` first, then the
+/// caption, and keeps the tabs. The 111 cell strip of a 160 column window
+/// holds all 52 cells, the 51 cell strip of a 100 column window the tabs and
+/// the caption, 41, and the 31 cell strip of an 80 column window the tabs.
 #[test]
-fn a_live_strip_ends_its_caption_a_pad_from_the_edge() {
+fn the_strip_leads_with_the_tabs_and_ends_with_the_caption() {
+    let strip_words = |width: u16| {
+        let mut panel = GitStatusPanel::default();
+        panel.land(model(2));
+        let (buf, layout) = dead_paint(&mut panel, Rect::new(0, 0, width, 50));
+        row_words(
+            &buf,
+            layout.strip.expect("the largest box holds the strip row"),
+        )
+    };
+    let caption = ["2", "files", "\u{b7}", "staged", "vs", "HEAD"];
+
+    assert_eq!(
+        [strip_words(160), strip_words(100), strip_words(80)],
+        [
+            [["changes", "files", "Tab", "switch"].as_slice(), &caption].concat(),
+            [["changes", "files"].as_slice(), &caption].concat(),
+            vec!["changes", "files"],
+        ],
+    );
+}
+
+/// Under a live scene the lit tab stands on a rounded `ui.chip` bar in the
+/// chip's text color and the other tab reads muted, then `Tab` reads in the
+/// key color before a muted ` switch`. The caption's run ends a pad short of
+/// the row's right edge in `ui.text.dim`.
+///
+/// This crate's test build draws every role at a full cell, a char 16
+/// sixteenths wide. The lit `changes` box spans its 112 and an 11 sixteenth
+/// pad at each side, `files` stands 4 past it, and `Tab` 18 past `files`.
+#[test]
+fn the_active_tab_is_the_chip_and_the_other_is_muted() {
+    let strip = |view: StatusView| {
+        let mut panel = GitStatusPanel::opened(view);
+        panel.land(model(2));
+        let area = Rect::new(0, 0, 160, 50);
+        let mut scene = ApcScene::new();
+        render_git_status(
+            &mut panel,
+            &ermine_night(),
+            area,
+            PreviewDials::shipped(),
+            None,
+            &mut Buffer::empty(area),
+            &mut scene,
+        );
+        let row = git_status_layout(area, panel.model.as_ref(), false)
+            .and_then(|layout| layout.strip)
+            .expect("the largest box holds the strip row");
+        let (top, left) = (row.y as i16 * 16, row.x as i16 * 16);
+        let (mut bars, mut runs) = (Vec::new(), Vec::new());
+        for command in decode_stream(scene.buffer()) {
+            match command {
+                Command::Bar(bar) if bar.y == top && bar.x >= left => {
+                    bars.push((bar.x - left, bar.width, bar.color, bar.radius));
+                },
+                Command::TextRun(run) if run.row == top && run.col >= left => {
+                    let end = run.col - left
+                        + text_run::advance_sixteenths(run.text.chars().count(), run.scale) as i16;
+                    runs.push((run.col - left, run.text.to_string(), run.color, end));
+                },
+                _ => {},
+            }
+        }
+        let caption = runs.pop().expect("the caption's run");
+        let lead: Vec<_> = runs
+            .into_iter()
+            .map(|(col, text, color, _)| (col, text, color))
+            .collect();
+        let room = row.width as i16 * 16;
+        (bars, lead, (room - caption.3, caption.2))
+    };
+    let (text, muted) = ([0xdf, 0xe2, 0xe8], [0x83, 0x8a, 0x98]);
+    let wash = [0x24, 0x35, 0x52];
+    let lead = |changes: [u8; 3], files: [u8; 3]| {
+        vec![
+            (11, "changes".to_string(), changes),
+            (149, "files".to_string(), files),
+            (258, "Tab".to_string(), [0x6c, 0xc7, 0xd6]),
+            (306, " switch".to_string(), muted),
+        ]
+    };
+    let dim_end = (8, [0xa3, 0xa9, 0xb5]);
+
+    assert_eq!(
+        [strip(StatusView::Changes), strip(StatusView::Files)],
+        [
+            (vec![(0, 134, wash, 4)], lead(text, muted), dim_end),
+            (vec![(138, 102, wash, 4)], lead(muted, text), dim_end),
+        ],
+    );
+}
+
+/// A cell paint boxes the lit tab in `ui.chip`'s colors on every cell it
+/// covers, its padding cells too, and writes the other tab muted off the box.
+#[test]
+fn a_cell_paint_boxes_the_lit_tab_in_the_chip_colors() {
+    let theme = ermine_night();
     let mut panel = GitStatusPanel::default();
-    panel.land(with_untracked(model(2)));
-    let area = Rect::new(0, 0, 73, 50);
+    panel.land(model(2));
+    let area = Rect::new(0, 0, 160, 50);
+    let mut buf = Buffer::empty(area);
     let mut scene = ApcScene::new();
+    scene.set_live(false);
     render_git_status(
         &mut panel,
-        &ermine_night(),
+        &theme,
         area,
         PreviewDials::shipped(),
         None,
-        &mut Buffer::empty(area),
+        &mut buf,
         &mut scene,
     );
-    let strip = git_status_layout(area, panel.model.as_ref(), false)
+    let row = git_status_layout(area, panel.model.as_ref(), false)
         .and_then(|layout| layout.strip)
         .expect("the largest box holds the strip row");
-    let (top, left) = (strip.y as i16 * 16, strip.x as i16 * 16);
-    let runs: Vec<_> = decode_stream(scene.buffer())
-        .into_iter()
-        .filter_map(|command| match command {
-            Command::TextRun(run) if run.row == top && run.col >= left => {
-                Some((run.text.to_string(), run.col, run.color))
-            },
-            _ => None,
-        })
-        .collect();
-    let end = strip.right() as i16 * 16 - 8;
+    let chip = theme.get(scope::UI_CHIP);
+    let (ground, text) = (chip.bg, chip.fg.expect("a chip text color"));
+    let muted = theme.get(scope::UI_TEXT_MUTED).fg.expect("a muted color");
+    let cell = |dx: u16| &buf[(row.x + dx, row.y)];
 
     assert_eq!(
-        runs,
-        [("3 files".to_string(), end - 7 * 16, [0xa3, 0xa9, 0xb5])],
+        (
+            (0..16)
+                .map(|dx| Some(cell(dx).bg) == ground)
+                .collect::<Vec<_>>(),
+            [cell(0).fg, cell(1).fg, cell(10).fg],
+        ),
+        (
+            [[true; 9].as_slice(), &[false; 7]].concat(),
+            [text, text, muted],
+        ),
     );
 }
 

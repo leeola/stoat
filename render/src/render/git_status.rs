@@ -20,7 +20,7 @@
 //! A bar becomes a `▎`, a band becomes its row's background, the chip becomes
 //! plain text, and the small text draws at full size.
 
-use self::stack::StackPaint;
+use self::{stack::StackPaint, strip::Part};
 use crate::render::{
     self,
     chrome::{self, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -60,6 +60,7 @@ use stoat_widgets::{
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
 pub mod stack;
+mod strip;
 
 /// Rows the header takes inside the border above the list, the title row and
 /// the row under it, as [`picker::plate_header`] claims them.
@@ -344,9 +345,17 @@ pub(crate) fn render_git_status(
         caption: theme.type_scale(TypeRole::Caption),
         small: theme.type_scale(TypeRole::Small),
     };
-    if let Some(strip) = layout.strip {
-        let caption = stack_caption(model, |text| painter.fits_right(strip, text));
-        painter.caption_right(strip, &caption, theme.get(scope::UI_TEXT_DIM));
+    if let Some(row) = layout.strip {
+        let mut parts = strip::tab_parts(panel.view, theme);
+        parts.push(Part {
+            spans: vec![(stack_caption(model), theme.get(scope::UI_TEXT_DIM))],
+            chip: None,
+            padded: false,
+            tight: false,
+            right: true,
+            drop: strip::DROP_CAPTION,
+        });
+        strip::paint(&mut painter, row, &parts);
     }
     let row = |y: u16| Rect::new(list.x, y, list.width, 1);
 
@@ -1062,16 +1071,6 @@ impl Painter<'_> {
         (cell + char_count(text)) * 16
     }
 
-    /// Whether [`Self::caption_right`] can write `text` in `row` with its
-    /// start inside the row.
-    fn fits_right(&self, row: Rect, text: &str) -> bool {
-        let chars = text.chars().count();
-        match self.live {
-            true => PAD + text_run::advance_sixteenths(chars, self.caption) <= row.width * 16,
-            false => chars <= usize::from(row.width),
-        }
-    }
-
     /// Write `text` at the Caption scale so it ends [`PAD`] short of `row`'s
     /// right edge, or as cell text ending in the row's last cell.
     fn caption_right(&mut self, row: Rect, text: &str, style: Style) {
@@ -1325,13 +1324,12 @@ fn files_label(files: usize) -> String {
 }
 
 /// The caption of the strip row over the stack, such as `3 files · staged
-/// vs HEAD · untracked whole`, as far as `fits` takes it.
+/// vs HEAD · untracked whole`.
 ///
 /// It counts the distinct files the sections list, as the header's total
 /// does, and then says what the stack compares for each listed section, in
-/// list order. The first clause that `fits` refuses drops out whole, with
-/// every clause after it, as the key line drops its last hints.
-fn stack_caption(model: &GitStatusModel, fits: impl Fn(&str) -> bool) -> String {
+/// list order.
+fn stack_caption(model: &GitStatusModel) -> String {
     let mut caption = files_label(model.totals().files);
     for section in &model.sections {
         let clause = match section.kind {
@@ -1340,11 +1338,8 @@ fn stack_caption(model: &GitStatusModel, fits: impl Fn(&str) -> bool) -> String 
             SectionKind::Unstaged => "unstaged vs index",
             SectionKind::Untracked => "untracked whole",
         };
-        let longer = format!("{caption} \u{b7} {clause}");
-        if !fits(&longer) {
-            break;
-        }
-        caption = longer;
+        caption.push_str(" \u{b7} ");
+        caption.push_str(clause);
     }
     caption
 }
