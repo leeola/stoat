@@ -352,6 +352,17 @@ impl SmoothScrollState {
         }
     }
 
+    /// Forget the thumb placement of strip `strip_id`, so the next emit for it
+    /// places the thumb even at an unchanged offset.
+    ///
+    /// The terminal retires a strip's thumb once the scene stops declaring the
+    /// strip. A strip that comes back under a pool id that stays tracked, or
+    /// one that [`Self::drop_absent`] retires without forgetting its
+    /// placements, gets its thumb back only through this.
+    pub fn forget_minimap_view(&mut self, strip_id: u32) {
+        self.minimap_views.remove(&strip_id);
+    }
+
     /// Retire pool `id` and forget the thumb placements it fed.
     ///
     /// A tracked pool emits its `Gstoatty;pool_drop` into `out`. An untracked

@@ -1,7 +1,7 @@
 use super::{
     divergence_text, git_status_layout, git_status_row_at, header_measure, header_title,
-    header_total, render_git_status, row_lines, row_tag, row_tail, GitStatusLayout, Painter,
-    RowTail,
+    header_total, render_git_status, row_lines, row_tag, row_tail, status_minimap, GitStatusLayout,
+    Painter, RowTail,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -72,7 +72,7 @@ fn ermine_night() -> Theme {
 #[test]
 fn the_modal_opens_a_third_down_at_the_s_width_and_fits_its_rows() {
     let parts = |area: Rect, model: Option<&GitStatusModel>| {
-        let layout = git_status_layout(area, model).expect("the box fits");
+        let layout = git_status_layout(area, model, false).expect("the box fits");
         (layout.modal, layout.inner, layout.list, layout.footer)
     };
     assert_eq!(
@@ -102,8 +102,8 @@ fn the_modal_opens_a_third_down_at_the_s_width_and_fits_its_rows() {
 #[test]
 fn a_long_list_stops_at_half_the_window() {
     let parts = |height: u16| {
-        let layout =
-            git_status_layout(Rect::new(0, 0, 70, height), Some(&model(40))).expect("the box fits");
+        let layout = git_status_layout(Rect::new(0, 0, 70, height), Some(&model(40)), false)
+            .expect("the box fits");
         (layout.modal, layout.list)
     };
     assert_eq!(
@@ -122,8 +122,8 @@ fn a_long_list_stops_at_half_the_window() {
 #[test]
 fn a_listed_file_opens_the_largest_box_with_a_stack_beside_the_list() {
     let parts = |width: u16| {
-        let layout =
-            git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2))).expect("the box fits");
+        let layout = git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2)), false)
+            .expect("the box fits");
         (
             layout.modal,
             layout.inner,
@@ -214,10 +214,11 @@ fn a_live_strip_ends_its_caption_a_pad_from_the_edge() {
         &ermine_night(),
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
-    let strip = git_status_layout(area, panel.model.as_ref())
+    let strip = git_status_layout(area, panel.model.as_ref(), false)
         .and_then(|layout| layout.strip)
         .expect("the largest box holds the strip row");
     let (top, left) = (strip.y as i16 * 16, strip.x as i16 * 16);
@@ -254,13 +255,55 @@ fn with_untracked(mut model: GitStatusModel) -> GitStatusModel {
     model
 }
 
+/// With the minimap on, the stack's minimap strip takes the seven columns at
+/// the right of the stack's pane past a one column gap, down the pane's whole
+/// height, and the strip row over them keeps the pane's width.
+#[test]
+fn the_strip_takes_seven_columns_right_of_the_stack_past_a_gap() {
+    let layout = git_status_layout(Rect::new(0, 0, 160, 50), Some(&model(2)), true);
+
+    assert_eq!(
+        layout,
+        Some(GitStatusLayout {
+            modal: Rect::new(2, 2, 156, 46),
+            inner: Rect::new(3, 3, 154, 44),
+            list: Rect::new(3, 5, 42, 41),
+            strip: Some(Rect::new(46, 5, 111, 1)),
+            preview: Some(Rect::new(46, 6, 103, 40)),
+            minimap: Some(Rect::new(150, 6, 7, 40)),
+            footer: Rect::new(3, 46, 154, 2),
+        }),
+    );
+}
+
+/// A pane that would keep under 24 columns past the strip and its gap keeps
+/// the stack whole and shows no strip. The 31 column pane of an 80 column
+/// window does, and the 32 column pane of an 81 column window gives the
+/// strip its columns.
+#[test]
+fn a_pane_too_narrow_for_the_strip_keeps_the_stack_whole() {
+    let parts = |width: u16| {
+        let layout = git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2)), true)
+            .expect("the box fits");
+        (
+            layout.preview.map(|pane| pane.width),
+            layout.minimap.map(|strip| strip.x),
+        )
+    };
+
+    assert_eq!(
+        [parts(80), parts(81)],
+        [(Some(31), None), (Some(24), Some(71))]
+    );
+}
+
 /// A window under 73 columns cannot give the stack 24 columns beside the
 /// list, so a listed file keeps the compact box, which holds no stack. A 73
 /// column window gives the stack its 24 columns.
 #[test]
 fn a_window_under_seventy_three_columns_keeps_the_compact_box() {
     let layout = |width| {
-        git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2))).expect("the box fits")
+        git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2)), false).expect("the box fits")
     };
     let narrow = layout(72);
     assert_eq!(
@@ -358,10 +401,11 @@ fn dead_paint(panel: &mut GitStatusPanel, area: Rect) -> (Buffer, GitStatusLayou
         &bare_theme(),
         area,
         PreviewDials::shipped(),
+        None,
         &mut buf,
         &mut scene,
     );
-    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    let layout = git_status_layout(area, panel.model.as_ref(), false).expect("the box fits");
     (buf, layout)
 }
 
@@ -395,8 +439,8 @@ fn rows_stack(model: &GitStatusModel) -> StatusStack {
 fn the_modal_opens_before_the_read_and_not_in_a_narrow_window() {
     assert_eq!(
         (
-            git_status_layout(Rect::new(0, 0, 80, 20), None).map(|layout| layout.modal),
-            git_status_layout(Rect::new(0, 0, 61, 20), Some(&model(1))),
+            git_status_layout(Rect::new(0, 0, 80, 20), None, false).map(|layout| layout.modal),
+            git_status_layout(Rect::new(0, 0, 61, 20), Some(&model(1)), false),
         ),
         (Some(Rect::new(2, 4, 76, 6)), None),
     );
@@ -679,11 +723,12 @@ fn the_counts_draw_in_the_added_and_deleted_colors() {
         &theme,
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
 
-    let list = git_status_layout(area, panel.model.as_ref())
+    let list = git_status_layout(area, panel.model.as_ref(), false)
         .expect("the box fits")
         .list;
     let scale = theme.type_scale(TypeRole::Caption);
@@ -776,6 +821,7 @@ fn the_banner_rows_come_out_of_the_body_the_scroll_keeps() {
             &theme,
             area,
             PreviewDials::shipped(),
+            None,
             &mut buf,
             &mut ApcScene::new(),
         );
@@ -815,6 +861,7 @@ fn the_banner_chip_and_the_section_label_draw_bold() {
         &theme,
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
@@ -875,6 +922,7 @@ fn a_kind_tag_stands_on_its_box() {
         &ermine_night(),
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
@@ -924,6 +972,7 @@ fn an_untracked_row_bar_is_fainter() {
         &ermine_night(),
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
@@ -1112,6 +1161,7 @@ fn a_section_head_totals_draw_bold_in_the_row_columns() {
         &ermine_night(),
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
@@ -1170,6 +1220,7 @@ fn a_section_head_bands_its_row_under_a_gap() {
         &ermine_night(),
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
@@ -1344,10 +1395,11 @@ fn ahead_frame(area: Rect) -> (Buffer, GitStatusLayout) {
         &bare_theme(),
         area,
         PreviewDials::shipped(),
+        None,
         &mut buf,
         &mut scene,
     );
-    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    let layout = git_status_layout(area, panel.model.as_ref(), false).expect("the box fits");
     (buf, layout)
 }
 
@@ -1363,7 +1415,7 @@ fn row_words(buf: &Buffer, row: Rect) -> Vec<String> {
 /// the plate on both sides.
 #[test]
 fn under_the_plate_the_rows_stand_on_one_island() {
-    let (layout, islands) = islands_over(Rect::new(0, 0, 70, 40));
+    let (layout, islands) = islands_over(Rect::new(0, 0, 70, 40), false);
     assert_eq!(
         islands,
         [(
@@ -1378,7 +1430,7 @@ fn under_the_plate_the_rows_stand_on_one_island() {
 /// left. The strip row over the stack stands on the plate.
 #[test]
 fn under_the_plate_the_list_and_the_stack_stand_on_two_islands() {
-    let (layout, islands) = islands_over(Rect::new(0, 0, 160, 50));
+    let (layout, islands) = islands_over(Rect::new(0, 0, 160, 50), false);
     let pane = layout.preview.expect("the largest box holds the stack");
     assert_eq!(
         islands,
@@ -1392,9 +1444,33 @@ fn under_the_plate_the_list_and_the_stack_stand_on_two_islands() {
     );
 }
 
+/// Under the plate look the stack's minimap strip stands on an Island of
+/// its own right of the stack's, and the stack's Island takes the gap on
+/// both of its sides.
+#[test]
+fn under_the_plate_the_strip_stands_on_its_own_island() {
+    let (layout, islands) = islands_over(Rect::new(0, 0, 160, 50), true);
+    let (pane, strip) = layout
+        .preview
+        .zip(layout.minimap)
+        .expect("the largest box holds the stack and its strip");
+    assert_eq!(
+        islands,
+        [
+            (
+                layout.list,
+                [ISLAND_TOP, ISLAND_GAP, ISLAND_BOTTOM, ISLAND_SIDE]
+            ),
+            (pane, [ISLAND_TOP, ISLAND_GAP, ISLAND_BOTTOM, ISLAND_GAP]),
+            (strip, [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_GAP]),
+        ],
+    );
+}
+
 /// The Islands of the plate paint of two listed files over `area`, with the
-/// layout the paint drew them in.
-fn islands_over(area: Rect) -> (GitStatusLayout, Vec<(Rect, [Edge; 4])>) {
+/// stack's minimap strip when `minimap` holds, and the layout the paint drew
+/// them in.
+fn islands_over(area: Rect, minimap: bool) -> (GitStatusLayout, Vec<(Rect, [Edge; 4])>) {
     let theme = ermine_night();
     let mut panel = GitStatusPanel::default();
     panel.land(model(2));
@@ -1405,11 +1481,12 @@ fn islands_over(area: Rect) -> (GitStatusLayout, Vec<(Rect, [Edge; 4])>) {
         &theme,
         area,
         PreviewDials::shipped(),
+        minimap.then(|| status_minimap(([0; 4], [0; 4], 0), &[], 1)),
         &mut Buffer::empty(area),
         &mut scene,
     );
 
-    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    let layout = git_status_layout(area, panel.model.as_ref(), minimap).expect("the box fits");
     (layout, test_fixture::plate_islands(&theme, &scene))
 }
 
@@ -1450,10 +1527,11 @@ fn paint(panel: &mut GitStatusPanel, theme: &Theme, area: Rect) -> (Buffer, Rect
         theme,
         area,
         PreviewDials::shipped(),
+        None,
         &mut buf,
         &mut ApcScene::new(),
     );
-    let list = git_status_layout(area, panel.model.as_ref())
+    let list = git_status_layout(area, panel.model.as_ref(), false)
         .expect("the box fits")
         .list;
     (buf, list)
@@ -1637,7 +1715,7 @@ fn a_wrapped_row_scrolls_into_view_by_its_rows() {
 #[test]
 fn the_compact_box_counts_wrapped_rows() {
     let panel = wrapped_panel();
-    let layout = git_status_layout(Rect::new(0, 0, 70, 50), panel.model.as_ref());
+    let layout = git_status_layout(Rect::new(0, 0, 70, 50), panel.model.as_ref(), false);
 
     assert_eq!(layout.map(|layout| layout.list.height), Some(4));
 }
@@ -1712,10 +1790,11 @@ fn a_live_also_line_runs_where_the_path_starts() {
         &theme,
         area,
         PreviewDials::shipped(),
+        None,
         &mut Buffer::empty(area),
         &mut scene,
     );
-    let list = git_status_layout(area, panel.model.as_ref())
+    let list = git_status_layout(area, panel.model.as_ref(), false)
         .expect("the box fits")
         .list;
     let runs: Vec<(String, i16, i16, u16, [u8; 3])> = decode_stream(scene.buffer())
@@ -1770,7 +1849,7 @@ fn a_press_on_an_also_line_names_its_file() {
 #[test]
 fn the_compact_box_counts_an_also_line() {
     let panel = split_panel();
-    let layout = git_status_layout(Rect::new(0, 0, 70, 50), panel.model.as_ref());
+    let layout = git_status_layout(Rect::new(0, 0, 70, 50), panel.model.as_ref(), false);
 
     assert_eq!(layout.map(|layout| layout.list.height), Some(7));
 }

@@ -18,11 +18,13 @@ use super::{
 };
 use crate::{
     app::Stoat,
-    git_status::stack::{StackRow, StatusStack},
+    git_status::stack::{StackRow, StackWindow, StatusStack},
+    pool_state::non_pane_pool,
     review::ReviewRow,
     review_session::ReviewChunkId,
 };
 use std::{ops::Range, time::Duration};
+use stoat_widgets::pool::{MinimapWindowInputs, SmoothScrollState};
 use stoatty_protocol::command::{self, MinimapDropCommand, MinimapLinesCommand};
 
 /// The strip id the git status modal declares its stack's strip under.
@@ -100,9 +102,10 @@ pub fn stack_lines(stack: &StatusStack, rows: Range<usize>, table: &ClassTable) 
 /// Bring the strip of the git status modal's stack in step with the stack on
 /// show, and append its splices to `out`.
 ///
-/// With the panel closed it drops the strip's store. A stale stack starts no
-/// pass, so the strip keeps the last read's lines while the next read's stack
-/// builds.
+/// With the panel closed it drops the strip's store and forgets the strip's
+/// thumb, so a panel that opens again places its thumb again. A stale stack
+/// starts no pass, so the strip keeps the last read's lines while the next
+/// read's stack builds.
 pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
     let weighted = stoat.stoatty_protocol >= WEIGHTED_RUN_PROTOCOL;
     let Stoat {
@@ -110,6 +113,7 @@ pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
         git_status_strip,
         minimap_class_table,
         executor,
+        smooth_scroll,
         ..
     } = stoat;
     let Some(panel) = git_status.as_ref() else {
@@ -118,6 +122,7 @@ pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
                 content_id: strip.content_id,
             };
             command::encode_minimap_drop_into(out, &drop);
+            smooth_scroll.forget_minimap_view(GIT_STATUS_STRIP_ID);
         }
         return;
     };
@@ -140,6 +145,28 @@ pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
         weighted,
         spent,
         out,
+    );
+}
+
+/// Place the thumb of the git status modal's strip over the rows the stack's
+/// body shows in `window`, a window of the stack of read `key`.
+///
+/// The thumb passes the change gate the editor thumbs pass, under the stack
+/// pool's id, so a window that holds sends nothing.
+pub fn emit_git_status_thumb(
+    state: &mut SmoothScrollState,
+    key: u64,
+    window: StackWindow,
+    out: &mut Vec<u8>,
+) {
+    let top = window.scroll as f32;
+    let rows = u32::from(window.body_rows);
+    state.emit_minimap_view(
+        out,
+        GIT_STATUS_STRIP_ID,
+        non_pane_pool::GIT_STATUS_PREVIEW,
+        MinimapWindowInputs::new(top, key, rows),
+        || (top, rows.saturating_mul(256)),
     );
 }
 

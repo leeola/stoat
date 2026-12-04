@@ -16,7 +16,11 @@ use stoat::{
     },
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
-    minimap::{emit, git_status::GitStatusStrip, ClassTable},
+    minimap::{
+        emit,
+        git_status::{GitStatusStrip, GIT_STATUS_STRIP_ID},
+        ClassTable,
+    },
     pool_state::non_pane_pool::GIT_STATUS_PREVIEW,
     rebase::{ConflictResolution, RebasePause},
     render::{
@@ -1106,6 +1110,103 @@ fn a_long_stack_keeps_frames_coming_until_its_strip_fills() {
     assert_eq!(pending, [true, false]);
 }
 
+/// With the minimap on, the modal declares the stack's strip over the
+/// layout's strip rect on the stack's content store, its thumb and the
+/// thumb's outline in the focused border's blue and no Item Rule. A press or
+/// a wheel reads the stack's pane beside it. The thumb follows the stack's
+/// window, and after `j` it starts at the second file's header and spans the
+/// body's rows under the row above.
+#[test]
+fn the_status_strip_is_declared_and_its_thumb_follows_the_stack() {
+    let mut h = minimap_harness(MinimapMode::PerPane);
+    let opened = minimap_frame(&mut h);
+    let strip = status_layout(&h)
+        .minimap
+        .expect("the largest box holds the strip");
+    let declared: Vec<_> = opened
+        .iter()
+        .filter_map(|sent| match sent {
+            Command::Minimap(minimap) if minimap.strip_id == GIT_STATUS_STRIP_ID => {
+                let rect = Rect::new(minimap.left, minimap.top, minimap.width, minimap.height);
+                let [r, g, b, _] = minimap.thumb;
+                let outline = minimap.thumb_border.map(|[r, g, b, _]| [r, g, b]);
+                Some((
+                    rect,
+                    minimap.content_id,
+                    [r, g, b],
+                    outline,
+                    minimap.rule_class,
+                ))
+            },
+            _ => None,
+        })
+        .collect();
+    let surfaces = render::modal_surfaces::boxed_modal_surfaces(&h.stoat);
+    h.type_keys("j");
+    let header = stack(&h).expect("the stack built").headers[1] as u32;
+    let body = u32::from(status_preview(&h).height - 1);
+
+    let blue = [0x7f, 0xb0, 0xff];
+
+    assert_eq!(
+        (
+            declared,
+            surfaces.and_then(|surfaces| surfaces.preview),
+            strip_views(&minimap_frame(&mut h)),
+        ),
+        (
+            vec![(strip, strip_id(&h), blue, Some(blue), 0)],
+            Some(status_preview(&h)),
+            vec![(header * 256, body * 256)],
+        ),
+    );
+}
+
+/// With the minimap off the panel holds no strip, and the modal declares
+/// none, places no thumb, and keeps the stack's pane whole.
+#[test]
+fn the_minimap_off_declares_no_status_strip() {
+    let mut h = minimap_harness(MinimapMode::Off);
+    let frame = minimap_frame(&mut h);
+    let declared = frame
+        .iter()
+        .filter(|sent| matches!(sent, Command::Minimap(minimap) if minimap.strip_id == GIT_STATUS_STRIP_ID))
+        .count();
+
+    assert_eq!(
+        (
+            declared,
+            strip_views(&frame),
+            h.stoat.git_status_strip.is_some(),
+            status_layout(&h).minimap
+        ),
+        (0, Vec::new(), false, None),
+    );
+}
+
+/// A panel that closes and opens again places its strip's thumb again,
+/// though it opens on the scroll and the read it closed on.
+#[test]
+fn reopening_the_panel_places_the_thumb_again() {
+    let mut h = minimap_harness(MinimapMode::PerPane);
+    let opened = strip_views(&minimap_frame(&mut h));
+    h.type_keys("Escape");
+    minimap_frame(&mut h);
+    run(&mut h, ":git status");
+
+    assert_eq!(strip_views(&minimap_frame(&mut h)), opened);
+}
+
+/// A 160 by 40 harness of three files of 30 changed lines with the minimap
+/// in `mode` and the panel open on them.
+fn minimap_harness(mode: MinimapMode) -> TestHarness {
+    let mut h = changed_files(3);
+    h.resize(160, 40);
+    h.stoat.settings.editor_minimap = Some(mode);
+    run(&mut h, ":git status");
+    h
+}
+
 /// Run the blocking work held so far, hold the work that comes after it, and
 /// settle, which lands the work that ran and starts what its landing queues.
 fn step_held(h: &mut TestHarness) {
@@ -1458,7 +1559,9 @@ fn focus_edges(h: &mut TestHarness, pane: Rect) -> Vec<u16> {
 /// The open panel's layout over the harness's window.
 fn status_layout(h: &TestHarness) -> GitStatusLayout {
     let panel = h.stoat.git_status.as_ref().expect("the panel is open");
-    git_status::git_status_layout(h.stoat.size(), panel.model.as_ref()).expect("the box fits")
+    let minimap = h.stoat.minimap_enabled() && h.stoat.git_status_strip.is_some();
+    git_status::git_status_layout(h.stoat.size(), panel.model.as_ref(), minimap)
+        .expect("the box fits")
 }
 
 /// The open panel's stack pane, as the layout over the harness's window
@@ -1512,12 +1615,15 @@ fn page_edges(commands: &[Command]) -> usize {
         .count()
 }
 
-/// The minimap frames of the harness's next frame, a paint that gives each
-/// strip its store and then the minimap's emit.
+/// The APC frames of the harness's next frame: a paint that gives each strip
+/// its store, the scene that declares the strips, the pools and the thumbs
+/// that ride them, and the minimap's emit.
 fn minimap_frame(h: &mut TestHarness) -> Vec<Command> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.render();
+    apc_emit::emit_apc_scene(&mut h.stoat);
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
     emit::emit_minimap(&mut h.stoat);
     let mut commands = Vec::new();
     while let Ok(batch) = rx.try_recv() {
@@ -1543,6 +1649,20 @@ fn strip_splices(commands: &[Command], id: u32) -> Vec<(u32, u32, usize)> {
         .filter_map(|sent| match sent {
             Command::MinimapLines(splice) if splice.content_id == id => {
                 Some((splice.start, splice.removed, splice.lines.len()))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `(top_256, visible_256)` of every thumb placement among `commands` on
+/// the stack's strip.
+fn strip_views(commands: &[Command]) -> Vec<(u32, u32)> {
+    commands
+        .iter()
+        .filter_map(|sent| match sent {
+            Command::MinimapView(view) if view.strip_id == GIT_STATUS_STRIP_ID => {
+                Some((view.top_256, view.visible_256))
             },
             _ => None,
         })

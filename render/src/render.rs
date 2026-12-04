@@ -1374,6 +1374,8 @@ pub fn frame(
         }
     });
 
+    let status_strip_look = minimap_chrome.map(git_status::strip_look);
+
     let lsp_pending = stoat_state::lsp::lsp_pending_label(stoat);
     let diff_warm_busy = stoat.diff_warm_busy();
 
@@ -2215,12 +2217,21 @@ pub fn frame(
             }
         },
         Some(ActiveModal::GitStatus) => {
+            let strip = stoat
+                .git_status_strip
+                .as_ref()
+                .map(|strip| strip.content_id());
+            let palette = stoat.minimap_class_table.palette();
+            let minimap = status_strip_look
+                .zip(strip)
+                .map(|(look, content_id)| git_status::status_minimap(look, palette, content_id));
             if let Some(panel) = &mut stoat.git_status {
                 git_status::render_git_status(
                     panel,
                     &stoat.theme,
                     full,
                     preview_dials,
+                    minimap,
                     buf,
                     &mut *scene,
                 );

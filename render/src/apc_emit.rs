@@ -1006,13 +1006,18 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // gate there would retire the pool of a stack drawn on top of it. The
     // stack waits for its build, as the commit picker's diff does.
     let git_status_stack = stoat.git_status.as_ref().and_then(|panel| {
-        let pane =
-            crate::render::git_status::git_status_layout(stoat.size(), panel.model.as_ref())?
-                .preview?;
+        let minimap = stoat.minimap_enabled() && stoat.git_status_strip.is_some();
+        let layout = crate::render::git_status::git_status_layout(
+            stoat.size(),
+            panel.model.as_ref(),
+            minimap,
+        )?;
+        let pane = layout.preview?;
         let (shown, window) = panel.stack_window(pane.height)?;
         let (_, body) = crate::render::git_status::stack::stack_body(pane, &window);
         let focus = shown.current.then_some(panel.selected);
-        Some((body, Arc::clone(shown.stack), window, focus))
+        let thumb = layout.minimap.and(panel.stack_key());
+        Some((body, Arc::clone(shown.stack), window, focus, thumb))
     });
 
     // The completion popup is cursor-anchored: its inner list region pools
@@ -2773,7 +2778,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // would shrink its File Headers and their chips, so its pool is a grid
     // pool over the cells the live paint fills. The pool takes the body under
     // the row that counts the files above, which the live paint draws.
-    if let Some((rect, stack, window, focus)) = git_status_stack {
+    if let Some((rect, stack, window, focus, thumb)) = git_status_stack {
         let region = PoolRegionCommand {
             pool: crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW,
             top: rect.y,
@@ -2809,6 +2814,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 )
             },
         );
+        if let Some(key) = thumb {
+            stoat_state::minimap::git_status::emit_git_status_thumb(
+                &mut stoat.smooth_scroll,
+                key,
+                window,
+                &mut out,
+            );
+        }
     }
 
     if let Some((prefix, layout)) = completion

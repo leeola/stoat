@@ -5,7 +5,8 @@
 //! with every listed file's diff in one stack beside the list, since a modal
 //! that shows a diff takes the room a diff needs. The stack scrolls so the
 //! selected row's File Header is its first row, and a strip row over it counts
-//! the files and says what each section compares.
+//! the files and says what each section compares. With the minimap on, the
+//! stack's minimap strip stands on an Island of its own right of the stack.
 //!
 //! The header reads the branch, how far it has moved, and how many files
 //! changed, and a key line ends the box. Between them a banner tells of a
@@ -21,13 +22,16 @@
 
 use self::stack::StackPaint;
 use crate::render::{
-    self, chrome, commit_tray,
+    self,
+    chrome::{self, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
+    commit_tray,
     commits::PreviewDials,
     editor, file_finder,
     paint::{dim_rgb, style_rgb},
+    pane::{MINIMAP_LINES_PER_CELL, MINIMAP_MAX_COLUMNS, MINIMAP_THUMB_RADIUS},
     picker::{self, Footer, PathStyles, PlateHeader, FOOTER_ROWS},
     text::{write_str, write_str_clipped},
-    workspace_picker, TypeScale,
+    workspace_picker, MinimapChrome, TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -42,11 +46,13 @@ use stoat_state::{
         BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
         RowKind, Section, SectionKind,
     },
+    minimap::git_status::GIT_STATUS_STRIP_ID,
     picker::DEFAULT_LIST_SHARE,
     theme::{scope, Theme, TypeRole},
 };
 use stoat_widgets::{
     bar::Bar,
+    minimap::Minimap,
     panel::Panel,
     text_run::{self, TextRun},
     ApcScene,
@@ -175,6 +181,10 @@ pub struct GitStatusLayout {
     /// The stack's pane, right of the list in the largest box under the strip
     /// row, or `None` in the compact box.
     pub preview: Option<Rect>,
+    /// The stack's minimap strip, right of the stack's pane past a one column
+    /// gap, or `None` with no strip to show and in a pane too narrow to give
+    /// the strip its columns.
+    pub minimap: Option<Rect>,
     /// The key line's rows, the inner rect's last row and the border row under
     /// it.
     pub(crate) footer: Rect,
@@ -187,16 +197,22 @@ pub struct GitStatusLayout {
 /// as code search and the commit picker take it. The list keeps the 42 columns
 /// its rows were drawn for, and the stack takes the columns right of it past a
 /// one column gap, under the strip row. A window too narrow to give the stack
-/// [`picker::MIN_PANE_COLUMNS`] keeps the compact box.
+/// [`picker::MIN_PANE_COLUMNS`] keeps the compact box. With `minimap`, the
+/// stack's pane gives its right columns to the stack's minimap strip as
+/// `large_layout` says.
 ///
 /// The compact box is the session finder's: 80 columns, or the window less four
 /// under 84, with its top a third of the way down the rows it leaves. The list
 /// holds every row up to half `area`'s height less the box's other rows, past
 /// which the body scrolls. Until the first read lands, the list is one blank
 /// row. The compact box holds no stack.
-pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<GitStatusLayout> {
+pub fn git_status_layout(
+    area: Rect,
+    model: Option<&GitStatusModel>,
+    minimap: bool,
+) -> Option<GitStatusLayout> {
     if model.is_some_and(|model| !model.sections.is_empty())
-        && let Some(layout) = large_layout(area)
+        && let Some(layout) = large_layout(area, minimap)
     {
         return Some(layout);
     }
@@ -213,6 +229,7 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
         list,
         strip: None,
         preview: None,
+        minimap: None,
         footer,
     })
 }
@@ -228,15 +245,19 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
 /// the stack builds. The window's first row becomes the stack's scroll, so a
 /// free scroll past the stack's last page steps back from where the pane
 /// stopped.
+///
+/// With `minimap`, the stack's minimap strip stands right of the stack on an
+/// Island of its own, where the pane has room for it.
 pub(crate) fn render_git_status(
     panel: &mut GitStatusPanel,
     theme: &Theme,
     area: Rect,
     dials: PreviewDials,
+    minimap: Option<Minimap<'_>>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let Some(layout) = git_status_layout(area, panel.model.as_ref()) else {
+    let Some(layout) = git_status_layout(area, panel.model.as_ref(), minimap.is_some()) else {
         return;
     };
     let list = layout.list;
@@ -255,7 +276,19 @@ pub(crate) fn render_git_status(
     chrome::list_plate(buf, layout.modal, style, theme, scene);
     let plate = chrome::plate_colors(theme, scene);
     if let Some(plate) = plate {
-        chrome::list_islands(list, layout.preview, plate, theme, buf, scene);
+        match (layout.preview, layout.minimap) {
+            (Some(pane), Some(strip)) => {
+                let islands = [
+                    (list, [ISLAND_TOP, ISLAND_GAP, ISLAND_BOTTOM, ISLAND_SIDE]),
+                    (pane, [ISLAND_TOP, ISLAND_GAP, ISLAND_BOTTOM, ISLAND_GAP]),
+                    (strip, [ISLAND_TOP, ISLAND_SIDE, ISLAND_BOTTOM, ISLAND_GAP]),
+                ];
+                for (cells, edges) in islands {
+                    chrome::modal_island(cells, edges, plate, theme, buf, scene);
+                }
+            },
+            (preview, _) => chrome::list_islands(list, preview, plate, theme, buf, scene),
+        }
     }
     if let Some(preview) = layout.preview {
         if plate.is_none() {
@@ -274,6 +307,9 @@ pub(crate) fn render_git_status(
             );
         }
         paint_stack(panel, preview, theme, dials, buf, scene);
+    }
+    if let (Some(strip), Some(minimap)) = (layout.minimap, minimap) {
+        minimap.render(strip, buf, scene);
     }
 
     let panel = &*panel;
@@ -391,6 +427,40 @@ fn paint_stack(
     stack::render_stack(&paint, body, window.scroll, buf, scene);
 }
 
+/// The colors the modal's minimap strip takes off the frame's minimap chrome,
+/// its thumb, its thumb's outline, and its first Change Mark class.
+///
+/// The frame reads them before its overlays take the whole app, and the chrome
+/// borrows the app until its last use.
+pub(crate) fn strip_look(chrome: MinimapChrome<'_>) -> ([u8; 4], [u8; 4], u8) {
+    (chrome.thumb, chrome.thumb_border, chrome.mark_class)
+}
+
+/// The minimap strip the modal declares over the stack's content store
+/// `content_id` in `palette`, with the colors [`strip_look`] reads.
+///
+/// The modal stands over its own scrim, so the strip takes the undimmed
+/// palette. It draws no Item Rule, since a stack holds no items.
+pub(crate) fn status_minimap(
+    (thumb, thumb_border, mark_class): ([u8; 4], [u8; 4], u8),
+    palette: &[[u8; 3]],
+    content_id: u32,
+) -> Minimap<'_> {
+    Minimap {
+        strip_id: GIT_STATUS_STRIP_ID,
+        content_id,
+        lines_per_cell: MINIMAP_LINES_PER_CELL,
+        max_columns: MINIMAP_MAX_COLUMNS,
+        bg: [0, 0, 0, 0],
+        thumb,
+        thumb_border: Some(thumb_border),
+        rule_class: 0,
+        thumb_radius: MINIMAP_THUMB_RADIUS,
+        mark_class,
+        palette,
+    }
+}
+
 /// The index among [`GitStatusPanel::rows`] of the file row that the cell at
 /// `column` and `row` shows, or `None` off every file row.
 ///
@@ -406,7 +476,7 @@ pub fn git_status_row_at(
     row: u16,
 ) -> Option<usize> {
     let model = panel.model.as_ref()?;
-    let list = git_status_layout(area, Some(model))?.list;
+    let list = git_status_layout(area, Some(model), false)?.list;
     if !list.contains(Position::new(column, row)) {
         return None;
     }
@@ -435,7 +505,13 @@ pub fn git_status_row_at(
 /// the stack [`picker::MIN_PANE_COLUMNS`] and a row under the strip row.
 ///
 /// A window under 73 columns cannot hold both.
-fn large_layout(area: Rect) -> Option<GitStatusLayout> {
+///
+/// With `minimap`, the stack's pane gives its right
+/// [`editor::MINIMAP_STRIP_COLS`] columns and a gap column before them to the
+/// stack's minimap strip, down its whole height, when the stack keeps
+/// [`picker::MIN_PANE_COLUMNS`]. The strip row over them keeps the pane's
+/// width.
+fn large_layout(area: Rect, minimap: bool) -> Option<GitStatusLayout> {
     let frame = file_finder::file_finder_layout(area, (u16::MAX, u16::MAX), 0, DEFAULT_LIST_SHARE)?;
     let footer = frame.footer?;
     let inner = frame.inner;
@@ -449,13 +525,30 @@ fn large_layout(area: Rect) -> Option<GitStatusLayout> {
         .checked_sub(LIST_COLUMNS + 1)
         .filter(|&pane| pane >= picker::MIN_PANE_COLUMNS)?;
     let pane_x = inner.x + LIST_COLUMNS + 1;
+    let stack = pane
+        .checked_sub(editor::MINIMAP_STRIP_COLS + 1)
+        .filter(|&stack| minimap && stack >= picker::MIN_PANE_COLUMNS);
+    let strip_x = |stack: u16| pane_x + stack + 1;
 
     Some(GitStatusLayout {
         modal: frame.modal,
         inner,
         list: Rect::new(inner.x, top, LIST_COLUMNS, height),
         strip: Some(Rect::new(pane_x, top, pane, 1)),
-        preview: Some(Rect::new(pane_x, top + 1, pane, height - 1)),
+        preview: Some(Rect::new(
+            pane_x,
+            top + 1,
+            stack.unwrap_or(pane),
+            height - 1,
+        )),
+        minimap: stack.map(|stack| {
+            Rect::new(
+                strip_x(stack),
+                top + 1,
+                editor::MINIMAP_STRIP_COLS,
+                height - 1,
+            )
+        }),
         footer,
     })
 }
