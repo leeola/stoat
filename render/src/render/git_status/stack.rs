@@ -69,14 +69,18 @@ pub struct StackPaint<'a> {
 ///
 /// A File Header draws between two hairlines, its section chip and its counts
 /// against the divider and its path and File Kind Tag past it. An untracked
-/// file counts its lines in place of the lines it adds. A Fold Row takes
-/// `diff.fold`'s surface, with the count and the line range of the lines it
-/// hides against the divider and the next hunk's Scope past it, and a note row
-/// the same surface with its note. A diff row paints each side its row holds, its lane
-/// in its change color, its number in `ui.text.muted`, and its text as the
-/// commit preview paints a side. With the syntax dial off a changed side reads
-/// in the removed or the added color, and a whole added or removed line reads
-/// in that color throughout. A side the row lacks stays the surface. The
+/// file counts its lines in place of the lines it adds.
+///
+/// A Fold Row takes `diff.fold`'s surface, with the count and the line range
+/// of the lines it hides against the divider and the next hunk's Scope past
+/// it. A note row takes the same surface with its note.
+///
+/// A diff row paints each side its row holds, its lane in its change color,
+/// its number in `ui.text.muted`, and its text as the commit preview paints a
+/// side. With the syntax dial off a changed side reads in the removed or the
+/// added color, and a whole added or removed line reads in that color
+/// throughout. A row that lacks a side hatches that side's half in
+/// `diff.absent`, so an untracked file hatches its whole base half. The
 /// divider runs between the sides of each run of diff rows.
 pub fn render_stack(
     paint: &StackPaint<'_>,
@@ -103,7 +107,7 @@ pub fn render_stack(
         .map(|(index, _)| (row_rect(index), cols.sep_x));
     diff_changes::emit_header_rules(headers, theme, scene);
 
-    let mut lines = LinePainter::new(stack, theme, dials, &cols, live);
+    let mut lines = LinePainter::new(stack, theme, dials, &cols, area, live);
     for (index, row) in shown.iter().enumerate() {
         let rect = row_rect(index);
         match row {
@@ -230,6 +234,9 @@ struct LinePainter<'a> {
     blend_bg: Option<[u8; 3]>,
     /// The base side's cells and then the new side's.
     sides: [SideCells; 2],
+    /// The columns the base half and then the new half span, each as its first
+    /// column and the column past its last, which an absent side hatches.
+    halves: Option<[(u16, u16); 2]>,
     live: bool,
     number_scale: u16,
     /// The numbers' color under a live scene, which draws them as runs, or
@@ -258,6 +265,7 @@ impl<'a> LinePainter<'a> {
         theme: &'a Theme,
         dials: PreviewDials,
         cols: &DiffColumns,
+        area: Rect,
         live: bool,
     ) -> Self {
         let muted = paint::style_rgb(theme.get(scope::UI_TEXT_MUTED).fg);
@@ -278,6 +286,9 @@ impl<'a> LinePainter<'a> {
                     width: cols.right_content_w,
                 },
             ],
+            halves: cols
+                .sep_x
+                .map(|sep_x| [(area.x, sep_x), (sep_x + 1, area.right())]),
             live,
             number_scale: theme.type_scale(TypeRole::Small),
             number_color: muted.filter(|_| live),
@@ -326,11 +337,25 @@ impl<'a> LinePainter<'a> {
             diffed.buffer_highlights.as_deref(),
         ];
         for (index, side) in [left, right].into_iter().enumerate() {
-            if let Some(side) = side {
-                let line = (kinds[index], paired, highlights[index]);
-                self.side(index, side, line, y, buf, scene);
+            match side {
+                Some(side) => {
+                    let line = (kinds[index], paired, highlights[index]);
+                    self.side(index, side, line, y, buf, scene);
+                },
+                None => self.hatch(index, y, buf, scene),
             }
         }
+    }
+
+    /// Hatch the half of row `y` that holds no line in `diff.absent`, the base
+    /// half for `index` 0 and the new half for 1.
+    fn hatch(&self, index: usize, y: u16, buf: &mut Buffer, scene: &mut ApcScene) {
+        let Some(halves) = self.halves else {
+            return;
+        };
+        let (left, right) = halves[index];
+        let cells = Rect::new(left, y, right.saturating_sub(left), 1);
+        review::paint_hatch(cells, self.theme.get(scope::DIFF_ABSENT), buf, scene);
     }
 
     /// Paint `side` on the base half for `index` 0 and the new half for 1, as a
@@ -886,11 +911,135 @@ mod tests {
         );
     }
 
+    /// Under a live scene the base half of a row that adds a line takes one
+    /// hatched bar in `diff.absent`, from the stack's left edge to the divider
+    /// at column 39 of an 80 column stack. A kept line hatches neither half.
+    #[test]
+    fn an_added_row_hatches_its_base_half() {
+        let stack = stack_of(&[(
+            "a.rs",
+            SectionKind::Unstaged,
+            RowKind::Modified,
+            "a\n",
+            "a\nb\nc\n",
+        )]);
+
+        assert_eq!(
+            hatches(&stack),
+            [absent(0, 2, 39 * 16), absent(0, 3, 39 * 16)],
+        );
+    }
+
+    /// Under a live scene the new half of a row that removes a line takes one
+    /// hatched bar in `diff.absent`, from the column past the divider to the
+    /// stack's right edge.
+    #[test]
+    fn a_removed_row_hatches_its_new_half() {
+        let stack = stack_of(&[(
+            "a.rs",
+            SectionKind::Unstaged,
+            RowKind::Modified,
+            "a\nb\nc\n",
+            "a\n",
+        )]);
+
+        assert_eq!(
+            hatches(&stack),
+            [absent(40 * 16, 2, 40 * 16), absent(40 * 16, 3, 40 * 16)],
+        );
+    }
+
+    /// A plain terminal fills every cell of an absent half solid in the
+    /// hatch's line color of `diff.absent`, the nearest a cell comes to the
+    /// hatch, and leaves the divider's cell past it alone.
+    #[test]
+    fn a_plain_terminal_fills_an_absent_half_in_the_hatch_color() {
+        let stack = stack_of(&[(
+            "a.rs",
+            SectionKind::Unstaged,
+            RowKind::Modified,
+            "a\n",
+            "a\nb\n",
+        )]);
+        let theme = ermine_with_absent();
+        let (buf, _) = painted(&stack, &theme, 80, 0, false, PreviewDials::shipped());
+        let bgs: Vec<Color> = (0..40).map(|x| buf[(x, 2)].bg).collect();
+        let mut half = vec![Color::Rgb(0x3a, 0x2b, 0x2d); 39];
+        half.push(Color::Reset);
+
+        assert_eq!(bgs, half);
+    }
+
+    /// An untracked file hatches the base half of every row under its header,
+    /// since its base holds none of its lines.
+    #[test]
+    fn an_untracked_file_hatches_every_base_half() {
+        let stack = stack_of(&[(
+            "n.rs",
+            SectionKind::Untracked,
+            RowKind::Untracked,
+            "",
+            "a\nb\nc\n",
+        )]);
+
+        assert_eq!(
+            hatches(&stack),
+            (1..4)
+                .map(|row| absent(0, row, 39 * 16))
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    /// A hatched bar's `(x, y, width, height, color, hatch)`.
+    type HatchFields = (i16, i16, u16, u16, [u8; 3], Option<[u8; 3]>);
+
+    /// The hatched bars of a live paint of `stack` over 80 columns.
+    fn hatches(stack: &StatusStack) -> Vec<HatchFields> {
+        let (_, commands) = painted(stack, &ermine(), 80, 0, true, PreviewDials::shipped());
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if bar.hatch.is_some() => {
+                    Some((bar.x, bar.y, bar.width, bar.height, bar.color, bar.hatch))
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `diff.absent` bar of row `row`, `width` sixteenths wide from
+    /// sixteenth `x`.
+    ///
+    /// Its fill is the board's #17191e and its stripes the board's #1b1d22.
+    fn absent(x: i16, row: i16, width: u16) -> HatchFields {
+        (
+            x,
+            row * 16,
+            width,
+            16,
+            [0x17, 0x19, 0x1e],
+            Some([0x1b, 0x1d, 0x22]),
+        )
+    }
+
     /// The shipped `ermine_night` theme.
     fn ermine() -> Theme {
         let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
         Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
             .expect("ermine_night loads")
+    }
+
+    /// [`ermine`] with `diff.absent` in colors apart from `diff.fold`, which
+    /// `ermine_night` paints in the same two.
+    fn ermine_with_absent() -> Theme {
+        let src = format!(
+            r##"{DEFAULT_KEYMAP}
+            theme absent inherits ermine_night {{
+                diff.absent = {{ fg: "#3a2b2d", bg: "#1e1719" }};
+            }}"##
+        );
+        let (config, _) = stoat_config::parse(&src);
+        Theme::from_config(&config.expect("the config parses"), "absent").expect("absent loads")
     }
 
     /// A stack of `files`, each a path, its section, its kind, its base text,

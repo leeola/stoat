@@ -2258,6 +2258,36 @@ impl HatchedSurface {
     }
 }
 
+/// Fill `cells` with the surface that `style` gives an absent half, as
+/// [`HatchedSurface`] resolves it, for a painter with no rich gutter.
+///
+/// Every cell takes the surface's background. Under a live scene whose style
+/// has both colors in RGB, one hatched bar stripes the rect, which draws
+/// under every plain bar whatever order the two are written in. A plain
+/// terminal fills the cells solid in the foreground instead.
+pub(crate) fn paint_hatch(cells: Rect, style: Style, buf: &mut Buffer, scene: &mut ApcScene) {
+    let surface = HatchedSurface::of(style, scene.live());
+    if let Some(bg) = surface.cells {
+        for y in cells.top()..cells.bottom() {
+            for x in cells.left()..cells.right() {
+                buf[(x, y)].set_bg(bg);
+            }
+        }
+    }
+    if let Some((fill, lines)) = surface.hatch {
+        Bar {
+            x: 0,
+            y: 0,
+            width: cells.width * 16,
+            height: cells.height * 16,
+            color: fill,
+            radius: 0,
+            corners: 0,
+        }
+        .render_hatched(lines, cells, scene);
+    }
+}
+
 /// Stripe the cells from column `left` to before column `right` of row `y`
 /// with `hatch` as one hatched bar, faded as the rich gutter's colors are.
 ///
@@ -4969,6 +4999,44 @@ mod tests {
         rgb_diff_theme_with(&format!(
             r##"{HATCHED_FOLD_THEME} diff.fold.range.fg = "#5b616d"; ui.border.inactive.fg = "#2e323b";"##
         ))
+    }
+
+    /// A live hatch fills every cell of its rect in the surface's background
+    /// under one hatched bar as wide and as tall as the rect, and touches no
+    /// cell past it.
+    #[test]
+    fn a_live_hatch_covers_its_whole_rect() {
+        let (fill, lines) = (Color::Rgb(0x17, 0x19, 0x1e), Color::Rgb(0x1b, 0x1d, 0x22));
+        let cells = Rect::new(2, 1, 3, 2);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 4));
+        let mut scene = ApcScene::new();
+        paint_hatch(
+            cells,
+            Style::default().fg(lines).bg(fill),
+            &mut buf,
+            &mut scene,
+        );
+        let bars: Vec<_> = decode_stream(scene.buffer())
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) => Some((bar.x, bar.y, bar.width, bar.height, bar.hatch)),
+                _ => None,
+            })
+            .collect();
+        let filled: Vec<(u16, u16)> = buf
+            .area
+            .positions()
+            .filter(|&at| buf[at].bg == fill)
+            .map(|at| (at.x, at.y))
+            .collect();
+
+        assert_eq!(
+            (bars, filled),
+            (
+                vec![(32, 16, 48, 32, Some([0x1b, 0x1d, 0x22]))],
+                cells.positions().map(|at| (at.x, at.y)).collect(),
+            ),
+        );
     }
 
     /// The columns the runs of [`PANEL_PARTS`] start at, at text `scale`, when
