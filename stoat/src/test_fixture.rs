@@ -186,15 +186,31 @@ pub fn open_buffer(h: &mut TestHarness, path: PathBuf) {
 
 /// Bring up the in-process stcfg server against an empty `config.stcfg`.
 ///
+/// Returns the file path. A test that calls it calls `h.allow_host_swap()`
+/// first, because it replaces the registry.
+pub fn open_stcfg_with_server(h: &mut TestHarness) -> PathBuf {
+    open_with_builtin_server(h, "/cfg", "config.stcfg")
+}
+
+/// Bring up the in-process Kit server against an empty `query.kit`.
+///
+/// Returns the file path. A test that calls it calls `h.allow_host_swap()`
+/// first, because it replaces the registry.
+pub fn open_kit_with_server(h: &mut TestHarness) -> PathBuf {
+    open_with_builtin_server(h, "/kit", "query.kit")
+}
+
+/// Bring up the built-in server of the empty file `name` under `root`.
+///
 /// Resets the registry so no injected sole host suppresses auto-spawn, opens
 /// the file (queuing the in-process spawn), then drives one `update` so the
 /// parked host installs. Returns the file path.
-pub fn open_stcfg_with_server(h: &mut TestHarness) -> PathBuf {
+fn open_with_builtin_server(h: &mut TestHarness, root: &str, name: &str) -> PathBuf {
     h.stoat.lsp_registry = crate::lsp::registry::LspRegistry::new();
     h.stoat.set_lsp_auto_spawn(true);
 
-    let root = PathBuf::from("/cfg");
-    let path = root.join("config.stcfg");
+    let root = PathBuf::from(root);
+    let path = root.join(name);
     h.fake_fs()
         .insert_files(std::iter::once((path.clone(), b"".as_slice())));
     h.stoat.active_workspace_mut().git_root = root;

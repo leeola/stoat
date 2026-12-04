@@ -87,15 +87,26 @@ fn builtin_servers(language: &str) -> &'static [BuiltinServer] {
         only: &[],
         except: &[],
     }];
+    const KIT: &[BuiltinServer] = &[BuiltinServer {
+        name: "kit-ls",
+        source: BuiltinSource::InProcess(kit_host),
+        only: &[],
+        except: &[],
+    }];
     match language {
         "rust" => RUST,
         "stcfg" => STCFG,
+        "kit" => KIT,
         _ => &[],
     }
 }
 
 fn stcfg_host() -> Arc<dyn LspHost> {
     Arc::new(crate::lsp::stcfg::StcfgLsp::new())
+}
+
+fn kit_host() -> Arc<dyn LspHost> {
+    Arc::new(crate::lsp::kit::KitLsp::new())
 }
 
 fn emoji_host() -> Arc<dyn LspHost> {
@@ -105,11 +116,12 @@ fn emoji_host() -> Arc<dyn LspHost> {
 /// The LSP language name for a file `extension` that has no tree-sitter grammar.
 ///
 /// A grammar-backed buffer resolves its language through the language registry.
-/// A `.stcfg` file has no grammar, so it has no registry language, yet still
-/// needs an LSP identity to route to the in-process stcfg server.
+/// A `.stcfg` or a `.kit` file has no grammar, so it has no registry language,
+/// yet still needs an LSP identity to route to its in-process server.
 pub(crate) fn lsp_language_for_extension(extension: &str) -> Option<&'static str> {
     match extension {
         "stcfg" => Some("stcfg"),
+        "kit" => Some("kit"),
         _ => None,
     }
 }
@@ -215,7 +227,7 @@ fn apply_primary_override(settings: &Settings, language: &str, resolved: &mut Ve
 
 /// Languages the builtin table serves. Must list every arm of
 /// [`builtin_servers`] so [`builtin_by_name`] can search them all.
-const BUILTIN_LANGUAGES: &[&str] = &["rust", "stcfg"];
+const BUILTIN_LANGUAGES: &[&str] = &["rust", "stcfg", "kit"];
 
 /// The builtin server of a given name across all languages, if any. Server names
 /// are unique across the builtin table.
@@ -398,6 +410,31 @@ mod tests {
     fn stcfg_extension_resolves_to_the_stcfg_language() {
         assert_eq!(lsp_language_for_extension("stcfg"), Some("stcfg"));
         assert_eq!(lsp_language_for_extension("rs"), None);
+    }
+
+    #[test]
+    fn kit_maps_to_the_in_process_server() {
+        let servers = resolve_servers(&Settings::default(), "kit");
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "kit-ls");
+        assert!(matches!(servers[0].source, ServerSource::InProcess(_)));
+    }
+
+    #[test]
+    fn kit_extension_resolves_to_the_kit_language() {
+        assert_eq!(lsp_language_for_extension("kit"), Some("kit"));
+    }
+
+    #[test]
+    fn a_server_list_naming_kit_ls_runs_it_in_process() {
+        let mut settings = Settings::default();
+        settings
+            .lsp_server_lists
+            .insert("kit".to_string(), vec!["kit-ls".to_string()]);
+        let servers = resolve_servers(&settings, "kit");
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "kit-ls");
+        assert!(matches!(servers[0].source, ServerSource::InProcess(_)));
     }
 
     #[test]

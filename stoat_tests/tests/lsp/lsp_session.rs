@@ -1,9 +1,9 @@
-use lsp_types::TextDocumentSyncKind;
+use lsp_types::{DiagnosticSeverity, NumberOrString, TextDocumentSyncKind};
 use std::{sync::Arc, time::Duration};
 use stoat::{
     action_handlers,
     app::{PendingSpawn, SpawnScope},
-    test_fixture::{open_buffer, open_stcfg_with_server, seed},
+    test_fixture::{open_buffer, open_kit_with_server, open_stcfg_with_server, seed},
     test_harness::TestHarness,
     workspace::WorkspaceId,
 };
@@ -385,6 +385,39 @@ fn stcfg_buffer_reports_syntax_error_diagnostics() {
             .iter()
             .any(|diag| diag.severity == Some(DiagnosticSeverity::ERROR)),
         "expected a syntax-error diagnostic, got {diagnostics:?}",
+    );
+}
+
+#[test]
+fn a_kit_buffer_reports_an_unknown_function() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.allow_host_swap();
+    let path = open_kit_with_server(&mut h);
+
+    h.type_text("filter frob x");
+
+    // did_change (50ms) syncs before the pull-diagnostics request (300ms).
+    h.advance_clock(stoat::lsp::sync::LSP_DID_CHANGE_DEBOUNCE);
+    h.advance_clock(Duration::from_millis(300));
+
+    let reported: Vec<_> = h
+        .stoat
+        .diagnostics
+        .iter()
+        .find(|(diag_path, _)| *diag_path == path)
+        .map(|(_, diags)| {
+            diags
+                .iter()
+                .map(|diag| (diag.severity, diag.code.clone()))
+                .collect()
+        })
+        .expect("diagnostics recorded for query.kit");
+    assert_eq!(
+        reported,
+        [(
+            Some(DiagnosticSeverity::ERROR),
+            Some(NumberOrString::String("E-name".to_string()))
+        )],
     );
 }
 

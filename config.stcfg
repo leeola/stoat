@@ -725,6 +725,9 @@ on init {
     # Override the language server for a language. The first list element is
     # the executable and the rest are arguments. An empty list disables it.
     # lsp.server.rust = ["rust-analyzer"];
+    # The built-in Kit server for .kit files runs inside the editor. An empty
+    # list turns it off.
+    # lsp.server.kit = [];
 
     # Run several servers for one language, in routing priority order. Each name
     # resolves its command from lsp.command below, else a built-in of that name,

@@ -14,7 +14,7 @@ use stoat::{
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan},
     run::RunId,
-    test_fixture::{field, resolved},
+    test_fixture::{field, open_kit_with_server, resolved},
 };
 use stoat_action::Action;
 use stoat_config::Value;
@@ -902,4 +902,22 @@ fn user_var_reads_through_get_without_shadowing_builtins() {
     let state = StoatKeymapState::from_stoat(&h.stoat);
     assert_eq!(field(&state, "sidebar"), Some("on".to_string()));
     assert_eq!(field(&state, "mode"), Some("normal".to_string()));
+}
+
+/// kit-ls serves a `.kit` buffer and sends no semantic tokens, so the LSP
+/// keys bind on every token, a keyword among them.
+#[test]
+fn a_kit_buffer_binds_the_lsp_keys_on_every_token() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.allow_host_swap();
+    open_kit_with_server(&mut h);
+    let state = StoatKeymapState::from_stoat(&h.stoat);
+
+    assert_eq!(
+        [state.get("lsp"), state.get("token_known")],
+        [
+            Some(&StateValue::Bool(true)),
+            Some(&StateValue::Bool(false))
+        ],
+    );
 }

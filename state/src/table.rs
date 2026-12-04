@@ -17,12 +17,15 @@ use crate::{
     file_content,
     host::FsHost,
     kit_syntax,
-    lsp::pending::Pending,
+    lsp::{
+        kit::{self, KIT_SOURCE},
+        pending::Pending,
+    },
     pane::{PaneId, View},
     view_lifecycle,
     workspace::Workspace,
 };
-use lsp_types::{Diagnostic as LspDiagnostic, DiagnosticSeverity, NumberOrString};
+use lsp_types::Range as LspRange;
 use ratatui::layout::Rect;
 use slotmap::{new_key_type, SlotMap};
 use std::{
@@ -94,10 +97,6 @@ const MENU_DISTINCT_ROWS: usize = 10_000;
 /// The name a table's query diagnostics go under in its own
 /// [`TableState::diagnostics`], a key for that set and never a file.
 pub const QUERY_DIAGNOSTICS_PATH: &str = "kit-query";
-
-/// The language that finds a query's diagnostics, which each one gives as its
-/// source and the set keeps them under.
-const KIT_SOURCE: &str = "kit";
 
 /// A document a query's source read, by its file's path and the CSV delimiter
 /// and header flag it was read with, `None` for a JSON or NDJSON file.
@@ -1462,21 +1461,7 @@ fn publish(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Di
         .filter(|diagnostic| diagnostic.code != Code::Source)
         .map(|diagnostic| {
             let (start, end) = span_in(&query.visible_text, diagnostic.span);
-            let message = match &diagnostic.fix {
-                Some(fix) => format!("{} \u{2014} {fix}", diagnostic.message),
-                None => diagnostic.message.clone(),
-            };
-            let severity = match diagnostic.code.severity() {
-                Severity::Error => DiagnosticSeverity::ERROR,
-                Severity::Warning => DiagnosticSeverity::WARNING,
-            };
-            let published = LspDiagnostic {
-                severity: Some(severity),
-                code: Some(NumberOrString::String(diagnostic.code.as_str().into())),
-                source: Some(KIT_SOURCE.into()),
-                message,
-                ..LspDiagnostic::default()
-            };
+            let published = kit::lsp_diagnostic(diagnostic, LspRange::default());
             let anchors = (
                 query.anchor_at(start, Bias::Right),
                 query.anchor_at(end, Bias::Left),
