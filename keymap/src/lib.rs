@@ -4842,6 +4842,7 @@ mod tests {
                 mouse_repeat_buttons: Some(vec![RepeatButton::Back, RepeatButton::Forward]),
                 mouse_repeat_delay: Some(500),
                 mouse_repeat_interval: Some(40),
+                mouse_double_click_interval: Some(500),
                 scrolloff: Some(3),
                 jump_scrolloff: Some(0),
                 editor_line_numbers: Some(LineNumbers::Relative),

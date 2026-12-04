@@ -136,6 +136,10 @@ pub struct Settings {
     /// Milliseconds between the repeats of a held listed button. `None` falls
     /// back to 40. Set via `mouse.repeat_interval = N;` in stcfg.
     pub mouse_repeat_interval: Option<u32>,
+    /// Milliseconds two presses of the left button may lie apart and still be
+    /// a double click. `None` falls back to 500. Set via
+    /// `mouse.double_click_interval = N;` in stcfg.
+    pub mouse_double_click_interval: Option<u32>,
     /// Rows the view keeps between the primary cursor and the top or bottom
     /// edge when following it. `None` falls back to 3. Set via
     /// `editor.scrolloff = N;` in stcfg.
@@ -375,6 +379,9 @@ impl Settings {
             mouse_repeat_buttons: other.mouse_repeat_buttons.or(self.mouse_repeat_buttons),
             mouse_repeat_delay: other.mouse_repeat_delay.or(self.mouse_repeat_delay),
             mouse_repeat_interval: other.mouse_repeat_interval.or(self.mouse_repeat_interval),
+            mouse_double_click_interval: other
+                .mouse_double_click_interval
+                .or(self.mouse_double_click_interval),
             scrolloff: other.scrolloff.or(self.scrolloff),
             jump_scrolloff: other.jump_scrolloff.or(self.jump_scrolloff),
             editor_line_numbers: other.editor_line_numbers.or(self.editor_line_numbers),
@@ -510,6 +517,11 @@ impl Settings {
             ["mouse", "repeat_interval"] => {
                 if let Value::Number(n) = setting.value.node {
                     self.mouse_repeat_interval = Some(n as u32);
+                }
+            },
+            ["mouse", "double_click_interval"] => {
+                if let Value::Number(n) = setting.value.node {
+                    self.mouse_double_click_interval = Some(n as u32);
                 }
             },
             ["editor", "scrolloff"] => {
@@ -786,6 +798,7 @@ mod tests {
                 mouse_repeat_buttons: None,
                 mouse_repeat_delay: None,
                 mouse_repeat_interval: None,
+                mouse_double_click_interval: None,
                 scrolloff: None,
                 jump_scrolloff: None,
                 editor_line_numbers: None,
@@ -1228,6 +1241,7 @@ mod tests {
                 mouse_repeat_buttons: None,
                 mouse_repeat_delay: None,
                 mouse_repeat_interval: None,
+                mouse_double_click_interval: None,
                 scrolloff: None,
                 jump_scrolloff: None,
                 editor_line_numbers: None,
@@ -1284,6 +1298,7 @@ mod tests {
                 mouse_repeat_buttons: None,
                 mouse_repeat_delay: None,
                 mouse_repeat_interval: None,
+                mouse_double_click_interval: None,
                 scrolloff: None,
                 jump_scrolloff: None,
                 editor_line_numbers: None,
@@ -1349,6 +1364,7 @@ mod tests {
             mouse_repeat_buttons: None,
             mouse_repeat_delay: None,
             mouse_repeat_interval: None,
+            mouse_double_click_interval: None,
             scrolloff: None,
             jump_scrolloff: None,
             editor_line_numbers: None,
@@ -1397,6 +1413,7 @@ mod tests {
             mouse_repeat_buttons: None,
             mouse_repeat_delay: None,
             mouse_repeat_interval: None,
+            mouse_double_click_interval: None,
             scrolloff: None,
             jump_scrolloff: None,
             editor_line_numbers: None,
@@ -1447,6 +1464,7 @@ mod tests {
                 mouse_repeat_buttons: None,
                 mouse_repeat_delay: None,
                 mouse_repeat_interval: None,
+                mouse_double_click_interval: None,
                 scrolloff: None,
                 jump_scrolloff: None,
                 editor_line_numbers: None,
@@ -1500,6 +1518,7 @@ mod tests {
             mouse_repeat_buttons: None,
             mouse_repeat_delay: None,
             mouse_repeat_interval: None,
+            mouse_double_click_interval: None,
             scrolloff: None,
             jump_scrolloff: None,
             editor_line_numbers: None,
@@ -1551,6 +1570,7 @@ mod tests {
                 mouse_repeat_buttons: None,
                 mouse_repeat_delay: None,
                 mouse_repeat_interval: None,
+                mouse_double_click_interval: None,
                 scrolloff: None,
                 jump_scrolloff: None,
                 editor_line_numbers: None,
@@ -1615,6 +1635,7 @@ mod tests {
                 mouse_repeat_buttons: None,
                 mouse_repeat_delay: None,
                 mouse_repeat_interval: None,
+                mouse_double_click_interval: None,
                 scrolloff: None,
                 jump_scrolloff: None,
                 editor_line_numbers: None,
@@ -1671,6 +1692,7 @@ mod tests {
                 mouse_repeat_buttons: None,
                 mouse_repeat_delay: None,
                 mouse_repeat_interval: None,
+                mouse_double_click_interval: None,
                 scrolloff: None,
                 jump_scrolloff: None,
                 editor_line_numbers: None,
@@ -1724,6 +1746,7 @@ mod tests {
             mouse_repeat_buttons: None,
             mouse_repeat_delay: None,
             mouse_repeat_interval: None,
+            mouse_double_click_interval: None,
             scrolloff: None,
             jump_scrolloff: None,
             editor_line_numbers: None,
@@ -1772,6 +1795,7 @@ mod tests {
             mouse_repeat_buttons: None,
             mouse_repeat_delay: None,
             mouse_repeat_interval: None,
+            mouse_double_click_interval: None,
             scrolloff: None,
             jump_scrolloff: None,
             editor_line_numbers: None,
@@ -1865,6 +1889,15 @@ mod tests {
                 Some(300),
                 Some(25),
             ),
+        );
+    }
+
+    #[test]
+    fn from_config_extracts_mouse_double_click_interval() {
+        let config = parse_ok("on init { mouse.double_click_interval = 350; }");
+        assert_eq!(
+            Settings::from_config(&config).mouse_double_click_interval,
+            Some(350)
         );
     }
 

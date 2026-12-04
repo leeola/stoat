@@ -141,6 +141,13 @@ pub fn settings_schema() -> &'static [SettingDef] {
             default: "40",
         },
         SettingDef {
+            path: &[Lit("mouse"), Lit("double_click_interval")],
+            shape: ValueShape::Number,
+            doc: "Milliseconds two presses of the left button may lie apart and \
+                  still be a double click.",
+            default: "500",
+        },
+        SettingDef {
             path: &[Lit("editor"), Lit("scrolloff")],
             shape: ValueShape::Number,
             doc: "Rows kept between the primary cursor and the top or bottom edge \

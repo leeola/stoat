@@ -431,6 +431,7 @@ fn run_tui(
         mouse_repeat_buttons: None,
         mouse_repeat_delay: None,
         mouse_repeat_interval: None,
+        mouse_double_click_interval: None,
         scrolloff: None,
         jump_scrolloff: None,
         editor_line_numbers: None,

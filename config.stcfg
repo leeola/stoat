@@ -683,6 +683,10 @@ on init {
     mouse.repeat_delay = 500;
     mouse.repeat_interval = 40;
 
+    # Two left presses on one cell at most this many milliseconds apart are a
+    # double click, which jumps to the definition under the pointer.
+    mouse.double_click_interval = 500;
+
     # Load the workspace's direnv environment automatically (nix flakes,
     # `.envrc`). On by default. Set false to disable all automatic loading.
     direnv.load = true;
