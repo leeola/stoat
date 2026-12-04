@@ -1,10 +1,10 @@
 //! The strip row over the git status stack.
 //!
 //! The row leads with the view tabs and the key that switches them, then the
-//! panel's look and the keys that turn its dials, and ends with the stack's
-//! caption. One row cannot hold every part beside a long caption, so each part
-//! carries a drop rank, and the parts of the lowest rank still shown leave
-//! until the rest fit.
+//! panel's look and the keys that turn its dials, and ends with the caption,
+//! which reads the two sides the files view compares and the stack's scale. A
+//! narrow row cannot hold every part, so each part carries a drop rank, and the
+//! parts of the lowest rank still shown leave until the rest fit.
 
 use super::{Painter, PAD};
 use crate::render::{paint::style_rgb, text::write_str};
@@ -33,16 +33,12 @@ pub(super) const DROP_SWITCH: u8 = 0;
 /// after `Tab switch`.
 pub(super) const DROP_KEYS: u8 = 1;
 
-/// The rank of the files view's path, which leaves whole after the dial keys,
-/// so the strip never shows a path cut short.
-pub(super) const DROP_PATH: u8 = 2;
-
 /// The rank of the divider and the chip that shows the panel's look, which
 /// leave together.
-pub(super) const DROP_DIAL: u8 = 3;
+pub(super) const DROP_DIAL: u8 = 2;
 
 /// The rank of the caption, which leaves after every other part that leaves.
-pub(super) const DROP_CAPTION: u8 = 4;
+pub(super) const DROP_CAPTION: u8 = 3;
 
 /// The rank of a part that never leaves, as the tabs do not.
 pub(super) const KEEP: u8 = u8::MAX;

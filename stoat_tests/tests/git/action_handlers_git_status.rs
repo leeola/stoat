@@ -1756,8 +1756,9 @@ fn tab_back_shows_the_changes_stack_at_the_selected_header() {
     );
 }
 
-/// The files view's caption shows from the moment its row is selected, before
-/// the row's stack lands, since it reads the model alone.
+/// The files view's caption, the selected row's two sides, ends the strip
+/// from the moment its row is selected, before the row's stack lands, since
+/// it reads the model alone.
 #[test]
 fn the_files_caption_shows_before_its_file_lands() {
     let mut h = two_unstaged_files();
@@ -1768,7 +1769,10 @@ fn the_files_caption_shows_before_its_file_lands() {
     let building = file_stack(&h).is_none();
     let text = strip_text(&mut h);
 
-    assert_eq!((building, text.contains("file 1 of 2 rows")), (true, true),);
+    assert_eq!(
+        (building, text.trim_end().ends_with("index \u{2192} tree")),
+        (true, true),
+    );
 }
 
 /// A repository whose `a.rs`, 40 numbered lines, holds unstaged changes at

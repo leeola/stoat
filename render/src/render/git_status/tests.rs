@@ -1,6 +1,6 @@
 use super::{
-    divergence_text, file_caption, git_status_layout, git_status_row_at, header_measure,
-    header_title, header_total, render_git_status, row_lines, row_tag, row_tail, stack_caption,
+    caption_parts, divergence_text, file_caption, git_status_layout, git_status_row_at,
+    header_measure, header_title, header_total, render_git_status, row_lines, row_tag, row_tail,
     status_minimap, GitStatusLayout, Painter, RowTail,
 };
 use crate::render::{
@@ -211,49 +211,20 @@ fn a_narrow_scaling_window_narrows_the_list_before_it_drops_the_stack() {
     );
 }
 
-/// The strip row's caption counts the distinct files the sections list, and
-/// then says what the stack compares for each section, in list order.
-#[test]
-fn the_strip_row_names_what_each_section_compares() {
-    let staged_and_untracked = with_untracked(model(2));
-    let one_conflict = GitStatusModel {
-        sections: vec![Section {
-            kind: SectionKind::Conflicted,
-            rows: vec![conflicted("/repo/b.rs", 1)],
-        }],
-        ..model(0)
-    };
-    let conflict_and_untracked = with_untracked(one_conflict.clone());
-
-    assert_eq!(
-        [
-            &staged_and_untracked,
-            &one_conflict,
-            &conflict_and_untracked
-        ]
-        .map(stack_caption),
-        [
-            "3 files \u{b7} staged vs HEAD \u{b7} untracked whole",
-            "1 file \u{b7} conflicted vs HEAD",
-            "2 files \u{b7} conflicted vs HEAD \u{b7} untracked whole",
-        ],
-    );
-}
-
 /// The strip row leads with the view tabs, `Tab switch`, the divider, the
-/// dial chip, and the dial keys, and ends with the caption. A row too short
-/// for them all gives up `Tab switch`, then the keys, then the divider with
-/// the chip, then the caption, and keeps the tabs. A 160 column window's 111
-/// cell strip holds them all and a 146 column window's 97 cell strip all but
-/// `Tab switch`. A 130 column window's 81 cell strip also gives up the keys, a
-/// 100 column window's 51 cell strip the dial, and an 80 column window's 31
-/// cell strip the caption.
+/// dial chip, and the dial keys, and in the files view ends with the caption
+/// of the selected row's sides. A row too short for them all gives up `Tab
+/// switch`, then the keys, then the divider with the chip, then the caption,
+/// and keeps the tabs. A 160 column window's 111 cell strip holds them all and
+/// a 130 column window's 81 cell strip all but `Tab switch`. A 100 column
+/// window's 51 cell strip also gives up the keys, an 80 column window's 31
+/// cell strip the dial, and a 75 column window's 26 cell strip the caption.
 #[test]
 fn the_strip_gives_up_its_parts_in_rank_order() {
     let modifier = keymap::platform_modifier_label(cfg!(target_os = "macos"));
     let (nine, zero) = (format!("{modifier}-9"), format!("{modifier}-0"));
     let strip_words = |width: u16| {
-        let mut panel = GitStatusPanel::default();
+        let mut panel = GitStatusPanel::opened(StatusView::Files);
         panel.land(model(2));
         let (buf, layout) = dead_paint(&mut panel, Rect::new(0, 0, width, 50));
         row_words(
@@ -267,10 +238,10 @@ fn the_strip_gives_up_its_parts_in_rank_order() {
     let keys = [
         &nine, "\u{b7}", &zero, "syntax", "\u{b7}", "C-_", "C-+", "size",
     ];
-    let caption = ["2", "files", "\u{b7}", "staged", "vs", "HEAD"];
+    let caption = ["HEAD", "\u{2192}", "index"];
 
     assert_eq!(
-        [160, 146, 130, 100, 80].map(strip_words),
+        [160, 130, 100, 80, 75].map(strip_words),
         [
             [&tabs[..], &switch, &dial, &keys, &caption].concat(),
             [&tabs[..], &dial, &keys, &caption].concat(),
@@ -284,8 +255,9 @@ fn the_strip_gives_up_its_parts_in_rank_order() {
 /// Under a live scene the lit tab stands on a rounded `ui.chip` bar in the
 /// chip's text color and the other tab reads muted, and in the changes view
 /// `Tab` reads in the key color before a muted ` switch`. Each view's caption
-/// run ends a pad short of the row's right edge in `ui.text.dim`. The files
-/// view's longer caption leaves no room for ` switch` at 160 columns.
+/// run ends a pad short of the row's right edge in `ui.text.dim`. At Preview
+/// Scale the files view's longer caption leaves no room for ` switch` in a 160
+/// column window.
 ///
 /// This crate's test build draws every role at a full cell, a char 16
 /// sixteenths wide. The lit `changes` box spans its 112 and an 11 sixteenth
@@ -408,11 +380,13 @@ struct StripScene {
     room: i16,
 }
 
-/// A live paint of `panel` at 160 by 50 in `ermine_night`, read off its strip
-/// row in sixteenths from the row's left edge.
+/// A live paint of `panel` at 160 by 50 in `ermine_night` with the stack at
+/// Preview Scale, read off its strip row in sixteenths from the row's left
+/// edge.
 fn strip_scene(panel: &mut GitStatusPanel) -> StripScene {
     let area = Rect::new(0, 0, 160, 50);
     let mut scene = ApcScene::new();
+    scene.set_scaled_cell(Some([9, 18]));
     render_git_status(
         panel,
         &ermine_night(),
@@ -422,7 +396,7 @@ fn strip_scene(panel: &mut GitStatusPanel) -> StripScene {
         &mut Buffer::empty(area),
         &mut scene,
     );
-    let row = git_status_layout(area, panel.model.as_ref(), false, false)
+    let row = git_status_layout(area, panel.model.as_ref(), false, true)
         .and_then(|layout| layout.strip)
         .expect("the largest box holds the strip row");
     let (top, left) = (row.y as i16 * 16, row.x as i16 * 16);
@@ -772,13 +746,13 @@ fn file_stack(rel: &str) -> StatusStack {
     StatusStack::build(&langs, Path::new("/repo"), vec![entry], FILE_CONTEXT, None)
 }
 
-/// The files view's caption reads the selected row's path, its two sides as
-/// their labels give them, and its place among every section's rows. An
-/// unstaged row compares the index with the tree, an untracked row nothing
-/// with the tree, and a row of a rebase's conflict pause ours with theirs. A
-/// clean model has no caption.
+/// The files view's caption reads the selected row's two sides as their
+/// labels give them. An unstaged row compares the index with the tree, an
+/// untracked row nothing with the tree, a row of a rebase's conflict pause
+/// ours with theirs, and a staged row HEAD with the index. A clean model has
+/// no caption.
 #[test]
-fn the_files_caption_names_the_path_its_sides_and_its_place() {
+fn the_files_caption_names_the_row_s_two_sides() {
     let caption = |model: GitStatusModel, selected: isize| {
         let mut panel = GitStatusPanel::default();
         panel.land(model);
@@ -804,7 +778,7 @@ fn the_files_caption_names_the_path_its_sides_and_its_place() {
         sections: Vec::new(),
         ..model(0)
     };
-    let pair = |path: &str, rest: &str| Some((path.to_string(), rest.to_string()));
+    let sides = |text: &str| Some(text.to_string());
 
     assert_eq!(
         [
@@ -815,72 +789,44 @@ fn the_files_caption_names_the_path_its_sides_and_its_place() {
             caption(clean, 0),
         ],
         [
-            pair("1.rs", "index \u{2192} tree \u{b7} file 2 of 3 rows"),
-            pair("n.rs", "empty \u{2192} tree \u{b7} file 2 of 2 rows"),
-            pair("p.rs", "ours \u{2192} theirs \u{b7} file 1 of 2 rows"),
-            pair("0.rs", "HEAD \u{2192} index \u{b7} file 1 of 1 row"),
+            sides("index \u{2192} tree"),
+            sides("empty \u{2192} tree"),
+            sides("ours \u{2192} theirs"),
+            sides("HEAD \u{2192} index"),
             None,
         ],
     );
 }
 
-/// A path too long for the strip leaves whole, never cut, and the rest of the
-/// caption stays. A 180 column window's 131 cell strip gives up `Tab switch`
-/// and the dial keys and holds the 60 char path, and a 160 column window's 111
-/// cell strip gives up the path too.
+/// The changes view's caption is the stack's scale, and the files view's the
+/// selected row's two sides and then the scale. The scale shows only while
+/// the stack draws at Preview Scale, so a grid-cell stack's changes view has
+/// no caption and its files view the sides alone.
 #[test]
-fn a_path_too_long_for_the_strip_leaves_whole() {
-    let strip_words = |width: u16| {
-        let mut panel = GitStatusPanel::opened(StatusView::Files);
-        panel.land(GitStatusModel {
-            sections: vec![Section {
-                kind: SectionKind::Conflicted,
-                rows: vec![conflicted(LONG_PATH, 1)],
-            }],
-            ..model(0)
-        });
-        let (buf, layout) = dead_paint(&mut panel, Rect::new(0, 0, width, 50));
-        row_words(
-            &buf,
-            layout.strip.expect("the largest box holds the strip row"),
-        )
+fn the_caption_reads_the_scale_only_at_preview_scale() {
+    let theme = bare_theme();
+    let texts = |view: StatusView, scaled: bool| {
+        let mut panel = GitStatusPanel::opened(view);
+        panel.land(model(2));
+        caption_parts(&panel, scaled, &theme)
+            .into_iter()
+            .flat_map(|part| part.spans.into_iter().map(|(text, _)| text))
+            .collect::<Vec<_>>()
     };
-    let path = "stoat_tests/tests/editing/action_handlers_split_selection.rs";
-    let lead = ["changes", "files", "\u{2502}", "changed", "nodes"];
-    let rest = [
-        "HEAD", "\u{2192}", "tree", "\u{b7}", "file", "1", "of", "1", "row",
-    ];
 
     assert_eq!(
-        [strip_words(180), strip_words(160)],
         [
-            [&lead[..], &[path, "\u{b7}"], &rest].concat(),
-            [&lead[..], &rest].concat(),
+            texts(StatusView::Changes, false),
+            texts(StatusView::Changes, true),
+            texts(StatusView::Files, false),
+            texts(StatusView::Files, true),
         ],
-    );
-}
-
-/// The strip's caption follows the view on show. The changes view's counts
-/// the files and says what they compare, and the files view's places the
-/// selected file among the rows.
-#[test]
-fn the_caption_follows_the_view() {
-    let mut panel = GitStatusPanel::default();
-    panel.land(model(2));
-    let tail = |panel: &mut GitStatusPanel| {
-        let (buf, layout) = dead_paint(panel, Rect::new(0, 0, 160, 50));
-        let words = row_words(
-            &buf,
-            layout.strip.expect("the largest box holds the strip row"),
-        );
-        words[words.len() - 3..].to_vec()
-    };
-    let changes = tail(&mut panel);
-    panel.view = StatusView::Files;
-
-    assert_eq!(
-        [changes, tail(&mut panel)],
-        [["staged", "vs", "HEAD"], ["of", "2", "rows"]],
+        [
+            Vec::new(),
+            vec!["0.6\u{d7}".to_string()],
+            vec!["HEAD \u{2192} index".to_string()],
+            vec!["HEAD \u{2192} index \u{b7} 0.6\u{d7}".to_string()],
+        ],
     );
 }
 

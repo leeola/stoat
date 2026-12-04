@@ -48,7 +48,7 @@ use stoat_state::{
         OpBanner, RowKind, Section, SectionKind, StatusView,
     },
     minimap::git_status::GIT_STATUS_STRIP_ID,
-    picker::DEFAULT_LIST_SHARE,
+    picker::{DEFAULT_LIST_SHARE, PREVIEW_SCALE},
     theme::{scope, Theme, TypeRole},
 };
 use stoat_widgets::{
@@ -363,7 +363,7 @@ pub(crate) fn render_git_status(
     if let Some(row) = layout.strip {
         let mut parts = strip::tab_parts(panel.view, theme);
         parts.extend(strip::dial_parts(panel.dials, theme));
-        parts.extend(caption_parts(panel, model, theme));
+        parts.extend(caption_parts(panel, scaled, theme));
         strip::paint(&mut painter, row, &parts);
     }
     let row = |y: u16| Rect::new(list.x, y, list.width, 1);
@@ -1357,78 +1357,47 @@ fn files_label(files: usize) -> String {
     }
 }
 
-/// The strip's caption parts at its right end, for the view on show.
+/// The strip's caption at its right end, for the view on show, or no part
+/// with nothing to say.
 ///
-/// The changes view's caption is one part. The files view's path is a part
-/// of its own, so a path the strip has no room for leaves whole and the rest
-/// of the caption stays.
-fn caption_parts(panel: &GitStatusPanel, model: &GitStatusModel, theme: &Theme) -> Vec<Part> {
-    let dim = theme.get(scope::UI_TEXT_DIM);
-    let part = |text: String, drop| Part {
-        right: true,
-        ..Part::plain(vec![(text, dim)], drop)
+/// The changes view's caption is the stack's scale, and the files view's the
+/// two sides the selected row compares and then the scale. With `scaled` the
+/// stack draws at Preview Scale. Without it the scale has no place in the
+/// caption, so the changes view shows none and the files view its sides alone.
+/// The header counts the files and the list marks the selected path, so the
+/// caption repeats neither.
+fn caption_parts(panel: &GitStatusPanel, scaled: bool, theme: &Theme) -> Vec<Part> {
+    let scale = scaled.then(scale_label);
+    let text = match panel.view {
+        StatusView::Changes => scale,
+        StatusView::Files => file_caption(panel).map(|sides| match scale {
+            Some(scale) => format!("{sides} \u{b7} {scale}"),
+            None => sides,
+        }),
     };
-    match panel.view {
-        StatusView::Changes => vec![part(stack_caption(model), strip::DROP_CAPTION)],
-        StatusView::Files => file_caption(panel)
-            .map(|(path, rest)| {
-                vec![
-                    part(format!("{path} \u{b7} "), strip::DROP_PATH),
-                    part(rest, strip::DROP_CAPTION),
-                ]
-            })
-            .unwrap_or_default(),
-    }
+    let dim = theme.get(scope::UI_TEXT_DIM);
+    text.map(|text| Part {
+        right: true,
+        ..Part::plain(vec![(text, dim)], strip::DROP_CAPTION)
+    })
+    .into_iter()
+    .collect()
 }
 
-/// The files view's caption of the selected row: its path, and then the two
-/// sides it compares and its place among the rows, such as `index → tree ·
-/// file 2 of 3 rows`.
+/// The two sides the selected row's stack compares, such as `index → tree`.
 ///
 /// It reads the model alone, so it shows from the moment a row is selected,
 /// before the row's stack lands. `None` with no row selected.
-fn file_caption(panel: &GitStatusPanel) -> Option<(String, String)> {
+fn file_caption(panel: &GitStatusPanel) -> Option<String> {
     let (kind, row) = panel.selected_row()?;
-    let model = panel.model.as_ref()?;
-    let path = row.path.strip_prefix(&model.root).unwrap_or(&row.path);
     let (base, new) = git_status::row_sides(kind, row);
-    let total: usize = model
-        .sections
-        .iter()
-        .map(|section| section.rows.len())
-        .sum();
-    let noun = match total {
-        1 => "row",
-        _ => "rows",
-    };
-    let rest = format!(
-        "{} \u{2192} {} \u{b7} file {} of {total} {noun}",
-        base.label(),
-        new.label(),
-        panel.selected + 1,
-    );
-    Some((path.to_string_lossy().into_owned(), rest))
+    Some(format!("{} \u{2192} {}", base.label(), new.label()))
 }
 
-/// The caption of the strip row over the stack, such as `3 files · staged
-/// vs HEAD · untracked whole`.
-///
-/// It counts the distinct files the sections list, as the header's total
-/// does, and then says what the stack compares for each listed section, in
-/// list order.
-fn stack_caption(model: &GitStatusModel) -> String {
-    let mut caption = files_label(model.totals().files);
-    for section in &model.sections {
-        let clause = match section.kind {
-            SectionKind::Conflicted => "conflicted vs HEAD",
-            SectionKind::Staged => "staged vs HEAD",
-            SectionKind::Unstaged => "unstaged vs index",
-            SectionKind::Untracked => "untracked whole",
-        };
-        caption.push_str(" \u{b7} ");
-        caption.push_str(clause);
-    }
-    caption
+/// The stack's scale as the boards write it, Preview Scale to one decimal
+/// place and a multiplication sign.
+fn scale_label() -> String {
+    format!("{:.1}\u{d7}", f32::from(PREVIEW_SCALE) / 256.0)
 }
 
 /// The header's account of `divergence`, such as `↑7 ↓2` or `= origin/main`.
