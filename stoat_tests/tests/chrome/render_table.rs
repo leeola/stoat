@@ -1595,3 +1595,53 @@ fn a_mark_drops_where_the_name_fills_its_column() {
         Some(format!("      {}\u{2026}", "n".repeat(39))),
     );
 }
+
+/// The Column Menu opens under its column's header, product's from column 47.
+/// It shows the column's name, Type Tag, and distinct count, lists its
+/// entries with a rule after `in` and after the last, and ends with what the
+/// selected entry adds. The selected entry takes the list's selection and the
+/// rest the raised surface. The grid's cursor row keeps its fill outside the
+/// box, which spans columns 47 to 103, up to the cursor column's slot from 46.
+#[test]
+fn the_menu_names_its_column_and_what_it_adds() {
+    let mut h = shown_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.type_keys("l l l m");
+    h.snapshot();
+    let text = h.rendered_text();
+    let lines: Vec<&str> = text.lines().collect();
+    let buf = h.rendered_buffer();
+    let theme = &h.stoat.theme;
+    let surfaces = (
+        buf[(47, 4)].symbol(),
+        [Some(buf[(49, 6)].bg), Some(buf[(49, 7)].bg)],
+        runs_of(&h, ROW_CURSOR),
+    );
+
+    let rows = [
+        "product \u{b7} string \u{b7} 4 distinct",
+        "=  \"stoat tee\"",
+        "\u{2260}  \"stoat tee\"",
+        "contains \u{2026}",
+        "in ( pick values \u{2026} )",
+        "sort \u{25b2}",
+        "sort \u{25bc}",
+        "group by product",
+        "hide column",
+        "adds filter product == \"stoat tee\"",
+    ]
+    .map(|needle| lines.iter().position(|line| line.contains(needle)));
+    assert_eq!(
+        (rows, surfaces),
+        (
+            [5, 6, 7, 8, 9, 11, 12, 13, 14, 16].map(Some),
+            (
+                "\u{250c}",
+                [
+                    theme.list_selected(scope::UI_SELECTION).bg,
+                    theme.get(scope::UI_SURFACE_RAISED).bg,
+                ],
+                vec![(4, 1..46), (4, 104..119)],
+            ),
+        ),
+    );
+}

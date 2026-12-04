@@ -17,7 +17,10 @@ use std::{ops::Range, sync::Arc};
 
 /// A replacement of `range` of a query's text by `text`, which an editor
 /// applies as one undo step.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The default edit replaces nothing with nothing, the edit that changes
+/// nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextEdit {
     pub range: Range<usize>,
     pub text: String,
@@ -100,23 +103,40 @@ pub fn filter_step(column: &str, negate: bool, value: Option<&Value>) -> String 
 /// key gains a `-`. A descending key leaves with its comma, or takes its step
 /// with it when it is the step's only key.
 pub fn toggle_sort(text: &str, query: &Query, column: &str) -> TextEdit {
-    for step in &query.steps {
-        let StepKind::Sort(tuple) = &step.kind else {
-            continue;
-        };
-        for (at, item) in tuple.items.iter().enumerate() {
-            match sort_key(item) {
-                Some((key, false)) if key == column => {
-                    return insert(item.value.span.start as usize, "-".to_string());
-                },
-                Some((key, true)) if key == column => {
-                    return remove_listed(text, step, &item_spans(tuple), at);
-                },
-                _ => {},
-            }
-        }
+    let Some((step, tuple, at)) = find_key(query, column) else {
+        return add_key(text, query, column);
+    };
+    let item = &tuple.items[at];
+    match minus(item) {
+        None => insert(item.value.span.start as usize, "-".to_string()),
+        Some(_) => remove_listed(text, step, &item_spans(tuple), at),
     }
-    add_key(text, query, column)
+}
+
+/// The edit that sorts by `column` ascending, or descending when `descending`
+/// is set.
+///
+/// A key on `column` in the other direction gains or loses its `-` where it
+/// stands, so the steps after it read the rows in the order they read them
+/// before. A key already in that direction takes the default edit, which
+/// changes nothing. A new key joins the last step as [`toggle_sort`] adds one.
+pub fn sort_by(text: &str, query: &Query, column: &str, descending: bool) -> TextEdit {
+    let Some((_, tuple, at)) = find_key(query, column) else {
+        let key = match descending {
+            true => format!("-{column}"),
+            false => column.to_string(),
+        };
+        return add_key(text, query, &key);
+    };
+    let item = &tuple.items[at];
+    match (minus(item), descending) {
+        (None, true) => insert(item.value.span.start as usize, "-".to_string()),
+        (Some(range), false) => TextEdit {
+            range,
+            text: String::new(),
+        },
+        _ => TextEdit::default(),
+    }
 }
 
 /// The edit that removes the clause `chip` stands for from `text`, the text
@@ -127,12 +147,8 @@ pub fn toggle_sort(text: &str, query: &Query, column: &str) -> TextEdit {
 /// chip, and a condition or a key that is its step's only one, takes its whole
 /// step. A chip that stands for no clause of `query` removes nothing.
 pub fn remove_chip(text: &str, query: &Query, chip: &Chip) -> TextEdit {
-    let nothing = TextEdit {
-        range: 0..0,
-        text: String::new(),
-    };
     let Some(step) = query.steps.get(chip.step) else {
-        return nothing;
+        return TextEdit::default();
     };
     let spans: Vec<Span> = match (&step.kind, chip.kind) {
         (StepKind::Filter(expr), ChipKind::Filter) => chip::conjuncts(expr)
@@ -144,7 +160,7 @@ pub fn remove_chip(text: &str, query: &Query, chip: &Chip) -> TextEdit {
     };
     match spans.iter().position(|span| *span == chip.span) {
         Some(at) => remove_listed(text, step, &spans, at),
-        None => nothing,
+        None => TextEdit::default(),
     }
 }
 
@@ -163,18 +179,45 @@ fn writes(kind: &StepKind) -> bool {
     )
 }
 
-/// The column a sort key orders by and whether it orders descending, for a
-/// key that is a bare path or a `-` before one.
-fn sort_key(item: &Item) -> Option<(String, bool)> {
-    match &item.value.kind {
-        ExprKind::Path(path) => Some((path.to_string(), false)),
+/// The first key of `query`'s sort steps that orders by `column`, with its
+/// step, its tuple, and its index in the tuple.
+fn find_key<'q>(query: &'q Query, column: &str) -> Option<(&'q Step, &'q Tuple, usize)> {
+    query.steps.iter().find_map(|step| {
+        let StepKind::Sort(tuple) = &step.kind else {
+            return None;
+        };
+        let at = tuple
+            .items
+            .iter()
+            .position(|item| sort_column(item).is_some_and(|key| key == column))?;
+        Some((step, tuple, at))
+    })
+}
+
+/// The column a sort key orders by, for a key that is a bare path or a `-`
+/// before one.
+fn sort_column(item: &Item) -> Option<String> {
+    let value = match &item.value.kind {
         ExprKind::Unary {
             op: UnaryOp::Neg,
             expr,
-        } => match &expr.kind {
-            ExprKind::Path(path) => Some((path.to_string(), true)),
-            _ => None,
-        },
+        } => expr.as_ref(),
+        _ => &item.value,
+    };
+    match &value.kind {
+        ExprKind::Path(path) => Some(path.to_string()),
+        _ => None,
+    }
+}
+
+/// The text of a descending sort key's `-` up to the path after it, which
+/// leaves the key ascending once removed, or [`None`] for an ascending key.
+fn minus(item: &Item) -> Option<Range<usize>> {
+    match &item.value.kind {
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => Some(item.value.span.start as usize..expr.span.start as usize),
         _ => None,
     }
 }
@@ -299,7 +342,7 @@ fn tagged(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_step, filter_step, literal, remove_chip, toggle_sort, TextEdit};
+    use super::{add_step, filter_step, literal, remove_chip, sort_by, toggle_sort, TextEdit};
     use crate::{
         chip::chips,
         doc::json,
@@ -439,6 +482,39 @@ mod tests {
         assert_eq!(
             [ascending, descending, off],
             ["filter a\nsort {b}", "filter a\nsort {-b}", "filter a"],
+        );
+    }
+
+    /// A key turns to the asked direction where it stands, ahead of the steps
+    /// after it. A missing key joins the query, and a key already in that
+    /// direction takes the edit that changes nothing.
+    #[test]
+    fn sort_by_turns_a_key_where_it_stands() {
+        let sorted = |text: &str, descending| {
+            sort_by(text, &parser::parse(text).node, "revenue", descending)
+        };
+        let applied = |text: &str, descending| apply(text, &sorted(text, descending));
+
+        assert_eq!(
+            (
+                [
+                    applied("sort {-revenue}\ntake 10", false),
+                    applied("sort {a, revenue}\ntake 10", true),
+                    applied("filter a", true),
+                    applied("sort {a}", false),
+                ],
+                sorted("sort {-revenue}", true),
+            ),
+            (
+                [
+                    "sort {revenue}\ntake 10",
+                    "sort {a, -revenue}\ntake 10",
+                    "filter a\nsort {-revenue}",
+                    "sort {a, revenue}",
+                ]
+                .map(String::from),
+                TextEdit::default(),
+            ),
         );
     }
 

@@ -277,3 +277,62 @@ define_action!(
      back, and run the query again.",
     ActionPriority::Rare
 );
+
+define_action!(
+    TableColumnMenuDef,
+    TableColumnMenu,
+    "TableColumnMenu",
+    ActionKind::TableColumnMenu,
+    "open the cursor column's menu",
+    "Open the Column Menu under the focused table view's cursor column. It \
+     lists the clauses it can write into the query for the column, a filter \
+     on the value under the cursor, a sort, and a group, beside hiding the \
+     column, and shows the Kit each one adds.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableMenuNextDef,
+    TableMenuNext,
+    "TableMenuNext",
+    ActionKind::TableMenuNext,
+    "select the column menu's next entry",
+    "Select the next entry of the focused table view's Column Menu, from the \
+     last back to the first.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableMenuPrevDef,
+    TableMenuPrev,
+    "TableMenuPrev",
+    ActionKind::TableMenuPrev,
+    "select the column menu's previous entry",
+    "Select the previous entry of the focused table view's Column Menu, from \
+     the first back to the last.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableMenuCloseDef,
+    TableMenuClose,
+    "TableMenuClose",
+    ActionKind::TableMenuClose,
+    "close the column menu",
+    "Close the focused table view's Column Menu without changing the query \
+     and give the grid the keys.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableMenuAcceptDef,
+    TableMenuAccept,
+    "TableMenuAccept",
+    ActionKind::TableMenuAccept,
+    "apply the column menu's entry",
+    "Carry out the selected entry of the focused table view's Column Menu \
+     and close it. A clause entry writes its step into the query, and a \
+     contains or an in entry then leaves the query to type its text or its \
+     values into.",
+    ActionPriority::Rare
+);

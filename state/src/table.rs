@@ -45,7 +45,7 @@ use stoat_kit::{
         csv::{self, CsvOptions},
         json, Doc, DocError,
     },
-    plan,
+    edit, plan,
     run::{self, Event, Summary},
     shape::{self, Column, TreeRow},
     source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
@@ -86,6 +86,10 @@ pub const TABLE_RUN_DEBOUNCE: Duration = Duration::from_millis(150);
 /// A record's tree rows are many, so a tree of every record of a large result
 /// would cost far more than the grid's one row per record.
 pub const TREE_RECORD_LIMIT: usize = 10_000;
+
+/// The result rows, from the first, whose values the Column Menu counts, so
+/// opening it on a large result reads a bounded part of it.
+const MENU_DISTINCT_ROWS: usize = 10_000;
 
 /// The name a table's query diagnostics go under in its own
 /// [`TableState::diagnostics`], a key for that set and never a file.
@@ -210,13 +214,57 @@ pub struct TableStatus {
     pub frame: FrameKind,
 }
 
-/// Which part of a table view takes the keys, its grid or its query.
+/// Which part of a table view takes the keys, its grid, its query, or its
+/// Column Menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableFocus {
     Grid,
     /// The Query Editor above the grid, a real editor whose keys and mode are
     /// its own.
     Query,
+    /// The Column Menu open under a column's header, while the grid keeps its
+    /// mode.
+    Menu,
+}
+
+/// One entry of the Column Menu, a clause it writes into the query for its
+/// column or a change to which columns the grid shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    /// Keep the rows whose column holds the value under the cursor.
+    Equal,
+    /// Drop the rows whose column holds the value under the cursor.
+    NotEqual,
+    /// Keep the rows whose column contains a text, which the query then takes
+    /// typed.
+    Contains,
+    /// Keep the rows whose column holds one of a list of values, which the
+    /// query then takes typed.
+    In,
+    /// Sort the rows by the column, least first.
+    SortUp,
+    /// Sort the rows by the column, greatest first.
+    SortDown,
+    /// Group the rows by the column's values, with a count of each group.
+    GroupBy,
+    /// Leave the column out of the grid. The query never sees a hidden
+    /// column, so its runs and its chips stay the same.
+    Hide,
+    /// Bring back every column [`Self::Hide`] left out.
+    ShowHidden,
+}
+
+/// The Column Menu, open under a column's header while it takes the keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnMenu {
+    /// The menu's column, an index into the result's columns.
+    pub column: usize,
+    /// The index into [`Self::entries`] of the entry Enter carries out.
+    pub selected: usize,
+    pub entries: Vec<MenuEntry>,
+    /// How many distinct values the column holds over the first
+    /// `MENU_DISTINCT_ROWS` result rows. A cell the row lacks holds no value.
+    pub distinct: usize,
 }
 
 /// How a table view lays its rows out.
@@ -303,6 +351,13 @@ pub struct TableState {
     pub tree_cursor: usize,
     /// The first tree row the tree layout shows.
     pub tree_scroll: usize,
+    /// The Column Menu while it is open.
+    pub menu: Option<ColumnMenu>,
+    /// The names of the columns the grid leaves out, which outlive a run.
+    ///
+    /// A name stays while a run's columns carry it, so a query that drops the
+    /// column also forgets that it was hidden.
+    pub hidden: Vec<String>,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
     /// The source and query versions that [`Self::debounce`] waits to run.
@@ -356,6 +411,8 @@ impl TableState {
             tree_expanded: HashSet::new(),
             tree_cursor: 0,
             tree_scroll: 0,
+            menu: None,
+            hidden: Vec::new(),
             ran: None,
             wanted: None,
             debounce: Pending::default(),
@@ -508,6 +565,144 @@ impl TableState {
     /// editor keys and its mode are the query editor's.
     pub fn focused_query(&self) -> Option<EditorId> {
         (self.focus == TableFocus::Query).then_some(self.query_editor)
+    }
+
+    /// Opens the Column Menu on the cursor's column and gives it the keys, or
+    /// opens nothing with no column under the cursor.
+    ///
+    /// [`MenuEntry::ShowHidden`] is listed only while a column is hidden.
+    pub fn open_menu(&mut self) {
+        let column = self.cursor.1;
+        let Some(cells) = self.result.columns.get(column) else {
+            return;
+        };
+        let distinct: HashSet<Value> = self
+            .result
+            .rows
+            .iter()
+            .take(MENU_DISTINCT_ROWS)
+            .filter_map(|row| shape::cell(row, cells))
+            .collect();
+
+        let mut entries = vec![
+            MenuEntry::Equal,
+            MenuEntry::NotEqual,
+            MenuEntry::Contains,
+            MenuEntry::In,
+            MenuEntry::SortUp,
+            MenuEntry::SortDown,
+            MenuEntry::GroupBy,
+            MenuEntry::Hide,
+        ];
+        if !self.hidden.is_empty() {
+            entries.push(MenuEntry::ShowHidden);
+        }
+        self.menu = Some(ColumnMenu {
+            column,
+            selected: 0,
+            entries,
+            distinct: distinct.len(),
+        });
+        self.focus = TableFocus::Menu;
+    }
+
+    /// Closes the Column Menu and gives the grid the keys.
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+        self.focus = TableFocus::Grid;
+    }
+
+    /// Selects the Column Menu's next entry, or its previous one when
+    /// `forward` is unset, wrapping past either end.
+    pub fn step_menu(&mut self, forward: bool) {
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        let count = menu.entries.len();
+        menu.selected = match forward {
+            true => (menu.selected + 1) % count,
+            false => (menu.selected + count - 1) % count,
+        };
+    }
+
+    /// The text of `entry`'s row in the Column Menu.
+    ///
+    /// The two filters show the literal of the value under the cursor, or
+    /// `missing` for a cell the row lacks.
+    pub fn menu_label(&self, entry: MenuEntry) -> String {
+        let subject = self.menu_subject();
+        let value = || match subject.as_ref().and_then(|(_, value)| value.as_ref()) {
+            Some(value) => edit::literal(value),
+            None => "missing".to_string(),
+        };
+        match entry {
+            MenuEntry::Equal => format!("=  {}", value()),
+            MenuEntry::NotEqual => format!("\u{2260}  {}", value()),
+            MenuEntry::Contains => "contains \u{2026}".to_string(),
+            MenuEntry::In => "in ( pick values \u{2026} )".to_string(),
+            MenuEntry::SortUp => "sort \u{25b2}".to_string(),
+            MenuEntry::SortDown => "sort \u{25bc}".to_string(),
+            MenuEntry::GroupBy => {
+                let name = subject.as_ref().map_or("", |(column, _)| &column.name);
+                format!("group by {name}")
+            },
+            MenuEntry::Hide => "hide column".to_string(),
+            MenuEntry::ShowHidden => match self.hidden.len() {
+                1 => "show 1 hidden column".to_string(),
+                count => format!("show {count} hidden columns"),
+            },
+        }
+    }
+
+    /// The step `entry` adds to the query, or [`None`] for an entry that
+    /// writes no step, or with no menu open.
+    ///
+    /// A `contains` and an `in` step leave their text and their list empty for
+    /// the user to type.
+    pub fn menu_step(&self, entry: MenuEntry) -> Option<String> {
+        let (column, value) = self.menu_subject()?;
+        let name = &column.name;
+        let step = match entry {
+            MenuEntry::Equal => edit::filter_step(name, false, value.as_ref()),
+            MenuEntry::NotEqual => edit::filter_step(name, true, value.as_ref()),
+            MenuEntry::Contains => format!("filter text.contains \"\" {name}"),
+            MenuEntry::In => format!("filter {name} in []"),
+            MenuEntry::SortUp => format!("sort {{{name}}}"),
+            MenuEntry::SortDown => format!("sort {{-{name}}}"),
+            MenuEntry::GroupBy => format!("group {{{name}}} (aggregate {{count = count this}})"),
+            MenuEntry::Hide | MenuEntry::ShowHidden => return None,
+        };
+        Some(step)
+    }
+
+    /// Leaves the column `name` out of the grid at once, keeping the cursor on
+    /// a column.
+    pub fn hide_column(&mut self, name: String) {
+        self.result.columns.retain(|column| column.name != name);
+        self.hidden.push(name);
+        self.fit_widths();
+        self.clamp_cursor();
+    }
+
+    /// Brings back every hidden column, which the next pump's run lists again.
+    ///
+    /// The run lists them because a result with no rows has its columns only
+    /// from its run's header.
+    pub fn show_hidden(&mut self) {
+        self.hidden.clear();
+        self.run_again();
+    }
+
+    /// The Column Menu's column and the value of its cell on the cursor's row,
+    /// [`None`] for a cell the row lacks.
+    fn menu_subject(&self) -> Option<(&Column, Option<Value>)> {
+        let column = self.result.columns.get(self.menu.as_ref()?.column)?;
+        let value = self
+            .result
+            .rows
+            .get(self.cursor.0)
+            .and_then(|row| shape::cell(row, column));
+        Some((column, value))
     }
 
     /// Keep the cursor inside the result, and the view on the cursor with no
@@ -764,8 +959,15 @@ impl TableState {
         }
     }
 
-    /// Make `columns` the result's columns, measured by [`Self::fit_widths`].
-    fn set_columns(&mut self, columns: Vec<Column>) {
+    /// Make `columns` the result's columns less the hidden ones, measured by
+    /// [`Self::fit_widths`].
+    ///
+    /// A hidden name that no column of `columns` carries leaves
+    /// [`Self::hidden`].
+    fn set_columns(&mut self, mut columns: Vec<Column>) {
+        self.hidden
+            .retain(|name| columns.iter().any(|column| column.name == *name));
+        columns.retain(|column| !self.hidden.contains(&column.name));
         self.result.columns = columns;
         self.fit_widths();
     }

@@ -593,4 +593,9 @@ action_kinds! {
     TableRemoveChip,
     TableUndoQuery,
     TableRedoQuery,
+    TableColumnMenu,
+    TableMenuNext,
+    TableMenuPrev,
+    TableMenuClose,
+    TableMenuAccept,
 }

@@ -155,9 +155,10 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableCollapse, TableDown, TableEditQuery, TableExpand, TableFilterOut,
+            TableCollapse, TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
             TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
-            TableLastColumn, TableLastRow, TableLeft, TablePageDown, TablePageUp, TableRedoQuery,
+            TableLastColumn, TableLastRow, TableLeft, TableMenuAccept, TableMenuClose,
+            TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp, TableRedoQuery,
             TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout, TableUndoQuery,
             TableUp, TableView,
         },
@@ -1119,6 +1120,11 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableRemoveChip::DEF, |_| Ok(Box::new(TableRemoveChip)));
     add(TableUndoQuery::DEF, |_| Ok(Box::new(TableUndoQuery)));
     add(TableRedoQuery::DEF, |_| Ok(Box::new(TableRedoQuery)));
+    add(TableColumnMenu::DEF, |_| Ok(Box::new(TableColumnMenu)));
+    add(TableMenuNext::DEF, |_| Ok(Box::new(TableMenuNext)));
+    add(TableMenuPrev::DEF, |_| Ok(Box::new(TableMenuPrev)));
+    add(TableMenuClose::DEF, |_| Ok(Box::new(TableMenuClose)));
+    add(TableMenuAccept::DEF, |_| Ok(Box::new(TableMenuAccept)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1867,6 +1873,11 @@ mod tests {
         "TableRemoveChip",
         "TableUndoQuery",
         "TableRedoQuery",
+        "TableColumnMenu",
+        "TableMenuNext",
+        "TableMenuPrev",
+        "TableMenuClose",
+        "TableMenuAccept",
     ];
 
     #[test]
@@ -2622,7 +2633,8 @@ mod tests {
         // + 1 TableRun.
         // + 3 table tree layout.
         // + 6 table query writes.
-        assert_eq!(all().count(), 574);
+        // + 5 table column menu.
+        assert_eq!(all().count(), 579);
     }
 
     #[test]

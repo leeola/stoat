@@ -781,7 +781,7 @@ on init {
 #   blame_card     the Blame Card shows, which Escape closes
 #   tabular        the focused file has a table view (csv, tsv, json, ndjson)
 #   table_focus    the part of the focused table view that takes the keys,
-#                  grid or query, absent with no table focused
+#                  grid, query, or menu, absent with no table focused
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
 #   pair           exactly two split panes show two different files
@@ -1723,6 +1723,7 @@ on key {
         x -> TableRemoveChip() "remove chip";
         u -> TableUndoQuery() "undo";
         U -> TableRedoQuery() "redo";
+        m -> TableColumnMenu() "column menu";
     }
     view == table && table_focus == grid && table_layout == tree && mode == normal {
         l -> TableExpand() "open";
@@ -1730,6 +1731,15 @@ on key {
         Enter -> TableExpand() "open";
         h -> TableCollapse() "close";
         Left -> TableCollapse() "close";
+    }
+    view == table && table_focus == menu && mode == normal {
+        j -> TableMenuNext();
+        Down -> TableMenuNext();
+        k -> TableMenuPrev();
+        Up -> TableMenuPrev();
+        Enter -> TableMenuAccept() "apply";
+        Escape -> TableMenuClose() "close";
+        q -> TableMenuClose() "close";
     }
     view == table && table_focus == query && mode == normal {
         Escape -> TableFocusGrid() "grid";

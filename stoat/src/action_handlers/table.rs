@@ -12,9 +12,13 @@ use crate::{
         value::Value,
     },
     pane::{FocusTarget, View},
-    table::{self, TableFocus, TableLayout, TableState},
+    table::{self, MenuEntry, TableFocus, TableLayout, TableState},
     TextBuffer,
 };
+
+/// The status a key that works on a grid cell sets under the tree layout,
+/// whose cursor stands on a tree row rather than a cell.
+const TREE_HINT: &str = "switch to the table layout with t";
 
 /// Open a table view over the focused data file's editor, or close a focused
 /// table view back to the view it covers.
@@ -87,21 +91,7 @@ pub(super) fn page(stoat: &mut Stoat, pages: isize) -> UpdateEffect {
 /// Give the focused table's query the keys in insert mode, with its cursor at
 /// the end of its text.
 pub(super) fn edit_query(stoat: &mut Stoat) -> UpdateEffect {
-    let ws = stoat.active_workspace_mut();
-    let Some(table) = ws.focused_table_mut() else {
-        return UpdateEffect::None;
-    };
-    table.focus = TableFocus::Query;
-    let editor_id = table.query_editor;
-    if let Some(editor) = ws.editors.get_mut(editor_id) {
-        let snapshot = editor.display_map.snapshot();
-        let buffer = snapshot.buffer_snapshot();
-        editor
-            .selections
-            .set_block_cursor(buffer.rope().len(), buffer);
-    }
-    stoat.transition_mode("insert".to_string());
-    UpdateEffect::Redraw
+    type_into_query(stoat, usize::MAX)
 }
 
 /// Give the focused table's query the keys in normal mode.
@@ -202,6 +192,85 @@ pub(super) fn redo_query(stoat: &mut Stoat) -> UpdateEffect {
     step_query_history(stoat, |query| query.redo().is_some())
 }
 
+/// Open the Column Menu on the focused table's cursor column, under the table
+/// layout only.
+pub(super) fn open_menu(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(table) = stoat.active_workspace_mut().focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    if table.layout == TableLayout::Tree {
+        stoat.set_status(TREE_HINT);
+        return UpdateEffect::Redraw;
+    }
+    table.open_menu();
+    UpdateEffect::Redraw
+}
+
+/// Select the focused table's next Column Menu entry, or its previous one
+/// when `forward` is unset.
+pub(super) fn step_menu(stoat: &mut Stoat, forward: bool) -> UpdateEffect {
+    on_focused_table(stoat, |table| table.step_menu(forward))
+}
+
+/// Close the focused table's Column Menu and give the grid the keys.
+pub(super) fn close_menu(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, TableState::close_menu)
+}
+
+/// Carry out the focused table's selected Column Menu entry and close the
+/// menu.
+///
+/// A clause entry writes its step as one edit of the query. The two sorts turn
+/// the column's key to their direction where it stands, or add it. A
+/// `contains` and an `in` then give the query the keys in insert mode inside
+/// the text or the list they leave empty.
+pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(table) = stoat.active_workspace_mut().focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    let Some(menu) = table.menu.as_ref() else {
+        return UpdateEffect::None;
+    };
+    let entry = menu.entries[menu.selected];
+    let column = table
+        .result
+        .columns
+        .get(menu.column)
+        .map(|column| column.name.clone());
+    let step = table.menu_step(entry);
+    table.close_menu();
+    let Some(column) = column else {
+        return UpdateEffect::Redraw;
+    };
+
+    match (entry, step) {
+        (MenuEntry::Hide, _) => {
+            table.hide_column(column);
+            UpdateEffect::Redraw
+        },
+        (MenuEntry::ShowHidden, _) => {
+            table.show_hidden();
+            UpdateEffect::Redraw
+        },
+        (MenuEntry::SortUp | MenuEntry::SortDown, _) => {
+            let descending = entry == MenuEntry::SortDown;
+            write_query(stoat, |text, query| {
+                Ok(edit::sort_by(text, query, &column, descending))
+            })
+        },
+        (MenuEntry::Contains, Some(step)) => {
+            let hole = step.find("\"\"").map_or(step.len(), |quotes| quotes + 1);
+            add_step_and_type(stoat, &step, hole)
+        },
+        (MenuEntry::In, Some(step)) => {
+            let hole = step.rfind("[]").map_or(step.len(), |brackets| brackets + 1);
+            add_step_and_type(stoat, &step, hole)
+        },
+        (_, Some(step)) => write_query(stoat, |text, query| Ok(edit::add_step(text, query, &step))),
+        (_, None) => UpdateEffect::Redraw,
+    }
+}
+
 /// Run `act` on the focused table and redraw, or do nothing with no table
 /// focused.
 fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {
@@ -228,7 +297,7 @@ fn write_at_cursor(
         return UpdateEffect::None;
     };
     if table.layout == TableLayout::Tree {
-        stoat.set_status("switch to the table layout with t");
+        stoat.set_status(TREE_HINT);
         return UpdateEffect::Redraw;
     }
 
@@ -248,8 +317,9 @@ fn write_at_cursor(
 /// edit of its query buffer, which the next pump reads and runs.
 ///
 /// An `Err` from `edit` is a status that says why it wrote nothing. No undo
-/// group is open on the query while the grid takes the keys, so the edit is
-/// one undo step of its own.
+/// group is open on the query while the grid or the Column Menu takes the
+/// keys, so the edit is one undo step of its own. An edit that changes
+/// nothing writes nothing, so it leaves no undo step and starts no run.
 fn write_query(
     stoat: &mut Stoat,
     edit: impl FnOnce(&str, &Query) -> Result<TextEdit, &'static str>,
@@ -265,11 +335,53 @@ fn write_query(
     let written = {
         let mut query = query.write().expect("buffer poisoned");
         let text = query.rope().to_string();
-        edit(&text, &parser::parse(&text).node).map(|change| query.edit(change.range, &change.text))
+        edit(&text, &parser::parse(&text).node).map(|change| {
+            if !change.range.is_empty() || !change.text.is_empty() {
+                query.edit(change.range, &change.text);
+            }
+        })
     };
     if let Err(status) = written {
         stoat.set_status(status);
     }
+    UpdateEffect::Redraw
+}
+
+/// Add `step` to the focused table's query, then give the query the keys in
+/// insert mode with its cursor at offset `hole` of the step.
+fn add_step_and_type(stoat: &mut Stoat, step: &str, hole: usize) -> UpdateEffect {
+    let mut at = None;
+    write_query(stoat, |text, query| {
+        let change = edit::add_step(text, query, step);
+        at = change
+            .text
+            .find(step)
+            .map(|start| change.range.start + start + hole);
+        Ok(change)
+    });
+    match at {
+        Some(at) => type_into_query(stoat, at),
+        None => UpdateEffect::Redraw,
+    }
+}
+
+/// Give the focused table's query the keys in insert mode, with its cursor at
+/// offset `at` of its text, or at its end for an offset past it.
+fn type_into_query(stoat: &mut Stoat, at: usize) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let Some(table) = ws.focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    table.focus = TableFocus::Query;
+    let editor_id = table.query_editor;
+    if let Some(editor) = ws.editors.get_mut(editor_id) {
+        let snapshot = editor.display_map.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        editor
+            .selections
+            .set_block_cursor(at.min(buffer.rope().len()), buffer);
+    }
+    stoat.transition_mode("insert".to_string());
     UpdateEffect::Redraw
 }
 

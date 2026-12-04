@@ -87,8 +87,8 @@ pub struct Flags {
     /// The call-graph trail's phase, `armed` or `path`, or `None` with no
     /// trail. See [`Workspace::trail`].
     pub(crate) trail: Option<&'static str>,
-    /// Which part of the focused table view takes the keys, `grid` or `query`,
-    /// or `None` with no table focused. See [`TableState::focus`].
+    /// Which part of the focused table view takes the keys, `grid`, `query`,
+    /// or `menu`, or `None` with no table focused. See [`TableState::focus`].
     pub(crate) table_focus: Option<&'static str>,
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
     /// table focused. See [`TableState::layout`].
@@ -161,6 +161,7 @@ impl Flags {
             table_focus: ws.focused_table().map(|table| match table.focus {
                 TableFocus::Grid => "grid",
                 TableFocus::Query => "query",
+                TableFocus::Menu => "menu",
             }),
             table_layout: ws.focused_table().map(|table| match table.layout {
                 TableLayout::Grid => "grid",
@@ -237,8 +238,9 @@ pub struct StoatKeymapState<'a> {
     /// The call-graph trail's phase, `armed` or `path`. Absent with no trail,
     /// so a bare `trail` reads false.
     trail: Option<StateValue>,
-    /// Which part of the focused table view takes the keys, `grid` or `query`.
-    /// Absent with no table focused, so a bare `table_focus` reads false.
+    /// Which part of the focused table view takes the keys, `grid`, `query`,
+    /// or `menu`. Absent with no table focused, so a bare `table_focus` reads
+    /// false.
     table_focus: Option<StateValue>,
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
     /// focused, so a bare `table_layout` reads false.

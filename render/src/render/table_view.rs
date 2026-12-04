@@ -2,8 +2,9 @@
 //! of row numbers, and each record's cells colored by what they hold.
 
 use crate::render::{
+    self,
     chrome::{self, LabeledRing},
-    editor, paint, text,
+    cursor_popup, editor, paint, popout, text,
     undercurl::UndercurlBatch,
     FrameCtx, TypeScale,
 };
@@ -25,7 +26,9 @@ use stoat_state::{
         value::{Kind, Value},
     },
     pane::Pane,
-    table::{self, FrameKind, TableFocus, TableLayout, TableRegions, TableResult, TableState},
+    table::{
+        self, FrameKind, MenuEntry, TableFocus, TableLayout, TableRegions, TableResult, TableState,
+    },
     theme::{scope, Theme, TypeRole},
     theme_colors::ResolvedChrome,
 };
@@ -75,6 +78,10 @@ const TREE_CLOSED: &str = "\u{25b8} ";
 
 /// The mark before a tree row's schema note, an up triangle.
 const TREE_NOTE_MARK: char = '\u{25b2}';
+
+/// The narrowest the Column Menu's rows run, in cells, the width of the
+/// TableDuck board's 230 px popout.
+const MENU_WIDTH: u16 = 26;
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -248,7 +255,9 @@ pub(crate) fn render_table(
     let result = &state.result;
     paint_query(state, focused, regions.query, ctx, frame, buf, scene);
     paint_chips(state, regions.chips, frame.theme, buf, scene);
-    let grid_focused = focused && state.focus == TableFocus::Grid;
+    // The Column Menu takes the keys over the grid, which keeps its cursor
+    // under the menu.
+    let grid_focused = focused && matches!(state.focus, TableFocus::Grid | TableFocus::Menu);
     if state.layout == TableLayout::Tree {
         paint_tree(state, grid_focused, regions, frame.theme, buf, scene);
         return;
@@ -297,6 +306,113 @@ pub(crate) fn render_table(
 
     if grid_focused {
         paint_cursor(state, &columns, regions, frame.theme, buf);
+        paint_menu(state, &columns, regions, pane.area, frame.theme, buf, scene);
+    }
+}
+
+/// Paint `state`'s Column Menu under its column's header cell, over the grid
+/// in `area`.
+///
+/// The box takes the raised surface, as the TableDuck board's popout does. It
+/// is as wide as the widest of its lines over every entry, so it holds still
+/// as the selection moves. Its last row says what the selected entry adds to
+/// the query, and stays blank for an entry that adds no step.
+fn paint_menu(
+    state: &TableState,
+    columns: &[Placed],
+    regions: TableRegions,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some(menu) = state.menu.as_ref() else {
+        return;
+    };
+    let Some(column) = state.result.columns.get(menu.column) else {
+        return;
+    };
+    let heading = match table::type_tag(state, column) {
+        Some(tag) => format!(
+            "{} \u{b7} {tag} \u{b7} {} distinct",
+            column.name, menu.distinct
+        ),
+        None => format!("{} \u{b7} {} distinct", column.name, menu.distinct),
+    };
+    let labels: Vec<String> = menu
+        .entries
+        .iter()
+        .map(|&entry| state.menu_label(entry))
+        .collect();
+    let adds: Vec<Option<String>> = menu
+        .entries
+        .iter()
+        .map(|&entry| state.menu_step(entry).map(|step| format!("adds {step}")))
+        .collect();
+
+    let widest = labels
+        .iter()
+        .chain(adds.iter().flatten())
+        .chain([&heading])
+        .map(|line| cell_count(line))
+        .max()
+        .unwrap_or(0);
+    let size = (
+        widest.saturating_add(2).max(MENU_WIDTH),
+        u16::try_from(menu.entries.len() + 4).unwrap_or(u16::MAX),
+    );
+    let anchor = columns
+        .iter()
+        .find(|placed| placed.index == menu.column)
+        .map_or(regions.header.x, |placed| placed.at);
+    let rect = cursor_popup::popup_rect(area, (anchor, regions.header.y), size, false);
+
+    let bg = theme
+        .try_get(scope::UI_SURFACE_RAISED)
+        .and_then(|style| style.bg)
+        .unwrap_or_else(|| popout::popout_card_bg(theme));
+    let surface = theme.get(scope::UI_TEXT).bg(bg);
+    render::clear_modal(rect, buf, theme, surface);
+    chrome::popout_frame(buf, rect, bg, bg, theme, scene);
+
+    let inner = Rect::new(
+        rect.x + 1,
+        rect.y + 1,
+        rect.width.saturating_sub(2),
+        rect.height.saturating_sub(2),
+    );
+    let (x, end) = (inner.x + 1, inner.right().saturating_sub(1));
+    let room = usize::from(end.saturating_sub(x));
+    let muted = surface.patch(theme.get(scope::UI_TEXT_MUTED));
+    let disabled = surface.patch(theme.get(scope::UI_TEXT_DISABLED));
+    let divider = theme.get(scope::UI_DIVIDER);
+
+    let mut rows = inner.top()..inner.bottom();
+    if let Some(y) = rows.next() {
+        text::write_str_clipped(buf, x, y, &fitted(&heading, room), muted, end);
+    }
+    for (index, (&entry, label)) in menu.entries.iter().zip(&labels).enumerate() {
+        let Some(y) = rows.next() else {
+            return;
+        };
+        let style = match index == menu.selected {
+            true => {
+                let row = Rect::new(inner.x, y, inner.width, 1);
+                chrome::selected_row(row, surface, true, theme, buf, scene)
+            },
+            false => surface,
+        };
+        text::write_str_clipped(buf, x, y, &fitted(label, room), style, end);
+
+        if entry == MenuEntry::In || index + 1 == menu.entries.len() {
+            let Some(y) = rows.next() else {
+                return;
+            };
+            chrome::hline(buf, inner.x, y, inner.width, divider, scene);
+        }
+    }
+    if let (Some(y), Some(adds)) = (rows.next(), &adds[menu.selected]) {
+        text::write_str_clipped(buf, x, y, &fitted(adds, room), disabled, end);
     }
 }
 

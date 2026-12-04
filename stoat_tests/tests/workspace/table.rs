@@ -15,7 +15,9 @@ use stoat::{
     keymap::{KeymapState, StateValue},
     keymap_state::StoatKeymapState,
     pane::{PaneTree, View},
-    table::{self, SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableState},
+    table::{
+        self, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableState,
+    },
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
     test_harness::TestHarness,
 };
@@ -1402,11 +1404,12 @@ fn a_missing_cell_filters_with_missing() {
 }
 
 /// The tree's cursor stands on a row of the tree rather than a cell, so each
-/// key that writes from a cell says how to reach the grid and writes nothing.
+/// key that writes from a cell, and the Column Menu's key, says how to reach
+/// the grid and writes nothing.
 #[test]
 fn the_writing_keys_wait_for_the_table_layout() {
     let mut h = shown_table("orders.json", ORDERS_JSON, 24);
-    let seen = ["s", "f", "F", "x"].map(|key| {
+    let seen = ["s", "f", "F", "x", "m"].map(|key| {
         h.stoat.pending_message = None;
         write(&mut h, key);
         (query_text(&h), h.stoat.pending_message.clone())
@@ -1416,5 +1419,281 @@ fn the_writing_keys_wait_for_the_table_layout() {
         String::new(),
         Some("switch to the table layout with t".to_string()),
     );
-    assert_eq!(seen, [(); 4].map(|()| pointed.clone()));
+    assert_eq!(seen, [(); 5].map(|()| pointed.clone()));
+}
+
+/// The menu's first entry keeps the rows whose column holds the value under
+/// the cursor, and accepting it gives the grid back the keys.
+#[test]
+fn the_menu_filters_by_the_value_under_the_cursor() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "product");
+    write(&mut h, "m Enter");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            query_text(&h),
+            cells(&h, "product"),
+            table.menu.clone(),
+            table.focus
+        ),
+        (
+            "filter product == \"stoat tee\"".to_string(),
+            "stoat tee stoat tee stoat tee stoat tee".to_string(),
+            None,
+            TableFocus::Grid,
+        ),
+    );
+}
+
+/// The group entry counts the rows of each of the column's values, each
+/// group where its first row came.
+#[test]
+fn the_menu_groups_by_its_column() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "product");
+    write(&mut h, "m j j j j j j Enter");
+
+    assert_eq!(
+        (query_text(&h), cells(&h, "product"), cells(&h, "count")),
+        (
+            "group {product} (aggregate {count = count this})".to_string(),
+            "stoat tee ermine mug den lamp whisker pen".to_string(),
+            "4 4 1 1".to_string(),
+        ),
+    );
+}
+
+/// The contains and the in entries leave the query to type into, between the
+/// quotes and between the brackets they wrote, also past a step the query
+/// already holds.
+#[test]
+fn contains_and_in_leave_the_cursor_where_the_values_go() {
+    let typed = [
+        ("product", "m j j Enter", "lamp"),
+        ("qty", "F m j j j Enter", "4, 2"),
+    ]
+    .map(|(column, keys, text)| {
+        let mut h = sales_table(24);
+        cursor_on(&mut h, 0, column);
+        h.type_keys(keys);
+        let typing = (
+            h.stoat.focused_mode().to_string(),
+            predicate(&h, "table_focus"),
+        );
+        h.type_text(text);
+        (typing, query_text(&h))
+    });
+
+    let typing = (
+        "insert".to_string(),
+        Some(StateValue::String("query".into())),
+    );
+    assert_eq!(
+        typed,
+        [
+            (
+                typing.clone(),
+                "filter text.contains \"lamp\" product".to_string()
+            ),
+            (typing, "filter qty != 6\nfilter qty in [4, 2]".to_string()),
+        ],
+    );
+}
+
+/// Hide leaves the column out of the grid with the cursor on a column and the
+/// query as it was, and a run keeps it out. The entry the menu then lists last
+/// counts the hidden columns and brings them back.
+#[test]
+fn hide_drops_the_column_and_show_brings_it_back() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "rep");
+    write(&mut h, "m k Enter");
+    let hidden = {
+        let table = focused_table(&h);
+        (
+            names(&table.result).join(" "),
+            table.result.widths.len(),
+            table.cursor,
+            table.hidden.clone(),
+            query_text(&h),
+        )
+    };
+    cursor_on(&mut h, 0, "region");
+    write(&mut h, "f");
+    h.type_keys("m");
+    let ran = {
+        let table = focused_table(&h);
+        let menu = table.menu.as_ref().expect("the menu");
+        let last = *menu.entries.last().expect("an entry");
+        (names(&table.result).join(" "), table.menu_label(last))
+    };
+    write(&mut h, "k Enter");
+    let table = focused_table(&h);
+
+    let kept = "order_id date region product qty revenue".to_string();
+    assert_eq!(
+        (
+            hidden,
+            ran,
+            names(&table.result).join(" "),
+            table.hidden.clone()
+        ),
+        (
+            (
+                kept.clone(),
+                6,
+                (0, 5),
+                vec!["rep".to_string()],
+                String::new()
+            ),
+            (kept, "show 1 hidden column".to_string()),
+            "order_id date region product qty revenue rep".to_string(),
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+/// A run whose columns lack a hidden column's name forgets that it was hidden,
+/// so the menu stops offering to show it.
+#[test]
+fn a_query_that_drops_a_hidden_column_forgets_it() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "rep");
+    write(&mut h, "m k Enter");
+    write(&mut h, "m j j j j j j Enter");
+    h.type_keys("m");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            names(&table.result).join(" "),
+            table.hidden.clone(),
+            table.menu.as_ref().map(|menu| menu.entries.len()),
+        ),
+        ("revenue count".to_string(), Vec::<String>::new(), Some(8)),
+    );
+}
+
+/// Each entry says what it does, and each clause entry the step it adds, from
+/// the value under the cursor.
+#[test]
+fn each_entry_says_the_step_it_adds() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "product");
+    h.type_keys("m");
+    let table = focused_table(&h);
+    let listed: Vec<(String, Option<String>)> = table
+        .menu
+        .as_ref()
+        .expect("the menu")
+        .entries
+        .iter()
+        .map(|&entry| (table.menu_label(entry), table.menu_step(entry)))
+        .collect();
+
+    let step = |text: &str| Some(text.to_string());
+    assert_eq!(
+        listed,
+        [
+            ("=  \"stoat tee\"", step("filter product == \"stoat tee\"")),
+            (
+                "\u{2260}  \"stoat tee\"",
+                step("filter product != \"stoat tee\"")
+            ),
+            (
+                "contains \u{2026}",
+                step("filter text.contains \"\" product")
+            ),
+            ("in ( pick values \u{2026} )", step("filter product in []")),
+            ("sort \u{25b2}", step("sort {product}")),
+            ("sort \u{25bc}", step("sort {-product}")),
+            (
+                "group by product",
+                step("group {product} (aggregate {count = count this})")
+            ),
+            ("hide column", None),
+        ]
+        .map(|(label, step)| (label.to_string(), step)),
+    );
+}
+
+/// A cell the row lacks offers to keep the rows that lack the column too, or
+/// those that have it.
+#[test]
+fn a_missing_cell_offers_missing_and_exists() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    h.type_keys("t");
+    cursor_on(&mut h, 1, "coupon");
+    h.type_keys("m");
+    let table = focused_table(&h);
+    let filters = [MenuEntry::Equal, MenuEntry::NotEqual]
+        .map(|entry| (table.menu_label(entry), table.menu_step(entry)));
+
+    let offered = |label: &str, step: &str| (label.to_string(), Some(step.to_string()));
+    assert_eq!(
+        filters,
+        [
+            offered("=  missing", "filter missing coupon"),
+            offered("\u{2260}  missing", "filter exists coupon"),
+        ],
+    );
+}
+
+/// Escape closes the menu with the query as it was, and the grid takes the
+/// keys again.
+#[test]
+fn escape_closes_the_menu_and_changes_nothing() {
+    let mut h = sales_table(24);
+    h.type_keys("m j j");
+    let open = predicate(&h, "table_focus");
+    write(&mut h, "Escape");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            open,
+            query_text(&h),
+            table.menu.clone(),
+            table.focus,
+            predicate(&h, "table_focus"),
+        ),
+        (
+            Some(StateValue::String("menu".into())),
+            String::new(),
+            None,
+            TableFocus::Grid,
+            Some(StateValue::String("grid".into())),
+        ),
+    );
+}
+
+/// The menu's sorts turn the column's key to their direction where it stands.
+/// A sort the key already has writes nothing, so `u` takes back the write
+/// before it.
+#[test]
+fn the_menu_sorts_toward_its_entry() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "revenue");
+    let mut seen = Vec::new();
+    for keys in [
+        "m j j j j j Enter",
+        "m j j j j Enter",
+        "m j j j j Enter",
+        "u",
+    ] {
+        write(&mut h, keys);
+        seen.push(query_text(&h));
+    }
+
+    assert_eq!(
+        seen,
+        [
+            "sort {-revenue}",
+            "sort {revenue}",
+            "sort {revenue}",
+            "sort {-revenue}"
+        ],
+    );
 }
