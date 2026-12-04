@@ -25,6 +25,7 @@
 pub mod chip;
 pub mod diag;
 pub mod doc;
+pub mod edit;
 pub mod eval;
 pub mod plan;
 pub mod run;

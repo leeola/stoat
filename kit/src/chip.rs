@@ -100,7 +100,7 @@ pub fn chips(query: &Query) -> Vec<Chip> {
 }
 
 /// The operands of `expr`'s top-level `&&`, in text order.
-fn conjuncts(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
     // A chain of `&&` nests left one level per operand, with no bound on its
     // depth, so the walk keeps its own stack rather than recursing.
     let mut operands = Vec::new();

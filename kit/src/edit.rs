@@ -1,0 +1,546 @@
+//! Text edits that add or remove a clause of a Kit query.
+//!
+//! The grid's chips and its Column Menu write into the query a clause at a
+//! time, each one undo step, and removing a chip removes the clause it stands
+//! for. Every edit is computed from the syntax tree's spans over the user's own
+//! text, so the rest of the query keeps its spelling, its comments, and its
+//! line breaks, which a reprint of the tree would lose.
+
+use crate::{
+    chip::{self, Chip, ChipKind},
+    shape,
+    span::Span,
+    syntax::ast::{ExprKind, Item, Lit, Query, Step, StepKind, Tuple, UnaryOp},
+    value::{Kind, Scalar, Value},
+};
+use std::{ops::Range, sync::Arc};
+
+/// A replacement of `range` of a query's text by `text`, which an editor
+/// applies as one undo step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub range: Range<usize>,
+    pub text: String,
+}
+
+/// The edit that adds `step` to `text`, the text `query` was read from, on a
+/// line of its own.
+///
+/// The step lands before the first step that writes the records or sends them
+/// on, so a filter added over a mutation still narrows what it writes, and at
+/// the end of the text when there is none. Before a step that shares its line,
+/// the new step joins the line through a ` | `.
+pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
+    let Some(tail) = query.steps.iter().find(|step| writes(&step.kind)) else {
+        let lead = match text.is_empty() || text.ends_with('\n') {
+            true => "",
+            false => "\n",
+        };
+        return insert(text.len(), format!("{lead}{step}"));
+    };
+    let start = tail.span.start as usize;
+    let line = line_start(text, start);
+    match text[line..start].trim().is_empty() {
+        true => insert(line, format!("{step}\n")),
+        false => insert(start, format!("{step} | ")),
+    }
+}
+
+/// The Kit source of `value`, which reads back as the value.
+///
+/// A number read from a file writes as the file spells it. A computed int
+/// writes bare, a float with a fraction or an exponent, and a decimal with its
+/// `d`, so each reads back as its own kind. A string writes in double quotes
+/// with its escapes, and a temporal behind `@`. A list, a record, and a tagged
+/// value write their elements the same way. A tagged value writes its tag
+/// before its payload, which no Kit literal reads back.
+pub fn literal(value: &Value) -> String {
+    if let Some(node) = value.origin()
+        && node.kind().is_number()
+    {
+        return node.text().to_string();
+    }
+    if let Some(scalar) = value.scalar() {
+        return match scalar {
+            Scalar::Null => "null".to_string(),
+            Scalar::Bool(value) => value.to_string(),
+            Scalar::Int(value) => value.to_string(),
+            Scalar::Float(value) => format!("{value:?}"),
+            Scalar::Decimal(value) => Lit::Decimal(value).to_string(),
+            Scalar::Str(text) => Lit::Str(text.to_string()).to_string(),
+            Scalar::Temporal(value) => format!("@{value}"),
+        };
+    }
+    match value.kind() {
+        Kind::List => list(&value.children(), ('[', ']')),
+        Kind::Record => record(&value.entries()),
+        _ => tagged(value),
+    }
+}
+
+/// The `filter` step that keeps the records whose `column` holds `value`, or
+/// those whose `column` holds another value when `negate` is set.
+///
+/// A missing cell holds no value to compare, so it keeps the records that lack
+/// the path, or those that have it when `negate` is set.
+pub fn filter_step(column: &str, negate: bool, value: Option<&Value>) -> String {
+    match (value, negate) {
+        (Some(value), false) => format!("filter {column} == {}", literal(value)),
+        (Some(value), true) => format!("filter {column} != {}", literal(value)),
+        (None, false) => format!("filter missing {column}"),
+        (None, true) => format!("filter exists {column}"),
+    }
+}
+
+/// The edit that turns the sort on `column` one step, from no key to
+/// ascending, to descending, and to no key again.
+///
+/// A new key joins the last step when it is a `sort`, which takes braces when
+/// it had none, and starts a `sort` step of its own otherwise. An ascending
+/// key gains a `-`. A descending key leaves with its comma, or takes its step
+/// with it when it is the step's only key.
+pub fn toggle_sort(text: &str, query: &Query, column: &str) -> TextEdit {
+    for step in &query.steps {
+        let StepKind::Sort(tuple) = &step.kind else {
+            continue;
+        };
+        for (at, item) in tuple.items.iter().enumerate() {
+            match sort_key(item) {
+                Some((key, false)) if key == column => {
+                    return insert(item.value.span.start as usize, "-".to_string());
+                },
+                Some((key, true)) if key == column => {
+                    return remove_listed(text, step, &item_spans(tuple), at);
+                },
+                _ => {},
+            }
+        }
+    }
+    add_key(text, query, column)
+}
+
+/// The edit that removes the clause `chip` stands for from `text`, the text
+/// `query` was read from.
+///
+/// A filter condition among others leaves with the `&&` before it, or after it
+/// when it is the first, and a sort key among others with its comma. Any other
+/// chip, and a condition or a key that is its step's only one, takes its whole
+/// step. A chip that stands for no clause of `query` removes nothing.
+pub fn remove_chip(text: &str, query: &Query, chip: &Chip) -> TextEdit {
+    let nothing = TextEdit {
+        range: 0..0,
+        text: String::new(),
+    };
+    let Some(step) = query.steps.get(chip.step) else {
+        return nothing;
+    };
+    let spans: Vec<Span> = match (&step.kind, chip.kind) {
+        (StepKind::Filter(expr), ChipKind::Filter) => chip::conjuncts(expr)
+            .iter()
+            .map(|operand| operand.span)
+            .collect(),
+        (StepKind::Sort(tuple), ChipKind::Sort) => item_spans(tuple),
+        _ => return remove_step(text, step),
+    };
+    match spans.iter().position(|span| *span == chip.span) {
+        Some(at) => remove_listed(text, step, &spans, at),
+        None => nothing,
+    }
+}
+
+/// Whether a step of `kind` writes the records or sends them on, which a step
+/// added to the query lands before.
+fn writes(kind: &StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Set(_)
+            | StepKind::Unset(_)
+            | StepKind::Rename(_)
+            | StepKind::Delete
+            | StepKind::Insert(_)
+            | StepKind::Upsert(_)
+            | StepKind::Into(_)
+    )
+}
+
+/// The column a sort key orders by and whether it orders descending, for a
+/// key that is a bare path or a `-` before one.
+fn sort_key(item: &Item) -> Option<(String, bool)> {
+    match &item.value.kind {
+        ExprKind::Path(path) => Some((path.to_string(), false)),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => match &expr.kind {
+            ExprKind::Path(path) => Some((path.to_string(), true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The edit that adds an ascending key on `column`, to the last step when it
+/// is a `sort` and as a `sort` step of its own otherwise.
+fn add_key(text: &str, query: &Query, column: &str) -> TextEdit {
+    let Some(Step {
+        kind: StepKind::Sort(tuple),
+        ..
+    }) = query.steps.last()
+    else {
+        return add_step(text, query, &format!("sort {{{column}}}"));
+    };
+    match (tuple.braced, tuple.items.last()) {
+        (true, Some(last)) => insert(last.span.end as usize, format!(", {column}")),
+        (true, None) => insert(tuple.span.start as usize + 1, column.to_string()),
+        (false, Some(_)) => TextEdit {
+            range: tuple.span.range(),
+            text: format!("{{{}, {column}}}", &text[tuple.span.range()]),
+        },
+        (false, None) => insert(tuple.span.start as usize, format!("{{{column}}}")),
+    }
+}
+
+/// The spans of `tuple`'s items, in text order.
+fn item_spans(tuple: &Tuple) -> Vec<Span> {
+    tuple.items.iter().map(|item| item.span).collect()
+}
+
+/// The edit that removes the element at `at` of `spans`, the operands of a
+/// `&&` or the keys of a sort, with the separator before it, or the one after
+/// it when it is the first. A step's only element takes the step with it.
+fn remove_listed(text: &str, step: &Step, spans: &[Span], at: usize) -> TextEdit {
+    let range = match at {
+        _ if spans.len() < 2 => return remove_step(text, step),
+        0 => spans[0].start as usize..spans[1].start as usize,
+        _ => spans[at - 1].end as usize..spans[at].end as usize,
+    };
+    TextEdit {
+        range,
+        text: String::new(),
+    }
+}
+
+/// The edit that removes `step` from `text`.
+///
+/// A step alone on its line, with nothing after it there but blanks or a
+/// comment, takes its line through the line break, or the line break before
+/// it on the text's last line. A step that shares its line takes the ` | `
+/// after it, or the one before it when it ends the line.
+fn remove_step(text: &str, step: &Step) -> TextEdit {
+    let (start, end) = (step.span.start as usize, step.span.end as usize);
+    let line = line_start(text, start);
+    let line_end = text[end..].find('\n').map_or(text.len(), |at| end + at);
+    let rest = text[end..line_end].trim_start();
+    let alone = text[line..start].trim().is_empty() && (rest.is_empty() || rest.starts_with('#'));
+
+    let range = if alone {
+        match (line_end < text.len(), line) {
+            (true, _) => line..line_end + 1,
+            (false, 0) => 0..text.len(),
+            (false, _) => line - 1..line_end,
+        }
+    } else if let Some(after) = rest.strip_prefix('|') {
+        start..line_end - after.trim_start().len()
+    } else {
+        let bar = text[line..start].rfind('|').map_or(start, |at| line + at);
+        text[..bar].trim_end().len()..end
+    };
+    TextEdit {
+        range,
+        text: String::new(),
+    }
+}
+
+/// The offset where the line holding offset `at` of `text` starts.
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |newline| newline + 1)
+}
+
+/// The edit that inserts `text` at offset `at`.
+fn insert(at: usize, text: String) -> TextEdit {
+    TextEdit {
+        range: at..at,
+        text,
+    }
+}
+
+/// The literal of `elements` between `open` and `close`, a comma apart.
+fn list(elements: &[Value], (open, close): (char, char)) -> String {
+    let inner: Vec<String> = elements.iter().map(literal).collect();
+    format!("{open}{}{close}", inner.join(", "))
+}
+
+/// The literal of a record of `entries`, each key in backticks when it is no
+/// plain name.
+fn record(entries: &[(Arc<str>, Value)]) -> String {
+    let inner: Vec<String> = entries
+        .iter()
+        .map(|(name, value)| match shape::is_plain(name) {
+            true => format!("{name} = {}", literal(value)),
+            false => format!("`{name}` = {}", literal(value)),
+        })
+        .collect();
+    format!("{{{}}}", inner.join(", "))
+}
+
+/// A tagged value's tag, then its payload: a list as `(a, b)`, a record as
+/// ` {..}`, and any other value in parentheses.
+fn tagged(value: &Value) -> String {
+    let tag = value.tag().unwrap_or_default();
+    let Some(payload) = value.payload() else {
+        return tag.to_string();
+    };
+    match payload.kind() {
+        Kind::List => format!("{tag}{}", list(&payload.children(), ('(', ')'))),
+        Kind::Record => format!("{tag} {}", record(&payload.entries())),
+        _ => format!("{tag}({})", literal(&payload)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{add_step, filter_step, literal, remove_chip, toggle_sort, TextEdit};
+    use crate::{
+        chip::chips,
+        doc::json,
+        source::{DocRelation, Relation},
+        syntax::parser,
+        temporal::Temporal,
+        value::{Record, Value},
+    };
+    use rust_decimal::Decimal;
+    use std::{str::FromStr, sync::Arc};
+
+    /// A step lands on a line of its own before the first step that writes the
+    /// records or sends them on, each of them, and joins a line it shares
+    /// through a separator.
+    #[test]
+    fn a_step_lands_before_a_mutation_tail() {
+        let tails = [
+            "set many:true {b = 1}",
+            "unset {b}",
+            "rename {c = b}",
+            "delete",
+            "insert {b = 1}",
+            "upsert {b = 1}",
+            "into \"out.csv\"",
+        ];
+        let landed = tails.map(|tail| added(&format!("filter a\n{tail}\n"), "filter c == 1"));
+
+        assert_eq!(
+            (
+                landed,
+                added("filter a | into \"out.csv\"", "filter c == 1"),
+            ),
+            (
+                tails.map(|tail| format!("filter a\nfilter c == 1\n{tail}\n")),
+                "filter a | filter c == 1 | into \"out.csv\"".to_string(),
+            ),
+        );
+    }
+
+    /// A step appends to an empty query, and on a line of its own to a query
+    /// with or without a final line break.
+    #[test]
+    fn a_step_appends_to_an_empty_query_and_to_one_without_a_final_newline() {
+        assert_eq!(
+            [
+                added("", "sort {b}"),
+                added("filter a", "sort {b}"),
+                added("filter a\n", "sort {b}"),
+            ],
+            ["sort {b}", "filter a\nsort {b}", "filter a\nsort {b}"],
+        );
+    }
+
+    /// A null, a bool, a negative int, a float with its fraction, a decimal
+    /// with its `d`, a string with its escapes, a date, a list, a record with a
+    /// key in backticks, and a number read from a file as the file spells it
+    /// each read back without a diagnostic.
+    #[test]
+    fn literals_read_back_as_the_value() {
+        let doc = json::parse("n.json", Arc::from("[52.00]")).expect("the JSON parses");
+        let file = Arc::new(DocRelation(doc))
+            .scan()
+            .next()
+            .expect("the file holds a row")
+            .value;
+        let values = [
+            Value::Null,
+            Value::Bool(true),
+            Value::Int(-3),
+            Value::Float(52.0),
+            Value::Decimal(Decimal::from_str("59.00").expect("the decimal reads")),
+            Value::Str(Arc::from("say \"hi\"\\\n")),
+            Value::Temporal(Temporal::parse("2026-10-31").expect("the date reads")),
+            Value::List(Arc::from(vec![Value::Int(1), Value::Str(Arc::from("a"))])),
+            Value::Record(Arc::new(Record::new(vec![
+                (Arc::from("a"), Value::Int(1)),
+                (Arc::from("odd key"), Value::Null),
+            ]))),
+            file,
+        ];
+        let texts = values.each_ref().map(literal);
+        let read = texts
+            .each_ref()
+            .map(|text| parser::parse_expr(text).diagnostics.is_empty());
+
+        assert_eq!(
+            (texts, read),
+            (
+                [
+                    "null",
+                    "true",
+                    "-3",
+                    "52.0",
+                    "59.00d",
+                    "\"say \\\"hi\\\"\\\\\\n\"",
+                    "@2026-10-31",
+                    "[1, \"a\"]",
+                    "{a = 1, `odd key` = null}",
+                    "52.00",
+                ]
+                .map(String::from),
+                [true; 10],
+            ),
+        );
+    }
+
+    /// A filter step keeps the clicked value, or every other value when it is
+    /// negated, and a missing cell filters on the path's absence or presence.
+    #[test]
+    fn a_filter_step_tests_the_cell() {
+        let west = Value::Str(Arc::from("west"));
+
+        assert_eq!(
+            [
+                filter_step("region", false, Some(&west)),
+                filter_step("region", true, Some(&west)),
+                filter_step("coupon", false, None),
+                filter_step("coupon", true, None),
+            ],
+            [
+                "filter region == \"west\"",
+                "filter region != \"west\"",
+                "filter missing coupon",
+                "filter exists coupon",
+            ],
+        );
+    }
+
+    /// Turning the sort on one column steps it from no key to ascending, to
+    /// descending, and back to no key, which takes the step it added.
+    #[test]
+    fn sort_cycles_through_ascending_descending_and_off() {
+        let ascending = toggled("filter a", "b");
+        let descending = toggled(&ascending, "b");
+        let off = toggled(&descending, "b");
+
+        assert_eq!(
+            [ascending, descending, off],
+            ["filter a\nsort {b}", "filter a\nsort {-b}", "filter a"],
+        );
+    }
+
+    /// A key on a new column joins the last step when it is a sort, which takes
+    /// braces around its keys when it had none.
+    #[test]
+    fn a_second_sort_key_joins_the_last_sort_step() {
+        assert_eq!(
+            [toggled("sort a", "b"), toggled("sort {-a}", "b")],
+            ["sort {a, b}", "sort {-a, b}"],
+        );
+    }
+
+    /// Removing one operand of a `&&` keeps the others, the first with the
+    /// `&&` after it and any other with the `&&` before it.
+    #[test]
+    fn removing_one_operand_keeps_the_others() {
+        let text = "filter a == 1 && b == 2 && c == 3";
+
+        assert_eq!(
+            [removed(text, 0), removed(text, 1), removed(text, 2)],
+            [
+                "filter b == 2 && c == 3",
+                "filter a == 1 && c == 3",
+                "filter a == 1 && b == 2",
+            ],
+        );
+    }
+
+    /// Removing the only clause of a step removes the step's line through its
+    /// line break, a comment after the step included, and the line break
+    /// before the step on the last line.
+    #[test]
+    fn removing_the_only_clause_removes_its_line() {
+        assert_eq!(
+            [
+                removed("filter a\nsort b  # newest\ntake 3\n", 1),
+                removed("filter a\ntake 3", 1),
+            ],
+            ["filter a\ntake 3\n", "filter a"],
+        );
+    }
+
+    /// Removing a step that shares its line takes the separator after it, or
+    /// the one before it when it ends the line.
+    #[test]
+    fn removing_a_step_from_a_piped_line_takes_one_separator() {
+        let text = "filter a | take 3 | select {b}";
+
+        assert_eq!(
+            [removed(text, 0), removed(text, 1), removed(text, 2)],
+            [
+                "take 3 | select {b}",
+                "filter a | select {b}",
+                "filter a | take 3",
+            ],
+        );
+    }
+
+    /// A chip that stands for no clause of the query removes nothing, as a chip
+    /// of a text since edited may. A filter operand at no operand's span and a
+    /// chip of a step the query lacks each remove nothing.
+    #[test]
+    fn a_stale_chip_removes_nothing() {
+        let text = "filter a && b";
+        let query = parser::parse(text).node;
+        let other = chips(&parser::parse("filter c && d && e\nsort f").node);
+        let nothing = TextEdit {
+            range: 0..0,
+            text: String::new(),
+        };
+
+        assert_eq!(
+            [
+                remove_chip(text, &query, &other[2]),
+                remove_chip(text, &query, &other[3]),
+            ],
+            [nothing.clone(), nothing],
+        );
+    }
+
+    /// `text` with `edit` applied.
+    fn apply(text: &str, edit: &TextEdit) -> String {
+        let mut applied = text.to_string();
+        applied.replace_range(edit.range.clone(), &edit.text);
+        applied
+    }
+
+    /// `text` with `step` added.
+    fn added(text: &str, step: &str) -> String {
+        apply(text, &add_step(text, &parser::parse(text).node, step))
+    }
+
+    /// `text` with the sort on `column` turned one step.
+    fn toggled(text: &str, column: &str) -> String {
+        apply(text, &toggle_sort(text, &parser::parse(text).node, column))
+    }
+
+    /// `text` with its chip at `index` removed.
+    fn removed(text: &str, index: usize) -> String {
+        let query = parser::parse(text).node;
+        let chip = &chips(&query)[index];
+        apply(text, &remove_chip(text, &query, chip))
+    }
+}

@@ -454,7 +454,7 @@ fn name(path: &[Arc<str>]) -> String {
 
 /// Whether Kit reads `segment` as a name without backticks, as it does
 /// `[A-Za-z_][A-Za-z0-9_]*`.
-fn is_plain(segment: &str) -> bool {
+pub(crate) fn is_plain(segment: &str) -> bool {
     let mut chars = segment.chars();
     chars
         .next()

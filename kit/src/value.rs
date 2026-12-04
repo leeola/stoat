@@ -296,7 +296,7 @@ impl Value {
 
     /// A tagged value's payload, or `None` for a unit variant or a value that
     /// is not tagged.
-    fn payload(&self) -> Option<Value> {
+    pub(crate) fn payload(&self) -> Option<Value> {
         match self {
             Value::Tagged(tagged) => tagged.payload.clone(),
             Value::Node(node) => node.payload().map(Value::Node),
