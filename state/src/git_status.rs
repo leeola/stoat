@@ -256,6 +256,8 @@ pub struct GitStatusPanel {
     /// The bold and syntax pair the panel's stack paints with, in place of
     /// the session's.
     pub dials: StatusDials,
+    /// What the panel's right side shows, which Tab switches.
+    pub view: StatusView,
     /// How many models have landed, which keys the stack to the read whose
     /// rows it was built from.
     reads: u64,
@@ -286,6 +288,28 @@ impl Default for StatusDials {
     }
 }
 
+/// What the git status panel's right side shows.
+///
+/// The changes view stacks every listed file's diff, so the whole change set
+/// reads in one scroll. The files view shows the selected file alone with more
+/// context around each of its changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StatusView {
+    #[default]
+    Changes,
+    Files,
+}
+
+impl StatusView {
+    /// The view Tab switches to from this one.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Changes => Self::Files,
+            Self::Files => Self::Changes,
+        }
+    }
+}
+
 /// One line of the panel's body, which lists each section's head over its
 /// rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +320,14 @@ pub enum BodyLine<'a> {
 }
 
 impl GitStatusPanel {
+    /// A panel that opens on `view`, before its first read lands.
+    pub fn opened(view: StatusView) -> Self {
+        Self {
+            view,
+            ..Self::default()
+        }
+    }
+
     /// Every file row of every section, in the order the panel lists them,
     /// which is the order the selection walks.
     pub(crate) fn rows(&self) -> impl Iterator<Item = &FileRow> {

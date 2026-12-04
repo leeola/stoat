@@ -37,7 +37,7 @@ pub(super) fn open_git_status(stoat: &mut Stoat) -> UpdateEffect {
     }
 
     stoat.set_focused_mode("normal".into());
-    stoat.git_status = Some(GitStatusPanel::default());
+    stoat.git_status = Some(GitStatusPanel::opened(stoat.git_status_view));
     reload_git_status(stoat);
     UpdateEffect::Redraw
 }
@@ -77,6 +77,17 @@ pub(super) fn git_status_syntax(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::None;
     };
     panel.dials.syntax = !panel.dials.syntax;
+    UpdateEffect::Redraw
+}
+
+/// Switch the panel's right side between the changes view and the files view,
+/// and keep the view for the session's next open.
+pub(super) fn git_status_view(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(panel) = stoat.git_status.as_mut() else {
+        return UpdateEffect::None;
+    };
+    panel.view = panel.view.other();
+    stoat.git_status_view = panel.view;
     UpdateEffect::Redraw
 }
 

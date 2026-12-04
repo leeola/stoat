@@ -916,6 +916,7 @@ on key {
         k -> GitStatusPrev();
         Down -> GitStatusNext();
         Up -> GitStatusPrev();
+        Tab -> GitStatusView();
         Enter -> GitStatusOpen();
         s -> GitStatusStage();
         u -> GitStatusUnstage();

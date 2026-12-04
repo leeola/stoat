@@ -13,7 +13,7 @@ use stoat::{
     badge::BadgeSource,
     git_status::{
         stack::{StackNote, StatusStack},
-        GitStatusModel, Note, SectionKind, StatusDials,
+        GitStatusModel, Note, SectionKind, StatusDials, StatusView,
     },
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
@@ -1367,6 +1367,60 @@ fn bold_cells(h: &mut TestHarness) -> String {
         .filter(|cell| cell.modifier.contains(Modifier::BOLD))
         .map(|cell| cell.symbol())
         .collect()
+}
+
+/// Tab switches the panel between its changes view and its files view and
+/// asks for a repaint, and the session keeps the view the panel closed on for
+/// the next open.
+#[test]
+fn tab_switches_the_view_and_the_session_keeps_it() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let views = |h: &TestHarness| (shown_view(h), h.stoat.git_status_view);
+    let mut seen = vec![views(&h)];
+    let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+    let effect = h.stoat.update(Event::Key(tab));
+    seen.push(views(&h));
+    press(&mut h, "escape");
+    run(&mut h, ":git status");
+    seen.push(views(&h));
+    press(&mut h, "tab");
+    seen.push(views(&h));
+
+    assert_eq!(
+        (effect, seen),
+        (
+            UpdateEffect::Redraw,
+            vec![
+                (StatusView::Changes, StatusView::Changes),
+                (StatusView::Files, StatusView::Files),
+                (StatusView::Files, StatusView::Files),
+                (StatusView::Changes, StatusView::Changes),
+            ],
+        ),
+    );
+}
+
+/// A panel opened again keeps the view the last one switched to, and its
+/// dials start on the opening pair.
+#[test]
+fn a_reopened_panel_keeps_the_view_and_resets_the_dials() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    dial_chord(&mut h, '0');
+    press(&mut h, "tab");
+    press(&mut h, "escape");
+    run(&mut h, ":git status");
+
+    assert_eq!(
+        (shown_view(&h), pair(&h)),
+        (StatusView::Files, StatusDials::default()),
+    );
+}
+
+/// The view the open panel's right side shows.
+fn shown_view(h: &TestHarness) -> StatusView {
+    h.stoat.git_status.as_ref().expect("the panel is open").view
 }
 
 /// Run the blocking work held so far, hold the work that comes after it, and

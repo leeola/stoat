@@ -1221,6 +1221,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::GitStatusSkip => git_status::git_status_skip(stoat),
         ActionKind::GitStatusBold => git_status::git_status_bold(stoat),
         ActionKind::GitStatusSyntax => git_status::git_status_syntax(stoat),
+        ActionKind::GitStatusView => git_status::git_status_view(stoat),
         ActionKind::CloseDiffChanges => diff_changes::close_diff_changes(stoat),
         ActionKind::DiffChangesNext => {
             let step = arming_step(stoat);

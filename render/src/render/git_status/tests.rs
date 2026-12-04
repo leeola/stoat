@@ -1465,8 +1465,8 @@ fn the_header_and_the_key_line_frame_the_rows() {
             .map(String::from)
             .to_vec(),
             [
-                "j", "k", "file", "s", "stage", "u", "unstage", "Enter", "open", "C", "commit",
-                "C-d", "C-u", "scroll", "Esc", "close",
+                "j", "k", "file", "Tab", "changes", "/", "files", "s", "stage", "u", "unstage",
+                "Enter", "open", "C", "commit", "C-d", "C-u", "scroll", "Esc", "close",
             ]
             .map(String::from)
             .to_vec(),
@@ -1476,7 +1476,7 @@ fn the_header_and_the_key_line_frame_the_rows() {
 
 /// A key line too narrow for every hint keeps the hints that fit and drops
 /// the rest whole. At 80 columns the 72 cell line holds the first six hints,
-/// 66 cells, and not the seventh, which would end at 77.
+/// 71 cells, and not the seventh, which would end at 87.
 #[test]
 fn a_narrow_key_line_drops_its_last_hints_whole() {
     let (buf, layout) = ahead_frame(Rect::new(0, 0, 80, 40));
@@ -1484,8 +1484,8 @@ fn a_narrow_key_line_drops_its_last_hints_whole() {
     assert_eq!(
         row_words(&buf, layout.footer),
         [
-            "j", "k", "file", "s", "stage", "u", "unstage", "Enter", "open", "C", "commit", "C-d",
-            "C-u", "scroll",
+            "j", "k", "file", "Tab", "changes", "/", "files", "s", "stage", "u", "unstage",
+            "Enter", "open", "C", "commit",
         ],
     );
 }

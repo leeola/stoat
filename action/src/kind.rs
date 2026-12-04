@@ -499,6 +499,7 @@ action_kinds! {
     GitStatusSkip,
     GitStatusBold,
     GitStatusSyntax,
+    GitStatusView,
     CloseDiffChanges,
     DiffChangesNext,
     DiffChangesPrev,

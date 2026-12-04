@@ -97,6 +97,7 @@ use crate::{
             CloseGitStatus, GitStatus, GitStatusAbort, GitStatusBold, GitStatusCommit,
             GitStatusNext, GitStatusOpen, GitStatusPrev, GitStatusSkip, GitStatusStage,
             GitStatusSyntax, GitStatusTakeOurs, GitStatusTakeTheirs, GitStatusUnstage,
+            GitStatusView,
         },
         help::{CloseHelp, DismissKeyHints, HelpScopeToggle, OpenHelp, ToggleKeyHints},
         jobs::{
@@ -1142,6 +1143,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(GitStatusSkip::DEF, |_| Ok(Box::new(GitStatusSkip)));
     add(GitStatusBold::DEF, |_| Ok(Box::new(GitStatusBold)));
     add(GitStatusSyntax::DEF, |_| Ok(Box::new(GitStatusSyntax)));
+    add(GitStatusView::DEF, |_| Ok(Box::new(GitStatusView)));
     add(CloseDiffChanges::DEF, |_| Ok(Box::new(CloseDiffChanges)));
     add(DiffChangesNext::DEF, |_| Ok(Box::new(DiffChangesNext)));
     add(DiffChangesPrev::DEF, |_| Ok(Box::new(DiffChangesPrev)));
@@ -1675,6 +1677,7 @@ mod tests {
         "GitStatusSkip",
         "GitStatusBold",
         "GitStatusSyntax",
+        "GitStatusView",
         "CloseDiffChanges",
         "DiffChangesNext",
         "DiffChangesPrev",
@@ -2574,6 +2577,7 @@ mod tests {
         // + 7 the git status panel's row and banner keys.
         // + 1 GitStatusSkip.
         // + 2 GitStatusBold/GitStatusSyntax.
+        // + 1 GitStatusView.
         // + 1 ToggleBlame.
         // + 2 BlameCard/BlameCardClose.
         // + 1 BlameCopySha.
@@ -2604,7 +2608,7 @@ mod tests {
         // + 3 table query focus.
         // + 1 TableRun.
         // + 3 table tree layout.
-        assert_eq!(all().count(), 567);
+        assert_eq!(all().count(), 568);
     }
 
     #[test]

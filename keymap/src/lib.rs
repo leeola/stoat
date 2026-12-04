@@ -3794,6 +3794,31 @@ mod tests {
         );
     }
 
+    /// Tab switches the git status panel's view while the panel is open, and
+    /// walks the jump list forward when it is not.
+    #[test]
+    fn tab_in_the_status_modal_switches_its_view() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let tab = |modal: Option<&str>| {
+            let state = TestState::new()
+                .set("mode", StateValue::String("normal".into()))
+                .set("jump_forward", StateValue::Bool(true));
+            let state = match modal {
+                Some(modal) => state.set("modal", StateValue::String(modal.into())),
+                None => state,
+            };
+            let bound = keymap
+                .lookup(&state, &key_event(KeyCode::Tab, KeyModifiers::NONE))
+                .expect("Tab is bound");
+            bound[0].name.clone()
+        };
+
+        assert_eq!(
+            [tab(None), tab(Some("git_status"))],
+            ["JumpForward", "GitStatusView"],
+        );
+    }
+
     #[test]
     fn ctrl_a_enters_the_prefix_from_insert_but_not_from_a_prompt() {
         let config = parse_config(DEFAULT_KEYMAP);

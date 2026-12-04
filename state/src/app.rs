@@ -23,7 +23,7 @@ use crate::{
     editor_view, emoji_expand,
     file_finder::{FileFinder, FinderPathCache},
     git_jobs::GitJobs,
-    git_status::GitStatusPanel,
+    git_status::{GitStatusPanel, StatusView},
     help::Help,
     host::{
         EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, LocalEnv, LocalFs, LocalGit, LspHost,
@@ -1092,6 +1092,15 @@ pub struct Stoat {
     /// Session-scoped and deliberately not persisted, for the same reason as
     /// [`Self::diff_soften`]. It answers what is on screen right now.
     pub diff_underline: bool,
+    /// The view the git status panel opens on, the changes stack or the
+    /// selected file alone.
+    ///
+    /// [`stoat_action::GitStatusView`] is the only writer, and it answers only
+    /// while the panel is open.
+    ///
+    /// Session-scoped and deliberately not persisted, for the same reason as
+    /// [`Self::diff_soften`].
+    pub git_status_view: StatusView,
     /// Share of its body each modal's list pane takes, in
     /// [`crate::picker::SHARE_SCALE`] units, for the kinds whose
     /// list/preview separator the user has dragged. An absent kind sits at
@@ -2871,6 +2880,7 @@ impl Stoat {
             diff_syntax: true,
             diff_bold: false,
             diff_underline: false,
+            git_status_view: StatusView::Changes,
             modal_split: std::collections::BTreeMap::new(),
             commits_split: None,
             command_palette: None,

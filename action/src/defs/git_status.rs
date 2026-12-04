@@ -172,3 +172,16 @@ define_action!(
      with it off.",
     ActionPriority::Rare
 );
+
+define_action!(
+    GitStatusViewDef,
+    GitStatusView,
+    "GitStatusView",
+    ActionKind::GitStatusView,
+    "switch the git status panel between changes and files",
+    "Switch the git status panel's right side between the changes view, \
+     which stacks every listed file's diff, and the files view, which shows \
+     the selected file alone with more context. The session keeps the view \
+     for the next open.",
+    ActionPriority::Rare
+);

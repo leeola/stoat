@@ -1,7 +1,7 @@
 use super::{
     merge_banner, BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note,
     OpBanner, OpKind, RebaseProgress, RepoTotals, RowKind, Section, SectionKind, SectionTotals,
-    StatusDials,
+    StatusDials, StatusView,
 };
 use crate::{
     commit_context::KindTag,
@@ -513,6 +513,21 @@ fn a_panel_opens_on_changed_nodes() {
             bold: true,
             syntax: false,
         },
+    );
+}
+
+/// A panel opened on a view shows that view on the opening pair of dials,
+/// and a default panel shows the changes view.
+#[test]
+fn an_opened_panel_takes_the_view_it_is_given() {
+    let opened = GitStatusPanel::opened(StatusView::Files);
+    assert_eq!(
+        (opened.view, opened.dials, GitStatusPanel::default().view),
+        (
+            StatusView::Files,
+            StatusDials::default(),
+            StatusView::Changes
+        ),
     );
 }
 
