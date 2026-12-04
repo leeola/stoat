@@ -155,10 +155,11 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableCollapse, TableDown, TableEditQuery, TableExpand, TableFirstColumn, TableFirstRow,
-            TableFocusGrid, TableFocusQuery, TableLastColumn, TableLastRow, TableLeft,
-            TablePageDown, TablePageUp, TableRight, TableRun, TableToggleLayout, TableUp,
-            TableView,
+            TableCollapse, TableDown, TableEditQuery, TableExpand, TableFilterOut,
+            TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
+            TableLastColumn, TableLastRow, TableLeft, TablePageDown, TablePageUp, TableRedoQuery,
+            TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout, TableUndoQuery,
+            TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1112,6 +1113,12 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableToggleLayout::DEF, |_| Ok(Box::new(TableToggleLayout)));
     add(TableExpand::DEF, |_| Ok(Box::new(TableExpand)));
     add(TableCollapse::DEF, |_| Ok(Box::new(TableCollapse)));
+    add(TableSort::DEF, |_| Ok(Box::new(TableSort)));
+    add(TableFilterValue::DEF, |_| Ok(Box::new(TableFilterValue)));
+    add(TableFilterOut::DEF, |_| Ok(Box::new(TableFilterOut)));
+    add(TableRemoveChip::DEF, |_| Ok(Box::new(TableRemoveChip)));
+    add(TableUndoQuery::DEF, |_| Ok(Box::new(TableUndoQuery)));
+    add(TableRedoQuery::DEF, |_| Ok(Box::new(TableRedoQuery)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1854,6 +1861,12 @@ mod tests {
         "TableToggleLayout",
         "TableExpand",
         "TableCollapse",
+        "TableSort",
+        "TableFilterValue",
+        "TableFilterOut",
+        "TableRemoveChip",
+        "TableUndoQuery",
+        "TableRedoQuery",
     ];
 
     #[test]
@@ -2608,7 +2621,8 @@ mod tests {
         // + 3 table query focus.
         // + 1 TableRun.
         // + 3 table tree layout.
-        assert_eq!(all().count(), 568);
+        // + 6 table query writes.
+        assert_eq!(all().count(), 574);
     }
 
     #[test]

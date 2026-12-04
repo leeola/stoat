@@ -587,4 +587,10 @@ action_kinds! {
     TableToggleLayout,
     TableExpand,
     TableCollapse,
+    TableSort,
+    TableFilterValue,
+    TableFilterOut,
+    TableRemoveChip,
+    TableUndoQuery,
+    TableRedoQuery,
 }

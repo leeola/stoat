@@ -12,7 +12,7 @@ pub use event_loop::EventLoop;
 pub use stoat_render::{apc_emit, render, smooth_scroll};
 #[cfg(feature = "perf")]
 pub use stoat_state::perf;
-pub(crate) use stoat_state::{agent_goto, cell_text, goto_word, markdown, walkthrough_picker};
+pub(crate) use stoat_state::{agent_goto, cell_text, goto_word, kit, markdown, walkthrough_picker};
 pub use stoat_state::{
     agent_ipc, agent_status, alloc_trim, app, attach, auto_reload, badge, blame, buffer,
     buffer_lifecycle, buffer_registry, claude_plugin, cli_spec, code_index, code_search,

@@ -1717,6 +1717,12 @@ on key {
         End -> TableLastColumn();
         r -> TableRun() "run again";
         t -> TableToggleLayout() "tree / table";
+        s -> TableSort() "sort";
+        f -> TableFilterValue() "filter =";
+        F -> TableFilterOut() "filter out";
+        x -> TableRemoveChip() "remove chip";
+        u -> TableUndoQuery() "undo";
+        U -> TableRedoQuery() "redo";
     }
     view == table && table_focus == grid && table_layout == tree && mode == normal {
         l -> TableExpand() "open";

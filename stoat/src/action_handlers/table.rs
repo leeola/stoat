@@ -4,8 +4,16 @@
 use crate::{
     action_handlers::pane,
     app::{Stoat, UpdateEffect},
+    kit::{
+        chip,
+        edit::{self, TextEdit},
+        shape,
+        syntax::{ast::Query, parser},
+        value::Value,
+    },
     pane::{FocusTarget, View},
-    table::{self, TableFocus, TableState},
+    table::{self, TableFocus, TableLayout, TableState},
+    TextBuffer,
 };
 
 /// Open a table view over the focused data file's editor, or close a focused
@@ -151,6 +159,49 @@ pub(super) fn collapse(stoat: &mut Stoat) -> UpdateEffect {
     on_focused_table(stoat, TableState::collapse)
 }
 
+/// Turn the sort on the focused table's cursor column one step, from none to
+/// ascending, to descending, and to none again, in the table's query.
+pub(super) fn sort(stoat: &mut Stoat) -> UpdateEffect {
+    write_at_cursor(stoat, |text, query, column, _| {
+        Ok(edit::toggle_sort(text, query, column))
+    })
+}
+
+/// Add a filter step to the focused table's query that keeps the rows whose
+/// cursor column holds the value under the cursor, or drops them when
+/// `negate` is set.
+pub(super) fn filter(stoat: &mut Stoat, negate: bool) -> UpdateEffect {
+    write_at_cursor(stoat, |text, query, column, value| {
+        let step = edit::filter_step(column, negate, value);
+        Ok(edit::add_step(text, query, &step))
+    })
+}
+
+/// Remove the clause of the last chip on the focused table's cursor column
+/// from its query, or set a status that says the column has none.
+pub(super) fn remove_chip(stoat: &mut Stoat) -> UpdateEffect {
+    write_at_cursor(stoat, |text, query, column, _| {
+        let chips = chip::chips(query);
+        let last = chips
+            .iter()
+            .rev()
+            .find(|chip| chip.column.as_deref() == Some(column))
+            .ok_or("no chip on this column")?;
+        Ok(edit::remove_chip(text, query, last))
+    })
+}
+
+/// Undo the focused table's last query edit, whether typed into the query or
+/// written by a grid key.
+pub(super) fn undo_query(stoat: &mut Stoat) -> UpdateEffect {
+    step_query_history(stoat, |query| query.undo().is_some())
+}
+
+/// Redo the focused table's query edit that the last undo took back.
+pub(super) fn redo_query(stoat: &mut Stoat) -> UpdateEffect {
+    step_query_history(stoat, |query| query.redo().is_some())
+}
+
 /// Run `act` on the focused table and redraw, or do nothing with no table
 /// focused.
 fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {
@@ -160,5 +211,84 @@ fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> Upd
             UpdateEffect::Redraw
         },
         None => UpdateEffect::None,
+    }
+}
+
+/// Write into the focused table's query the edit `edit` computes from the
+/// column name and the cell value under the grid's cursor.
+///
+/// The tree layout's cursor stands on a tree row rather than a cell, so there
+/// the status says how to reach the grid and nothing is written. A cell the
+/// row lacks hands `edit` no value.
+fn write_at_cursor(
+    stoat: &mut Stoat,
+    edit: impl FnOnce(&str, &Query, &str, Option<&Value>) -> Result<TextEdit, &'static str>,
+) -> UpdateEffect {
+    let Some(table) = stoat.active_workspace().focused_table() else {
+        return UpdateEffect::None;
+    };
+    if table.layout == TableLayout::Tree {
+        stoat.set_status("switch to the table layout with t");
+        return UpdateEffect::Redraw;
+    }
+
+    let (row, column) = table.cursor;
+    let (Some(row), Some(column)) = (table.result.rows.get(row), table.result.columns.get(column))
+    else {
+        return UpdateEffect::None;
+    };
+    let value = shape::cell(row, column);
+    let name = column.name.clone();
+    write_query(stoat, |text, query| {
+        edit(text, query, &name, value.as_ref())
+    })
+}
+
+/// Apply the edit `edit` computes from the focused table's query text as one
+/// edit of its query buffer, which the next pump reads and runs.
+///
+/// An `Err` from `edit` is a status that says why it wrote nothing. No undo
+/// group is open on the query while the grid takes the keys, so the edit is
+/// one undo step of its own.
+fn write_query(
+    stoat: &mut Stoat,
+    edit: impl FnOnce(&str, &Query) -> Result<TextEdit, &'static str>,
+) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let Some(query) = ws
+        .focused_table()
+        .and_then(|table| ws.buffers.get(table.query_buffer))
+    else {
+        return UpdateEffect::None;
+    };
+
+    let written = {
+        let mut query = query.write().expect("buffer poisoned");
+        let text = query.rope().to_string();
+        edit(&text, &parser::parse(&text).node).map(|change| query.edit(change.range, &change.text))
+    };
+    if let Err(status) = written {
+        stoat.set_status(status);
+    }
+    UpdateEffect::Redraw
+}
+
+/// Run `step` on the focused table's query buffer, and redraw when it answers
+/// that it found an edit to undo or redo.
+fn step_query_history(
+    stoat: &mut Stoat,
+    step: impl FnOnce(&mut TextBuffer) -> bool,
+) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let Some(query) = ws
+        .focused_table()
+        .and_then(|table| ws.buffers.get(table.query_buffer))
+    else {
+        return UpdateEffect::None;
+    };
+
+    match step(&mut query.write().expect("buffer poisoned")) {
+        true => UpdateEffect::Redraw,
+        false => UpdateEffect::None,
     }
 }

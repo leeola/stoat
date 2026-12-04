@@ -19,7 +19,7 @@ use stoat::{
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
     test_harness::TestHarness,
 };
-use stoat_action::{GotoLastAccessed, NewTab, SplitRight, TableDown, TableView};
+use stoat_action::{GotoLastAccessed, NewTab, SplitRight, TableDown, TableRedoQuery, TableView};
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it.
@@ -1231,4 +1231,190 @@ fn the_tree_takes_a_run_made_in_the_grid() {
             "[0].total",
         ],
     );
+}
+
+/// Types `keys` on the grid and lets the run of the query they wrote finish.
+fn write(h: &mut TestHarness, keys: &str) {
+    h.type_keys(keys);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+}
+
+/// Puts the focused table's cursor on `row` of the column `name`.
+fn cursor_on(h: &mut TestHarness, row: usize, name: &str) {
+    let table = h
+        .stoat
+        .active_workspace_mut()
+        .focused_table_mut()
+        .expect("a focused table");
+    let column = table
+        .result
+        .columns
+        .iter()
+        .position(|column| column.name == name)
+        .expect("the column");
+    table.cursor_to(Some(row), Some(column));
+}
+
+/// The focused table's `field` of each row, joined by spaces.
+fn cells(h: &TestHarness, field: &str) -> String {
+    let cells: Vec<String> = focused_table(h)
+        .result
+        .rows
+        .iter()
+        .map(|row| row.value.field(field).expect("the field").to_string())
+        .collect();
+    cells.join(" ")
+}
+
+#[test]
+fn s_cycles_the_column_sort() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "revenue");
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        write(&mut h, "s");
+        seen.push((query_text(&h), cells(&h, "revenue")));
+    }
+
+    let seen: Vec<(&str, &str)> = seen
+        .iter()
+        .map(|(query, cells)| (query.as_str(), cells.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "sort {revenue}",
+                "48.00 56.00 62.50 126.00 126.00 140.00 144.00 216.00 264.00 649.00"
+            ),
+            (
+                "sort {-revenue}",
+                "649.00 264.00 216.00 144.00 140.00 126.00 126.00 62.50 56.00 48.00"
+            ),
+            (
+                "",
+                "144.00 126.00 56.00 48.00 140.00 649.00 62.50 216.00 126.00 264.00"
+            ),
+        ],
+    );
+}
+
+#[test]
+fn f_filters_to_the_cell_and_shift_f_filters_it_out() {
+    let seen = ["f", "F"].map(|key| {
+        let mut h = sales_table(24);
+        cursor_on(&mut h, 0, "region");
+        write(&mut h, key);
+        (query_text(&h), cells(&h, "region"))
+    });
+
+    assert_eq!(
+        seen,
+        [
+            (
+                "filter region == \"west\"".to_string(),
+                "west west west".to_string()
+            ),
+            (
+                "filter region != \"west\"".to_string(),
+                "south south east east south north east".to_string()
+            ),
+        ],
+    );
+}
+
+/// A second filter lands as a step of its own, and `x` takes out the last
+/// chip on the cursor's column, or says the column has none.
+#[test]
+fn filters_stack_as_steps_and_x_removes_the_last() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "region");
+    write(&mut h, "F");
+    write(&mut h, "F");
+    let stacked = (query_text(&h), cells(&h, "region"));
+    write(&mut h, "x");
+    let removed = (query_text(&h), cells(&h, "region"));
+    cursor_on(&mut h, 0, "rep");
+    write(&mut h, "x");
+
+    assert_eq!(
+        (
+            stacked,
+            removed,
+            query_text(&h),
+            h.stoat.pending_message.as_deref()
+        ),
+        (
+            (
+                "filter region != \"west\"\nfilter region != \"south\"".to_string(),
+                "east east north east".to_string()
+            ),
+            (
+                "filter region != \"west\"".to_string(),
+                "south south east east south north east".to_string()
+            ),
+            "filter region != \"west\"".to_string(),
+            Some("no chip on this column"),
+        ),
+    );
+}
+
+/// `u` takes back one write from the grid at a time, and `U` puts the last one
+/// back. With nothing left to redo, a redo changes nothing to redraw.
+#[test]
+fn u_undoes_one_write_from_the_grid() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 0, "region");
+    write(&mut h, "f");
+    cursor_on(&mut h, 0, "revenue");
+    write(&mut h, "s");
+    let mut seen = Vec::new();
+    for key in ["u", "u", "U"] {
+        write(&mut h, key);
+        seen.push((query_text(&h), focused_table(&h).result.rows.len()));
+    }
+    let redos = [(); 2].map(|()| action_handlers::dispatch(&mut h.stoat, &TableRedoQuery));
+
+    let west = "filter region == \"west\"".to_string();
+    assert_eq!(
+        (seen, redos),
+        (
+            vec![(west.clone(), 3), (String::new(), 10), (west, 3)],
+            [UpdateEffect::Redraw, UpdateEffect::None]
+        ),
+    );
+}
+
+/// The `coupon` cell of an order that lacks the key filters with `missing`,
+/// which keeps the orders without one.
+#[test]
+fn a_missing_cell_filters_with_missing() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    h.type_keys("t");
+    cursor_on(&mut h, 1, "coupon");
+    write(&mut h, "f");
+
+    assert_eq!(
+        (query_text(&h), cells(&h, "order_id")),
+        ("filter missing coupon".to_string(), "10242".to_string()),
+    );
+}
+
+/// The tree's cursor stands on a row of the tree rather than a cell, so each
+/// key that writes from a cell says how to reach the grid and writes nothing.
+#[test]
+fn the_writing_keys_wait_for_the_table_layout() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    let seen = ["s", "f", "F", "x"].map(|key| {
+        h.stoat.pending_message = None;
+        write(&mut h, key);
+        (query_text(&h), h.stoat.pending_message.clone())
+    });
+
+    let pointed = (
+        String::new(),
+        Some("switch to the table layout with t".to_string()),
+    );
+    assert_eq!(seen, [(); 4].map(|()| pointed.clone()));
 }

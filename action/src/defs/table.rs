@@ -206,3 +206,74 @@ define_action!(
      tree, or move to its parent when it is closed already.",
     ActionPriority::Rare
 );
+
+define_action!(
+    TableSortDef,
+    TableSort,
+    "TableSort",
+    ActionKind::TableSort,
+    "sort the table by the cursor column",
+    "Turn the sort on the focused table view's cursor column one step, from \
+     unsorted to ascending, to descending, and back to unsorted, by writing \
+     the key into the table's query. Each press is one undo step of the \
+     query.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableFilterValueDef,
+    TableFilterValue,
+    "TableFilterValue",
+    ActionKind::TableFilterValue,
+    "keep the rows that hold the cursor cell's value",
+    "Add a filter step to the focused table view's query that keeps the rows \
+     whose cursor column holds the value under the cursor. On a cell the \
+     record lacks, it keeps the rows that lack the column too.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableFilterOutDef,
+    TableFilterOut,
+    "TableFilterOut",
+    ActionKind::TableFilterOut,
+    "drop the rows that hold the cursor cell's value",
+    "Add a filter step to the focused table view's query that drops the rows \
+     whose cursor column holds the value under the cursor. On a cell the \
+     record lacks, it keeps the rows that have the column.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableRemoveChipDef,
+    TableRemoveChip,
+    "TableRemoveChip",
+    ActionKind::TableRemoveChip,
+    "remove the cursor column's last chip",
+    "Remove from the focused table view's query the clause of the last chip \
+     on the cursor column, a filter condition that tests the column or a \
+     sort key that orders by it.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableUndoQueryDef,
+    TableUndoQuery,
+    "TableUndoQuery",
+    ActionKind::TableUndoQuery,
+    "undo the table query's last edit",
+    "Undo the last edit of the focused table view's query, typed or written \
+     by a grid key, and run the query again.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableRedoQueryDef,
+    TableRedoQuery,
+    "TableRedoQuery",
+    ActionKind::TableRedoQuery,
+    "redo the table query's undone edit",
+    "Redo the edit of the focused table view's query that the last undo took \
+     back, and run the query again.",
+    ActionPriority::Rare
+);
