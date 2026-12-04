@@ -1,13 +1,16 @@
-//! The stack of the status panel's listed rows, built off the run loop.
+//! The stacks of the status panel, built off the run loop.
 //!
-//! A diff costs too much to build on a key press, so the panel builds the stack
-//! on the blocking pool, as the commit picker builds its patches. A build
-//! belongs to the read whose rows it was built from, and a stack shows only
-//! while that read holds.
+//! A diff costs too much to build on a key press, so the panel builds its
+//! stacks on the blocking pool, as the commit picker builds its patches. The
+//! stack of every listed row belongs to the read whose rows it was built from,
+//! and the files view's stack of the selected row to that read and that row.
 
 use super::{
-    stack::{SideText, StackEntry, StackWindow, StatusStack, STACK_CONTEXT, STACK_SIDE_MAX_BYTES},
-    FileRow, GitStatusPanel, Note, RowKind, SectionKind,
+    stack::{
+        SideText, StackEntry, StackWindow, StatusStack, FILE_CONTEXT, STACK_CONTEXT,
+        STACK_SIDE_MAX_BYTES,
+    },
+    FileRow, GitStatusPanel, Note, RowKind, SectionKind, StatusView,
 };
 use crate::{
     app::Stoat,
@@ -87,6 +90,33 @@ impl fmt::Debug for StackState {
             .field("key", &self.key)
             .field("scroll", &self.scroll)
             .field("detached", &self.detached)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The files view's stack of the selected row and the build that makes it.
+///
+/// It reads one file with [`FILE_CONTEXT`] lines around each change, so it
+/// stands apart from the stack of every listed row, which Tab shows again at
+/// once. A build belongs to the read and the row it was built for, and a new
+/// one drops the last file's stack, so the pane never shows another row's
+/// file under the selected row's caption.
+#[derive(Default)]
+pub struct FileStack {
+    /// The read count and the selected row of the last build armed, or `None`
+    /// before a build and with no row selected.
+    key: Option<(u64, usize)>,
+    stack: Option<Arc<StatusStack>>,
+    /// The first row the files view shows.
+    pub scroll: usize,
+    load: Pending<StatusStack>,
+}
+
+impl fmt::Debug for FileStack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileStack")
+            .field("key", &self.key)
+            .field("scroll", &self.scroll)
             .finish_non_exhaustive()
     }
 }
@@ -185,6 +215,21 @@ impl GitStatusPanel {
         Some((shown, shown.stack.window(want, height)))
     }
 
+    /// The read count and the selected row that the files view's stack must
+    /// have been built for, or `None` with no row selected.
+    pub fn file_key(&self) -> Option<(u64, usize)> {
+        self.selected_row().map(|_| (self.reads, self.selected))
+    }
+
+    /// The files view's stack of the selected row, while it was built for the
+    /// current read and that row.
+    pub fn file_stack(&self) -> Option<&Arc<StatusStack>> {
+        self.file
+            .stack
+            .as_ref()
+            .filter(|_| self.file.key == self.file_key())
+    }
+
     /// Scroll the stack by `rows`, down for a positive count, which takes it
     /// off the selection.
     ///
@@ -211,12 +256,13 @@ impl GitStatusPanel {
     }
 
     /// Drop the stack on show and the read it was built for, so the next pump
-    /// builds it again.
+    /// builds it again, and the files view's stack with it.
     ///
     /// The free scroll and whether the stack follows the selection stay.
     pub fn invalidate_stack(&mut self) {
         self.stack.key = None;
         self.stack.stack = None;
+        self.file = FileStack::default();
     }
 
     /// File `stack` as the stack of the current read, as a build that landed
@@ -225,6 +271,17 @@ impl GitStatusPanel {
     pub fn show_stack(&mut self, stack: StatusStack) {
         self.stack.key = self.stack_key();
         self.stack.stack = Some(Arc::new(stack));
+    }
+
+    /// File `stack` as the files view's stack of the current read and the
+    /// selected row, from its top, as a build that landed would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn show_file(&mut self, stack: StatusStack) {
+        self.file = FileStack {
+            key: self.file_key(),
+            stack: Some(Arc::new(stack)),
+            ..FileStack::default()
+        };
     }
 
     /// The row of `stack` that holds the selected row's File Header.
@@ -247,15 +304,24 @@ pub fn row_sides(kind: SectionKind, row: &FileRow) -> (PatchSide, PatchSide) {
     }
 }
 
+/// Pump the panel's stacks, the stack of every listed row and the files
+/// view's stack of the selected row.
+///
+/// Answers whether either started a build or filed a stack, which a settle
+/// reads as progress, and `false` on every other pass.
+pub fn pump_preview(stoat: &mut Stoat) -> bool {
+    pump_stack(stoat) | pump_file(stoat)
+}
+
 /// Start the build of the stack once the read it belongs to moves, and file
 /// the stack when its build lands.
 ///
-/// Answers whether it started a build or filed a stack, which a settle reads
-/// as progress, and `false` on every other pass. The stack holds every row, so
-/// a selection move starts no build, and the last read's stack stays on show
-/// while a build runs. With no row listed it drops the stack and clears a
-/// build in flight, which would otherwise land as the stack of the empty read.
-pub fn pump_preview(stoat: &mut Stoat) -> bool {
+/// Answers whether it started a build or filed a stack. The stack holds every
+/// row, so a selection move starts no build, and the last read's stack stays
+/// on show while a build runs. With no row listed it drops the stack and clears
+/// a build in flight, which would otherwise land as the stack of the empty
+/// read.
+fn pump_stack(stoat: &mut Stoat) -> bool {
     let Some(panel) = stoat.git_status.as_ref() else {
         return false;
     };
@@ -282,6 +348,47 @@ pub fn pump_preview(stoat: &mut Stoat) -> bool {
     };
     if let Some(stack) = panel.stack.load.poll(&stoat.redraw_notify) {
         panel.stack.stack = Some(Arc::new(stack));
+        progress = true;
+    }
+    progress
+}
+
+/// Start the build of the files view's stack once the read or the selected
+/// row moves while the files view is on, and file the stack when its build
+/// lands.
+///
+/// Answers whether it started a build or filed a stack. A new build starts
+/// its file at the top and drops the last file's stack, so the pane reads
+/// `loading diff...` until it lands. The changes view builds no file stack.
+fn pump_file(stoat: &mut Stoat) -> bool {
+    let Some(panel) = stoat.git_status.as_ref() else {
+        return false;
+    };
+    if panel.view != StatusView::Files {
+        return false;
+    }
+    let target = panel.file_key();
+    let mut progress = false;
+    if panel.file.key != target {
+        let task = target.and_then(|(_, row)| spawn_stack(stoat, RowPick::Only(row), FILE_CONTEXT));
+        let Some(panel) = stoat.git_status.as_mut() else {
+            return false;
+        };
+        panel.file = FileStack {
+            key: target,
+            ..FileStack::default()
+        };
+        if let Some(task) = task {
+            panel.file.load.arm(task);
+        }
+        progress = true;
+    }
+
+    let Some(panel) = stoat.git_status.as_mut() else {
+        return progress;
+    };
+    if let Some(stack) = panel.file.load.poll(&stoat.redraw_notify) {
+        panel.file.stack = Some(Arc::new(stack));
         progress = true;
     }
     progress
@@ -570,6 +677,28 @@ mod tests {
         assert_eq!(
             [built, stepped, current(&panel)],
             [Some(true), Some(true), Some(false)],
+        );
+    }
+
+    /// The files view's stack shows while the read and the selected row it
+    /// was built for hold. A selection move hides it until the selection comes
+    /// back, and another read hides it.
+    #[test]
+    fn a_file_stack_shows_only_for_the_read_and_the_row_it_was_built_for() {
+        let mut panel = two_row_panel();
+        panel.show_file(stack_of(&["a.rs"]));
+        let shown = |panel: &GitStatusPanel| panel.file_stack().is_some();
+        let built = shown(&panel);
+        panel.step(1);
+        let stepped = shown(&panel);
+        panel.step(-1);
+        let back = shown(&panel);
+        let model = panel.model.clone().expect("a model landed");
+        panel.land(model);
+
+        assert_eq!(
+            [built, stepped, back, shown(&panel)],
+            [true, false, true, false],
         );
     }
 

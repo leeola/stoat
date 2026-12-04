@@ -12,7 +12,7 @@ use stoat::{
     app::{Stoat, UpdateEffect},
     badge::BadgeSource,
     git_status::{
-        stack::{StackNote, StatusStack},
+        stack::{StackNote, StackRow, StatusStack},
         GitStatusModel, Note, SectionKind, StatusDials, StatusView,
     },
     host::{FakeRepoBuilder, FsHost},
@@ -1481,6 +1481,146 @@ fn strip_text(h: &mut TestHarness) -> String {
         .expect("the largest box holds the strip row");
     (strip.x..strip.right())
         .map(|x| buf[(x, strip.y)].symbol())
+        .collect()
+}
+
+/// The files view builds the selected file alone with five context lines
+/// around each change, where the stack of every row takes three. Over a 40
+/// line file changed at lines 10 and 30, its folds hide 4 lines from line 1,
+/// 9 from line 16, and 5 from line 36.
+#[test]
+fn the_files_view_builds_the_selected_file_with_five_context_lines() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    let file = file_stack(&h).expect("the file stack built");
+
+    assert_eq!(
+        (
+            file.files.len(),
+            file.document.files[0].rel_path.as_str(),
+            folds(&file),
+            folds(&stack(&h).expect("the stack built")),
+        ),
+        (
+            1,
+            "a.rs",
+            vec![(4, 1), (9, 16), (5, 36)],
+            vec![(6, 1), (13, 14), (7, 34)],
+        ),
+    );
+}
+
+/// The changes view builds no file stack, and a selection move there keeps
+/// the stack of every row on show.
+#[test]
+fn the_changes_view_builds_no_file_stack() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    let before = stack(&h).expect("the stack built");
+    h.type_keys("j");
+    h.settle();
+
+    assert_eq!(
+        (
+            file_stack(&h).is_none(),
+            stack(&h).map(|after| Arc::ptr_eq(&before, &after)),
+        ),
+        (true, Some(true)),
+    );
+}
+
+/// A selection move in the files view builds the newly selected file's
+/// stack, which shows from its top.
+#[test]
+fn a_selection_move_in_the_files_view_builds_the_next_file_from_its_top() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    h.stoat
+        .git_status
+        .as_mut()
+        .expect("the panel is open")
+        .file
+        .scroll = 7;
+    press(&mut h, "j");
+    let scroll = h.stoat.git_status.as_ref().map(|panel| panel.file.scroll);
+
+    assert_eq!(
+        (
+            file_stack(&h).map(|file| file.document.files[0].rel_path.clone()),
+            scroll,
+        ),
+        (Some("b.rs".to_string()), Some(0)),
+    );
+}
+
+/// The files view shows no file while its build runs, rather than a stack of
+/// another row, and shows the file once the build lands.
+#[test]
+fn the_files_view_reads_no_file_until_its_build_lands() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    h.hold_blocking();
+    h.type_keys("tab");
+    let building = file_stack(&h).is_none();
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!((building, file_stack(&h).is_some()), (true, true));
+}
+
+/// A theme switch builds the files view's stack again, since a stack bakes
+/// the theme's syntax colors.
+#[test]
+fn a_theme_switch_builds_the_file_stack_again() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    let before = file_stack(&h).expect("the file stack built");
+    dispatch(
+        &mut h.stoat,
+        &stoat_action::SetTheme {
+            name: "default_dark".to_string(),
+        },
+    );
+    h.settle();
+
+    assert_eq!(
+        file_stack(&h).map(|after| Arc::ptr_eq(&before, &after)),
+        Some(false),
+    );
+}
+
+/// A repository whose `a.rs`, 40 numbered lines, holds unstaged changes at
+/// lines 10 and 30, beside an unstaged one line `b.rs`.
+fn two_unstaged_files() -> TestHarness {
+    let base: String = (1..=40).map(|line| format!("{line}\n")).collect();
+    let new = base
+        .replace("\n10\n", "\n10 changed\n")
+        .replace("\n30\n", "\n30 changed\n");
+    repo_harness(|repo| {
+        repo.head_file("a.rs", &base)
+            .unstaged_file("a.rs", &new)
+            .head_file("b.rs", "b\n")
+            .unstaged_file("b.rs", "B\n");
+    })
+}
+
+/// The open panel's files view stack, when one shows.
+fn file_stack(h: &TestHarness) -> Option<Arc<StatusStack>> {
+    h.stoat.git_status.as_ref()?.file_stack().cloned()
+}
+
+/// The `(hidden, first)` of every Fold Row of `stack`, in row order.
+fn folds(stack: &StatusStack) -> Vec<(u32, u32)> {
+    stack
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            StackRow::Fold { hidden, first, .. } => Some((*hidden, *first)),
+            _ => None,
+        })
         .collect()
 }
 

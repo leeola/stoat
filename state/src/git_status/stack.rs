@@ -26,6 +26,10 @@ use stoat_language::LanguageRegistry;
 /// the context a changes view shows.
 pub const STACK_CONTEXT: u32 = 3;
 
+/// The unchanged lines a hunk of the files view shows on each side of its
+/// changes, which has the room of a pane for one file.
+pub const FILE_CONTEXT: u32 = 5;
+
 /// The longest side the stack diffs, in bytes.
 ///
 /// A longer side reads as too large to show. Its diff would hold the build for
@@ -253,6 +257,20 @@ impl StatusStack {
             scroll,
             above: self.headers.partition_point(|&header| header < scroll),
             body_rows,
+        }
+    }
+
+    /// The window that shows a stack of one file from row `want` in a pane
+    /// `height` rows tall.
+    ///
+    /// The scroll stops at the row that fills the last page. A stack of one
+    /// file keeps no row for a count of the files above it, so the window
+    /// takes the whole pane.
+    pub fn page_window(&self, want: usize, height: u16) -> StackWindow {
+        StackWindow {
+            scroll: want.min(self.rows.len().saturating_sub(usize::from(height))),
+            above: 0,
+            body_rows: height,
         }
     }
 
@@ -688,6 +706,33 @@ mod tests {
                 file.buffer_highlights.is_some()
             ),
             (true, true),
+        );
+    }
+
+    /// A page window stops where the last page fills the pane, counts no file
+    /// above its first row, and gives every row of the pane to the stack's
+    /// rows. A 29 line untracked file holds 30 rows, so a 10 row pane's last
+    /// page starts at row 20.
+    #[test]
+    fn a_page_window_stops_at_the_last_page_and_counts_no_file_above() {
+        let stack = build(vec![entry(
+            "n.txt",
+            SectionKind::Untracked,
+            text(""),
+            text(&numbered(29)),
+        )]);
+        let window = |scroll| StackWindow {
+            scroll,
+            above: 0,
+            body_rows: 10,
+        };
+
+        assert_eq!(
+            (
+                stack.rows.len(),
+                [0, 12, 99].map(|want| stack.page_window(want, 10))
+            ),
+            (30, [window(0), window(12), window(20)]),
         );
     }
 

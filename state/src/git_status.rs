@@ -33,7 +33,7 @@ mod preview;
 pub mod stack;
 
 pub use preview::{
-    pump_preview, row_sides, spawn_stack, PatchSide, RowPick, ShownStack, StackState,
+    pump_preview, row_sides, spawn_stack, FileStack, PatchSide, RowPick, ShownStack, StackState,
 };
 
 /// The branch a branch with no upstream measures against.
@@ -263,6 +263,9 @@ pub struct GitStatusPanel {
     reads: u64,
     /// The stack of every listed row, built off the run loop once per read.
     pub stack: StackState,
+    /// The files view's stack of the selected row, built off the run loop once
+    /// per read and selected row while the files view is on.
+    pub file: FileStack,
 }
 
 /// The bold and syntax pair the git status stack paints with.
