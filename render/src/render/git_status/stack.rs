@@ -67,7 +67,8 @@ const ABOVE_GAP: u16 = 16;
 pub struct StackPaint<'a> {
     pub stack: &'a StatusStack,
     pub theme: &'a Theme,
-    /// The diff view's dials, which a stack shares with every diff surface.
+    /// The dials the rows paint with, the session's with the git status
+    /// panel's bold and syntax pair in place of theirs.
     pub dials: PreviewDials,
     /// The file whose File Header carries the focus edge, the one the panel's
     /// keys act on, or `None` for no edge.

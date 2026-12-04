@@ -1,6 +1,7 @@
 use super::{
     merge_banner, BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note,
     OpBanner, OpKind, RebaseProgress, RepoTotals, RowKind, Section, SectionKind, SectionTotals,
+    StatusDials,
 };
 use crate::{
     commit_context::KindTag,
@@ -500,6 +501,18 @@ fn each_section_reads_its_git_status_color_scope() {
             ],
             scope::DIFF_UNTRACKED,
         ),
+    );
+}
+
+/// A panel opens on its changed nodes alone, bold and in their diff colors.
+#[test]
+fn a_panel_opens_on_changed_nodes() {
+    assert_eq!(
+        GitStatusPanel::default().dials,
+        StatusDials {
+            bold: true,
+            syntax: false,
+        },
     );
 }
 

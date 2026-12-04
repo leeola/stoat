@@ -253,11 +253,37 @@ pub struct GitStatusPanel {
     /// The first row the body shows, as an index into [`Self::rows`], which
     /// [`Self::scroll_into_view`] moves to keep the selected row in view.
     pub top: usize,
+    /// The bold and syntax pair the panel's stack paints with, in place of
+    /// the session's.
+    pub dials: StatusDials,
     /// How many models have landed, which keys the stack to the read whose
     /// rows it was built from.
     reads: u64,
     /// The stack of every listed row, built off the run loop once per read.
     pub stack: StackState,
+}
+
+/// The bold and syntax pair the git status stack paints with.
+///
+/// The panel holds a pair of its own so the stack opens on the changed nodes
+/// alone, bold and in their diff colors, while everything else recedes,
+/// whatever the session's diff dials read. A panel is made new on every open,
+/// so every open starts from the default pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StatusDials {
+    /// Whether every change span bolds.
+    pub bold: bool,
+    /// Whether the stack paints syntax colors.
+    pub syntax: bool,
+}
+
+impl Default for StatusDials {
+    fn default() -> Self {
+        Self {
+            bold: true,
+            syntax: false,
+        }
+    }
 }
 
 /// One line of the panel's body, which lists each section's head over its

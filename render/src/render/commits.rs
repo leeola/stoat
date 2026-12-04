@@ -23,6 +23,7 @@ use stoat_state::{
     commit_picker::{age_label, age_words},
     diff_map::{BaseHighlights, ChangeKind, ProseChange},
     display_map::DEFAULT_TAB_SIZE,
+    git_status::StatusDials,
     host::{CommitFileChange, CommitFileChangeKind, CommitInfo},
     pane::Pane,
     review::{ReviewRow, ReviewSide},
@@ -1693,6 +1694,23 @@ impl PreviewDials {
         }
     }
 
+    /// These dials with the git status panel's `pair` in place of their bold
+    /// and syntax, as the panel's stack paints.
+    ///
+    /// The soften level and the underline flag stay the session's. How far
+    /// context recedes, and whether a change stays marked on a theme whose
+    /// colors do not stand out, hold for every diff the session paints.
+    pub(crate) fn with_status(self, pair: StatusDials) -> Self {
+        Self {
+            paint: DiffDials {
+                bold: pair.bold,
+                syntax: pair.syntax,
+                ..self.paint
+            },
+            syntax: pair.syntax,
+        }
+    }
+
     /// The values a fresh session paints with, for a test of a preview paint.
     #[cfg(test)]
     pub(crate) fn shipped() -> Self {
@@ -2110,6 +2128,7 @@ mod tests {
         commit_list::{CommitListState, CommitRefs},
         diff_map::{ChangeKind, ProseChange},
         display_map::{highlights::HighlightStyle, DEFAULT_TAB_SIZE, WRAP_MARK},
+        git_status::StatusDials,
         host::{CommitFileChange, CommitFileChangeKind, CommitInfo, FakeGit, GitHost},
         review::{ReviewFileInput, ReviewHunk, ReviewRow, ReviewSide},
         review_session::DiffDocument,
@@ -3404,6 +3423,36 @@ mod tests {
                     .chain([cell("1", teal, true), cell(";", Color::Reset, false)])
                     .collect::<Vec<_>>(),
                 true,
+            ),
+        );
+    }
+
+    /// The status panel's pair takes the place of the session's bold and
+    /// syntax, in the paint and in the token spans alike, and the soften scale
+    /// and the underline stay the session's.
+    #[test]
+    fn the_status_pair_replaces_bold_and_syntax_and_keeps_the_rest() {
+        let session = PreviewDials {
+            paint: DiffDials {
+                soften_scale: 0.5,
+                bold: false,
+                underline: true,
+                syntax: true,
+            },
+            syntax: true,
+        };
+        let status = session.with_status(StatusDials::default());
+
+        assert_eq!(
+            (status.paint, status.syntax),
+            (
+                DiffDials {
+                    soften_scale: 0.5,
+                    bold: true,
+                    underline: true,
+                    syntax: false,
+                },
+                false,
             ),
         );
     }

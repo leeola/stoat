@@ -240,7 +240,8 @@ pub fn git_status_layout(
 /// height the window leaves it. Until the first read lands, the header names
 /// the modal alone and the list holds one blank row.
 ///
-/// The largest box paints the stack with `dials` under the strip row, in the
+/// The largest box paints the stack under the strip row with the session's
+/// `dials`, the panel's own bold and syntax pair in place of theirs, in the
 /// window [`GitStatusPanel::stack_window`] gives, or `loading diff...` until
 /// the stack builds. The window's first row becomes the stack's scroll, so a
 /// free scroll past the stack's last page steps back from where the pane
@@ -257,6 +258,7 @@ pub(crate) fn render_git_status(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
+    let dials = dials.with_status(panel.dials);
     let Some(layout) = git_status_layout(area, panel.model.as_ref(), minimap.is_some()) else {
         return;
     };

@@ -6,6 +6,7 @@ use super::{
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     commits::PreviewDials,
+    review::DiffDials,
     test_fixture, TypeScale,
 };
 use ratatui::{
@@ -13,14 +14,18 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use stoat_language::LanguageRegistry;
 use stoat_state::{
     app::DEFAULT_KEYMAP,
+    display_map::highlights::HighlightStyle,
     git_status::{
         stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner, OpKind,
-        RowKind, Section, SectionKind,
+        RowKind, Section, SectionKind, StatusDials,
     },
     theme::{scope, Theme, TypeRole},
     theme_colors::dim_rgb,
@@ -431,6 +436,113 @@ fn rows_stack(model: &GitStatusModel) -> StatusStack {
         .collect();
     let langs = LanguageRegistry::standard();
     StatusStack::build(&langs, &model.root, entries, STACK_CONTEXT, None)
+}
+
+/// The stack paints with the panel's bold and syntax pair whatever the
+/// session's dials read. On open the changed nodes read bold in the added
+/// color under a shipped session and under one of bold on and syntax off
+/// alike, and a pair of bold off and syntax on bolds no cell and paints the
+/// `fn` keyword in the theme's keyword color.
+#[test]
+fn the_stack_paints_the_panel_s_pair_whatever_the_session_holds() {
+    let theme = ermine_night();
+    let keyword = theme.get("syntax.keyword").fg.expect("a keyword color");
+    let added = theme.get(scope::DIFF_ADDED).fg.expect("an added color");
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(1));
+    panel.show_stack(keyword_stack(keyword));
+    let session = PreviewDials {
+        paint: DiffDials {
+            bold: true,
+            syntax: false,
+            ..DiffDials::shipped()
+        },
+        syntax: false,
+    };
+    let shipped = new_half(&mut panel, &theme, PreviewDials::shipped());
+    let pressed = new_half(&mut panel, &theme, session);
+    panel.dials = StatusDials {
+        bold: false,
+        syntax: true,
+    };
+    let turned = new_half(&mut panel, &theme, PreviewDials::shipped());
+    let bold = |cells: &[(String, Color, bool)]| -> Vec<(String, Color)> {
+        cells
+            .iter()
+            .filter(|(_, _, bold)| *bold)
+            .map(|(symbol, fg, _)| (symbol.clone(), *fg))
+            .collect()
+    };
+
+    assert_eq!(
+        (
+            shipped == pressed,
+            bold(&shipped),
+            bold(&turned),
+            turned[5..7].to_vec()
+        ),
+        (
+            true,
+            ["f", "n", "(", ")", "{", "}"]
+                .map(|symbol| (symbol.to_string(), added))
+                .to_vec(),
+            Vec::new(),
+            ["f", "n"]
+                .map(|symbol| (symbol.to_string(), keyword, false))
+                .to_vec(),
+        ),
+    );
+}
+
+/// The stack of `0.rs`, its one line `mod b {}` made `fn b() {}`, with the
+/// new side's `fn` in `keyword`.
+fn keyword_stack(keyword: Color) -> StatusStack {
+    let entry = StackEntry {
+        rel: "0.rs".into(),
+        section: SectionKind::Staged,
+        kind: RowKind::Modified,
+        sides: SectionKind::Staged.patch_sides(),
+        base: SideText::Text("mod b {}\n".to_string()),
+        new: SideText::Text("fn b() {}\n".to_string()),
+    };
+    let langs = LanguageRegistry::standard();
+    let mut stack =
+        StatusStack::build(&langs, Path::new("/repo"), vec![entry], STACK_CONTEXT, None);
+    let style = HighlightStyle {
+        foreground: Some(keyword),
+        ..HighlightStyle::default()
+    };
+    stack.document.files[0].buffer_highlights = Some(Arc::new(vec![vec![(0..2, style)]]));
+    stack
+}
+
+/// The `(symbol, fg, bold)` of every cell of the stack's first changed row
+/// past its divider, as `panel` paints over a 160 by 50 window in `theme` and
+/// a dead scene under the session's `dials`.
+fn new_half(
+    panel: &mut GitStatusPanel,
+    theme: &Theme,
+    dials: PreviewDials,
+) -> Vec<(String, Color, bool)> {
+    let area = Rect::new(0, 0, 160, 50);
+    let mut buf = Buffer::empty(area);
+    let mut scene = ApcScene::new();
+    scene.set_live(false);
+    render_git_status(panel, theme, area, dials, None, &mut buf, &mut scene);
+    let pane = git_status_layout(area, panel.model.as_ref(), false)
+        .and_then(|layout| layout.preview)
+        .expect("the largest box holds the stack");
+    let y = pane.y + 1;
+    let divider = (pane.x..pane.right())
+        .find(|&x| buf[(x, y)].symbol() == "\u{2502}")
+        .expect("the row's divider");
+    (divider + 1..pane.right())
+        .map(|x| {
+            let cell = &buf[(x, y)];
+            let bold = cell.modifier.contains(Modifier::BOLD);
+            (cell.symbol().to_string(), cell.fg, bold)
+        })
+        .collect()
 }
 
 /// The modal opens with one blank list row before the first read lands, and a

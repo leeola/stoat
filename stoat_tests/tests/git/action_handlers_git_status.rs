@@ -34,7 +34,7 @@ use stoat::{
 use stoat_config::MinimapMode;
 use stoatty_protocol::{
     command::{self, Command, PoolDropCommand, PoolKind, PoolRegionCommand},
-    POOL_SCALE_PROTOCOL,
+    frame, POOL_SCALE_PROTOCOL,
 };
 use tokio::sync::mpsc;
 
@@ -1207,6 +1207,31 @@ fn minimap_harness(mode: MinimapMode) -> TestHarness {
     h
 }
 
+/// The stack pool's version follows the panel's bold and syntax pair and not
+/// the session's, and the session's underline flag still rides it.
+#[test]
+fn the_stack_pool_s_version_follows_the_panel_s_pair_and_not_the_session_s() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let version = |h: &TestHarness| {
+        let stack = stack(h).expect("the stack built");
+        apc_emit::stack_pool_version(&h.stoat, &stack, status_preview(h).width, None)
+    };
+    let rest = version(&h);
+    h.stoat.diff_bold = !h.stoat.diff_bold;
+    h.stoat.diff_syntax = !h.stoat.diff_syntax;
+    let session = version(&h);
+    let panel = h.stoat.git_status.as_mut().expect("the panel is open");
+    panel.dials.syntax = !panel.dials.syntax;
+    let pair = version(&h);
+    h.stoat.diff_underline = !h.stoat.diff_underline;
+
+    assert_eq!(
+        [session == rest, pair == session, version(&h) == pair],
+        [true, false, false],
+    );
+}
+
 /// Run the blocking work held so far, hold the work that comes after it, and
 /// settle, which lands the work that ran and starts what its landing queues.
 fn step_held(h: &mut TestHarness) {
@@ -1339,8 +1364,10 @@ fn moving_the_selection_keeps_the_stack_pool() {
 
 /// A new read and a theme switch each build the stack again, and each
 /// refills the stack's pages, though the rows keep their count. A step of
-/// each diff dial repaints every row, so it refills them too. An emit with
-/// nothing changed refills none.
+/// the session's soften level or underline flag, or of either dial of the
+/// panel's pair, repaints every row, so it refills them too. A step of the
+/// session's bold or syntax, which the stack does not paint with, refills
+/// none, nor does an emit with nothing changed.
 #[test]
 fn a_new_read_a_theme_switch_and_a_dial_step_refill_the_stack_pages() {
     let mut h = half_staged_harness();
@@ -1358,18 +1385,29 @@ fn a_new_read_a_theme_switch_and_a_dial_step_refill_the_stack_pages() {
     );
     h.settle();
     let theme = refilled(&emitted(&mut h));
-    let steps: [fn(&mut Stoat); 4] = [
+    let steps: [fn(&mut Stoat); 6] = [
         |stoat| stoat.diff_soften += 1,
         |stoat| stoat.diff_syntax = !stoat.diff_syntax,
         |stoat| stoat.diff_bold = !stoat.diff_bold,
         |stoat| stoat.diff_underline = !stoat.diff_underline,
+        |stoat| {
+            let panel = stoat.git_status.as_mut().expect("the panel is open");
+            panel.dials.syntax = !panel.dials.syntax;
+        },
+        |stoat| {
+            let panel = stoat.git_status.as_mut().expect("the panel is open");
+            panel.dials.bold = !panel.dials.bold;
+        },
     ];
     let dials = steps.map(|step| {
         step(&mut h.stoat);
         refilled(&emitted(&mut h))
     });
 
-    assert_eq!((idle, read, theme, dials), (false, true, true, [true; 4]),);
+    assert_eq!(
+        (idle, read, theme, dials),
+        (false, true, true, [true, false, false, true, true, true]),
+    );
 }
 
 /// The stack's pages carry the focus edge on the selected file's File Header,
@@ -1379,6 +1417,21 @@ fn the_stack_pages_carry_the_focus_edge() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     assert_eq!(page_edges(&emitted(&mut h)), 1);
+}
+
+/// The stack's pages paint with the panel's bold and syntax pair, so a session
+/// with both flipped fills the stack's first page as a shipped session does.
+#[test]
+fn the_stack_pages_paint_the_panel_s_pair_whatever_the_session_holds() {
+    let first_page = |flip: bool| {
+        let mut h = half_staged_harness();
+        h.stoat.diff_bold ^= flip;
+        h.stoat.diff_syntax ^= flip;
+        run(&mut h, ":git status");
+        stack_page(&mut h)
+    };
+
+    assert_eq!(first_page(true), first_page(false));
 }
 
 /// A selection move refills the stack's pages, whose File Headers carry the
@@ -1613,6 +1666,34 @@ fn page_edges(commands: &[Command]) -> usize {
         .iter()
         .filter(|sent| matches!(sent, Command::Bar(bar) if bar.x == 0 && bar.width == 6))
         .count()
+}
+
+/// The bytes the harness's next emit fills the stack's first page with,
+/// between the page's fill frame and the frame that closes it.
+fn stack_page(h: &mut TestHarness) -> Vec<u8> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    let mut bytes = Vec::new();
+    while let Ok(batch) = rx.try_recv() {
+        bytes.extend(batch);
+    }
+
+    let (mut at, mut begun) = (0, None);
+    while let Some(span) = frame::apc_span(&bytes[at..]) {
+        let (start, end) = (at + span.start, at + span.end);
+        match (command::decode(&bytes[start..end]), begun) {
+            (Some(Command::Fill(fill)), None)
+                if fill.pool == GIT_STATUS_PREVIEW && fill.index == 0 =>
+            {
+                begun = Some(end);
+            },
+            (Some(Command::FillEnd), Some(from)) => return bytes[from..start].to_vec(),
+            _ => {},
+        }
+        at = end;
+    }
+    panic!("no fill of the stack's first page");
 }
 
 /// The APC frames of the harness's next frame: a paint that gives each strip
