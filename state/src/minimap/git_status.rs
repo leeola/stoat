@@ -1,7 +1,8 @@
 //! The minimap strip of the git status modal's stack, one line per stack row.
 //!
-//! The stack holds every listed file's diff, which the strip draws as the
-//! changes view's strip draws a diff. A File Header is a bar across the strip
+//! The strip holds the rows of the stack on show, every listed file's diff
+//! in the changes view and the selected file's in the files view, and draws
+//! them as the changes view's strip draws a diff. A File Header is a bar across the strip
 //! in the diff text's gray, and a diff row is its text in that gray under one
 //! Change Mark, added for a row with a new side and removed for a base line
 //! alone. A Fold Row and a note row stay blank.
@@ -18,7 +19,10 @@ use super::{
 };
 use crate::{
     app::Stoat,
-    git_status::stack::{StackRow, StackWindow, StatusStack},
+    git_status::{
+        stack::{StackRow, StackWindow, StatusStack},
+        GitStatusPanel, RowSource,
+    },
     pool_state::non_pane_pool,
     review::ReviewRow,
     review_session::ReviewChunkId,
@@ -36,18 +40,18 @@ pub const GIT_STATUS_STRIP_ID: u32 = SINGLE_MINIMAP_STRIP_ID - 1;
 /// The minimap strip of the git status modal's stack, kept in step with the
 /// stack on show.
 ///
-/// The terminal holds `held` lines. A current stack of a new read, or a new
-/// class table, starts a pass that sends every row a slice at a time under the
-/// sync budget. The pass ends by cutting the held lines past the stack's last
+/// The terminal holds `held` lines. A current stack on show from another
+/// source, or a new class table, starts a pass that sends every row a slice at
+/// a time under the sync budget. The pass ends by cutting the held lines past the stack's last
 /// row.
 pub struct GitStatusStrip {
     content_id: u32,
     /// Time one sync spends summarizing before it leaves the rest of a pass
     /// for the next frame.
     pub budget: Duration,
-    /// The stack key and the class table version the last pass started for,
-    /// or `None` before the first.
-    key: Option<(u64, u64)>,
+    /// The source of the rows on show and the class table version the last
+    /// pass started for, or `None` before the first.
+    key: Option<(RowSource, u64)>,
     /// The lines the terminal holds.
     held: u32,
     /// The first row the pass in flight has not sent yet, or `None` once the
@@ -105,7 +109,8 @@ pub fn stack_lines(stack: &StatusStack, rows: Range<usize>, table: &ClassTable) 
 /// With the panel closed it drops the strip's store and forgets the strip's
 /// thumb, so a panel that opens again places its thumb again. A stale stack
 /// starts no pass, so the strip keeps the last read's lines while the next
-/// read's stack builds.
+/// read's stack builds, and with no stack on show, as while the files view's
+/// stack builds, the strip keeps the lines it holds.
 pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
     let weighted = stoat.stoatty_protocol >= WEIGHTED_RUN_PROTOCOL;
     let Stoat {
@@ -126,36 +131,25 @@ pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
         }
         return;
     };
-    let (Some(strip), Some(key)) = (git_status_strip.as_mut(), panel.stack_key()) else {
-        return;
-    };
-    let Some(shown) = panel.stack().filter(|shown| shown.current) else {
+    let Some(strip) = git_status_strip.as_mut() else {
         return;
     };
 
     let started = executor.now();
     let budget = strip.budget;
     let spent = || executor.now().duration_since(started) >= budget;
-    let key = (key, minimap_class_table.class_version);
-    sync_strip(
-        strip,
-        shown.stack,
-        key,
-        minimap_class_table,
-        weighted,
-        spent,
-        out,
-    );
+    sync_panel(strip, panel, minimap_class_table, weighted, spent, out);
 }
 
-/// Place the thumb of the git status modal's strip over the rows the stack's
-/// body shows in `window`, a window of the stack of read `key`.
+/// Place the thumb of the git status modal's strip over the rows the pane
+/// shows in `window`, a window of the stack on show whose pool holds content
+/// version `version`.
 ///
 /// The thumb passes the change gate the editor thumbs pass, under the stack
-/// pool's id, so a window that holds sends nothing.
+/// pool's id, so a window that holds over the same rows sends nothing.
 pub fn emit_git_status_thumb(
     state: &mut SmoothScrollState,
-    key: u64,
+    version: u64,
     window: StackWindow,
     out: &mut Vec<u8>,
 ) {
@@ -165,9 +159,26 @@ pub fn emit_git_status_thumb(
         out,
         GIT_STATUS_STRIP_ID,
         non_pane_pool::GIT_STATUS_PREVIEW,
-        MinimapWindowInputs::new(top, key, rows),
+        MinimapWindowInputs::new(top, version, rows),
         || (top, rows.saturating_mul(256)),
     );
+}
+
+/// Run `strip`'s pass over the stack `panel` shows, when it belongs to the
+/// current read, keyed to its source and the class table's version.
+fn sync_panel(
+    strip: &mut GitStatusStrip,
+    panel: &GitStatusPanel,
+    table: &ClassTable,
+    weighted: bool,
+    spent: impl Fn() -> bool,
+    out: &mut Vec<u8>,
+) {
+    let Some((stack, source)) = panel.shown_stack().filter(|(_, source)| source.current) else {
+        return;
+    };
+    let key = (source, table.class_version);
+    sync_strip(strip, stack, key, table, weighted, spent, out);
 }
 
 /// Run `strip`'s pass over `stack`, starting a pass at row 0 when `key`
@@ -180,7 +191,7 @@ pub fn emit_git_status_thumb(
 fn sync_strip(
     strip: &mut GitStatusStrip,
     stack: &StatusStack,
-    key: (u64, u64),
+    key: (RowSource, u64),
     table: &ClassTable,
     weighted: bool,
     spent: impl Fn() -> bool,
@@ -273,11 +284,12 @@ fn line_row(stack: &StatusStack, chunk: ReviewChunkId, row: usize, table: &Class
 
 #[cfg(test)]
 mod tests {
-    use super::{stack_lines, sync_strip, GitStatusStrip};
+    use super::{stack_lines, sync_panel, sync_strip, GitStatusStrip};
     use crate::{
         git_status::{
             stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
-            RowKind, SectionKind,
+            Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, RowKind,
+            RowSource, Section, SectionKind, StatusView,
         },
         minimap::{
             diff_changes::{header_bar, mark_run},
@@ -353,10 +365,10 @@ mod tests {
 
         assert_eq!(
             [
-                pass(&long, (1, 0)),
-                pass(&short, (2, 0)),
-                pass(&short, (2, 0)),
-                pass(&empty, (3, 0)),
+                pass(&long, (source(1), 0)),
+                pass(&short, (source(2), 0)),
+                pass(&short, (source(2), 0)),
+                pass(&empty, (source(3), 0)),
             ],
             [
                 vec![(0, 0, 4)],
@@ -377,7 +389,15 @@ mod tests {
         let mut strip = GitStatusStrip::new(7);
         let mut sync = || {
             let mut out = Vec::new();
-            sync_strip(&mut strip, &stack, (1, 0), &table, true, || true, &mut out);
+            sync_strip(
+                &mut strip,
+                &stack,
+                (source(1), 0),
+                &table,
+                true,
+                || true,
+                &mut out,
+            );
             (splices(&out), strip.build_pending())
         };
 
@@ -388,6 +408,88 @@ mod tests {
                 (vec![(SYNC_SLICE, 0, 601 - SYNC_SLICE as usize)], false),
             ],
         );
+    }
+
+    /// A switch of the view starts a pass over the stack on show. Over a strip
+    /// that holds the 12 rows of the stack of every row, the files view's 5
+    /// row stack goes out as one splice from row 0, which cuts the 7 lines held
+    /// past it.
+    #[test]
+    fn a_view_switch_starts_a_pass_over_the_stack_on_show() {
+        let mut panel = panel(stack_of(&[("a\n", "b\n"); 6]));
+        panel.show_file(stack_of(&[("", "a\nb\nc\nd\n")]));
+        let table = table();
+        let mut strip = GitStatusStrip::new(7);
+        let changes = sync(&mut strip, &panel, &table);
+        panel.view = StatusView::Files;
+
+        assert_eq!(
+            [changes, sync(&mut strip, &panel, &table)],
+            [vec![(0, 0, 12)], vec![(0, 5, 5), (5, 7, 0)]],
+        );
+    }
+
+    /// The files view sends no lines while its file's stack builds, so the
+    /// strip keeps the lines it holds.
+    #[test]
+    fn a_building_file_stack_sends_no_lines() {
+        let mut panel = panel(stack_of(&[("a\n", "b\n")]));
+        let table = table();
+        let mut strip = GitStatusStrip::new(7);
+        let changes = sync(&mut strip, &panel, &table);
+        panel.view = StatusView::Files;
+
+        assert_eq!(
+            [changes, sync(&mut strip, &panel, &table)],
+            [vec![(0, 0, 2)], Vec::new()],
+        );
+    }
+
+    /// The splices a sync of `strip` over the stack `panel` shows sends.
+    fn sync(
+        strip: &mut GitStatusStrip,
+        panel: &GitStatusPanel,
+        table: &ClassTable,
+    ) -> Vec<(u32, u32, usize)> {
+        let mut out = Vec::new();
+        sync_panel(strip, panel, table, true, || false, &mut out);
+        splices(&out)
+    }
+
+    /// A panel over one unstaged row that shows `all` as its stack of every
+    /// row.
+    fn panel(all: StatusStack) -> GitStatusPanel {
+        let mut panel = GitStatusPanel::default();
+        panel.land(GitStatusModel {
+            root: PathBuf::from("/repo"),
+            branch: None,
+            divergence: Divergence::Unknown,
+            upstream: String::new(),
+            op: None,
+            sections: vec![Section {
+                kind: SectionKind::Unstaged,
+                rows: vec![FileRow {
+                    path: PathBuf::from("/repo/f0.txt"),
+                    kind: RowKind::Modified,
+                    note: Note::None,
+                    lines: LineCount::default(),
+                    also_in: None,
+                    from_pause: false,
+                }],
+            }],
+        });
+        panel.show_stack(all);
+        panel
+    }
+
+    /// The source of the changes view's current stack of read `read`.
+    fn source(read: u64) -> RowSource {
+        RowSource {
+            view: StatusView::Changes,
+            read,
+            row: 0,
+            current: true,
+        }
     }
 
     /// The line of a diff row whose text is `text`, in the diff gray under a

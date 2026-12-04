@@ -40,7 +40,7 @@ use stoat_state::{
     display_map::{highlights::HighlightEndpoints, DisplayPoint, DisplaySnapshot, PaintVersion},
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
-    git_status::{ShownRows, StatusDials, StatusView},
+    git_status::{ShownRows, StatusDials},
     input_view::InputView,
     lsp::hover::HoverFrame,
     minimap::{
@@ -1015,12 +1015,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let pane = layout.preview?;
         let rows = panel.shown_rows(pane.height)?;
         let (_, body) = crate::render::git_status::stack::stack_body(pane, &rows.window);
-        // The strip holds the changes view's stack, so its thumb follows only
-        // that view's window.
-        let thumb = layout
-            .minimap
-            .filter(|_| rows.source.view == StatusView::Changes)
-            .and(panel.stack_key());
+        let thumb = layout.minimap.is_some();
         let dials =
             crate::render::commits::PreviewDials::from_stoat(stoat).with_status(panel.dials);
         let version = stack_pool_version(stoat, &rows, body.width, panel.dials);
@@ -2828,10 +2823,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 )
             },
         );
-        if let Some(key) = thumb {
+        if thumb {
             stoat_state::minimap::git_status::emit_git_status_thumb(
                 &mut stoat.smooth_scroll,
-                key,
+                version,
                 window,
                 &mut out,
             );

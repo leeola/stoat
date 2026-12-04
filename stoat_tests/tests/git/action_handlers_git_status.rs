@@ -1697,22 +1697,38 @@ fn a_selection_move_in_the_files_view_refills_the_pages() {
     assert!(refilled(&emitted(&mut h)), "the next file's pages fill");
 }
 
-/// The minimap strip holds the stack of every row, so the files view, which
-/// shows one file, places no thumb on it.
+/// The files view's strip holds the selected file, and its thumb spans the
+/// rows the pane shows of it: from the file's scroll, the whole pane, since
+/// the files view keeps no row for the files above.
 #[test]
-fn the_files_view_places_no_thumb_on_the_strip() {
-    let mut h = changed_files(3);
+fn the_files_view_thumb_spans_the_rows_the_pane_shows() {
+    let text =
+        |side: &str| -> String { (1..=100).map(|line| format!("{side} {line}\n")).collect() };
+    let mut h = repo_harness(|repo| {
+        repo.modified("long.rs", &text("old"), &text("new"));
+    });
     h.resize(160, 40);
     h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
-    h.stoat.git_status_view = StatusView::Files;
     run(&mut h, ":git status");
-    let frame = minimap_frame(&mut h);
-    let declared = frame
-        .iter()
-        .filter(|sent| matches!(sent, Command::Minimap(minimap) if minimap.strip_id == GIT_STATUS_STRIP_ID))
-        .count();
+    press(&mut h, "tab");
+    minimap_frame(&mut h);
+    press(&mut h, "ctrl-d");
+    let views = strip_views(&minimap_frame(&mut h));
+    let pane = status_preview(&h);
+    let scroll = h
+        .stoat
+        .git_status
+        .as_ref()
+        .map_or(0, |panel| panel.file.scroll);
+    let half = usize::from((pane.height / 2).max(1));
 
-    assert_eq!((declared, strip_views(&frame)), (1, Vec::new()));
+    assert_eq!(
+        (scroll, views),
+        (
+            half,
+            vec![(half as u32 * 256, u32::from(pane.height) * 256)]
+        ),
+    );
 }
 
 /// Tab back from the files view shows the changes stack at the selected
