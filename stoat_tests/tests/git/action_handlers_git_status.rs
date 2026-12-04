@@ -9,7 +9,6 @@ use stoat::{
     apc_emit,
     app::Stoat,
     badge::BadgeSource,
-    commit_list::Preview,
     git_status::{
         stack::{StackNote, StatusStack},
         GitStatusModel, Note, SectionKind,
@@ -544,29 +543,29 @@ fn snapshot_git_status_dirty() {
     h.assert_snapshot("git_status_dirty");
 }
 
-/// What the open panel's preview holds for the selected row.
+/// What the open panel's stack holds for the selected row.
 #[derive(Debug, PartialEq, Eq)]
 enum Shown {
-    /// The row's patch is still building.
+    /// The stack is still building.
     Loading,
     /// The row's two sides hold the same text.
     NoChanges,
-    /// The base text and the new text of the patch's file.
+    /// The base text and the new text of the row's file.
     Sides(String, String),
 }
 
-/// What the open panel's preview holds, read from the first file of its
-/// patch.
+/// What the open panel's stack holds for the selected row, read from the
+/// stack's file at the row's index.
 fn shown(h: &TestHarness) -> Shown {
     let panel = h.stoat.git_status.as_ref().expect("the panel is open");
-    match panel.preview() {
-        Preview::Unbuilt => Shown::Loading,
-        Preview::Empty => Shown::NoChanges,
-        Preview::Built(document) => {
-            let file = &document.files[0];
-            Shown::Sides(file.base_text.to_string(), file.buffer_text.to_string())
-        },
+    let Some(stack) = panel.stack() else {
+        return Shown::Loading;
+    };
+    if stack.files[panel.selected].note == Some(StackNote::Unchanged) {
+        return Shown::NoChanges;
     }
+    let file = &stack.document.files[panel.selected];
+    Shown::Sides(file.base_text.to_string(), file.buffer_text.to_string())
 }
 
 fn sides(base: &str, new: &str) -> Shown {
@@ -583,7 +582,7 @@ fn half_staged_harness() -> TestHarness {
     })
 }
 
-/// Each section's patch compares the two sides that its files differ
+/// Each section's file compares the two sides that its files differ
 /// between. An unstaged file compares the index with the working tree, a
 /// staged one HEAD with the index, an untracked one nothing with the
 /// working tree, and a conflicted one HEAD with its markers.
@@ -636,9 +635,9 @@ fn a_renamed_row_reads_its_base_at_its_rename_source() {
     assert_eq!(shown(&h), sides("a\n", "b\n"));
 }
 
-/// The patch follows the selection to the next row.
+/// The selected row's file follows the selection to the next row.
 #[test]
-fn the_patch_follows_the_selection() {
+fn the_shown_file_follows_the_selection() {
     let mut h = repo_harness(|repo| {
         repo.head_file("a.rs", "a\n")
             .unstaged_file("a.rs", "a2\n")
@@ -655,10 +654,10 @@ fn the_patch_follows_the_selection() {
     );
 }
 
-/// The read that lands after a stage builds the patch again, against the
+/// The read that lands after a stage shows the row's file against the
 /// sides of the section the row moved into.
 #[test]
-fn a_reload_builds_the_patch_again() {
+fn a_reload_shows_the_row_against_its_new_sides() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     let unstaged = shown(&h);
@@ -670,31 +669,10 @@ fn a_reload_builds_the_patch_again() {
     );
 }
 
-/// A patch whose row the selection left before its build landed never
-/// shows, and the patch of the row the selection rests on does.
+/// A theme switch drops the built stack, whose syntax colors it baked, so
+/// the selected row's file shows again once the stack builds again.
 #[test]
-fn a_patch_for_a_row_the_selection_left_never_shows() {
-    let mut h = repo_harness(|repo| {
-        for name in ["a", "b", "c"] {
-            repo.head_file(format!("{name}.rs"), "old\n")
-                .unstaged_file(format!("{name}.rs"), &format!("{name}\n"));
-        }
-    });
-    run(&mut h, ":git status");
-    h.hold_blocking();
-    h.type_keys("j");
-    h.type_keys("j");
-    let held = shown(&h);
-    h.run_held_blocking();
-    h.settle();
-
-    assert_eq!((held, shown(&h)), (Shown::Loading, sides("old\n", "c\n")));
-}
-
-/// A theme switch drops the built patch, whose syntax colors it baked, and
-/// builds it again.
-#[test]
-fn a_theme_switch_builds_the_patch_again() {
+fn a_theme_switch_shows_the_file_once_the_stack_builds_again() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     let built = shown(&h);
@@ -721,7 +699,7 @@ fn a_theme_switch_builds_the_patch_again() {
 }
 
 /// A row of a rebase's conflict pause diffs our side of its file against
-/// theirs, as the pause holds them. Once it took ours, its patch holds no
+/// theirs, as the pause holds them. Once it took ours, its file holds no
 /// change.
 ///
 /// Our side of `a.rs` lists it under staged, so `j` selects it below `b.rs`.
