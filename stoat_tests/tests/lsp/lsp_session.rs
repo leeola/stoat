@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use stoat::{
     action_handlers,
     app::{PendingSpawn, SpawnScope},
+    completion::{request::COMPLETION_DEBOUNCE, CompletionSource},
     test_fixture::{open_buffer, open_kit_with_server, open_stcfg_with_server, seed},
     test_harness::TestHarness,
     workspace::WorkspaceId,
@@ -433,6 +434,32 @@ fn a_kit_buffer_reports_an_unknown_function() {
             Some(NumberOrString::String("E-name".to_string()))
         )],
     );
+}
+
+#[test]
+fn a_kit_buffer_completes_a_step_keyword() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.allow_host_swap();
+    open_kit_with_server(&mut h);
+
+    h.type_text("fil");
+
+    // did_change (50ms) syncs the buffer to the server before the completion
+    // request (150ms) reads it.
+    h.advance_clock(stoat::lsp::sync::LSP_DID_CHANGE_DEBOUNCE);
+    h.advance_clock(COMPLETION_DEBOUNCE);
+
+    let popup = h
+        .stoat
+        .pending_completion
+        .clone()
+        .expect("completion popup armed");
+    let offered: Vec<_> = popup
+        .items
+        .iter()
+        .map(|item| (item.label.as_str(), item.source))
+        .collect();
+    assert_eq!(offered, [("filter", CompletionSource::Lsp)]);
 }
 
 #[test]

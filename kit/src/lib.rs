@@ -24,6 +24,7 @@
 
 pub mod check;
 pub mod chip;
+pub mod complete;
 pub mod diag;
 pub mod doc;
 pub mod edit;

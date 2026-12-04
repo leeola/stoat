@@ -4,7 +4,8 @@
 //! subprocess, so it rides the client pipeline a spawned server uses, with no
 //! process to find. A query's text is all it sees. The sources a query reads
 //! belong to the editor session that runs it, so the server reports what the
-//! text decides alone, through [`check::check`].
+//! text decides alone, through [`check::check`]. For the same reason its
+//! completion offers the words of the language and no field names.
 //!
 //! The server sends no semantic tokens. Kit's own lexer colors a `.kit`
 //! buffer, and a token index would unbind the hover and goto keys on every
@@ -14,13 +15,15 @@
 use crate::{host::lsp::LspHost, lsp::line_index::LineIndex};
 use async_trait::async_trait;
 use lsp_types::{
-    Diagnostic, DiagnosticOptions, DiagnosticServerCapabilities, DiagnosticSeverity,
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-    DocumentFormattingParams, FullDocumentDiagnosticReport, Hover, HoverContents, HoverParams,
-    HoverProviderCapability, InitializeResult, MarkupContent, MarkupKind, NumberOrString, OneOf,
-    Position, PositionEncodingKind, Range, RelatedFullDocumentDiagnosticReport, ServerCapabilities,
-    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
+    CompletionItem, CompletionItemKind, CompletionOptions, CompletionParams, CompletionResponse,
+    CompletionTextEdit, Diagnostic, DiagnosticOptions, DiagnosticServerCapabilities,
+    DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
+    DocumentDiagnosticReportResult, DocumentFormattingParams, FullDocumentDiagnosticReport, Hover,
+    HoverContents, HoverParams, HoverProviderCapability, InitializeResult, MarkupContent,
+    MarkupKind, NumberOrString, OneOf, Position, PositionEncodingKind, Range,
+    RelatedFullDocumentDiagnosticReport, ServerCapabilities, TextDocumentPositionParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
 };
 use std::{
     collections::HashMap,
@@ -29,6 +32,7 @@ use std::{
 };
 use stoat_kit::{
     check,
+    complete::{self, Completions, ItemKind},
     diag::{Diagnostic as KitDiagnostic, Severity},
     hover,
     syntax::format,
@@ -65,6 +69,10 @@ static KIT_CAPABILITIES: LazyLock<Arc<ServerCapabilities>> = LazyLock::new(|| {
     Arc::new(ServerCapabilities {
         position_encoding: Some(PositionEncodingKind::UTF8),
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![".".to_string(), ":".to_string(), "@".to_string()]),
+            ..CompletionOptions::default()
+        }),
         diagnostic_provider: Some(DiagnosticServerCapabilities::Options(
             DiagnosticOptions::default(),
         )),
@@ -170,6 +178,21 @@ impl LspHost for KitLsp {
         };
         Ok(result)
     }
+
+    async fn completion(&self, params: CompletionParams) -> io::Result<Option<CompletionResponse>> {
+        let TextDocumentPositionParams {
+            text_document,
+            position,
+        } = params.text_document_position;
+        let items = {
+            let docs = self.docs.lock().expect("kit docs poisoned");
+            let Some(text) = docs.get(&text_document.uri) else {
+                return Ok(None);
+            };
+            completion_items(text, LineIndex::new(text).offset(position))
+        };
+        Ok(Some(CompletionResponse::Array(items)))
+    }
 }
 
 /// The diagnostics of the query `text`, each at its range of lines and byte
@@ -196,6 +219,45 @@ fn format_edit(text: &str) -> Option<TextEdit> {
         Range::new(Position::new(0, 0), end),
         formatted,
     ))
+}
+
+/// The completion items of the query `text` at byte `offset`, each with an
+/// edit over the typed part of the name there.
+///
+/// The client reads the replaced range from the edit. A meta field's label
+/// keeps its `@`, which stands before that range, so its filter text drops
+/// the `@` to match what is typed.
+fn completion_items(text: &str, offset: usize) -> Vec<CompletionItem> {
+    let Completions { replace, items } = complete::complete(text, offset);
+    let range = LineIndex::new(text).range(replace.range());
+    items
+        .into_iter()
+        .map(|item| CompletionItem {
+            filter_text: Some(
+                item.label
+                    .strip_prefix('@')
+                    .unwrap_or(&item.label)
+                    .to_string(),
+            ),
+            kind: Some(completion_kind(item.kind)),
+            detail: (!item.detail.is_empty()).then(|| item.detail.to_string()),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(range, item.insert))),
+            label: item.label,
+            ..CompletionItem::default()
+        })
+        .collect()
+}
+
+/// The LSP kind a client shows for a Kit completion item.
+fn completion_kind(kind: ItemKind) -> CompletionItemKind {
+    match kind {
+        ItemKind::Step => CompletionItemKind::KEYWORD,
+        ItemKind::Option => CompletionItemKind::PROPERTY,
+        ItemKind::Word => CompletionItemKind::VALUE,
+        ItemKind::Function => CompletionItemKind::FUNCTION,
+        ItemKind::Type => CompletionItemKind::TYPE_PARAMETER,
+        ItemKind::Meta => CompletionItemKind::VARIABLE,
+    }
 }
 
 /// The LSP diagnostic of the Kit `diagnostic`, at `range`.
@@ -225,16 +287,17 @@ pub(crate) fn lsp_diagnostic(diagnostic: &KitDiagnostic, range: Range) -> Diagno
 
 #[cfg(test)]
 mod tests {
-    use super::KitLsp;
+    use super::{completion_items, KitLsp};
     use crate::host::lsp::LspHost;
     use lsp_types::{
-        Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
-        DidOpenTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
-        DocumentDiagnosticReportResult, DocumentFormattingParams, FullDocumentDiagnosticReport,
-        Hover, HoverContents, HoverParams, MarkupContent, MarkupKind, NumberOrString, Position,
-        Range, RelatedFullDocumentDiagnosticReport, TextDocumentContentChangeEvent,
-        TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, TextEdit, Uri,
-        VersionedTextDocumentIdentifier,
+        CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse,
+        CompletionTextEdit, Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams,
+        DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentDiagnosticParams,
+        DocumentDiagnosticReport, DocumentDiagnosticReportResult, DocumentFormattingParams,
+        FullDocumentDiagnosticReport, Hover, HoverContents, HoverParams, MarkupContent, MarkupKind,
+        NumberOrString, Position, Range, RelatedFullDocumentDiagnosticReport,
+        TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+        TextDocumentPositionParams, TextEdit, Uri, VersionedTextDocumentIdentifier,
     };
     use std::str::FromStr;
     use stoat_kit::hover;
@@ -433,5 +496,112 @@ mod tests {
                 }),
             );
         });
+    }
+
+    /// A client asks for completion as soon as a dot, an option's colon, or a
+    /// meta field's `@` is typed.
+    #[test]
+    fn completion_triggers_on_a_dot_a_colon_and_an_at() {
+        let triggers = KitLsp::new()
+            .capabilities()
+            .completion_provider
+            .clone()
+            .and_then(|options| options.trigger_characters);
+
+        assert_eq!(
+            triggers,
+            Some(vec![".".to_string(), ":".to_string(), "@".to_string()])
+        );
+    }
+
+    #[test]
+    fn completion_replaces_the_typed_prefix() {
+        TestScheduler::new().block_on(async {
+            let server = KitLsp::new();
+            open(&server, "fil").await;
+            let params = CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri() },
+                    position: Position::new(0, 3),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            };
+            let typed = Range::new(Position::new(0, 0), Position::new(0, 3));
+
+            assert_eq!(
+                server.completion(params).await.expect("a completion"),
+                Some(CompletionResponse::Array(vec![CompletionItem {
+                    label: "filter".to_string(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some("filter expr".to_string()),
+                    filter_text: Some("filter".to_string()),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+                        typed,
+                        "filter ".to_string()
+                    ))),
+                    ..CompletionItem::default()
+                }])),
+            );
+        });
+    }
+
+    /// Each kind of Kit item shows as its own LSP kind, a word Kit keeps no
+    /// line on has no detail, and a meta field filters on its name without
+    /// the `@` typed before it.
+    #[test]
+    fn each_kind_maps_to_its_lsp_kind() {
+        let only = |text: &str| {
+            let items = completion_items(text, text.len());
+            let [item] = &items[..] else {
+                panic!("one item at the end of {text:?}, got {items:?}");
+            };
+            (
+                item.label.clone(),
+                item.kind,
+                item.detail.clone(),
+                item.filter_text.clone(),
+            )
+        };
+        let shown = |label: &str, kind, detail: Option<&str>, filter: &str| {
+            (
+                label.to_string(),
+                Some(kind),
+                detail.map(str::to_string),
+                Some(filter.to_string()),
+            )
+        };
+        let tag = "variant or struct name of a tagged value";
+
+        assert_eq!(
+            [
+                "del",
+                "join si",
+                "join side:le",
+                "filter has",
+                "derive {x = as in",
+                "filter @ta",
+            ]
+            .map(only),
+            [
+                shown(
+                    "delete",
+                    CompletionItemKind::KEYWORD,
+                    Some("delete"),
+                    "delete"
+                ),
+                shown(
+                    "side:",
+                    CompletionItemKind::PROPERTY,
+                    Some("side:left"),
+                    "side:"
+                ),
+                shown("left", CompletionItemKind::VALUE, None, "left"),
+                shown("has", CompletionItemKind::FUNCTION, Some("has xs v"), "has"),
+                shown("int", CompletionItemKind::TYPE_PARAMETER, None, "int"),
+                shown("@tag", CompletionItemKind::VARIABLE, Some(tag), "tag"),
+            ],
+        );
     }
 }
