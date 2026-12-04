@@ -166,9 +166,9 @@ impl ModalSurfaces {
 /// The keyboard's preview scrolling sizes its step from this, so a half-pane
 /// key step and a wheel over the same pane read one geometry. A pane at
 /// Preview Scale lays out the scaled rows its last render recorded. The commit
-/// picker's diff records no layout, and lays out the scaled grid of its rect
-/// whenever the terminal draws scaled pools. The git status modal's stack lays
-/// out in its rect's grid rows at any protocol.
+/// picker's diff and the git status modal's stack record no layout, and each
+/// lays out the scaled grid of its rect whenever the terminal draws scaled
+/// pools.
 pub fn modal_preview_rows(stoat: &Stoat) -> Option<usize> {
     let rect = boxed_modal_surfaces(stoat).and_then(|surfaces| surfaces.preview)?;
     let scaled_rows = match active_modal(stoat) {
@@ -176,6 +176,9 @@ pub fn modal_preview_rows(stoat: &Stoat) -> Option<usize> {
             crate::render::picker::preview_grid(rect, stoat.scaled_cell(), [0; 4])
                 .map(|(rows, _)| rows)
         },
+        Some(ActiveModal::GitStatus) => stoat
+            .scaled_cell()
+            .map(|cell| crate::render::git_status::stack::stack_rows(rect, Some(cell)).whole),
         _ => modal_preview_pane(stoat)
             .and_then(|preview| preview.scaled)
             .map(|scaled| scaled.rows),

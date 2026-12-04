@@ -146,8 +146,9 @@ pub struct StackWindow {
     /// The files whose File Header stands above the first row shown, which
     /// the row over a window off the stack's top counts.
     pub above: usize,
-    /// The pane's rows that the stack's own rows take, all of them less the
-    /// row over a window off the stack's top.
+    /// The stack rows the pane shows under the row over a window off the
+    /// stack's top, or over the whole pane at the top. A pane at Preview
+    /// Scale shows scaled rows.
     pub body_rows: u16,
 }
 
@@ -234,23 +235,32 @@ impl StatusStack {
     }
 
     /// The window that shows the stack from row `want` in a pane `height`
-    /// rows tall.
+    /// grid rows tall at the grid's cell.
+    ///
+    /// See also:
+    /// - [`Self::window_over`] for where the scroll stops and the row over the stack.
+    pub fn window(&self, want: usize, height: u16) -> StackWindow {
+        self.window_over(want, StackRows::grid(height))
+    }
+
+    /// The window that shows the stack from row `want` in a pane that shows
+    /// `rows`.
     ///
     /// The scroll stops at the later of the row that fills the last page and
     /// the last file's header, so that header can always reach the top.
     ///
-    /// A window off the stack's top gives one row of a pane over one row tall
-    /// to the row that counts the files above it, so its last page is a row
-    /// shorter. Whether the window leaves the top is judged on the whole pane,
-    /// so the row it gives never brings it back to the top.
-    pub fn window(&self, want: usize, height: u16) -> StackWindow {
+    /// A window off the stack's top gives the pane's first row to the row that
+    /// counts the files above it, so its body shows `rows.under` and its last
+    /// page is shorter. Whether the window leaves the top is judged on the
+    /// whole pane, so the row it gives never brings it back to the top.
+    pub fn window_over(&self, want: usize, rows: StackRows) -> StackWindow {
         let last_header = self.headers.last().copied().unwrap_or(0);
         let stop = |rows: u16| {
             let last_page = self.rows.len().saturating_sub(usize::from(rows));
             last_page.max(last_header)
         };
-        let hidden = want.min(stop(height)) > 0;
-        let body_rows = height - u16::from(hidden && height > 1);
+        let hidden = want.min(stop(rows.whole)) > 0;
+        let body_rows = if hidden { rows.under } else { rows.whole };
         let scroll = want.min(stop(body_rows));
 
         StackWindow {
@@ -280,6 +290,33 @@ impl StatusStack {
         self.headers
             .partition_point(|&header| header <= row)
             .saturating_sub(1)
+    }
+}
+
+/// The stack rows a pane shows over its whole height and under the row that
+/// counts the files above.
+///
+/// A pane at the grid's cell shows a stack row per grid row. A pane at
+/// Preview Scale shows the scaled rows its pixels hold, while the row over the
+/// stack keeps a grid row, so the rows under it can be fewer by more than one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackRows {
+    /// The rows of the whole pane, which a window at the stack's top shows.
+    pub whole: u16,
+    /// The rows under the row over a window off the stack's top.
+    pub under: u16,
+}
+
+impl StackRows {
+    /// The rows of a pane `height` grid rows tall at the grid's cell.
+    ///
+    /// The row over the stack takes one of them in a pane over one row tall,
+    /// and a pane one row tall keeps its row for the stack.
+    pub fn grid(height: u16) -> Self {
+        Self {
+            whole: height,
+            under: height - u16::from(height > 1),
+        }
     }
 }
 
@@ -392,7 +429,7 @@ fn line_digits(doc: &DiffDocument) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        SideText, StackEntry, StackFile, StackNote, StackRow, StackWindow, StatusStack,
+        SideText, StackEntry, StackFile, StackNote, StackRow, StackRows, StackWindow, StatusStack,
         STACK_CONTEXT, STACK_SIDE_MAX_BYTES,
     };
     use crate::{
@@ -640,6 +677,28 @@ mod tests {
                 window(19, 2, 1),
                 window(0, 0, 10),
             ],
+        );
+    }
+
+    /// A window off the stack's top shows the rows under the row over it, two
+    /// fewer here as a scaled pane's can be, and a window at the top shows the
+    /// whole pane's rows. Either way the scroll stops at the second header.
+    #[test]
+    fn a_window_off_the_top_takes_the_rows_under_the_row_over_it() {
+        let stack = two_files();
+        let rows = StackRows {
+            whole: 16,
+            under: 14,
+        };
+        let window = |scroll, above, body_rows| StackWindow {
+            scroll,
+            above,
+            body_rows,
+        };
+
+        assert_eq!(
+            [stack.window_over(18, rows), stack.window_over(0, rows)],
+            [window(18, 1, 14), window(0, 0, 16)],
         );
     }
 

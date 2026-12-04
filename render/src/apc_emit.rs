@@ -1013,12 +1013,15 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             minimap,
         )?;
         let pane = layout.preview?;
-        let rows = panel.shown_rows(pane.height)?;
+        let cell = stoat.scaled_cell();
+        let rows = panel.shown_rows(crate::render::git_status::stack::stack_rows(pane, cell))?;
         let (_, body) = crate::render::git_status::stack::stack_body(pane, &rows.window);
+        let grid = crate::render::git_status::stack::body_grid(body, cell);
         let thumb = layout.minimap.is_some();
         let dials =
             crate::render::commits::PreviewDials::from_stoat(stoat).with_status(panel.dials);
-        let version = stack_pool_version(stoat, &rows, body.width, panel.dials);
+        let cols = grid.map_or(body.width, |(_, cols)| cols);
+        let version = stack_pool_version(stoat, &rows, cols, panel.dials);
         Some((
             body,
             Arc::clone(rows.stack),
@@ -1027,6 +1030,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             thumb,
             dials,
             version,
+            grid,
         ))
     });
 
@@ -2784,11 +2788,21 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         );
     }
 
-    // The stack keeps the grid's cell at any protocol, since Preview Scale
-    // would shrink its File Headers and their chips, so its pool is a grid
-    // pool over the cells the live paint fills. The pool takes the body under
-    // the row that counts the files above, which the live paint draws.
-    if let Some((rect, stack, window, focus, thumb, dials, version)) = git_status_stack {
+    // On a terminal that draws scaled pools the stack lays out at Preview
+    // Scale, as the commit picker's diff does, in a resident scaled pool whose
+    // pages draw the body at rest over the cells the live paint blanks.
+    // Elsewhere its pool is a grid pool over the cells the live paint fills.
+    // Either pool takes the body under the row that counts the files above,
+    // which the live paint draws at the grid's cell.
+    if let Some((rect, stack, window, focus, thumb, dials, version, grid)) = git_status_stack {
+        let kind = match grid {
+            Some((rows, cols)) => PoolKind::Scaled {
+                scale: stoat_state::picker::PREVIEW_SCALE,
+                rows,
+                cols,
+            },
+            None => PoolKind::Grid,
+        };
         let region = PoolRegionCommand {
             pool: crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW,
             top: rect.y,
@@ -2796,9 +2810,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             width: rect.width,
             height: rect.height,
             window: 0,
-            kind: PoolKind::Grid,
+            kind,
             dim: 0,
-            resident: false,
+            resident: grid.is_some(),
             inset: [0, 0],
         };
         let paint = crate::render::git_status::stack::StackPaint {
@@ -2818,8 +2832,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 crate::smooth_scroll::render_git_status_stack_page(
                     &paint,
                     page,
-                    region.width,
-                    region.height,
+                    region.page_cols(),
+                    region.page_rows(),
                 )
             },
         );
@@ -3222,7 +3236,7 @@ fn patch_version(stoat: &Stoat, identity: impl Hash, session: &DiffDocument, wid
 }
 
 /// The content version of the git status stack's pool over `rows`, a pool
-/// `width` cells wide whose pages paint with the panel's `dials`.
+/// whose pages are `width` columns wide and paint with the panel's `dials`.
 ///
 /// The rows' source keys the pages, so a new read, a stack that goes stale or
 /// current, a switch of the view, and another file in the files view each

@@ -12,7 +12,7 @@ use stoat::{
     app::{Stoat, UpdateEffect, PREVIEW_WHEEL_ROWS},
     badge::BadgeSource,
     git_status::{
-        stack::{StackNote, StackRow, StatusStack},
+        stack::{StackNote, StackRow, StackRows, StatusStack},
         GitStatusModel, Note, SectionKind, StatusDials, StatusView,
     },
     host::{FakeRepoBuilder, FsHost},
@@ -22,6 +22,7 @@ use stoat::{
         git_status::{GitStatusStrip, GIT_STATUS_STRIP_ID},
         ClassTable,
     },
+    picker::PREVIEW_SCALE,
     pool_state::non_pane_pool::GIT_STATUS_PREVIEW,
     rebase::{ConflictResolution, RebasePause},
     render::{
@@ -33,6 +34,7 @@ use stoat::{
     EventLoop,
 };
 use stoat_config::MinimapMode;
+use stoat_widgets::pool;
 use stoatty_protocol::{
     command::{self, Command, PoolDropCommand, PoolKind, PoolRegionCommand},
     frame, POOL_SCALE_PROTOCOL,
@@ -1217,7 +1219,9 @@ fn the_stack_pool_s_version_follows_the_panel_s_pair_and_not_the_session_s() {
     let version = |h: &TestHarness| {
         let panel = h.stoat.git_status.as_ref().expect("the panel is open");
         let pane = status_preview(h);
-        let rows = panel.shown_rows(pane.height).expect("the stack built");
+        let rows = panel
+            .shown_rows(StackRows::grid(pane.height))
+            .expect("the stack built");
         apc_emit::stack_pool_version(&h.stoat, &rows, pane.width, panel.dials)
     };
     let rest = version(&h);
@@ -1743,7 +1747,7 @@ fn tab_back_shows_the_changes_stack_at_the_selected_header() {
     let header = stack(&h).expect("the stack built").headers[1];
     let panel = h.stoat.git_status.as_ref().expect("the panel is open");
     let rows = panel
-        .shown_rows(status_preview(&h).height)
+        .shown_rows(StackRows::grid(status_preview(&h).height))
         .expect("the stack shows");
 
     assert_eq!(
@@ -2021,27 +2025,53 @@ fn a_selection_move_refills_the_stack_pages() {
     assert_eq!((idle, refilled(&emitted(&mut h))), (false, true));
 }
 
-/// Under a stoatty that draws scaled pools the stack keeps the grid's cell,
-/// since Preview Scale would shrink its File Headers and their chips. Its
-/// pool stays a grid pool over the cells the paint fills.
+/// Under a stoatty that draws scaled pools the stack lays out at Preview
+/// Scale in a resident scaled pool over the pane's grid, and the paint blanks
+/// the cells under it. Before that protocol its pool is a grid pool over the
+/// cells the paint fills. A half page down, the pool takes the pane less the
+/// grid row that counts the files above, at that rect's scaled grid.
 #[test]
-fn a_scaled_cell_leaves_the_stack_pool_on_the_grid() {
-    let mut h = half_staged_harness();
+fn the_stack_pools_at_preview_scale_on_a_scaling_terminal() {
+    let mut h = changed_files(3);
     run(&mut h, ":git status");
-    h.stoat.stoatty_protocol = POOL_SCALE_PROTOCOL;
     h.stoat.cell_pixels = Some((9, 18));
-    let buf = h.stoat.render();
-    let preview = status_preview(&h);
-    let blank = render::surface_blank(&h.stoat.theme);
-    let blanked = (preview.top()..preview.bottom())
-        .all(|y| (preview.left()..preview.right()).all(|x| buf[(x, y)] == blank));
+    let pane = status_preview(&h);
+    let pooled = |h: &mut TestHarness| {
+        let buf = h.stoat.render();
+        let region = status_region(&emitted(h)).expect("the stack pools");
+        let rect = Rect::new(region.left, region.top, region.width, region.height);
+        let blank = render::surface_blank(&h.stoat.theme);
+        let blanked = (rect.top()..rect.bottom())
+            .all(|y| (rect.left()..rect.right()).all(|x| buf[(x, y)] == blank));
+        (rect, region.kind, region.resident, blanked)
+    };
+    let scaled = |rect: Rect| {
+        let (rows, cols) = pool::scaled_grid(rect.width, rect.height, [9, 18], PREVIEW_SCALE);
+        PoolKind::Scaled {
+            scale: PREVIEW_SCALE,
+            rows,
+            cols,
+        }
+    };
+    h.stoat.stoatty_protocol = POOL_SCALE_PROTOCOL - 1;
+    let grid = pooled(&mut h);
+    h.stoat.stoatty_protocol = POOL_SCALE_PROTOCOL;
+    let top = pooled(&mut h);
+    h.type_keys("ctrl-d");
+    let scrolled = pooled(&mut h);
+    let below = Rect {
+        y: pane.y + 1,
+        height: pane.height - 1,
+        ..pane
+    };
 
     assert_eq!(
-        (
-            blanked,
-            status_region(&emitted(&mut h)).map(|region| (region.kind, region.resident)),
-        ),
-        (false, Some((PoolKind::Grid, false))),
+        [grid, top, scrolled],
+        [
+            (pane, PoolKind::Grid, false, false),
+            (pane, scaled(pane), true, true),
+            (below, scaled(below), true, true),
+        ],
     );
 }
 
@@ -2157,11 +2187,12 @@ fn ctrl_d_past_a_file_header_selects_that_file() {
     );
 }
 
-/// The detail keys step the stack by half the pane's grid rows, before the
-/// scaled pool protocol and from it on, since the stack never lays out at
-/// Preview Scale.
+/// The detail keys step the stack by half the rows its pane lays out, the
+/// pane's grid rows before the scaled pool protocol. From it on they are the
+/// Preview Scale rows the pane's pixels hold, since the stack lays out at
+/// Preview Scale there.
 #[test]
-fn the_stack_s_rows_are_grid_rows_at_any_protocol() {
+fn the_stack_s_rows_are_preview_scale_rows_once_the_terminal_scales_pools() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     let preview = status_preview(&h);
@@ -2170,8 +2201,12 @@ fn the_stack_s_rows_are_grid_rows_at_any_protocol() {
         h.stoat.stoatty_protocol = protocol;
         render::modal_surfaces::modal_preview_rows(&h.stoat)
     });
+    let (rows, _) = pool::scaled_grid(preview.width, preview.height, [9, 18], PREVIEW_SCALE);
 
-    assert_eq!(answered, [Some(usize::from(preview.height)); 2]);
+    assert_eq!(
+        answered,
+        [Some(usize::from(preview.height)), Some(usize::from(rows))],
+    );
 }
 
 /// A harness with `count` unstaged files, each of 30 lines that all change.

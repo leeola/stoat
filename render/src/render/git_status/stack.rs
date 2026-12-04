@@ -11,13 +11,17 @@
 //! Under a live scene the lanes, the numbers, and the header's text are scene
 //! components placed in sixteenths of a cell, as the board places them in
 //! pixels. Without a scene each falls back to cells.
+//!
+//! On a terminal that draws scaled pools the stack lays out at Preview Scale,
+//! as the boards zoom the stack's Island to 0.6, and its pool's pages draw it.
+//! The row over the stack keeps the grid's cell.
 
 use super::{files_label, lines_label, row_tag};
 use crate::render::{
     chrome,
     commits::{self, LineKind, PreviewDials, SideColors},
     diff_changes::{self, HeaderLeft, TAG_HEIGHT, TAG_INSET, TAG_RADIUS},
-    paint,
+    paint, picker,
     review::{self, DiffColumns, DiffLayout},
     text::write_str_clipped,
     TypeScale,
@@ -33,7 +37,7 @@ use stoat_state::{
     diff_changes::ExcerptStats,
     diff_map::{BaseHighlights, ChangeKind, ProseChange},
     git_status::{
-        stack::{StackRow, StackWindow, StatusStack},
+        stack::{StackRow, StackRows, StackWindow, StatusStack},
         SectionKind,
     },
     review::{ReviewRow, ReviewSide},
@@ -196,13 +200,13 @@ pub fn render_stack(
 }
 
 /// Split `pane` into the row over the stack and the body the stack's rows
-/// paint in, as `window` gives the body its rows.
+/// paint in, for a window of the stack that `pane` shows.
 ///
-/// The row stands on the pane's first row over a window off the stack's top,
-/// and the body takes the rows under it. A window at the top gives the body
-/// the whole pane.
+/// The row stands on the pane's first grid row over a window off the stack's
+/// top, in a pane over one row tall, and the body takes the rows under it. A
+/// window at the top gives the body the whole pane.
 pub fn stack_body(pane: Rect, window: &StackWindow) -> (Option<Rect>, Rect) {
-    let over = pane.height.saturating_sub(window.body_rows);
+    let over = u16::from(window.above > 0 && pane.height > 1);
     let row = (over > 0).then_some(Rect {
         height: over,
         ..pane
@@ -213,6 +217,34 @@ pub fn stack_body(pane: Rect, window: &StackWindow) -> (Option<Rect>, Rect) {
         ..pane
     };
     (row, body)
+}
+
+/// The stack rows `pane` shows, at Preview Scale with a scaled `cell` and at
+/// the grid's cell without one.
+///
+/// The row over a window off the stack's top keeps a grid row at either
+/// scale, so a scaled pane's body under it shows the scaled rows of the pane
+/// less its first row. A pane one row tall keeps that row for the stack.
+pub(crate) fn stack_rows(pane: Rect, cell: Option<[u16; 2]>) -> StackRows {
+    let rows = |height: u16| body_grid(Rect { height, ..pane }, cell).map(|(rows, _)| rows);
+    let Some(whole) = rows(pane.height) else {
+        return StackRows::grid(pane.height);
+    };
+    let under = match pane.height > 1 {
+        true => rows(pane.height - 1),
+        false => None,
+    };
+    StackRows {
+        whole,
+        under: under.unwrap_or(whole),
+    }
+}
+
+/// The `(rows, cols)` of Preview Scale cells that the stack's `body` lays its
+/// rows out in with a scaled `cell`, or `None` without one, where the body
+/// keeps the grid.
+pub(crate) fn body_grid(body: Rect, cell: Option<[u16; 2]>) -> Option<(u16, u16)> {
+    picker::preview_grid(body, cell, [0; 4])
 }
 
 /// Paint the row over the stack into `row`, which counts the `above` files
@@ -719,7 +751,7 @@ impl<'a> LinePainter<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_stack, render_stack_above, StackPaint};
+    use super::{render_stack, render_stack_above, stack_rows, StackPaint};
     use crate::{
         render::{self, commits::PreviewDials, paint::style_rgb, review::DiffDials},
         smooth_scroll,
@@ -738,7 +770,7 @@ mod tests {
         app::DEFAULT_KEYMAP,
         display_map::highlights::HighlightStyle,
         git_status::{
-            stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
+            stack::{SideText, StackEntry, StackRows, StatusStack, STACK_CONTEXT},
             RowKind, SectionKind,
         },
         theme::{scope, Theme},
@@ -1398,6 +1430,28 @@ mod tests {
                 "  \u{25b2} 1 file above \u{b7} \u{271a} staged",
                 "   \u{25b2} 1 file above",
             ],
+        );
+    }
+
+    /// A pane with a scaled cell shows the Preview Scale rows its pixels hold,
+    /// and under the row over the stack those of the pane less its first grid
+    /// row. At a 9 by 18 px cell a scaled row is 11 px, so 15 rows of 270 px
+    /// hold 24 and the 252 px under the first hold 22. A pane one row tall
+    /// keeps its row for the stack, and a pane with no scaled cell shows its
+    /// grid rows.
+    #[test]
+    fn a_scaled_pane_shows_the_scaled_rows_under_the_row_over_the_stack() {
+        let pane = Rect::new(4, 2, 40, 15);
+        let cell = Some([9, 18]);
+        let rows = |whole, under| StackRows { whole, under };
+
+        assert_eq!(
+            [
+                stack_rows(pane, cell),
+                stack_rows(Rect { height: 1, ..pane }, cell),
+                stack_rows(pane, None),
+            ],
+            [rows(24, 22), rows(1, 1), rows(15, 14)],
         );
     }
 

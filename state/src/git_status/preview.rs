@@ -7,7 +7,7 @@
 
 use super::{
     stack::{
-        SideText, StackEntry, StackWindow, StatusStack, FILE_CONTEXT, STACK_CONTEXT,
+        SideText, StackEntry, StackRows, StackWindow, StatusStack, FILE_CONTEXT, STACK_CONTEXT,
         STACK_SIDE_MAX_BYTES,
     },
     FileRow, GitStatusPanel, Note, RowKind, SectionKind, StatusView,
@@ -228,20 +228,20 @@ impl GitStatusPanel {
         Some(ShownStack { stack, current })
     }
 
-    /// The stack on show and the window of it that a pane `height` rows tall
+    /// The stack on show and the window of it that a pane showing `rows`
     /// shows.
     ///
     /// The window starts at the selected row's File Header while a current
     /// stack follows the selection, and at the held scroll once a free scroll
     /// takes it off the selection. A stale stack holds the scroll too, since
     /// its files follow the last read's rows.
-    pub fn stack_window(&self, height: u16) -> Option<(ShownStack<'_>, StackWindow)> {
+    pub fn stack_window(&self, rows: StackRows) -> Option<(ShownStack<'_>, StackWindow)> {
         let shown = self.stack()?;
         let want = match self.stack.detached || !shown.current {
             true => self.stack.scroll,
             false => self.selected_header(shown.stack),
         };
-        Some((shown, shown.stack.window(want, height)))
+        Some((shown, shown.stack.window_over(want, rows)))
     }
 
     /// The read count and the selected row that the files view's stack must
@@ -285,20 +285,21 @@ impl GitStatusPanel {
     }
 
     /// The rows the view on show holds and the window of them that a pane
-    /// `height` rows tall shows.
+    /// showing `rows` shows.
     ///
     /// The changes view's window is [`Self::stack_window`]'s, and its focus
     /// edge stands on the selected row's File Header of a current stack. The
     /// files view's window is the page of the selected file from its held
-    /// scroll, with no focus edge and no row over the stack.
-    pub fn shown_rows(&self, height: u16) -> Option<ShownRows<'_>> {
+    /// scroll over the whole pane's rows, with no focus edge and no row over
+    /// the stack.
+    pub fn shown_rows(&self, rows: StackRows) -> Option<ShownRows<'_>> {
         let (stack, source) = self.shown_stack()?;
         let (window, focus) = match self.view {
             StatusView::Changes => {
-                let (_, window) = self.stack_window(height)?;
+                let (_, window) = self.stack_window(rows)?;
                 (window, source.current.then_some(self.selected))
             },
-            StatusView::Files => (stack.page_window(self.file.scroll, height), None),
+            StatusView::Files => (stack.page_window(self.file.scroll, rows.whole), None),
         };
         Some(ShownRows {
             stack,
@@ -671,7 +672,7 @@ fn pause_file<'a>(stoat: &'a Stoat, root: &Path, path: &Path) -> Option<&'a Conf
 mod tests {
     use super::{PatchSide, RowSource};
     use crate::git_status::{
-        stack::{SideText, StackEntry, StackWindow, StatusStack, STACK_CONTEXT},
+        stack::{SideText, StackEntry, StackRows, StackWindow, StatusStack, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, RowKind, Section,
         SectionKind, StatusView,
     };
@@ -754,7 +755,9 @@ mod tests {
         panel.show_stack(stack_of(&["a.rs", "b.rs"]));
         let second = panel.stack().expect("the stack shows").stack.headers[1];
         let window = |panel: &GitStatusPanel| {
-            let scroll = panel.stack_window(1).map(|(_, window)| window.scroll);
+            let scroll = panel
+                .stack_window(StackRows::grid(1))
+                .map(|(_, window)| window.scroll);
             (panel.stack.detached, scroll)
         };
         let shown = window(&panel);
@@ -857,7 +860,7 @@ mod tests {
         panel.show_file(stack_of(&["a.rs"]));
         let shown = |panel: &GitStatusPanel| {
             panel
-                .shown_rows(10)
+                .shown_rows(StackRows::grid(10))
                 .map(|rows| (rows.source, rows.focus, rows.window))
         };
         let changes = shown(&panel);

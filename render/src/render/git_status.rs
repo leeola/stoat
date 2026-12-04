@@ -246,9 +246,10 @@ pub fn git_status_layout(
 /// The largest box paints the rows on show under the strip row with the
 /// session's `dials`, the panel's own bold and syntax pair in place of theirs,
 /// in the window [`GitStatusPanel::shown_rows`] gives, or `loading diff...`
-/// until they build. The window's first row becomes the scroll of the view on
-/// show, so a free scroll past the last page steps back from where the pane
-/// stopped.
+/// until they build. On a terminal that draws scaled pools the stack's pool
+/// draws the rows at Preview Scale, and the box blanks the cells under it.
+/// The window's first row becomes the scroll of the view on show, so a free
+/// scroll past the last page steps back from where the pane stopped.
 ///
 /// With `minimap`, the stack's minimap strip stands right of the stack on an
 /// Island of its own, where the pane has room for it.
@@ -395,8 +396,8 @@ pub(crate) fn render_git_status(
 }
 
 /// Paint `panel`'s rows on show into `pane` with `dials`, in the window the
-/// pane's height shows, and hold the window's first row as the scroll of the
-/// view on show.
+/// pane shows, and hold the window's first row as the scroll of the view on
+/// show.
 ///
 /// In the changes view a window off the stack's top gives the pane's first row
 /// to the row that counts the files above it. The selected row's File Header
@@ -405,6 +406,11 @@ pub(crate) fn render_git_status(
 /// stack that a newer read left stale paints no edge, since its files follow
 /// the last read's rows. The files view paints the selected file alone over
 /// the whole pane, with no edge.
+///
+/// A live scene with a scaled cell lays the stack out at Preview Scale, and
+/// the window's rows are the scaled rows of the body. The body then blanks to
+/// the editor surface, since the stack's resident pool draws its rows, and
+/// the row over the stack still paints here at the grid's cell.
 ///
 /// Until the view's stack lands, the pane reads `loading diff...`.
 fn paint_stack(
@@ -415,8 +421,9 @@ fn paint_stack(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
+    let cell = scene.scaled_cell().filter(|_| scene.live());
     let shown = panel
-        .shown_rows(pane.height)
+        .shown_rows(stack::stack_rows(pane, cell))
         .map(|rows| (Arc::clone(rows.stack), rows.window, rows.focus));
     let Some((stack, window, focus)) = shown else {
         let muted = theme.get(scope::UI_TEXT_MUTED);
@@ -428,6 +435,10 @@ fn paint_stack(
     let (above, body) = stack::stack_body(pane, &window);
     if let Some(row) = above {
         stack::render_stack_above(&stack, window.above, theme, row, buf, scene);
+    }
+    if cell.is_some() {
+        render::clear_surface(body, buf, theme);
+        return;
     }
     let paint = StackPaint {
         stack: &stack,
