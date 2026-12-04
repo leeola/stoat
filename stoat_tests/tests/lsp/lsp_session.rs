@@ -7,7 +7,7 @@ use stoat::{
     test_harness::TestHarness,
     workspace::WorkspaceId,
 };
-use stoat_action::OpenFile;
+use stoat_action::{Format, OpenFile};
 
 #[test]
 fn did_open_dispatched_on_first_open() {
@@ -386,6 +386,20 @@ fn stcfg_buffer_reports_syntax_error_diagnostics() {
             .any(|diag| diag.severity == Some(DiagnosticSeverity::ERROR)),
         "expected a syntax-error diagnostic, got {diagnostics:?}",
     );
+}
+
+#[test]
+fn the_format_action_formats_a_kit_buffer() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.allow_host_swap();
+    let path = open_kit_with_server(&mut h);
+
+    h.type_text("filter  a==1");
+    h.type_keys("escape");
+    action_handlers::dispatch(&mut h.stoat, &Format);
+    h.settle();
+
+    assert_eq!(h.buffer_text_at(&path), "filter a == 1");
 }
 
 #[test]

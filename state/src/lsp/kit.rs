@@ -17,9 +17,9 @@ use lsp_types::{
     Diagnostic, DiagnosticOptions, DiagnosticServerCapabilities, DiagnosticSeverity,
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
     DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-    FullDocumentDiagnosticReport, InitializeResult, NumberOrString, PositionEncodingKind, Range,
-    RelatedFullDocumentDiagnosticReport, ServerCapabilities, TextDocumentSyncCapability,
-    TextDocumentSyncKind, Uri,
+    DocumentFormattingParams, FullDocumentDiagnosticReport, InitializeResult, NumberOrString,
+    OneOf, Position, PositionEncodingKind, Range, RelatedFullDocumentDiagnosticReport,
+    ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
 };
 use std::{
     collections::HashMap,
@@ -29,6 +29,7 @@ use std::{
 use stoat_kit::{
     check,
     diag::{Diagnostic as KitDiagnostic, Severity},
+    syntax::format,
 };
 
 /// The source a Kit diagnostic carries, in a `.kit` buffer and in a table's
@@ -65,6 +66,7 @@ static KIT_CAPABILITIES: LazyLock<Arc<ServerCapabilities>> = LazyLock::new(|| {
         diagnostic_provider: Some(DiagnosticServerCapabilities::Options(
             DiagnosticOptions::default(),
         )),
+        document_formatting_provider: Some(OneOf::Left(true)),
         ..ServerCapabilities::default()
     })
 });
@@ -131,6 +133,18 @@ impl LspHost for KitLsp {
             }),
         )))
     }
+
+    /// Kit has one layout, so the request's options go unread.
+    async fn formatting(
+        &self,
+        params: DocumentFormattingParams,
+    ) -> io::Result<Option<Vec<TextEdit>>> {
+        let docs = self.docs.lock().expect("kit docs poisoned");
+        let edit = docs
+            .get(&params.text_document.uri)
+            .and_then(|text| format_edit(text));
+        Ok(edit.map(|edit| vec![edit]))
+    }
 }
 
 /// The diagnostics of the query `text`, each at its range of lines and byte
@@ -141,6 +155,22 @@ fn diagnose(text: &str) -> Vec<Diagnostic> {
         .iter()
         .map(|diagnostic| lsp_diagnostic(diagnostic, lines.range(diagnostic.span.range())))
         .collect()
+}
+
+/// The edit that rewrites the query `text` in Kit's layout, one edit over the
+/// whole text.
+///
+/// A text already in the layout needs none, and neither does a text that does
+/// not parse, since its diagnostics already say why.
+fn format_edit(text: &str) -> Option<TextEdit> {
+    let formatted = format::format(text)
+        .ok()
+        .filter(|formatted| formatted != text)?;
+    let end = LineIndex::new(text).position(text.len());
+    Some(TextEdit::new(
+        Range::new(Position::new(0, 0), end),
+        formatted,
+    ))
 }
 
 /// The LSP diagnostic of the Kit `diagnostic`, at `range`.
@@ -175,9 +205,10 @@ mod tests {
     use lsp_types::{
         Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
         DidOpenTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
-        DocumentDiagnosticReportResult, FullDocumentDiagnosticReport, NumberOrString, Position,
-        Range, RelatedFullDocumentDiagnosticReport, TextDocumentContentChangeEvent,
-        TextDocumentIdentifier, TextDocumentItem, Uri, VersionedTextDocumentIdentifier,
+        DocumentDiagnosticReportResult, DocumentFormattingParams, FullDocumentDiagnosticReport,
+        NumberOrString, Position, Range, RelatedFullDocumentDiagnosticReport,
+        TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem, TextEdit, Uri,
+        VersionedTextDocumentIdentifier,
     };
     use std::str::FromStr;
     use stoat_scheduler::TestScheduler;
@@ -209,6 +240,28 @@ mod tests {
             partial_result_params: Default::default(),
         };
         server.document_diagnostic(params).await.expect("a pull")
+    }
+
+    /// The edits `server` answers a formatting request on [`uri`] with.
+    async fn format_request(server: &KitLsp) -> Option<Vec<TextEdit>> {
+        let params = DocumentFormattingParams {
+            text_document: TextDocumentIdentifier { uri: uri() },
+            options: Default::default(),
+            work_done_progress_params: Default::default(),
+        };
+        server
+            .formatting(params)
+            .await
+            .expect("a formatting request")
+    }
+
+    /// What formatting the open query `text` answers.
+    fn formatted(text: &str) -> Option<Vec<TextEdit>> {
+        TestScheduler::new().block_on(async {
+            let server = KitLsp::new();
+            open(&server, text).await;
+            format_request(&server).await
+        })
     }
 
     /// The full report of `items`, as the server answers a pull.
@@ -294,5 +347,34 @@ mod tests {
             let call = Range::new(Position::new(1, 15), Position::new(1, 21));
             assert_eq!(pull(&server).await, Some(full(vec![unknown_frob(call)])));
         });
+    }
+
+    #[test]
+    fn formatting_replaces_the_whole_text_with_one_edit() {
+        let whole = Range::new(Position::new(0, 0), Position::new(0, 12));
+
+        assert_eq!(
+            formatted("filter  a==1"),
+            Some(vec![TextEdit::new(whole, "filter a == 1".to_string())]),
+        );
+    }
+
+    #[test]
+    fn a_formatted_text_needs_no_edit() {
+        assert_eq!(formatted("filter a == 1"), None);
+    }
+
+    /// A text that does not parse keeps its shape, since its diagnostics already
+    /// say what is wrong with it.
+    #[test]
+    fn text_that_does_not_parse_is_left_alone() {
+        assert_eq!(formatted("filter a =="), None);
+    }
+
+    #[test]
+    fn a_document_not_open_is_not_formatted() {
+        let edits = TestScheduler::new().block_on(async { format_request(&KitLsp::new()).await });
+
+        assert_eq!(edits, None);
     }
 }
