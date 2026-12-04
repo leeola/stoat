@@ -33,7 +33,8 @@ mod preview;
 pub mod stack;
 
 pub use preview::{
-    pump_preview, row_sides, spawn_stack, FileStack, PatchSide, RowPick, ShownStack, StackState,
+    pump_preview, row_sides, spawn_stack, FileStack, PatchSide, RowPick, RowSource, ShownRows,
+    ShownStack, StackState,
 };
 
 /// The branch a branch with no upstream measures against.

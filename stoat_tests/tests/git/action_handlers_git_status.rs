@@ -1,4 +1,4 @@
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::{layout::Rect, style::Modifier};
 use std::{
     collections::HashMap,
@@ -9,7 +9,7 @@ use std::{
 use stoat::{
     action_handlers::dispatch,
     apc_emit,
-    app::{Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, PREVIEW_WHEEL_ROWS},
     badge::BadgeSource,
     git_status::{
         stack::{StackNote, StackRow, StatusStack},
@@ -1215,8 +1215,10 @@ fn the_stack_pool_s_version_follows_the_panel_s_pair_and_not_the_session_s() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     let version = |h: &TestHarness| {
-        let stack = stack(h).expect("the stack built");
-        apc_emit::stack_pool_version(&h.stoat, &stack, status_preview(h).width, None)
+        let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+        let pane = status_preview(h);
+        let rows = panel.shown_rows(pane.height).expect("the stack built");
+        apc_emit::stack_pool_version(&h.stoat, &rows, pane.width, panel.dials)
     };
     let rest = version(&h);
     h.stoat.diff_bold = !h.stoat.diff_bold;
@@ -1589,6 +1591,148 @@ fn a_theme_switch_builds_the_file_stack_again() {
     assert_eq!(
         file_stack(&h).map(|after| Arc::ptr_eq(&before, &after)),
         Some(false),
+    );
+}
+
+/// C-d in the files view scrolls the file half a pane, held to the file's
+/// last page, and leaves the changes view's stack and the selection as they
+/// were.
+#[test]
+fn ctrl_d_in_the_files_view_scrolls_the_file_and_not_the_changes_stack() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    let kept = |h: &TestHarness| {
+        let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+        (panel.stack.scroll, panel.stack.detached, panel.selected)
+    };
+    let before = kept(&h);
+    press(&mut h, "ctrl-d");
+    let _ = h.stoat.render();
+    let pane = status_preview(&h);
+    let rows = file_stack(&h).expect("the file stack built").rows.len();
+    let half =
+        usize::from((pane.height / 2).max(1)).min(rows.saturating_sub(usize::from(pane.height)));
+    let scroll = h.stoat.git_status.as_ref().map(|panel| panel.file.scroll);
+
+    assert_eq!((scroll, kept(&h)), (Some(half), before));
+}
+
+/// The wheel over the pane scrolls the file in the files view and leaves the
+/// changes view's stack on the selection.
+#[test]
+fn the_wheel_scrolls_the_file_in_the_files_view() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    let pane = status_preview(&h);
+    h.stoat.update(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: pane.x + pane.width / 2,
+        row: pane.y + pane.height / 2,
+        modifiers: KeyModifiers::NONE,
+    }));
+    let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+
+    assert_eq!(
+        (panel.file.scroll, panel.stack.scroll, panel.stack.detached),
+        (PREVIEW_WHEEL_ROWS, 0, false),
+    );
+}
+
+/// The files view's pool takes the whole pane after a scroll, where the
+/// changes view's starts a row down once a file stands above its first row.
+#[test]
+fn the_files_view_pools_the_whole_pane() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    let pane = status_preview(&h);
+    let region = |h: &mut TestHarness| {
+        status_region(&emitted(h))
+            .map(|region| Rect::new(region.left, region.top, region.width, region.height))
+    };
+    h.type_keys("ctrl-d");
+    let changes = region(&mut h);
+    press(&mut h, "tab");
+    h.type_keys("ctrl-d");
+    let below = Rect {
+        y: pane.y + 1,
+        height: pane.height - 1,
+        ..pane
+    };
+
+    assert_eq!((changes, region(&mut h)), (Some(below), Some(pane)));
+}
+
+/// A selection move in the files view drops the stack's pool until the next
+/// file's stack lands, and declares the pool again then.
+#[test]
+fn a_selection_move_in_the_files_view_drops_the_pool_until_the_file_lands() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    emitted(&mut h);
+    h.hold_blocking();
+    h.type_keys("j");
+    let dropped = status_dropped(&emitted(&mut h));
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (dropped, status_region(&emitted(&mut h)).is_some()),
+        (true, true),
+    );
+}
+
+/// A selection move in the files view refills the stack's pages with the next
+/// file, though the two files' stacks hold as many rows.
+#[test]
+fn a_selection_move_in_the_files_view_refills_the_pages() {
+    let mut h = changed_files(2);
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    emitted(&mut h);
+    press(&mut h, "j");
+
+    assert!(refilled(&emitted(&mut h)), "the next file's pages fill");
+}
+
+/// The minimap strip holds the stack of every row, so the files view, which
+/// shows one file, places no thumb on it.
+#[test]
+fn the_files_view_places_no_thumb_on_the_strip() {
+    let mut h = changed_files(3);
+    h.resize(160, 40);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    h.stoat.git_status_view = StatusView::Files;
+    run(&mut h, ":git status");
+    let frame = minimap_frame(&mut h);
+    let declared = frame
+        .iter()
+        .filter(|sent| matches!(sent, Command::Minimap(minimap) if minimap.strip_id == GIT_STATUS_STRIP_ID))
+        .count();
+
+    assert_eq!((declared, strip_views(&frame)), (1, Vec::new()));
+}
+
+/// Tab back from the files view shows the changes stack at the selected
+/// row's File Header.
+#[test]
+fn tab_back_shows_the_changes_stack_at_the_selected_header() {
+    let mut h = two_unstaged_files();
+    run(&mut h, ":git status");
+    press(&mut h, "tab");
+    press(&mut h, "j");
+    press(&mut h, "tab");
+    let header = stack(&h).expect("the stack built").headers[1];
+    let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+    let rows = panel
+        .shown_rows(status_preview(&h).height)
+        .expect("the stack shows");
+
+    assert_eq!(
+        (rows.source.view, rows.window.scroll),
+        (StatusView::Changes, header),
     );
 }
 

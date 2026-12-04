@@ -1695,7 +1695,7 @@ fn scroll_modal_preview(stoat: &mut Stoat, down: bool) -> UpdateEffect {
                 return UpdateEffect::None;
             };
             let rows = PREVIEW_WHEEL_ROWS as isize;
-            panel.scroll_stack(match down {
+            panel.scroll_shown(match down {
                 true => rows,
                 false => -rows,
             });

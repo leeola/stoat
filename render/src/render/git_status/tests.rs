@@ -23,7 +23,7 @@ use stoat_state::{
     app::DEFAULT_KEYMAP,
     display_map::highlights::HighlightStyle,
     git_status::{
-        stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
+        stack::{SideText, StackEntry, StatusStack, FILE_CONTEXT, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner, OpKind,
         RowKind, Section, SectionKind, StatusDials, StatusView,
     },
@@ -573,6 +573,146 @@ fn a_stale_stack_paints_no_focus_edge() {
             ["\u{271a} staged +1 \u{2212}1 0.rs mod"]
         ],
     );
+}
+
+/// The files view paints the selected file alone from its File Header, where
+/// the changes view paints every file under the row that counts the files
+/// above the selected one. The second file's own stack ends on the fold after
+/// its second change.
+#[test]
+fn the_files_view_paints_one_file_from_its_header() {
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(3));
+    let stack = rows_stack(panel.model.as_ref().expect("a read landed"));
+    panel.show_stack(stack);
+    panel.step(1);
+    panel.show_file(file_stack("1.rs"));
+    let changes = stack_rows(&mut panel, 2);
+    panel.view = StatusView::Files;
+    let files = stack_rows(&mut panel, 27);
+
+    assert_eq!(
+        (changes, [&files[0], &files[25], &files[26]]),
+        (
+            vec![
+                "\u{25b2} 1 file above \u{b7} \u{271a} staged \u{b7} C-u scroll".to_string(),
+                "\u{258e} \u{271a} staged +1 \u{2212}1 1.rs mod".to_string(),
+            ],
+            [
+                "\u{271a} staged +2 \u{2212}2 1.rs mod",
+                "\u{22ef} 5 lines \u{b7} 36\u{2013}40",
+                "",
+            ]
+            .map(String::from)
+            .each_ref(),
+        ),
+    );
+}
+
+/// The changes view puts the focus edge on the selected file's File Header,
+/// and the files view, which shows that file alone, draws none.
+#[test]
+fn the_files_view_draws_no_focus_edge() {
+    let edges = |view: StatusView| {
+        let mut panel = GitStatusPanel::opened(view);
+        panel.land(model(2));
+        let stack = rows_stack(panel.model.as_ref().expect("a read landed"));
+        panel.show_stack(stack);
+        panel.show_file(file_stack("0.rs"));
+        let area = Rect::new(0, 0, 160, 50);
+        let mut scene = ApcScene::new();
+        render_git_status(
+            &mut panel,
+            &ermine_night(),
+            area,
+            PreviewDials::shipped(),
+            None,
+            &mut Buffer::empty(area),
+            &mut scene,
+        );
+        let left = git_status_layout(area, panel.model.as_ref(), false)
+            .and_then(|layout| layout.preview)
+            .expect("the largest box holds the stack")
+            .x as i16
+            * 16;
+        decode_stream(scene.buffer())
+            .into_iter()
+            .filter(|command| {
+                matches!(command, Command::Bar(bar)
+                    if bar.x == left && bar.width == 6 && bar.color == [0x7f, 0xb0, 0xff])
+            })
+            .count()
+    };
+
+    assert_eq!(
+        [edges(StatusView::Changes), edges(StatusView::Files)],
+        [1, 0]
+    );
+}
+
+/// A scrolled file keeps the whole pane, since its window holds no row for a
+/// count of the files above. A scroll of three rows puts the file's fourth row
+/// on the pane's first row, and a scroll past the file's last page holds at
+/// it, the 26 row file's row 12 in the 14 row pane of a 160 by 24 window.
+#[test]
+fn a_scrolled_file_keeps_the_whole_pane() {
+    let mut panel = GitStatusPanel::opened(StatusView::Files);
+    panel.land(model(1));
+    panel.show_file(file_stack("0.rs"));
+    let pane_rows = |panel: &mut GitStatusPanel, count: u16| {
+        let (buf, layout) = dead_paint(panel, Rect::new(0, 0, 160, 24));
+        let pane = layout.preview.expect("the largest box holds the stack");
+        (pane.y..pane.y + count)
+            .map(|y| row_words(&buf, Rect { y, ..pane }).join(" "))
+            .collect::<Vec<_>>()
+    };
+    let top = pane_rows(&mut panel, 4);
+    panel.file.scroll = 3;
+    let scrolled = pane_rows(&mut panel, 1);
+    let held = panel.file.scroll;
+    panel.file.scroll = 99;
+    pane_rows(&mut panel, 1);
+
+    assert_eq!((&scrolled[0], held, panel.file.scroll), (&top[3], 3, 12));
+}
+
+/// The files view reads `loading diff...` until the selected file's stack
+/// shows, though the stack of every row has landed.
+#[test]
+fn the_files_view_reads_loading_until_its_file_shows() {
+    let mut panel = GitStatusPanel::opened(StatusView::Files);
+    panel.land(model(2));
+    let stack = rows_stack(panel.model.as_ref().expect("a read landed"));
+    panel.show_stack(stack);
+    let loading = stack_rows(&mut panel, 1);
+    panel.show_file(file_stack("0.rs"));
+
+    assert_eq!(
+        [loading, stack_rows(&mut panel, 1)],
+        [
+            ["loading diff..."],
+            ["\u{271a} staged +2 \u{2212}2 0.rs mod"]
+        ],
+    );
+}
+
+/// The files view's stack of a staged file at `rel`, 40 numbered lines with
+/// lines 10 and 30 changed, as a build of the selected row holds it.
+fn file_stack(rel: &str) -> StatusStack {
+    let base: String = (1..=40).map(|line| format!("{line}\n")).collect();
+    let new = base
+        .replace("\n10\n", "\n10 changed\n")
+        .replace("\n30\n", "\n30 changed\n");
+    let entry = StackEntry {
+        rel: rel.into(),
+        section: SectionKind::Staged,
+        kind: RowKind::Modified,
+        sides: SectionKind::Staged.patch_sides(),
+        base: SideText::Text(base),
+        new: SideText::Text(new),
+    };
+    let langs = LanguageRegistry::standard();
+    StatusStack::build(&langs, Path::new("/repo"), vec![entry], FILE_CONTEXT, None)
 }
 
 /// The first `count` rows of the stack pane that `panel` paints over a 160

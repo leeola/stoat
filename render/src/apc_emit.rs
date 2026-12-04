@@ -40,7 +40,7 @@ use stoat_state::{
     display_map::{highlights::HighlightEndpoints, DisplayPoint, DisplaySnapshot, PaintVersion},
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
-    git_status::stack::StatusStack,
+    git_status::{ShownRows, StatusDials, StatusView},
     input_view::InputView,
     lsp::hover::HoverFrame,
     minimap::{
@@ -1013,13 +1013,26 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             minimap,
         )?;
         let pane = layout.preview?;
-        let (shown, window) = panel.stack_window(pane.height)?;
-        let (_, body) = crate::render::git_status::stack::stack_body(pane, &window);
-        let focus = shown.current.then_some(panel.selected);
-        let thumb = layout.minimap.and(panel.stack_key());
+        let rows = panel.shown_rows(pane.height)?;
+        let (_, body) = crate::render::git_status::stack::stack_body(pane, &rows.window);
+        // The strip holds the changes view's stack, so its thumb follows only
+        // that view's window.
+        let thumb = layout
+            .minimap
+            .filter(|_| rows.source.view == StatusView::Changes)
+            .and(panel.stack_key());
         let dials =
             crate::render::commits::PreviewDials::from_stoat(stoat).with_status(panel.dials);
-        Some((body, Arc::clone(shown.stack), window, focus, thumb, dials))
+        let version = stack_pool_version(stoat, &rows, body.width, panel.dials);
+        Some((
+            body,
+            Arc::clone(rows.stack),
+            rows.window,
+            rows.focus,
+            thumb,
+            dials,
+            version,
+        ))
     });
 
     // The completion popup is cursor-anchored: its inner list region pools
@@ -2780,7 +2793,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // would shrink its File Headers and their chips, so its pool is a grid
     // pool over the cells the live paint fills. The pool takes the body under
     // the row that counts the files above, which the live paint draws.
-    if let Some((rect, stack, window, focus, thumb, dials)) = git_status_stack {
+    if let Some((rect, stack, window, focus, thumb, dials, version)) = git_status_stack {
         let region = PoolRegionCommand {
             pool: crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW,
             top: rect.y,
@@ -2793,7 +2806,6 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             resident: false,
             inset: [0, 0],
         };
-        let version = stack_pool_version(stoat, &stack, rect.width, focus);
         let paint = crate::render::git_status::stack::StackPaint {
             stack: &stack,
             theme,
@@ -3214,32 +3226,32 @@ fn patch_version(stoat: &Stoat, identity: impl Hash, session: &DiffDocument, wid
     hasher.finish()
 }
 
-/// The content version of the git status stack's pool, a pool `width` cells
-/// wide.
+/// The content version of the git status stack's pool over `rows`, a pool
+/// `width` cells wide whose pages paint with the panel's `dials`.
 ///
-/// Each read builds its own stack, so a new read refills the pages, and so
-/// does a stack whose row count differs, as a theme change does. A dial step
-/// repaints every row it reaches. The pages paint with the panel's bold and
-/// syntax pair and the session's soften level and underline flag, so each of
-/// those rides the version, and the session's own bold and syntax do not.
-/// The stack's two sides split the width, so a new width refills the pages.
-/// The pages paint the focus edge on `focus`, the selected row's File Header
-/// on a current stack, so a selection move refills them, and so does a stack
-/// that goes stale or current.
+/// The rows' source keys the pages, so a new read, a stack that goes stale or
+/// current, a switch of the view, and another file in the files view each
+/// refill them, and so does a stack whose row count differs, as a theme change
+/// does. A dial step repaints every row it reaches. The pages paint with the
+/// panel's bold and syntax pair and the session's soften level and underline
+/// flag, so each of those rides the version, and the session's own bold and
+/// syntax do not. The stack's two sides split the width, so a new width
+/// refills the pages. The pages paint the focus edge on the rows' focus, the
+/// selected row's File Header on a current stack of the changes view, so a
+/// selection move refills them.
 pub fn stack_pool_version(
     stoat: &Stoat,
-    stack: &StatusStack,
+    rows: &ShownRows<'_>,
     width: u16,
-    focus: Option<usize>,
+    dials: StatusDials,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     stoat.theme_epoch.hash(&mut hasher);
-    let panel = stoat.git_status.as_ref();
-    panel.and_then(|panel| panel.stack_key()).hash(&mut hasher);
-    focus.hash(&mut hasher);
+    rows.source.hash(&mut hasher);
+    rows.focus.hash(&mut hasher);
     width.hash(&mut hasher);
-    stack.rows.len().hash(&mut hasher);
-    panel.map(|panel| panel.dials).hash(&mut hasher);
+    rows.stack.rows.len().hash(&mut hasher);
+    dials.hash(&mut hasher);
     stoat.diff_soften.hash(&mut hasher);
     stoat.diff_underline.hash(&mut hasher);
     hasher.finish()

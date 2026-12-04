@@ -242,11 +242,11 @@ pub fn git_status_layout(
 /// height the window leaves it. Until the first read lands, the header names
 /// the modal alone and the list holds one blank row.
 ///
-/// The largest box paints the stack under the strip row with the session's
-/// `dials`, the panel's own bold and syntax pair in place of theirs, in the
-/// window [`GitStatusPanel::stack_window`] gives, or `loading diff...` until
-/// the stack builds. The window's first row becomes the stack's scroll, so a
-/// free scroll past the stack's last page steps back from where the pane
+/// The largest box paints the rows on show under the strip row with the
+/// session's `dials`, the panel's own bold and syntax pair in place of theirs,
+/// in the window [`GitStatusPanel::shown_rows`] gives, or `loading diff...`
+/// until they build. The window's first row becomes the scroll of the view on
+/// show, so a free scroll past the last page steps back from where the pane
 /// stopped.
 ///
 /// With `minimap`, the stack's minimap strip stands right of the stack on an
@@ -397,15 +397,18 @@ pub(crate) fn render_git_status(
     }
 }
 
-/// Paint `panel`'s stack into `pane` with `dials`, in the window the pane's
-/// height shows, and store the window's first row as the stack's scroll.
+/// Paint `panel`'s rows on show into `pane` with `dials`, in the window the
+/// pane's height shows, and hold the window's first row as the scroll of the
+/// view on show.
 ///
-/// A window off the stack's top gives the pane's first row to the row that
-/// counts the files above it. The selected row's File Header carries the focus
-/// edge, since the panel's keys act on it, so a free scroll moves no edge. A
-/// stack that a newer read left stale paints no edge, since its files follow
-/// the last read's rows.
-/// Until a stack for the panel's read lands, the pane reads `loading diff...`.
+/// In the changes view a window off the stack's top gives the pane's first row
+/// to the row that counts the files above it. The selected row's File Header
+/// carries the focus edge, since the panel's keys act on it, so a free scroll
+/// moves no edge. A stack that a newer read left stale paints no edge, since
+/// its files follow the last read's rows. The files view paints the selected
+/// file alone over the whole pane, with no edge.
+///
+/// Until the view's stack lands, the pane reads `loading diff...`.
 fn paint_stack(
     panel: &mut GitStatusPanel,
     pane: Rect,
@@ -415,15 +418,15 @@ fn paint_stack(
     scene: &mut ApcScene,
 ) {
     let shown = panel
-        .stack_window(pane.height)
-        .map(|(shown, window)| (Arc::clone(shown.stack), shown.current, window));
-    let Some((stack, current, window)) = shown else {
+        .shown_rows(pane.height)
+        .map(|rows| (Arc::clone(rows.stack), rows.window, rows.focus));
+    let Some((stack, window, focus)) = shown else {
         let muted = theme.get(scope::UI_TEXT_MUTED);
         write_str_clipped(buf, pane.x, pane.y, "loading diff...", muted, pane.right());
         return;
     };
 
-    panel.stack.scroll = window.scroll;
+    panel.hold_scroll(window.scroll);
     let (above, body) = stack::stack_body(pane, &window);
     if let Some(row) = above {
         stack::render_stack_above(&stack, window.above, theme, row, buf, scene);
@@ -432,7 +435,7 @@ fn paint_stack(
         stack: &stack,
         theme,
         dials,
-        focus: current.then_some(panel.selected),
+        focus,
     };
     stack::render_stack(&paint, body, window.scroll, buf, scene);
 }

@@ -134,6 +134,32 @@ pub struct ShownStack<'a> {
     pub current: bool,
 }
 
+/// What the rows on show were built from, which a cache of their paint keys
+/// on.
+///
+/// The changes view's rows come from the stack of a read, current or stale,
+/// and the files view's from the selected row's file of the current read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RowSource {
+    pub view: StatusView,
+    /// The read the rows were built for.
+    pub read: u64,
+    /// The row whose file the files view shows, and 0 in the changes view.
+    pub row: usize,
+    /// Whether the rows belong to the current read.
+    pub current: bool,
+}
+
+/// The rows the view on show holds and the window of them a pane shows.
+pub struct ShownRows<'a> {
+    pub stack: &'a Arc<StatusStack>,
+    pub window: StackWindow,
+    /// The file whose File Header carries the focus edge, the selected row's on
+    /// a current stack of the changes view, and none in the files view.
+    pub focus: Option<usize>,
+    pub source: RowSource,
+}
+
 /// Which of the panel's rows a stack build reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowPick {
@@ -230,6 +256,55 @@ impl GitStatusPanel {
             .filter(|_| self.file.key == self.file_key())
     }
 
+    /// The stack the view on show holds and what it was built from, or `None`
+    /// until the view's stack lands.
+    pub fn shown_stack(&self) -> Option<(&Arc<StatusStack>, RowSource)> {
+        match self.view {
+            StatusView::Changes => self.stack().map(|shown| {
+                let source = RowSource {
+                    view: StatusView::Changes,
+                    read: self.stack.key.unwrap_or(0),
+                    row: 0,
+                    current: shown.current,
+                };
+                (shown.stack, source)
+            }),
+            StatusView::Files => self.file_stack().map(|stack| {
+                let source = RowSource {
+                    view: StatusView::Files,
+                    read: self.reads,
+                    row: self.selected,
+                    current: true,
+                };
+                (stack, source)
+            }),
+        }
+    }
+
+    /// The rows the view on show holds and the window of them that a pane
+    /// `height` rows tall shows.
+    ///
+    /// The changes view's window is [`Self::stack_window`]'s, and its focus
+    /// edge stands on the selected row's File Header of a current stack. The
+    /// files view's window is the page of the selected file from its held
+    /// scroll, with no focus edge and no row over the stack.
+    pub fn shown_rows(&self, height: u16) -> Option<ShownRows<'_>> {
+        let (stack, source) = self.shown_stack()?;
+        let (window, focus) = match self.view {
+            StatusView::Changes => {
+                let (_, window) = self.stack_window(height)?;
+                (window, source.current.then_some(self.selected))
+            },
+            StatusView::Files => (stack.page_window(self.file.scroll, height), None),
+        };
+        Some(ShownRows {
+            stack,
+            window,
+            focus,
+            source,
+        })
+    }
+
     /// Scroll the stack by `rows`, down for a positive count, which takes it
     /// off the selection.
     ///
@@ -247,6 +322,27 @@ impl GitStatusPanel {
             self.stack.detached = true;
         }
         self.stack.scroll = self.stack.scroll.saturating_add_signed(rows);
+    }
+
+    /// Scroll the view on show by `rows`, down for a positive count.
+    ///
+    /// The changes view scrolls as [`Self::scroll_stack`] does, off the
+    /// selection. The files view scrolls its file, and a paint holds the
+    /// scroll to the file's last page.
+    pub fn scroll_shown(&mut self, rows: isize) {
+        match self.view {
+            StatusView::Changes => self.scroll_stack(rows),
+            StatusView::Files => self.file.scroll = self.file.scroll.saturating_add_signed(rows),
+        }
+    }
+
+    /// Hold `scroll` as the first row of the view on show, as a paint of its
+    /// window found it.
+    pub fn hold_scroll(&mut self, scroll: usize) {
+        match self.view {
+            StatusView::Changes => self.stack.scroll = scroll,
+            StatusView::Files => self.file.scroll = scroll,
+        }
     }
 
     /// Put the stack back on the selection, so its window starts at the
@@ -555,11 +651,11 @@ fn pause_file<'a>(stoat: &'a Stoat, root: &Path, path: &Path) -> Option<&'a Conf
 
 #[cfg(test)]
 mod tests {
-    use super::PatchSide;
+    use super::{PatchSide, RowSource};
     use crate::git_status::{
-        stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
+        stack::{SideText, StackEntry, StackWindow, StatusStack, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, RowKind, Section,
-        SectionKind,
+        SectionKind, StatusView,
     };
     use std::path::{Path, PathBuf};
     use stoat_language::LanguageRegistry;
@@ -699,6 +795,65 @@ mod tests {
         assert_eq!(
             [built, stepped, back, shown(&panel)],
             [true, false, true, false],
+        );
+    }
+
+    /// The rows on show follow the view. The changes view shows the stack of
+    /// every row from the selected row's File Header with its focus edge, and
+    /// the files view the selected file's stack from its top with none, until
+    /// the selection leaves the row that stack was built for.
+    #[test]
+    fn the_rows_on_show_follow_the_view() {
+        let mut panel = two_row_panel();
+        panel.show_stack(stack_of(&["a.rs", "b.rs"]));
+        panel.show_file(stack_of(&["a.rs"]));
+        let shown = |panel: &GitStatusPanel| {
+            panel
+                .shown_rows(10)
+                .map(|rows| (rows.source, rows.focus, rows.window))
+        };
+        let changes = shown(&panel);
+        panel.view = StatusView::Files;
+        let files = shown(&panel);
+        panel.step(1);
+        let source = |view| RowSource {
+            view,
+            read: 1,
+            row: 0,
+            current: true,
+        };
+        let top = StackWindow {
+            scroll: 0,
+            above: 0,
+            body_rows: 10,
+        };
+
+        assert_eq!(
+            [changes, files, shown(&panel)],
+            [
+                Some((source(StatusView::Changes), Some(0), top)),
+                Some((source(StatusView::Files), None, top)),
+                None,
+            ],
+        );
+    }
+
+    /// A scroll moves the view on show and leaves the other's scroll. In the
+    /// changes view it takes the stack off the selection, and in the files
+    /// view it moves the file alone.
+    #[test]
+    fn a_scroll_moves_the_view_on_show_and_leaves_the_other() {
+        let scrolled = |view| {
+            let mut panel = two_row_panel();
+            panel.show_stack(stack_of(&["a.rs", "b.rs"]));
+            panel.view = view;
+            panel.scroll_shown(3);
+            (panel.stack.scroll, panel.stack.detached, panel.file.scroll)
+        };
+
+        assert_eq!(
+            [scrolled(StatusView::Changes), scrolled(StatusView::Files)],
+            [(3, true, 0), (0, false, 3)],
         );
     }
 
