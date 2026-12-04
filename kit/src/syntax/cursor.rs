@@ -33,7 +33,12 @@ pub enum Expect {
     /// values go.
     Value,
     /// A path segment after a dot.
-    Member,
+    ///
+    /// `parent` is the plain dotted name that ends at the dot, which ends
+    /// where the word starts, such as `text` in `text.lo`. A dotted function's
+    /// name starts with it. A dot after an index, a call, a quoted name, or a
+    /// `..` descent has none.
+    Member { parent: Option<String> },
     /// The value of the option `option`, after its colon.
     OptionValue { option: String },
     /// The type an `as` casts to.
@@ -145,7 +150,10 @@ fn after(text: &str, prior: &[Token], word: Span) -> Option<Expect> {
     let (&prev, rest) = prior.split_last()?;
     let touching = prev.span.end == word.start;
     match prev.kind {
-        TokenKind::Dot | TokenKind::DotDot if touching => Some(Expect::Member),
+        TokenKind::Dot if touching => Some(Expect::Member {
+            parent: parent(text, rest, prev),
+        }),
+        TokenKind::DotDot if touching => Some(Expect::Member { parent: None }),
         TokenKind::Colon if touching => {
             let name = rest
                 .last()
@@ -157,6 +165,33 @@ fn after(text: &str, prior: &[Token], word: Span) -> Option<Expect> {
         TokenKind::Ident if &text[prev.span.range()] == "as" => Some(Expect::CastType),
         _ => None,
     }
+}
+
+/// The plain dotted name that ends at `dot`, names joined by touching dots,
+/// with `before` the tokens ahead of the dot.
+///
+/// The name must start with a name. One that follows an index, a call, or a
+/// quoted name, such as `a` in `x[0].a.`, is the tail of a longer path, and
+/// so is one after a `..` descent. A sign or an opening bracket touching the
+/// first name ends the name instead, as in `sort {-text.lo}`.
+fn parent(text: &str, before: &[Token], dot: Token) -> Option<String> {
+    let mut start = dot.span.start;
+    let mut wants_name = true;
+    for token in before.iter().rev() {
+        if token.span.end != start {
+            break;
+        }
+        match (wants_name, token.kind) {
+            (true, TokenKind::Ident) | (false, TokenKind::Dot) => {
+                start = token.span.start;
+                wants_name = !wants_name;
+            },
+            (false, TokenKind::DotDot) => return None,
+            _ => break,
+        }
+    }
+
+    (!wants_name).then(|| text[start as usize..dot.span.start as usize].to_string())
 }
 
 /// What the caret expects at the first argument of a step, just after the
@@ -351,6 +386,9 @@ mod tests {
         let option = |option: &str| Expect::OptionValue {
             option: option.to_string(),
         };
+        let member = |parent: Option<&str>| Expect::Member {
+            parent: parent.map(str::to_string),
+        };
         vec![
             ("^", step(true), ""),
             ("fil^", step(true), "fil"),
@@ -374,10 +412,10 @@ mod tests {
             ("derive {x = qty * ^}", Expect::Value, ""),
             ("filter (^", Expect::Value, ""),
             ("select {\na,\n^\n}", Expect::Value, ""),
-            ("filter customer.ti^", Expect::Member, "ti"),
-            ("filter customer.^", Expect::Member, ""),
-            ("filter items[0].^", Expect::Member, ""),
-            ("at ..^", Expect::Member, ""),
+            ("filter customer.ti^", member(Some("customer")), "ti"),
+            ("filter customer.^", member(Some("customer")), ""),
+            ("filter items[0].^", member(None), ""),
+            ("at ..^", member(None), ""),
             ("join side:^", option("side"), ""),
             ("into mode:re^ x", option("mode"), "re"),
             ("derive {x = as ^}", Expect::CastType, ""),
@@ -433,6 +471,12 @@ mod tests {
             ("select {`ru^ns", Expect::Nothing, ""),
             ("select {\na = (b),\n^\n}", Expect::Value, ""),
             ("group rep (\nselect {a}\n^\n)", step(false), ""),
+            ("filter a.b.^", member(Some("a.b")), ""),
+            ("sort {-text.^}", member(Some("text")), ""),
+            ("filter jobs..text.^", member(None), ""),
+            ("filter x[0].a.^", member(None), ""),
+            ("filter (a).^", member(None), ""),
+            ("filter x .a.^", member(None), ""),
         ]
     }
 

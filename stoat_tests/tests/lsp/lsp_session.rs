@@ -462,6 +462,28 @@ fn a_kit_buffer_completes_a_step_keyword() {
     assert_eq!(offered, [("filter", CompletionSource::Lsp)]);
 }
 
+/// Typing on past a dotted function's dot narrows the popup to the functions
+/// whose whole names match, since the editor reads `text.lo` as one prefix.
+#[test]
+fn a_kit_buffer_completes_a_dotted_function_past_its_dot() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.allow_host_swap();
+    open_kit_with_server(&mut h);
+
+    h.type_text("filter text.");
+    h.advance_clock(stoat::lsp::sync::LSP_DID_CHANGE_DEBOUNCE);
+    h.advance_clock(COMPLETION_DEBOUNCE);
+    h.type_text("lo");
+
+    let popup = h
+        .stoat
+        .pending_completion
+        .clone()
+        .expect("completion popup armed");
+    let shown: Vec<&str> = popup.rows().map(|item| item.label.as_str()).collect();
+    assert_eq!(shown, ["text.lower"]);
+}
+
 #[test]
 fn each_language_routes_did_open_to_its_own_server() {
     let mut h = TestHarness::with_size(80, 24);

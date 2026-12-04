@@ -58,15 +58,25 @@ pub struct Completions {
 /// Each item's insert continues what is typed of the name at the caret. The
 /// items keep the order of [`reference`]'s tables, and a step's options come
 /// before the values its first argument takes.
+///
+/// A dotted function's name is one name, so past a dot after a plain dotted
+/// name the typed part runs from that name's start, as in `text.lo`, and each
+/// item is a whole function name.
 pub fn complete(text: &str, offset: usize) -> Completions {
     let found = cursor::cursor(text, offset);
-    let typed = &text[found.word.range()];
+    let replace = match &found.expect {
+        Expect::Member {
+            parent: Some(parent),
+        } => Span::new(
+            found.word.start as usize - 1 - parent.len(),
+            found.word.end as usize,
+        ),
+        _ => found.word,
+    };
+    let typed = &text[replace.range()];
     let mut items = items(&found.expect);
     items.retain(|item| item.insert.starts_with(typed));
-    Completions {
-        replace: found.word,
-        items,
-    }
+    Completions { replace, items }
 }
 
 /// Every word that can stand where `expect` says, before the typed part of
@@ -112,7 +122,8 @@ fn items(expect: &Expect) -> Vec<Item> {
                 insert: doc.name.to_string(),
             })
             .collect(),
-        Expect::Member | Expect::Nothing => Vec::new(),
+        Expect::Member { parent: Some(_) } => functions().collect(),
+        Expect::Member { parent: None } | Expect::Nothing => Vec::new(),
     }
 }
 
@@ -131,13 +142,17 @@ fn options(keyword: &str) -> impl Iterator<Item = Item> {
 
 /// The functions, then the constants, which an expression takes.
 fn values() -> impl Iterator<Item = Item> {
-    let functions = FUNCTIONS.iter().map(|doc| Item {
+    functions().chain(WORDS.iter().map(|constant| word(constant)))
+}
+
+/// Every built-in function, each inserted with a space for its first argument.
+fn functions() -> impl Iterator<Item = Item> {
+    FUNCTIONS.iter().map(|doc| Item {
         label: doc.name.to_string(),
         kind: ItemKind::Function,
         detail: doc.usage,
         insert: format!("{} ", doc.name),
-    });
-    functions.chain(WORDS.iter().map(|constant| word(constant)))
+    })
 }
 
 /// The item of a word that stands as a value, which the reference keeps no
@@ -181,6 +196,17 @@ mod tests {
             .collect()
     }
 
+    /// The names of the eleven `text.` functions, in table order.
+    fn text_functions() -> Vec<&'static str> {
+        let names: Vec<&str> = FUNCTIONS
+            .iter()
+            .map(|doc| doc.name)
+            .filter(|name| name.starts_with("text."))
+            .collect();
+        assert_eq!(names.len(), 11, "the text functions");
+        names
+    }
+
     /// The one item `complete` offers at the end of `text`.
     fn only(text: &str) -> Item {
         let mut items = complete(text, text.len()).items;
@@ -199,15 +225,8 @@ mod tests {
 
     #[test]
     fn an_expression_lists_functions_then_words() {
-        let text: Vec<&str> = FUNCTIONS
-            .iter()
-            .map(|doc| doc.name)
-            .filter(|name| name.starts_with("text."))
-            .collect();
-
-        assert_eq!(text.len(), 11, "the text functions");
         assert_eq!(labels("filter a && ^"), values());
-        assert_eq!(labels("filter a && te^"), text);
+        assert_eq!(labels("filter a && te^"), text_functions());
         assert_eq!(labels("filter co^"), ["count"]);
     }
 
@@ -238,15 +257,38 @@ mod tests {
         assert_eq!(labels("filter @ta^"), ["@tag"]);
     }
 
+    /// A field's members belong to the data, so nothing completes after a
+    /// field's dot, as nothing does inside a string or a comment.
     #[test]
-    fn nothing_completes_in_a_string_a_comment_or_after_a_dot() {
+    fn nothing_completes_in_a_string_a_comment_or_after_a_field() {
         assert_eq!(
             [
                 labels("filter name == \"we^\""),
                 labels("# no^"),
                 labels("filter customer.^"),
+                labels("filter items[0].^"),
             ],
-            [Vec::<String>::new(), Vec::new(), Vec::new()],
+            [Vec::<String>::new(), Vec::new(), Vec::new(), Vec::new()],
+        );
+    }
+
+    /// Past the dot of a dotted function's first name, each function under it
+    /// completes as its whole name, replacing the name typed so far.
+    #[test]
+    fn a_dotted_function_completes_after_its_dot() {
+        assert_eq!(labels("filter text.^"), text_functions());
+        assert_eq!(labels("sort {-text.le^}"), ["text.length"]);
+        assert_eq!(
+            complete("filter text.lo", 14),
+            Completions {
+                replace: Span::new(7, 14),
+                items: vec![Item {
+                    label: "text.lower".to_string(),
+                    kind: ItemKind::Function,
+                    detail: "text.lower s",
+                    insert: "text.lower ".to_string(),
+                }],
+            },
         );
     }
 
