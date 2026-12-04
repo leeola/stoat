@@ -40,6 +40,7 @@ use stoat_state::{
     display_map::{highlights::HighlightEndpoints, DisplayPoint, DisplaySnapshot, PaintVersion},
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
+    git_status::stack::StatusStack,
     input_view::InputView,
     lsp::hover::HoverFrame,
     minimap::{
@@ -1000,16 +1001,17 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         })
         .and_then(|layout| layout.preview);
 
-    // The status patch pools with no overlay gate. The modal opens over the
+    // The status stack pools with no overlay gate. The modal opens over the
     // rebase conflict screen, which the gate counts as an overlay, and the
-    // gate there would retire the pool of a patch drawn on top of it. The
-    // patch waits for its build, as the commit picker's diff does.
-    let git_status_preview = stoat
-        .git_status
-        .as_ref()
-        .filter(|panel| matches!(panel.preview(), Preview::Built(_)))
-        .and_then(|panel| crate::render::git_status::git_status_panel_layout(stoat.size(), panel))
-        .and_then(|layout| layout.preview);
+    // gate there would retire the pool of a stack drawn on top of it. The
+    // stack waits for its build, as the commit picker's diff does.
+    let git_status_stack = stoat.git_status.as_ref().and_then(|panel| {
+        let rect =
+            crate::render::git_status::git_status_layout(stoat.size(), panel.model.as_ref())?
+                .preview?;
+        let (stack, window) = panel.stack_window(rect.height)?;
+        Some((rect, Arc::clone(stack), window))
+    });
 
     // The completion popup is cursor-anchored: its inner list region pools
     // and moves with the cursor each frame (emit_into re-emits the region on
@@ -1152,7 +1154,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     if commit_picker_preview.is_some() {
         active.push(crate::smooth_scroll::non_pane_pool::COMMIT_PICKER_PREVIEW);
     }
-    if git_status_preview.is_some() {
+    if git_status_stack.is_some() {
         active.push(crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW);
     }
     if completion.is_some() {
@@ -2765,26 +2767,43 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         );
     }
 
-    if let (Some(rect), Some(panel)) = (git_status_preview, stoat.git_status.as_ref())
-        && let Preview::Built(document) = panel.preview()
-    {
-        let session = Arc::clone(document);
-        let patch = PatchPool {
+    // The stack keeps the grid's cell at any protocol, since Preview Scale
+    // would shrink its File Headers and their chips, so its pool is a grid
+    // pool over the cells the live paint fills.
+    if let Some((rect, stack, window)) = git_status_stack {
+        let region = PoolRegionCommand {
             pool: crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW,
-            rect,
-            scroll: panel.preview.scroll,
-            content_version: patch_version(stoat, panel.preview_key(), &session, rect.width),
+            top: rect.y,
+            left: rect.x,
+            width: rect.width,
+            height: rect.height,
+            window: 0,
+            kind: PoolKind::Grid,
+            dim: 0,
+            resident: false,
+            inset: [0, 0],
         };
-        let scaled_cell = stoat.scaled_cell();
-        let dials = crate::render::commits::PreviewDials::from_stoat(stoat);
-        emit_patch_pool(
+        let version = stack_version(stoat, &stack, rect.width);
+        let paint = crate::render::git_status::stack::StackPaint {
+            stack: &stack,
+            theme,
+            dials: crate::render::commits::PreviewDials::from_stoat(stoat),
+        };
+        pool::emit_into(
             &mut out,
             &mut stoat.smooth_scroll,
-            patch,
-            &session,
-            scaled_cell,
-            dials,
-            theme,
+            region,
+            window.scroll as f32,
+            version,
+            false,
+            |page| {
+                crate::smooth_scroll::render_git_status_stack_page(
+                    &paint,
+                    page,
+                    region.width,
+                    region.height,
+                )
+            },
         );
     }
 
@@ -3169,6 +3188,30 @@ fn patch_version(stoat: &Stoat, identity: impl Hash, session: &DiffDocument, wid
     identity.hash(&mut hasher);
     width.hash(&mut hasher);
     crate::render::commits::preview_row_count(session, width).hash(&mut hasher);
+    stoat.diff_soften.hash(&mut hasher);
+    stoat.diff_syntax.hash(&mut hasher);
+    stoat.diff_bold.hash(&mut hasher);
+    stoat.diff_underline.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The content version of the git status stack's pool, a pool `width` cells
+/// wide.
+///
+/// Each read builds its own stack, so a new read refills the pages, and so
+/// does a stack whose row count differs, as a theme change does. A dial step
+/// repaints every row it reaches, so every dial rides the version as well.
+/// The stack's two sides split the width, so a new width refills the pages.
+fn stack_version(stoat: &Stoat, stack: &StatusStack, width: u16) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    stoat.theme_epoch.hash(&mut hasher);
+    let key = stoat
+        .git_status
+        .as_ref()
+        .and_then(|panel| panel.stack_key());
+    key.hash(&mut hasher);
+    width.hash(&mut hasher);
+    stack.rows.len().hash(&mut hasher);
     stoat.diff_soften.hash(&mut hasher);
     stoat.diff_syntax.hash(&mut hasher);
     stoat.diff_bold.hash(&mut hasher);

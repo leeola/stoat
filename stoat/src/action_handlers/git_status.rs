@@ -48,11 +48,15 @@ pub(super) fn close_git_status(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// Move the panel's selection `delta` rows.
+///
+/// The stack goes back on the selection, so a step after a free scroll seats
+/// the newly selected row's File Header at the stack's top.
 pub(super) fn git_status_step(stoat: &mut Stoat, delta: isize) -> UpdateEffect {
     let Some(panel) = stoat.git_status.as_mut() else {
         return UpdateEffect::None;
     };
     panel.step(delta);
+    panel.follow_selection();
     UpdateEffect::Redraw
 }
 

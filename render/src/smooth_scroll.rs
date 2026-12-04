@@ -1489,6 +1489,30 @@ pub fn render_commit_picker_preview_page(
     )
 }
 
+/// Render `region_height` rows of the git status modal's stack starting at
+/// row `page * region_height`.
+///
+/// The stack's rows are the rows its pool scrolls by, so a page paints the
+/// rows a live paint scrolled to its first row shows. The lanes, the numbers,
+/// and the headers' rules and chips ride the page's scene, so they glide with
+/// the rows.
+pub fn render_git_status_stack_page(
+    paint: &crate::render::git_status::stack::StackPaint<'_>,
+    page: u64,
+    region_width: u16,
+    region_height: u16,
+) -> Vec<u8> {
+    render_rows_page(
+        region_width,
+        region_height,
+        page,
+        paint.theme,
+        |buf, area, skip_rows, scene| {
+            crate::render::git_status::stack::render_stack(paint, area, skip_rows, buf, scene)
+        },
+    )
+}
+
 /// A page-sized buffer blanked to the editor surface.
 ///
 /// A page is composited beside the live grid, whose panes clear their content to

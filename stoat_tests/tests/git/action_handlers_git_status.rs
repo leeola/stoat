@@ -7,6 +7,7 @@ use std::{
 use stoat::{
     action_handlers::dispatch,
     apc_emit,
+    app::Stoat,
     badge::BadgeSource,
     commit_list::Preview,
     git_status::{
@@ -15,14 +16,15 @@ use stoat::{
     },
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
-    picker::PREVIEW_SCALE,
     pool_state::non_pane_pool::GIT_STATUS_PREVIEW,
     rebase::{ConflictResolution, RebasePause},
-    render::{self, git_status},
+    render::{
+        self,
+        git_status::{self, GitStatusLayout},
+    },
     test_harness::TestHarness,
     EventLoop,
 };
-use stoat_widgets::pool;
 use stoatty_protocol::{
     command::{self, Command, PoolDropCommand, PoolKind, PoolRegionCommand},
     POOL_SCALE_PROTOCOL,
@@ -977,11 +979,10 @@ fn land_again(h: &mut TestHarness, edit: impl FnOnce(GitStatusModel) -> GitStatu
     panel.land(edit(model));
 }
 
-/// The selected row's patch pools over the layout's patch rect once its
-/// build lands, and keeps its pool while the panel stays open. Closing the
-/// panel retires the pool.
+/// The stack pools over the layout's pane once its build lands, and keeps
+/// its pool while the panel stays open. Closing the panel retires the pool.
 #[test]
-fn the_status_patch_is_pooled_and_retired() {
+fn the_status_stack_is_pooled_and_retired() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     let preview = status_preview(&h);
@@ -1010,23 +1011,13 @@ fn the_status_patch_is_pooled_and_retired() {
     );
 }
 
-/// A caption that wraps takes its rows from the top of the patch, so the
-/// patch's pool and the patch rect a press or a wheel reads both start under
-/// its last line.
+/// The stack's pool lies on the rows under the strip row, the pane rect that
+/// a press or a wheel over the stack reads too.
 #[test]
-fn a_wrapped_caption_moves_the_patch_under_it() {
-    let mut h = repo_harness(|repo| {
-        repo.head_file("stoat/src/theme.rs", "a\n")
-            .unstaged_file("stoat/src/theme.rs", "b\n");
-    });
+fn the_stack_pool_lies_under_the_strip_row() {
+    let mut h = half_staged_harness();
     run(&mut h, ":git status");
-    let preview = status_preview(&h);
-    let one_row = {
-        let panel = h.stoat.git_status.as_ref().expect("the panel is open");
-        git_status::git_status_layout(h.stoat.size(), panel.model.as_ref())
-            .and_then(|layout| layout.preview)
-            .expect("the largest box holds the patch")
-    };
+    let layout = status_layout(&h);
     let region = status_region(&emitted(&mut h))
         .map(|region| Rect::new(region.left, region.top, region.width, region.height));
     let surfaces = render::modal_surfaces::boxed_modal_surfaces(&h.stoat);
@@ -1035,17 +1026,21 @@ fn a_wrapped_caption_moves_the_patch_under_it() {
         (
             region,
             surfaces.and_then(|surfaces| surfaces.preview),
-            preview.y - one_row.y,
+            layout.strip.map(|strip| strip.bottom()),
         ),
-        (Some(preview), Some(preview), 1),
+        (
+            layout.preview,
+            layout.preview,
+            layout.preview.map(|pane| pane.y)
+        ),
     );
 }
 
-/// Moving the selection retires the patch's pool until the new row's patch
-/// builds, so the pages of the row it left never draw over the new row's
-/// loading text.
+/// Moving the selection keeps the stack's pool, since the stack holds every
+/// listed file, and glides it to the newly selected file's File Header while
+/// the blocking pool runs nothing.
 #[test]
-fn moving_the_selection_retires_the_pool_until_the_patch_builds() {
+fn moving_the_selection_keeps_the_stack_pool() {
     let mut h = repo_harness(|repo| {
         repo.head_file("a.rs", "a\n")
             .unstaged_file("a.rs", "a2\n")
@@ -1056,20 +1051,57 @@ fn moving_the_selection_retires_the_pool_until_the_patch_builds() {
     let declared = status_region(&emitted(&mut h)).is_some();
     h.hold_blocking();
     h.type_keys("j");
-    let retired = status_dropped(&emitted(&mut h));
+    let dropped = status_dropped(&emitted(&mut h));
+    let target = h.stoat.smooth_scroll.last_target(GIT_STATUS_PREVIEW);
     h.run_held_blocking();
-    h.settle();
+    let header = stack(&h).expect("the stack built").headers[1];
 
     assert_eq!(
-        (declared, retired, status_region(&emitted(&mut h)).is_some()),
-        (true, true, true),
+        (declared, dropped, target),
+        (true, false, Some(header as f32)),
     );
 }
 
-/// Under a stoatty that draws scaled pools the patch's cells are the blank
-/// surface, and a resident pool at Preview Scale draws the patch over them.
+/// A new read and a theme switch each build the stack again, and each
+/// refills the stack's pages, though the rows keep their count. A step of
+/// each diff dial repaints every row, so it refills them too. An emit with
+/// nothing changed refills none.
 #[test]
-fn a_scaled_status_patch_is_a_resident_pool_over_blank_cells() {
+fn a_new_read_a_theme_switch_and_a_dial_step_refill_the_stack_pages() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    emitted(&mut h);
+    let idle = refilled(&emitted(&mut h));
+    land_again(&mut h, |model| model);
+    h.settle();
+    let read = refilled(&emitted(&mut h));
+    dispatch(
+        &mut h.stoat,
+        &stoat_action::SetTheme {
+            name: "default_dark".to_string(),
+        },
+    );
+    h.settle();
+    let theme = refilled(&emitted(&mut h));
+    let steps: [fn(&mut Stoat); 4] = [
+        |stoat| stoat.diff_soften += 1,
+        |stoat| stoat.diff_syntax = !stoat.diff_syntax,
+        |stoat| stoat.diff_bold = !stoat.diff_bold,
+        |stoat| stoat.diff_underline = !stoat.diff_underline,
+    ];
+    let dials = steps.map(|step| {
+        step(&mut h.stoat);
+        refilled(&emitted(&mut h))
+    });
+
+    assert_eq!((idle, read, theme, dials), (false, true, true, [true; 4]),);
+}
+
+/// Under a stoatty that draws scaled pools the stack keeps the grid's cell,
+/// since Preview Scale would shrink its File Headers and their chips. Its
+/// pool stays a grid pool over the cells the paint fills.
+#[test]
+fn a_scaled_cell_leaves_the_stack_pool_on_the_grid() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     h.stoat.stoatty_protocol = POOL_SCALE_PROTOCOL;
@@ -1079,31 +1111,20 @@ fn a_scaled_status_patch_is_a_resident_pool_over_blank_cells() {
     let blank = render::surface_blank(&h.stoat.theme);
     let blanked = (preview.top()..preview.bottom())
         .all(|y| (preview.left()..preview.right()).all(|x| buf[(x, y)] == blank));
-    let (rows, cols) = pool::scaled_grid(preview.width, preview.height, [9, 18], PREVIEW_SCALE);
 
     assert_eq!(
         (
             blanked,
             status_region(&emitted(&mut h)).map(|region| (region.kind, region.resident)),
         ),
-        (
-            true,
-            Some((
-                PoolKind::Scaled {
-                    scale: PREVIEW_SCALE,
-                    rows,
-                    cols,
-                },
-                true,
-            )),
-        ),
+        (false, Some((PoolKind::Grid, false))),
     );
 }
 
-/// The patch pools over the rebase conflict screen that the panel opens
+/// The stack pools over the rebase conflict screen that the panel opens
 /// on, where the overlay gate retires every other modal pool.
 #[test]
-fn the_status_patch_pools_over_a_rebase_conflict_screen() {
+fn the_status_stack_pools_over_a_rebase_conflict_screen() {
     let mut h = paused_harness();
     let preview = status_preview(&h);
     assert_eq!(
@@ -1117,76 +1138,119 @@ fn the_status_patch_pools_over_a_rebase_conflict_screen() {
     );
 }
 
-/// `C-d` and `C-u` step the patch by half the rows its pane shows, and the
-/// selection stays on its row. The steps up stop at the patch's top.
+/// `C-d` and `C-u` step the stack by half the rows its pane shows, and the
+/// selection stays on its row. The steps stop at the stack's top and at the
+/// row that fills its last page.
 ///
-/// At 80 by 24 the pane holds 14 rows under its caption. The keys go
-/// through the keymap, which drops a binding whose action name is wrong.
+/// At 80 by 24 the pane holds 14 rows under the strip row, so the third step
+/// down passes the last page of a file of 30 changed lines and stops there.
+/// The keys go through the keymap, which drops a binding whose action name
+/// is wrong.
 #[test]
-fn ctrl_d_and_ctrl_u_scroll_the_patch_by_half_its_rows() {
-    let long: String = (1..=60).map(|n| format!("line {n}\n")).collect();
-    let mut h = repo_harness(|repo| {
-        repo.head_file("a.rs", "a\n").unstaged_file("a.rs", &long);
-    });
+fn ctrl_d_and_ctrl_u_scroll_the_stack_by_half_its_rows() {
+    let mut h = changed_files(1);
     run(&mut h, ":git status");
-    let steps: Vec<(usize, Option<usize>)> = ["ctrl-d", "ctrl-d", "ctrl-u", "ctrl-u", "ctrl-u"]
-        .into_iter()
-        .map(|key| {
-            h.type_keys(key);
-            (patch_scroll(&h), selected(&h))
-        })
-        .collect();
+    let height = status_preview(&h).height;
+    let last = stack(&h)
+        .expect("the stack built")
+        .window(usize::MAX, height)
+        .scroll;
+    let half = usize::from(height / 2);
+    let steps = ["ctrl-d", "ctrl-d", "ctrl-d", "ctrl-u", "ctrl-u", "ctrl-u"].map(|key| {
+        h.type_keys(key);
+        (stack_scroll(&mut h), selected(&h))
+    });
 
     assert_eq!(
         steps,
-        [
-            (7, Some(0)),
-            (14, Some(0)),
-            (7, Some(0)),
-            (0, Some(0)),
-            (0, Some(0)),
-        ],
+        [half, 2 * half, last, last - half, last - 2 * half, 0].map(|scroll| (scroll, Some(0))),
     );
 }
 
-/// The detail keys step the patch by half the rows on show. Those are the
-/// pane's grid rows before the scaled pool protocol and the scaled rows from
-/// it on.
+/// `j` and `k` seat the selected file's File Header on the stack pane's first
+/// row.
 #[test]
-fn the_patch_rows_are_the_scaled_rows_at_preview_scale() {
+fn j_seats_the_selected_file_s_header_at_the_top() {
+    let mut h = changed_files(3);
+    run(&mut h, ":git status");
+    let headers = stack(&h).expect("the stack built").headers.clone();
+    let scrolls = ["j", "j", "k"].map(|key| {
+        h.type_keys(key);
+        stack_scroll(&mut h)
+    });
+
+    assert_eq!(scrolls, [headers[1], headers[2], headers[1]]);
+}
+
+/// A free scroll takes the stack off the selection, and the next selection
+/// move puts it back with the newly selected file's File Header at the top.
+#[test]
+fn a_free_scroll_holds_until_the_selection_moves() {
+    let mut h = changed_files(3);
+    run(&mut h, ":git status");
+    let headers = stack(&h).expect("the stack built").headers.clone();
+    let half = usize::from(status_preview(&h).height / 2);
+    let steps = ["ctrl-d", "j"].map(|key| {
+        h.type_keys(key);
+        let scroll = stack_scroll(&mut h);
+        let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+        (panel.stack.detached, scroll)
+    });
+
+    assert_eq!(steps, [(true, half), (false, headers[1])]);
+}
+
+/// The detail keys step the stack by half the pane's grid rows, before the
+/// scaled pool protocol and from it on, since the stack never lays out at
+/// Preview Scale.
+#[test]
+fn the_stack_s_rows_are_grid_rows_at_any_protocol() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     let preview = status_preview(&h);
-    let (rows, _) = pool::scaled_grid(preview.width, preview.height, [9, 18], PREVIEW_SCALE);
     h.stoat.cell_pixels = Some((9, 18));
     let answered = [POOL_SCALE_PROTOCOL - 1, POOL_SCALE_PROTOCOL].map(|protocol| {
         h.stoat.stoatty_protocol = protocol;
         render::modal_surfaces::modal_preview_rows(&h.stoat)
     });
 
-    assert_eq!(
-        answered,
-        [Some(usize::from(preview.height)), Some(usize::from(rows))],
-    );
+    assert_eq!(answered, [Some(usize::from(preview.height)); 2]);
 }
 
-/// The open panel's patch scroll.
-fn patch_scroll(h: &TestHarness) -> usize {
+/// A harness with `count` unstaged files, each of 30 lines that all change.
+fn changed_files(count: usize) -> TestHarness {
+    let text = |side: &str| -> String { (1..=30).map(|line| format!("{side} {line}\n")).collect() };
+    repo_harness(|repo| {
+        for file in 0..count {
+            repo.modified(format!("f{file}.rs"), &text("old"), &text("new"));
+        }
+    })
+}
+
+/// The first row of the open panel's stack that its pane shows, as a paint
+/// stores it.
+fn stack_scroll(h: &mut TestHarness) -> usize {
+    h.stoat.render();
     h.stoat
         .git_status
         .as_ref()
         .expect("the panel is open")
-        .preview
+        .stack
         .scroll
 }
 
-/// The open panel's patch rect, as the layout over the harness's window
+/// The open panel's layout over the harness's window.
+fn status_layout(h: &TestHarness) -> GitStatusLayout {
+    let panel = h.stoat.git_status.as_ref().expect("the panel is open");
+    git_status::git_status_layout(h.stoat.size(), panel.model.as_ref()).expect("the box fits")
+}
+
+/// The open panel's stack pane, as the layout over the harness's window
 /// places it.
 fn status_preview(h: &TestHarness) -> Rect {
-    let panel = h.stoat.git_status.as_ref().expect("the panel is open");
-    git_status::git_status_panel_layout(h.stoat.size(), panel)
-        .and_then(|layout| layout.preview)
-        .expect("the largest box holds the patch")
+    status_layout(h)
+        .preview
+        .expect("the largest box holds the stack")
 }
 
 /// Every APC command that the harness's next emit sends.
@@ -1201,7 +1265,7 @@ fn emitted(h: &mut TestHarness) -> Vec<Command> {
     commands
 }
 
-/// The status patch's pool region among `commands`.
+/// The stack's pool region among `commands`.
 fn status_region(commands: &[Command]) -> Option<PoolRegionCommand> {
     commands.iter().find_map(|sent| match sent {
         Command::PoolRegion(region) if region.pool == GIT_STATUS_PREVIEW => Some(*region),
@@ -1209,9 +1273,16 @@ fn status_region(commands: &[Command]) -> Option<PoolRegionCommand> {
     })
 }
 
-/// Whether `commands` retire the status patch's pool.
+/// Whether `commands` retire the stack's pool.
 fn status_dropped(commands: &[Command]) -> bool {
     commands.contains(&Command::PoolDrop(PoolDropCommand {
         pool: GIT_STATUS_PREVIEW,
     }))
+}
+
+/// Whether `commands` fill a page of the stack's pool.
+fn refilled(commands: &[Command]) -> bool {
+    commands
+        .iter()
+        .any(|sent| matches!(sent, Command::Fill(fill) if fill.pool == GIT_STATUS_PREVIEW))
 }

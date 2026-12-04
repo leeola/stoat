@@ -385,7 +385,8 @@ fn handle_modal_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
 
 /// Select the git status file row under a left press, or open it when the
 /// press lands on the row already selected, as a picker's row takes a second
-/// press.
+/// press. Selecting a row puts the stack back on the selection, so the row's
+/// File Header takes the stack's top.
 ///
 /// The panel's rows interleave its section heads, so the press maps through
 /// the panel's own layout rather than the one-row-per-line list that
@@ -407,6 +408,7 @@ fn press_git_status_row(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
         return action_handlers::dispatch(stoat, &GitStatusOpen);
     }
     panel.selected = index;
+    panel.follow_selection();
     UpdateEffect::Redraw
 }
 
@@ -1693,7 +1695,7 @@ fn scroll_modal_preview(stoat: &mut Stoat, down: bool) -> UpdateEffect {
                 return UpdateEffect::None;
             };
             let rows = PREVIEW_WHEEL_ROWS as isize;
-            panel.scroll_preview(match down {
+            panel.scroll_stack(match down {
                 true => rows,
                 false => -rows,
             });

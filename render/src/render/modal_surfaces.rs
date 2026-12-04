@@ -166,13 +166,13 @@ impl ModalSurfaces {
 /// The keyboard's preview scrolling sizes its step from this, so a half-pane
 /// key step and a wheel over the same pane read one geometry. A pane at
 /// Preview Scale lays out the scaled rows its last render recorded. The commit
-/// picker's diff and the git status modal's patch record no layout, and each
-/// lays out the scaled grid of its rect whenever the terminal draws scaled
-/// pools.
+/// picker's diff records no layout, and lays out the scaled grid of its rect
+/// whenever the terminal draws scaled pools. The git status modal's stack lays
+/// out in its rect's grid rows at any protocol.
 pub fn modal_preview_rows(stoat: &Stoat) -> Option<usize> {
     let rect = boxed_modal_surfaces(stoat).and_then(|surfaces| surfaces.preview)?;
     let scaled_rows = match active_modal(stoat) {
-        Some(ActiveModal::CommitPicker | ActiveModal::GitStatus) => {
+        Some(ActiveModal::CommitPicker) => {
             crate::render::picker::preview_grid(rect, stoat.scaled_cell(), [0; 4])
                 .map(|(rows, _)| rows)
         },
@@ -526,10 +526,9 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
         // maps it instead. The surfaces stand while the window is too small
         // for the box, so a press never reaches the panes under the modal.
         ActiveModal::GitStatus => {
-            let layout = stoat
-                .git_status
-                .as_ref()
-                .and_then(|panel| crate::render::git_status::git_status_panel_layout(size, panel));
+            let layout = stoat.git_status.as_ref().and_then(|panel| {
+                crate::render::git_status::git_status_layout(size, panel.model.as_ref())
+            });
             Some(ModalSurfaces {
                 list: layout.map_or(Rect::default(), |layout| layout.list),
                 preview: layout.and_then(|layout| layout.preview),

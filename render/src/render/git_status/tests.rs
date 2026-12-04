@@ -1,7 +1,7 @@
 use super::{
-    divergence_text, git_status_layout, git_status_panel_layout, git_status_row_at, header_measure,
-    header_title, header_total, render_git_status, row_lines, row_tag, row_tail, GitStatusLayout,
-    Painter, RowTail,
+    divergence_text, git_status_layout, git_status_row_at, header_measure, header_title,
+    header_total, render_git_status, row_lines, row_tag, row_tail, GitStatusLayout, Painter,
+    RowTail,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -14,14 +14,14 @@ use ratatui::{
     style::{Color, Modifier, Style},
 };
 use std::path::{Path, PathBuf};
+use stoat_language::LanguageRegistry;
 use stoat_state::{
     app::DEFAULT_KEYMAP,
-    display_map::WRAP_MARK,
     git_status::{
+        stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner, OpKind,
         RowKind, Section, SectionKind,
     },
-    test_fixture::commit_preview::two_files,
     theme::{scope, Theme, TypeRole},
     theme_colors::dim_rgb,
 };
@@ -116,10 +116,11 @@ fn a_long_list_stops_at_half_the_window() {
 }
 
 /// A listed file opens the largest box, the window less two cells on each
-/// side. The list keeps its 42 columns, and the patch takes the rest past a
-/// one column gap, down to the 31 columns an 80 column window leaves it.
+/// side. The list keeps its 42 columns, and the stack takes the rest past a
+/// one column gap under the strip row, down to the 31 columns an 80 column
+/// window leaves it.
 #[test]
-fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
+fn a_listed_file_opens_the_largest_box_with_a_stack_beside_the_list() {
     let parts = |width: u16| {
         let layout =
             git_status_layout(Rect::new(0, 0, width, 50), Some(&model(2))).expect("the box fits");
@@ -127,7 +128,7 @@ fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
             layout.modal,
             layout.inner,
             layout.list,
-            layout.caption,
+            layout.strip,
             layout.preview,
             layout.footer,
         )
@@ -155,81 +156,58 @@ fn a_listed_file_opens_the_largest_box_with_a_patch_beside_the_list() {
     );
 }
 
-/// The caption over the patch shows the selected row's path and the two
-/// sides its patch compares. A path too long for the room the sides leave
-/// breaks after a `/` and reads on across later rows under the Wrap Mark,
-/// with no ellipsis in place of any of it. An unstaged row's sides, `index`
-/// and `tree`, take no more room than a staged row's, so the narrowest patch
-/// breaks the path at the same places.
+/// The strip row over the stack counts the distinct files the sections list,
+/// and then says what the stack compares for each section, in list order.
+///
+/// A clause that the row has no room for drops out whole, with every clause
+/// after it. The 24 column pane of a 73 column window ends its strip at the
+/// staged clause, which fills it. The 26 column pane of a 75 column window
+/// has no room for the conflicted clause, so it drops the untracked clause
+/// after it too, though that one would fit.
 #[test]
-fn the_caption_shows_the_file_and_its_two_sides() {
-    let caption_rows = |model: GitStatusModel, area: Rect| {
+fn the_strip_row_names_what_each_section_compares() {
+    let strip_text = |model: &GitStatusModel, width: u16| {
         let mut panel = GitStatusPanel::default();
-        panel.land(model);
-        let mut buf = Buffer::empty(area);
-        let mut scene = ApcScene::new();
-        scene.set_live(false);
-        render_git_status(
-            &mut panel,
-            &bare_theme(),
-            area,
-            PreviewDials::shipped(),
-            &mut buf,
-            &mut scene,
-        );
-        let caption = git_status_panel_layout(area, &panel)
-            .and_then(|layout| layout.caption)
-            .expect("the largest box holds the caption");
-        (caption.top()..caption.bottom())
-            .map(|y| row_words(&buf, Rect { y, ..caption }))
-            .collect::<Vec<_>>()
+        panel.land(model.clone());
+        let (buf, layout) = dead_paint(&mut panel, Rect::new(0, 0, width, 50));
+        let strip = layout.strip.expect("the largest box holds the strip row");
+        row_words(&buf, strip).join(" ")
     };
-    let mut deep = model(1);
-    deep.sections[0].rows[0].path = PathBuf::from("/repo/stoat/src/theme.rs");
-    let mut unstaged = deep.clone();
-    unstaged.sections[0].kind = SectionKind::Unstaged;
-    let rest = [
-        [WRAP_MARK, "src/"],
-        [WRAP_MARK, "theme"],
-        [WRAP_MARK, ".rs"],
-    ];
+    let staged_and_untracked = with_untracked(model(2));
+    let one_conflict = GitStatusModel {
+        sections: vec![Section {
+            kind: SectionKind::Conflicted,
+            rows: vec![conflicted("/repo/b.rs", 1)],
+        }],
+        ..model(0)
+    };
+    let conflict_and_untracked = with_untracked(one_conflict.clone());
 
     assert_eq!(
         [
-            caption_rows(model(1), Rect::new(0, 0, 160, 50)),
-            caption_rows(deep, Rect::new(0, 0, 73, 50)),
-            caption_rows(unstaged, Rect::new(0, 0, 73, 50)),
+            strip_text(&staged_and_untracked, 160),
+            strip_text(&one_conflict, 160),
+            strip_text(&staged_and_untracked, 73),
+            strip_text(&conflict_and_untracked, 75),
         ],
         [
-            vec![vec!["0.rs", "HEAD", "\u{2192}", "index"]],
-            [vec!["stoat/", "HEAD", "\u{2192}", "index"]]
-                .into_iter()
-                .chain(rest.map(Vec::from))
-                .collect(),
-            [vec!["stoat/", "index", "\u{2192}", "tree"]]
-                .into_iter()
-                .chain(rest.map(Vec::from))
-                .collect(),
+            "3 files \u{b7} staged vs HEAD \u{b7} untracked whole",
+            "1 file \u{b7} conflicted vs HEAD",
+            "3 files \u{b7} staged vs HEAD",
+            "2 files",
         ],
     );
 }
 
-/// A caption that wraps takes its rows from the top of the patch, which
-/// starts under its last line, and its rule moves under that line.
+/// Under a live scene the strip's caption is a run in `ui.text.dim` that
+/// ends a pad short of the row's right edge. In the 24 column pane of a 73
+/// column window the pad leaves no room for the clause that a dead paint's
+/// cells fit, so the run holds the file count alone.
 #[test]
-fn a_wrapped_caption_takes_its_rows_from_the_patch() {
-    let mut model = model(1);
-    model.sections[0].kind = SectionKind::Unstaged;
-    model.sections[0].rows[0].path = PathBuf::from(LONG_PATH);
+fn a_live_strip_ends_its_caption_a_pad_from_the_edge() {
     let mut panel = GitStatusPanel::default();
-    panel.land(model);
+    panel.land(with_untracked(model(2)));
     let area = Rect::new(0, 0, 73, 50);
-    let one_row = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
-    let (caption, preview) = one_row
-        .caption
-        .zip(one_row.preview)
-        .expect("the largest box holds the patch");
-
     let mut scene = ApcScene::new();
     render_git_status(
         &mut panel,
@@ -239,68 +217,46 @@ fn a_wrapped_caption_takes_its_rows_from_the_patch() {
         &mut Buffer::empty(area),
         &mut scene,
     );
-    let rules: Vec<_> = decode_stream(scene.buffer())
+    let strip = git_status_layout(area, panel.model.as_ref())
+        .and_then(|layout| layout.strip)
+        .expect("the largest box holds the strip row");
+    let (top, left) = (strip.y as i16 * 16, strip.x as i16 * 16);
+    let runs: Vec<_> = decode_stream(scene.buffer())
         .into_iter()
         .filter_map(|command| match command {
-            Command::Bar(bar) if bar.x == caption.x as i16 * 16 && bar.height == 1 => Some(bar.y),
+            Command::TextRun(run) if run.row == top && run.col >= left => {
+                Some((run.text.to_string(), run.col, run.color))
+            },
             _ => None,
         })
         .collect();
+    let end = strip.right() as i16 * 16 - 8;
 
-    let wrapped = git_status_panel_layout(area, &panel).expect("the box fits");
     assert_eq!(
-        (wrapped.caption, wrapped.preview, rules),
-        (
-            Some(Rect {
-                height: 13,
-                ..caption
-            }),
-            Some(Rect {
-                y: caption.y + 13,
-                height: caption.height + preview.height - 13,
-                ..preview
-            }),
-            vec![(caption.y + 13) as i16 * 16 - 1],
-        ),
+        runs,
+        [("3 files".to_string(), end - 7 * 16, [0xa3, 0xa9, 0xb5])],
     );
 }
 
-/// The caption grows to no fewer than one row, and to no more rows than
-/// leave the patch one.
-#[test]
-fn a_caption_leaves_the_patch_at_least_one_row() {
-    let layout = git_status_layout(Rect::new(0, 0, 80, 50), Some(&model(1))).expect("the box fits");
-    let (caption, preview) = layout
-        .caption
-        .zip(layout.preview)
-        .expect("the largest box holds the patch");
-    let rects = |layout: GitStatusLayout| (layout.caption, layout.preview);
-
-    assert_eq!(
-        [
-            rects(layout.with_caption_rows(0)),
-            rects(layout.with_caption_rows(u16::MAX)),
-        ],
-        [
-            (Some(caption), Some(preview)),
-            (
-                Some(Rect {
-                    height: caption.height + preview.height - 1,
-                    ..caption
-                }),
-                Some(Rect {
-                    y: preview.bottom() - 1,
-                    height: 1,
-                    ..preview
-                }),
-            ),
-        ],
-    );
+/// `model` with an untracked section of one file, `n.rs`, after its others.
+fn with_untracked(mut model: GitStatusModel) -> GitStatusModel {
+    model.sections.push(Section {
+        kind: SectionKind::Untracked,
+        rows: vec![FileRow {
+            path: PathBuf::from("/repo/n.rs"),
+            kind: RowKind::Untracked,
+            note: Note::None,
+            lines: LineCount::default(),
+            also_in: None,
+            from_pause: false,
+        }],
+    });
+    model
 }
 
-/// A window under 73 columns cannot give the patch 24 columns beside the
-/// list, so a listed file keeps the compact box, which holds no patch. A 73
-/// column window gives the patch its 24 columns.
+/// A window under 73 columns cannot give the stack 24 columns beside the
+/// list, so a listed file keeps the compact box, which holds no stack. A 73
+/// column window gives the stack its 24 columns.
 #[test]
 fn a_window_under_seventy_three_columns_keeps_the_compact_box() {
     let layout = |width| {
@@ -319,53 +275,36 @@ fn a_window_under_seventy_three_columns_keeps_the_compact_box() {
     );
 }
 
-/// The patch pane reads `loading diff...` until the selected row's build
-/// lands, `no changes` for a row whose two sides hold the same text, and the
-/// patch's first label row once it holds a diff. A patch built for a row the
-/// selection left reads as loading.
+/// The stack pane reads `loading diff...` until a stack for the panel's read
+/// lands, and then the selected row's File Header on its first row.
 #[test]
-fn the_patch_pane_reads_its_build_then_its_diff() {
-    let area = Rect::new(0, 0, 160, 50);
+fn the_stack_pane_reads_loading_then_its_first_file_s_header() {
     let mut panel = GitStatusPanel::default();
     panel.land(model(2));
-    let first_row = |panel: &mut GitStatusPanel| first_patch_row(panel, area);
+    let loading = first_stack_row(&mut panel);
+    let stack = rows_stack(panel.model.as_ref().expect("a read landed"));
+    panel.show_stack(stack);
 
-    let loading = first_row(&mut panel);
-    panel.show_patch(None);
-    let empty = first_row(&mut panel);
-    panel.show_patch(Some(two_files()));
-    let built = first_row(&mut panel);
-    panel.step(1);
     assert_eq!(
-        [loading, empty, built, first_row(&mut panel)],
-        [
-            "loading diff...",
-            "no changes",
-            "a.txt --- 1/2 ---",
-            "loading diff...",
-        ],
+        [loading, first_stack_row(&mut panel)],
+        ["loading diff...", "\u{271a} staged +1 \u{2212}1   0.rs mod"],
     );
 }
 
-/// Both placeholders show in the 24 column pane of a 73 column window,
-/// which starts past its own width.
-#[test]
-fn both_placeholders_show_in_the_narrowest_pane() {
-    let area = Rect::new(0, 0, 73, 50);
-    let mut panel = GitStatusPanel::default();
-    panel.land(model(2));
-    let loading = first_patch_row(&mut panel, area);
-    panel.show_patch(None);
-
-    assert_eq!(
-        [loading, first_patch_row(&mut panel, area)],
-        ["loading diff...", "no changes"],
-    );
+/// The first row of the stack pane that `panel` paints over a 160 by 50
+/// window in a dead scene, trimmed.
+fn first_stack_row(panel: &mut GitStatusPanel) -> String {
+    let (buf, layout) = dead_paint(panel, Rect::new(0, 0, 160, 50));
+    let pane = layout.preview.expect("the largest box holds the stack");
+    let text: String = (pane.left()..pane.right())
+        .map(|x| buf[(x, pane.y)].symbol())
+        .collect();
+    text.trim().to_string()
 }
 
-/// The first row of the patch pane that `panel` paints over `area` in a dead
-/// scene, trimmed.
-fn first_patch_row(panel: &mut GitStatusPanel, area: Rect) -> String {
+/// A paint of `panel` over `area` in the bare theme and a dead scene, and the
+/// layout it drew in.
+fn dead_paint(panel: &mut GitStatusPanel, area: Rect) -> (Buffer, GitStatusLayout) {
     let mut buf = Buffer::empty(area);
     let mut scene = ApcScene::new();
     scene.set_live(false);
@@ -377,13 +316,32 @@ fn first_patch_row(panel: &mut GitStatusPanel, area: Rect) -> String {
         &mut buf,
         &mut scene,
     );
-    let preview = git_status_panel_layout(area, panel)
-        .and_then(|layout| layout.preview)
-        .expect("the largest box holds the patch");
-    let text: String = (preview.left()..preview.right())
-        .map(|x| buf[(x, preview.y)].symbol())
+    let layout = git_status_layout(area, panel.model.as_ref()).expect("the box fits");
+    (buf, layout)
+}
+
+/// The stack of `model`'s rows, each file's base `a` against its new `b`, as
+/// a build for the model's read holds it.
+fn rows_stack(model: &GitStatusModel) -> StatusStack {
+    let entries = model
+        .sections
+        .iter()
+        .flat_map(|section| section.rows.iter().map(|row| (section.kind, row)))
+        .map(|(section, row)| StackEntry {
+            rel: row
+                .path
+                .strip_prefix(&model.root)
+                .unwrap_or(&row.path)
+                .into(),
+            section,
+            kind: row.kind,
+            sides: section.patch_sides(),
+            base: SideText::Text("a\n".to_string()),
+            new: SideText::Text("b\n".to_string()),
+        })
         .collect();
-    text.trim().to_string()
+    let langs = LanguageRegistry::standard();
+    StatusStack::build(&langs, &model.root, entries, STACK_CONTEXT, None)
 }
 
 /// The modal opens with one blank list row before the first read lands, and a
@@ -1370,17 +1328,13 @@ fn under_the_plate_the_rows_stand_on_one_island() {
     );
 }
 
-/// Under the plate look the largest box's list and patch stand on two
-/// Islands, with the gap between them on the list's right and the patch's
-/// left. The patch's Island takes its caption too.
+/// Under the plate look the largest box's list and stack stand on two
+/// Islands, with the gap between them on the list's right and the stack's
+/// left. The strip row over the stack stands on the plate.
 #[test]
-fn under_the_plate_the_list_and_the_patch_stand_on_two_islands() {
+fn under_the_plate_the_list_and_the_stack_stand_on_two_islands() {
     let (layout, islands) = islands_over(Rect::new(0, 0, 160, 50));
-    let pane = layout
-        .caption
-        .zip(layout.preview)
-        .map(|(caption, preview)| caption.union(preview))
-        .expect("the largest box holds the caption and the patch");
+    let pane = layout.preview.expect("the largest box holds the stack");
     assert_eq!(
         islands,
         [

@@ -2469,19 +2469,19 @@ fn git_status_list(h: &stoat::test_harness::TestHarness) -> Rect {
         .list
 }
 
-/// The rows the git status modal's patch paints in, as the pointer reads
+/// The rows the git status modal's stack paints in, as the pointer reads
 /// them.
-fn git_status_patch(h: &stoat::test_harness::TestHarness) -> Rect {
+fn git_status_pane(h: &stoat::test_harness::TestHarness) -> Rect {
     boxed_modal_surfaces(&h.stoat)
         .and_then(|surfaces| surfaces.preview)
-        .expect("the git status modal shows a patch")
+        .expect("the git status modal shows a stack")
 }
 
-fn git_status_patch_scroll(h: &stoat::test_harness::TestHarness) -> Option<usize> {
-    h.stoat
-        .git_status
-        .as_ref()
-        .map(|panel| panel.preview.scroll)
+/// The first row of the git status modal's stack that its pane shows, as a
+/// paint stores it.
+fn git_status_stack_scroll(h: &mut stoat::test_harness::TestHarness) -> Option<usize> {
+    h.stoat.render();
+    h.stoat.git_status.as_ref().map(|panel| panel.stack.scroll)
 }
 
 /// A press beside the box or on a section head selects nothing, a press on
@@ -2574,13 +2574,13 @@ fn the_wheel_walks_the_git_status_selection_by_its_travel() {
     assert_eq!(walk, [Some(2), Some(3), Some(2), Some(0)]);
 }
 
-/// The wheel over the git status patch scrolls it three rows a notch and
+/// The wheel over the git status stack scrolls it three rows a notch and
 /// leaves the selection put. A notch over the list walks the selection, and
-/// the next row's patch starts at its top.
+/// the stack follows it to the next file's File Header.
 #[test]
-fn the_wheel_over_the_git_status_patch_scrolls_it_and_keeps_the_selection() {
+fn the_wheel_over_the_git_status_stack_scrolls_it_and_keeps_the_selection() {
     let mut h = git_status_harness_of(100, 24, 2, 60);
-    let (list, patch) = (git_status_list(&h), git_status_patch(&h));
+    let (list, pane) = (git_status_list(&h), git_status_pane(&h));
     let notch = |h: &mut stoat::test_harness::TestHarness, at: Rect, lines: f32| {
         let kind = match lines > 0.0 {
             true => MouseEventKind::ScrollDown,
@@ -2593,21 +2593,58 @@ fn the_wheel_over_the_git_status_patch_scrolls_it_and_keeps_the_selection() {
             modifiers: KeyModifiers::NONE,
         };
         handle_mouse_scroll(&mut h.stoat, event, lines);
-        (git_status_patch_scroll(h), git_status_selected(h))
+        (git_status_stack_scroll(h), git_status_selected(h))
     };
-    notch(&mut h, patch, 1.0);
-    let down = notch(&mut h, patch, 1.0);
-    let up = notch(&mut h, patch, -1.0);
+    notch(&mut h, pane, 1.0);
+    let down = notch(&mut h, pane, 1.0);
+    let up = notch(&mut h, pane, -1.0);
     notch(&mut h, list, 1.0);
     h.settle();
+    let header = h
+        .stoat
+        .git_status
+        .as_ref()
+        .and_then(|panel| panel.stack())
+        .map(|stack| stack.headers[1]);
 
     assert_eq!(
         [
             down,
             up,
-            (git_status_patch_scroll(&h), git_status_selected(&h))
+            (git_status_stack_scroll(&mut h), git_status_selected(&h))
         ],
-        [(Some(6), Some(0)), (Some(3), Some(0)), (Some(0), Some(1))],
+        [(Some(6), Some(0)), (Some(3), Some(0)), (header, Some(1))],
+    );
+}
+
+/// A press that selects a git status row after a free scroll puts the stack
+/// back on the selection, with the row's File Header at its top.
+#[test]
+fn a_press_on_a_git_status_row_puts_the_stack_back_on_the_selection() {
+    let mut h = git_status_harness_of(100, 24, 2, 60);
+    let (list, pane) = (git_status_list(&h), git_status_pane(&h));
+    let notch = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: pane.x + 1,
+        row: pane.y + 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    handle_mouse_scroll(&mut h.stoat, notch, 1.0);
+    let scrolled = (git_status_stack_scroll(&mut h), git_status_selected(&h));
+    left_press(&mut h, list.x + 4, list.y + 2);
+    let header = h
+        .stoat
+        .git_status
+        .as_ref()
+        .and_then(|panel| panel.stack())
+        .map(|stack| stack.headers[1]);
+
+    assert_eq!(
+        [
+            scrolled,
+            (git_status_stack_scroll(&mut h), git_status_selected(&h))
+        ],
+        [(Some(PREVIEW_WHEEL_ROWS), Some(0)), (header, Some(1))],
     );
 }
 

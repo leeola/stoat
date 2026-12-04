@@ -495,7 +495,10 @@ impl<'a> LinePainter<'a> {
 #[cfg(test)]
 mod tests {
     use super::{render_stack, StackPaint};
-    use crate::render::{commits::PreviewDials, paint::style_rgb, review::DiffDials};
+    use crate::{
+        render::{self, commits::PreviewDials, paint::style_rgb, review::DiffDials},
+        smooth_scroll,
+    };
     use ratatui::{
         buffer::{Buffer, Cell},
         layout::Rect,
@@ -818,6 +821,30 @@ mod tests {
         assert_eq!(
             row_text(&buf, 17),
             format!("{:>38}", "\u{22ef} 7 lines \u{b7} 34\u{2013}40"),
+        );
+    }
+
+    /// A page of the stack's pool paints the rows from the page's first on,
+    /// as a live paint scrolled to that row paints them, so the pool glides
+    /// over the rows the pane shows at rest.
+    #[test]
+    fn a_stack_page_paints_the_rows_from_its_first() {
+        let (theme, stack) = (ermine(), two_hunk_rust());
+        let paint = StackPaint {
+            stack: &stack,
+            theme: &theme,
+            dials: PreviewDials::shipped(),
+        };
+        let area = Rect::new(0, 0, 80, 6);
+        let mut buf = smooth_scroll::page_buffer(area, &theme);
+        let mut scene = ApcScene::new();
+        render_stack(&paint, area, 6, &mut buf, &mut scene);
+        let mut live = render::serialize_buffer(&buf);
+        live.extend_from_slice(scene.buffer());
+
+        assert_eq!(
+            smooth_scroll::render_git_status_stack_page(&paint, 1, 80, 6),
+            live,
         );
     }
 

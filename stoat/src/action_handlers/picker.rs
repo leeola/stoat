@@ -171,7 +171,7 @@ pub(super) fn picker_detail(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
             let Some(panel) = stoat.git_status.as_mut() else {
                 return UpdateEffect::None;
             };
-            panel.scroll_preview(step as isize);
+            panel.scroll_stack(step as isize);
             return UpdateEffect::Redraw;
         },
         Some(ActiveModal::CommitPreview) => return commit_preview::scroll_by(stoat, step),

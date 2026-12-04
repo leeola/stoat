@@ -2,13 +2,16 @@
 //!
 //! A clean tree shows the session finder's box on the Modal Plate, a third of
 //! the way down the window. A tree with a changed file shows the largest box,
-//! with the selected row's patch beside the list, since a modal that shows a
-//! diff takes the room a diff needs. A caption over the patch shows its file and
-//! the two sides it compares. Its header names the branch, how far it has
-//! moved, and how many files changed, and a key line ends it. Between them a
-//! banner names a merge or a rebase in progress, and each section lists its
-//! files under its Section Header, a band that holds its label, its file
-//! count, what it compares, and its keys.
+//! with every listed file's diff in one stack beside the list, since a modal
+//! that shows a diff takes the room a diff needs. The stack scrolls so the
+//! selected row's File Header is its first row, and a strip row over it counts
+//! the files and says what each section compares.
+//!
+//! The header reads the branch, how far it has moved, and how many files
+//! changed, and a key line ends the box. Between them a banner tells of a
+//! merge or a rebase in progress, and each section lists its files under its
+//! Section Header, a band that holds its label, its file count, what it
+//! compares, and its keys.
 //!
 //! Under a live scene the bars, the bands, the rules, the tag chip, and the
 //! small text are scene components placed in sixteenths of a cell, as the
@@ -16,13 +19,14 @@
 //! A bar becomes a `▎`, a band becomes its row's background, the chip becomes
 //! plain text, and the small text draws at full size.
 
+use self::stack::StackPaint;
 use crate::render::{
-    self, chrome, commit_picker, commit_tray,
+    self, chrome, commit_tray,
     commits::PreviewDials,
     editor, file_finder,
     paint::{dim_rgb, style_rgb},
     picker::{self, Footer, PathStyles, PlateHeader, FOOTER_ROWS},
-    text::write_str,
+    text::{write_str, write_str_clipped},
     workspace_picker, TypeScale,
 };
 use ratatui::{
@@ -31,7 +35,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 use stoat_state::{
     file_tag,
     git_status::{
@@ -61,7 +65,7 @@ const LABEL: &str = "git status";
 /// The list's columns in the largest box.
 ///
 /// The Sections board draws the list 380 px wide, which is 42 cells of 9 px.
-/// The list keeps them when the patch takes the rest of the box.
+/// The list keeps them when the stack takes the rest of the box.
 const LIST_COLUMNS: u16 = 42;
 
 /// The key line's hints, each a bound key and the word for what it does.
@@ -165,41 +169,15 @@ pub struct GitStatusLayout {
     /// The rows under the header and above the key line, which the banner, the
     /// clean mark, and the body paint in.
     pub list: Rect,
-    /// The row over the patch that shows its file and the two sides it
-    /// compares, or `None` in the compact box.
-    pub(crate) caption: Option<Rect>,
-    /// The selected row's patch, right of the list in the largest box under
-    /// the caption, or `None` in the compact box.
+    /// The one row over the stack that the strip's caption paints in, or
+    /// `None` in the compact box.
+    pub strip: Option<Rect>,
+    /// The stack's pane, right of the list in the largest box under the strip
+    /// row, or `None` in the compact box.
     pub preview: Option<Rect>,
     /// The key line's rows, the inner rect's last row and the border row under
     /// it.
     pub(crate) footer: Rect,
-}
-
-impl GitStatusLayout {
-    /// This layout with its caption grown to `rows` rows from the top of the
-    /// patch under it.
-    ///
-    /// The caption and the patch each keep at least one row.
-    fn with_caption_rows(self, rows: u16) -> Self {
-        let (Some(caption), Some(preview)) = (self.caption, self.preview) else {
-            return self;
-        };
-        let rows = rows.clamp(1, caption.height + preview.height - 1);
-        let grow = rows.saturating_sub(caption.height);
-        Self {
-            caption: Some(Rect {
-                height: rows,
-                ..caption
-            }),
-            preview: Some(Rect {
-                y: preview.y + grow,
-                height: preview.height - grow,
-                ..preview
-            }),
-            ..self
-        }
-    }
 }
 
 /// Lay the modal out within `area`, the window, or [`None`] when `area` is too
@@ -207,15 +185,15 @@ impl GitStatusLayout {
 ///
 /// A model that lists a file takes the largest box, the window less its margin,
 /// as code search and the commit picker take it. The list keeps the 42 columns
-/// its rows were drawn for, and the patch takes the columns right of it past a
-/// one column gap, under a caption row. A window too narrow to give the patch
+/// its rows were drawn for, and the stack takes the columns right of it past a
+/// one column gap, under the strip row. A window too narrow to give the stack
 /// [`picker::MIN_PANE_COLUMNS`] keeps the compact box.
 ///
 /// The compact box is the session finder's: 80 columns, or the window less four
 /// under 84, with its top a third of the way down the rows it leaves. The list
 /// holds every row up to half `area`'s height less the box's other rows, past
 /// which the body scrolls. Until the first read lands, the list is one blank
-/// row. The compact box holds no patch.
+/// row. The compact box holds no stack.
 pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<GitStatusLayout> {
     if model.is_some_and(|model| !model.sections.is_empty())
         && let Some(layout) = large_layout(area)
@@ -233,42 +211,23 @@ pub fn git_status_layout(area: Rect, model: Option<&GitStatusModel>) -> Option<G
         modal,
         inner,
         list,
-        caption: None,
+        strip: None,
         preview: None,
         footer,
     })
-}
-
-/// Lay `panel` out within `area`, the window, as [`git_status_layout`] lays its
-/// model out, with the caption over the patch as tall as the selected row's
-/// path wraps.
-///
-/// The caption takes its rows from the top of the patch, which keeps at least
-/// one.
-pub fn git_status_panel_layout(area: Rect, panel: &GitStatusPanel) -> Option<GitStatusLayout> {
-    let layout = git_status_layout(area, panel.model.as_ref())?;
-    let (Some(caption), Some(model), Some((_, file)), Some((base, new))) = (
-        layout.caption,
-        panel.model.as_ref(),
-        panel.selected_row(),
-        panel.preview_sides(),
-    ) else {
-        return Some(layout);
-    };
-    let rel = file.path.strip_prefix(&model.root).unwrap_or(&file.path);
-    let sides = caption_sides(base.label(), new.label());
-    let (mut label, mut starts) = (String::new(), Vec::new());
-    caption_path(rel, &sides, caption.width, &mut label, &mut starts);
-    Some(layout.with_caption_rows(u16::try_from(starts.len()).unwrap_or(u16::MAX)))
 }
 
 /// Paint the modal over `area`, the window.
 ///
 /// The panel's top moves first, so the selected row shows in the list at the
 /// height the window leaves it. Until the first read lands, the header names
-/// the modal alone and the list holds one blank row. The largest box paints the
-/// selected row's patch with `dials` under its caption, and clamps the patch's
-/// scroll to its rows.
+/// the modal alone and the list holds one blank row.
+///
+/// The largest box paints the stack with `dials` under the strip row, in the
+/// window [`GitStatusPanel::stack_window`] gives, or `loading diff...` until
+/// the stack builds. The window's first row becomes the stack's scroll, so a
+/// free scroll past the stack's last page steps back from where the pane
+/// stopped.
 pub(crate) fn render_git_status(
     panel: &mut GitStatusPanel,
     theme: &Theme,
@@ -277,7 +236,7 @@ pub(crate) fn render_git_status(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let Some(layout) = git_status_panel_layout(area, panel) else {
+    let Some(layout) = git_status_layout(area, panel.model.as_ref()) else {
         return;
     };
     let list = layout.list;
@@ -295,19 +254,15 @@ pub(crate) fn render_git_status(
     let style = theme.get(scope::UI_MODAL_PICKER);
     chrome::list_plate(buf, layout.modal, style, theme, scene);
     let plate = chrome::plate_colors(theme, scene);
-    let pane = layout.preview.map(|preview| match layout.caption {
-        Some(caption) => caption.union(preview),
-        None => preview,
-    });
     if let Some(plate) = plate {
-        chrome::list_islands(list, pane, plate, theme, buf, scene);
+        chrome::list_islands(list, layout.preview, plate, theme, buf, scene);
     }
-    if let (Some(preview), Some(pane)) = (layout.preview, pane) {
+    if let Some(preview) = layout.preview {
         if plate.is_none() {
-            // The patch paints only the cells it has rows for, so the pane takes
-            // the editor surface first, as the pages that pool it blank to.
+            // The stack paints only the rows it holds, so the pane takes the
+            // editor surface first, as the pages that pool it blank to.
             if scene.live() {
-                render::clear_surface(pane, buf, theme);
+                render::clear_surface(preview, buf, theme);
             }
             chrome::vline(
                 buf,
@@ -318,8 +273,7 @@ pub(crate) fn render_git_status(
                 scene,
             );
         }
-        let (patch, scroll) = panel.preview_parts();
-        commit_picker::render_patch_preview(patch, scroll, preview, theme, dials, buf, scene);
+        paint_stack(panel, preview, theme, dials, buf, scene);
     }
 
     let panel = &*panel;
@@ -351,11 +305,9 @@ pub(crate) fn render_git_status(
         caption: theme.type_scale(TypeRole::Caption),
         small: theme.type_scale(TypeRole::Small),
     };
-    if let (Some(caption), Some((_, file)), Some((base, new))) =
-        (layout.caption, panel.selected_row(), panel.preview_sides())
-    {
-        let rel = file.path.strip_prefix(&model.root).unwrap_or(&file.path);
-        painter.preview_caption(caption, rel, &caption_sides(base.label(), new.label()));
+    if let Some(strip) = layout.strip {
+        let caption = stack_caption(model, |text| painter.fits_right(strip, text));
+        painter.caption_right(strip, &caption, theme.get(scope::UI_TEXT_DIM));
     }
     let row = |y: u16| Rect::new(list.x, y, list.width, 1);
 
@@ -399,6 +351,36 @@ pub(crate) fn render_git_status(
     }
 }
 
+/// Paint `panel`'s stack into `pane` with `dials`, in the window the pane's
+/// height shows, and store the window's first row as the stack's scroll.
+///
+/// Until a stack for the panel's read lands, the pane reads `loading diff...`.
+fn paint_stack(
+    panel: &mut GitStatusPanel,
+    pane: Rect,
+    theme: &Theme,
+    dials: PreviewDials,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let shown = panel
+        .stack_window(pane.height)
+        .map(|(stack, window)| (Arc::clone(stack), window));
+    let Some((stack, window)) = shown else {
+        let muted = theme.get(scope::UI_TEXT_MUTED);
+        write_str_clipped(buf, pane.x, pane.y, "loading diff...", muted, pane.right());
+        return;
+    };
+
+    panel.stack.scroll = window.scroll;
+    let paint = StackPaint {
+        stack: &stack,
+        theme,
+        dials,
+    };
+    stack::render_stack(&paint, pane, window.scroll, buf, scene);
+}
+
 /// The index among [`GitStatusPanel::rows`] of the file row that the cell at
 /// `column` and `row` shows, or `None` off every file row.
 ///
@@ -439,8 +421,8 @@ pub fn git_status_row_at(
 }
 
 /// The largest box over `area`, with the list in [`LIST_COLUMNS`] and the
-/// patch right of it under its caption, or `None` when `area` cannot give the
-/// patch [`picker::MIN_PANE_COLUMNS`] and a row under the caption.
+/// stack right of it under the strip row, or `None` when `area` cannot give
+/// the stack [`picker::MIN_PANE_COLUMNS`] and a row under the strip row.
 ///
 /// A window under 73 columns cannot hold both.
 fn large_layout(area: Rect) -> Option<GitStatusLayout> {
@@ -462,7 +444,7 @@ fn large_layout(area: Rect) -> Option<GitStatusLayout> {
         modal: frame.modal,
         inner,
         list: Rect::new(inner.x, top, LIST_COLUMNS, height),
-        caption: Some(Rect::new(pane_x, top, pane, 1)),
+        strip: Some(Rect::new(pane_x, top, pane, 1)),
         preview: Some(Rect::new(pane_x, top + 1, pane, height - 1)),
         footer,
     })
@@ -600,24 +582,6 @@ fn restyle_suffix(
             }
         }
     }
-}
-
-/// The two sides a patch compares as the caption names them, `base → new`.
-fn caption_sides(base: &str, new: &str) -> String {
-    format!("{base} \u{2192} {new}")
-}
-
-/// Write `rel` into `label`, and into `starts` the char each of its lines
-/// starts at in a caption `width` cells wide beside `sides`.
-///
-/// The first line leaves room for the sides counted in cells. In the pixel look
-/// that is at most three cells more than their Caption-scale text needs, and it
-/// lets the layout break the path without a theme.
-fn caption_path(rel: &Path, sides: &str, width: u16, label: &mut String, starts: &mut Vec<usize>) {
-    let room = usize::from(width.saturating_sub(1 + char_count(sides) + 2));
-    label.clear();
-    label.push_str(&rel.to_string_lossy());
-    picker::label_lines(label, true, room, starts);
 }
 
 /// The painting context of one frame of the panel.
@@ -963,33 +927,6 @@ impl Painter<'_> {
         }
     }
 
-    /// The patch's file down the rows of `rect`, the two sides it compares,
-    /// `sides`, at the right of the first row, and a rule under the last row.
-    ///
-    /// The path breaks after a `/` as [`caption_path`] breaks it, and each
-    /// later line stands under the Wrap Mark. Only the lines that fit in `rect`
-    /// draw.
-    fn preview_caption(&mut self, rect: Rect, rel: &Path, sides: &str) {
-        let first = Rect { height: 1, ..rect };
-        self.caption_right(first, sides, self.theme.get(scope::UI_TEXT_MUTED));
-
-        let (mut label, mut starts) = (String::new(), Vec::new());
-        caption_path(rel, sides, rect.width, &mut label, &mut starts);
-        let text = self.theme.get(scope::UI_TEXT);
-        let styles = PathStyles {
-            head: text,
-            tail: text,
-            mark: self.wrap_mark(),
-        };
-        let at = (rect.x + 1, rect.y);
-        picker::write_path_lines(self.buf, at, rect.bottom(), &label, 0, &starts, styles);
-        self.rule(Rect {
-            y: rect.bottom().saturating_sub(1),
-            height: 1,
-            ..rect
-        });
-    }
-
     /// The style of the Wrap Mark that opens each later line of a path.
     fn wrap_mark(&self) -> Style {
         Style {
@@ -1017,6 +954,16 @@ impl Painter<'_> {
         let cell = col.div_ceil(16);
         write_str(self.buf, row.x + cell, row.y, text, style);
         (cell + char_count(text)) * 16
+    }
+
+    /// Whether [`Self::caption_right`] can write `text` in `row` with its
+    /// start inside the row.
+    fn fits_right(&self, row: Rect, text: &str) -> bool {
+        let chars = text.chars().count();
+        match self.live {
+            true => PAD + text_run::advance_sixteenths(chars, self.caption) <= row.width * 16,
+            false => chars <= usize::from(row.width),
+        }
     }
 
     /// Write `text` at the Caption scale so it ends [`PAD`] short of `row`'s
@@ -1269,6 +1216,31 @@ fn files_label(files: usize) -> String {
         1 => "1 file".to_owned(),
         files => format!("{files} files"),
     }
+}
+
+/// The caption of the strip row over the stack, such as `3 files · staged
+/// vs HEAD · untracked whole`, as far as `fits` takes it.
+///
+/// It counts the distinct files the sections list, as the header's total
+/// does, and then says what the stack compares for each listed section, in
+/// list order. The first clause that `fits` refuses drops out whole, with
+/// every clause after it, as the key line drops its last hints.
+fn stack_caption(model: &GitStatusModel, fits: impl Fn(&str) -> bool) -> String {
+    let mut caption = files_label(model.totals().files);
+    for section in &model.sections {
+        let clause = match section.kind {
+            SectionKind::Conflicted => "conflicted vs HEAD",
+            SectionKind::Staged => "staged vs HEAD",
+            SectionKind::Unstaged => "unstaged vs index",
+            SectionKind::Untracked => "untracked whole",
+        };
+        let longer = format!("{caption} \u{b7} {clause}");
+        if !fits(&longer) {
+            break;
+        }
+        caption = longer;
+    }
+    caption
 }
 
 /// The header's account of `divergence`, such as `↑7 ↓2` or `= origin/main`.
