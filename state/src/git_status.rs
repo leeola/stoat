@@ -30,6 +30,7 @@ use std::{
 use stoat_language::LanguageRegistry;
 
 mod preview;
+pub mod stack;
 
 pub use preview::{pump_preview, PatchSide, StatusPreview};
 

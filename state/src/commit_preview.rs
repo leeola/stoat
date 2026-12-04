@@ -511,7 +511,7 @@ pub fn build_document_from_changes(
 /// buffer parses with no memo, since the document's memo holds bases and a
 /// buffer tree filed there evicts a base that a later diff reads. The base tree
 /// is the one the diff filed in that memo.
-fn attach_chunk_scopes(doc: &mut DiffDocument) {
+pub(crate) fn attach_chunk_scopes(doc: &mut DiffDocument) {
     let memo = doc.tree_cache.clone();
     let DiffDocument { files, chunks, .. } = doc;
     for file in files.iter() {
@@ -691,7 +691,7 @@ pub(crate) fn patch_summary(doc: &DiffDocument) -> (usize, u32, u32) {
 }
 
 /// The commit's number of `row`, or `None` for a removed line.
-fn new_line(row: &ReviewRow) -> Option<u32> {
+pub(crate) fn new_line(row: &ReviewRow) -> Option<u32> {
     match row {
         ReviewRow::Context { right, .. } => Some(right.line_num),
         ReviewRow::Changed { right, .. } => right.as_ref().map(|side| side.line_num),
