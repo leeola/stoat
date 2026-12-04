@@ -65,7 +65,8 @@ fn scope_of(class: TokenClass) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{is_kit_path, scope_of};
-    use crate::display_map::syntax_theme;
+    use crate::{app, display_map::syntax_theme, theme::Theme};
+    use ratatui::style::Color;
     use std::path::Path;
     use stoat_kit::syntax::highlight::TokenClass;
 
@@ -92,6 +93,20 @@ mod tests {
         .collect();
 
         assert_eq!(unknown, Vec::<TokenClass>::new());
+    }
+
+    /// ermine_night draws a number in its `number` color, the one its table's
+    /// int cells take, rather than in the cyan of its other constants. The
+    /// scope is the one a number reads in every buffer.
+    #[test]
+    fn ermine_night_draws_a_number_in_its_number_color() {
+        let theme = Theme::from_config(app::embedded_config(), "ermine_night")
+            .expect("the shipped theme builds");
+        let number = syntax_theme::highlight_id_for_key(scope_of(TokenClass::Number))
+            .and_then(syntax_theme::theme_scope_for_id)
+            .expect("the number key has a scope");
+
+        assert_eq!(theme.get(&number).fg, Some(Color::Rgb(0xf2, 0xa8, 0x69)));
     }
 
     #[test]

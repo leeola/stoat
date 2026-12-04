@@ -536,7 +536,7 @@ theme ermine_night inherits default_dark {
     syntax.type.fg        = warning;
     syntax.constant.fg    = info;
     syntax.punctuation.fg = muted;
-    syntax.number.fg      = number;
+    syntax.constant.numeric.fg = number;
 
     vcs.lane.1.fg = accent;
     vcs.lane.2.fg = success;
