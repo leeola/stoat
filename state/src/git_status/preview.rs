@@ -64,13 +64,15 @@ impl PatchSide {
 /// The stack of every listed row and the build that makes it.
 ///
 /// The stack follows the selection, its window starting at the selected row's
-/// File Header, until a free scroll detaches it.
+/// File Header, until a free scroll detaches it. A new read's build leaves the
+/// last read's stack on show until it lands.
 #[derive(Default)]
 pub struct StackState {
-    /// The read count the stack was built for, or `None` before a build and
-    /// with no row listed.
+    /// The read count of the last build armed, which the stack on show was
+    /// built for once no build runs, or `None` before a build and with no row
+    /// listed.
     key: Option<u64>,
-    /// The built stack, `None` while it builds.
+    /// The last stack built, which stays on show while a newer read's builds.
     stack: Option<Arc<StatusStack>>,
     /// The first row a detached stack shows.
     pub scroll: usize,
@@ -87,6 +89,19 @@ impl fmt::Debug for StackState {
             .field("detached", &self.detached)
             .finish_non_exhaustive()
     }
+}
+
+/// The stack on show and whether it belongs to the current read.
+///
+/// A new read leaves the last read's stack on show while its own builds, and
+/// that stack's files follow the last read's rows, not the current ones. A
+/// caller that maps the selection onto the stack reads `current` first.
+#[derive(Clone, Copy)]
+pub struct ShownStack<'a> {
+    pub stack: &'a Arc<StatusStack>,
+    /// Whether the stack was built for the current read, with no build of a
+    /// newer one running.
+    pub current: bool,
 }
 
 /// Which of the panel's rows a stack build reads.
@@ -147,39 +162,43 @@ impl GitStatusPanel {
         self.rows().next().map(|_| self.reads)
     }
 
-    /// The stack of every listed row, once a build for the current read lands.
-    pub fn stack(&self) -> Option<&Arc<StatusStack>> {
-        self.stack
-            .stack
-            .as_ref()
-            .filter(|_| self.stack.key == self.stack_key())
+    /// The stack on show, the last read's while the current read's builds.
+    pub fn stack(&self) -> Option<ShownStack<'_>> {
+        let stack = self.stack.stack.as_ref()?;
+        let current = self.stack.key == self.stack_key() && !self.stack.load.is_pending();
+        Some(ShownStack { stack, current })
     }
 
-    /// The stack on show and the window of it that a body `height` rows tall
+    /// The stack on show and the window of it that a pane `height` rows tall
     /// shows.
     ///
-    /// The window starts at the selected row's File Header while the stack
-    /// follows the selection, and at the free scroll's row once a free scroll
-    /// takes it off the selection.
-    pub fn stack_window(&self, height: u16) -> Option<(&Arc<StatusStack>, StackWindow)> {
-        let stack = self.stack()?;
-        let want = match self.stack.detached {
+    /// The window starts at the selected row's File Header while a current
+    /// stack follows the selection, and at the held scroll once a free scroll
+    /// takes it off the selection. A stale stack holds the scroll too, since
+    /// its files follow the last read's rows.
+    pub fn stack_window(&self, height: u16) -> Option<(ShownStack<'_>, StackWindow)> {
+        let shown = self.stack()?;
+        let want = match self.stack.detached || !shown.current {
             true => self.stack.scroll,
-            false => self.selected_header(stack),
+            false => self.selected_header(shown.stack),
         };
-        Some((stack, stack.window(want, height)))
+        Some((shown, shown.stack.window(want, height)))
     }
 
     /// Scroll the stack by `rows`, down for a positive count, which takes it
     /// off the selection.
     ///
-    /// A stack that follows the selection scrolls on from the selected row's
-    /// File Header, where its window stands. The scroll stops at the stack's
+    /// A current stack that follows the selection scrolls on from the selected
+    /// row's File Header, where its window stands, and a stale one from the
+    /// held scroll, where its window stands. The scroll stops at the stack's
     /// top here, and the window holds it to the stack's last page.
     pub fn scroll_stack(&mut self, rows: isize) {
         if !self.stack.detached {
-            let header = self.stack().map_or(0, |stack| self.selected_header(stack));
-            self.stack.scroll = header;
+            self.stack.scroll = match self.stack() {
+                Some(shown) if shown.current => self.selected_header(shown.stack),
+                Some(_) => self.stack.scroll,
+                None => 0,
+            };
             self.stack.detached = true;
         }
         self.stack.scroll = self.stack.scroll.saturating_add_signed(rows);
@@ -233,8 +252,9 @@ pub fn row_sides(kind: SectionKind, row: &FileRow) -> (PatchSide, PatchSide) {
 ///
 /// Answers whether it started a build or filed a stack, which a settle reads
 /// as progress, and `false` on every other pass. The stack holds every row, so
-/// a selection move starts no build. With no row listed it clears a build in
-/// flight, which would otherwise land as the stack of the empty read.
+/// a selection move starts no build, and the last read's stack stays on show
+/// while a build runs. With no row listed it drops the stack and clears a
+/// build in flight, which would otherwise land as the stack of the empty read.
 pub fn pump_preview(stoat: &mut Stoat) -> bool {
     let Some(panel) = stoat.git_status.as_ref() else {
         return false;
@@ -247,10 +267,12 @@ pub fn pump_preview(stoat: &mut Stoat) -> bool {
             return false;
         };
         panel.stack.key = target;
-        panel.stack.stack = None;
         match task {
             Some(task) => panel.stack.load.arm(task),
-            None => panel.stack.load.clear(),
+            None => {
+                panel.stack.load.clear();
+                panel.stack.stack = None;
+            },
         }
         progress = true;
     }
@@ -509,7 +531,7 @@ mod tests {
     fn a_free_scroll_detaches_and_follow_selection_reattaches() {
         let mut panel = two_row_panel();
         panel.show_stack(stack_of(&["a.rs", "b.rs"]));
-        let second = panel.stack().expect("the stack shows").headers[1];
+        let second = panel.stack().expect("the stack shows").stack.headers[1];
         let window = |panel: &GitStatusPanel| {
             let scroll = panel.stack_window(1).map(|(_, window)| window.scroll);
             (panel.stack.detached, scroll)
@@ -532,21 +554,22 @@ mod tests {
         );
     }
 
-    /// A stack shows while the read it was built for holds, through a
-    /// selection move, and not once another read lands.
+    /// A stack is current while the read it was built for holds, through a
+    /// selection move, and stays on show stale once another read lands.
     #[test]
-    fn a_stack_shows_only_for_the_read_it_was_built_from() {
+    fn a_stack_is_current_only_for_the_read_it_was_built_from() {
         let mut panel = two_row_panel();
         panel.show_stack(stack_of(&["a.rs", "b.rs"]));
-        let built = panel.stack().is_some();
+        let current = |panel: &GitStatusPanel| panel.stack().map(|shown| shown.current);
+        let built = current(&panel);
         panel.step(1);
-        let stepped = panel.stack().is_some();
+        let stepped = current(&panel);
         let model = panel.model.clone().expect("a model landed");
         panel.land(model);
 
         assert_eq!(
-            [built, stepped, panel.stack().is_some()],
-            [true, true, false]
+            [built, stepped, current(&panel)],
+            [Some(true), Some(true), Some(false)],
         );
     }
 

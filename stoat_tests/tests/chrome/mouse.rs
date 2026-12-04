@@ -2605,7 +2605,7 @@ fn the_wheel_over_the_git_status_stack_scrolls_it_and_keeps_the_selection() {
         .git_status
         .as_ref()
         .and_then(|panel| panel.stack())
-        .map(|stack| stack.headers[1]);
+        .map(|shown| shown.stack.headers[1]);
 
     assert_eq!(
         [
@@ -2637,7 +2637,7 @@ fn a_press_on_a_git_status_row_puts_the_stack_back_on_the_selection() {
         .git_status
         .as_ref()
         .and_then(|panel| panel.stack())
-        .map(|stack| stack.headers[1]);
+        .map(|shown| shown.stack.headers[1]);
 
     assert_eq!(
         [

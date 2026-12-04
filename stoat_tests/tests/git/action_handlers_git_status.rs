@@ -555,10 +555,14 @@ enum Shown {
 }
 
 /// What the open panel's stack holds for the selected row, read from the
-/// stack's file at the row's index.
+/// stack's file at the row's index once the stack is current.
 fn shown(h: &TestHarness) -> Shown {
     let panel = h.stoat.git_status.as_ref().expect("the panel is open");
-    let Some(stack) = panel.stack() else {
+    let Some(stack) = panel
+        .stack()
+        .filter(|shown| shown.current)
+        .map(|shown| shown.stack)
+    else {
         return Shown::Loading;
     };
     if stack.files[panel.selected].note == Some(StackNote::Unchanged) {
@@ -734,7 +738,8 @@ fn a_pause_row_previews_the_sides_the_pause_holds() {
 
 /// The open panel's stack, once a build for its read lands.
 fn stack(h: &TestHarness) -> Option<Arc<StatusStack>> {
-    h.stoat.git_status.as_ref()?.stack().cloned()
+    let shown = h.stoat.git_status.as_ref()?.stack()?;
+    shown.current.then(|| Arc::clone(shown.stack))
 }
 
 /// The section, the base text, and the new text of every file of the open
@@ -912,21 +917,79 @@ fn a_binary_untracked_file_stacks_a_note() {
     assert_eq!(notes, [Some(StackNote::Binary)]);
 }
 
-/// A read that lands hides the stack built for the read before it until its
-/// own stack builds, so a stack never shows for a read it was not built for.
+/// The read that lands after a stage keeps the last read's stack on show,
+/// stale, while its own stack builds, and the new stack shows the row's
+/// staged pair once it lands. The stale stack's pages carry no focus edge.
 #[test]
-fn a_new_read_hides_the_stack_until_its_own_builds() {
+fn a_reload_keeps_the_last_stack_on_show_until_the_next_lands() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
-    let built = stack_files(&h);
+    let before = stack(&h).expect("the stack built");
+    emitted(&mut h);
     h.hold_blocking();
-    land_again(&mut h, |model| model);
-    h.settle();
-    let landed = stack_files(&h);
+    h.type_keys("s");
+    step_held(&mut h);
+    step_held(&mut h);
+    let stale_edges = page_edges(&emitted(&mut h));
+    let held = h
+        .stoat
+        .git_status
+        .as_ref()
+        .and_then(|panel| panel.stack())
+        .map(|shown| (Arc::ptr_eq(shown.stack, &before), shown.current));
     h.run_held_blocking();
     h.settle();
 
-    assert_eq!((landed, stack_files(&h)), (Vec::new(), built));
+    assert_eq!(
+        (held, stale_edges, shown(&h)),
+        (Some((true, false)), 0, sides("old\n", "staged\n")),
+    );
+}
+
+/// A free scroll on a stale stack goes on from the window on show, since
+/// the stale stack's headers follow the last read's rows.
+#[test]
+fn a_free_scroll_on_a_stale_stack_goes_on_from_its_window() {
+    let mut h = changed_files(3);
+    run(&mut h, ":git status");
+    let headers = stack(&h).expect("the stack built").headers.clone();
+    let half = usize::from(status_preview(&h).height / 2);
+    h.type_keys("j");
+    stack_scroll(&mut h);
+    h.hold_blocking();
+    land_again(&mut h, |model| model);
+    h.settle();
+    h.type_keys("j");
+    h.type_keys("ctrl-d");
+    let scrolled = stack_scroll(&mut h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(scrolled, headers[1] + half);
+}
+
+/// A stale stack holds its window through a selection move, since its files
+/// follow the last read's rows. The read's own stack seats the newly
+/// selected file's File Header at the top once it lands.
+#[test]
+fn a_stale_stack_holds_its_scroll_through_a_selection_move() {
+    let mut h = changed_files(3);
+    run(&mut h, ":git status");
+    let headers = stack(&h).expect("the stack built").headers.clone();
+    h.type_keys("j");
+    let current = stack_scroll(&mut h);
+    h.hold_blocking();
+    land_again(&mut h, |model| model);
+    h.settle();
+    h.type_keys("j");
+    let stale = stack_scroll(&mut h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        [current, stale, stack_scroll(&mut h)],
+        [headers[1], headers[1], headers[2]],
+    );
 }
 
 /// A read with no row drops a stack build still in flight, so the build of
@@ -947,6 +1010,14 @@ fn an_empty_read_drops_a_stack_build_in_flight() {
     h.settle();
 
     assert_eq!(stack_files(&h), Vec::new());
+}
+
+/// Run the blocking work held so far, hold the work that comes after it, and
+/// settle, which lands the work that ran and starts what its landing queues.
+fn step_held(h: &mut TestHarness) {
+    h.run_held_blocking();
+    h.hold_blocking();
+    h.settle();
 }
 
 /// Land the open panel's last read again as `edit` leaves it, as a reload
@@ -1112,12 +1183,7 @@ fn a_new_read_a_theme_switch_and_a_dial_step_refill_the_stack_pages() {
 fn the_stack_pages_carry_the_focus_edge() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
-    let edges = emitted(&mut h)
-        .into_iter()
-        .filter(|sent| matches!(sent, Command::Bar(bar) if bar.x == 0 && bar.width == 6))
-        .count();
-
-    assert_eq!(edges, 1);
+    assert_eq!(page_edges(&emitted(&mut h)), 1);
 }
 
 /// A selection move refills the stack's pages, whose File Headers carry the
@@ -1341,4 +1407,13 @@ fn refilled(commands: &[Command]) -> bool {
     commands
         .iter()
         .any(|sent| matches!(sent, Command::Fill(fill) if fill.pool == GIT_STATUS_PREVIEW))
+}
+
+/// The focus edges the pages among `commands` carry, each a bar 6 sixteenths
+/// wide at a page's left edge.
+fn page_edges(commands: &[Command]) -> usize {
+    commands
+        .iter()
+        .filter(|sent| matches!(sent, Command::Bar(bar) if bar.x == 0 && bar.width == 6))
+        .count()
 }

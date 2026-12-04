@@ -356,7 +356,9 @@ pub(crate) fn render_git_status(
 ///
 /// A window off the stack's top gives the pane's first row to the row that
 /// counts the files above it. The selected row's File Header carries the focus
-/// edge, since the panel's keys act on it, so a free scroll moves no edge.
+/// edge, since the panel's keys act on it, so a free scroll moves no edge. A
+/// stack that a newer read left stale paints no edge, since its files follow
+/// the last read's rows.
 /// Until a stack for the panel's read lands, the pane reads `loading diff...`.
 fn paint_stack(
     panel: &mut GitStatusPanel,
@@ -368,8 +370,8 @@ fn paint_stack(
 ) {
     let shown = panel
         .stack_window(pane.height)
-        .map(|(stack, window)| (Arc::clone(stack), window));
-    let Some((stack, window)) = shown else {
+        .map(|(shown, window)| (Arc::clone(shown.stack), shown.current, window));
+    let Some((stack, current, window)) = shown else {
         let muted = theme.get(scope::UI_TEXT_MUTED);
         write_str_clipped(buf, pane.x, pane.y, "loading diff...", muted, pane.right());
         return;
@@ -384,7 +386,7 @@ fn paint_stack(
         stack: &stack,
         theme,
         dials,
-        focus: Some(panel.selected),
+        focus: current.then_some(panel.selected),
     };
     stack::render_stack(&paint, body, window.scroll, buf, scene);
 }

@@ -32,7 +32,9 @@ use stoat_language::LanguageRegistry;
 mod preview;
 pub mod stack;
 
-pub use preview::{pump_preview, row_sides, spawn_stack, PatchSide, RowPick, StackState};
+pub use preview::{
+    pump_preview, row_sides, spawn_stack, PatchSide, RowPick, ShownStack, StackState,
+};
 
 /// The branch a branch with no upstream measures against.
 pub(crate) const MAIN: &str = "main";

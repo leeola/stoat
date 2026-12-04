@@ -316,6 +316,27 @@ fn the_stack_starts_under_the_row_above_once_a_file_is_above() {
     );
 }
 
+/// A stack that a newer read left stale stays on show and paints no focus
+/// edge, since its files follow the last read's rows.
+#[test]
+fn a_stale_stack_paints_no_focus_edge() {
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let stack = rows_stack(panel.model.as_ref().expect("a read landed"));
+    panel.show_stack(stack);
+    let current = stack_rows(&mut panel, 1);
+    let model = panel.model.clone().expect("a read landed");
+    panel.land(model);
+
+    assert_eq!(
+        [current, stack_rows(&mut panel, 1)],
+        [
+            ["\u{258e} \u{271a} staged +1 \u{2212}1 0.rs mod"],
+            ["\u{271a} staged +1 \u{2212}1 0.rs mod"]
+        ],
+    );
+}
+
 /// The first `count` rows of the stack pane that `panel` paints over a 160
 /// by 50 window in a dead scene, each as its words a space apart.
 fn stack_rows(panel: &mut GitStatusPanel, count: u16) -> Vec<String> {
