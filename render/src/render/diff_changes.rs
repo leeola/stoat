@@ -57,15 +57,15 @@ const HEADER_COUNT_GAP: u16 = 16;
 
 /// The sixteenths between a File Kind Tag's box and its text on each side, the
 /// DiffKindsSpec board's `padding: 0 5px`.
-const TAG_INSET: u16 = 10;
+pub(crate) const TAG_INSET: u16 = 10;
 
 /// The height of a File Kind Tag's box, in sixteenths of a row, one in from the
 /// row's top, so the header's two hairlines stay clear of it.
-const TAG_HEIGHT: u16 = 14;
+pub(crate) const TAG_HEIGHT: u16 = 14;
 
 /// The radius a File Kind Tag's box rounds its corners at, in logical pixels,
 /// the board's `border-radius: 4px`.
-const TAG_RADIUS: u8 = 4;
+pub(crate) const TAG_RADIUS: u8 = 4;
 
 /// How much of a page of the changes view's pool a paint covers.
 ///

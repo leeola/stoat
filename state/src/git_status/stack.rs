@@ -139,6 +139,12 @@ pub struct StatusStack {
 pub struct StackWindow {
     /// The first row shown.
     pub scroll: usize,
+    /// The files whose File Header stands above the first row shown, which
+    /// the row over a window off the stack's top counts.
+    pub above: usize,
+    /// The pane's rows that the stack's own rows take, all of them less the
+    /// row over a window off the stack's top.
+    pub body_rows: u16,
 }
 
 impl StatusStack {
@@ -223,16 +229,30 @@ impl StatusStack {
         }
     }
 
-    /// The window that shows the stack from row `want` in a body `height`
+    /// The window that shows the stack from row `want` in a pane `height`
     /// rows tall.
     ///
     /// The scroll stops at the later of the row that fills the last page and
     /// the last file's header, so that header can always reach the top.
+    ///
+    /// A window off the stack's top gives one row of a pane over one row tall
+    /// to the row that counts the files above it, so its last page is a row
+    /// shorter. Whether the window leaves the top is judged on the whole pane,
+    /// so the row it gives never brings it back to the top.
     pub fn window(&self, want: usize, height: u16) -> StackWindow {
-        let last_page = self.rows.len().saturating_sub(usize::from(height));
         let last_header = self.headers.last().copied().unwrap_or(0);
+        let stop = |rows: u16| {
+            let last_page = self.rows.len().saturating_sub(usize::from(rows));
+            last_page.max(last_header)
+        };
+        let hidden = want.min(stop(height)) > 0;
+        let body_rows = height - u16::from(hidden && height > 1);
+        let scroll = want.min(stop(body_rows));
+
         StackWindow {
-            scroll: want.min(last_page.max(last_header)),
+            scroll,
+            above: self.headers.partition_point(|&header| header < scroll),
+            body_rows,
         }
     }
 
@@ -354,8 +374,8 @@ fn line_digits(doc: &DiffDocument) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        SideText, StackEntry, StackFile, StackNote, StackRow, StatusStack, STACK_CONTEXT,
-        STACK_SIDE_MAX_BYTES,
+        SideText, StackEntry, StackFile, StackNote, StackRow, StackWindow, StatusStack,
+        STACK_CONTEXT, STACK_SIDE_MAX_BYTES,
     };
     use crate::{
         commit_preview::PreviewHighlights,
@@ -549,7 +569,9 @@ mod tests {
 
     /// The window stops at the later of the last page's first row and the
     /// last file's header. A 40 line file with two hunks and a three line
-    /// untracked file hold 22 rows, with the second header at row 18.
+    /// untracked file hold 22 rows, with the second header at row 18. A
+    /// window off the top gives a row to the row over it, so a 2 row pane's
+    /// last page starts at row 21.
     #[test]
     fn the_window_stops_at_the_last_header_or_the_last_page() {
         let stack = two_files();
@@ -560,7 +582,46 @@ mod tests {
                 stack.headers.clone(),
                 [scroll(100, 2), scroll(100, 10), scroll(5, 10)]
             ),
-            (vec![0, 18], [20, 18, 5]),
+            (vec![0, 18], [21, 18, 5]),
+        );
+    }
+
+    /// A window counts the files whose header stands above its first row and
+    /// gives a row of the pane to the row that counts them, none at the
+    /// stack's top. A window that starts at the second header counts the
+    /// first file, and one a row past it counts both. A one row pane keeps
+    /// its row, and so does a pane that holds the whole of a one file stack,
+    /// whose window stays at the top past any row it wants.
+    #[test]
+    fn the_window_counts_the_headers_above_its_first_row() {
+        let stack = two_files();
+        let one_file = build(vec![entry(
+            "a.txt",
+            SectionKind::Staged,
+            text("a\n"),
+            text("b\n"),
+        )]);
+        let window = |scroll, above, body_rows| StackWindow {
+            scroll,
+            above,
+            body_rows,
+        };
+
+        assert_eq!(
+            [
+                stack.window(0, 10),
+                stack.window(18, 10),
+                stack.window(19, 4),
+                stack.window(19, 1),
+                one_file.window(5, 10),
+            ],
+            [
+                window(0, 0, 10),
+                window(18, 1, 9),
+                window(19, 2, 3),
+                window(19, 2, 1),
+                window(0, 0, 10),
+            ],
         );
     }
 

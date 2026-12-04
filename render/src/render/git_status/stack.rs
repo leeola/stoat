@@ -12,26 +12,28 @@
 //! components placed in sixteenths of a cell, as the board places them in
 //! pixels. Without a scene each falls back to cells.
 
-use super::{lines_label, row_tag};
+use super::{files_label, lines_label, row_tag};
 use crate::render::{
     chrome,
     commits::{self, LineKind, PreviewDials, SideColors},
-    diff_changes::{self, HeaderLeft},
+    diff_changes::{self, HeaderLeft, TAG_HEIGHT, TAG_INSET, TAG_RADIUS},
     paint,
     review::{self, DiffColumns, DiffLayout},
+    text::write_str_clipped,
     TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Modifier, Style},
+    widgets::StatefulWidget,
 };
-use std::{fmt::Write, ops::Range};
+use std::{fmt::Write, ops::Range, slice};
 use stoat_state::{
     diff_changes::ExcerptStats,
     diff_map::{BaseHighlights, ChangeKind, ProseChange},
     git_status::{
-        stack::{StackRow, StatusStack},
+        stack::{StackRow, StackWindow, StatusStack},
         SectionKind,
     },
     review::{ReviewRow, ReviewSide},
@@ -53,12 +55,33 @@ const LANE_WIDTH: u16 = 6;
 /// The gap between a line number's end and its side's text, 10 px.
 const NUMBER_PAD: u16 = 20;
 
+/// The focus edge's width, the board's 3 px inset shadow down the selected
+/// File Header's left edge.
+const FOCUS_EDGE_WIDTH: u16 = 6;
+
+/// The sixteenths between two items of the row over the stack, the board's
+/// `gap: 8px`.
+const ABOVE_GAP: u16 = 16;
+
 /// What one paint of the stack reads.
 pub struct StackPaint<'a> {
     pub stack: &'a StatusStack,
     pub theme: &'a Theme,
     /// The diff view's dials, which a stack shares with every diff surface.
     pub dials: PreviewDials,
+    /// The file whose File Header carries the focus edge, the one the panel's
+    /// keys act on, or `None` for no edge.
+    pub focus: Option<usize>,
+}
+
+/// One item of the row over the stack.
+#[derive(Clone, Copy)]
+enum AboveItem<'a> {
+    /// Text at the Caption scale in its style's foreground.
+    Text(&'a str, Style),
+    /// A section chip, its text at the Small scale over a rounded box in its
+    /// style's background.
+    Chip(&'a str, Style),
 }
 
 /// Paint the stack's rows from row `skip_rows` into `area`, one row per screen
@@ -69,7 +92,8 @@ pub struct StackPaint<'a> {
 ///
 /// A File Header draws between two hairlines, its section chip and its counts
 /// against the divider and its path and File Kind Tag past it. An untracked
-/// file counts its lines in place of the lines it adds.
+/// file counts its lines in place of the lines it adds. The header of the
+/// focus file carries the focus edge down its left edge.
 ///
 /// A Fold Row takes `diff.fold`'s surface, with the count and the line range
 /// of the lines it hides against the divider and the next hunk's Scope past
@@ -93,6 +117,7 @@ pub fn render_stack(
         stack,
         theme,
         dials,
+        focus,
     } = *paint;
     let shown = stack.rows.get(skip_rows..).unwrap_or(&[]);
     let shown = &shown[..shown.len().min(usize::from(area.height))];
@@ -112,8 +137,11 @@ pub fn render_stack(
         let rect = row_rect(index);
         match row {
             StackRow::Header { file } => {
-                let scene = live.then_some(&mut *scene);
-                paint_header(stack, *file, theme, rect, cols.sep_x, buf, scene);
+                let header_scene = live.then_some(&mut *scene);
+                paint_header(stack, *file, theme, rect, cols.sep_x, buf, header_scene);
+                if focus == Some(*file) {
+                    focus_edge(rect, theme, live, buf, scene);
+                }
             },
             StackRow::Fold {
                 hidden,
@@ -163,6 +191,177 @@ pub fn render_stack(
             chrome::vline(buf, sep_x, y, run.len() as u16, divider, scene);
         }
         y += run.len() as u16;
+    }
+}
+
+/// Split `pane` into the row over the stack and the body the stack's rows
+/// paint in, as `window` gives the body its rows.
+///
+/// The row stands on the pane's first row over a window off the stack's top,
+/// and the body takes the rows under it. A window at the top gives the body
+/// the whole pane.
+pub fn stack_body(pane: Rect, window: &StackWindow) -> (Option<Rect>, Rect) {
+    let over = pane.height.saturating_sub(window.body_rows);
+    let row = (over > 0).then_some(Rect {
+        height: over,
+        ..pane
+    });
+    let body = Rect {
+        y: pane.y + over,
+        height: pane.height - over,
+        ..pane
+    };
+    (row, body)
+}
+
+/// Paint the row over the stack into `row`, which counts the `above` files
+/// whose File Header stands over the stack's first row shown.
+///
+/// On the fold hatch it reads the count, the section chip of the nearest file
+/// above, the one `C-u` brings back first, and the `C-u` key that scrolls to
+/// it. The items center in the row a gap apart under a live scene, and a space
+/// apart as cells. An item the row has no room for drops out with the items
+/// after it, the key's hint first, then the chip with the dot before it.
+pub fn render_stack_above(
+    stack: &StatusStack,
+    above: usize,
+    theme: &Theme,
+    row: Rect,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    review::paint_hatch(row, theme.get(scope::DIFF_FOLD), buf, scene);
+    let Some(nearest) = above.checked_sub(1).and_then(|file| stack.files.get(file)) else {
+        return;
+    };
+
+    let files = format!("\u{25b2} {} above", files_label(above));
+    let count = format!("{files} \u{b7}");
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    let section = nearest.section;
+    let chip = theme.tag_style(section.chip_scope(), section.scope(theme));
+    let items = [
+        AboveItem::Text(&count, muted),
+        AboveItem::Chip(section.chip(), chip),
+        AboveItem::Text("\u{b7}", muted),
+        AboveItem::Text("C-u", theme.get(scope::UI_KEY_LABEL)),
+        AboveItem::Text("scroll", muted),
+    ];
+    let alone = [AboveItem::Text(&files, muted)];
+    let levels: [&[AboveItem<'_>]; 3] = [&items, &items[..2], &alone];
+
+    let live = scene.live()
+        && items.iter().all(|item| match item {
+            AboveItem::Text(_, style) | AboveItem::Chip(_, style) => {
+                paint::style_rgb(style.fg).is_some()
+            },
+        });
+    if live {
+        let scales = (
+            theme.type_scale(TypeRole::Caption),
+            theme.type_scale(TypeRole::Small),
+        );
+        let room = row.width * 16;
+        let fits = levels
+            .iter()
+            .find(|level| above_advance(level, scales) <= room)
+            .unwrap_or(&levels[2]);
+        paint_above_runs(fits, scales, row, buf, scene);
+        return;
+    }
+
+    let fits = levels
+        .iter()
+        .find(|level| above_cells(level) <= usize::from(row.width))
+        .unwrap_or(&levels[2]);
+    let slack = usize::from(row.width).saturating_sub(above_cells(fits));
+    let mut x = row.x + u16::try_from(slack / 2).unwrap_or(0);
+    for item in fits.iter() {
+        let (AboveItem::Text(text, style) | AboveItem::Chip(text, style)) = *item;
+        let fg = Style {
+            fg: style.fg,
+            ..Style::default()
+        };
+        write_str_clipped(buf, x, row.y, text, fg, row.right());
+        x = x.saturating_add(text.chars().count() as u16 + 1);
+    }
+}
+
+/// The sixteenths `items` take in a row over the stack, each a gap apart, at
+/// the Caption and the Small scale of `scales`.
+fn above_advance(items: &[AboveItem<'_>], (caption, small): (u16, u16)) -> u16 {
+    let gaps = ABOVE_GAP * items.len().saturating_sub(1) as u16;
+    items
+        .iter()
+        .map(|item| match item {
+            AboveItem::Text(text, _) => text_run::advance_sixteenths(text.chars().count(), caption),
+            AboveItem::Chip(text, _) => {
+                text_run::advance_sixteenths(text.chars().count(), small) + 2 * TAG_INSET
+            },
+        })
+        .sum::<u16>()
+        + gaps
+}
+
+/// The cells `items` take in a row over the stack, each a space apart.
+fn above_cells(items: &[AboveItem<'_>]) -> usize {
+    let chars: usize = items
+        .iter()
+        .map(|item| match item {
+            AboveItem::Text(text, _) | AboveItem::Chip(text, _) => text.chars().count(),
+        })
+        .sum();
+    chars + items.len().saturating_sub(1)
+}
+
+/// Draw `items` as runs centered in `row` a gap apart, each chip's text over
+/// its box, at the Caption and the Small scale of `scales`.
+fn paint_above_runs(
+    items: &[AboveItem<'_>],
+    scales: (u16, u16),
+    row: Rect,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let (caption, small) = scales;
+    let rgb = |style: Style| paint::style_rgb(style.fg).unwrap_or_default();
+    let run = |col: u16, text, scale, color| TextRun {
+        col: col as i16,
+        row: 0,
+        scale,
+        color,
+        bg: None,
+        text,
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+    };
+
+    let mut col = (row.width * 16).saturating_sub(above_advance(items, scales)) / 2;
+    for item in items {
+        let advance = above_advance(slice::from_ref(item), scales);
+        match *item {
+            AboveItem::Text(text, style) => {
+                run(col, text, caption, rgb(style)).render(row, buf, scene);
+            },
+            AboveItem::Chip(text, style) => {
+                if let Some(fill) = paint::style_rgb(style.bg) {
+                    let chip_box = Bar {
+                        x: col as i16,
+                        y: 1,
+                        width: advance,
+                        height: TAG_HEIGHT,
+                        color: fill,
+                        radius: TAG_RADIUS,
+                        corners: 0,
+                    };
+                    chip_box.render(row, buf, scene);
+                }
+                run(col + TAG_INSET, text, small, rgb(style)).render(row, buf, scene);
+            },
+        }
+        col += advance + ABOVE_GAP;
     }
 }
 
@@ -218,6 +417,31 @@ fn paint_header(
         scene,
         true,
     );
+}
+
+/// Mark the File Header in `row` with the focus edge in `ui.border.focused`,
+/// a bar 3 px wide down its left edge under a live scene, or a `▎` in its
+/// first cell.
+fn focus_edge(row: Rect, theme: &Theme, live: bool, buf: &mut Buffer, scene: &mut ApcScene) {
+    let style = theme.get(scope::UI_BORDER_FOCUSED);
+    let Some(color) = paint::style_rgb(style.fg).filter(|_| live) else {
+        let edge = Style {
+            fg: style.fg,
+            ..Style::default()
+        };
+        buf[(row.x, row.y)].set_symbol("\u{258e}").set_style(edge);
+        return;
+    };
+    let edge = Bar {
+        x: 0,
+        y: 0,
+        width: FOCUS_EDGE_WIDTH,
+        height: 16,
+        color,
+        radius: 0,
+        corners: 0,
+    };
+    edge.render(row, buf, scene);
 }
 
 /// Whether `row` is a diff row of a hunk.
@@ -494,7 +718,7 @@ impl<'a> LinePainter<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_stack, StackPaint};
+    use super::{render_stack, render_stack_above, StackPaint};
     use crate::{
         render::{self, commits::PreviewDials, paint::style_rgb, review::DiffDials},
         smooth_scroll,
@@ -834,6 +1058,7 @@ mod tests {
             stack: &stack,
             theme: &theme,
             dials: PreviewDials::shipped(),
+            focus: None,
         };
         let area = Rect::new(0, 0, 80, 6);
         let mut buf = smooth_scroll::page_buffer(area, &theme);
@@ -1049,6 +1274,146 @@ mod tests {
         )
     }
 
+    /// The focus file's File Header carries the focus edge, a 3 px bar down
+    /// its left edge in `ui.border.focused`, and no other header does.
+    #[test]
+    fn the_focused_file_s_header_carries_the_edge() {
+        let (stack, theme) = (staged_then_unstaged(), ermine());
+        let paint = StackPaint {
+            stack: &stack,
+            theme: &theme,
+            dials: PreviewDials::shipped(),
+            focus: Some(1),
+        };
+        let (_, commands) = painted_with(&paint, 80, 0, true);
+        let edges: Vec<(i16, i16, u16, u16, [u8; 3])> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if bar.x == 0 && bar.width == 6 => {
+                    Some((bar.x, bar.y, bar.width, bar.height, bar.color))
+                },
+                _ => None,
+            })
+            .collect();
+        let header = i16::try_from(stack.headers[1]).expect("a header near the top") * 16;
+
+        assert_eq!(edges, [(0, header, 6, 16, [0x7f, 0xb0, 0xff])]);
+    }
+
+    /// The row over the stack counts the files above the stack's first row
+    /// and shows the section chip of the nearest of them, which `C-u` brings
+    /// back first. In cells its items center in the row a space apart.
+    #[test]
+    fn the_row_above_counts_the_files_and_shows_the_nearest_section() {
+        let stack = staged_then_unstaged();
+        let row_above = |above| {
+            let row = Rect::new(0, 0, 80, 1);
+            let mut buf = Buffer::empty(row);
+            let mut scene = ApcScene::new();
+            scene.set_live(false);
+            render_stack_above(&stack, above, &ermine(), row, &mut buf, &mut scene);
+            row_text(&buf, 0)
+        };
+        let centered = |text: &str| format!("{text:^80}").trim_end().to_string();
+
+        assert_eq!(
+            [row_above(1), row_above(2)],
+            [
+                centered("\u{25b2} 1 file above \u{b7} \u{271a} staged \u{b7} C-u scroll"),
+                centered("\u{25b2} 2 files above \u{b7} \u{270e} unstaged \u{b7} C-u scroll"),
+            ],
+        );
+    }
+
+    /// Under a live scene the row over the stack draws its five items as runs
+    /// centered a gap apart, the chip's text over its box. At the test build's
+    /// type scale each char advances a full cell, so the items and their four
+    /// 16 sixteenth gaps take 676 sixteenths and an 80 column row starts them
+    /// at sixteenth 302.
+    #[test]
+    fn the_row_above_centers_its_items_eight_px_apart() {
+        let row = Rect::new(0, 0, 80, 1);
+        let mut scene = ApcScene::new();
+        let stack = staged_then_unstaged();
+        render_stack_above(
+            &stack,
+            2,
+            &ermine(),
+            row,
+            &mut Buffer::empty(row),
+            &mut scene,
+        );
+        let commands = decode_stream(scene.buffer());
+        let runs: Vec<(i16, String)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some((run.col, run.text.to_string())),
+                _ => None,
+            })
+            .collect();
+        let chips: Vec<(i16, i16, u16, u16)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if bar.radius == 4 => Some((bar.x, bar.y, bar.width, bar.height)),
+                _ => None,
+            })
+            .collect();
+        let items = [
+            (302, "\u{25b2} 2 files above \u{b7}"),
+            (600, "\u{270e} unstaged"),
+            (786, "\u{b7}"),
+            (818, "C-u"),
+            (882, "scroll"),
+        ];
+
+        assert_eq!(
+            (runs, chips),
+            (
+                items.map(|(col, text)| (col, text.to_string())).to_vec(),
+                vec![(590, 1, 180, 14)],
+            ),
+        );
+    }
+
+    /// A row over the stack too narrow for every item drops the key's hint,
+    /// then the chip with the dot before it, and keeps its count. A theme whose
+    /// colors are no RGB values writes its cells under a live scene too.
+    #[test]
+    fn the_row_above_drops_its_hint_then_its_chip_for_room() {
+        let stack = staged_then_unstaged();
+        let (config, _) = stoat_config::parse("theme t { }");
+        let bare = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+        let row_above = |width| {
+            let row = Rect::new(0, 0, width, 1);
+            let mut buf = Buffer::empty(row);
+            render_stack_above(&stack, 1, &bare, row, &mut buf, &mut ApcScene::new());
+            row_text(&buf, 0)
+        };
+
+        assert_eq!(
+            [row_above(40), row_above(30), row_above(20)],
+            [
+                " \u{25b2} 1 file above \u{b7} \u{271a} staged \u{b7} C-u scroll",
+                "  \u{25b2} 1 file above \u{b7} \u{271a} staged",
+                "   \u{25b2} 1 file above",
+            ],
+        );
+    }
+
+    /// A stack of a staged file and then an unstaged one, each of one line.
+    fn staged_then_unstaged() -> StatusStack {
+        stack_of(&[
+            ("a.rs", SectionKind::Staged, RowKind::Modified, "a\n", "b\n"),
+            (
+                "b.rs",
+                SectionKind::Unstaged,
+                RowKind::Modified,
+                "x\n",
+                "y\n",
+            ),
+        ])
+    }
+
     /// The shipped `ermine_night` theme.
     fn ermine() -> Theme {
         let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
@@ -1102,17 +1467,29 @@ mod tests {
         live: bool,
         dials: PreviewDials,
     ) -> (Buffer, Vec<Command>) {
-        let height = u16::try_from(stack.rows.len()).expect("a stack of a few rows");
-        let area = Rect::new(0, 0, width, height);
-        let mut buf = Buffer::empty(area);
-        let mut scene = ApcScene::new();
-        scene.set_live(live);
         let paint = StackPaint {
             stack,
             theme,
             dials,
+            focus: None,
         };
-        render_stack(&paint, area, skip, &mut buf, &mut scene);
+        painted_with(&paint, width, skip, live)
+    }
+
+    /// A paint of `paint`'s stack from row `skip` over a `width` column area as
+    /// tall as its rows, live or in cells, and the commands of its scene.
+    fn painted_with(
+        paint: &StackPaint<'_>,
+        width: u16,
+        skip: usize,
+        live: bool,
+    ) -> (Buffer, Vec<Command>) {
+        let height = u16::try_from(paint.stack.rows.len()).expect("a stack of a few rows");
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        let mut scene = ApcScene::new();
+        scene.set_live(live);
+        render_stack(paint, area, skip, &mut buf, &mut scene);
         (buf, decode_stream(scene.buffer()))
     }
 

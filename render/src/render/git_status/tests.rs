@@ -276,30 +276,54 @@ fn a_window_under_seventy_three_columns_keeps_the_compact_box() {
 }
 
 /// The stack pane reads `loading diff...` until a stack for the panel's read
-/// lands, and then the selected row's File Header on its first row.
+/// lands. With the first row selected the window stands at the stack's top,
+/// so the pane's first row is that row's File Header, with the focus edge and
+/// no row over it.
 #[test]
 fn the_stack_pane_reads_loading_then_its_first_file_s_header() {
     let mut panel = GitStatusPanel::default();
     panel.land(model(2));
-    let loading = first_stack_row(&mut panel);
+    let loading = stack_rows(&mut panel, 1);
     let stack = rows_stack(panel.model.as_ref().expect("a read landed"));
     panel.show_stack(stack);
 
     assert_eq!(
-        [loading, first_stack_row(&mut panel)],
-        ["loading diff...", "\u{271a} staged +1 \u{2212}1   0.rs mod"],
+        [loading, stack_rows(&mut panel, 1)],
+        [
+            ["loading diff..."],
+            ["\u{258e} \u{271a} staged +1 \u{2212}1 0.rs mod"]
+        ],
     );
 }
 
-/// The first row of the stack pane that `panel` paints over a 160 by 50
-/// window in a dead scene, trimmed.
-fn first_stack_row(panel: &mut GitStatusPanel) -> String {
+/// Once the selection leaves the first file, the pane's first row counts the
+/// files above the stack's window and shows the nearest one's section chip,
+/// and the selected file's File Header follows under it with the focus edge.
+#[test]
+fn the_stack_starts_under_the_row_above_once_a_file_is_above() {
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let stack = rows_stack(panel.model.as_ref().expect("a read landed"));
+    panel.show_stack(stack);
+    panel.step(1);
+
+    assert_eq!(
+        stack_rows(&mut panel, 2),
+        [
+            "\u{25b2} 1 file above \u{b7} \u{271a} staged \u{b7} C-u scroll",
+            "\u{258e} \u{271a} staged +1 \u{2212}1 1.rs mod",
+        ],
+    );
+}
+
+/// The first `count` rows of the stack pane that `panel` paints over a 160
+/// by 50 window in a dead scene, each as its words a space apart.
+fn stack_rows(panel: &mut GitStatusPanel, count: u16) -> Vec<String> {
     let (buf, layout) = dead_paint(panel, Rect::new(0, 0, 160, 50));
     let pane = layout.preview.expect("the largest box holds the stack");
-    let text: String = (pane.left()..pane.right())
-        .map(|x| buf[(x, pane.y)].symbol())
-        .collect();
-    text.trim().to_string()
+    (pane.y..pane.y + count)
+        .map(|y| row_words(&buf, Rect { y, ..pane }).join(" "))
+        .collect()
 }
 
 /// A paint of `panel` over `area` in the bare theme and a dead scene, and the

@@ -1011,28 +1011,59 @@ fn the_status_stack_is_pooled_and_retired() {
     );
 }
 
-/// The stack's pool lies on the rows under the strip row, the pane rect that
-/// a press or a wheel over the stack reads too.
+/// The stack's pool lies on the stack's body under the strip row: the whole
+/// pane at the stack's top, and the rows under the row above once a file is
+/// above. A press or a wheel over the stack reads the whole pane.
 #[test]
 fn the_stack_pool_lies_under_the_strip_row() {
-    let mut h = half_staged_harness();
+    let mut h = changed_files(2);
     run(&mut h, ":git status");
     let layout = status_layout(&h);
-    let region = status_region(&emitted(&mut h))
-        .map(|region| Rect::new(region.left, region.top, region.width, region.height));
+    let pane = status_preview(&h);
+    let region = |h: &mut TestHarness| {
+        status_region(&emitted(h))
+            .map(|region| Rect::new(region.left, region.top, region.width, region.height))
+    };
+    let top = region(&mut h);
+    h.type_keys("j");
+    let under = region(&mut h);
     let surfaces = render::modal_surfaces::boxed_modal_surfaces(&h.stoat);
+    let body = Rect {
+        y: pane.y + 1,
+        height: pane.height - 1,
+        ..pane
+    };
 
     assert_eq!(
         (
-            region,
+            top,
+            under,
             surfaces.and_then(|surfaces| surfaces.preview),
             layout.strip.map(|strip| strip.bottom()),
         ),
-        (
-            layout.preview,
-            layout.preview,
-            layout.preview.map(|pane| pane.y)
-        ),
+        (Some(pane), Some(body), Some(pane), Some(pane.y)),
+    );
+}
+
+/// A free scroll moves no focus edge, which stays on the selected file's File
+/// Header, the one the keys act on. Four half pages down, from row 28, the
+/// pane shows the second file's header at row 31 and no edge. A step that
+/// selects that file puts the edge on its header, under the row above.
+#[test]
+fn a_free_scroll_keeps_the_focus_edge_on_the_selected_file() {
+    let mut h = changed_files(3);
+    run(&mut h, ":git status");
+    let pane = status_preview(&h);
+    let top = focus_edges(&mut h, pane);
+    for _ in 0..4 {
+        h.type_keys("ctrl-d");
+    }
+    let scrolled = focus_edges(&mut h, pane);
+    h.type_keys("j");
+
+    assert_eq!(
+        (top, scrolled, focus_edges(&mut h, pane)),
+        (vec![pane.y], vec![], vec![pane.y + 1]),
     );
 }
 
@@ -1095,6 +1126,39 @@ fn a_new_read_a_theme_switch_and_a_dial_step_refill_the_stack_pages() {
     });
 
     assert_eq!((idle, read, theme, dials), (false, true, true, [true; 4]),);
+}
+
+/// The stack's pages carry the focus edge on the selected file's File Header,
+/// so the edge glides with the rows. A one file stack's page holds one edge.
+#[test]
+fn the_stack_pages_carry_the_focus_edge() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let edges = emitted(&mut h)
+        .into_iter()
+        .filter(|sent| matches!(sent, Command::Bar(bar) if bar.x == 0 && bar.width == 6))
+        .count();
+
+    assert_eq!(edges, 1);
+}
+
+/// A selection move refills the stack's pages, whose File Headers carry the
+/// focus edge, though the window it moves to lies on pages the terminal
+/// buffers already. Three one line files fill one page.
+#[test]
+fn a_selection_move_refills_the_stack_pages() {
+    let mut h = repo_harness(|repo| {
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            repo.modified(name, "old\n", "new\n");
+        }
+    });
+    run(&mut h, ":git status");
+    h.type_keys("j");
+    emitted(&mut h);
+    let idle = refilled(&emitted(&mut h));
+    h.type_keys("j");
+
+    assert_eq!((idle, refilled(&emitted(&mut h))), (false, true));
 }
 
 /// Under a stoatty that draws scaled pools the stack keeps the grid's cell,
@@ -1237,6 +1301,20 @@ fn stack_scroll(h: &mut TestHarness) -> usize {
         .expect("the panel is open")
         .stack
         .scroll
+}
+
+/// The rows of `pane` whose File Header carries the focus edge in the
+/// harness's next paint.
+fn focus_edges(h: &mut TestHarness, pane: Rect) -> Vec<u16> {
+    h.stoat.render();
+    let left = pane.x as i16 * 16;
+    command::decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|sent| match sent {
+            Command::Bar(bar) if bar.x == left && bar.width == 6 => Some(bar.y as u16 / 16),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The open panel's layout over the harness's window.

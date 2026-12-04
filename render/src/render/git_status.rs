@@ -354,6 +354,9 @@ pub(crate) fn render_git_status(
 /// Paint `panel`'s stack into `pane` with `dials`, in the window the pane's
 /// height shows, and store the window's first row as the stack's scroll.
 ///
+/// A window off the stack's top gives the pane's first row to the row that
+/// counts the files above it. The selected row's File Header carries the focus
+/// edge, since the panel's keys act on it, so a free scroll moves no edge.
 /// Until a stack for the panel's read lands, the pane reads `loading diff...`.
 fn paint_stack(
     panel: &mut GitStatusPanel,
@@ -373,12 +376,17 @@ fn paint_stack(
     };
 
     panel.stack.scroll = window.scroll;
+    let (above, body) = stack::stack_body(pane, &window);
+    if let Some(row) = above {
+        stack::render_stack_above(&stack, window.above, theme, row, buf, scene);
+    }
     let paint = StackPaint {
         stack: &stack,
         theme,
         dials,
+        focus: Some(panel.selected),
     };
-    stack::render_stack(&paint, pane, window.scroll, buf, scene);
+    stack::render_stack(&paint, body, window.scroll, buf, scene);
 }
 
 /// The index among [`GitStatusPanel::rows`] of the file row that the cell at

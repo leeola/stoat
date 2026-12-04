@@ -1006,11 +1006,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // gate there would retire the pool of a stack drawn on top of it. The
     // stack waits for its build, as the commit picker's diff does.
     let git_status_stack = stoat.git_status.as_ref().and_then(|panel| {
-        let rect =
+        let pane =
             crate::render::git_status::git_status_layout(stoat.size(), panel.model.as_ref())?
                 .preview?;
-        let (stack, window) = panel.stack_window(rect.height)?;
-        Some((rect, Arc::clone(stack), window))
+        let (stack, window) = panel.stack_window(pane.height)?;
+        let (_, body) = crate::render::git_status::stack::stack_body(pane, &window);
+        Some((body, Arc::clone(stack), window, panel.selected))
     });
 
     // The completion popup is cursor-anchored: its inner list region pools
@@ -2769,8 +2770,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
 
     // The stack keeps the grid's cell at any protocol, since Preview Scale
     // would shrink its File Headers and their chips, so its pool is a grid
-    // pool over the cells the live paint fills.
-    if let Some((rect, stack, window)) = git_status_stack {
+    // pool over the cells the live paint fills. The pool takes the body under
+    // the row that counts the files above, which the live paint draws.
+    if let Some((rect, stack, window, selected)) = git_status_stack {
         let region = PoolRegionCommand {
             pool: crate::smooth_scroll::non_pane_pool::GIT_STATUS_PREVIEW,
             top: rect.y,
@@ -2788,6 +2790,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             stack: &stack,
             theme,
             dials: crate::render::commits::PreviewDials::from_stoat(stoat),
+            focus: Some(selected),
         };
         pool::emit_into(
             &mut out,
@@ -3202,14 +3205,14 @@ fn patch_version(stoat: &Stoat, identity: impl Hash, session: &DiffDocument, wid
 /// does a stack whose row count differs, as a theme change does. A dial step
 /// repaints every row it reaches, so every dial rides the version as well.
 /// The stack's two sides split the width, so a new width refills the pages.
+/// The selected row's File Header carries the focus edge, so a selection move
+/// refills them too.
 fn stack_version(stoat: &Stoat, stack: &StatusStack, width: u16) -> u64 {
     let mut hasher = DefaultHasher::new();
     stoat.theme_epoch.hash(&mut hasher);
-    let key = stoat
-        .git_status
-        .as_ref()
-        .and_then(|panel| panel.stack_key());
-    key.hash(&mut hasher);
+    let panel = stoat.git_status.as_ref();
+    panel.and_then(|panel| panel.stack_key()).hash(&mut hasher);
+    panel.map(|panel| panel.selected).hash(&mut hasher);
     width.hash(&mut hasher);
     stack.rows.len().hash(&mut hasher);
     stoat.diff_soften.hash(&mut hasher);
