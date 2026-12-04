@@ -30,7 +30,6 @@ use std::{fmt::Write, ops::Range};
 use stoat_state::{
     diff_changes::ExcerptStats,
     diff_map::{BaseHighlights, ChangeKind, ProseChange},
-    display_map::{FoldEnd, FoldScope, ScopeMark},
     git_status::{
         stack::{StackRow, StatusStack},
         SectionKind,
@@ -54,15 +53,6 @@ const LANE_WIDTH: u16 = 6;
 /// The gap between a line number's end and its side's text, 10 px.
 const NUMBER_PAD: u16 = 20;
 
-/// The Scope of a fold over lines that no item holds, which draws the row's
-/// band with no Scope.
-static NO_SCOPE: FoldScope = FoldScope {
-    segments: Vec::new(),
-    split: None,
-    end: FoldEnd::None,
-    mark: ScopeMark::None,
-};
-
 /// What one paint of the stack reads.
 pub struct StackPaint<'a> {
     pub stack: &'a StatusStack,
@@ -80,8 +70,9 @@ pub struct StackPaint<'a> {
 /// A File Header draws between two hairlines, its section chip and its counts
 /// against the divider and its path and File Kind Tag past it. An untracked
 /// file counts its lines in place of the lines it adds. A Fold Row takes
-/// `diff.fold`'s surface with the next hunk's Scope, and a note row the same
-/// surface with its note. A diff row paints each side its row holds, its lane
+/// `diff.fold`'s surface, with the count and the line range of the lines it
+/// hides against the divider and the next hunk's Scope past it, and a note row
+/// the same surface with its note. A diff row paints each side its row holds, its lane
 /// in its change color, its number in `ui.text.muted`, and its text as the
 /// commit preview paints a side. With the syntax dial off a changed side reads
 /// in the removed or the added color, and a whole added or removed line reads
@@ -121,17 +112,25 @@ pub fn render_stack(
                 paint_header(stack, *file, theme, rect, cols.sep_x, buf, scene);
             },
             StackRow::Fold {
-                scope: hunk_scope, ..
-            } => review::paint_scope_row(
-                hunk_scope.as_deref().unwrap_or(&NO_SCOPE),
-                rect,
-                None,
-                theme,
-                theme.get(scope::UI_TEXT),
-                buf,
-                live.then_some(&mut *scene),
-                false,
-            ),
+                hidden,
+                first,
+                scope: hunk_scope,
+                ..
+            } => {
+                let count = stoat_state::diff_changes::fold_row_placeholder(*hidden).text;
+                let range = format!("{first}\u{2013}{}", first + hidden.saturating_sub(1));
+                review::paint_count_row(
+                    &count,
+                    Some(&range),
+                    hunk_scope.as_deref(),
+                    cols.sep_x,
+                    rect,
+                    theme,
+                    theme.get(scope::UI_TEXT),
+                    buf,
+                    live.then_some(&mut *scene),
+                );
+            },
             StackRow::Note { note, .. } => review::paint_note_row(
                 note.text(),
                 "",
@@ -757,23 +756,69 @@ mod tests {
         );
     }
 
-    /// A Fold Row over the lines above a hunk reads the Scope of the hunk's
-    /// first change.
+    /// A Fold Row between two hunks counts the lines it hides and reads their
+    /// range against the divider, and the Scope of the hunk below it past the
+    /// divider. A Rust file changed at lines 10 and 30 hides lines 14 to 26
+    /// between its hunks, and its second hunk sits in `fn alpha`.
     #[test]
-    fn a_fold_row_reads_the_scope_of_the_hunk_below_it() {
-        let head: String = (1..=8).map(|line| format!("// {line}\n")).collect();
-        let body = |third: &str| format!("{head}fn alpha() {{\n    1;\n    2;\n    {third};\n}}\n");
-        let (base, new) = (body("3"), body("30"));
-        let stack = stack_of(&[(
+    fn a_fold_row_reads_its_lines_its_range_and_the_next_hunk_s_scope() {
+        let (buf, _) = painted(
+            &two_hunk_rust(),
+            &ermine(),
+            80,
+            0,
+            false,
+            PreviewDials::shipped(),
+        );
+
+        assert_eq!(
+            row_text(&buf, 9),
+            format!("{:>38}   fn alpha", "\u{22ef} 13 lines \u{b7} 14\u{2013}26"),
+        );
+    }
+
+    /// The Fold Row after a file's last hunk counts the lines below it and
+    /// reads their range, with no Scope.
+    #[test]
+    fn a_trailing_fold_row_reads_no_scope() {
+        let (buf, _) = painted(
+            &two_hunk_rust(),
+            &ermine(),
+            80,
+            0,
+            false,
+            PreviewDials::shipped(),
+        );
+
+        assert_eq!(
+            row_text(&buf, 17),
+            format!("{:>38}", "\u{22ef} 7 lines \u{b7} 34\u{2013}40"),
+        );
+    }
+
+    /// A 40 line Rust file changed at line 10, a comment, and at line 30,
+    /// inside `fn alpha`, which runs from line 20 to line 39.
+    fn two_hunk_rust() -> StatusStack {
+        let text = |ten: &str, thirty: &str| -> String {
+            (1..=40)
+                .map(|line| match line {
+                    10 => format!("// {ten}\n"),
+                    20 => "fn alpha() {\n".to_string(),
+                    30 => format!("    {thirty};\n"),
+                    21..=38 => format!("    {line};\n"),
+                    39 => "}\n".to_string(),
+                    _ => format!("// {line}\n"),
+                })
+                .collect()
+        };
+        let (base, new) = (text("10", "30"), text("ten", "300"));
+        stack_of(&[(
             "a.rs",
             SectionKind::Unstaged,
             RowKind::Modified,
             &base,
             &new,
-        )]);
-        let (buf, _) = painted(&stack, &ermine(), 80, 0, false, PreviewDials::shipped());
-
-        assert_eq!(row_text(&buf, 1).trim_start(), "fn alpha");
+        )])
     }
 
     /// With the syntax dial off, a change the walk pairs reads its changed

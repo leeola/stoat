@@ -1749,6 +1749,144 @@ pub(crate) fn paint_scope_row(
     }
 }
 
+/// Paint a fold row over `row` that counts its hidden lines in `count`, reads
+/// their line `range`, and carries the `scope` of the hunk after it.
+///
+/// The status stack paints one for each run of unchanged lines, from a
+/// document rather than a [`DisplaySnapshot`]. The row takes `diff.fold`'s
+/// surface, as a fold row does, and has no Fold Buttons. With `divider`, the
+/// divider's column, the count and the range end against the divide and the
+/// Scope starts past it, with the divide's hairline through the row between
+/// them. A row with no divider reads its count, its range, and its Scope from
+/// the left. The range drops where the row has no room for it, as
+/// [`fold_places`] lays the row out.
+///
+/// The count draws in `ui.text.muted` and the range in `diff.fold.range`. With
+/// a `scene` whose gutter colors resolve, each is a run at the gutter's number
+/// scale, as a fold row draws them, and cells write them otherwise. The Scope
+/// paints as [`paint_scope`] paints a fold row's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_count_row(
+    count: &str,
+    range: Option<&str>,
+    scope: Option<&FoldScope>,
+    divider: Option<u16>,
+    row: Rect,
+    theme: &stoat_state::theme::Theme,
+    fallback_style: Style,
+    buf: &mut Buffer,
+    scene: Option<&mut ApcScene>,
+) {
+    let mut rich = scope_gutter(scene, theme, fallback_style);
+    let (surface, cells) = paint_fold_surface(row, row.y, theme, &mut rich, buf, false);
+    let scale = rich.as_ref().map(|rg| rg.number_scale);
+    let advance = |text: &str| {
+        let chars = text.chars().count();
+        scale.map_or(chars as u16 * 16, |scale| {
+            text_run::advance_sixteenths(chars, scale)
+        })
+    };
+    let spacing = match scale {
+        Some(_) => RUN_SPACING,
+        None => CELL_SPACING,
+    };
+    let divide = divider.map(|divider| divider.saturating_sub(row.x) * 16 + DIVIDER_RULE_X);
+    let separated = format!("{count}{FOLD_SEPARATOR}");
+    let places = fold_places(
+        divide,
+        row.width * 16,
+        (
+            advance(count),
+            advance(&separated) - advance(count),
+            range.map(advance),
+        ),
+        FoldSpacing {
+            count: spacing.edge,
+            ..spacing
+        },
+    );
+    let range = range.filter(|_| places.range.is_some());
+    let count = match range {
+        Some(_) => separated.as_str(),
+        None => count,
+    };
+
+    let muted = theme.get(s::UI_TEXT_MUTED);
+    let range_style = theme.get(s::DIFF_FOLD_RANGE);
+    match rich.as_mut() {
+        Some(rg) => {
+            let color = style_rgb(muted.fg).unwrap_or(rg.colors.dim);
+            let bg = match surface.hatch {
+                Some(_) => None,
+                None => Some(
+                    rg.colors
+                        .faded(style_rgb(surface.cells).unwrap_or(rg.colors.bg)),
+                ),
+            };
+            let run = |col: u16, text, color, bg| TextRun {
+                col: col as i16,
+                row: 0,
+                scale: rg.number_scale,
+                color,
+                bg,
+                text,
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+            };
+            let count_run = run(places.count, count, rg.colors.faded(color), bg);
+            rg.numbers.push(row, count_run);
+            if let (Some(col), Some(range)) = (places.range, range) {
+                let range_color = style_rgb(range_style.fg).unwrap_or(color);
+                let range_run = run(col, range, rg.colors.faded(range_color), None);
+                rg.numbers.push(row, range_run);
+            }
+        },
+        None => {
+            let end = row.x + row.width;
+            let x = row.x + (places.count / 16).min(row.width);
+            write_str_clipped(buf, x, row.y, count, cells.patch(muted), end);
+            if let (Some(col), Some(range)) = (places.range, range) {
+                let x = row.x + (col / 16).min(row.width);
+                write_str_clipped(buf, x, row.y, range, cells.patch(range_style), end);
+            }
+        },
+    }
+
+    if let Some(scope) = scope {
+        paint_scope(
+            scope,
+            places.scope,
+            row,
+            row.y,
+            theme,
+            &mut rich,
+            buf,
+            cells,
+            false,
+        );
+    }
+    if let Some(rg) = rich.as_mut() {
+        if let Some(x) = divide {
+            rg.bars.push(
+                row,
+                Bar {
+                    x: x as i16,
+                    y: 0,
+                    width: 1,
+                    height: 16,
+                    color: rg.colors.divider,
+                    radius: 0,
+                    corners: 0,
+                },
+            );
+        }
+        rg.numbers.flush(rg.scene);
+        rg.bars.flush(rg.scene);
+    }
+}
+
 /// Paint a note row over `row`, which reads `left` and `right` each centered in
 /// its half of the row, as the stack paints one for an empty file with no base.
 ///
@@ -4707,6 +4845,130 @@ mod tests {
             [paint(120), paint(80)],
             [row(120, usize::from(divider) + 2), row(80, 1)],
         );
+    }
+
+    /// In cells a count row ends its count and its range one cell before the
+    /// divider's column, the count in `ui.text.muted` and the range in
+    /// `diff.fold.range`, with no Fold Buttons. A 60 cell row with its divider
+    /// at column 29 ends them at column 28.
+    #[test]
+    fn a_count_row_ends_its_count_and_range_against_the_divider() {
+        let buf = count_row(60, Some(29), None);
+
+        assert_eq!(
+            (
+                line_text(&buf, 0, 0..60).trim_end().to_string(),
+                [buf[(10, 0)].fg, buf[(23, 0)].fg],
+            ),
+            (
+                format!("{:>28}", "\u{22ef} 14 lines \u{b7} 70\u{2013}83"),
+                [Color::Rgb(0x90, 0x90, 0x90), Color::Rgb(0x5b, 0x61, 0x6d)],
+            ),
+        );
+    }
+
+    /// A count row with no room for its count and its range keeps its count,
+    /// which still ends against the divider. A 30 cell row with its divider at
+    /// column 14 ends it at column 13.
+    #[test]
+    fn a_count_row_with_no_room_for_its_range_keeps_its_count() {
+        let buf = count_row(30, Some(14), None);
+
+        assert_eq!(
+            line_text(&buf, 0, 0..30).trim_end(),
+            format!("{:>13}", "\u{22ef} 14 lines"),
+        );
+    }
+
+    /// A count row with no divider reads its count and its range from one cell
+    /// in, with no Fold Buttons to clear.
+    #[test]
+    fn a_count_row_with_no_divider_reads_from_its_left() {
+        let buf = count_row(40, None, None);
+
+        assert_eq!(
+            line_text(&buf, 0, 0..40).trim_end(),
+            " \u{22ef} 14 lines \u{b7} 70\u{2013}83",
+        );
+    }
+
+    /// Under a rich gutter a count row draws its count and its range as runs
+    /// at the gutter's number scale, the range ending 20 sixteenths before the
+    /// divide's hairline, which runs through the row in the divider color. Over
+    /// a hatch neither run takes a box.
+    #[test]
+    fn a_rich_count_row_draws_its_count_and_range_against_the_divide() {
+        let mut scene = ApcScene::new();
+        count_row(60, Some(29), Some(&mut scene));
+        let commands = decode_stream(scene.buffer());
+        let runs: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some((run.text.to_string(), run.col, run.color, run.bg)),
+                _ => None,
+            })
+            .collect();
+        let dividers: Vec<(i16, [u8; 3])> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if bar.width == 1 => Some((bar.x, bar.color)),
+                _ => None,
+            })
+            .collect();
+        let scale = count_theme().type_scale(TypeRole::Small);
+        let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+        let divide = 29 * 16 + DIVIDER_RULE_X;
+        let range_at = divide - 20 - advance("70\u{2013}83");
+        let count = "\u{22ef} 14 lines \u{b7} ";
+
+        assert_eq!(
+            (runs, dividers),
+            (
+                vec![
+                    (
+                        count.to_string(),
+                        (range_at - advance(count)) as i16,
+                        [0x90, 0x90, 0x90],
+                        None,
+                    ),
+                    (
+                        "70\u{2013}83".to_string(),
+                        range_at as i16,
+                        [0x5b, 0x61, 0x6d],
+                        None,
+                    ),
+                ],
+                vec![(divide as i16, [0x2e, 0x32, 0x3b])],
+            ),
+        );
+    }
+
+    /// A count row of 14 lines over lines 70 to 83 with no Scope, painted
+    /// across `width` columns with its divider at column `divider`, live with
+    /// `scene`.
+    fn count_row(width: u16, divider: Option<u16>, scene: Option<&mut ApcScene>) -> Buffer {
+        let row = Rect::new(0, 0, width, 1);
+        let mut buf = Buffer::empty(row);
+        paint_count_row(
+            "\u{22ef} 14 lines",
+            Some("70\u{2013}83"),
+            None,
+            divider,
+            row,
+            &count_theme(),
+            Style::default(),
+            &mut buf,
+            scene,
+        );
+        buf
+    }
+
+    /// A theme whose fold row hatches and whose count, range, and divider each
+    /// take a color of their own.
+    fn count_theme() -> Theme {
+        rgb_diff_theme_with(&format!(
+            r##"{HATCHED_FOLD_THEME} diff.fold.range.fg = "#5b616d"; ui.border.inactive.fg = "#2e323b";"##
+        ))
     }
 
     /// The columns the runs of [`PANEL_PARTS`] start at, at text `scale`, when
