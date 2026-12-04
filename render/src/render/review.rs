@@ -2313,6 +2313,49 @@ pub(crate) fn paint_base_row(
     dials: DiffDials,
     changed_whole: bool,
 ) {
+    paint_marked_row(
+        buf,
+        start_x,
+        y,
+        text,
+        max_cols,
+        tab_size,
+        token_spans,
+        (fallback, fallback, fallback),
+        change_spans,
+        blend_bg,
+        soften_row,
+        soften_gaps,
+        dials,
+        changed_whole,
+    );
+}
+
+/// Paint base text as [`paint_base_row`] paints it, with a fallback color of
+/// its own for each kind of byte that no token span colors.
+///
+/// `fallbacks` holds the color of such a byte inside a change span, then of
+/// one outside every change span, then of one inside a moved span. With the
+/// syntax dial off no token span colors a byte, so these are the colors the
+/// row reads in, and a changed span can take the removed or the added color
+/// while the rest of its line reads as unchanged text.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_marked_row(
+    buf: &mut Buffer,
+    start_x: u16,
+    y: u16,
+    text: &str,
+    max_cols: usize,
+    tab_size: u32,
+    token_spans: &[(std::ops::Range<usize>, HighlightStyle)],
+    (fallback, gap_fallback, moved_fallback): (Style, Style, Style),
+    change_spans: &[(std::ops::Range<usize>, ChangeKind, ProseChange)],
+    blend_bg: Option<[u8; 3]>,
+    soften_row: Option<[u8; 3]>,
+    soften_gaps: Option<[u8; 3]>,
+    dials: DiffDials,
+    changed_whole: bool,
+) {
     // The commits preview paints both of its columns here with no tab map to
     // cap a tab, so an uncapped stop keeps the two agreeing.
     paint_base_segment(
@@ -2327,8 +2370,8 @@ pub(crate) fn paint_base_row(
         u32::MAX,
         token_spans,
         fallback,
-        fallback,
-        fallback,
+        gap_fallback,
+        moved_fallback,
         change_spans,
         blend_bg,
         soften_row,

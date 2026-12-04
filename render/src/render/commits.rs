@@ -3,7 +3,9 @@ use crate::render::{
     paint::{blend, render_empty_num, render_side_num, render_side_text, style_rgb},
     pane::ScreenSubject,
     picker::{line_strong, PathStyles},
-    review::{paint_base_row, resolve_blend_bg, DiffColumns, DiffDials, DiffLayout},
+    review::{
+        paint_base_row, paint_marked_row, resolve_blend_bg, DiffColumns, DiffDials, DiffLayout,
+    },
     text::{clip_to_width, truncate_to_cols, wrap_text, write_cell, write_str, write_str_clipped},
     FrameCtx, TypeScale,
 };
@@ -1511,12 +1513,8 @@ pub(crate) fn paint_lane(
     buf: &mut Buffer,
     scene: &mut stoat_widgets::ApcScene,
 ) {
-    use stoat_state::theme::scope as s;
-    let scope = match kind {
-        LineKind::Context => return,
-        _ if !side.moved_spans.is_empty() => s::DIFF_MOVED,
-        LineKind::Added => s::DIFF_ADDED,
-        LineKind::Removed => s::DIFF_DELETED,
+    let Some(scope) = lane_scope(kind, side) else {
+        return;
     };
     let fg = theme.get(scope).fg;
     match style_rgb(fg).filter(|_| scene.live()) {
@@ -1537,6 +1535,21 @@ pub(crate) fn paint_lane(
             };
             buf[(cell.x, cell.y)].set_char('\u{258e}').set_style(mark);
         },
+    }
+}
+
+/// The scope whose color marks the lane of a preview row that shows `side` as
+/// a line of `kind`, or `None` for a context line, which takes no mark.
+///
+/// A moved line takes the moved color on either side, as the split diff's
+/// gutter does.
+pub(crate) fn lane_scope(kind: LineKind, side: &ReviewSide) -> Option<&'static str> {
+    use stoat_state::theme::scope as s;
+    match kind {
+        LineKind::Context => None,
+        _ if !side.moved_spans.is_empty() => Some(s::DIFF_MOVED),
+        LineKind::Added => Some(s::DIFF_ADDED),
+        LineKind::Removed => Some(s::DIFF_DELETED),
     }
 }
 
@@ -1690,6 +1703,20 @@ impl PreviewDials {
     }
 }
 
+/// The colors a preview side's text falls back to where no token span colors
+/// it: inside a change span, outside every span, and inside a moved span.
+///
+/// The commit preview paints with the defaults, the terminal's own text color
+/// throughout, and leans on syntax colors and softening to tell a change from
+/// its line. A surface that paints with the syntax dial off passes the diff
+/// colors here, so a change still reads in the removed or the added color.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SideColors {
+    pub(crate) change: Style,
+    pub(crate) gap: Style,
+    pub(crate) moved: Style,
+}
+
 /// Whether a changed row's side marks a change or a move on its text.
 ///
 /// The row walk pairs lines by text, so a reformatted line sometimes lands
@@ -1708,10 +1735,12 @@ pub(crate) fn side_is_marked(side: &ReviewSide) -> bool {
 /// A `context` row recedes into `blend_bg`, and any other row is a changed one
 /// the painter lifts off that context.
 ///
+/// `colors` gives the text's fallback colors, per [`SideColors`].
+///
 /// `spans` is reused across rows rather than allocated per row, and is left
 /// sorted for the painter's monotonic cursor.
 #[allow(clippy::too_many_arguments)]
-fn paint_preview_side(
+pub(crate) fn paint_preview_side(
     buf: &mut Buffer,
     x: u16,
     y: u16,
@@ -1721,6 +1750,7 @@ fn paint_preview_side(
     blend_bg: [u8; 3],
     context: bool,
     dials: PreviewDials,
+    colors: SideColors,
     spans: &mut Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
 ) {
     spans.clear();
@@ -1755,7 +1785,7 @@ fn paint_preview_side(
         true => (Some(blend_bg), None),
         false => (None, Some(blend_bg)),
     };
-    paint_base_row(
+    paint_marked_row(
         buf,
         x,
         y,
@@ -1763,7 +1793,7 @@ fn paint_preview_side(
         width,
         DEFAULT_TAB_SIZE,
         token_spans,
-        Style::default(),
+        (colors.change, colors.gap, colors.moved),
         spans,
         Some(blend_bg),
         soften_row,
@@ -1772,6 +1802,52 @@ fn paint_preview_side(
         !context,
     );
 }
+/// One side of a preview row, painted as [`paint_preview_side`] paints it on a
+/// theme that can blend, and in `plain`'s highlights on one that cannot.
+///
+/// `plain` holds the style of a changed char and then of a moved one, which
+/// the plain painter marks in place of softening. A `context` side marks
+/// neither.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_row_side(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    side: &ReviewSide,
+    width: usize,
+    highlights: Option<&BaseHighlights>,
+    blend_bg: Option<[u8; 3]>,
+    context: bool,
+    plain: (Style, Style),
+    colors: SideColors,
+    dials: PreviewDials,
+    spans: &mut Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
+) {
+    let Some(blend_bg) = blend_bg else {
+        let (change, moved): (&[std::ops::Range<usize>], &[std::ops::Range<usize>]) = match context
+        {
+            true => (&[], &[]),
+            false => (&side.change_spans, &side.moved_spans),
+        };
+        render_side_text(
+            buf,
+            x,
+            y,
+            &side.text,
+            width,
+            Style::default(),
+            change,
+            plain.0,
+            moved,
+            plain.1,
+        );
+        return;
+    };
+    paint_preview_side(
+        buf, x, y, side, width, highlights, blend_bg, context, dials, colors, spans,
+    );
+}
+
 /// Render a compact preview of a [`DiffDocument`]: each chunk's rows
 /// painted sequentially with a yellow file/chunk header, top-to-bottom
 /// within `area`. Does not rely on editor machinery. The commit picker's
@@ -1908,60 +1984,34 @@ pub fn render_commit_preview(
                     ReviewRow::Context { left, right } => {
                         render_side_num(buf, &mut num_text, left_num_x, y, left.line_num, dim, 4);
                         render_side_num(buf, &mut num_text, right_num_x, y, right.line_num, dim, 4);
-                        match blend_bg {
-                            Some(blend_bg) => {
-                                paint_preview_side(
-                                    buf,
-                                    left_text_x,
-                                    y,
-                                    left,
-                                    left_content_w,
-                                    file.base_highlights.as_deref(),
-                                    blend_bg,
-                                    true,
-                                    dials,
-                                    &mut spans,
-                                );
-                                paint_preview_side(
-                                    buf,
-                                    right_text_x,
-                                    y,
-                                    right,
-                                    right_content_w,
-                                    file.buffer_highlights.as_deref(),
-                                    blend_bg,
-                                    true,
-                                    dials,
-                                    &mut spans,
-                                );
-                            },
-                            None => {
-                                render_side_text(
-                                    buf,
-                                    left_text_x,
-                                    y,
-                                    &left.text,
-                                    left_content_w,
-                                    fallback_style,
-                                    &[],
-                                    fallback_style,
-                                    &[],
-                                    move_hl,
-                                );
-                                render_side_text(
-                                    buf,
-                                    right_text_x,
-                                    y,
-                                    &right.text,
-                                    right_content_w,
-                                    fallback_style,
-                                    &[],
-                                    fallback_style,
-                                    &[],
-                                    move_hl,
-                                );
-                            },
-                        }
+                        paint_row_side(
+                            buf,
+                            left_text_x,
+                            y,
+                            left,
+                            left_content_w,
+                            file.base_highlights.as_deref(),
+                            blend_bg,
+                            true,
+                            (fallback_style, move_hl),
+                            SideColors::default(),
+                            dials,
+                            &mut spans,
+                        );
+                        paint_row_side(
+                            buf,
+                            right_text_x,
+                            y,
+                            right,
+                            right_content_w,
+                            file.buffer_highlights.as_deref(),
+                            blend_bg,
+                            true,
+                            (fallback_style, move_hl),
+                            SideColors::default(),
+                            dials,
+                            &mut spans,
+                        );
                     },
                     ReviewRow::Changed { left, right } => {
                         match left {
@@ -1975,32 +2025,20 @@ pub fn render_commit_preview(
                                     dim,
                                     4,
                                 );
-                                match blend_bg {
-                                    Some(blend_bg) => paint_preview_side(
-                                        buf,
-                                        left_text_x,
-                                        y,
-                                        l,
-                                        left_content_w,
-                                        file.base_highlights.as_deref(),
-                                        blend_bg,
-                                        !side_is_marked(l),
-                                        dials,
-                                        &mut spans,
-                                    ),
-                                    None => render_side_text(
-                                        buf,
-                                        left_text_x,
-                                        y,
-                                        &l.text,
-                                        left_content_w,
-                                        fallback_style,
-                                        &l.change_spans,
-                                        del_hl,
-                                        &l.moved_spans,
-                                        move_hl,
-                                    ),
-                                }
+                                paint_row_side(
+                                    buf,
+                                    left_text_x,
+                                    y,
+                                    l,
+                                    left_content_w,
+                                    file.base_highlights.as_deref(),
+                                    blend_bg,
+                                    !side_is_marked(l),
+                                    (del_hl, move_hl),
+                                    SideColors::default(),
+                                    dials,
+                                    &mut spans,
+                                );
                             },
                             None => render_empty_num(buf, left_num_x, y, dim),
                         }
@@ -2015,32 +2053,20 @@ pub fn render_commit_preview(
                                     dim,
                                     4,
                                 );
-                                match blend_bg {
-                                    Some(blend_bg) => paint_preview_side(
-                                        buf,
-                                        right_text_x,
-                                        y,
-                                        r,
-                                        right_content_w,
-                                        file.buffer_highlights.as_deref(),
-                                        blend_bg,
-                                        !side_is_marked(r),
-                                        dials,
-                                        &mut spans,
-                                    ),
-                                    None => render_side_text(
-                                        buf,
-                                        right_text_x,
-                                        y,
-                                        &r.text,
-                                        right_content_w,
-                                        fallback_style,
-                                        &r.change_spans,
-                                        add_hl,
-                                        &r.moved_spans,
-                                        move_hl,
-                                    ),
-                                }
+                                paint_row_side(
+                                    buf,
+                                    right_text_x,
+                                    y,
+                                    r,
+                                    right_content_w,
+                                    file.buffer_highlights.as_deref(),
+                                    blend_bg,
+                                    !side_is_marked(r),
+                                    (add_hl, move_hl),
+                                    SideColors::default(),
+                                    dials,
+                                    &mut spans,
+                                );
                             },
                             None => render_empty_num(buf, right_num_x, y, dim),
                         }
@@ -2056,19 +2082,22 @@ pub fn render_commit_preview(
 mod tests {
     use super::{
         body_rows, clamped_line_scroll, commit_list_width, file_at_line, file_columns,
-        file_path_lines, initials, paint_badges, paint_commit_meta, preview_row_count,
-        render_commit_detail_pane, render_commit_files, render_commit_preview, render_file_preview,
-        render_preview_label, row_badges, stat_share, BadgeRow, BadgeStyles, PreviewDials,
-        RefBadge, RefKind, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS,
+        file_path_lines, initials, paint_badges, paint_commit_meta, paint_row_side,
+        preview_row_count, render_commit_detail_pane, render_commit_files, render_commit_preview,
+        render_file_preview, render_preview_label, row_badges, stat_share, BadgeRow, BadgeStyles,
+        PreviewDials, RefBadge, RefKind, SideColors, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS,
+        MIN_LIST_COLUMNS,
     };
     use crate::render::{
         paint::{dim_rgb, luma, style_rgb},
-        review::{DiffDials, CONTEXT_SOFTEN, MODIFIED_ROW_SOFTEN},
+        review::{
+            paint_base_row, resolve_blend_bg, DiffDials, CONTEXT_SOFTEN, MODIFIED_ROW_SOFTEN,
+        },
     };
     use ratatui::{
         buffer::Buffer,
         layout::Rect,
-        style::{Color, Modifier},
+        style::{Color, Modifier, Style},
     };
     use std::{
         collections::HashMap,
@@ -2079,7 +2108,8 @@ mod tests {
     use stoat_language::{Language, LanguageRegistry};
     use stoat_state::{
         commit_list::{CommitListState, CommitRefs},
-        display_map::{highlights::HighlightStyle, WRAP_MARK},
+        diff_map::{ChangeKind, ProseChange},
+        display_map::{highlights::HighlightStyle, DEFAULT_TAB_SIZE, WRAP_MARK},
         host::{CommitFileChange, CommitFileChangeKind, CommitInfo, FakeGit, GitHost},
         review::{ReviewFileInput, ReviewHunk, ReviewRow, ReviewSide},
         review_session::DiffDocument,
@@ -2478,6 +2508,27 @@ mod tests {
             cell.style().fg,
             Some(Color::Rgb(TOKEN_FG[0], TOKEN_FG[1], TOKEN_FG[2])),
             "and the token color never reaches the cell, so the marking is the theme's"
+        );
+    }
+
+    /// A theme whose background cannot blend marks a changed char in its
+    /// side's diff color, the removed side's in the deleted color and the
+    /// shown side's in the added color.
+    #[test]
+    fn a_plain_theme_marks_each_side_in_its_diff_color() {
+        let src = r##"theme plain {
+            diff.added.fg   = "#00ff00";
+            diff.deleted.fg = "#ff0000";
+            diff.moved.fg   = "#0000ff";
+        }"##;
+        let (config, _) = stoat_config::parse(src);
+        let theme = Theme::from_config(&config.expect("theme config parses"), "plain")
+            .expect("plain theme builds");
+        let buf = rendered(&session("ctx\nfoo_a\n", "ctx\nfoo_b\n", false), &theme);
+
+        assert_eq!(
+            [cell_with(&buf, 2, "a").fg, cell_with(&buf, 2, "b").fg],
+            [Color::Rgb(0xff, 0, 0), Color::Rgb(0, 0xff, 0)],
         );
     }
 
@@ -3253,6 +3304,107 @@ mod tests {
             ],
             [50, MIN_LIST_COLUMNS, 100 - (MIN_DETAIL_COLUMNS + 1)],
             "the share is honored between the two floors, and clamped outside",
+        );
+    }
+
+    /// A side painted with change colors takes them where no token colors its
+    /// text. With the syntax dial off, a refined row's changed chars read in
+    /// the change color and its moved chars in the moved color, both bold, and
+    /// its other chars keep the default text color, which has no channel to
+    /// soften. With the default colors the side paints as `paint_base_row`
+    /// paints it with no color of its own.
+    #[test]
+    fn a_side_with_change_colors_paints_its_spans_in_them() {
+        let theme = rgb_theme();
+        let blend_bg = resolve_blend_bg(&theme);
+        let side = ReviewSide {
+            text: "let ab = 1;".into(),
+            line_num: 1,
+            change_spans: iter::once(4..6).collect(),
+            moved_spans: iter::once(9..10).collect(),
+            move_provenance: None,
+        };
+        let dials = PreviewDials {
+            paint: DiffDials {
+                syntax: false,
+                bold: true,
+                ..DiffDials::shipped()
+            },
+            syntax: false,
+        };
+        let row = Rect::new(0, 0, 11, 1);
+        let painted = |colors| {
+            let mut buf = Buffer::empty(row);
+            let plain = (Style::default(), Style::default());
+            paint_row_side(
+                &mut buf,
+                0,
+                0,
+                &side,
+                11,
+                None,
+                blend_bg,
+                false,
+                plain,
+                colors,
+                dials,
+                &mut Vec::new(),
+            );
+            buf
+        };
+        let mut base_row = Buffer::empty(row);
+        paint_base_row(
+            &mut base_row,
+            0,
+            0,
+            &side.text,
+            11,
+            DEFAULT_TAB_SIZE,
+            &[],
+            Style::default(),
+            &[
+                (4..6, ChangeKind::Replaced, ProseChange::None),
+                (9..10, ChangeKind::Moved, ProseChange::None),
+            ],
+            blend_bg,
+            None,
+            blend_bg,
+            dials.paint,
+            true,
+        );
+        let (red, teal) = (Color::Rgb(0xf2, 0x77, 0x7f), Color::Rgb(0x6c, 0xc7, 0xd6));
+        let cells: Vec<(String, Color, bool)> = {
+            let buf = painted(SideColors {
+                change: Style::default().fg(red),
+                moved: Style::default().fg(teal),
+                ..SideColors::default()
+            });
+            (0..11)
+                .map(|x| {
+                    let cell = &buf[(x, 0)];
+                    let bold = cell.modifier.contains(Modifier::BOLD);
+                    (cell.symbol().to_string(), cell.fg, bold)
+                })
+                .collect()
+        };
+        let cell = |text: &str, fg, bold| (text.to_string(), fg, bold);
+
+        assert_eq!(
+            (cells, painted(SideColors::default()) == base_row),
+            (
+                "let "
+                    .chars()
+                    .map(|ch| cell(&ch.to_string(), Color::Reset, false))
+                    .chain([cell("a", red, true), cell("b", red, true)])
+                    .chain(
+                        " = "
+                            .chars()
+                            .map(|ch| cell(&ch.to_string(), Color::Reset, false))
+                    )
+                    .chain([cell("1", teal, true), cell(";", Color::Reset, false)])
+                    .collect::<Vec<_>>(),
+                true,
+            ),
         );
     }
 }
