@@ -1790,12 +1790,12 @@ pub struct Stoat {
     /// which without this would record the expansion into whatever macro is
     /// recording, and would let a macro naming itself run forever.
     pub replaying_registers: Vec<register::Register>,
-    /// Set on `MouseEventKind::Down(Left)` over a focused editor pane, as
-    /// `(editor, buffer, moved)`. While `Some`, `Drag(Left)` events extend the
-    /// matching editor's primary selection head and set `moved`. `Up(Left)`
-    /// copies the selection to the clipboard only when `moved`, then clears the
-    /// field. The flag keeps a plain click, now a 1-wide block cursor, from
-    /// copying a character.
+    /// Set on `MouseEventKind::Down(Left)` over a focused editor pane or a
+    /// changes view excerpt, as `(editor, buffer, moved)`. While `Some`,
+    /// `Drag(Left)` events extend the matching editor's primary selection head
+    /// and set `moved`. `Up(Left)` copies the selection to the clipboard only
+    /// when `moved`, then clears the field. The flag keeps a plain click, which
+    /// lands a 1-wide block cursor, from copying a character.
     pub editor_drag: Option<(EditorId, BufferId, bool)>,
     /// The in-flight terminal-pane selection drag, or `None` when no drag is
     /// active. Holds the dragged pane's [`TermId`] and whether the pointer has

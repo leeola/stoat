@@ -283,8 +283,21 @@ pub(crate) fn screen_surfaces(stoat: &mut Stoat) -> Option<ScreenSurfaces> {
 /// A left, middle, or right press on a fold row's Fold Button opens the fold
 /// and runs neither. A press on a File Header folds or opens its file and runs
 /// neither too.
+///
+/// A left press that puts the changes view's cursor on a cell arms a drag, as
+/// a press in an editor does. Each drag extends the selection inside the
+/// pressed excerpt, and the release copies it. The drag claims its events
+/// wherever the pointer goes, so a release off the pane still ends it.
 fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffect> {
-    let surfaces = screen_surfaces(stoat).filter(|s| s.holds(mouse))?;
+    let surfaces = screen_surfaces(stoat)?;
+    if surfaces.kind == ScreenKind::DiffChanges
+        && let Some(effect) = handle_stack_drag(stoat, &surfaces, mouse)
+    {
+        return Some(effect);
+    }
+    if !surfaces.holds(mouse) {
+        return None;
+    }
     if stoat.minimap_drag.is_some() || surfaces.presses_strip(mouse) {
         return None;
     }
@@ -301,7 +314,21 @@ fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEff
 
     Some(match surfaces.kind {
         ScreenKind::DiffChanges => {
-            match action_handlers::diff_changes::diff_changes_press(stoat, index, mouse.column) {
+            let press =
+                action_handlers::diff_changes::diff_changes_press(stoat, index, mouse.column);
+            // A press that placed no cursor leaves no selection for a drag to
+            // extend.
+            if button == MouseButton::Left {
+                stoat.editor_drag = match press {
+                    StackPress::Placed => stoat
+                        .active_workspace()
+                        .focused_diff_changes()
+                        .and_then(DiffChangesState::focused_excerpt)
+                        .map(|excerpt| (excerpt.editor_id, excerpt.buffer_id, false)),
+                    StackPress::Missed | StackPress::Opened | StackPress::Folded => None,
+                };
+            }
+            match press {
                 StackPress::Missed => return Some(UpdateEffect::None),
                 StackPress::Opened | StackPress::Folded => return Some(UpdateEffect::Redraw),
                 StackPress::Placed => {},
@@ -328,6 +355,70 @@ fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEff
         },
         ScreenKind::Rebase => action_handlers::rebase::rebase_select(stoat, index),
         ScreenKind::RebaseConflict => action_handlers::conflict::conflict_select(stoat, index),
+    })
+}
+
+/// Extend or end a drag that a left press on a changes view excerpt armed, or
+/// report `None` for an event that no such drag owns.
+///
+/// A drag moves the head of the pressed excerpt's selection to the cell under
+/// the pointer, held inside that excerpt by [`diff_changes::drag_offset`]. A
+/// pointer off the view reads the view's nearest row. A row under a pinned
+/// header reads the stack row it covers, so the paint's follow of the moved
+/// head scrolls that row back into view. The release copies the selection when
+/// the pointer moved.
+fn handle_stack_drag(
+    stoat: &mut Stoat,
+    surfaces: &ScreenSurfaces,
+    mouse: MouseEvent,
+) -> Option<UpdateEffect> {
+    let release = match mouse.kind {
+        MouseEventKind::Drag(MouseButton::Left) => false,
+        MouseEventKind::Up(MouseButton::Left) => true,
+        _ => return None,
+    };
+    if stoat.minimap_drag.is_some() {
+        return None;
+    }
+    let (editor_id, buffer_id, moved) = stoat.editor_drag?;
+
+    let ws = stoat.active_workspace_mut();
+    let id = ws.focused_diff_changes_id()?;
+    let Workspace {
+        diff_changes_views,
+        editors,
+        ..
+    } = ws;
+    let state = diff_changes_views.get(id)?;
+    let index = state
+        .excerpts
+        .iter()
+        .position(|excerpt| excerpt.editor_id == editor_id)?;
+
+    if release {
+        stoat.editor_drag = None;
+        if moved {
+            copy_drag_selection(stoat, editor_id);
+        }
+        return Some(UpdateEffect::None);
+    }
+
+    let list = surfaces.list;
+    let view_row = mouse
+        .row
+        .clamp(list.y, list.bottom().saturating_sub(1).max(list.y))
+        - list.y;
+    let row = surfaces.scroll_top + usize::from(view_row);
+    let Some(offset) = diff_changes::drag_offset(state, editors, index, row, mouse.column) else {
+        return Some(UpdateEffect::None);
+    };
+    let head_moved = editors
+        .get_mut(editor_id)
+        .is_some_and(|editor| extend_drag_head(editor, offset));
+    stoat.editor_drag = Some((editor_id, buffer_id, true));
+    Some(match head_moved {
+        true => UpdateEffect::Redraw,
+        false => UpdateEffect::None,
     })
 }
 
@@ -2274,9 +2365,6 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
         return false;
     };
 
-    let clipboard_host = stoat.clipboard_host.clone();
-    let env_host = stoat.env_host.clone();
-
     match kind {
         MouseEventKind::Down(MouseButton::Left) => {
             let Some(buffer_id) = place_cursor_at_click(stoat, editor_id, area, col, row) else {
@@ -2316,71 +2404,87 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
             stoat.editor_drag = Some((drag_editor, drag_buffer, true));
             let ws = stoat.active_workspace_mut();
             let editor = ws.editors.get_mut(editor_id).expect("editor exists");
-            let snapshot = editor.display_map.snapshot();
-            let buf_snap = snapshot.buffer_snapshot();
-
-            // The head already covers this offset, so the transform below
-            // would rebuild the selection as it stands and the frame after
-            // it would paint what is on screen.
-            let head = editor.selections.newest_anchor().head();
-            if buf_snap.resolve_anchor(&head) == offset {
-                return false;
-            }
-
-            let head_anchor = buf_snap.anchor_at(offset, Bias::Right);
-            editor.selections.transform(buf_snap, |sel| {
-                let tail_anchor = sel.tail();
-                let tail_offset = buf_snap.resolve_anchor(&tail_anchor);
-                let mut new = sel.clone();
-                new.goal = SelectionGoal::None;
-                if offset < tail_offset {
-                    new.start = head_anchor;
-                    new.end = tail_anchor;
-                    new.reversed = true;
-                } else {
-                    new.start = tail_anchor;
-                    new.end = head_anchor;
-                    new.reversed = false;
-                }
-                new
-            });
-            true
+            extend_drag_head(editor, offset)
         },
         MouseEventKind::Up(MouseButton::Left) => {
             let Some((_, _, moved)) = stoat.editor_drag else {
                 return false;
             };
             stoat.editor_drag = None;
-            if !moved {
-                return false;
+            if moved {
+                copy_drag_selection(stoat, editor_id);
             }
-            let text = {
-                let ws = stoat.active_workspace_mut();
-                let editor = ws.editors.get_mut(editor_id).expect("editor exists");
-                let snapshot = editor.display_map.snapshot();
-                let buf_snap = snapshot.buffer_snapshot();
-                let sel = editor.selections.newest_anchor();
-                let start = buf_snap.resolve_anchor(&sel.start);
-                let end = buf_snap.resolve_anchor(&sel.end);
-                if start == end {
-                    String::new()
-                } else {
-                    buf_snap.rope().slice(start..end).to_string()
-                }
-            };
-            if text.is_empty() {
-                return false;
-            }
-            crate::host::clipboard_copy(
-                clipboard_host.as_ref(),
-                env_host.as_ref(),
-                ClipboardKind::System,
-                &text,
-            );
             false
         },
         _ => false,
     }
+}
+
+/// Move the head of `editor`'s selection to buffer offset `offset`, and report
+/// whether it moved.
+///
+/// The tail stays where the press put it, so the selection spans from the
+/// pressed cell to the pointer in either direction.
+fn extend_drag_head(editor: &mut EditorState, offset: usize) -> bool {
+    let snapshot = editor.display_map.snapshot();
+    let buf_snap = snapshot.buffer_snapshot();
+
+    // The head already covers this offset, so the transform below
+    // would rebuild the selection as it stands and the frame after
+    // it would paint what is on screen.
+    let head = editor.selections.newest_anchor().head();
+    if buf_snap.resolve_anchor(&head) == offset {
+        return false;
+    }
+
+    let head_anchor = buf_snap.anchor_at(offset, Bias::Right);
+    editor.selections.transform(buf_snap, |sel| {
+        let tail_anchor = sel.tail();
+        let tail_offset = buf_snap.resolve_anchor(&tail_anchor);
+        let mut new = sel.clone();
+        new.goal = SelectionGoal::None;
+        if offset < tail_offset {
+            new.start = head_anchor;
+            new.end = tail_anchor;
+            new.reversed = true;
+        } else {
+            new.start = tail_anchor;
+            new.end = head_anchor;
+            new.reversed = false;
+        }
+        new
+    });
+    true
+}
+
+/// Copy the text of `editor_id`'s newest selection to the system clipboard,
+/// as the release of a moved left-button drag does.
+///
+/// An empty selection copies nothing.
+fn copy_drag_selection(stoat: &mut Stoat, editor_id: EditorId) {
+    let text = {
+        let ws = stoat.active_workspace_mut();
+        let editor = ws.editors.get_mut(editor_id).expect("editor exists");
+        let snapshot = editor.display_map.snapshot();
+        let buf_snap = snapshot.buffer_snapshot();
+        let sel = editor.selections.newest_anchor();
+        let start = buf_snap.resolve_anchor(&sel.start);
+        let end = buf_snap.resolve_anchor(&sel.end);
+        if start == end {
+            String::new()
+        } else {
+            buf_snap.rope().slice(start..end).to_string()
+        }
+    };
+    if text.is_empty() {
+        return;
+    }
+    crate::host::clipboard_copy(
+        stoat.clipboard_host.as_ref(),
+        stoat.env_host.as_ref(),
+        ClipboardKind::System,
+        &text,
+    );
 }
 
 /// Route a left press, drag, or release over the focused terminal pane to a

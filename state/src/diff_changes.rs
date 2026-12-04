@@ -1524,6 +1524,52 @@ pub fn press_cell(
     true
 }
 
+/// The buffer offset in excerpt `index` under screen column `column` of stack
+/// row `row`, as of the last [`layout_stack`].
+///
+/// A drag that began on the excerpt moves its selection's head here. A
+/// selection lives in one buffer, so the offset stays inside the excerpt. A row
+/// above the excerpt's rows reads the start of its first row, and a row below
+/// them reads the end of its last row.
+///
+/// The column maps against the excerpt's text column as of its last paint, as
+/// [`press_cell`] maps it. A row that shows no buffer line, as a base row
+/// spliced in for a removal, reads the start of the first row below it that
+/// does.
+///
+/// `None` when the excerpt shows no rows.
+pub fn drag_offset(
+    state: &DiffChangesState,
+    editors: &mut SlotMap<EditorId, EditorState>,
+    index: usize,
+    row: usize,
+    column: u16,
+) -> Option<usize> {
+    let excerpt = state.excerpts.get(index)?;
+    let rows = excerpt_rows(excerpt, editors);
+    if rows == 0 {
+        return None;
+    }
+    let first = excerpt.top + header_rows(excerpt);
+    let display_row = row.saturating_sub(first).min(rows - 1) as u32;
+
+    let editor = editors.get_mut(excerpt.editor_id)?;
+    // The cell lookup clips a column past the row's text to the row's end.
+    let column = match row {
+        row if row < first => 0,
+        row if row >= first + rows => u16::MAX,
+        _ => column.saturating_sub(editor.text_rect?.x),
+    };
+
+    let snapshot = editor.display_map.snapshot();
+    crate::editor_state::display_cell_to_offset(&snapshot, display_row, 0, column, 0).or_else(
+        || {
+            let point = snapshot.row_start_at_or_after(display_row)?;
+            Some(snapshot.buffer_snapshot().rope().point_to_offset(point))
+        },
+    )
+}
+
 /// The fold that a press on screen column `column` of stack row `row` opens
 /// through a Fold Button.
 ///

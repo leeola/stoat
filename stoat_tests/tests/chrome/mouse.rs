@@ -2,6 +2,7 @@ use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventK
 use ratatui::{layout::Rect, style::Style};
 use slotmap::SlotMap;
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -1235,6 +1236,149 @@ fn a_press_over_the_changes_view_puts_the_cursor_on_its_cell() {
     let pressed = [press(text_x + 1, list.y + 4), press(list.x, list.y + 1)];
     let at = |path: &str, column| (path.to_string(), Point::new(0, column));
     assert_eq!(pressed, [at("f01.txt", 1), at("f00.txt", 0)]);
+}
+
+/// Two one-line files under a focused changes view at 120 by 24 with no
+/// minimap, painted.
+///
+/// a.txt's header takes stack row 0 and its text row 1, and the empty row
+/// after its newline takes row 2. b.txt's header takes row 3 and its text
+/// row 4.
+fn two_worded_files() -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::Off);
+    h.stage_review_scenario(
+        "/repo",
+        &[
+            ("a.txt", "one\n", "alpha beta\n"),
+            ("b.txt", "x\n", "gamma\n"),
+        ],
+    );
+    h.open_file(Path::new("/repo/a.txt"));
+    h.cover_with_diff_changes(false);
+    h.settle();
+    let _ = h.stoat.render();
+    h
+}
+
+/// The focused excerpt's file and the buffer offsets its newest selection
+/// spans.
+fn diff_changes_selection(h: &mut stoat::test_harness::TestHarness) -> (String, Range<usize>) {
+    let (state, editors) = diff_changes_stack(h);
+    let excerpt = state.focused_excerpt().expect("a focused excerpt");
+    let editor = editors
+        .get_mut(excerpt.editor_id)
+        .expect("an excerpt editor");
+    let snapshot = editor.display_map.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let selection = editor.selections.newest_anchor();
+    let span = buffer.resolve_anchor(&selection.start)..buffer.resolve_anchor(&selection.end);
+    (excerpt.rel_path.clone(), span)
+}
+
+fn left_drag(h: &mut stoat::test_harness::TestHarness, column: u16, row: u16) -> UpdateEffect {
+    h.stoat.update(mouse_event(
+        MouseEventKind::Drag(MouseButton::Left),
+        column,
+        row,
+    ))
+}
+
+fn left_release(h: &mut stoat::test_harness::TestHarness, column: u16, row: u16) {
+    h.stoat.update(mouse_event(
+        MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+    ));
+}
+
+/// A left drag over the stack moves the head of the pressed excerpt's
+/// selection, and a repeat on the cell the head stands on costs no frame.
+/// The release copies the selected text and ends the drag.
+#[test]
+fn a_drag_over_the_changes_view_selects_and_a_release_copies() {
+    let mut h = two_worded_files();
+    let (list, text_x) = diff_changes_columns(&mut h);
+
+    left_press(&mut h, text_x, list.y + 1);
+    let effects = [
+        left_drag(&mut h, text_x + 5, list.y + 1),
+        left_drag(&mut h, text_x + 5, list.y + 1),
+    ];
+    assert_eq!(
+        (effects, diff_changes_selection(&mut h)),
+        (
+            [UpdateEffect::Redraw, UpdateEffect::None],
+            ("a.txt".to_string(), 0..5)
+        ),
+    );
+
+    left_release(&mut h, text_x + 5, list.y + 1);
+    assert_eq!(
+        (h.fake_clipboard().writes(), h.stoat.editor_drag),
+        (vec!["alpha".to_string()], None),
+    );
+}
+
+/// A drag holds its selection inside the excerpt it began on. A pointer on
+/// the next file's row reads the end of the pressed file's last row and
+/// leaves the next file's cursor, and a pointer on the pressed file's header
+/// reads the start of its first row.
+#[test]
+fn a_changes_view_drag_stays_in_its_press_s_excerpt() {
+    let mut h = two_worded_files();
+    let (list, text_x) = diff_changes_columns(&mut h);
+
+    left_press(&mut h, text_x + 6, list.y + 1);
+    left_drag(&mut h, text_x + 2, list.y + 4);
+    let below = diff_changes_selection(&mut h);
+    let next_cursor = {
+        let (state, editors) = diff_changes_stack(&mut h);
+        diff_changes::cursor_point(&mut editors[state.excerpts[1].editor_id])
+    };
+
+    left_drag(&mut h, text_x + 3, list.y);
+    assert_eq!(
+        (below, next_cursor, diff_changes_selection(&mut h)),
+        (
+            ("a.txt".to_string(), 6..11),
+            Point::new(0, 0),
+            ("a.txt".to_string(), 0..6)
+        ),
+    );
+}
+
+/// A press on a File Header arms no drag and ends the one an earlier press
+/// armed, so a drag after it extends no selection.
+#[test]
+fn a_drag_after_a_header_press_selects_nothing() {
+    let mut h = two_worded_files();
+    let (list, text_x) = diff_changes_columns(&mut h);
+    left_press(&mut h, text_x + 1, list.y + 1);
+    let before = diff_changes_selection(&mut h);
+
+    left_press(&mut h, list.x + 2, list.y + 3);
+    left_drag(&mut h, text_x + 4, list.y + 1);
+    assert_eq!(
+        (diff_changes_selection(&mut h), h.stoat.editor_drag),
+        (before, None),
+    );
+}
+
+/// The drag keeps the pointer when it leaves the changes view's pane, so a
+/// release off the pane still copies and ends the drag.
+#[test]
+fn a_changes_view_drag_released_off_its_pane_still_copies() {
+    let mut h = two_worded_files();
+    let (list, text_x) = diff_changes_columns(&mut h);
+
+    left_press(&mut h, text_x, list.y + 1);
+    left_drag(&mut h, text_x + 5, list.y + 1);
+    left_release(&mut h, text_x, list.bottom());
+    assert_eq!(
+        (h.fake_clipboard().writes(), h.stoat.editor_drag),
+        (vec!["alpha".to_string()], None),
+    );
 }
 
 /// A middle press runs goto definition and a right press runs hover, each
