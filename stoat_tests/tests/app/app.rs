@@ -13921,6 +13921,56 @@ fn typing_the_closer_skips_over_it() {
     assert_eq!(h.buffer_text_at(&path), "()x", "and the cursor is past it");
 }
 
+/// A closing quote typed against the one its opening quote paired steps past
+/// it, so what follows lands after the string. `a` leaves a forward cursor,
+/// whose insertion point at the end of the text is its cell's start.
+#[test]
+fn a_typed_closing_quote_steps_past_the_paired_one() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let path = open_scratch_file(&mut h, "");
+    h.type_keys("a");
+    h.type_text("\"w\" x");
+
+    assert_eq!(h.buffer_text_at(&path), "\"w\" x");
+}
+
+/// Stepping over a closer moves a one-cell cursor rather than growing its
+/// selection over the closer, whether `a` left the cursor forward or `i` left
+/// it reversed.
+#[test]
+fn stepping_over_a_closer_moves_the_cursor_cell() {
+    let typed = |keys: &str| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let path = open_scratch_file(&mut h, "");
+        h.type_keys(keys);
+        h.type_text("\"()");
+        (h.buffer_text_at(&path), h.selection_spans())
+    };
+
+    assert_eq!(
+        [typed("a"), typed("i")],
+        [
+            ("\"()\"".to_string(), vec![(3, 4, false)]),
+            ("\"()\"".to_string(), vec![(3, 4, true)]),
+        ],
+    );
+}
+
+/// A selection wider than one cell keeps its tail when a closer is stepped
+/// over, as it does while typing extends it.
+#[test]
+fn stepping_over_a_closer_keeps_a_wider_selection_s_tail() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let path = open_scratch_file(&mut h, "()\n");
+    h.type_keys("a");
+    h.type_text(")");
+
+    assert_eq!(
+        (h.buffer_text_at(&path), h.selection_spans()),
+        ("()\n".to_string(), vec![(0, 3, false)]),
+    );
+}
+
 #[test]
 fn quote_pair_requires_non_word_on_both_sides() {
     let mut h = stoat::test_harness::TestHarness::default();

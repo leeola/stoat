@@ -6450,7 +6450,11 @@ impl Stoat {
             return;
         }
 
-        let tails = self.editor_selection_tails(editor_id);
+        let tails = {
+            let mut tails = self.editor_selection_tails(editor_id);
+            Self::carry_stepped_cells(&mut tails, &insertions);
+            tails
+        };
         let ws = self.active_workspace_mut();
         let Some(buffer) = ws.buffers.get(buffer_id) else {
             return;
@@ -6483,6 +6487,30 @@ impl Stoat {
             .collect();
 
         self.land_cursors_after_insert(editor_id, landings, &tails, &written);
+    }
+
+    /// Move the tail of each cursor cell whose edit only steps over text, so
+    /// the cell travels with its caret as it does past typed text.
+    ///
+    /// A step writes nothing, so mapping a tail through the batch leaves it on
+    /// the text stepped over, and the selection would grow by that text
+    /// instead. At the end of the text the grown selection's insertion point
+    /// falls back in front of what was stepped over. A tail further back
+    /// belongs to a selection the reader extended, which keeps it there, as
+    /// typing does. A reversed cursor's tail already lies past the step.
+    fn carry_stepped_cells(tails: &mut [(usize, usize, bool, bool)], edits: &[CursorEdit]) {
+        let steps = edits
+            .iter()
+            .filter(|edit| edit.range.is_empty() && edit.text.is_empty());
+        for edit in steps {
+            let Ok(found) = tails.binary_search_by_key(&edit.id, |&(id, ..)| id) else {
+                continue;
+            };
+            let tail = &mut tails[found].1;
+            if *tail == edit.range.start {
+                *tail += edit.caret;
+            }
+        }
     }
 
     /// Byte offset of the focused editor's newest cursor.

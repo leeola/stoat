@@ -673,6 +673,17 @@ fn i_adds_to_the_end_of_the_query() {
     assert_eq!(query_text(&h), "take 2 x");
 }
 
+/// A closing quote typed in the query steps past the one its opening quote
+/// paired, so what follows lands after the string.
+#[test]
+fn a_typed_closing_quote_steps_out_of_a_query_string() {
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.type_text("\"w\" x");
+
+    assert_eq!(query_text(&h), "\"w\" x");
+}
+
 /// A key that moves the focus off the query mid-chord leaves the query in
 /// normal mode, so the chord does not come back with the focus.
 #[test]
