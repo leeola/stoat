@@ -2029,13 +2029,14 @@ fn a_selection_move_refills_the_stack_pages() {
 /// Scale in a resident scaled pool over the pane's grid, and the paint blanks
 /// the cells under it. Before that protocol its pool is a grid pool over the
 /// cells the paint fills. A half page down, the pool takes the pane less the
-/// grid row that counts the files above, at that rect's scaled grid.
+/// grid row that counts the files above, at that rect's scaled grid. Each
+/// protocol's pane is the one its layout gives, since the list beside a
+/// scaled stack is wider.
 #[test]
 fn the_stack_pools_at_preview_scale_on_a_scaling_terminal() {
     let mut h = changed_files(3);
     run(&mut h, ":git status");
     h.stoat.cell_pixels = Some((9, 18));
-    let pane = status_preview(&h);
     let pooled = |h: &mut TestHarness| {
         let buf = h.stoat.render();
         let region = status_region(&emitted(h)).expect("the stack pools");
@@ -2054,8 +2055,10 @@ fn the_stack_pools_at_preview_scale_on_a_scaling_terminal() {
         }
     };
     h.stoat.stoatty_protocol = POOL_SCALE_PROTOCOL - 1;
+    let grid_pane = status_preview(&h);
     let grid = pooled(&mut h);
     h.stoat.stoatty_protocol = POOL_SCALE_PROTOCOL;
+    let pane = status_preview(&h);
     let top = pooled(&mut h);
     h.type_keys("ctrl-d");
     let scrolled = pooled(&mut h);
@@ -2068,7 +2071,7 @@ fn the_stack_pools_at_preview_scale_on_a_scaling_terminal() {
     assert_eq!(
         [grid, top, scrolled],
         [
-            (pane, PoolKind::Grid, false, false),
+            (grid_pane, PoolKind::Grid, false, false),
             (pane, scaled(pane), true, true),
             (below, scaled(below), true, true),
         ],
@@ -2249,8 +2252,13 @@ fn focus_edges(h: &mut TestHarness, pane: Rect) -> Vec<u16> {
 fn status_layout(h: &TestHarness) -> GitStatusLayout {
     let panel = h.stoat.git_status.as_ref().expect("the panel is open");
     let minimap = h.stoat.minimap_enabled() && h.stoat.git_status_strip.is_some();
-    git_status::git_status_layout(h.stoat.size(), panel.model.as_ref(), minimap)
-        .expect("the box fits")
+    git_status::git_status_layout(
+        h.stoat.size(),
+        panel.model.as_ref(),
+        minimap,
+        h.stoat.scaled_cell().is_some(),
+    )
+    .expect("the box fits")
 }
 
 /// The open panel's stack pane, as the layout over the harness's window

@@ -1007,13 +1007,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // stack waits for its build, as the commit picker's diff does.
     let git_status_stack = stoat.git_status.as_ref().and_then(|panel| {
         let minimap = stoat.minimap_enabled() && stoat.git_status_strip.is_some();
+        let cell = stoat.scaled_cell();
         let layout = crate::render::git_status::git_status_layout(
             stoat.size(),
             panel.model.as_ref(),
             minimap,
+            cell.is_some(),
         )?;
         let pane = layout.preview?;
-        let cell = stoat.scaled_cell();
         let rows = panel.shown_rows(crate::render::git_status::stack::stack_rows(pane, cell))?;
         let (_, body) = crate::render::git_status::stack::stack_body(pane, &rows.window);
         let grid = crate::render::git_status::stack::body_grid(body, cell);

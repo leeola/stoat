@@ -70,11 +70,19 @@ const HEADER_ROWS: u16 = 2;
 /// The modal's name, which leads the header.
 const LABEL: &str = "git status";
 
-/// The list's columns in the largest box.
+/// The list's columns beside a stack at the grid's cell, and the fewest that a
+/// list beside a stack at Preview Scale narrows to.
 ///
-/// The Sections board draws the list 380 px wide, which is 42 cells of 9 px.
-/// The list keeps them when the stack takes the rest of the box.
-const LIST_COLUMNS: u16 = 42;
+/// The boards give the list 540 px because their diff draws at Preview Scale.
+/// A stack at the grid's cell takes the room of a full-size diff, so the list
+/// beside it keeps 42 cells of 9 px, 380 px.
+const LIST_COLUMNS_GRID: u16 = 42;
+
+/// The list's columns beside a stack at Preview Scale.
+///
+/// The Sections board draws the list 540 px wide beside its smaller diff,
+/// which is 60 cells of 9 px, so paths rarely need Path Wrap.
+const LIST_COLUMNS_SCALED: u16 = 60;
 
 /// The key line's hints, each a bound key and the word for what it does.
 const GIT_STATUS_HINTS: [(&str, &str); 8] = [
@@ -197,11 +205,13 @@ pub struct GitStatusLayout {
 /// small to host its box.
 ///
 /// A model that lists a file takes the largest box, the window less its margin,
-/// as code search and the commit picker take it. The list keeps the 42 columns
-/// its rows were drawn for, and the stack takes the columns right of it past a
-/// one column gap, under the strip row. A window too narrow to give the stack
-/// [`picker::MIN_PANE_COLUMNS`] keeps the compact box. With `minimap`, the
-/// stack's pane gives its right columns to the stack's minimap strip as
+/// as code search and the commit picker take it. The stack takes the columns
+/// right of the list past a one column gap, under the strip row. Beside a
+/// stack at the grid's cell the list keeps 42 columns. With `scaled`, beside a
+/// stack at Preview Scale, it takes 60, or as many down to 42 as leave the
+/// stack [`picker::MIN_PANE_COLUMNS`]. A window too narrow to give the stack
+/// those columns beside a list of 42 keeps the compact box. With `minimap`,
+/// the stack's pane gives its right columns to the stack's minimap strip as
 /// `large_layout` says.
 ///
 /// The compact box is the session finder's: 80 columns, or the window less four
@@ -213,9 +223,10 @@ pub fn git_status_layout(
     area: Rect,
     model: Option<&GitStatusModel>,
     minimap: bool,
+    scaled: bool,
 ) -> Option<GitStatusLayout> {
     if model.is_some_and(|model| !model.sections.is_empty())
-        && let Some(layout) = large_layout(area, minimap)
+        && let Some(layout) = large_layout(area, minimap, scaled)
     {
         return Some(layout);
     }
@@ -263,7 +274,9 @@ pub(crate) fn render_git_status(
     scene: &mut ApcScene,
 ) {
     let dials = dials.with_status(panel.dials);
-    let Some(layout) = git_status_layout(area, panel.model.as_ref(), minimap.is_some()) else {
+    let scaled = scene.scaled_cell().is_some() && scene.live();
+    let Some(layout) = git_status_layout(area, panel.model.as_ref(), minimap.is_some(), scaled)
+    else {
         return;
     };
     let list = layout.list;
@@ -487,18 +500,20 @@ pub(crate) fn status_minimap(
 /// `column` and `row` shows, or `None` off every file row.
 ///
 /// The answer reads the layout and the panel's [`GitStatusPanel::top`] that
-/// the last paint drew with, so a press names the row drawn under it. Every
-/// line of a file's row answers its file: each line its path wraps to, and a
-/// split file's line under them. A section head, the header, the banner, and
-/// the key line name no row.
+/// the last paint drew with, so a press names the row drawn under it. With
+/// `scaled` the paint laid the stack out at Preview Scale, which widens the
+/// list. Every line of a file's row answers its file: each line its path wraps
+/// to, and a split file's line under them. A section head, the header, the
+/// banner, and the key line name no row.
 pub fn git_status_row_at(
     panel: &GitStatusPanel,
     area: Rect,
     column: u16,
     row: u16,
+    scaled: bool,
 ) -> Option<usize> {
     let model = panel.model.as_ref()?;
-    let list = git_status_layout(area, Some(model), false)?.list;
+    let list = git_status_layout(area, Some(model), false, scaled)?.list;
     if !list.contains(Position::new(column, row)) {
         return None;
     }
@@ -522,18 +537,22 @@ pub fn git_status_row_at(
     None
 }
 
-/// The largest box over `area`, with the list in [`LIST_COLUMNS`] and the
-/// stack right of it under the strip row, or `None` when `area` cannot give
-/// the stack [`picker::MIN_PANE_COLUMNS`] and a row under the strip row.
+/// The largest box over `area`, with the list on the left and the stack right
+/// of it under the strip row, or `None` when `area` cannot give the stack
+/// [`picker::MIN_PANE_COLUMNS`] beside [`LIST_COLUMNS_GRID`] list columns and a
+/// row under the strip row.
 ///
-/// A window under 73 columns cannot hold both.
+/// A window under 73 columns cannot hold both. The list takes
+/// [`LIST_COLUMNS_GRID`] columns, and with `scaled` up to
+/// [`LIST_COLUMNS_SCALED`]. A scaled list narrows toward 42 columns in a window
+/// under 91 columns, so the stack keeps its least columns.
 ///
 /// With `minimap`, the stack's pane gives its right
 /// [`editor::MINIMAP_STRIP_COLS`] columns and a gap column before them to the
 /// stack's minimap strip, down its whole height, when the stack keeps
 /// [`picker::MIN_PANE_COLUMNS`]. The strip row over them keeps the pane's
 /// width.
-fn large_layout(area: Rect, minimap: bool) -> Option<GitStatusLayout> {
+fn large_layout(area: Rect, minimap: bool, scaled: bool) -> Option<GitStatusLayout> {
     let frame = file_finder::file_finder_layout(area, (u16::MAX, u16::MAX), 0, DEFAULT_LIST_SHARE)?;
     let footer = frame.footer?;
     let inner = frame.inner;
@@ -542,11 +561,16 @@ fn large_layout(area: Rect, minimap: bool) -> Option<GitStatusLayout> {
     if height < 2 {
         return None;
     }
-    let pane = inner
+    let room = inner
         .width
-        .checked_sub(LIST_COLUMNS + 1)
-        .filter(|&pane| pane >= picker::MIN_PANE_COLUMNS)?;
-    let pane_x = inner.x + LIST_COLUMNS + 1;
+        .checked_sub(1 + picker::MIN_PANE_COLUMNS)
+        .filter(|&room| room >= LIST_COLUMNS_GRID)?;
+    let list = match scaled {
+        true => room.min(LIST_COLUMNS_SCALED),
+        false => LIST_COLUMNS_GRID,
+    };
+    let pane = inner.width - (list + 1);
+    let pane_x = inner.x + list + 1;
     let stack = pane
         .checked_sub(editor::MINIMAP_STRIP_COLS + 1)
         .filter(|&stack| minimap && stack >= picker::MIN_PANE_COLUMNS);
@@ -555,7 +579,7 @@ fn large_layout(area: Rect, minimap: bool) -> Option<GitStatusLayout> {
     Some(GitStatusLayout {
         modal: frame.modal,
         inner,
-        list: Rect::new(inner.x, top, LIST_COLUMNS, height),
+        list: Rect::new(inner.x, top, list, height),
         strip: Some(Rect::new(pane_x, top, pane, 1)),
         preview: Some(Rect::new(
             pane_x,

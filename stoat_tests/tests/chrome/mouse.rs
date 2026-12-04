@@ -2687,6 +2687,21 @@ fn a_press_in_a_scrolled_git_status_body_names_the_row_drawn_there() {
     assert_eq!(git_status_selected(&h), Some(5));
 }
 
+/// Beside a stack at Preview Scale the list takes 60 columns, and a press 50
+/// columns into it, past the 42 it keeps beside a stack at the grid's cell,
+/// selects the file row there.
+#[test]
+fn a_press_in_the_list_beside_a_scaled_stack_reads_its_sixty_columns() {
+    let mut h = git_status_harness(160, 30, 2);
+    h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.snapshot();
+    let list = git_status_list(&h);
+    left_press(&mut h, list.x + 50, list.y + 2);
+
+    assert_eq!((list.width, git_status_selected(&h)), (60, Some(1)));
+}
+
 /// The checkout banner draws in rows of its own at the window's top, and the
 /// modal lays its box out over the whole window, so the banner leaves the
 /// list where it was.

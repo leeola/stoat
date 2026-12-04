@@ -531,7 +531,13 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
         ActiveModal::GitStatus => {
             let layout = stoat.git_status.as_ref().and_then(|panel| {
                 let minimap = stoat.minimap_enabled() && stoat.git_status_strip.is_some();
-                crate::render::git_status::git_status_layout(size, panel.model.as_ref(), minimap)
+                let scaled = stoat.scaled_cell().is_some();
+                crate::render::git_status::git_status_layout(
+                    size,
+                    panel.model.as_ref(),
+                    minimap,
+                    scaled,
+                )
             });
             Some(ModalSurfaces {
                 list: layout.map_or(Rect::default(), |layout| layout.list),
