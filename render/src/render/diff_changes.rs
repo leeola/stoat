@@ -615,8 +615,8 @@ fn paint_pinned_header(
             }
             .render_occluding(row, scene);
         }
-        if let Some(divide) = header_divide(row) {
-            divide_bar(divide, color).render_occluding(row, scene);
+        if let Some(divider) = review::diff_divider_x(row) {
+            divide_bar(header_divide(row, divider), color).render_occluding(row, scene);
         }
     }
 
@@ -654,11 +654,23 @@ pub(crate) fn emit_header_hairlines(
     theme: &Theme,
     scene: &mut ApcScene,
 ) {
+    let rows = rows.map(|row| (row, review::diff_divider_x(row).filter(|_| split)));
+    emit_header_rules(rows, theme, scene);
+}
+
+/// Emit a hairline along the top and the bottom edge of each header row in
+/// `rows`, in the inactive border color, and where a row comes with its
+/// divider's column, the divide's hairline through it in the same color.
+pub(crate) fn emit_header_rules(
+    rows: impl Iterator<Item = (Rect, Option<u16>)>,
+    theme: &Theme,
+    scene: &mut ApcScene,
+) {
     let Some(color) = style_rgb(theme.get(scope::UI_BORDER_INACTIVE).fg) else {
         return;
     };
     let mut bars = BarBatch::default();
-    for row in rows {
+    for (row, divider) in rows {
         for y in HAIRLINE_Y {
             bars.push(
                 row,
@@ -673,17 +685,17 @@ pub(crate) fn emit_header_hairlines(
                 },
             );
         }
-        if let Some(divide) = header_divide(row).filter(|_| split) {
-            bars.push(row, divide_bar(divide, color));
+        if let Some(divider) = divider {
+            bars.push(row, divide_bar(header_divide(row, divider), color));
         }
     }
     bars.flush(scene);
 }
 
-/// The divide's hairline in a header row of the split diff, in sixteenths from
-/// the row's left, or `None` for a row too narrow for the divide.
-fn header_divide(row: Rect) -> Option<u16> {
-    review::diff_divider_x(row).map(|divider| (divider - row.x) * 16 + review::DIVIDER_RULE_X)
+/// The divide's hairline in a header row whose divider stands at column
+/// `divider`, in sixteenths from the row's left.
+fn header_divide(row: Rect, divider: u16) -> u16 {
+    divider.saturating_sub(row.x) * 16 + review::DIVIDER_RULE_X
 }
 
 /// The bar that draws the divide's hairline at `x` sixteenths across a header
@@ -758,7 +770,7 @@ pub fn header_counts(stats: ExcerptStats, theme: &Theme) -> Vec<(String, Style)>
 
 /// The added and the removed lines of `stats`, each in its diff color, the
 /// runs of [`header_counts`] before its hunk count.
-fn line_counts(stats: ExcerptStats, theme: &Theme) -> Vec<(String, Style)> {
+pub(crate) fn line_counts(stats: ExcerptStats, theme: &Theme) -> Vec<(String, Style)> {
     let mut runs = Vec::new();
     if stats.added > 0 {
         runs.push((format!("+{}", stats.added), theme.get(scope::DIFF_ADDED)));
@@ -966,35 +978,67 @@ fn hidden_text(lines: u32) -> String {
     }
 }
 
-/// Fill `row` with the raised surface and lay a File Header across it, the
-/// file's `path` right of the diff's divide and `left` left of it.
+/// Fill `row` with the raised surface and lay a File Header across it, as
+/// [`paint_header_at`] lays it, with no tag after the path.
 ///
-/// The path starts a pad past the divide, over the editable side, and clips at
-/// the row's right edge. The counts of `left` end a pad before the divide, and
-/// its File Kind Tag ends a gap before them, so both read against the divide.
-/// The path a moved file left starts a pad in from the row's left edge and
-/// clips a gap before the tag.
-///
-/// A row too narrow for the divide, as a unified diff lays it out, starts the
-/// path a pad in from its left and follows it with the tag and the counts, a
-/// gap apart. It leaves the old path out, and a tag or a count that does not
-/// fit before the row's right pad takes no place.
-///
-/// The header of a file folded to it counts the `hidden` lines at the row's
-/// right edge, a pad in. The path stops a gap before the count, and so do the
-/// tag and the counts of a row with no divide. A row too narrow to start the
-/// count at or past the path's start leaves the count out.
-///
-/// With `scene` and colors in RGB, the text draws as runs: the path and the old
-/// path at the Ui scale, the counts and the hidden count at the Caption scale,
-/// and the tag at the Small scale over a rounded box in its background.
-/// Otherwise it fills cells. With `cells` false the row's cells stay as they
-/// are, for a page whose cells the terminal keeps.
+/// The divide stands where the diff body below draws its divider, and a row
+/// too narrow for a divider, as a unified diff lays it out, takes none.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_header(
     buf: &mut Buffer,
     row: Rect,
     path: &[(String, Style)],
+    left: &HeaderLeft,
+    hidden: Option<u32>,
+    theme: &Theme,
+    scene: Option<&mut ApcScene>,
+    cells: bool,
+) {
+    let divider = review::diff_divider_x(row);
+    paint_header_at(
+        buf, row, divider, path, None, left, hidden, theme, scene, cells,
+    );
+}
+
+/// Fill `row` with the raised surface and lay a File Header across it, the
+/// file's `path` right of the divide at column `divider` and `left` left of
+/// it.
+///
+/// `divider` is the divider's absolute column, as [`DiffColumns`] gives it to
+/// the diff body below.
+///
+/// The path starts a pad past the divide, over the editable side, and clips at
+/// the row's right edge. A `path_tag`, such as the file's File Kind Tag,
+/// follows the path a gap on where it ends before the row's right edge, and
+/// takes no place where it does not. The counts of `left` end a pad before the
+/// divide, and its File Kind Tag ends a gap before them, so both read against
+/// the divide. The path a moved file left starts a pad in from the row's left
+/// edge and clips a gap before the tag.
+///
+/// With no `divider`, as a unified diff lays the row out, the path starts a pad
+/// in from the row's left and the path tag, the tag, and the counts follow it,
+/// a gap apart. The path a moved file left takes no place, and neither does a
+/// tag or a count that does not fit before the row's right pad.
+///
+/// The header of a file folded to it counts the `hidden` lines at the row's
+/// right edge, a pad in. The path and its tag stop a gap before the count, and
+/// so do the tag and the counts of a row with no divide. A row too narrow to
+/// start the count at or past the path's start leaves the count out.
+///
+/// With `scene` and colors in RGB, the text draws as runs: both paths at the
+/// Ui scale, the counts and the hidden count at the Caption scale, and each
+/// tag at the Small scale over a rounded box in its background. Otherwise it
+/// fills cells. With `cells` false the row's cells stay as they are, for a
+/// page whose cells the terminal keeps.
+///
+/// [`DiffColumns`]: review::DiffColumns
+#[allow(clippy::too_many_arguments)]
+pub fn paint_header_at(
+    buf: &mut Buffer,
+    row: Rect,
+    divider: Option<u16>,
+    path: &[(String, Style)],
+    path_tag: Option<&(String, Style)>,
     left: &HeaderLeft,
     hidden: Option<u32>,
     theme: &Theme,
@@ -1010,21 +1054,27 @@ pub fn paint_header(
 
     let hidden = hidden.map(|lines| (hidden_text(lines), theme.get(scope::UI_TEXT_DISABLED)));
     let hidden = hidden.as_slice();
-    let drawn =
-        scene.is_some_and(|scene| emit_header_runs(row, path, left, hidden, theme, buf, scene));
+    let divide = divider.map(|divider| header_divide(row, divider));
+    let drawn = scene.is_some_and(|scene| {
+        emit_header_runs(row, divide, path, path_tag, left, hidden, theme, buf, scene)
+    });
     if !drawn && cells {
-        write_header_cells(row, path, left, hidden, buf);
+        write_header_cells(row, divider, path, path_tag, left, hidden, buf);
     }
 }
 
-/// Emit a File Header's `path`, `left`, and `hidden` count over `row` as runs
-/// and a tag box into `scene`, laid out as [`paint_header`] describes.
+/// Emit a File Header's `path`, `path_tag`, `left`, and `hidden` count over
+/// `row` as runs and tag boxes into `scene`, laid out as [`paint_header_at`]
+/// describes, with the divide `divide` sixteenths from the row's left.
 ///
 /// Emits nothing and answers false where a run's color lies outside RGB. A tag
 /// whose style has no RGB background draws its text alone.
+#[allow(clippy::too_many_arguments)]
 fn emit_header_runs(
     row: Rect,
+    divide: Option<u16>,
     path: &[(String, Style)],
+    path_tag: Option<&(String, Style)>,
     left: &HeaderLeft,
     hidden: &[(String, Style)],
     theme: &Theme,
@@ -1034,14 +1084,20 @@ fn emit_header_runs(
     let rgb = |runs: &[(String, Style)]| -> Option<Vec<[u8; 3]>> {
         runs.iter().map(|(_, style)| style_rgb(style.fg)).collect()
     };
+    let path_tag_color = match path_tag {
+        Some((_, style)) => style_rgb(style.fg).map(Some),
+        None => Some(None),
+    };
     let (
         Some(path_colors),
+        Some(path_tag_color),
         Some(from_colors),
         Some(count_colors),
         Some(tag_color),
         Some(hidden_colors),
     ) = (
         rgb(path),
+        path_tag_color,
         rgb(&left.from),
         rgb(&left.counts),
         style_rgb(left.tag.1.fg),
@@ -1058,7 +1114,6 @@ fn emit_header_runs(
     );
     let advance = |text: &str, scale| text_run::advance_sixteenths(text.chars().count(), scale);
     let width = row.width * 16;
-    let divide = header_divide(row);
     let path_start = divide.map_or(HEADER_PAD, |divide| divide + HEADER_PAD);
 
     // The text that reads from the left stops at `end`, a gap before the
@@ -1083,27 +1138,38 @@ fn emit_header_runs(
         col += advance(text, ui);
     }
 
-    // The tag's box goes into the scene before the runs, so its text draws
-    // over it. It goes alone, because a bar batch drops the corner radius.
-    let (tag_text, tag_style) = &left.tag;
-    let tag_width = advance(tag_text, small) + 2 * TAG_INSET;
-    let mut tag = |start: u16, runs: &mut TextRunBatch| {
-        if let Some(bg) = style_rgb(tag_style.bg) {
-            let tag_box = Bar {
-                x: start as i16,
-                y: 1,
-                width: tag_width,
-                height: TAG_HEIGHT,
-                color: bg,
-                radius: TAG_RADIUS,
-                corners: 0,
-            };
-            StatefulWidget::render(tag_box, row, buf, scene);
-        }
-        let text = header_run(start + TAG_INSET, tag_text, small, tag_color, *tag_style);
-        runs.push(row, text);
-    };
+    // A tag's box goes into the scene before the runs, so its text draws over
+    // it. It goes alone, because a bar batch drops the corner radius.
+    let boxed_width = |text: &str| advance(text, small) + 2 * TAG_INSET;
+    let mut push_tag =
+        |start: u16, (text, style): &(String, Style), color: [u8; 3], runs: &mut TextRunBatch| {
+            if let Some(bg) = style_rgb(style.bg) {
+                let tag_box = Bar {
+                    x: start as i16,
+                    y: 1,
+                    width: boxed_width(text),
+                    height: TAG_HEIGHT,
+                    color: bg,
+                    radius: TAG_RADIUS,
+                    corners: 0,
+                };
+                StatefulWidget::render(tag_box, row, buf, scene);
+            }
+            runs.push(
+                row,
+                header_run(start + TAG_INSET, text, small, color, *style),
+            );
+        };
 
+    if let (Some(tag), Some(color)) = (path_tag, path_tag_color) {
+        let start = col + HEADER_COUNT_GAP;
+        if start + boxed_width(&tag.0) <= end {
+            push_tag(start, tag, color, &mut runs);
+            col = start + boxed_width(&tag.0);
+        }
+    }
+
+    let tag_width = boxed_width(&left.tag.0);
     match divide {
         Some(divide) => {
             // The counts pack leftward from their end, and the tag ends a gap
@@ -1123,7 +1189,7 @@ fn emit_header_runs(
                 None => counts_end,
             };
             let tag_start = tag_end.saturating_sub(tag_width);
-            tag(tag_start, &mut runs);
+            push_tag(tag_start, &left.tag, tag_color, &mut runs);
             for count in placed.into_iter().rev() {
                 runs.push(row, count);
             }
@@ -1143,7 +1209,7 @@ fn emit_header_runs(
             let limit = end.min(width.saturating_sub(HEADER_PAD));
             let mut col = col + HEADER_COUNT_GAP;
             if col + tag_width <= limit {
-                tag(col, &mut runs);
+                push_tag(col, &left.tag, tag_color, &mut runs);
                 col += tag_width + HEADER_COUNT_GAP;
                 for ((text, style), &color) in left.counts.iter().zip(&count_colors) {
                     let width = advance(text, caption);
@@ -1189,22 +1255,25 @@ fn fitting_prefix(text: &str, room: u16, scale: u16) -> &str {
         .map_or(text, |(at, _)| &text[..at])
 }
 
-/// Write a File Header's `path`, `left`, and `hidden` count into the cells of
-/// `row`, laid out as [`paint_header`] describes, with one cell for each gap.
+/// Write a File Header's `path`, `path_tag`, `left`, and `hidden` count into
+/// the cells of `row`, laid out as [`paint_header_at`] describes, with one cell
+/// for each gap.
 ///
-/// The path starts two cells past the divider's column. The left half reads
-/// the old path, the tag's text in its foreground, and the counts, and ends
-/// one cell before the divider's column, the cells nearest the runs' pads. A
-/// left half wider than its room loses the cells left of the row's edge. The
-/// hidden count ends one cell before the row's right edge.
+/// The path starts two cells past the divider's column, and the path tag's
+/// text follows it in its foreground. The left half reads the path a moved
+/// file left, the tag's text in its foreground, and the counts, and ends one
+/// cell before the divider's column, the cells nearest the runs' pads. A left
+/// half wider than its room loses the cells left of the row's edge. The hidden
+/// count ends one cell before the row's right edge.
 fn write_header_cells(
     row: Rect,
+    divider: Option<u16>,
     path: &[(String, Style)],
+    path_tag: Option<&(String, Style)>,
     left: &HeaderLeft,
     hidden: &[(String, Style)],
     buf: &mut Buffer,
 ) {
-    let divider = review::diff_divider_x(row);
     let path_start = divider.map_or(row.x + 1, |divider| divider + 2);
     let mut end = row.right();
     for (text, style) in hidden {
@@ -1219,6 +1288,19 @@ fn write_header_cells(
     for (text, style) in path {
         write_str_clipped(buf, x, row.y, text, *style, end);
         x = x.saturating_add(text_width(text) as u16);
+    }
+
+    if let Some((text, style)) = path_tag {
+        let start = x.saturating_add(1);
+        let width = text_width(text) as u16;
+        if start + width <= end {
+            let ink = Style {
+                fg: style.fg,
+                ..Style::default()
+            };
+            write_str(buf, start, row.y, text, ink);
+            x = start + width;
+        }
     }
 
     let tag = (
@@ -1393,14 +1475,27 @@ pub(crate) fn replay_cursor(
 
 #[cfg(test)]
 mod tests {
-    use super::kind_tag_style;
-    use ratatui::style::{Color, Style};
+    use super::{
+        emit_header_hairlines, header_left, header_path, kind_tag_style, paint_header,
+        paint_header_at, HeaderLeft, HEADER_COUNT_GAP,
+    };
+    use ratatui::{
+        buffer::Buffer,
+        layout::Rect,
+        style::{Color, Style},
+    };
     use std::path::PathBuf;
     use stoat_state::{
         app::DEFAULT_KEYMAP,
+        diff_changes::ExcerptStats,
         host::git::FileKind,
         theme::{scope, Theme},
     };
+    use stoat_widgets::{text_run, ApcScene};
+    use stoatty_protocol::command::{decode_stream, Command};
+
+    /// The left half of [`lib_header`] as cells read it.
+    const LIB_LEFT: &str = "modified +12 \u{2212}3 \u{b7} 2 hunks";
 
     /// The ermine File Kind Tags take the DiffKindsSpec board's colors. A
     /// theme that sets no `diff.kind` scope, as default_dark does, tags each
@@ -1455,5 +1550,226 @@ mod tests {
                 ],
             ),
         );
+    }
+
+    /// A header at a divider its caller gives reads its left half ending one
+    /// cell before the divider's column and its path two cells past it, in a
+    /// 60 cell row where `paint_header` lays the unified form.
+    #[test]
+    fn a_header_at_a_given_divider_reads_its_halves_against_it() {
+        let theme = ermine();
+        let (path, left) = lib_header(&theme);
+        let row = Rect::new(0, 0, 60, 1);
+        let mut unified = Buffer::empty(row);
+        paint_header(&mut unified, row, &path, &left, None, &theme, None, true);
+
+        assert_eq!(
+            [
+                row_text(&painted(&theme, row, Some(29), None).0),
+                row_text(&unified)
+            ],
+            [
+                format!("{:>28}   src/lib.rs", LIB_LEFT),
+                format!(" src/lib.rs {LIB_LEFT}"),
+            ],
+        );
+    }
+
+    /// A path tag follows the path a gap on, one cell in cells, in its
+    /// foreground. Live, its box starts the gap past the path's last run, 1
+    /// sixteenth down and 14 high with corners of 4.
+    #[test]
+    fn a_path_tag_follows_the_path_a_gap_on() {
+        let theme = ermine();
+        let tag = (
+            "mod".to_string(),
+            kind_tag_style(&theme, &FileKind::Modified),
+        );
+        let (buf, commands) = painted(&theme, Rect::new(0, 0, 60, 1), Some(29), Some(&tag));
+        let ink: Vec<Color> = (42..45).map(|x| buf[(x, 0)].fg).collect();
+        let path_boxes: Vec<(i16, i16, u16, u8)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if bar.x > 29 * 16 => {
+                    Some((bar.x, bar.y, bar.height, bar.radius))
+                },
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            (row_text(&buf), ink, path_boxes),
+            (
+                format!("{:>28}   src/lib.rs mod", LIB_LEFT),
+                vec![Color::Rgb(0x7f, 0xb0, 0xff); 3],
+                vec![(path_end(&commands) + HEADER_COUNT_GAP as i16, 1, 14, 4)],
+            ),
+        );
+    }
+
+    /// A path tag with no room before the row's right edge takes no place, so
+    /// the header paints as it does with no tag, in cells and live.
+    #[test]
+    fn a_path_tag_with_no_room_is_left_out() {
+        let theme = ermine();
+        let tag = (
+            "mod".to_string(),
+            kind_tag_style(&theme, &FileKind::Modified),
+        );
+        let row = Rect::new(0, 0, 44, 1);
+        let (buf, commands) = painted(&theme, row, Some(29), Some(&tag));
+
+        assert_eq!(
+            (row_text(&buf), commands),
+            (
+                format!("{:>28}   src/lib.rs", LIB_LEFT),
+                painted(&theme, row, Some(29), None).1
+            ),
+        );
+    }
+
+    /// With no divider the path tag follows the path, and the kind tag and the
+    /// counts follow the path tag, a gap on each. Live, the tag boxes stand 16
+    /// sixteenths apart, the path tag's 68 wide and the kind tag's 148.
+    #[test]
+    fn a_unified_header_sets_its_kind_tag_after_its_path_tag() {
+        let theme = ermine();
+        let tag = (
+            "mod".to_string(),
+            kind_tag_style(&theme, &FileKind::Modified),
+        );
+        let (buf, commands) = painted(&theme, Rect::new(0, 0, 60, 1), None, Some(&tag));
+        let boxes: Vec<(i16, u16)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) => Some((bar.x, bar.width)),
+                _ => None,
+            })
+            .collect();
+        let path_tag = path_end(&commands) + HEADER_COUNT_GAP as i16;
+
+        assert_eq!(
+            (row_text(&buf), boxes),
+            (
+                format!(" src/lib.rs mod {LIB_LEFT}"),
+                vec![(path_tag, 68), (path_tag + 68 + 16, 148)],
+            ),
+        );
+    }
+
+    /// A path tag whose foreground has no RGB value leaves the whole header to
+    /// its cells, so a live paint that keeps its cells draws nothing.
+    #[test]
+    fn a_path_tag_outside_rgb_leaves_the_header_to_its_cells() {
+        let theme = ermine();
+        let plain = ("mod".to_string(), Style::default());
+        let (buf, commands) = painted(&theme, Rect::new(0, 0, 60, 1), Some(29), Some(&plain));
+
+        assert_eq!(
+            (row_text(&buf), commands),
+            (format!("{:>28}   src/lib.rs mod", LIB_LEFT), Vec::new()),
+        );
+    }
+
+    /// Header hairlines run along a row's top and bottom edges, and the
+    /// divide's hairline runs through a 120 cell row only over a split diff,
+    /// 8 sixteenths into the divider's column 59.
+    #[test]
+    fn the_divide_hairline_runs_only_over_a_split_diff() {
+        let theme = ermine();
+        let bars = |split| {
+            let mut scene = ApcScene::new();
+            let rows = [Rect::new(0, 0, 120, 1)].into_iter();
+            emit_header_hairlines(rows, split, &theme, &mut scene);
+            decode_stream(scene.buffer())
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::Bar(bar) => Some((bar.x, bar.y, bar.width, bar.height)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let edges = [(0, 0, 1920, 1), (0, 15, 1920, 1)];
+
+        assert_eq!(
+            [bars(false), bars(true)],
+            [
+                edges.to_vec(),
+                [&edges[..], &[(59 * 16 + 8, 0, 1, 16)]].concat()
+            ],
+        );
+    }
+
+    /// The shipped `ermine_night` theme.
+    fn ermine() -> Theme {
+        let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
+        Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
+            .expect("ermine_night loads")
+    }
+
+    /// The path and the left half of a File Header of `src/lib.rs`, modified
+    /// with 12 lines added and 3 removed in 2 hunks.
+    fn lib_header(theme: &Theme) -> (Vec<(String, Style)>, HeaderLeft) {
+        let stats = ExcerptStats {
+            added: 12,
+            removed: 3,
+            hunks: 2,
+            structural: 0,
+        };
+        (
+            header_path("src/lib.rs", theme),
+            header_left(&FileKind::Modified, stats, false, None, theme),
+        )
+    }
+
+    /// The [`lib_header`] at `divider` with `path_tag` across `row`, painted
+    /// into cells, and the commands of the same header live.
+    fn painted(
+        theme: &Theme,
+        row: Rect,
+        divider: Option<u16>,
+        path_tag: Option<&(String, Style)>,
+    ) -> (Buffer, Vec<Command>) {
+        let (path, left) = lib_header(theme);
+        let mut buf = Buffer::empty(row);
+        paint_header_at(
+            &mut buf, row, divider, &path, path_tag, &left, None, theme, None, true,
+        );
+        let mut scene = ApcScene::new();
+        paint_header_at(
+            &mut Buffer::empty(row),
+            row,
+            divider,
+            &path,
+            path_tag,
+            &left,
+            None,
+            theme,
+            Some(&mut scene),
+            false,
+        );
+        (buf, decode_stream(scene.buffer()))
+    }
+
+    /// Where the run of [`lib_header`]'s extension ends, in sixteenths.
+    fn path_end(commands: &[Command]) -> i16 {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                Command::TextRun(run) if run.text == ".rs" => {
+                    Some(run.col + text_run::advance_sixteenths(3, run.scale) as i16)
+                },
+                _ => None,
+            })
+            .expect("the path's last run")
+    }
+
+    /// The text of `buf`'s first row, trimmed at its end.
+    fn row_text(buf: &Buffer) -> String {
+        let area = buf.area;
+        let text: String = (area.left()..area.right())
+            .map(|x| buf[(x, area.y)].symbol())
+            .collect();
+        text.trim_end().to_string()
     }
 }
