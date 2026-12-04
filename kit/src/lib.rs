@@ -29,6 +29,7 @@ pub mod doc;
 pub mod edit;
 pub mod eval;
 pub mod plan;
+pub mod reference;
 pub mod run;
 pub mod shape;
 pub mod source;

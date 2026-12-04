@@ -15,7 +15,7 @@ use crate::{
 use std::mem;
 
 /// The words that start a step, one for each kind of chip.
-const STEP_WORDS: [&str; 17] = [
+pub(crate) const STEP_WORDS: [&str; 17] = [
     "at",
     "filter",
     "sort",
