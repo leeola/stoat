@@ -1586,19 +1586,39 @@ fn a_press_on_a_fold_button_keeps_the_scroll_off_the_cursor() {
     );
 }
 
-/// A middle press on a Fold Button opens the fold and asks the server
-/// nothing, since the press places no cursor to ask from.
+/// A middle press on a Fold Button opens nothing and asks the server
+/// nothing.
 #[test]
-fn a_middle_press_on_a_fold_button_opens_the_fold_and_asks_no_server() {
+fn a_middle_press_on_a_fold_button_opens_nothing() {
+    let mut h = folded_long_files_with_no_server();
+    let rows = shown_rows(&mut h);
+    press_stack(&mut h, MouseButton::Middle, 1, 1);
+    assert_eq!(
+        (shown_rows(&mut h), h.stoat.pending_message.take()),
+        (rows, None),
+    );
+}
+
+/// A left press on a Fold Button opens the fold and places no cursor, so a
+/// second press on the same cell completes no double click and asks the
+/// server nothing.
+#[test]
+fn a_double_press_on_a_fold_button_asks_no_server() {
+    let mut h = folded_long_files_with_no_server();
+    for _ in 0..2 {
+        press_stack(&mut h, MouseButton::Left, 1, 1);
+    }
+    assert_eq!(h.stoat.pending_message.take(), None);
+}
+
+/// [`folded_long_files`] with no language server and no pending message, so
+/// a press that asks the server leaves the server's absence as the message.
+fn folded_long_files_with_no_server() -> TestHarness {
     let mut h = folded_long_files();
     h.allow_host_swap();
     h.stoat.set_lsp_host(Arc::new(NoopLsp));
     h.stoat.pending_message = None;
-    press_stack(&mut h, MouseButton::Middle, 1, 1);
-    assert_eq!(
-        (shown_rows(&mut h), h.stoat.pending_message.take()),
-        (rows_of(&[0..=0, 27..=43, 44..=44]), None),
-    );
+    h
 }
 
 /// Press `button` on stack row `row` of the focused changes view, `column`

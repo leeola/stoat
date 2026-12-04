@@ -1381,10 +1381,11 @@ fn a_changes_view_drag_released_off_its_pane_still_copies() {
     );
 }
 
-/// A middle press runs goto definition and a right press runs hover, each
-/// from the cell under the pointer, as the same buttons do in an editor.
+/// A second left press on one cell runs goto definition and a right press
+/// runs hover, each from the cell under the pointer, as the same buttons do in
+/// an editor. A middle press moves no cursor and asks nothing.
 #[test]
-fn a_middle_or_right_press_over_the_changes_view_places_the_cursor_and_asks_the_server() {
+fn a_double_left_or_right_press_over_the_changes_view_asks_the_server() {
     let mut h = diff_changes_harness(MinimapMode::Single, 20);
     h.allow_host_swap();
     h.stoat.set_lsp_host(Arc::new(NoopLsp));
@@ -1395,20 +1396,29 @@ fn a_middle_or_right_press_over_the_changes_view_places_the_cursor_and_asks_the_
         (diff_changes_cursor(&mut h), h.stoat.pending_message.take())
     };
 
-    // Every one-line file takes three stack rows, so f02's changed row is
-    // row 7.
+    // Every one-line file takes three stack rows, so f01's changed row is
+    // row 4, f02's is row 7, and f00's is row 1.
     let pressed = [
-        press(MouseButton::Middle, list.y + 4),
+        press(MouseButton::Left, list.y + 4),
+        press(MouseButton::Left, list.y + 4),
         press(MouseButton::Right, list.y + 7),
+        press(MouseButton::Middle, list.y + 1),
     ];
+    let at = |path: &str| (path.to_string(), Point::new(0, 1));
     let asked = |path: &str| {
         let unavailable = "lsp: no language server running".to_string();
-        ((path.to_string(), Point::new(0, 1)), Some(unavailable))
+        (at(path), Some(unavailable))
     };
     assert_eq!(
         pressed,
-        [asked("f01.txt"), asked("f02.txt")],
-        "each press puts the cursor on its cell, then asks the server"
+        [
+            (at("f01.txt"), None),
+            asked("f01.txt"),
+            asked("f02.txt"),
+            (at("f02.txt"), None),
+        ],
+        "the first left press places the cursor, the second one and the right \
+         press ask the server from their cells, and the middle press does nothing"
     );
 }
 

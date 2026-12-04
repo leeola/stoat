@@ -278,17 +278,19 @@ pub(crate) fn screen_surfaces(stoat: &mut Stoat) -> Option<ScreenSurfaces> {
 /// scrub is armed, also go to that routing. A scrub owns its gesture wherever
 /// the pointer goes.
 ///
-/// On the changes view, a middle press puts the cursor on the pressed cell and
-/// runs goto definition. A right press puts the cursor there and runs hover.
-/// The view's excerpts are editors, so the buttons act as they do in an editor.
-/// A left, middle, or right press on a fold row's Fold Button opens the fold
-/// and runs neither. A press on a File Header folds or opens its file and runs
-/// neither too.
+/// On the changes view, a second left press on the same cell within
+/// `mouse.double_click_interval` runs goto definition. A right press puts the
+/// cursor on the pressed cell and runs hover. The view's excerpts are editors,
+/// so the buttons act as they do in an editor. A left or right press on a fold
+/// row's Fold Button opens the fold and runs neither. A left or right press on
+/// a File Header folds or opens its file and runs neither too. A middle press
+/// does nothing.
 ///
 /// A left press that puts the changes view's cursor on a cell arms a drag, as
-/// a press in an editor does. Each drag extends the selection inside the
-/// pressed excerpt, and the release copies it. The drag claims its events
-/// wherever the pointer goes, so a release off the pane still ends it.
+/// a press in an editor does, unless it completes a double click. Each drag
+/// extends the selection inside the pressed excerpt, and the release copies
+/// it. The drag claims its events wherever the pointer goes, so a release off
+/// the pane still ends it.
 fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffect> {
     let surfaces = screen_surfaces(stoat)?;
     if surfaces.kind == ScreenKind::DiffChanges
@@ -314,20 +316,14 @@ fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEff
     };
 
     Some(match surfaces.kind {
+        _ if button == MouseButton::Middle => UpdateEffect::None,
         ScreenKind::DiffChanges => {
             let press =
                 action_handlers::diff_changes::diff_changes_press(stoat, index, mouse.column);
             // A press that placed no cursor leaves no selection for a drag to
             // extend.
-            if button == MouseButton::Left {
-                stoat.editor_drag = match press {
-                    StackPress::Placed => stoat
-                        .active_workspace()
-                        .focused_diff_changes()
-                        .and_then(DiffChangesState::focused_excerpt)
-                        .map(|excerpt| (excerpt.editor_id, excerpt.buffer_id, false)),
-                    StackPress::Missed | StackPress::Opened | StackPress::Folded => None,
-                };
+            if button == MouseButton::Left && press != StackPress::Placed {
+                stoat.editor_drag = None;
             }
             match press {
                 StackPress::Missed => return Some(UpdateEffect::None),
@@ -335,13 +331,10 @@ fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEff
                 StackPress::Placed => {},
             }
             match button {
-                MouseButton::Left => {},
-                MouseButton::Middle => {
-                    action_handlers::lsp::goto_definition(stoat);
-                },
                 MouseButton::Right => {
                     crate::lsp::hover::hover(stoat);
                 },
+                _ => jump_or_arm_drag(stoat),
             }
             UpdateEffect::Redraw
         },
@@ -357,6 +350,35 @@ fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEff
         ScreenKind::Rebase => action_handlers::rebase::rebase_select(stoat, index),
         ScreenKind::RebaseConflict => action_handlers::conflict::conflict_select(stoat, index),
     })
+}
+
+/// Act on a left press that put a changes view's cursor on a cell.
+///
+/// A press that completes a double click runs goto definition and arms no
+/// drag, so a pointer that moves while the second press is held selects
+/// nothing in the file the jump leaves. Any other press arms a drag inside the
+/// focused excerpt.
+fn jump_or_arm_drag(stoat: &mut Stoat) {
+    let excerpt = stoat
+        .active_workspace()
+        .focused_diff_changes()
+        .and_then(DiffChangesState::focused_excerpt)
+        .map(|excerpt| (excerpt.editor_id, excerpt.buffer_id));
+    let placed = excerpt.and_then(|(editor_id, _)| {
+        let editor = stoat.active_workspace_mut().editors.get_mut(editor_id)?;
+        let snapshot = editor.display_map.snapshot();
+        let head = editor.selections.newest_anchor().head();
+        Some((editor_id, snapshot.buffer_snapshot().resolve_anchor(&head)))
+    });
+
+    if let Some((editor_id, offset)) = placed
+        && double_click::landed(stoat, editor_id, offset)
+    {
+        stoat.editor_drag = None;
+        action_handlers::lsp::goto_definition(stoat);
+        return;
+    }
+    stoat.editor_drag = excerpt.map(|(editor_id, buffer_id)| (editor_id, buffer_id, false));
 }
 
 /// Extend or end a drag that a left press on a changes view excerpt armed, or

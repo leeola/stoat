@@ -31,8 +31,8 @@ use stoat_text::{cursor_offset, Anchor, Bias, BufferId, Point, Selection, Select
 
 /// What a press on a changes view's stack did.
 ///
-/// A middle or right press acts from the cursor, so it acts only after a press
-/// that placed the cursor.
+/// A double click or a right press acts from the cursor, so it acts only after
+/// a press that placed the cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StackPress {
     /// The press landed on no row.
