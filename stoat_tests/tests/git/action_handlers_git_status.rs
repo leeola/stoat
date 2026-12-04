@@ -1736,6 +1736,21 @@ fn tab_back_shows_the_changes_stack_at_the_selected_header() {
     );
 }
 
+/// The files view's caption shows from the moment its row is selected, before
+/// the row's stack lands, since it reads the model alone.
+#[test]
+fn the_files_caption_shows_before_its_file_lands() {
+    let mut h = two_unstaged_files();
+    h.resize(160, 40);
+    run(&mut h, ":git status");
+    h.hold_blocking();
+    h.type_keys("tab");
+    let building = file_stack(&h).is_none();
+    let text = strip_text(&mut h);
+
+    assert_eq!((building, text.contains("file 1 of 2 rows")), (true, true),);
+}
+
 /// A repository whose `a.rs`, 40 numbered lines, holds unstaged changes at
 /// lines 10 and 30, beside an unstaged one line `b.rs`.
 fn two_unstaged_files() -> TestHarness {

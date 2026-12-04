@@ -1,7 +1,7 @@
 use super::{
-    divergence_text, git_status_layout, git_status_row_at, header_measure, header_title,
-    header_total, render_git_status, row_lines, row_tag, row_tail, stack_caption, status_minimap,
-    GitStatusLayout, Painter, RowTail,
+    divergence_text, file_caption, git_status_layout, git_status_row_at, header_measure,
+    header_title, header_total, render_git_status, row_lines, row_tag, row_tail, stack_caption,
+    status_minimap, GitStatusLayout, Painter, RowTail,
 };
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
@@ -233,20 +233,21 @@ fn the_strip_gives_up_its_parts_in_rank_order() {
 }
 
 /// Under a live scene the lit tab stands on a rounded `ui.chip` bar in the
-/// chip's text color and the other tab reads muted, then `Tab` reads in the
-/// key color before a muted ` switch`. The caption's run ends a pad short of
-/// the row's right edge in `ui.text.dim`.
+/// chip's text color and the other tab reads muted, and in the changes view
+/// `Tab` reads in the key color before a muted ` switch`. Each view's caption
+/// run ends a pad short of the row's right edge in `ui.text.dim`. The files
+/// view's longer caption leaves no room for ` switch` at 160 columns.
 ///
 /// This crate's test build draws every role at a full cell, a char 16
 /// sixteenths wide. The lit `changes` box spans its 112 and an 11 sixteenth
 /// pad at each side, `files` stands 4 past it, and `Tab` 18 past `files`.
 #[test]
 fn the_active_tab_is_the_chip_and_the_other_is_muted() {
-    let strip = |view: StatusView| {
+    let strip = |view: StatusView, runs: usize| {
         let mut panel = GitStatusPanel::opened(view);
         panel.land(model(2));
         let scene = strip_scene(&mut panel);
-        let lead: Vec<_> = scene.runs[..4]
+        let lead: Vec<_> = scene.runs[..runs]
             .iter()
             .map(|(col, text, color, _)| (*col, text.clone(), *color))
             .collect();
@@ -255,21 +256,27 @@ fn the_active_tab_is_the_chip_and_the_other_is_muted() {
     };
     let (text, muted) = ([0xdf, 0xe2, 0xe8], [0x83, 0x8a, 0x98]);
     let wash = [0x24, 0x35, 0x52];
-    let lead = |changes: [u8; 3], files: [u8; 3]| {
+    let tabs = |changes: [u8; 3], files: [u8; 3]| {
         vec![
             (11, "changes".to_string(), changes),
             (149, "files".to_string(), files),
-            (258, "Tab".to_string(), [0x6c, 0xc7, 0xd6]),
-            (306, " switch".to_string(), muted),
         ]
     };
+    let switch = [
+        (258, "Tab".to_string(), [0x6c, 0xc7, 0xd6]),
+        (306, " switch".to_string(), muted),
+    ];
     let dim_end = (8, [0xa3, 0xa9, 0xb5]);
 
     assert_eq!(
-        [strip(StatusView::Changes), strip(StatusView::Files)],
+        [strip(StatusView::Changes, 4), strip(StatusView::Files, 2)],
         [
-            ((0, 134, wash, 4), lead(text, muted), dim_end),
-            ((138, 102, wash, 4), lead(muted, text), dim_end),
+            (
+                (0, 134, wash, 4),
+                [tabs(text, muted), switch.to_vec()].concat(),
+                dim_end,
+            ),
+            ((138, 102, wash, 4), tabs(muted, text), dim_end),
         ],
     );
 }
@@ -713,6 +720,118 @@ fn file_stack(rel: &str) -> StatusStack {
     };
     let langs = LanguageRegistry::standard();
     StatusStack::build(&langs, Path::new("/repo"), vec![entry], FILE_CONTEXT, None)
+}
+
+/// The files view's caption reads the selected row's path, its two sides as
+/// their labels give them, and its place among every section's rows. An
+/// unstaged row compares the index with the tree, an untracked row nothing
+/// with the tree, and a row of a rebase's conflict pause ours with theirs. A
+/// clean model has no caption.
+#[test]
+fn the_files_caption_names_the_path_its_sides_and_its_place() {
+    let caption = |model: GitStatusModel, selected: isize| {
+        let mut panel = GitStatusPanel::default();
+        panel.land(model);
+        panel.step(selected);
+        file_caption(&panel)
+    };
+    let mut unstaged = model(3);
+    unstaged.sections[0].kind = SectionKind::Unstaged;
+    let paused = GitStatusModel {
+        sections: vec![Section {
+            kind: SectionKind::Conflicted,
+            rows: vec![
+                FileRow {
+                    from_pause: true,
+                    ..conflicted("/repo/p.rs", 1)
+                },
+                conflicted("/repo/q.rs", 1),
+            ],
+        }],
+        ..model(0)
+    };
+    let clean = GitStatusModel {
+        sections: Vec::new(),
+        ..model(0)
+    };
+    let pair = |path: &str, rest: &str| Some((path.to_string(), rest.to_string()));
+
+    assert_eq!(
+        [
+            caption(unstaged, 1),
+            caption(with_untracked(model(1)), 1),
+            caption(paused, 0),
+            caption(model(1), 0),
+            caption(clean, 0),
+        ],
+        [
+            pair("1.rs", "index \u{2192} tree \u{b7} file 2 of 3 rows"),
+            pair("n.rs", "empty \u{2192} tree \u{b7} file 2 of 2 rows"),
+            pair("p.rs", "ours \u{2192} theirs \u{b7} file 1 of 2 rows"),
+            pair("0.rs", "HEAD \u{2192} index \u{b7} file 1 of 1 row"),
+            None,
+        ],
+    );
+}
+
+/// A path too long for the strip leaves whole, never cut, and the rest of the
+/// caption stays. A 180 column window's 131 cell strip gives up `Tab switch`
+/// and the dial keys and holds the 60 char path, and a 160 column window's 111
+/// cell strip gives up the path too.
+#[test]
+fn a_path_too_long_for_the_strip_leaves_whole() {
+    let strip_words = |width: u16| {
+        let mut panel = GitStatusPanel::opened(StatusView::Files);
+        panel.land(GitStatusModel {
+            sections: vec![Section {
+                kind: SectionKind::Conflicted,
+                rows: vec![conflicted(LONG_PATH, 1)],
+            }],
+            ..model(0)
+        });
+        let (buf, layout) = dead_paint(&mut panel, Rect::new(0, 0, width, 50));
+        row_words(
+            &buf,
+            layout.strip.expect("the largest box holds the strip row"),
+        )
+    };
+    let path = "stoat_tests/tests/editing/action_handlers_split_selection.rs";
+    let lead = ["changes", "files", "\u{2502}", "changed", "nodes"];
+    let rest = [
+        "HEAD", "\u{2192}", "tree", "\u{b7}", "file", "1", "of", "1", "row",
+    ];
+
+    assert_eq!(
+        [strip_words(180), strip_words(160)],
+        [
+            [&lead[..], &[path, "\u{b7}"], &rest].concat(),
+            [&lead[..], &rest].concat(),
+        ],
+    );
+}
+
+/// The strip's caption follows the view on show. The changes view's counts
+/// the files and says what they compare, and the files view's places the
+/// selected file among the rows.
+#[test]
+fn the_caption_follows_the_view() {
+    let mut panel = GitStatusPanel::default();
+    panel.land(model(2));
+    let tail = |panel: &mut GitStatusPanel| {
+        let (buf, layout) = dead_paint(panel, Rect::new(0, 0, 160, 50));
+        let words = row_words(
+            &buf,
+            layout.strip.expect("the largest box holds the strip row"),
+        );
+        words[words.len() - 3..].to_vec()
+    };
+    let changes = tail(&mut panel);
+    panel.view = StatusView::Files;
+
+    assert_eq!(
+        [changes, tail(&mut panel)],
+        [["staged", "vs", "HEAD"], ["of", "2", "rows"]],
+    );
 }
 
 /// The first `count` rows of the stack pane that `panel` paints over a 160

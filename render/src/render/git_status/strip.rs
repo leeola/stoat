@@ -33,6 +33,10 @@ pub(super) const DROP_SWITCH: u8 = 0;
 /// after `Tab switch`.
 pub(super) const DROP_KEYS: u8 = 1;
 
+/// The rank of the files view's path, which leaves whole after the dial keys,
+/// so the strip never shows a path cut short.
+pub(super) const DROP_PATH: u8 = 2;
+
 /// The rank of the divider and the chip that shows the panel's look, which
 /// leave together.
 pub(super) const DROP_DIAL: u8 = 3;

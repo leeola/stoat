@@ -43,8 +43,8 @@ use std::{path::Path, sync::Arc};
 use stoat_state::{
     file_tag,
     git_status::{
-        BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
-        RowKind, Section, SectionKind,
+        self, BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note,
+        OpBanner, RowKind, Section, SectionKind, StatusView,
     },
     minimap::git_status::GIT_STATUS_STRIP_ID,
     picker::DEFAULT_LIST_SHARE,
@@ -346,13 +346,9 @@ pub(crate) fn render_git_status(
         small: theme.type_scale(TypeRole::Small),
     };
     if let Some(row) = layout.strip {
-        let caption = vec![(stack_caption(model), theme.get(scope::UI_TEXT_DIM))];
         let mut parts = strip::tab_parts(panel.view, theme);
         parts.extend(strip::dial_parts(panel.dials, theme));
-        parts.push(Part {
-            right: true,
-            ..Part::plain(caption, strip::DROP_CAPTION)
-        });
+        parts.extend(caption_parts(panel, model, theme));
         strip::paint(&mut painter, row, &parts);
     }
     let row = |y: u16| Rect::new(list.x, y, list.width, 1);
@@ -1322,6 +1318,59 @@ fn files_label(files: usize) -> String {
         1 => "1 file".to_owned(),
         files => format!("{files} files"),
     }
+}
+
+/// The strip's caption parts at its right end, for the view on show.
+///
+/// The changes view's caption is one part. The files view's path is a part
+/// of its own, so a path the strip has no room for leaves whole and the rest
+/// of the caption stays.
+fn caption_parts(panel: &GitStatusPanel, model: &GitStatusModel, theme: &Theme) -> Vec<Part> {
+    let dim = theme.get(scope::UI_TEXT_DIM);
+    let part = |text: String, drop| Part {
+        right: true,
+        ..Part::plain(vec![(text, dim)], drop)
+    };
+    match panel.view {
+        StatusView::Changes => vec![part(stack_caption(model), strip::DROP_CAPTION)],
+        StatusView::Files => file_caption(panel)
+            .map(|(path, rest)| {
+                vec![
+                    part(format!("{path} \u{b7} "), strip::DROP_PATH),
+                    part(rest, strip::DROP_CAPTION),
+                ]
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// The files view's caption of the selected row: its path, and then the two
+/// sides it compares and its place among the rows, such as `index → tree ·
+/// file 2 of 3 rows`.
+///
+/// It reads the model alone, so it shows from the moment a row is selected,
+/// before the row's stack lands. `None` with no row selected.
+fn file_caption(panel: &GitStatusPanel) -> Option<(String, String)> {
+    let (kind, row) = panel.selected_row()?;
+    let model = panel.model.as_ref()?;
+    let path = row.path.strip_prefix(&model.root).unwrap_or(&row.path);
+    let (base, new) = git_status::row_sides(kind, row);
+    let total: usize = model
+        .sections
+        .iter()
+        .map(|section| section.rows.len())
+        .sum();
+    let noun = match total {
+        1 => "row",
+        _ => "rows",
+    };
+    let rest = format!(
+        "{} \u{2192} {} \u{b7} file {} of {total} {noun}",
+        base.label(),
+        new.label(),
+        panel.selected + 1,
+    );
+    Some((path.to_string_lossy().into_owned(), rest))
 }
 
 /// The caption of the strip row over the stack, such as `3 files · staged
