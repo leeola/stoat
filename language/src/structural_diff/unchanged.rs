@@ -20,11 +20,13 @@
 //!
 //! 3. **Emit sections.** The unmatched run between two consecutive anchors is a changed section. A
 //!    lone same-kind list on each side recurses into its children instead, so a small edit inside a
-//!    container drills down to its changed statement. A longer run first peels each pair at its
-//!    ends that shares at least four subtrees unique on their own side. A middle too large to
-//!    search whole then pairs its members by the equal subtrees they share. Each peeled or shared
-//!    pair recurses the same way, and every other non-empty run is a section. A run with members on
-//!    one side only moves onto the later copy when that copy repeats the members before it, as
+//!    container drills down to its changed statement. A list that holds its counterpart whole stays
+//!    one section, because the search aligns a wrap or an unwrap and recursing would pair the
+//!    wrapper's delimiters with the wrapped list's. A longer run first peels each pair at its ends
+//!    that shares at least four subtrees unique on their own side. A middle too large to search
+//!    whole then pairs its members by the equal subtrees they share. Each peeled or shared pair
+//!    recurses the same way, and every other non-empty run is a section. A run with members on one
+//!    side only moves onto the later copy when that copy repeats the members before it, as
 //!    [`repeat_shift`] describes. The move re-pairs the closing anchor or the suffix pairs that
 //!    follow the run, so those stay unmarked.
 //!
@@ -56,11 +58,13 @@ use std::{
 /// The product of a middle's node counts, lhs times rhs, at or under which a
 /// matched atom anchors no split.
 ///
-/// One shared atom splits a small edit apart. The `||` of a left-nested chain
-/// splits `[a, ||, b]` against `[a || b, ||, c]` into sections that pair `a`
-/// with `a || b` and `b` with `c`, so the two `b` land in different sections
-/// and the search marks each one novel. Inside its section, the atom pairs
-/// wherever the search finds the cheapest alignment.
+/// One shared atom splits a small edit apart. The `||` of an edited
+/// left-nested chain splits `[a, ||, b]` against `[x || b, ||, c]` into
+/// sections that pair `a` with `x || b` and `b` with `c`, so the two `b` land
+/// in different sections and the search marks each one novel. Inside its
+/// section, the atom pairs wherever the search finds the cheapest alignment. A
+/// chain that only grew holds the old chain whole, so it stays one section and
+/// never reaches the anchors.
 ///
 /// The bound is a product because the search costs about two vertices per node
 /// of the product, as [`PAIRING_THRESHOLD`] records. So a middle at the budget
@@ -201,8 +205,8 @@ type SubtreeCounts = Vec<(u32, u32)>;
 /// first.
 ///
 /// Each table forms on its first read, once per [`mark_unchanged`]. A diff
-/// whose middles hold no atom anchor and whose runs all pair one to one never
-/// pays for the passes over both arenas.
+/// whose runs all pair one to one never pays for the hashing pass over both
+/// arenas.
 #[derive(Default)]
 struct ArenaFacts {
     /// The occurrences of each content id, which tell
@@ -214,9 +218,9 @@ struct ArenaFacts {
     /// The node and atom leaf counts of each subtree.
     ///
     /// They size a middle for [`ATOM_ANCHOR_BUDGET`] and a run for
-    /// [`PAIRING_THRESHOLD`], and weigh what [`pair_by_shared_content`] finds.
-    /// Most diffs hold an atom anchor somewhere, so most build them, in one
-    /// pass with no hashing.
+    /// [`PAIRING_THRESHOLD`], weigh what [`pair_by_shared_content`] finds, and
+    /// bound the walk of [`wraps`]. Every run of one member per side reads
+    /// them, so nearly every diff builds them, in one pass with no hashing.
     sizes: OnceCell<(SubtreeCounts, SubtreeCounts)>,
 }
 
@@ -286,10 +290,12 @@ pub fn mark_unchanged(
 /// The unmatched run between two consecutive anchors is a changed section. A
 /// run of exactly one same-kind [`Syntax::List`] on each side recurses into
 /// its children instead, so a small edit inside a container drills down to the
-/// changed statement rather than emitting the whole container. A longer run
-/// first peels the mostly unchanged pairs at its ends, and a large middle pairs
-/// its members by shared content, as [`emit_run`] describes. Every other
-/// non-empty run goes to `out.sections` for the per-section Dijkstra search.
+/// changed statement rather than emitting the whole container. Such a pair in
+/// which one list holds the other whole stays one section, as [`emit_pair`]
+/// describes. A longer run first peels the mostly unchanged pairs at its ends,
+/// and a large middle pairs its members by shared content, as [`emit_run`]
+/// describes. Every other non-empty run goes to `out.sections` for the
+/// per-section Dijkstra search.
 fn pair_children(
     lhs_arena: &SyntaxArena,
     rhs_arena: &SyntaxArena,
@@ -752,8 +758,15 @@ fn emit_run(
     }
 }
 
-/// Recurse into `lhs_id` and `rhs_id` when they are two lists of one kind, or
-/// emit the pair as a one-member section.
+/// Emit `lhs_id` and `rhs_id` as a one-member section when one of them wraps
+/// the other or they are not two lists of one kind, and otherwise recurse into
+/// their children.
+///
+/// A wrap pair stays whole because the search aligns it. It enters the
+/// wrapper as a novel delimiter and matches the wrapped list whole. Recursing
+/// would pair the wrapper's delimiters with the wrapped list's, and the move
+/// pass would then tag the wrapped list moved against its copy inside the
+/// wrapper.
 fn emit_pair(
     lhs_arena: &SyntaxArena,
     rhs_arena: &SyntaxArena,
@@ -762,9 +775,70 @@ fn emit_pair(
     facts: &ArenaFacts,
     out: &mut PreprocessResult,
 ) {
-    if !recurse_singleton_lists(lhs_arena, rhs_arena, lhs_id, rhs_id, facts, out) {
+    if wraps(lhs_arena, rhs_arena, lhs_id, rhs_id, facts)
+        || !recurse_singleton_lists(lhs_arena, rhs_arena, lhs_id, rhs_id, facts, out)
+    {
         out.sections.push((vec![lhs_id], vec![rhs_id]));
     }
+}
+
+/// Whether one of `lhs` and `rhs` holds a subtree equal to the other, which
+/// makes the pair a wrap or an unwrap that the search aligns whole.
+fn wraps(
+    lhs_arena: &SyntaxArena,
+    rhs_arena: &SyntaxArena,
+    lhs: SyntaxId,
+    rhs: SyntaxId,
+    facts: &ArenaFacts,
+) -> bool {
+    let (lhs_sizes, rhs_sizes) = facts.sizes(lhs_arena, rhs_arena);
+    holds(
+        lhs_arena,
+        lhs_sizes,
+        lhs,
+        rhs_arena.get(rhs),
+        rhs_sizes[rhs.0].0,
+    ) || holds(
+        rhs_arena,
+        rhs_sizes,
+        rhs,
+        lhs_arena.get(lhs),
+        lhs_sizes[lhs.0].0,
+    )
+}
+
+/// Whether a descendant of `outer` equals `inner`, a subtree of `inner_nodes`
+/// nodes.
+///
+/// An atom `inner` answers `false` without a walk. A pair with an atom never
+/// recurses, so [`emit_pair`] emits it whole either way.
+fn holds(
+    arena: &SyntaxArena,
+    sizes: &[(u32, u32)],
+    outer: SyntaxId,
+    inner: &Syntax,
+    inner_nodes: u32,
+) -> bool {
+    if !matches!(inner, Syntax::List(_)) {
+        return false;
+    }
+
+    let mut stack = list_children(arena, outer);
+    while let Some(id) = stack.pop() {
+        // A smaller subtree cannot equal `inner`, and neither can anything
+        // under it, so the walk stays on the few nodes large enough.
+        if sizes[id.0].0 < inner_nodes {
+            continue;
+        }
+        let node = arena.get(id);
+        if node.content_id() == inner.content_id() {
+            return true;
+        }
+        if let Syntax::List(list) = node {
+            stack.extend(list.children.iter().copied());
+        }
+    }
+    false
 }
 
 /// Whether `lhs` and `rhs` are lists that share at least
@@ -1326,21 +1400,39 @@ mod tests {
         );
     }
 
-    /// A grown binary chain shares its `||` with the old one. Under the budget
-    /// the `||` anchors nothing, so the old chain's three children stay in one
-    /// section beside the new chain's three.
+    /// An edited binary chain shares its `||` with the old one. Under the
+    /// budget the `||` anchors nothing, so the old chain's three children stay
+    /// in one section beside the new chain's three.
     #[test]
     fn an_atom_anchors_no_split_in_a_small_run() {
+        let lhs = "fn f() { if a.is_some() || b.is_some() { go(); } }";
+        let rhs = "fn f() { if a.is_none() || b.is_some() || c { go(); } }";
+
+        assert_eq!(
+            section_texts(lhs, rhs),
+            [(
+                vec!["a.is_some()", "||", "b.is_some()"],
+                vec!["a.is_none() || b.is_some()", "||", "c"],
+            )],
+            "one section holds both chains",
+        );
+    }
+
+    /// A chain that only grew holds the old chain whole, which makes the pair
+    /// a wrap. The two chains stay one section, where the search matches the
+    /// old chain whole inside the new one.
+    #[test]
+    fn a_list_that_holds_its_counterpart_stays_one_section() {
         let lhs = "fn f() { if a.is_some() || b.is_some() { go(); } }";
         let rhs = "fn f() { if a.is_some() || b.is_some() || c { go(); } }";
 
         assert_eq!(
             section_texts(lhs, rhs),
             [(
-                vec!["a.is_some()", "||", "b.is_some()"],
-                vec!["a.is_some() || b.is_some()", "||", "c"],
+                vec!["a.is_some() || b.is_some()"],
+                vec!["a.is_some() || b.is_some() || c"],
             )],
-            "one section holds both chains",
+            "the grown chain holds the old chain, so the pair stays whole",
         );
     }
 

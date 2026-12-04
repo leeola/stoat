@@ -1533,8 +1533,9 @@ mod tests {
         );
     }
 
-    /// The search pairs the old branch with the inner `if` of the new chain,
-    /// so the move pass finds no `Pending` copy of it to re-tag.
+    /// The old `if` pairs whole with the `else if` of the new chain, so the
+    /// new chain's outer `if`, its condition, its branch, and its `else` are
+    /// the change, and the move pass finds no `Pending` copy to re-tag.
     #[test]
     fn a_new_first_branch_marks_only_its_own_tokens() {
         let lhs = "fn main() {\n  let number = 11;\n  if number % 2 == 0 {\n    \
@@ -1548,6 +1549,7 @@ mod tests {
         assert_eq!(
             change_texts(&result, lhs, rhs),
             [
+                novel("if"),
                 novel("number"),
                 novel("=="),
                 novel("0"),
@@ -1555,9 +1557,8 @@ mod tests {
                 novel("println!(\"Zero\");"),
                 novel("}"),
                 novel("else"),
-                novel("if"),
             ],
-            "the new branch alone, with the old branch paired in place",
+            "the new branch alone, with the old `if` paired whole",
         );
     }
 
@@ -1578,6 +1579,56 @@ mod tests {
                 .iter()
                 .all(|(_, _, kind)| *kind != DiffChangeKind::Moved),
             "the else block stays in place: {changes:?}",
+        );
+    }
+
+    /// A block lifted out of the object that wrapped it marks the wrapper's
+    /// braces, its key, and its comma removed, and nothing moved. Wrapping the
+    /// block marks the same four tokens added.
+    ///
+    /// The search enters the wrapper's braces as novel delimiters and matches
+    /// the block whole.
+    #[test]
+    fn a_block_lifted_out_of_its_wrapper_marks_the_wrapper_alone() {
+        let wrapped = r#"fn f() {
+    let q = from_value(json!({
+        "query": {
+            "type": "group",
+            "first": { "type": "audience", "key": "age" },
+            "rest": [{
+                "operator": "AND",
+                "type": "group",
+                "first": { "type": "viewership", "networks": [{ "id": 9000 }] },
+                "rest": [{ "operator": "OR", "type": "viewership", "networks": [3] }],
+            }],
+        },
+    }));
+}
+"#;
+        let bare = r#"fn f() {
+    let q = from_value(json!({
+        "type": "group",
+        "first": { "type": "audience", "key": "age" },
+        "rest": [{
+            "operator": "AND",
+            "type": "group",
+            "first": { "type": "viewership", "networks": [{ "id": 9000 }] },
+            "rest": [{ "operator": "OR", "type": "viewership", "networks": [3] }],
+        }],
+    }));
+}
+"#;
+        let changes = |lhs, rhs| {
+            let result = diff_with_language(&rust_lang(), lhs, rhs).unwrap();
+            change_texts(&result, lhs, rhs)
+        };
+        let wrapper =
+            |side| ["{", "\"query\":", ",", "}"].map(|text| (side, text, DiffChangeKind::Novel));
+
+        assert_eq!(
+            (changes(wrapped, bare), changes(bare, wrapped)),
+            (wrapper(Side::Lhs).to_vec(), wrapper(Side::Rhs).to_vec()),
+            "the wrapper's four tokens alone, removed and then added",
         );
     }
 
