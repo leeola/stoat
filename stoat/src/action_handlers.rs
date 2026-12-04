@@ -1698,6 +1698,7 @@ fn set_theme(stoat: &mut Stoat, name: &str) -> UpdateEffect {
             }
             if let Some(panel) = stoat.git_status.as_mut() {
                 panel.preview = StatusPreview::default();
+                panel.invalidate_stack();
             }
             commit_preview::reload(stoat);
 

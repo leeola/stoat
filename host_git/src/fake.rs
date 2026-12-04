@@ -470,6 +470,28 @@ impl<'a> FakeRepoBuilder<'a> {
         self
     }
 
+    /// Record `rel_path` as staged with more edits on top in the working tree,
+    /// as git status lists a file under both staged and unstaged. Writes
+    /// `working` to the attached [`FakeFs`] if one was attached.
+    ///
+    /// Git lists such a file once among the changed files, as staged, and
+    /// counts lines for it on both sides. The unstaged side counts none here,
+    /// and the staged side what [`Self::lines`] sets.
+    pub fn staged_and_unstaged_file(
+        &mut self,
+        rel_path: impl AsRef<Path>,
+        working: &str,
+    ) -> &mut Self {
+        let abs = self.workdir.join(rel_path.as_ref());
+        self.staged_file(rel_path, working);
+        self.mutate_repo(|state| {
+            if let Some(change) = state.changed.iter_mut().find(|c| c.file.path == abs) {
+                change.also_unstaged = true;
+            }
+        });
+        self
+    }
+
     /// Convenience: the common "modified file" case. Registers HEAD content
     /// plus an unstaged working-tree version in one call. The two contents
     /// must differ; equal contents indicate the caller meant
@@ -545,6 +567,7 @@ impl<'a> FakeRepoBuilder<'a> {
                 lines: (0, 0),
                 similarity: 100,
                 deleted: false,
+                also_unstaged: false,
             });
         });
         if let Some(fs) = self.fs {
@@ -974,6 +997,11 @@ struct FakeChange {
     /// Whether the registration takes the file out of the working tree, as
     /// [`FakeRepoBuilder::deleted`] records it.
     deleted: bool,
+    /// Whether the working tree also differs from the index under a staged
+    /// registration, as [`FakeRepoBuilder::staged_and_unstaged_file`] records
+    /// it, so [`GitRepo::change_line_stats`] reports the file on the unstaged
+    /// side too.
+    also_unstaged: bool,
 }
 
 impl FakeChange {
@@ -984,6 +1012,7 @@ impl FakeChange {
             lines: (0, 0),
             similarity: 100,
             deleted: false,
+            also_unstaged: false,
         }
     }
 }
@@ -2041,6 +2070,9 @@ impl GitRepo for FakeGitRepo {
                 &mut stats.unstaged
             };
             side.push((relative(&change.file.path), added, deleted));
+            if change.also_unstaged {
+                stats.unstaged.push((relative(&change.file.path), 0, 0));
+            }
         }
         for path in &state.untracked {
             let added = state.untracked_lines.get(path).copied().unwrap_or(0);

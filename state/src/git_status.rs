@@ -32,7 +32,9 @@ use stoat_language::LanguageRegistry;
 mod preview;
 pub mod stack;
 
-pub use preview::{pump_preview, PatchSide, StatusPreview};
+pub use preview::{
+    pump_preview, row_sides, spawn_stack, PatchSide, RowPick, StackState, StatusPreview,
+};
 
 /// The branch a branch with no upstream measures against.
 pub(crate) const MAIN: &str = "main";
@@ -251,12 +253,14 @@ pub struct GitStatusPanel {
     /// The first row the body shows, as an index into [`Self::rows`], which
     /// [`Self::scroll_into_view`] moves to keep the selected row in view.
     pub top: usize,
-    /// How many models have landed, which keys a patch to the read whose rows
-    /// it was built from.
+    /// How many models have landed, which keys a patch and the stack to the
+    /// read whose rows they were built from.
     reads: u64,
     /// The selected row's patch, built off the run loop for the read and the
     /// row it belongs to.
     pub preview: StatusPreview,
+    /// The stack of every listed row, built off the run loop once per read.
+    pub stack: StackState,
 }
 
 /// One line of the panel's body, which lists each section's head over its

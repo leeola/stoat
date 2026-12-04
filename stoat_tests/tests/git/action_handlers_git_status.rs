@@ -2,13 +2,17 @@ use ratatui::layout::Rect;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use stoat::{
     action_handlers::dispatch,
     apc_emit,
     badge::BadgeSource,
     commit_list::Preview,
-    git_status::{Note, SectionKind},
+    git_status::{
+        stack::{StackNote, StatusStack},
+        GitStatusModel, Note, SectionKind,
+    },
     host::{FakeRepoBuilder, FsHost},
     keymap_state::{active_modal, ActiveModal},
     picker::PREVIEW_SCALE,
@@ -746,6 +750,231 @@ fn a_pause_row_previews_the_sides_the_pause_holds() {
     press(&mut h, "j");
 
     assert_eq!((paused, shown(&h)), (held, Shown::NoChanges));
+}
+
+/// The open panel's stack, once a build for its read lands.
+fn stack(h: &TestHarness) -> Option<Arc<StatusStack>> {
+    h.stoat.git_status.as_ref()?.stack().cloned()
+}
+
+/// The section, the base text, and the new text of every file of the open
+/// panel's stack, in stack order, or none while it builds.
+fn stack_files(h: &TestHarness) -> Vec<(SectionKind, String, String)> {
+    stack(h).map_or_else(Vec::new, |stack| {
+        stack
+            .files
+            .iter()
+            .zip(&stack.document.files)
+            .map(|(file, diffed)| {
+                let (base, new) = (&diffed.base_text, &diffed.buffer_text);
+                (file.section, base.to_string(), new.to_string())
+            })
+            .collect()
+    })
+}
+
+/// `(section, base, new)` with owned texts, as [`stack_files`] reads them.
+fn stacked(section: SectionKind, base: &str, new: &str) -> (SectionKind, String, String) {
+    (section, base.to_string(), new.to_string())
+}
+
+/// The stack holds one file per listed row, in list order, each with the two
+/// sides its section compares. A file with staged and unstaged edits stacks
+/// twice, HEAD against the index and then the index against the tree.
+#[test]
+fn the_stack_holds_every_row_in_list_order() {
+    let mut h = repo_harness(|repo| {
+        repo.head_file("s.rs", "old\n")
+            .index_file("s.rs", "new\n")
+            .staged_file("s.rs", "new\n")
+            .head_file("u.rs", "old\n")
+            .index_file("u.rs", "staged\n")
+            .staged_and_unstaged_file("u.rs", "edit\n")
+            .untracked("n.rs");
+    });
+    h.fake_fs().insert_file("/repo/n.rs", "fresh\n");
+    run(&mut h, ":git status");
+
+    assert_eq!(
+        stack_files(&h),
+        [
+            stacked(SectionKind::Staged, "old\n", "new\n"),
+            stacked(SectionKind::Staged, "old\n", "staged\n"),
+            stacked(SectionKind::Unstaged, "staged\n", "edit\n"),
+            stacked(SectionKind::Untracked, "", "fresh\n"),
+        ],
+    );
+}
+
+/// A selection move starts no build of the stack, which holds every row, so
+/// the stack on show stays while a build held back would hide a new one.
+#[test]
+fn a_selection_move_builds_no_stack() {
+    let mut h = repo_harness(|repo| {
+        for name in ["a", "b", "c"] {
+            repo.head_file(format!("{name}.rs"), "old\n")
+                .unstaged_file(format!("{name}.rs"), &format!("{name}\n"));
+        }
+    });
+    run(&mut h, ":git status");
+    let before = stack(&h).expect("the stack built");
+    h.hold_blocking();
+    h.type_keys("j");
+    h.type_keys("j");
+    let after = stack(&h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(after.map(|after| Arc::ptr_eq(&before, &after)), Some(true));
+}
+
+/// The read that lands after a stage builds the stack again, with the row in
+/// the section it moved into and that section's sides.
+#[test]
+fn a_reload_builds_the_stack_again() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let unstaged = stack_files(&h);
+    press(&mut h, "s");
+
+    assert_eq!(
+        (unstaged, stack_files(&h)),
+        (
+            vec![stacked(SectionKind::Unstaged, "staged\n", "edit\n")],
+            vec![stacked(SectionKind::Staged, "old\n", "staged\n")],
+        ),
+    );
+}
+
+/// A renamed row stacks its base at its rename source, since its own path
+/// holds no blob in HEAD.
+#[test]
+fn a_renamed_row_stacks_its_base_at_its_rename_source() {
+    let mut h = repo_harness(|repo| {
+        repo.renamed("old.rs", "new.rs", "a\n")
+            .index_file("new.rs", "b\n");
+    });
+    run(&mut h, ":git status");
+
+    assert_eq!(
+        stack_files(&h),
+        [stacked(SectionKind::Staged, "a\n", "b\n")]
+    );
+}
+
+/// The rows of a rebase's conflict pause stack our side of each file against
+/// theirs, as the pause holds them.
+#[test]
+fn a_pause_row_stacks_the_sides_the_pause_holds() {
+    let h = paused_harness();
+    let held: Vec<(SectionKind, String, String)> = {
+        let active = h
+            .stoat
+            .active_workspace()
+            .rebase_active
+            .as_ref()
+            .expect("a rebase runs");
+        let Some(RebasePause::Conflict { files, .. }) = &active.pause else {
+            panic!("the rebase stopped on a conflict");
+        };
+        files
+            .iter()
+            .map(|file| {
+                let ours = file.ours.clone().unwrap_or_default();
+                let theirs = file.theirs.clone().unwrap_or_default();
+                (SectionKind::Conflicted, ours, theirs)
+            })
+            .collect()
+    };
+
+    assert_eq!(stack_files(&h), held);
+}
+
+/// A theme switch drops the built stack, whose syntax colors it baked, and
+/// builds it again.
+#[test]
+fn a_theme_switch_builds_the_stack_again() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let built = stack_files(&h);
+    h.hold_blocking();
+    dispatch(
+        &mut h.stoat,
+        &stoat_action::SetTheme {
+            name: "default_dark".to_string(),
+        },
+    );
+    h.settle();
+    let switched = stack_files(&h);
+    h.run_held_blocking();
+    h.settle();
+
+    let unstaged = vec![stacked(SectionKind::Unstaged, "staged\n", "edit\n")];
+    assert_eq!(
+        (built, switched, stack_files(&h)),
+        (unstaged.clone(), Vec::new(), unstaged),
+    );
+}
+
+/// An untracked file that is not UTF-8 stacks a binary note in place of its
+/// lines.
+#[test]
+fn a_binary_untracked_file_stacks_a_note() {
+    let mut h = repo_harness(|repo| {
+        repo.untracked("b.bin");
+    });
+    h.fake_fs().insert_file("/repo/b.bin", [0xff, 0xfe]);
+    run(&mut h, ":git status");
+    let notes: Vec<Option<StackNote>> = stack(&h)
+        .map(|stack| stack.files.iter().map(|file| file.note).collect())
+        .unwrap_or_default();
+
+    assert_eq!(notes, [Some(StackNote::Binary)]);
+}
+
+/// A read that lands hides the stack built for the read before it until its
+/// own stack builds, so a stack never shows for a read it was not built for.
+#[test]
+fn a_new_read_hides_the_stack_until_its_own_builds() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    let built = stack_files(&h);
+    h.hold_blocking();
+    land_again(&mut h, |model| model);
+    h.settle();
+    let landed = stack_files(&h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!((landed, stack_files(&h)), (Vec::new(), built));
+}
+
+/// A read with no row drops a stack build still in flight, so the build of
+/// the read before it never shows as the stack of the empty read.
+#[test]
+fn an_empty_read_drops_a_stack_build_in_flight() {
+    let mut h = half_staged_harness();
+    run(&mut h, ":git status");
+    h.hold_blocking();
+    land_again(&mut h, |model| model);
+    h.settle();
+    land_again(&mut h, |model| GitStatusModel {
+        sections: Vec::new(),
+        ..model
+    });
+    h.settle();
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(stack_files(&h), Vec::new());
+}
+
+/// Land the open panel's last read again as `edit` leaves it, as a reload
+/// lands a read.
+fn land_again(h: &mut TestHarness, edit: impl FnOnce(GitStatusModel) -> GitStatusModel) {
+    let panel = h.stoat.git_status.as_mut().expect("the panel is open");
+    let model = panel.model.clone().expect("a read landed");
+    panel.land(edit(model));
 }
 
 /// The selected row's patch pools over the layout's patch rect once its
