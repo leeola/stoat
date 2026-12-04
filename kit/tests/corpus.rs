@@ -5,7 +5,10 @@
 //! fails here names a parser fault, and the parser takes the fix. Each block
 //! stays byte for byte as the spec writes it.
 
-use stoat_kit::syntax::{format, parser};
+use stoat_kit::{
+    check,
+    syntax::{format, parser},
+};
 
 /// Each Kit block of the spec by name, the lines between its fences.
 const CORPUS: &[(&str, &str)] = &[
@@ -106,4 +109,23 @@ fn formatting_keeps_the_meaning_and_is_stable() {
         .collect();
 
     assert_eq!(failing, Vec::<&str>::new());
+}
+
+/// Each block checks clean but m19a, whose `set` after a `group` its text
+/// alone refuses. The spec's other refusals need the data.
+#[test]
+fn the_corpus_checks_clean_but_for_its_one_static_refusal() {
+    let refused: Vec<(&str, Vec<&str>)> = CORPUS
+        .iter()
+        .map(|(name, text)| {
+            let codes = check::check(text)
+                .iter()
+                .map(|diagnostic| diagnostic.code.as_str())
+                .collect();
+            (*name, codes)
+        })
+        .filter(|(_, codes): &(&str, Vec<&str>)| !codes.is_empty())
+        .collect();
+
+    assert_eq!(refused, vec![("m19a", vec!["E-provenance"])]);
 }

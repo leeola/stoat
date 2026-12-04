@@ -6,7 +6,7 @@ use crate::{
     span::Span,
     value::Value,
 };
-use std::sync::Arc;
+use std::{iter, sync::Arc};
 
 /// One record as a step sees it, with the node it came from.
 ///
@@ -41,6 +41,12 @@ pub trait Relation: Send + Sync {
 /// A parsed file as a relation, whose rows are its default records.
 pub struct DocRelation(pub Arc<Doc>);
 
+/// A relation that holds no row, standing for a source whose data the reader
+/// of a query does not have.
+pub struct EmptyRelation {
+    name: String,
+}
+
 /// Resolves the sources a query names.
 pub trait Catalog {
     /// The relation a query with no `from` reads, such as the file a grid
@@ -54,6 +60,14 @@ pub trait Catalog {
         options: &[SourceOption],
     ) -> Result<Arc<dyn Relation>, SourceError>;
 }
+
+/// A catalog in which every source exists and holds no record.
+///
+/// A language server sees a query's text and not the sources it reads, which
+/// belong to the editor session that runs the query. Under this catalog no
+/// source is unknown, ambiguous, or unreadable, whatever its options, so a
+/// plan's refusals come from the text alone.
+pub struct EmptyCatalog;
 
 /// What a `from` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,9 +135,51 @@ impl Relation for DocRelation {
     }
 }
 
+impl EmptyRelation {
+    /// An empty relation known by `name`.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+impl Relation for EmptyRelation {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn count(&self) -> Option<u64> {
+        Some(0)
+    }
+
+    fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send> {
+        Box::new(iter::empty())
+    }
+}
+
+/// Answers the relation `this` for a query with no `from`, and for a named
+/// source one known by its name as the query writes it, a dotted name's parts
+/// joined with `.` and a file's path.
+impl Catalog for EmptyCatalog {
+    fn implied(&self) -> Option<Arc<dyn Relation>> {
+        Some(Arc::new(EmptyRelation::new("this")))
+    }
+
+    fn resolve(
+        &self,
+        source: SourceName<'_>,
+        _options: &[SourceOption],
+    ) -> Result<Arc<dyn Relation>, SourceError> {
+        let name = match source {
+            SourceName::Name(parts) => parts.join("."),
+            SourceName::File(path) => path.to_string(),
+        };
+        Ok(Arc::new(EmptyRelation::new(name)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DocRelation, Relation};
+    use super::{Catalog, DocRelation, EmptyCatalog, Relation, SourceName};
     use crate::{
         doc::csv::{self, CsvOptions},
         value::Value,
@@ -155,6 +211,36 @@ mod tests {
                     (Some(Value::Int(4)), Some("$[1]".to_string())),
                 ],
             ),
+        );
+    }
+
+    /// The empty catalog answers a relation for a query with no `from`, for a
+    /// dotted name, and for a file, each known by the name the query writes and
+    /// holding no row.
+    #[test]
+    fn the_empty_catalog_answers_every_source_with_no_rows() {
+        let catalog = EmptyCatalog;
+        let parts = ["crm".to_string(), "orders".to_string()];
+        let relations = [
+            catalog.implied().expect("a relation for no `from`"),
+            catalog
+                .resolve(SourceName::Name(&parts), &[])
+                .expect("a relation for a name"),
+            catalog
+                .resolve(SourceName::File("reps.csv"), &[])
+                .expect("a relation for a file"),
+        ];
+
+        assert_eq!(
+            relations.map(|relation| {
+                let name = relation.name().to_string();
+                (name, relation.count(), relation.scan().count())
+            }),
+            [
+                ("this".to_string(), Some(0), 0),
+                ("crm.orders".to_string(), Some(0), 0),
+                ("reps.csv".to_string(), Some(0), 0),
+            ],
         );
     }
 }
