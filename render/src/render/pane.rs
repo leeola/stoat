@@ -3,7 +3,7 @@ use crate::render::{
     chrome::{self, LabeledRing},
     commit_message,
     commit_tray::{self, TrayLook},
-    commits,
+    commits, data_strip,
     diff_changes::{self, MergeNote},
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
     job_tray,
@@ -222,8 +222,23 @@ pub(crate) fn render_pane(
                 editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
                     u16::try_from(layout.commits.len()).unwrap_or(u16::MAX)
                 });
+                // A data file shown as Text keeps the head rows for its header
+                // strip, while the pane holds a row of text under them.
+                let strip =
+                    data_strip::model(editor, buffers, frame.data_view_open).and_then(|model| {
+                        let metrics = data_strip::metrics(theme, scene);
+                        let head = head_reserve(data_strip::HEAD_PX, metrics);
+                        (head.1 < content_area.height).then_some((model, metrics))
+                    });
+                (editor.head_px, editor.head_rows) = strip.map_or((0, 0), |(_, metrics)| {
+                    head_reserve(data_strip::HEAD_PX, metrics)
+                });
                 let text_area = Rect {
-                    height: content_area.height.saturating_sub(editor.foot_rows),
+                    y: content_area.y + editor.head_rows,
+                    height: content_area
+                        .height
+                        .saturating_sub(editor.head_rows)
+                        .saturating_sub(editor.foot_rows),
                     ..content_area
                 };
                 render_editor_with_overlay(
@@ -268,8 +283,25 @@ pub(crate) fn render_pane(
                         scene,
                     );
                 }
+                if let Some((model, metrics)) = &strip {
+                    data_strip::render(
+                        model,
+                        Rect {
+                            height: editor.head_rows,
+                            ..content_area
+                        },
+                        *metrics,
+                        frame.pane_dim(is_focused),
+                        theme,
+                        buf,
+                        scene,
+                    );
+                }
+                // The boards draw no ring under the strip, whose gzip words
+                // carry a gzip file's read-only mark.
                 if !editor.diff_view
                     && editor.conflict_view.is_none()
+                    && strip.is_none()
                     && let Some(kind) = buffers.read_only(editor.buffer_id)
                     && let Some(text_area) = editor.text_rect
                 {
@@ -494,6 +526,27 @@ pub(crate) fn render_pane(
                 );
             }
         }
+    }
+}
+
+/// The logical px and the cell rows that chrome `px` tall keeps at the head of
+/// a pane's content area, as [`EditorState::head_px`] and
+/// [`EditorState::head_rows`] hold them.
+///
+/// Under `metrics` the chrome stands at its px, and the text starts on the
+/// first cell edge at or below them. Without them the chrome takes one cell
+/// row and no px. Chrome of no px takes nothing.
+pub(crate) fn head_reserve(px: u16, metrics: Option<RowMetrics>) -> (u16, u16) {
+    match (px, metrics) {
+        (0, _) => (0, 0),
+        (_, None) => (0, 1),
+        (px, Some(metrics)) => {
+            let rows = metrics
+                .px(px)
+                .div_ceil(u32::from(metrics.cell[1].max(1)))
+                .max(1);
+            (px, u16::try_from(rows).unwrap_or(u16::MAX))
+        },
     }
 }
 
@@ -4256,11 +4309,12 @@ fn render_image_pane(
 #[cfg(test)]
 mod tests {
     use super::{
-        byte_size, conflict_chip_text, diff_base_lead, focused_staged_label, merge_facts,
-        metrics_half, muted_tint, paint_status_fallback, read_only_note, repo_segments,
-        resolve_rich_segments, split_halves, split_thirds, status_filename, status_message_style,
-        tab_mark, DiffMetrics,
+        byte_size, conflict_chip_text, diff_base_lead, focused_staged_label, head_reserve,
+        merge_facts, metrics_half, muted_tint, paint_status_fallback, read_only_note,
+        repo_segments, resolve_rich_segments, split_halves, split_thirds, status_filename,
+        status_message_style, tab_mark, DiffMetrics,
     };
+    use crate::render::pixel_rows::RowMetrics;
     use ratatui::{buffer::Buffer, layout::Rect};
     use std::{
         collections::HashMap,
@@ -4280,6 +4334,27 @@ mod tests {
             TabConflictMark,
         },
     };
+
+    /// A head reserves nothing at 0 px and one row in cells, and under pixel
+    /// rows it takes the cell rows its px round up to.
+    ///
+    /// 27 px need two 18 px rows, 36 px fill two exactly, and 27 px at scale 2
+    /// need two 36 px rows.
+    #[test]
+    fn the_head_reserve_rounds_px_up_to_rows() {
+        let at = |cell, scale| Some(RowMetrics { cell, scale });
+
+        assert_eq!(
+            [
+                head_reserve(0, at([9, 18], 1.0)),
+                head_reserve(27, None),
+                head_reserve(27, at([9, 18], 1.0)),
+                head_reserve(36, at([9, 18], 1.0)),
+                head_reserve(27, at([18, 36], 2.0)),
+            ],
+            [(0, 0), (0, 1), (27, 2), (36, 2), (27, 2)],
+        );
+    }
 
     /// The rendered name is reused only while everything it was rendered from
     /// holds still.

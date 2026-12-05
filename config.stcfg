@@ -101,6 +101,11 @@ theme default_dark {
     ui.tag.markdown.fg = info;
     ui.tag.config.fg   = special;
 
+    ui.data.strip.chip = { fg: text, bg: subtle };
+    ui.data.strip.rule.fg = subtle;
+    ui.data.strip.gap.fg = muted;
+    ui.data.strip.key.fg = info;
+
     ui.walkthrough.focus.fg = danger;
     ui.walkthrough.card = { fg: warning, bg: subtle };
     ui.walkthrough.marker1.fg = primary;
@@ -437,6 +442,11 @@ theme ermine_night inherits default_dark {
 
     ui.readonly.label.fg = readonly;
     ui.readonly.frame.fg = readonly_line;
+
+    ui.data.strip.chip = { fg: gray, bg: divider };
+    ui.data.strip.rule.fg = divider;
+    ui.data.strip.gap.fg = strong;
+    ui.data.strip.key.fg = info;
 
     ui.blame.column.bg = blame_surface;
     ui.blame.age.1.fg  = blame_age_1;

@@ -135,6 +135,11 @@ pub struct PaneCacheKey {
     /// for a pane with none. The tray reads the repository, so its draft moves
     /// no version of the buffer, and the key holds the tray itself.
     pub commit_tray: u64,
+    /// A hash of the header strip the pane draws at its head, with the cell
+    /// and the scale its px lay out by, and 0 for a pane with none. A flip
+    /// between Data View and Text moves the strip and no version of the
+    /// buffer, so the key holds the strip itself.
+    pub head: u64,
     /// The landed blames, as [`BlameState::epoch`] counts them, for a pane
     /// that shows the Blame Column, and `None` for any other pane.
     ///
@@ -436,6 +441,7 @@ mod tests {
             read_only: None,
             commit_message: false,
             commit_tray: 0,
+            head: 0,
             blame: None,
             stack: 0,
             terminal: 0,
@@ -451,7 +457,7 @@ mod tests {
     #[test]
     fn each_field_tells_two_keys_apart() {
         let base = key(PaintVersion::default());
-        let moved: [(&str, PaneCacheKey); 28] = [
+        let moved: [(&str, PaneCacheKey); 29] = [
             (
                 "buffer",
                 PaneCacheKey {
@@ -627,6 +633,7 @@ mod tests {
                     ..base
                 },
             ),
+            ("head", PaneCacheKey { head: 1, ..base }),
             (
                 "blame",
                 PaneCacheKey {

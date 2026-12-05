@@ -849,6 +849,19 @@ pub mod scope {
     /// A theme that leaves it unset draws no ring and no label, so the status
     /// row is the pane's only read-only mark.
     pub const UI_READONLY_FRAME: &str = "ui.readonly.frame";
+    /// The `text` chip that opens the header strip of a data file shown as
+    /// Text, as its foreground and its box.
+    ///
+    /// The strip's other words take [`UI_TEXT_MUTED`].
+    pub const UI_DATA_STRIP_CHIP: &str = "ui.data.strip.chip";
+    /// The rule along the foot of the header strip, as its foreground.
+    pub const UI_DATA_STRIP_RULE: &str = "ui.data.strip.rule";
+    /// The vertical rule that parts the header strip's gzip words from its
+    /// chord, as its foreground.
+    pub const UI_DATA_STRIP_GAP: &str = "ui.data.strip.gap";
+    /// The chord that flips the header strip's file back to Data View, as
+    /// its foreground.
+    pub const UI_DATA_STRIP_KEY: &str = "ui.data.strip.key";
     /// The surface of the Blame Column at the left of a blamed pane, as its
     /// background.
     ///
@@ -2209,6 +2222,32 @@ mod tests {
             ),
             (Some(rgb(0xc9b383)), Some(rgb(0x8a7650)), None),
             "the label, the ring, and no ring under default_dark",
+        );
+    }
+
+    /// Both shipped themes color the header strip of a data file shown as
+    /// Text, as the chip's text and box, the rule, the gap, the chord, and the
+    /// muted words, which take the board's gray under ermine.
+    #[test]
+    fn the_shipped_themes_color_the_data_strip() {
+        let strip = |theme: &Theme| {
+            [
+                theme.get(scope::UI_DATA_STRIP_CHIP).fg,
+                theme.get(scope::UI_DATA_STRIP_CHIP).bg,
+                theme.get(scope::UI_DATA_STRIP_RULE).fg,
+                theme.get(scope::UI_DATA_STRIP_GAP).fg,
+                theme.get(scope::UI_DATA_STRIP_KEY).fg,
+                theme.get(scope::UI_TEXT_MUTED).fg,
+            ]
+        };
+
+        assert_eq!(
+            shipped_themes().each_ref().map(strip),
+            [
+                [0xa3a9b5, 0x22252b, 0x22252b, 0x3e434e, 0x6cc7d6, 0x838a98],
+                [0xfafafa, 0x333842, 0x333842, 0x636d83, 0x56b6c2, 0x636d83],
+            ]
+            .map(|colors| colors.map(|hex| Some(rgb(hex)))),
         );
     }
 

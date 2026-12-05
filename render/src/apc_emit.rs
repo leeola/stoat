@@ -450,6 +450,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
             .as_ref()
             .map(|rec| rec.register.name()),
         held_buffers: &held_buffers,
+        data_view_open: &stoat.settings.data_view_open,
         commit_tray: None,
         reload_flashes: &[],
         lsp_status_open: false,
@@ -1789,6 +1790,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             pending_count: None,
             recording_register: None,
             held_buffers: &[],
+            data_view_open: &stoat.settings.data_view_open,
             commit_tray: None,
             reload_flashes: &[],
             lsp_status_open: false,
@@ -3496,9 +3498,10 @@ fn drop_pane_pool(
 /// frames; the region is the pane area minus its bottom status row, the same
 /// content area the editor is painted into. A conflict view's region also
 /// leaves out the MergeGrid's header row, and every region leaves out the rows
-/// a pane keeps at its foot, such as the Commit Context tray, so a glide's
-/// composite never covers them. The caller pools nothing while a full-screen
-/// overlay mode is active.
+/// a pane keeps at its head and its foot, such as the header strip of a data
+/// file's Text and the Commit Context tray, so a glide's composite never
+/// covers them. The caller pools nothing while a full-screen overlay mode is
+/// active.
 pub fn editor_pool_panes(stoat: &Stoat) -> Vec<(u32, EditorId, PoolRegionCommand)> {
     let ws = stoat.active_workspace();
     ws.panes
@@ -3526,11 +3529,12 @@ pub fn editor_pool_panes(stoat: &Stoat) -> Vec<(u32, EditorId, PoolRegionCommand
             let width = content.width.saturating_sub(strip_cols);
             // The conflict view's MergeGrid holds its header rows above the rows
             // that scroll, so the region starts at the body its paint recorded.
+            // Any other editor's region starts under the rows its head keeps.
             let header = editor
                 .conflict_view
                 .as_ref()
                 .and(editor.text_rect)
-                .map_or(0, |text| text.y.saturating_sub(content.y));
+                .map_or(editor.head_rows, |text| text.y.saturating_sub(content.y));
             let height = content
                 .height
                 .saturating_sub(header)

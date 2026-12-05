@@ -360,6 +360,18 @@ pub struct EditorState {
     /// Commit Context tray's commit window, and 0 for a pane with none.
     /// Transient render state, not persisted.
     pub foot_list_rows: u16,
+    /// The logical px of chrome and its pad at the head of the pane's content
+    /// area that the last paint kept from the text, such as the header strip
+    /// of a data file shown as Text, and 0 on the cell path or for a pane with
+    /// none.
+    ///
+    /// The text starts on the first cell edge at or below this, which
+    /// [`Self::head_rows`] counts. Transient render state, not persisted.
+    pub head_px: u16,
+    /// The cell rows that [`Self::head_px`] takes at the head of the pane's
+    /// content area, which on the cell path is the chrome's one row. Transient
+    /// render state, not persisted.
+    pub head_rows: u16,
     /// Where a conflict view's MergeGrid placed its columns in the last
     /// render, which the status row splits its runs under.
     ///
@@ -453,6 +465,8 @@ impl EditorState {
             text_rect: None,
             foot_rows: 0,
             foot_list_rows: 0,
+            head_px: 0,
+            head_rows: 0,
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,

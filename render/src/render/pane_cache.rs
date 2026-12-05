@@ -31,6 +31,10 @@
 //! the buffer's read-only kind on it. A save that finds write access lifts the
 //! kind and moves no version, so the key holds the kind.
 //!
+//! A plain editor of a data file shown as Text draws a header strip over its
+//! text. A flip of the buffer between Data View and Text moves no version, so
+//! the key holds the strip.
+//!
 //! A changes view paints one diff view per excerpt its window shows. Its key
 //! holds the parts an editor key holds for the focused excerpt, and it folds
 //! the placement and the versions of every shown excerpt into one hash. An
@@ -44,8 +48,9 @@
 //! [`PaneCacheEntry::generation`](stoat_state::pane_cache::PaneCacheEntry::generation).
 
 use crate::render::{
-    commit_message,
+    commit_message, data_strip,
     diff_changes::{merge_note, stack_composited},
+    pixel_rows::RowMetrics,
     review::DiffDials,
     FrameCtx,
 };
@@ -87,6 +92,9 @@ use stoat_state::{
 /// every frame tick, and no part of the key moves with it.
 ///
 /// A terminal pane qualifies too, as [`terminal_cache_key`] describes.
+///
+/// `strip_metrics` are what the header strip of a data file shown as Text lays
+/// its px out by, as [`data_strip::metrics`] reads them off the frame's scene.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pane_cache_key(
     pane: &Pane,
@@ -99,6 +107,7 @@ pub(crate) fn pane_cache_key(
     frame: FrameCtx<'_>,
     paint_generation: u64,
     scene_live: bool,
+    strip_metrics: Option<RowMetrics>,
 ) -> Option<PaneCacheKey> {
     let editor_id = match pane.view {
         View::Editor(editor_id) => editor_id,
@@ -192,6 +201,10 @@ pub(crate) fn pane_cache_key(
         read_only: buffers.read_only(buffer),
         commit_message: commit_message::is_message(buffers, buffer),
         commit_tray: tray_hash(frame, buffer, editor.diff_view),
+        head: data_strip::head_key(
+            data_strip::model(editor, buffers, frame.data_view_open),
+            strip_metrics,
+        ),
         blame: pane.blames(editor).then_some(frame.blame.epoch),
         stack: 0,
         terminal: 0,
@@ -283,6 +296,7 @@ fn terminal_cache_key(
         read_only: None,
         commit_message: false,
         commit_tray: 0,
+        head: 0,
         blame: None,
         stack: 0,
         terminal: terminal.finish(),
@@ -443,6 +457,7 @@ fn stack_cache_key(
         read_only: None,
         commit_message: false,
         commit_tray: 0,
+        head: 0,
         blame: None,
         stack: stack.finish(),
         terminal: 0,

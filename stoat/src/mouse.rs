@@ -941,9 +941,10 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
         focus_at(stoat, mouse.column, mouse.row);
     }
 
-    // The rows a pane keeps at its foot hold chrome, such as the Commit Context
-    // tray, and no text, so a press there focuses the pane and moves no cursor.
-    if on_foot_rows(stoat, &mouse) {
+    // The rows a pane keeps at its head and its foot hold chrome, such as the
+    // header strip of a data file's Text and the Commit Context tray, and no
+    // text, so a press there focuses the pane and moves no cursor.
+    if on_head_rows(stoat, &mouse) || on_foot_rows(stoat, &mouse) {
         return closed_effect(match mouse.kind {
             MouseEventKind::Down(_) => UpdateEffect::Redraw,
             _ => UpdateEffect::None,
@@ -1009,6 +1010,22 @@ fn on_foot_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
     editor.foot_rows > 0
         && pane.area.contains(Position::new(mouse.column, mouse.row))
         && mouse.row >= pane.area.bottom().saturating_sub(editor.foot_rows)
+}
+
+/// Whether `mouse` stands on the rows the focused pane's editor keeps at its
+/// head, which [`EditorState::head_rows`] counts.
+fn on_head_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
+    let ws = stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    let View::Editor(id) = pane.view else {
+        return false;
+    };
+    let Some(editor) = ws.editors.get(id) else {
+        return false;
+    };
+    editor.head_rows > 0
+        && pane.area.contains(Position::new(mouse.column, mouse.row))
+        && mouse.row < pane.area.y + editor.head_rows
 }
 
 /// Whether row `row` of pane `pane` lies on the Commit Context tray that the
@@ -2696,6 +2713,9 @@ pub fn editor_screen_to_offset(
     } else {
         editor.gutter_width
     };
+    // The text rows start under the rows the pane keeps at its head, such as
+    // the header strip of a data file's Text, which map to no line.
+    let row = row.checked_sub(editor.head_rows)?;
     let snapshot = editor.display_map.snapshot();
     crate::editor_state::display_cell_to_offset(&snapshot, scroll_row, gutter_width, col, row)
 }

@@ -555,10 +555,10 @@ pub fn hover_hit_test(popup: &HoverPopup, col: u16, row: u16, scale: u16) -> (us
 /// wholly inside that pane's pool region.
 ///
 /// The region is derived the same way [`crate::apc_emit::editor_pool_panes`]
-/// derives it, minimap strip excluded, because the anchor only means anything
-/// against the region the terminal actually composites. `None` for a popup that
-/// overflows it, which is what keeps a stale copy off the surfaces around the
-/// pane.
+/// derives it, minimap strip and head rows excluded, because the anchor only
+/// means anything against the region the terminal actually composites. `None`
+/// for a popup that overflows it, which is what keeps a stale copy off the
+/// surfaces around the pane.
 fn host_anchor(stoat: &Stoat, popup_area: Rect) -> Option<(u32, f32)> {
     let ws = stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus());
@@ -570,7 +570,9 @@ fn host_anchor(stoat: &Stoat, popup_area: Rect) -> Option<(u32, f32)> {
     let content = pane.area;
     let strip_cols = editor.minimap_rect.map_or(0, |rect| rect.width);
     let region = Rect {
+        y: content.y + editor.head_rows,
         width: content.width.saturating_sub(strip_cols),
+        height: content.height.saturating_sub(editor.head_rows),
         ..content
     };
 

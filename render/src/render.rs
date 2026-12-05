@@ -18,6 +18,7 @@ pub mod completion;
 pub mod conflict;
 pub mod conflict_view;
 pub mod cursor_popup;
+pub(crate) mod data_strip;
 pub(crate) mod diagnostics_picker;
 pub mod diff_changes;
 pub(crate) mod dock;
@@ -85,7 +86,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
-use stoat_config::{LineNumbers, MinimapMode, WrapMode};
+use stoat_config::{DataOpen, LineNumbers, MinimapMode, WrapMode};
 use stoat_state::{
     app::{
         self, modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat, STATUS_ROW_PAD,
@@ -399,6 +400,10 @@ pub struct FrameCtx<'a> {
     /// A quit over such a buffer returns to the shell and ends the command, so
     /// the reader has to see the tie before the quit, not after it.
     pub held_buffers: &'a [(BufferId, String)],
+    /// The `data_view.open.<ext>` setting, which decides how a data file
+    /// shows when the reader has made no choice for its buffer, and so
+    /// whether its pane draws the header strip of Text.
+    pub data_view_open: &'a std::collections::BTreeMap<String, DataOpen>,
     /// The Commit Context tray of the open commit message, which the pane
     /// showing [`TrayModel::buffer`] draws at its foot, or `None` with no
     /// draft or before the draft's first context read lands.
@@ -1522,6 +1527,7 @@ pub fn frame(
             .as_ref()
             .map(|rec| rec.register.name()),
         held_buffers: &held_buffers,
+        data_view_open: &stoat.settings.data_view_open,
         commit_tray: tray.as_ref(),
         reload_flashes: &ws.reload_flashes,
         lsp_status_open,
@@ -1685,6 +1691,7 @@ pub fn frame(
         );
     }
 
+    let strip_metrics = data_strip::metrics(frame.theme, scene);
     for (id, pane) in ws.panes.split_panes() {
         let is_focused = matches!(ws.focus, FocusTarget::SplitPane) && id == split_focused;
         if Some(id) == overlay_pane {
@@ -1707,6 +1714,7 @@ pub fn frame(
             frame,
             paint_generation,
             scene.live(),
+            strip_metrics,
         );
         let hold = held
             .iter()

@@ -1,4 +1,4 @@
-use crossterm::event::{Event, KeyCode};
+use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -7,22 +7,29 @@ use ratatui::{
 use std::{ops::Range, path::Path};
 use stoat::{
     action_handlers,
-    app::DEFAULT_KEYMAP,
+    app::{UpdateEffect, DEFAULT_KEYMAP},
     buffer_lifecycle,
     data_view::{DataFormat, DataKind},
+    editor_state::EditorState,
+    pane::View,
     render::TypeScale,
     table::TABLE_RUN_DEBOUNCE,
-    test_fixture::table::{ORDERS_JSON, SALES_CSV},
+    test_fixture::{
+        mouse_event,
+        table::{ORDERS_JSON, SALES_CSV},
+    },
     test_harness::{self, keys, TestHarness},
     theme::{scope, Theme, TypeRole},
     EventLoop,
 };
 use stoat_action::TableView;
+use stoat_config::DataOpen;
 use stoatty_protocol::{
     command::{
-        decode_stream, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
+        decode_stream, BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow,
+        TextRunCommand,
     },
-    BACKDROP_PANEL_PROTOCOL,
+    BACKDROP_PANEL_PROTOCOL, PROTOCOL_VERSION,
 };
 
 const ROW_CURSOR: Color = Color::Rgb(1, 2, 3);
@@ -35,6 +42,14 @@ const RAW_LABEL: [u8; 3] = [0xc9, 0xb3, 0x83];
 /// ermine_night's query result ring and Frame Label colors.
 const QUERY_RING: [u8; 3] = [0x5d, 0x4f, 0x73];
 const QUERY_LABEL: [u8; 3] = [0xc5, 0x9a, 0xf0];
+
+/// ermine_night's box of the Text strip's chip and its rule, the board's
+/// divider color.
+const STRIP_LINE: [u8; 3] = [0x22, 0x25, 0x2b];
+
+/// The note of a Structured Text file's strip.
+const STRUCTURED_NOTE: &str =
+    "every byte as written: no parse notes, fold chips, guides or View Format";
 
 /// The frames of a raw table and of a query result under ermine_night.
 const RAW: Look = (BorderStyle::Dashed, RAW_RING, RAW_LABEL);
@@ -1656,5 +1671,254 @@ fn the_menu_names_its_column_and_what_it_adds() {
                 vec![(4, 1..46), (4, 104..119)],
             ),
         ),
+    );
+}
+
+/// `h` with its csv and tsv files opening as Text, as the `data_view.open`
+/// setting shows them.
+fn shows_text(mut h: TestHarness) -> TestHarness {
+    for extension in ["csv", "tsv"] {
+        h.stoat
+            .settings
+            .data_view_open
+            .insert(extension.to_string(), DataOpen::Text);
+    }
+    h
+}
+
+/// A harness at 120 by 24 with no stoatty scene whose csv and tsv files open
+/// as Text.
+fn text_in_cells() -> TestHarness {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    shows_text(h)
+}
+
+/// `h` showing `text` as the file `name`, in the presentation the file opens
+/// in.
+fn opened(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
+    let path = h.write_file(name, text);
+    h.open_file(&path);
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// The first `count` rows of `h`'s focused pane, as [`rows`] reads them.
+fn pane_rows(h: &TestHarness, count: usize) -> Vec<String> {
+    let top = usize::from(focused_area(h).y);
+    rows(h, top + count).split_off(top)
+}
+
+/// The editor of `h`'s focused pane.
+fn focused_editor(h: &TestHarness) -> &EditorState {
+    let ws = h.stoat.active_workspace();
+    match ws.panes.pane(ws.panes.focus()).view {
+        View::Editor(id) => &ws.editors[id],
+        ref view => panic!("the focused pane shows {view:?}"),
+    }
+}
+
+/// The bars in [`STRIP_LINE`] that `h`'s scene draws on the focused pane's
+/// first two rows, each with the nudge it draws under.
+fn strip_bars(h: &TestHarness) -> Vec<([i16; 2], BarCommand)> {
+    let area = focused_area(h);
+    let rows = area.y as i16 * 16..(area.y as i16 + 2) * 16;
+    let mut nudge = [0, 0];
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = offset;
+                None
+            },
+            Command::Bar(bar) if bar.color == STRIP_LINE && rows.contains(&bar.y) => {
+                Some((nudge, bar))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A left press at `column`, `row` of `h` and its release, and the effect the
+/// press owes.
+fn press(h: &mut TestHarness, column: u16, row: u16) -> UpdateEffect {
+    let effect = h.stoat.update(mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+    ));
+    h.stoat.update(mouse_event(
+        MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+    ));
+    effect
+}
+
+/// The strip row of `h`'s focused pane, which starts at the pane's left end,
+/// with `left` from its first cell and `tail` ending one cell inside its right
+/// end.
+fn strip_row(h: &TestHarness, left: &str, tail: &str) -> String {
+    let width = usize::from(focused_area(h).width);
+    let room = width - left.chars().count() - tail.chars().count() - 1;
+    format!("{left}{}{tail}", " ".repeat(room))
+}
+
+/// A csv file shown as Text draws the strip on its pane's first row, the chip
+/// and the note at the left and the chord at the right, and its first line on
+/// the row under the strip.
+#[test]
+fn text_of_a_csv_draws_the_header_strip_in_cells() {
+    let h = shown_bytes(text_in_cells(), "sales.csv", SALES_CSV.as_bytes());
+
+    assert_eq!(
+        pane_rows(&h, 2),
+        [
+            strip_row(&h, "  text  raw bytes, no grid", "Space T t data view"),
+            "  1  order_id,date,region,product,qty,revenue,rep".to_string(),
+        ],
+    );
+}
+
+/// A gzip csv's strip says its text is a decompressed copy and read only,
+/// with a rule between those words and the chord.
+#[test]
+fn the_strip_of_a_gzip_csv_says_read_only() {
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    let h = shown_bytes(text_in_cells(), "sales.csv.gz", &bytes);
+
+    assert_eq!(
+        pane_rows(&h, 1),
+        [strip_row(
+            &h,
+            "  text  raw bytes, no grid",
+            "gzip \u{b7} decompressed in memory \u{b7} read only \u{2502} Space T t data view",
+        )],
+    );
+}
+
+/// The data chord on a json file shows its Text under a strip that names the
+/// Data View marks the text leaves out.
+#[test]
+fn the_strip_of_json_text_names_what_text_leaves_out() {
+    let mut h = opened(text_in_cells(), "orders.json", ORDERS_JSON);
+    h.type_keys("space T t");
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(
+        pane_rows(&h, 1),
+        [strip_row(
+            &h,
+            &format!("  text  {STRUCTURED_NOTE}"),
+            "Space T t data view",
+        )],
+    );
+}
+
+/// A file with no data extension keeps no head rows, so its first line
+/// stands on the pane's first row.
+#[test]
+fn a_file_with_no_data_extension_draws_no_strip() {
+    let h = opened(text_in_cells(), "notes.txt", "alpha\nbeta\n");
+
+    assert_eq!(
+        (focused_editor(&h).head_rows, pane_rows(&h, 1)),
+        (0, vec!["  1  alpha".to_string()]),
+    );
+}
+
+/// Under pixel rows the chip's box stands 3 px down and 16 px tall and the
+/// rule 22 px down, each on the cell row that holds its top, and the text
+/// starts on the third row, 36 px down.
+///
+/// The chip's box starts 10 px in, 18 sixteenths of a 9 px cell. The harness
+/// draws type at a full cell, so the chip's word advances four cells inside
+/// its two 6 px pads, 86 sixteenths in all.
+#[test]
+fn the_strip_draws_at_22_px_under_pixel_rows() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    let h = shown_bytes(shows_text(h), "sales.csv", SALES_CSV.as_bytes());
+    let area = focused_area(&h);
+    let (left, top) = (area.x as i16 * 16, area.y as i16 * 16);
+    let bar = |nudge, x, y, width, height, radius| {
+        (
+            nudge,
+            BarCommand {
+                x,
+                y,
+                width,
+                height,
+                color: STRIP_LINE,
+                occludes: false,
+                hatch: None,
+                radius,
+                corners: 0,
+            },
+        )
+    };
+    let editor = focused_editor(&h);
+
+    assert_eq!(
+        (
+            strip_bars(&h),
+            (editor.head_px, editor.head_rows),
+            editor.text_rect.map(|text| text.y),
+        ),
+        (
+            vec![
+                bar([0, 3], left + 18, top, 86, 14, 4),
+                bar([0, 4], left, top + 16, area.width * 16, 1, 0),
+            ],
+            (27, 2),
+            Some(area.y + 2),
+        ),
+    );
+}
+
+/// A press on the strip focuses the pane and owes a redraw, and it moves no
+/// cursor, since the strip holds no text.
+#[test]
+fn a_press_on_the_strip_moves_no_cursor() {
+    let mut h = shown_bytes(text_in_cells(), "sales.csv", SALES_CSV.as_bytes());
+    h.type_keys("j j");
+    let area = focused_area(&h);
+    let effect = press(&mut h, area.x + 30, area.y);
+
+    assert_eq!(
+        (effect, h.cursor_display_positions()),
+        (UpdateEffect::Redraw, vec![(2, 0)]),
+    );
+}
+
+/// A press on the first row under the strip lands on the first line, and one
+/// two rows lower on the third.
+#[test]
+fn a_press_under_the_strip_lands_on_the_row_it_shows() {
+    let mut h = shown_bytes(text_in_cells(), "sales.csv", SALES_CSV.as_bytes());
+    let text = focused_editor(&h).text_rect.expect("a painted text area");
+    let mut at = |row| {
+        press(&mut h, text.x + 2, row);
+        h.cursor_display_positions()
+    };
+
+    assert_eq!([at(text.y), at(text.y + 2)], [vec![(0, 2)], vec![(2, 2)]]);
+}
+
+/// A gzip csv shown as Text under stoatty draws the strip and no dashed ring
+/// or label, since the strip's words carry the read-only mark.
+#[test]
+fn a_read_only_strip_draws_no_ring() {
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    let h = shown_framed(shows_text(TestHarness::default()), "sales.csv.gz", &bytes);
+
+    assert_eq!(
+        (focused_editor(&h).head_rows, frame_marks(&h)),
+        (1, Vec::new()),
     );
 }
