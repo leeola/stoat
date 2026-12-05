@@ -21,10 +21,11 @@ use stoat::{
     },
     test_harness::{self, keys, TestHarness},
     theme::{scope, Theme, TypeRole},
+    theme_colors::{dim_rgb, style_rgb},
     EventLoop,
 };
 use stoat_action::TableView;
-use stoat_config::DataOpen;
+use stoat_config::{DataOpen, LineNumbers};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
     command::{
@@ -41,8 +42,15 @@ const COLUMN_CURSOR: Color = Color::Rgb(4, 5, 6);
 const RAW_RING: [u8; 3] = [0x8a, 0x76, 0x50];
 const RAW_LABEL: [u8; 3] = [0xc9, 0xb3, 0x83];
 
-/// ermine_night's editor surface, which fills a pixel table's Frame Label box.
+/// ermine_night's editor surface, which fills a pixel table's Frame Label box
+/// and draws the char under its query's caret.
 const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
+
+/// ermine_night's Query Editor surface, darker than the editor's.
+const QUERY_SURFACE: [u8; 3] = [0x14, 0x16, 0x19];
+
+/// ermine_night's text color, which fills a pixel table's query caret.
+const CARET: [u8; 3] = [0xdf, 0xe2, 0xe8];
 
 /// ermine_night's query result ring and Frame Label colors.
 const QUERY_RING: [u8; 3] = [0x5d, 0x4f, 0x73];
@@ -67,6 +75,12 @@ const QUERY: Look = (BorderStyle::Light, QUERY_RING, QUERY_LABEL);
 
 /// A table frame's ring style, ring color, and Frame Label color.
 type Look = (BorderStyle, [u8; 3], [u8; 3]);
+
+/// A query caret's block in a scene, as its left, px top, width, and height.
+type CaretBlock = (i16, i32, u16, u16);
+
+/// The run of the char a query caret covers, as its left, px top, and text.
+type CaretChar = (i16, i32, String);
 
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
@@ -2413,4 +2427,229 @@ fn outer(panel: &PanelCommand, nudge: [i16; 2]) -> [i32; 4] {
         (y + height) * 18 + dy + reach(2),
         x * 9 - reach(3),
     ]
+}
+
+/// A pixel table's Query Editor box fills with the query surface from the
+/// frame's inner top to the rule under it, its 4 px pads with its lines, across
+/// the frame's inner width.
+#[test]
+fn the_query_box_fills_its_padding_and_rows() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+    let fills: Vec<_> = placed(&h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if bar.color == QUERY_SURFACE => {
+                Some((bar.x, bar.width, px_top(bar.y, nudge), bar.height))
+            },
+            _ => None,
+        })
+        .collect();
+
+    let [top, right, _, left] = frame_inner(&h);
+    assert_eq!(
+        fills,
+        [(
+            px_col(left),
+            M1.px_cols(u32::try_from(right - left).expect("a frame on screen")),
+            top,
+            M1.rows16(4 + 2 * 18 + 4),
+        )],
+    );
+}
+
+/// A pixel table's query text draws at the Ui size from 43 px into the frame,
+/// past the board's number column, on its line 4 px under the frame's inner
+/// top.
+#[test]
+fn the_query_text_starts_past_the_number_column() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "take 2");
+    let [top, _, _, left] = frame_inner(&h);
+    let line: Vec<_> = placed(&h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if px_top(run.row, nudge) == top + 4 => {
+                Some((run.col, run.scale, run.text))
+            },
+            _ => None,
+        })
+        .collect();
+
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let col = |chars: usize| px_col(left + 43) + text_run::advance_sixteenths(chars, ui) as i16;
+    assert_eq!(
+        line,
+        [
+            (col(0), ui, "take".to_string()),
+            (col(5), ui, "2".to_string()),
+        ],
+    );
+}
+
+/// A focused query's cursor is a block in the text color, one char wide and
+/// 15 px tall from 1 px under its line's top, with the char it covers over it
+/// in the editor surface. A query the grid holds the focus from draws none.
+#[test]
+fn the_focused_query_draws_a_fifteen_px_cursor() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("take 2");
+    h.type_keys("Escape Home");
+    h.snapshot();
+    let focused = caret_parts(&h);
+    h.type_keys("Tab");
+    h.snapshot();
+
+    let [top, _, _, left] = frame_inner(&h);
+    let width = text_run::advance_sixteenths(1, h.stoat.theme.type_scale(TypeRole::Ui));
+    let col = px_col(left + 43);
+    assert_eq!(
+        [focused, caret_parts(&h)],
+        [
+            (
+                vec![(col, top + 4 + 1, width, M1.rows16(15))],
+                vec![(col, top + 4, "t".to_string())],
+            ),
+            (vec![], vec![]),
+        ],
+    );
+}
+
+/// A selection in a focused pixel query washes the chars it covers but the
+/// cursor's, from where the first of them draws at the Ui advance.
+#[test]
+fn a_selection_in_a_pixel_query_washes_under_its_chars() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("take 25");
+    h.type_keys("Escape Home l l v l l");
+    h.snapshot();
+    let [top, _, _, left] = frame_inner(&h);
+    let fills: Vec<_> = placed(&h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if px_top(bar.y, nudge) == top + 4 => {
+                Some((bar.x, bar.width, bar.color))
+            },
+            _ => None,
+        })
+        .collect();
+
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let advance = |chars| text_run::advance_sixteenths(chars, ui);
+    let wash = style_rgb(h.stoat.theme.get(scope::UI_SELECTION_EDITOR).bg).expect("an RGB wash");
+    assert_eq!(
+        fills,
+        [(
+            px_col(left + 43) + advance(2) as i16,
+            advance(4) - advance(2),
+            wash,
+        )],
+    );
+}
+
+/// An unfocused pixel table's query box fades toward the surface as the pane's
+/// colors do.
+#[test]
+fn an_unfocused_pixel_query_box_fades_with_its_pane() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let boxes: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if bar.height == M1.rows16(4 + 18 + 4) => Some(bar.color),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(boxes, [dim_rgb(QUERY_SURFACE, SURFACE, 0.5), QUERY_SURFACE]);
+}
+
+/// The caret at the end of a query line one cell short of the frame's width
+/// stays on the query's line with line numbers off, as the query wraps its text
+/// inside the room past the board's number column.
+#[test]
+fn a_query_line_as_wide_as_the_frame_keeps_its_caret() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Off);
+    let [top, right, _, left] = frame_inner(&h);
+    let cells = usize::try_from((right - left) / 9).expect("a frame on screen");
+    h.type_keys("i");
+    h.type_text(&"x".repeat(cells - 1));
+    h.type_keys("Escape");
+    h.snapshot();
+    let (blocks, _) = caret_parts(&h);
+
+    let tops: Vec<i32> = blocks.iter().map(|&(_, top, _, _)| top).collect();
+    assert_eq!(tops, [top + 4 + 1]);
+}
+
+/// A focused query in cells keeps the editor's cursor block on the char under
+/// its cursor.
+#[test]
+fn a_focused_query_in_cells_keeps_its_cursor_block() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("take 2");
+    h.type_keys("Escape Home");
+    h.snapshot();
+    let cursor = h.stoat.theme.cursor_style();
+    let cell = &h.rendered_buffer()[(6, 1)];
+    let block =
+        cursor.bg.is_none_or(|bg| cell.bg == bg) && cell.modifier.contains(cursor.add_modifier);
+
+    assert_eq!((cell.symbol(), block), ("t", true));
+}
+
+/// Each bar in the query caret's color in `h`'s scene, and each run in the
+/// color of the char a caret covers.
+fn caret_parts(h: &TestHarness) -> (Vec<CaretBlock>, Vec<CaretChar>) {
+    let (mut blocks, mut chars) = (vec![], vec![]);
+    for (nudge, command) in placed(h) {
+        match command {
+            Command::Bar(bar) if bar.color == CARET => {
+                blocks.push((bar.x, px_top(bar.y, nudge), bar.width, bar.height));
+            },
+            Command::TextRun(run) if run.color == SURFACE => {
+                chars.push((run.col, px_top(run.row, nudge), run.text));
+            },
+            _ => {},
+        }
+    }
+    (blocks, chars)
+}
+
+/// The px of the frame inside the ring of `h`'s pixel table, top, right,
+/// bottom, then left.
+fn frame_inner(h: &TestHarness) -> [i32; 4] {
+    let rings: Vec<_> = placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Panel(ring)
+                if ring.style == BorderStyle::Dashed || ring.border == QUERY_RING =>
+            {
+                Some(outer(&ring, nudge))
+            },
+            _ => None,
+        })
+        .collect();
+    let [[top, right, bottom, left]] = rings[..] else {
+        panic!("one frame ring, not {rings:?}");
+    };
+    [top + 1, right - 1, bottom - 1, left + 1]
+}
+
+/// The px top of a scene row `row` sixteenths of an 18 px row down, under
+/// `nudge`.
+fn px_top(row: i16, nudge: [i16; 2]) -> i32 {
+    i32::from(row) * 18 / 16 + i32::from(nudge[1])
+}
+
+/// The sixteenths of a 9 px cell from the screen's left to px `px`.
+fn px_col(px: i32) -> i16 {
+    let col = M1.px_cols(u32::try_from(px).expect("a px on screen"));
+    i16::try_from(col).expect("a column on screen")
 }

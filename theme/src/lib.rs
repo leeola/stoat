@@ -956,6 +956,13 @@ pub mod scope {
     ///
     /// A theme that leaves it unset leaves the query on the editor surface.
     pub const UI_TABLE_QUERY: &str = "ui.table.query";
+    /// The caret of a table view's focused Query Editor on a stoatty that draws
+    /// the table in pixels, with the background for its block and the
+    /// foreground for the char it covers.
+    ///
+    /// A theme that sets only `ui.table.query` draws the caret in the query's
+    /// own colors, since a lookup broadens a scope to its parent.
+    pub const UI_TABLE_QUERY_CURSOR: &str = "ui.table.query.cursor";
     /// A table view's cell that holds text, as its foreground.
     ///
     /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
@@ -2653,6 +2660,25 @@ mod tests {
                 .and_then(|style| style.bg)
         };
         assert_eq!([bg(&ermine), bg(&dark)], [Some(rgb(0x141619)), None]);
+    }
+
+    /// Both shipped themes draw a pixel table's query caret as a block of their
+    /// text color over a char in their darkest ground, the board's `#dfe2e8`
+    /// block in ermine.
+    #[test]
+    fn the_shipped_themes_color_the_query_caret() {
+        let [ermine, dark] = shipped_themes();
+        let caret = |theme: &Theme| {
+            let style = theme.get(scope::UI_TABLE_QUERY_CURSOR);
+            (style.fg, style.bg)
+        };
+        assert_eq!(
+            [caret(&ermine), caret(&dark)],
+            [
+                (Some(rgb(0x17191e)), Some(rgb(0xdfe2e8))),
+                (Some(rgb(0x282c34)), Some(rgb(0xfafafa))),
+            ],
+        );
     }
 
     /// The ermine theme draws a table's chips and Capability Strip in the Tables
