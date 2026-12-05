@@ -2644,7 +2644,7 @@ fn status_segments(
                 name,
                 pad,
                 status.dirty,
-                status.buffer_id.is_some(),
+                status.buffer_id.is_some() || status.table.is_some(),
                 name_style,
                 bar_style,
                 theme,

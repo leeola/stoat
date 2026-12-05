@@ -100,6 +100,9 @@ theme default_dark {
     ui.tag.rust.fg     = warning;
     ui.tag.markdown.fg = info;
     ui.tag.config.fg   = special;
+    ui.tag.data.fg        = success;
+    ui.tag.data.config.fg = warning;
+    ui.tag.data.jsonc.fg  = info;
 
     ui.data.strip.chip = { fg: text, bg: subtle };
     ui.data.strip.rule.fg = subtle;
@@ -440,6 +443,9 @@ theme ermine_night inherits default_dark {
     ui.tag.markdown.fg = info;
     ui.tag.config.fg   = special;
     ui.tag.c.fg        = accent;
+    ui.tag.data.fg        = success;
+    ui.tag.data.config.fg = warning;
+    ui.tag.data.jsonc.fg  = info;
 
     ui.readonly.label.fg = readonly;
     ui.readonly.frame.fg = readonly_line;

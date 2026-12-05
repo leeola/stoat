@@ -8,13 +8,14 @@ use stoat::{
     action_handlers::dispatch,
     alloc_trim,
     buffer::BufferId,
+    buffer_lifecycle,
     commit_list::CommitListId,
     diff_changes::DiffChangesId,
     editor_state::EditorId,
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     run::RunId,
     term_session::{TermId, ViewLocation},
-    test_fixture::fake_term_session,
+    test_fixture::{fake_term_session, table::SALES_CSV},
     test_harness::TestHarness,
     theme::scope,
     workspace::{BridgeWaiter, ParseJob, TabConflictMark, Workspace},
@@ -474,6 +475,32 @@ fn tab_label_splits_a_tagged_name_at_its_extension() {
             ("notes.txt".to_string(), None),
             ("plan.rs".to_string(), None),
         ],
+    );
+}
+
+/// A table's tab reads as the file its grid shows, split at the extension as
+/// that file's editor tab is, and a gzip name splits before both extensions.
+#[test]
+fn a_table_tab_reads_its_file_with_a_suffix() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = Path::new("/test/sales.csv.gz");
+    h.fake_fs()
+        .insert_file(path, stoat::test_harness::gzip(SALES_CSV.as_bytes()));
+    h.open_file(path);
+    h.settle();
+    buffer_lifecycle::install_pending_opens(&mut h.stoat);
+    h.settle();
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (ws.focused_table().is_some(), ws.tab_label(0)),
+        (
+            true,
+            (
+                "sales".to_string(),
+                Some((".csv.gz".to_string(), scope::UI_TAG_DATA)),
+            ),
+        ),
     );
 }
 

@@ -456,6 +456,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   row, a file header of the changes view, and a finder row. A theme that leaves
   `ui.tag.c` unset keeps a C file's extension in the style of its name, which
   is the look of default_dark.
+- `ui.tag.data`, `ui.tag.data.config`, `ui.tag.data.jsonc` -- the color of the
+  extension of a data file in the same places, whether the file shows in Data
+  View or as text. `ui.tag.data` colors CSV, TSV, JSON, JSON5, NDJSON, and
+  JSON Lines, `ui.tag.data.config` colors RON and YAML, and
+  `ui.tag.data.jsonc` colors JSON with comments. Unset, the last two take
+  `ui.tag.data`.
 - `ui.panel.*`, `ui.type.*` -- panel frames and text sizes, set by the fields in
   [Panel and type metrics](#panel-and-type-metrics).
 - `ui.walkthrough.focus`, `ui.walkthrough.card`, `ui.walkthrough.marker1`

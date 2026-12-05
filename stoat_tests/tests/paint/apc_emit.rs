@@ -6562,7 +6562,10 @@ fn a_pixel_list_refills_when_the_data_view_setting_changes() {
         h.type_text(":o ");
     });
 
-    let refilled = [vec!["sales.csv", "opens as", "table"], vec!["sales.csv"]];
+    let refilled = [
+        vec!["sales", ".csv", "opens as", "table"],
+        vec!["sales", ".csv"],
+    ];
     assert_eq!([finder, argument], [refilled.clone(), refilled]);
 }
 

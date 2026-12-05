@@ -47,6 +47,9 @@ pub fn type_tag(path: &Path) -> Option<TypeTag> {
         "md" => scope::UI_TAG_MARKDOWN,
         "toml" | "stcfg" | "cfg" => scope::UI_TAG_CONFIG,
         "c" | "h" => scope::UI_TAG_C,
+        "csv" | "tsv" | "json" | "json5" | "ndjson" | "jsonl" => scope::UI_TAG_DATA,
+        "ron" | "yaml" | "yml" => scope::UI_TAG_DATA_CONFIG,
+        "jsonc" => scope::UI_TAG_DATA_JSONC,
         _ => return None,
     };
     Some(TypeTag {
@@ -73,4 +76,37 @@ pub fn tagged_name(path: &Path) -> Option<TaggedName> {
         suffix: name[stem.len()..].to_string(),
         tag,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{type_tag, TypeTag};
+    use crate::theme::scope;
+    use std::path::Path;
+
+    /// CSV, TSV, and the JSON family take the data tag, RON and YAML its
+    /// config tag, and JSON with comments its own. A gzip name takes the tag
+    /// of the extension inside its `.gz`.
+    #[test]
+    fn data_extensions_take_the_data_tags() {
+        let tag = |scope, gzip| Some(TypeTag { scope, gzip });
+        let cases = [
+            ("sales.csv", tag(scope::UI_TAG_DATA, false)),
+            ("sales.tsv", tag(scope::UI_TAG_DATA, false)),
+            ("orders.json", tag(scope::UI_TAG_DATA, false)),
+            ("orders.json5", tag(scope::UI_TAG_DATA, false)),
+            ("events.ndjson", tag(scope::UI_TAG_DATA, false)),
+            ("events.jsonl", tag(scope::UI_TAG_DATA, false)),
+            ("app.ron", tag(scope::UI_TAG_DATA_CONFIG, false)),
+            ("ci.yaml", tag(scope::UI_TAG_DATA_CONFIG, false)),
+            ("ci.yml", tag(scope::UI_TAG_DATA_CONFIG, false)),
+            ("settings.jsonc", tag(scope::UI_TAG_DATA_JSONC, false)),
+            ("sales.csv.gz", tag(scope::UI_TAG_DATA, true)),
+        ];
+
+        assert_eq!(
+            cases.map(|(name, _)| (name, type_tag(Path::new(name)))),
+            cases
+        );
+    }
 }

@@ -1265,8 +1265,8 @@ pub mod scope {
 
     /// The color of a Rust file's extension in a tab, a status row, a file
     /// header of the changes view, and a finder row. [`UI_TAG_MARKDOWN`],
-    /// [`UI_TAG_CONFIG`], and [`UI_TAG_C`] are its siblings for the other
-    /// tagged file types.
+    /// [`UI_TAG_CONFIG`], [`UI_TAG_C`], and [`UI_TAG_DATA`] are its siblings
+    /// for the other tagged file types.
     pub const UI_TAG_RUST: &str = "ui.tag.rust";
     pub const UI_TAG_MARKDOWN: &str = "ui.tag.markdown";
     pub const UI_TAG_CONFIG: &str = "ui.tag.config";
@@ -1276,6 +1276,19 @@ pub mod scope {
     /// A theme that leaves it unset keeps the extension in the style of the
     /// file's name.
     pub const UI_TAG_C: &str = "ui.tag.c";
+    /// The color of a CSV, TSV, JSON, JSON5, NDJSON, or JSON Lines file's
+    /// extension, as [`UI_TAG_RUST`] colors a Rust file's.
+    ///
+    /// The color follows the file whether it shows in Data View or as text. A
+    /// theme that sets only this scope colors the extensions of
+    /// [`UI_TAG_DATA_CONFIG`] and [`UI_TAG_DATA_JSONC`] in it too, since each
+    /// falls back to this one.
+    pub const UI_TAG_DATA: &str = "ui.tag.data";
+    /// The color of a RON or YAML file's extension, the data formats written
+    /// by hand as configuration.
+    pub const UI_TAG_DATA_CONFIG: &str = "ui.tag.data.config";
+    /// The color of a JSON with comments file's extension.
+    pub const UI_TAG_DATA_JSONC: &str = "ui.tag.data.jsonc";
 
     pub const UI_STATUSBAR_FOCUSED: &str = "ui.statusbar.focused";
     pub const UI_STATUSBAR_UNFOCUSED: &str = "ui.statusbar.unfocused";
@@ -2212,6 +2225,43 @@ mod tests {
                 theme.name
             );
         }
+    }
+
+    /// A theme that colors only `ui.tag.data` colors the config and JSON with
+    /// comments data tags in it too.
+    #[test]
+    fn the_data_tag_scopes_fall_back_to_ui_tag_data() {
+        let theme = load(r##"theme t { ui.tag.data.fg = "#8fd18a"; }"##, "t");
+        let fg = |name| theme.try_get(name).and_then(|style| style.fg);
+
+        assert_eq!(
+            [
+                scope::UI_TAG_DATA,
+                scope::UI_TAG_DATA_CONFIG,
+                scope::UI_TAG_DATA_JSONC,
+            ]
+            .map(fg),
+            [Some(rgb(0x8fd18a)); 3],
+        );
+    }
+
+    /// ermine_night colors a data file's extension as the Data View boards
+    /// do, green for CSV and JSON, yellow for RON and YAML, and teal for JSON
+    /// with comments.
+    #[test]
+    fn the_ermine_theme_colors_the_data_tags_as_the_boards_do() {
+        let [ermine, _] = shipped_themes();
+        let fg = |name| ermine.try_get(name).and_then(|style| style.fg);
+
+        assert_eq!(
+            [
+                scope::UI_TAG_DATA,
+                scope::UI_TAG_DATA_CONFIG,
+                scope::UI_TAG_DATA_JSONC,
+            ]
+            .map(fg),
+            [0x8fd18a, 0xe8bd6a, 0x6cc7d6].map(|hex| Some(rgb(hex))),
+        );
     }
 
     /// The ermine theme gives a read-only pane's label and ring their own two

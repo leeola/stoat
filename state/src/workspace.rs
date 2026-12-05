@@ -1007,7 +1007,8 @@ impl Workspace {
     /// The label tab `idx` shows in the tab bar, with the extension that
     /// follows it and the theme scope that colors that extension.
     ///
-    /// A tab whose focused pane edits a file with a [`chrome::type_tag`] reads
+    /// A tab whose focused pane edits a file with a
+    /// [`crate::file_tag::type_tag`], or shows such a file as a table, reads
     /// as the file's stem, then its extension as a suffix in the tag's scope.
     /// A gzip file's suffix holds both extensions, so `CHANGELOG.md.gz` reads
     /// `CHANGELOG` then `.md.gz`. Every other tab reads as [`Self::tab_title`]
@@ -1050,11 +1051,13 @@ impl Workspace {
             .map(|_| TabConflictMark::Conflicted)
     }
 
-    /// The file the focused editor of tab `idx` shows, or `None` for a renamed
-    /// tab, a diff view, the conflict view, or a pane that is no editor.
+    /// The file the focused editor or table of tab `idx` shows, or `None` for a
+    /// renamed tab, a diff view, the conflict view, or a pane that is neither.
     ///
     /// The conflict view's tab names its session, so it takes no file's
-    /// extension and no file's mark.
+    /// extension and no file's mark. A table's tab is its source file's, as
+    /// the file's own editor's tab would be, since the grid is that file shown
+    /// as data.
     fn tab_file(&self, idx: usize) -> Option<&Path> {
         if self.conflict_tab(idx).is_some() {
             return None;
@@ -1064,11 +1067,14 @@ impl Workspace {
             true => &self.panes,
             false => tab.parked.as_ref()?,
         };
-        let View::Editor(id) = &tree.pane(tree.focus()).view else {
-            return None;
-        };
-        self.editors.get(*id).filter(|editor| !editor.diff_view)?;
-        self.editor_file(*id)
+        match &tree.pane(tree.focus()).view {
+            View::Editor(id) => {
+                self.editors.get(*id).filter(|editor| !editor.diff_view)?;
+                self.editor_file(*id)
+            },
+            View::Table(id) => self.buffers.path_for(self.tables.get(*id)?.buffer),
+            _ => None,
+        }
     }
 
     /// The conflict session whose view tab `idx` shows, or `None` for a tab

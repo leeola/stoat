@@ -2205,7 +2205,7 @@ fn a_name_with_no_type_tag_draws_whole_in_the_stem_style() {
     );
     let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
     let mut status = model(1);
-    status.sections[0].rows[0].path = PathBuf::from("/repo/notes/plan.json");
+    status.sections[0].rows[0].path = PathBuf::from("/repo/notes/plan.txt");
     let mut panel = GitStatusPanel::default();
     panel.land(status);
     let (buf, list) = paint(&mut panel, &theme, Rect::new(0, 0, 160, 50));
@@ -2219,10 +2219,10 @@ fn a_name_with_no_type_tag_draws_whole_in_the_stem_style() {
     };
 
     assert_eq!(
-        [ink(12), ink(20)],
+        [ink(12), ink(19)],
         [
             ("p".to_string(), Color::Rgb(0x22, 0x22, 0x22), true),
-            ("n".to_string(), Color::Rgb(0x22, 0x22, 0x22), true),
+            ("t".to_string(), Color::Rgb(0x22, 0x22, 0x22), true),
         ],
     );
 }

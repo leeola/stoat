@@ -1096,6 +1096,21 @@ fn a_gzip_status_row_reads_both_sizes() {
     );
 }
 
+/// The grid's status row splits its source's name as an editor's row splits
+/// its file's, the extension in the data tag's color after the stem.
+#[test]
+fn the_grid_status_name_colors_its_suffix() {
+    let h = shown_in_cells("sales.csv", SALES_CSV);
+
+    assert_eq!(
+        (field(&h, 23, 36..45), [40, 41, 44].map(|x| ink(&h, x, 23))),
+        (
+            "sales.csv".to_string(),
+            [scope::UI_TEXT, scope::UI_TAG_DATA, scope::UI_TAG_DATA].map(|name| scope_fg(&h, name)),
+        ),
+    );
+}
+
 /// The row draws the kind in the color of the frame's label, and a theme that
 /// leaves the label's scope unset draws the kind as muted as the facts.
 #[test]
