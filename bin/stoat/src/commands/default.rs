@@ -468,6 +468,7 @@ fn run_tui(
         lsp_globals: None,
         finder_scopes: std::collections::BTreeMap::new(),
         finder_default_scope: None,
+        data_view_open: std::collections::BTreeMap::new(),
     };
 
     // Materialize a requested fixture and switch into it before resolving the

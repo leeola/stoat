@@ -13,7 +13,8 @@ pub use ast::{
 pub use error::{format_errors, ParseError};
 pub use schema::{settings_schema, PathSeg, SettingDef, ValueShape};
 pub use settings::{
-    LineNumbers, MinimapMode, MouseCapturePolicy, RepeatButton, Settings, TabBarMode, WrapMode,
+    DataOpen, LineNumbers, MinimapMode, MouseCapturePolicy, RepeatButton, Settings, TabBarMode,
+    WrapMode,
 };
 pub use template::Template;
 

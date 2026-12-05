@@ -10,6 +10,7 @@ use stoat::{
     action_handlers::{self, pane},
     app::UpdateEffect,
     buffer_lifecycle,
+    data_view::{DataFormat, Presentation},
     editor_state::EditorId,
     file_finder::FinderPathCache,
     keymap::{KeymapState, StateValue},
@@ -22,6 +23,7 @@ use stoat::{
     test_harness::TestHarness,
 };
 use stoat_action::{GotoLastAccessed, NewTab, SplitRight, TableDown, TableRedoQuery, TableView};
+use stoat_config::DataOpen;
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it.
@@ -338,6 +340,32 @@ fn the_key_is_offered_only_on_a_data_file() {
             ],
             Some("no table view for this file"),
             View::Editor(editor),
+        ),
+    );
+}
+
+#[test]
+fn a_table_view_answers_for_the_file_it_reads() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    open(&mut h, "sales.csv", SALES_CSV);
+    let on_editor = h.stoat.focused_presentation();
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    let on_table = (
+        matches!(focused_view(&h), View::Table(_)),
+        h.stoat.focused_presentation(),
+    );
+    open(&mut h, "notes.txt", "plain\n");
+
+    assert_eq!(
+        (on_editor, on_table, h.stoat.focused_presentation()),
+        (
+            Some((DataFormat::Csv, Presentation::Text)),
+            (true, Some((DataFormat::Csv, Presentation::Text))),
+            None,
         ),
     );
 }

@@ -81,6 +81,14 @@ pub enum WrapMode {
     Bounded,
 }
 
+/// How a file of one data extension opens, chosen per extension by
+/// `data_view.open.<ext>`. An extension with no entry opens in Data View.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataOpen {
+    Data,
+    Text,
+}
+
 /// Top-level resolved settings struct.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Settings {
@@ -329,6 +337,12 @@ pub struct Settings {
     /// to All. Names a builtin (`all`/`modified`) or a `finder.scope.<name>`
     /// entry. Set via `finder.default_scope = "src";` in stcfg.
     pub finder_default_scope: Option<String>,
+    /// How files of each data extension open, keyed by the lowercase extension
+    /// inside one `.gz`. Set via `data_view.open.csv = text;` in stcfg.
+    ///
+    /// `yml` and `jsonl` are keys apart from `yaml` and `ndjson`, since the key
+    /// is the extension a file has rather than the format it reads as.
+    pub data_view_open: BTreeMap<String, DataOpen>,
 }
 
 impl Settings {
@@ -367,6 +381,8 @@ impl Settings {
         lsp_except.extend(other.lsp_except);
         let mut finder_scopes = self.finder_scopes;
         finder_scopes.extend(other.finder_scopes);
+        let mut data_view_open = self.data_view_open;
+        data_view_open.extend(other.data_view_open);
         Settings {
             text_proto_log: other.text_proto_log.or(self.text_proto_log),
             log_level: other.log_level.or(self.log_level),
@@ -423,6 +439,7 @@ impl Settings {
             lsp_globals: other.lsp_globals.or(self.lsp_globals),
             finder_scopes,
             finder_default_scope: other.finder_default_scope.or(self.finder_default_scope),
+            data_view_open,
         }
     }
 
@@ -738,6 +755,19 @@ impl Settings {
                     self.finder_default_scope = Some(s.clone());
                 }
             },
+            ["data_view", "open", ext] => {
+                let open = match &setting.value.node {
+                    Value::String(s) | Value::Ident(s) => match s.as_str() {
+                        "data" => Some(DataOpen::Data),
+                        "text" => Some(DataOpen::Text),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(open) = open {
+                    self.data_view_open.insert(ext.to_ascii_lowercase(), open);
+                }
+            },
             ["direnv", "load"] => {
                 if let Value::Bool(b) = setting.value.node {
                     self.direnv_load = Some(b);
@@ -834,6 +864,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: None,
+                data_view_open: BTreeMap::new(),
             }
         );
     }
@@ -1277,6 +1308,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: None,
+                data_view_open: BTreeMap::new(),
             }
         );
     }
@@ -1334,6 +1366,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: None,
+                data_view_open: BTreeMap::new(),
             }
         );
     }
@@ -1400,6 +1433,7 @@ mod tests {
             lsp_globals: None,
             finder_scopes: BTreeMap::new(),
             finder_default_scope: None,
+            data_view_open: BTreeMap::new(),
         };
         let right = Settings {
             text_proto_log: Some(true),
@@ -1449,6 +1483,7 @@ mod tests {
             lsp_globals: None,
             finder_scopes: BTreeMap::new(),
             finder_default_scope: None,
+            data_view_open: BTreeMap::new(),
         };
         assert_eq!(
             left.merge(right),
@@ -1500,6 +1535,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: None,
+                data_view_open: BTreeMap::new(),
             }
         );
     }
@@ -1554,6 +1590,7 @@ mod tests {
             lsp_globals: None,
             finder_scopes: BTreeMap::new(),
             finder_default_scope: None,
+            data_view_open: BTreeMap::new(),
         };
         let right = Settings::default();
         assert_eq!(
@@ -1606,6 +1643,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: None,
+                data_view_open: BTreeMap::new(),
             }
         );
     }
@@ -1671,6 +1709,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: None,
+                data_view_open: BTreeMap::new(),
             }
         );
     }
@@ -1728,6 +1767,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: None,
+                data_view_open: BTreeMap::new(),
             }
         );
     }
@@ -1782,6 +1822,7 @@ mod tests {
             lsp_globals: None,
             finder_scopes: BTreeMap::new(),
             finder_default_scope: None,
+            data_view_open: BTreeMap::new(),
         };
         let right = Settings {
             text_proto_log: None,
@@ -1831,6 +1872,7 @@ mod tests {
             lsp_globals: None,
             finder_scopes: BTreeMap::new(),
             finder_default_scope: None,
+            data_view_open: BTreeMap::new(),
         };
         assert_eq!(left.merge(right).theme, Some("b".into()));
     }
@@ -2033,6 +2075,62 @@ mod tests {
                 ("foo".to_string(), "FOO".to_string()),
                 ("bar".to_string(), "BAR".to_string()),
                 ("shared".to_string(), "R".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn data_view_open_reads_data_and_text_per_extension() {
+        let config = parse_ok(
+            "on init {
+                data_view.open.csv = text;
+                data_view.open.yaml = data;
+                data_view.open.TSV = text;
+            }",
+        );
+        assert_eq!(
+            Settings::from_config(&config).data_view_open,
+            BTreeMap::from([
+                ("csv".to_string(), DataOpen::Text),
+                ("tsv".to_string(), DataOpen::Text),
+                ("yaml".to_string(), DataOpen::Data),
+            ])
+        );
+    }
+
+    #[test]
+    fn data_view_open_ignores_another_value() {
+        let config = parse_ok(
+            r#"on init {
+                data_view.open.csv = table;
+                data_view.open.tsv = "grid";
+                data_view.open.ron = true;
+            }"#,
+        );
+        assert_eq!(
+            Settings::from_config(&config).data_view_open,
+            BTreeMap::new()
+        );
+    }
+
+    #[test]
+    fn a_later_layer_overrides_one_extension_and_keeps_the_rest() {
+        let left = Settings {
+            data_view_open: BTreeMap::from([
+                ("csv".to_string(), DataOpen::Text),
+                ("json".to_string(), DataOpen::Text),
+            ]),
+            ..Settings::default()
+        };
+        let right = Settings {
+            data_view_open: BTreeMap::from([("csv".to_string(), DataOpen::Data)]),
+            ..Settings::default()
+        };
+        assert_eq!(
+            left.merge(right).data_view_open,
+            BTreeMap::from([
+                ("csv".to_string(), DataOpen::Data),
+                ("json".to_string(), DataOpen::Text),
             ])
         );
     }

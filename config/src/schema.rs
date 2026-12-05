@@ -359,6 +359,14 @@ pub fn settings_schema() -> &'static [SettingDef] {
             default: "all",
         },
         SettingDef {
+            path: &[Lit("data_view"), Lit("open"), Wildcard("ext")],
+            shape: ValueShape::Enum(&["data", "text"]),
+            doc: "How files of one data extension open, `data` for Data View or \
+                  `text` for their text. The key is the extension inside one \
+                  `.gz`, so `csv` covers `sales.csv.gz`.",
+            default: "data",
+        },
+        SettingDef {
             path: &[Lit("direnv"), Lit("load")],
             shape: ValueShape::Bool,
             doc: "Whether workspaces load their direnv environment automatically.",

@@ -18,7 +18,7 @@ pub use stoat_state::{
     agent_ipc, agent_status, alloc_trim, app, attach, auto_reload, badge, blame, buffer,
     buffer_lifecycle, buffer_registry, claude_plugin, cli_spec, code_index, code_search,
     command_palette, commit_context, commit_graph, commit_list, commit_message, commit_picker,
-    commit_preview, completion, conflict_session, cursor_motion, debounce,
+    commit_preview, completion, conflict_session, cursor_motion, data_view, debounce,
     default_mouse_capture_policy, diagnostic_spans, diagnostics, diagnostics_picker, diff,
     diff_cache, diff_changes, diff_map, diff_render_cli, diff_warm, display_map, dump,
     editor_state, editor_view, file_content, file_finder, fuzzy, git_jobs, git_status, help, host,

@@ -755,6 +755,11 @@ on init {
     # Named finder scope: globs relative to the workspace root that Shift-Tab
     # cycles to after All and Modified.
     # finder.scope.src = ["src/**"];
+
+    # How files of one data extension open, `data` for Data View or `text` for
+    # their text. The key is the extension inside one .gz, so csv covers
+    # sales.csv.gz too. An extension with no line opens in Data View.
+    # data_view.open.csv = text;
 }
 
 # Bindings can be scoped by predicate blocks: `<predicate> { <bindings> }`.

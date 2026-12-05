@@ -6,8 +6,10 @@
 //! tells a data file from any other by its extension, and holds the two
 //! presentations a reader chooses between.
 
+use crate::{buffer::BufferId, buffer_registry::BufferRegistry};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
+use stoat_config::DataOpen;
 
 /// The format of a data file, by its extension.
 ///
@@ -51,17 +53,7 @@ impl DataFormat {
     /// The extension compares without case, after one `.gz` is stripped, so
     /// `sales.csv.gz` reads as CSV.
     pub fn of(path: &Path) -> Option<Self> {
-        match extension(path)?.as_str() {
-            "csv" => Some(Self::Csv),
-            "tsv" => Some(Self::Tsv),
-            "json" => Some(Self::Json),
-            "jsonc" => Some(Self::Jsonc),
-            "json5" => Some(Self::Json5),
-            "ndjson" | "jsonl" => Some(Self::Ndjson),
-            "ron" => Some(Self::Ron),
-            "yaml" | "yml" => Some(Self::Yaml),
-            _ => None,
-        }
+        Self::of_extension(&extension(path)?)
     }
 
     /// The form Data View gives a file of this format.
@@ -90,6 +82,43 @@ impl DataFormat {
             Self::Yaml => "yaml",
         }
     }
+
+    /// The data format a lowercase extension reads as.
+    fn of_extension(ext: &str) -> Option<Self> {
+        match ext {
+            "csv" => Some(Self::Csv),
+            "tsv" => Some(Self::Tsv),
+            "json" => Some(Self::Json),
+            "jsonc" => Some(Self::Jsonc),
+            "json5" => Some(Self::Json5),
+            "ndjson" | "jsonl" => Some(Self::Ndjson),
+            "ron" => Some(Self::Ron),
+            "yaml" | "yml" => Some(Self::Yaml),
+            _ => None,
+        }
+    }
+}
+
+/// The data format of buffer `id` and how it shows, or `None` for a buffer
+/// with no file or a file that is not data.
+///
+/// A choice the reader made for the buffer wins. Without one, `open`, the
+/// `data_view.open.<ext>` setting, decides by the file's extension, and an
+/// extension it leaves out shows in Data View.
+pub fn presented(
+    buffers: &BufferRegistry,
+    open: &BTreeMap<String, DataOpen>,
+    id: BufferId,
+) -> Option<(DataFormat, Presentation)> {
+    let path = buffers.path_for(id)?;
+    let ext = extension(path)?;
+    let format = DataFormat::of_extension(&ext)?;
+    let shown = match (buffers.presentation(id), open.get(&ext)) {
+        (Some(chosen), _) => chosen,
+        (None, Some(DataOpen::Text)) => Presentation::Text,
+        (None, Some(DataOpen::Data) | None) => Presentation::DataView,
+    };
+    Some((format, shown))
 }
 
 /// The lowercased extension of the file at `path`, looking through one `.gz`
@@ -106,8 +135,10 @@ pub fn extension(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataFormat, DataKind};
-    use std::path::Path;
+    use super::{presented, DataFormat, DataKind, Presentation};
+    use crate::buffer_registry::BufferRegistry;
+    use std::{collections::BTreeMap, path::Path};
+    use stoat_config::DataOpen;
 
     #[test]
     fn a_data_extension_reads_through_one_gzip_suffix() {
@@ -151,6 +182,34 @@ mod tests {
                 structured.map(DataFormat::kind)
             ),
             ([DataKind::Table; 2], [DataKind::StructuredText; 6]),
+        );
+    }
+
+    #[test]
+    fn the_override_beats_the_setting_and_the_setting_beats_the_default() {
+        let mut buffers = BufferRegistry::new();
+        let (csv, _) = buffers.open(Path::new("/a.csv"), "a,b\n");
+        let (notes, _) = buffers.open(Path::new("/notes.txt"), "plain\n");
+        let csv_as_text = BTreeMap::from([("csv".to_string(), DataOpen::Text)]);
+
+        let by_default = presented(&buffers, &BTreeMap::new(), csv);
+        let by_setting = presented(&buffers, &csv_as_text, csv);
+        buffers.set_presentation(csv, Some(Presentation::DataView));
+        let by_choice = presented(&buffers, &csv_as_text, csv);
+
+        assert_eq!(
+            [
+                by_default,
+                by_setting,
+                by_choice,
+                presented(&buffers, &csv_as_text, notes),
+            ],
+            [
+                Some((DataFormat::Csv, Presentation::DataView)),
+                Some((DataFormat::Csv, Presentation::Text)),
+                Some((DataFormat::Csv, Presentation::DataView)),
+                None,
+            ],
         );
     }
 }

@@ -4878,6 +4878,7 @@ mod tests {
                 lsp_globals: None,
                 finder_scopes: BTreeMap::new(),
                 finder_default_scope: Some("all".to_string()),
+                data_view_open: BTreeMap::new(),
             },
         );
     }

@@ -16,7 +16,9 @@ use crate::{
     command_palette::CommandPalette,
     commit_preview::CommitPreview,
     conflict_session::{ConflictHover, PendingConflictFile},
-    cursor_motion, debounce,
+    cursor_motion,
+    data_view::{self, DataFormat, Presentation},
+    debounce,
     diff_changes::{REVEAL_FADE, REVEAL_HOLD},
     display_map::syntax_theme::{self, SyntaxStyles},
     editor_state::{EditorId, EditorState, ScrollGlide},
@@ -5471,6 +5473,22 @@ impl Stoat {
             return &term.mode;
         }
         &self.fallback_mode
+    }
+
+    /// The data format of the focused pane's file and how it shows, or `None`
+    /// when the pane shows no data file.
+    ///
+    /// A table view answers for the file it reads, whichever of its parts holds
+    /// the focus. Any other pane answers for the buffer of its focused editor,
+    /// as [`Workspace::focused_editor`] resolves it, so a modal over the pane
+    /// leaves the answer as it was.
+    pub fn focused_presentation(&self) -> Option<(DataFormat, Presentation)> {
+        let ws = self.active_workspace();
+        let buffer = match ws.focused_table() {
+            Some(table) => table.buffer,
+            None => ws.focused_editor()?.1,
+        };
+        data_view::presented(&ws.buffers, &self.settings.data_view_open, buffer)
     }
 
     /// Whether the focused pane builds a selection, which a motion reads to
