@@ -48,7 +48,7 @@ use stoat_kit::{
     diag::{Code, Diagnostic, Severity},
     doc::{
         csv::{self, CsvOptions},
-        json, Doc, DocError,
+        json, Doc, DocError, NodeRef,
     },
     edit, plan,
     run::{self, Event, Summary},
@@ -323,6 +323,12 @@ pub struct TableState {
     /// The cell the cursor stands on, its row and its column in
     /// [`Self::result`].
     pub cursor: (usize, usize),
+    /// The byte of the source's text whose cell the cursor moves to once the
+    /// run over the source's current text ends.
+    ///
+    /// A table set over its editor takes the editor cursor's byte here, so the
+    /// grid opens on the cell the text cursor stood in.
+    pub seek: Option<usize>,
     /// The first row and the first column the grid shows.
     pub scroll: (usize, usize),
     /// The body rows and the whole columns the last paint showed, which the
@@ -404,6 +410,7 @@ impl TableState {
             chips: Vec::new(),
             result: TableResult::default(),
             cursor: (0, 0),
+            seek: None,
             scroll: (0, 0),
             viewport: (0, 0),
             doc: None,
@@ -1009,6 +1016,85 @@ impl TableState {
                 .replace_from_server(path, KIT_SOURCE.into(), Vec::new(), Vec::new());
         }
     }
+
+    /// Move the cursor to the cell that holds byte [`Self::seek`] of the
+    /// source once the run over the source's `version` has ended, answering
+    /// whether it found the cell.
+    ///
+    /// The seek clears when that run ends, also when the run could not read the
+    /// source or no row holds the byte's record, as when a query filters the
+    /// record out. A byte meant for one text then never lands in a later one.
+    fn land_seek(&mut self, version: u64) -> bool {
+        let Some(offset) = self.seek else {
+            return false;
+        };
+        if self.result.running || self.ran.map(|(source, _)| source) != Some(version) {
+            return false;
+        }
+        self.seek = None;
+
+        let Some(doc) = self
+            .doc
+            .as_ref()
+            .filter(|(read, _)| *read == version)
+            .map(|(_, doc)| Arc::clone(doc))
+        else {
+            return false;
+        };
+        let Some((record, field)) = doc.cell_at(offset) else {
+            return false;
+        };
+
+        let row = self.result.rows.iter().position(|row| {
+            row.origin.as_ref().is_some_and(|origin| {
+                Arc::ptr_eq(origin.doc(), &doc) && origin.position() as usize == record
+            })
+        });
+        // A header byte over a column the first record lacks has no field of
+        // that record, so the document's column gives the key.
+        let key = doc
+            .record(record)
+            .and_then(|node| node.entries().into_iter().nth(field))
+            .map(|(key, _)| key)
+            .or_else(|| {
+                doc.columns()
+                    .get(field)
+                    .map(|column| Arc::clone(&column.name))
+            });
+        let column = key.and_then(|key| {
+            self.result
+                .columns
+                .iter()
+                .position(|column| matches!(column.path.as_slice(), [name] if *name == key))
+        });
+
+        let (Some(row), Some(column)) = (row, column) else {
+            return false;
+        };
+        self.cursor_to(Some(row), Some(column));
+        true
+    }
+
+    /// The offset in the source's text of the cell under the cursor, or of the
+    /// start of its row's record for a cell a step computed.
+    ///
+    /// `None` for a row that no record of the source's document holds, as a
+    /// grouped row or a row of another file.
+    fn cursor_offset(&self) -> Option<usize> {
+        let (_, doc) = self.doc.as_ref()?;
+        let row = self.result.rows.get(self.cursor.0)?;
+        let cell = self
+            .result
+            .columns
+            .get(self.cursor.1)
+            .and_then(|column| shape::cell(row, column));
+        let read_here = |node: &&NodeRef| Arc::ptr_eq(node.doc(), doc);
+        cell.as_ref()
+            .and_then(Value::origin)
+            .filter(read_here)
+            .or(row.origin.as_ref().filter(read_here))
+            .map(|node| node.span().start)
+    }
 }
 
 /// A table's read and run on the blocking pool, and the channel its messages
@@ -1375,6 +1461,12 @@ impl Catalog for TableCatalog {
 /// parks the table. A diff view and a conflict view keep their editor, and a
 /// Structured Text format shows its editor whatever it presents as.
 ///
+/// The cursors follow each other across the swap. A table set over its editor
+/// takes the editor cursor's byte as its [`TableState::seek`], and
+/// [`pump_tables`] moves the grid cursor to that byte's cell once the run over
+/// the current text ends. A table that parks puts the editor cursor on its
+/// grid cell's first byte, as [`park_table`] says.
+///
 /// A parked table leaves the workspace once its buffer is closed or no pane in
 /// any tab shows the editor it covers, since nothing can bring it back then.
 pub fn sync_data_views(stoat: &mut Stoat) -> bool {
@@ -1448,16 +1540,28 @@ fn show_table_over(
         },
     };
 
+    let seek = ws.editors.get_mut(editor_id).map(|editor| {
+        // The editor waits under the table, so a chord mode left on it would
+        // come back with it when the buffer turns to Text.
+        editor.mode = "normal".to_string();
+        newest_offset(editor)
+    });
     if let Some(table) = ws.tables.get_mut(id) {
         table.parked = false;
-    }
-    // The editor waits under the table, so a chord mode left on it would come
-    // back with it when the buffer turns to Text.
-    if let Some(editor) = ws.editors.get_mut(editor_id) {
-        editor.mode = "normal".to_string();
+        table.seek = seek;
     }
     ws.panes.pane_mut(pane_id).view = View::Table(id);
     true
+}
+
+/// The byte of its buffer's text that `editor`'s newest cursor stands on.
+fn newest_offset(editor: &mut EditorState) -> usize {
+    let snapshot = editor.display_map.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let newest = editor.selections.newest_anchor();
+    let tail = buffer.resolve_anchor(&newest.tail());
+    let head = buffer.resolve_anchor(&newest.head());
+    stoat_text::cursor_offset(buffer.rope(), tail, head)
 }
 
 /// How buffer `id` presents when it holds a CSV or TSV file, the formats Data
@@ -1511,10 +1615,11 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 ///
 /// A parked table runs nothing until it returns to its pane. A table of the
 /// active tab whose buffer has left the registry closes back to the view it
-/// covered, and one elsewhere stays as it is. Answers whether a pane changed
-/// its view, a table closed, a query was read, a run started, or a message
-/// came in, so a caller that drives the pumps to rest stops once nothing
-/// moves.
+/// covered, and one elsewhere stays as it is. A table whose run over the
+/// current text has ended moves its cursor to its [`TableState::seek`].
+/// Answers whether a pane changed its view, a table closed, a query was read,
+/// a run started, a message came in, or a seek moved a cursor, so a caller
+/// that drives the pumps to rest stops once nothing moves.
 ///
 /// See also:
 /// - [`sync_data_views`], the first step, for how a pane follows its buffer's presentation.
@@ -1579,6 +1684,8 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
                 table.refresh_tree();
             }
         }
+        let version = buffer.read().expect("buffer poisoned").version();
+        moved |= table.land_seek(version);
     }
     moved
 }
@@ -1974,6 +2081,10 @@ pub fn close_table_for_open(ws: &mut Workspace, executor: &Executor, pane_id: Pa
 /// closed. A pane that shows no table, or a table that covers no live editor,
 /// stays as it was.
 ///
+/// The editor's cursor moves to the first byte of the cell under the grid
+/// cursor, or to the start of its row's record for a cell a query computed.
+/// A row no record of the file holds leaves the editor's cursor where it was.
+///
 /// See also:
 /// - [`sync_data_views`], which parks a table whose buffer turns to Text and brings it back when
 ///   the buffer turns to Data View.
@@ -1990,6 +2101,14 @@ pub fn park_table(ws: &mut Workspace, pane_id: PaneId) -> bool {
     let Some(editor) = ws.editors.get_mut(editor_id) else {
         return false;
     };
+
+    if let Some(offset) = table.cursor_offset() {
+        let snapshot = editor.display_map.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        editor
+            .selections
+            .set_block_cursor(offset.min(buffer.rope().len()), buffer);
+    }
 
     table.parked = true;
     table.focus = TableFocus::Grid;

@@ -8,7 +8,7 @@ use std::{
 };
 use stoat::{
     action_handlers::{self, pane},
-    app::UpdateEffect,
+    app::{self, UpdateEffect},
     buffer_lifecycle,
     buffer_registry::ReadOnly,
     data_view::{DataFormat, Presentation},
@@ -2105,4 +2105,182 @@ fn the_format_command_rewrites_the_query_as_one_undo_step() {
             Some("the query does not parse"),
         ),
     );
+}
+
+/// Puts the focused editor's one cursor on byte `offset` of its text.
+fn put_cursor(h: &mut TestHarness, offset: usize) {
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
+    let snapshot = editor.display_map.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    editor.selections.set_block_cursor(offset, buffer);
+}
+
+/// The byte the focused editor's newest cursor stands on.
+fn text_cursor(h: &mut TestHarness) -> Option<usize> {
+    let editor = focused_editor(h);
+    h.stoat.newest_cursor_offset(editor)
+}
+
+/// The offset of the first `needle` in `SALES_CSV`.
+fn sales_offset(needle: &str) -> usize {
+    SALES_CSV.find(needle).expect("a needle of SALES_CSV")
+}
+
+/// The first `126.00` is the revenue of the second record.
+#[test]
+fn showing_the_table_puts_the_cursor_on_the_text_cursors_cell() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    open(&mut h, "sales.csv", SALES_CSV);
+    put_cursor(&mut h, sales_offset("126.00"));
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+
+    assert_eq!(focused_table(&h).cursor, (1, 5));
+}
+
+/// Row 4 holds the first `east` record.
+#[test]
+fn showing_the_text_puts_the_cursor_on_the_grid_cells_first_byte() {
+    let mut h = sales_table(24);
+    cursor_on(&mut h, 4, "region");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+
+    assert_eq!(text_cursor(&mut h), Some(sales_offset("east")));
+}
+
+/// A jump shows the file's editor and moves its cursor before the next pump,
+/// as a goto-definition or a search hit does, and the table that pump sets
+/// over the editor opens on the cursor's cell.
+#[test]
+fn a_jump_into_a_csv_lands_on_the_byte_cell() {
+    let mut h = TestHarness::default();
+    open(&mut h, "notes.txt", "notes\n");
+    let path = h.write_file("sales.csv", SALES_CSV);
+    h.stoat.open_file(&path);
+    put_cursor(&mut h, sales_offset("126.00"));
+    h.settle();
+
+    assert_eq!(focused_table(&h).cursor, (1, 5));
+}
+
+/// The filter keeps the three `west` records, and the text cursor goes to the
+/// first `south` record, which the grid does not show.
+#[test]
+fn a_filtered_out_record_leaves_the_grid_cursor() {
+    let mut h = sales_table(24);
+    type_query(&mut h, "filter region == \"west\"");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    cursor_on(&mut h, 1, "region");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    put_cursor(&mut h, sales_offset("south"));
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!((table.cursor, table.seek), ((1, 2), None));
+}
+
+/// The first record is short and lacks `c`, so the header's `c` seeks the
+/// first row in the column the later record fills.
+#[test]
+fn a_header_byte_seeks_the_first_row_at_its_column() {
+    let text = "a,b,c\n1,2\n3,4,5\n";
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    open(&mut h, "short.csv", text);
+    put_cursor(&mut h, text.find('c').expect("the header's c"));
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+
+    assert_eq!(focused_table(&h).cursor, (0, 2));
+}
+
+/// A derived cell holds no byte of the file, so the text cursor goes to the
+/// start of its row's record, the third.
+#[test]
+fn a_computed_cell_puts_the_text_cursor_at_its_record() {
+    let mut h = sales_table(24);
+    type_query(&mut h, "derive {double = qty * 2}");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    cursor_on(&mut h, 2, "double");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+
+    assert_eq!(text_cursor(&mut h), Some(sales_offset("10243")));
+}
+
+/// An edit while the table is parked moves the records under the text cursor,
+/// so the seek waits for the run over the edited text. With the first record
+/// gone, the first `126.00` is the revenue of row 0.
+#[test]
+fn a_return_after_an_edit_seeks_in_the_edited_text() {
+    let mut h = sales_table(24);
+    let id = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("a focused table");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let edited = SALES_CSV.replacen("10241,2026-10-13,west,stoat tee,6,144.00,ada\n", "", 1);
+    set_text(&h, id, &edited);
+    put_cursor(&mut h, edited.find("126.00").expect("a revenue of 126.00"));
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let waiting = focused_table(&h).seek.is_some();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!((waiting, focused_table(&h).cursor), (true, (0, 5)));
+}
+
+/// A run on the pool sends its rows later, so the seek waits for the run to
+/// end rather than looking among the rows so far.
+#[test]
+fn the_seek_waits_for_the_run_to_end() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    open(&mut h, "sales.csv", SALES_CSV);
+    put_cursor(&mut h, sales_offset("126.00"));
+    h.hold_blocking();
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    table::pump_tables(&mut h.stoat);
+    let waiting = focused_table(&h).seek;
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (waiting, focused_table(&h).cursor),
+        (Some(sales_offset("126.00")), (1, 5)),
+    );
+}
+
+/// A query over another file shows that file's records, whose bytes are not
+/// this file's, so neither cursor follows the other. The copy shares this
+/// file's records and columns, so each of its cells has a twin here.
+#[test]
+fn rows_of_another_file_leave_both_cursors() {
+    let mut h = sales_table(24);
+    h.write_file("copy.csv", SALES_CSV);
+    sales_query(&mut h, "from \"copy.csv\"");
+    cursor_on(&mut h, 1, "revenue");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let text = text_cursor(&mut h);
+    put_cursor(&mut h, sales_offset("east"));
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+
+    assert_eq!((text, focused_table(&h).cursor), (Some(0), (1, 5)));
 }

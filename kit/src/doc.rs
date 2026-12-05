@@ -164,6 +164,44 @@ impl Doc {
         self.records.get(index).map(|&id| self.node(id))
     }
 
+    /// The default record and the field that hold byte `offset` of the text,
+    /// as an index into [`Doc::records`] and one into the record's
+    /// [`NodeRef::entries`], or `None` for a document with no record.
+    ///
+    /// A byte between two fields, or past a record's last field, belongs to
+    /// the field before it. A byte before the first record, as in a table's
+    /// header, belongs to the first record, under the column whose header cell
+    /// starts at or before it.
+    pub fn cell_at(self: &Arc<Self>, offset: usize) -> Option<(usize, usize)> {
+        let first = *self.records.first()?;
+        if offset < self.nodes[index(first)].start as usize {
+            // A column a long row adds past the header has no header cell, and
+            // its span is the empty one at the start of the text.
+            let column = self
+                .columns
+                .iter()
+                .enumerate()
+                .rposition(|(at, column)| {
+                    (at == 0 || column.span.start > 0) && column.span.start <= offset
+                })
+                .unwrap_or(0);
+            return Some((0, column));
+        }
+
+        // A reader marks records as it meets them, so they lie in text order.
+        let record = self
+            .records
+            .partition_point(|&id| self.nodes[index(id)].start as usize <= offset)
+            .saturating_sub(1);
+        let field = self
+            .record(record)?
+            .entries()
+            .iter()
+            .rposition(|(_, node)| node.span().start <= offset)
+            .unwrap_or(0);
+        Some((record, field))
+    }
+
     fn node(self: &Arc<Self>, id: NodeId) -> NodeRef {
         NodeRef {
             doc: Arc::clone(self),
@@ -633,7 +671,10 @@ fn offset(at: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Doc, DocBuilder, DocError, NodeId, NodeRef};
+    use super::{
+        csv::{self, CsvOptions},
+        Doc, DocBuilder, DocError, NodeId, NodeRef,
+    };
     use crate::value::{Kind, Record, Scalar, Tagged, Value};
     use std::{
         collections::hash_map::DefaultHasher,
@@ -966,6 +1007,48 @@ mod tests {
                 column: 1,
                 message: "here".to_string(),
             },
+        );
+    }
+
+    /// The cell of the first byte of each of `needles` in `text`, read as a
+    /// CSV file with a header.
+    fn cells_at(text: &str, needles: &[&str]) -> Vec<Option<(usize, usize)>> {
+        let doc =
+            csv::parse("t.csv", Arc::from(text), CsvOptions::default()).expect("the csv reads");
+        needles
+            .iter()
+            .map(|needle| doc.cell_at(text.find(needle).expect("a needle of the text")))
+            .collect()
+    }
+
+    /// The line break after `2`, the first byte of `\n3`, belongs to the last
+    /// field of the record before it, and the header's `b` to the first record.
+    #[test]
+    fn a_byte_maps_to_its_record_and_field() {
+        assert_eq!(
+            cells_at("a,b\n1,2\n3,4\n", &["1", "2", "4", "\n3", "b"]),
+            [
+                Some((0, 0)),
+                Some((0, 1)),
+                Some((1, 1)),
+                Some((0, 1)),
+                Some((0, 1))
+            ],
+        );
+    }
+
+    #[test]
+    fn a_doc_with_no_record_has_no_cell() {
+        assert_eq!(cells_at("a,b\n", &["a", "b"]), [None, None]);
+    }
+
+    /// The third column has no header cell, so each header byte stays under
+    /// the header cell that holds it.
+    #[test]
+    fn a_header_byte_skips_the_columns_a_long_row_added() {
+        assert_eq!(
+            cells_at("a,b\n1,2,3\n", &["a", "b"]),
+            [Some((0, 0)), Some((0, 1))],
         );
     }
 }
