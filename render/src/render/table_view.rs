@@ -4,18 +4,20 @@
 use crate::render::{
     self,
     chrome::{self, LabeledRing},
-    cursor_popup, editor, paint, popout, text,
+    cursor_popup, editor, paint, pane,
+    pixel_rows::{self, PixelBar, Placer, RunsAt},
+    popout, text,
     undercurl::UndercurlBatch,
     FrameCtx, TypeScale,
 };
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, Cell},
     layout::Rect,
     style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
 use slotmap::SlotMap;
-use std::{borrow::Cow, ops::Range, path::Path};
+use std::{array, borrow::Cow, iter, ops::Range, path::Path};
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     editor_state::{EditorId, EditorState},
@@ -27,9 +29,10 @@ use stoat_state::{
     },
     pane::Pane,
     table::{
-        self, FrameKind, MenuEntry, TableFocus, TableLayout, TableRegions, TableResult, TableState,
+        self, FrameKind, MenuEntry, PlacedRow, TableBox, TableFocus, TableLayout, TableRegions,
+        TableResult, TableState,
     },
-    theme::{scope, Theme, TypeRole},
+    theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
     theme_colors::ResolvedChrome,
 };
 use stoat_text::Point;
@@ -82,6 +85,10 @@ const TREE_NOTE_MARK: char = '\u{25b2}';
 /// The narrowest the Column Menu's rows run, in cells, the width of the
 /// TableDuck board's 230 px popout.
 const MENU_WIDTH: u16 = 26;
+
+/// The px from a pixel table row's bottom up to the top of the 1 px bar that
+/// underlines a cell, as the Query Editor's cells mark a diagnostic.
+const UNDERLINE_RISE_PX: u16 = 2;
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -206,7 +213,74 @@ impl TreeStyles {
     }
 }
 
-/// Paint `state`'s grid over `pane`'s area, in cells.
+/// A pixel table's scratch grid after its cell painters ran, which draws each
+/// of its rows where its [`TableBox`] places the row.
+struct Scratch<'a> {
+    grid: &'a Buffer,
+    look: &'a TableBox,
+    /// The Island's surface, which a cell on it leaves bare.
+    surface: Option<[u8; 3]>,
+    /// The color a cell whose foreground has no RGB value draws in.
+    fallback: [u8; 3],
+}
+
+impl Scratch<'_> {
+    /// Draw the grid's row `placed.row` in its place, as a bar under each
+    /// stretch of cells off the surface, a 1 px bar under each underlined
+    /// stretch, and its text as runs on the row's line.
+    ///
+    /// The grid's first and last columns hold the frame [`table::regions`]
+    /// leaves, so a row draws the cells between them from the frame's inner
+    /// left.
+    fn emit(&self, placed: PlacedRow, placer: &mut Placer, buf: &mut Buffer, scene: &mut ApcScene) {
+        let (m, area) = (&self.look.metrics, self.look.area);
+        let left = self.look.inner()[0];
+        let cells = 1..self.look.columns().saturating_add(1);
+        let first = cells.start;
+        let cell_width = u32::from(m.cell[0]);
+        let bar = |stretch: Range<u16>, y, height, color| PixelBar {
+            x: i16::try_from(m.px_cols(left + u32::from(stretch.start - first) * cell_width))
+                .unwrap_or(i16::MAX),
+            y,
+            width: m.px_cols(u32::from(stretch.end - stretch.start) * cell_width),
+            height,
+            color,
+            radius: 0,
+        };
+
+        let fill =
+            |cell: &Cell| paint::style_rgb(Some(cell.bg)).filter(|&bg| Some(bg) != self.surface);
+        for (stretch, color) in stretches(self.grid, placed.row, cells.clone(), fill) {
+            if let Some(color) = color {
+                let fill = bar(stretch, placed.top, m.px_rows16(placed.height), color);
+                pixel_rows::bar(placer, m, area, &fill, buf, scene);
+            }
+        }
+
+        let underline = |cell: &Cell| {
+            cell.modifier
+                .contains(Modifier::UNDERLINED)
+                .then(|| paint::style_rgb(Some(cell.fg)).unwrap_or(self.fallback))
+        };
+        let underline_top = (placed.top + placed.height).saturating_sub(m.px(UNDERLINE_RISE_PX));
+        for (stretch, color) in stretches(self.grid, placed.row, cells.clone(), underline) {
+            if let Some(color) = color {
+                let line = bar(stretch, underline_top, m.rows16(1), color);
+                pixel_rows::bar(placer, m, area, &line, buf, scene);
+            }
+        }
+
+        let at = RunsAt {
+            col: m.px_cols(left),
+            scale: FULL_CELL_SCALE,
+            anchor: placer.line(m, area, placed.line, scene),
+            fallback: self.fallback,
+        };
+        pixel_rows::emit_cells(self.grid, placed.row, cells, &at, buf, scene);
+    }
+}
+
+/// Paint `state`'s grid over `pane`'s area.
 ///
 /// The header row fills with `ui.table.header` and holds each column's name,
 /// bold, then its Type Tag in `ui.table.header.type` when both fit the column.
@@ -229,6 +303,11 @@ impl TreeStyles {
 /// Inside stoatty the grid sits in its Table Frame, a dashed ring with the
 /// Frame Label cut into its top edge, which says what source in `buffers`
 /// backs the grid.
+///
+/// A stoatty that reads pixel rows and inks draws the table as one pixel
+/// surface on the pane's Island, with its frame and regions at the boards'
+/// heights as [`TableBox`] stacks them and no cell under it written. Every
+/// other terminal lays the regions out in cells, as [`table::regions`] does.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
@@ -238,14 +317,44 @@ pub(crate) fn render_table(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    paint_frame(pane, state, ctx.buffers, frame, buf, scene);
-
     let query_lines = ctx.buffers.get(state.query_buffer).map_or(1, |query| {
         let query = query.read().expect("buffer poisoned");
         query.rope().max_point().row + 1
     });
-    let regions = table::regions(pane.area, state.result.rows.len(), query_lines);
-    state.fit_rows(regions.body.height);
+    let look = pixel_rows::row_metrics_of(frame.theme, scene)
+        .filter(|_| scene.inks() && frame.backdrop_panels)
+        .map(|metrics| {
+            let reach = pane::island_reach(pane.area, frame, metrics);
+            (TableBox::of(metrics, pane.area, reach, query_lines), reach)
+        });
+    paint_frame(pane, state, ctx.buffers, look.as_ref(), frame, buf, scene);
+
+    match look {
+        Some((look, _)) => paint_surface(&look, focused, state, ctx, frame, buf, scene),
+        None => {
+            let regions = table::regions(pane.area, state.result.rows.len(), query_lines);
+            state.fit_rows(regions.body.height);
+            paint_regions(pane.area, regions, focused, state, ctx, frame, buf, scene);
+        },
+    }
+}
+
+/// Paint table `state`'s Query Editor, chip strip, header, and body into
+/// `regions`, which lay out in `area`.
+///
+/// The cell form paints them into the pane's own cells, and the pixel form
+/// into the scratch grid of [`paint_surface`].
+#[allow(clippy::too_many_arguments)]
+fn paint_regions(
+    area: Rect,
+    regions: TableRegions,
+    focused: bool,
+    state: &mut TableState,
+    ctx: TableCtx<'_>,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
     let columns = match state.layout {
         TableLayout::Grid => fit_columns(state, regions),
         TableLayout::Tree => Vec::new(),
@@ -306,8 +415,125 @@ pub(crate) fn render_table(
 
     if grid_focused {
         paint_cursor(state, &columns, regions, frame.theme, buf);
-        paint_menu(state, &columns, regions, pane.area, frame.theme, buf, scene);
+        paint_menu(state, &columns, regions, area, frame.theme, buf, scene);
     }
+}
+
+/// Paint table `state` as one pixel surface in `look`, its regions at the
+/// boards' heights, with no cell under it written.
+///
+/// The regions' cell painters draw into a scratch grid, which fades as the
+/// pane's cells do, and each of its rows draws as bars and text runs where
+/// `look` places it. A rule in `ui.divider` closes off the Query Editor, the
+/// chip strip, and the header.
+fn paint_surface(
+    look: &TableBox,
+    focused: bool,
+    state: &mut TableState,
+    ctx: TableCtx<'_>,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let theme = frame.theme;
+    let regions = look.scratch(state.result.rows.len());
+    let mut grid = Buffer::filled(look.scratch_area(), render::surface_blank(theme));
+    // The grid stands nowhere on screen. Its query cursor paints as a block,
+    // which keeps the terminal's own cursor hidden, and its undercurls stay off
+    // the frame's batch, so the editor underlines a diagnostic's cells instead.
+    let mut undercurls = UndercurlBatch::default();
+    let ctx = TableCtx {
+        undercurls: &mut undercurls,
+        ..ctx
+    };
+    let frame = FrameCtx {
+        terminal_cursor_editor: None,
+        ..frame
+    };
+    // A scene that is not live takes every chip, hairline, and popout in cells.
+    let mut cells_only = ApcScene::new();
+    cells_only.set_live(false);
+
+    state.fit_rows(look.body_rows);
+    paint_regions(
+        grid.area,
+        regions,
+        focused,
+        state,
+        ctx,
+        frame,
+        &mut grid,
+        &mut cells_only,
+    );
+    resolve_reversed(&mut grid);
+    pane::dim_pane(grid.area, focused, frame, &mut grid);
+
+    let surface = paint::style_rgb(theme.get(scope::UI_BACKGROUND).bg);
+    let scratch = Scratch {
+        grid: &grid,
+        look,
+        surface,
+        fallback: paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]),
+    };
+    let mut placer = Placer::default();
+    for placed in look.placed_rows(regions) {
+        scratch.emit(placed, &mut placer, buf, scene);
+    }
+
+    if let Some(rgb) = paint::style_rgb(theme.get(scope::UI_DIVIDER).fg) {
+        let dim = frame.pane_dim(focused);
+        let color = surface.map_or(rgb, |surface| paint::dim_rgb(rgb, surface, dim));
+        let m = &look.metrics;
+        let [left, _, width, _] = look.inner();
+        for y in look.rule_tops() {
+            let rule = PixelBar {
+                x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
+                y,
+                width: m.px_cols(width),
+                height: m.rows16(1),
+                color,
+                radius: 0,
+            };
+            pixel_rows::bar(&mut placer, m, look.area, &rule, buf, scene);
+        }
+    }
+    placer.end(scene);
+}
+
+/// Swap the colors of each reversed cell of `grid` and clear its reversal.
+///
+/// A row of a pixel table draws its cells as bars and runs, which read each
+/// cell's colors as set, so a block cursor drawn reversed would vanish.
+fn resolve_reversed(grid: &mut Buffer) {
+    for cell in &mut grid.content {
+        if cell.modifier.contains(Modifier::REVERSED) {
+            (cell.fg, cell.bg) = (cell.bg, cell.fg);
+            cell.modifier.remove(Modifier::REVERSED);
+        }
+    }
+}
+
+/// The longest stretches of the cells `cells` of row `row` of `grid` that
+/// answer one `key`, each with that key.
+fn stretches<K: PartialEq>(
+    grid: &Buffer,
+    row: u16,
+    cells: Range<u16>,
+    key: impl Fn(&Cell) -> K,
+) -> impl Iterator<Item = (Range<u16>, K)> {
+    let mut x = cells.start;
+    iter::from_fn(move || {
+        if x >= cells.end {
+            return None;
+        }
+        let start = x;
+        let first = key(&grid[(start, row)]);
+        x += 1;
+        while x < cells.end && key(&grid[(x, row)]) == first {
+            x += 1;
+        }
+        Some((start..x, first))
+    })
 }
 
 /// Paint `state`'s Column Menu under its column's header cell, over the grid
@@ -959,10 +1185,14 @@ fn cell_count(text: &str) -> u16 {
 /// [`table::regions`] leaves clear, and the label takes the top row's. Only
 /// stoatty draws either, at the backdrop panel protocol or later, under a
 /// theme that colors the frame's ring, its label, and the editor surface.
+///
+/// A pixel table's `look` holds its [`TableBox`] and the reach of its Island,
+/// and its ring stands at the board's margins inside the Island.
 fn paint_frame(
     pane: &Pane,
     state: &TableState,
     buffers: &BufferRegistry,
+    look: Option<&(TableBox, [i32; 4])>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
@@ -998,7 +1228,7 @@ fn paint_frame(
     let spec = LabeledRing {
         style,
         radius: FRAME_RADIUS,
-        edges: FRAME_EDGES,
+        edges: look.map_or(FRAME_EDGES, |(look, reach)| frame_edges(look, *reach)),
         ring,
         label: &label,
         label_color,
@@ -1007,6 +1237,25 @@ fn paint_frame(
     };
     let scale = theme.type_scale(TypeRole::Small);
     chrome::labeled_ring(pane.area, &spec, scale, buf, scene);
+}
+
+/// Where a pixel table's ring stands from its pane's outer cells, top, right,
+/// bottom, then left.
+///
+/// The ring stands at the board's margins inside the Island, whose sides stand
+/// `reach` physical px outside the pane, so a side whose reach passes its
+/// margin stands outside the pane's cells.
+fn frame_edges(look: &TableBox, reach: [i32; 4]) -> [Edge; 4] {
+    array::from_fn(|side| {
+        let reach = (reach[side] as f32 / look.metrics.scale).round() as i32;
+        let inset = i32::from(table::FRAME_MARGIN_PX[side]) - reach;
+        let px = u8::try_from(inset.unsigned_abs()).unwrap_or(u8::MAX);
+        if inset >= 0 {
+            Edge::Inset(px)
+        } else {
+            Edge::Outset(px)
+        }
+    })
 }
 
 /// The columns of `widths` from column `first` that fit the grid, from the
@@ -1201,5 +1450,37 @@ fn fitted(text: &str, room: usize) -> Cow<'_, str> {
     match room {
         0 => Cow::Borrowed(""),
         _ => Cow::Owned(format!("{}\u{2026}", text::clip_to_width(text, room - 1))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_edges;
+    use ratatui::layout::Rect;
+    use stoat_state::{
+        table::TableBox,
+        test_fixture::render_job_list::{M1, M2},
+    };
+    use stoatty_protocol::command::Edge;
+
+    /// A pixel table's ring stands at the board's margins inside the Island at
+    /// any scale, and outside the pane's cells where the Island reaches past a
+    /// margin.
+    #[test]
+    fn the_ring_stands_at_the_margins_inside_the_island() {
+        let edges = |metrics, reach| {
+            let look = TableBox::of(metrics, Rect::new(0, 0, 40, 12), reach, 1);
+            frame_edges(&look, reach)
+        };
+
+        assert_eq!(
+            [edges(M1, [4, 1, 12, 1]), edges(M2, [8, 2, 24, 2])],
+            [[
+                Edge::Inset(4),
+                Edge::Inset(5),
+                Edge::Outset(6),
+                Edge::Inset(5)
+            ]; 2],
+        );
     }
 }

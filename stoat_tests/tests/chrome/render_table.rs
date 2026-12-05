@@ -13,9 +13,10 @@ use stoat::{
     editor_state::EditorState,
     pane::View,
     render::TypeScale,
-    table::TABLE_RUN_DEBOUNCE,
+    table::{TableBox, TABLE_RUN_DEBOUNCE},
     test_fixture::{
         mouse_event,
+        render_job_list::M1,
         table::{ORDERS_JSON, SALES_CSV},
     },
     test_harness::{self, keys, TestHarness},
@@ -29,7 +30,7 @@ use stoatty_protocol::{
         decode_stream, BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow,
         TextRunCommand,
     },
-    BACKDROP_PANEL_PROTOCOL, PROTOCOL_VERSION,
+    BACKDROP_PANEL_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
 };
 
 const ROW_CURSOR: Color = Color::Rgb(1, 2, 3);
@@ -82,6 +83,58 @@ fn shown_in_cells(name: &str, text: &str) -> TestHarness {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty = false;
     shown_as_table(h, name, text)
+}
+
+/// [`shown_as_table`] at 120 by 24 under ermine_night, on a stoatty that reads
+/// pixel rows and inks at a 9 by 18 px cell and the scale 1, where the table
+/// draws as one pixel surface.
+fn shown_in_pixels(name: &str, text: &str) -> TestHarness {
+    let mut h = themed(
+        TestHarness::with_size(120, 24),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = INK_PROTOCOL;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    shown_as_table(h, name, text)
+}
+
+/// Each command of `h`'s scene but the nudges, with the nudge in force where it
+/// stands.
+fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
+    let mut nudge = [0, 0];
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = offset;
+                None
+            },
+            command => Some((nudge, command)),
+        })
+        .collect()
+}
+
+/// Each bar one sixteenth of a row tall that `h`'s scene draws over the focused
+/// pane, as its top in the frame's px at an 18 px row, and its color.
+fn rules(h: &TestHarness) -> Vec<(u32, [u8; 3])> {
+    let area = focused_area(h);
+    let rows = i32::from(area.y) * 16..i32::from(area.bottom()) * 16;
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if bar.height == 1 && rows.contains(&i32::from(bar.y)) => {
+                let top = i32::from(bar.y) * 18 / 16 + i32::from(nudge[1]);
+                Some((
+                    u32::try_from(top).expect("a top inside the frame"),
+                    bar.color,
+                ))
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// [`shown_in_cells`] under theme `theme` of the config `src`.
@@ -2211,4 +2264,83 @@ fn the_data_chip_keeps_the_tag_panel_without_cell_px() {
     ];
 
     assert_eq!(data_chip_panels(&h), [table_chip_panel(&h, edges)]);
+}
+
+/// A pixel table rules off its one-line Query Editor, its chip strip, and its
+/// header at the boards' heights, each rule in the board's divider color on the
+/// px over the region under it.
+#[test]
+fn a_pixel_table_stacks_its_regions_at_the_board_heights() {
+    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let area = focused_area(&h);
+    let look = TableBox::of(M1, area, [0; 4], 1);
+
+    assert_eq!(
+        rules(&h),
+        [look.strip_top(), look.header_top(), look.body_top()]
+            .map(|top| (u32::from(area.y) * 18 + top - 1, STRIP_LINE)),
+    );
+}
+
+/// A pixel table's rows draw their text as runs on the lines the boards'
+/// heights give them, the header's centered in its 20 px band.
+#[test]
+fn a_pixel_tables_rows_draw_their_text_on_their_lines() {
+    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let area = focused_area(&h);
+    let look = TableBox::of(M1, area, [0; 4], 1);
+    let runs = placed(&h);
+    let line_of = |text: &str| {
+        runs.iter().find_map(|(nudge, command)| match command {
+            Command::TextRun(run) if run.text == text => {
+                Some(i32::from(run.row) * 18 / 16 + i32::from(nudge[1]))
+            },
+            _ => None,
+        })
+    };
+    let line = |top: u32| i32::try_from(u32::from(area.y) * 18 + top).ok();
+
+    assert_eq!(
+        ["order_id", "10241", "10242"].map(line_of),
+        [
+            line(look.header_top() + 1),
+            line(look.row_top(0)),
+            line(look.row_top(1)),
+        ],
+    );
+}
+
+/// A pixel table draws its text as runs and its fills as bars, so the grid
+/// stoat renders, before its scene composites over it, holds no symbol in the
+/// table's pane.
+#[test]
+fn a_pixel_table_writes_no_cells() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    let area = focused_area(&h);
+    let grid = h.stoat.render();
+    let written: Vec<(u16, u16)> = (area.top()..area.bottom())
+        .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)))
+        .filter(|&cell| grid[cell].symbol() != " ")
+        .collect();
+
+    assert_eq!(written, []);
+}
+
+/// A stoatty before the ink protocol lays a table out in cells though it reads
+/// pixel rows, as a stoatty that states no cell size does.
+#[test]
+fn a_table_before_the_ink_protocol_keeps_its_cells() {
+    let shown = |cell_pixels| {
+        let mut h = themed(
+            TestHarness::with_size(120, 24),
+            DEFAULT_KEYMAP,
+            "ermine_night",
+        );
+        h.stoat.stoatty_protocol = INK_PROTOCOL - 1;
+        h.stoat.cell_pixels = cell_pixels;
+        h.stoat.display_scale = Some(1.0);
+        rows(&shown_as_table(h, "sales.csv", SALES_CSV), 6)
+    };
+
+    assert_eq!(shown(Some((9, 18))), shown(None));
 }

@@ -23,6 +23,7 @@ use crate::{
         pending::Pending,
     },
     pane::{PaneId, View},
+    picker::RowMetrics,
     view_lifecycle,
     workspace::Workspace,
 };
@@ -81,6 +82,27 @@ const QUERY_ROWS_MAX: u32 = 8;
 /// The fewest body rows the Query Editor leaves the grid, below which it gives
 /// up its own rows first.
 const BODY_ROWS_MIN: u16 = 3;
+
+/// The px a pixel table's frame stands inside its Island, top, right, bottom,
+/// then left, which the TableRaw board sets by `margin: 8px 6px 6px`.
+pub const FRAME_MARGIN_PX: [u16; 4] = [8, 6, 6, 6];
+
+/// The px of a pixel table's Query Editor pad over its first line and under its
+/// last.
+const QUERY_PAD_PX: u16 = 4;
+
+/// The px of a pixel table's query line and of its body row.
+const ROW_PX: u16 = 18;
+
+/// The px of a pixel table's chip strip.
+const STRIP_PX: u16 = 24;
+
+/// The px of a pixel table's header row.
+const HEADER_PX: u16 = 20;
+
+/// The px of a pixel table's frame border and of the rule under its query, its
+/// strip, and its header.
+const RULE_PX: u16 = 1;
 
 /// How long the source and the query hold still before a run starts, so a
 /// filter takes hold a moment after the last key rather than once per key.
@@ -153,6 +175,205 @@ pub struct TableRegions {
     /// The cells of the row numbers at the left of the header and the body,
     /// where the columns start after.
     pub gutter: u16,
+}
+
+/// Where a table view stands in its pane at the boards' pixel sizes, on a
+/// stoatty that draws it as one pixel surface.
+///
+/// The TableRaw board stacks the Query Editor, the chip strip, the header, and
+/// the body rows at heights that are not whole cells, so none of them stands on
+/// the cell grid. The box holds each region's top in physical px from the
+/// top-left corner of the pane's area, with each board px scaled by
+/// [`RowMetrics::px`].
+///
+/// See also:
+/// - [`regions`] for the cell layout every other terminal keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableBox {
+    pub metrics: RowMetrics,
+    /// The pane's area the box lays out in.
+    pub area: Rect,
+    /// The frame's left, top, width, and height in physical px from the area's
+    /// top-left cell corner, its 1 px border included.
+    pub frame: [u32; 4],
+    /// The query lines the Query Editor shows, which a pane too short for three
+    /// body rows lowers first.
+    pub query_lines: u16,
+    /// The body rows whose whole height fits under the header.
+    pub body_rows: u16,
+}
+
+/// A row of a pixel table's scratch grid and where it draws in its
+/// [`TableBox`], in physical px from the area's top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedRow {
+    /// The row in the grid of [`TableBox::scratch`].
+    pub row: u16,
+    /// The top of the row's box.
+    pub top: u32,
+    pub height: u32,
+    /// The top of the row's text line, which a box taller than a line centers.
+    pub line: u32,
+}
+
+impl TableBox {
+    /// The box of a table drawn into `area` for a query of `query_lines` lines,
+    /// under an Island whose sides stand `reach` physical px outside `area`,
+    /// top, right, bottom, then left.
+    ///
+    /// The frame stands at the board's margins inside the Island. The Query
+    /// Editor shows the query's lines, at least one and at most eight, and gives
+    /// up lines while fewer than three body rows fit, down to one line.
+    pub fn of(metrics: RowMetrics, area: Rect, reach: [i32; 4], query_lines: u32) -> TableBox {
+        let margin = FRAME_MARGIN_PX.map(|px| i64::from(metrics.px(px)));
+        let reach = reach.map(i64::from);
+        let [cell_width, cell_height] = metrics.cell.map(i64::from);
+        let px = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
+
+        let (left, top) = (px(margin[3] - reach[3]), px(margin[0] - reach[0]));
+        let right = i64::from(area.width) * cell_width + reach[1] - margin[1];
+        let bottom = i64::from(area.height) * cell_height + reach[2] - margin[2];
+        let mut look = TableBox {
+            metrics,
+            area,
+            frame: [
+                left,
+                top,
+                px(right - i64::from(left)),
+                px(bottom - i64::from(top)),
+            ],
+            query_lines: u16::try_from(query_lines.clamp(1, QUERY_ROWS_MAX)).unwrap_or(1),
+            body_rows: 0,
+        };
+
+        look.body_rows = look.fitted_rows();
+        while look.body_rows < BODY_ROWS_MIN && look.query_lines > 1 {
+            look.query_lines -= 1;
+            look.body_rows = look.fitted_rows();
+        }
+        look
+    }
+
+    /// The frame inside its 1 px border, left, top, width, and height in
+    /// physical px from the area's top-left cell corner.
+    pub fn inner(&self) -> [u32; 4] {
+        let border = self.metrics.px(RULE_PX);
+        let [left, top, width, height] = self.frame;
+        [
+            left + border,
+            top + border,
+            width.saturating_sub(2 * border),
+            height.saturating_sub(2 * border),
+        ]
+    }
+
+    /// The top of the Query Editor's box, the frame's inner top.
+    pub fn query_top(&self) -> u32 {
+        self.inner()[1]
+    }
+
+    /// The top of the chip strip, under the Query Editor's padded lines and its
+    /// rule.
+    pub fn strip_top(&self) -> u32 {
+        let m = &self.metrics;
+        let lines = u32::from(self.query_lines) * m.px(ROW_PX);
+        self.query_top() + 2 * m.px(QUERY_PAD_PX) + lines + m.px(RULE_PX)
+    }
+
+    /// The top of the header row, under the chip strip and its rule.
+    pub fn header_top(&self) -> u32 {
+        self.strip_top() + self.metrics.px(STRIP_PX) + self.metrics.px(RULE_PX)
+    }
+
+    /// The top of the first body row, under the header and its rule.
+    pub fn body_top(&self) -> u32 {
+        self.header_top() + self.metrics.px(HEADER_PX) + self.metrics.px(RULE_PX)
+    }
+
+    /// The top of body row `shown`, counted from the first row the body shows.
+    pub fn row_top(&self, shown: u16) -> u32 {
+        self.body_top() + u32::from(shown) * self.metrics.px(ROW_PX)
+    }
+
+    /// The whole cells across the frame's inner width, which a row's cell
+    /// layout takes.
+    pub fn columns(&self) -> u16 {
+        let cells = self.inner()[2] / u32::from(self.metrics.cell[0].max(1));
+        u16::try_from(cells).unwrap_or(u16::MAX)
+    }
+
+    /// The rect of the grid that [`Self::scratch`] lays out.
+    pub fn scratch_area(&self) -> Rect {
+        let body = self.body_rows.max(BODY_ROWS_MIN);
+        let height = self.query_lines.saturating_add(body).saturating_add(4);
+        Rect::new(0, 0, self.columns().saturating_add(2), height)
+    }
+
+    /// The cell layout of a grid that holds this box's rows, for a result of
+    /// `rows` rows.
+    ///
+    /// The cell painters draw into a grid of this layout, and the pixel form
+    /// draws each of its rows where [`Self::placed_rows`] places it. The grid
+    /// holds `query_lines` query rows, one chip row, one header row, and at
+    /// least three body rows, since [`regions`] keeps the asked query rows and
+    /// a chip row whenever three body rows remain. Body rows past `body_rows`
+    /// draw nowhere.
+    pub fn scratch(&self, rows: usize) -> TableRegions {
+        regions(self.scratch_area(), rows, u32::from(self.query_lines))
+    }
+
+    /// Where each row of `regions`, the layout of [`Self::scratch`], draws in
+    /// the box.
+    ///
+    /// The query's lines come first, then the chip strip, the header, and the
+    /// body rows the box shows.
+    pub fn placed_rows(&self, regions: TableRegions) -> impl Iterator<Item = PlacedRow> {
+        let m = self.metrics;
+        let line = m.px(ROW_PX);
+        let place = move |row: u16, top: u32, height: u32| PlacedRow {
+            row,
+            top,
+            height,
+            line: top + height.saturating_sub(line) / 2,
+        };
+        let (strip_top, header_top) = (self.strip_top(), self.header_top());
+        let (query_top, body_top) = (self.query_top() + m.px(QUERY_PAD_PX), self.body_top());
+
+        let query = (0..regions.query.height).map(move |shown| {
+            place(
+                regions.query.y + shown,
+                query_top + u32::from(shown) * line,
+                line,
+            )
+        });
+        let chips = (regions.chips.y..regions.chips.bottom())
+            .map(move |row| place(row, strip_top, m.px(STRIP_PX)));
+        let header = (regions.header.y..regions.header.bottom())
+            .map(move |row| place(row, header_top, m.px(HEADER_PX)));
+        let body = (0..regions.body.height.min(self.body_rows)).map(move |shown| {
+            place(
+                regions.body.y + shown,
+                body_top + u32::from(shown) * line,
+                line,
+            )
+        });
+        query.chain(chips).chain(header).chain(body)
+    }
+
+    /// The tops of the rules under the Query Editor, the chip strip, and the
+    /// header, each one board px tall.
+    pub fn rule_tops(&self) -> [u32; 3] {
+        let rule = self.metrics.px(RULE_PX);
+        [self.strip_top(), self.header_top(), self.body_top()].map(|top| top.saturating_sub(rule))
+    }
+
+    /// The body rows whose whole height fits between the first row's top and
+    /// the frame's inner bottom.
+    fn fitted_rows(&self) -> u16 {
+        let [_, top, _, height] = self.inner();
+        let room = (top + height).saturating_sub(self.body_top());
+        u16::try_from(room / self.metrics.px(ROW_PX).max(1)).unwrap_or(u16::MAX)
+    }
 }
 
 /// The marks after a column's name in a table's header, which say that the
@@ -2244,14 +2465,14 @@ pub fn column_widths(
 mod tests {
     use super::{
         column_widths, count_text, frame_label, header_marks, publish, read_doc, regions, span_in,
-        status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableLayout,
-        TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH, TREE_RECORD_LIMIT,
+        status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableBox,
+        TableLayout, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
         editor_state::EditorId,
         host::FakeFs,
-        test_fixture::table::ORDERS_JSON,
+        test_fixture::{render_job_list::M1, table::ORDERS_JSON},
     };
     use futures::FutureExt;
     use lsp_types::DiagnosticSeverity;
@@ -2821,6 +3042,86 @@ mod tests {
         assert_eq!(
             [rows(7, 1), rows(8, 1), rows(8, 2), rows(9, 2)],
             [(1, 0, 2, 2), (1, 1, 2, 3), (1, 1, 2, 3), (2, 1, 3, 4)],
+        );
+    }
+
+    /// A pixel table's frame stands at the board's margins inside its Island, and
+    /// each region starts where the one above it and its rule end.
+    #[test]
+    fn a_box_stacks_the_board_heights() {
+        let look = TableBox::of(M1, Rect::new(1, 2, 158, 46), [4, 1, 12, 1], 1);
+
+        assert_eq!(
+            (
+                look.frame,
+                [
+                    look.query_top(),
+                    look.strip_top(),
+                    look.header_top(),
+                    look.body_top(),
+                    look.row_top(1),
+                ],
+                (look.query_lines, look.body_rows, look.columns()),
+            ),
+            ([5, 4, 1412, 830], [5, 32, 57, 78, 96], (1, 41, 156)),
+        );
+    }
+
+    /// A pane too short for three body rows under the query's lines takes lines
+    /// from the Query Editor first, down to one, and the body keeps what is left.
+    #[test]
+    fn a_short_pane_gives_up_query_lines_before_body_rows() {
+        let fit = |height, lines| {
+            let look = TableBox::of(M1, Rect::new(0, 0, 40, height), [0; 4], lines);
+            (look.query_lines, look.body_rows)
+        };
+
+        assert_eq!(
+            [fit(12, 8), fit(12, 4), fit(12, 0), fit(40, 20), fit(4, 3)],
+            [(5, 3), (4, 4), (1, 7), (8, 28), (1, 0)],
+        );
+    }
+
+    /// Each row of a pixel table's scratch grid draws at its region's top, its
+    /// text centered in a box taller than a line. A pane with room for one body
+    /// row still places its query line and its chip strip.
+    #[test]
+    fn scratch_rows_draw_at_their_regions_tops() {
+        let placed = |height, lines| {
+            let look = TableBox::of(M1, Rect::new(0, 0, 40, height), [0; 4], lines);
+            look.placed_rows(look.scratch(10))
+                .map(|placed| {
+                    [
+                        u32::from(placed.row),
+                        placed.top,
+                        placed.height,
+                        placed.line,
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
+        let body =
+            |rows: u32| (0..rows).map(|shown| [5 + shown, 100 + 18 * shown, 18, 100 + 18 * shown]);
+
+        assert_eq!(
+            (placed(12, 2), placed(6, 1)),
+            (
+                [
+                    [1, 13, 18, 13],
+                    [2, 31, 18, 31],
+                    [3, 54, 24, 57],
+                    [4, 79, 20, 80]
+                ]
+                .into_iter()
+                .chain(body(6))
+                .collect(),
+                vec![
+                    [1, 13, 18, 13],
+                    [2, 36, 24, 39],
+                    [3, 61, 20, 62],
+                    [4, 82, 18, 82]
+                ],
+            ),
         );
     }
 
