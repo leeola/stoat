@@ -2,13 +2,14 @@ use crate::{
     app::{ModalKind, Stoat},
     buffer::{BufferId, TextBufferSnapshot},
     cursor_motion,
+    data_view::DataFormat,
     diagnostics::DiagnosticSet,
     editor_state::EditorState,
     keymap::{self, KeymapState, ResolvedAction, ResolvedArg, StateValue},
     lsp::{registry::LspRegistry, LspSymbolKind},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    table::{self, TableFocus, TableLayout, TableState},
+    table::{TableFocus, TableLayout, TableState},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -324,8 +325,8 @@ pub struct StoatKeymapState<'a> {
     /// over a plain editor, as [`Pane::blames`](crate::pane::Pane::blames)
     /// reads it.
     blame: StateValue,
-    /// Whether the focused file is one a table view reads, a CSV, TSV, JSON, or
-    /// NDJSON file by its extension.
+    /// Whether the focused file is a data file by its extension, as
+    /// [`DataFormat::of`] reads it.
     tabular: StateValue,
     /// Config-defined session variables, read only after the built-in fields so
     /// a variable can never shadow one. Borrowed from the owning [`Stoat`];
@@ -688,7 +689,7 @@ pub fn focus_flags(
     let tabular = ws
         .buffers
         .path_for(buffer_id)
-        .is_some_and(|path| table::source_format(path).is_some());
+        .is_some_and(|path| DataFormat::of(path).is_some());
     FocusFlags {
         lsp,
         lang,

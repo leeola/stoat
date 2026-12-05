@@ -32,6 +32,7 @@ pub mod commit_preview;
 pub mod completion;
 pub mod conflict_session;
 pub mod cursor_motion;
+pub mod data_view;
 pub mod debounce;
 pub mod diagnostic_spans;
 pub mod diagnostics;

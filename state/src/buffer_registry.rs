@@ -1,5 +1,6 @@
 use crate::{
     buffer::{BufferHistory, BufferId, SharedBuffer, TextBuffer},
+    data_view::Presentation,
     display_map::{BufferSemanticTokens, HighlightStyleInterner, SemanticTokenSpans},
     lsp::LspSymbolKind,
     workspace::WorkspaceId,
@@ -205,6 +206,9 @@ struct BufferEntry {
     /// always holds LF, so this is remembered only to write the file back in the
     /// form it arrived in. Scratch buffers keep the LF default.
     line_ending: LineEnding,
+    /// How the reader chose to show a data file's buffer, Data View or Text, or
+    /// `None` while no choice was made.
+    presentation: Option<Presentation>,
 }
 
 pub struct BufferRegistry {
@@ -311,6 +315,7 @@ impl BufferRegistry {
                 auto_reload: AutoReloadMode::Off,
                 last_shown: 0,
                 line_ending: LineEnding::default(),
+                presentation: None,
             },
         );
         (id, buffer)
@@ -372,6 +377,7 @@ impl BufferRegistry {
                 auto_reload: AutoReloadMode::Off,
                 last_shown: 0,
                 line_ending: LineEnding::default(),
+                presentation: None,
             },
         );
         (id, buffer)
@@ -415,6 +421,7 @@ impl BufferRegistry {
                 auto_reload: AutoReloadMode::Off,
                 last_shown: 0,
                 line_ending: LineEnding::default(),
+                presentation: None,
             },
         );
         (id, buffer)
@@ -502,6 +509,20 @@ impl BufferRegistry {
     /// writes back and for an unknown id.
     pub fn read_only(&self, id: BufferId) -> Option<ReadOnly> {
         self.buffers.get(&id).and_then(|e| e.read_only)
+    }
+
+    /// Record how the reader chose to show `id`, or `None` to forget the
+    /// choice. No-op for an unknown id.
+    pub fn set_presentation(&mut self, id: BufferId, to: Option<Presentation>) {
+        if let Some(entry) = self.buffers.get_mut(&id) {
+            entry.presentation = to;
+        }
+    }
+
+    /// How the reader chose to show `id`, or `None` while no choice was made
+    /// and for an unknown id.
+    pub fn presentation(&self, id: BufferId) -> Option<Presentation> {
+        self.buffers.get(&id).and_then(|e| e.presentation)
     }
 
     /// The file and the commit that `id` holds a revision of, or `None` for a
@@ -1017,6 +1038,7 @@ impl BufferRegistry {
                 disk_len: entry.disk_len,
                 read_only: entry.read_only,
                 revision: entry.revision.clone(),
+                presentation: entry.presentation,
             })
             .collect();
         entries.sort_by_key(|e| e.id);
@@ -1076,6 +1098,7 @@ impl BufferRegistry {
                     auto_reload: AutoReloadMode::Off,
                     last_shown: 0,
                     line_ending: entry.line_ending,
+                    presentation: entry.presentation,
                 },
             );
         }
@@ -1133,6 +1156,13 @@ pub struct BufferEntrySnap {
     /// revision.
     #[serde(default)]
     pub revision: Option<RevisionSource>,
+    /// How the reader chose to show a data file's buffer, so a restored session
+    /// shows it as it was left.
+    ///
+    /// Defaulted so a state file written before this field loads, with no
+    /// choice.
+    #[serde(default)]
+    pub presentation: Option<Presentation>,
 }
 
 /// What a completed format-on-save request hands back to the pump.
@@ -1342,6 +1372,21 @@ mod tests {
         );
     }
 
+    /// A data file comes back from a saved session shown as the reader left it.
+    #[test]
+    fn a_snapshot_keeps_the_presentation_override() {
+        let mut reg = BufferRegistry::new();
+        let (id, _) = reg.open(Path::new("/a.csv"), "a,b\n");
+        reg.set_presentation(id, Some(Presentation::Text));
+        let body = ron::ser::to_string(&reg.snapshot_retaining(|_, _| true))
+            .expect("a snapshot serializes");
+
+        let mut restored = BufferRegistry::new();
+        restored.restore_from(ron::from_str(&body).expect("the snapshot parses"));
+
+        assert_eq!(restored.presentation(id), Some(Presentation::Text));
+    }
+
     /// One buffer serves one file at one commit, so a second open of the pair
     /// answers the first buffer and keeps its text, and another commit answers
     /// another buffer. A revision buffer has no path and is read-only.
@@ -1430,6 +1475,29 @@ mod tests {
         restored.restore_from(ron::from_str(&older).expect("an older snapshot parses"));
 
         assert_eq!(restored.disk_len(id), None);
+    }
+
+    /// A state file written before the presentation was saved loads, and its
+    /// buffers carry no choice.
+    #[test]
+    fn a_snapshot_without_the_field_restores_no_override() {
+        let mut reg = BufferRegistry::new();
+        let (id, _) = reg.open(Path::new("/a.csv"), "a,b\n");
+        reg.set_presentation(id, Some(Presentation::Text));
+        let body = ron::ser::to_string(&reg.snapshot_retaining(|_, _| true))
+            .expect("a snapshot serializes");
+
+        let field = ",presentation:Some(Text)";
+        let older = body.replacen(field, "", 1);
+        assert_eq!(
+            older.len() + field.len(),
+            body.len(),
+            "the snapshot holds its presentation once: {body}"
+        );
+        let mut restored = BufferRegistry::new();
+        restored.restore_from(ron::from_str(&older).expect("an older snapshot parses"));
+
+        assert_eq!(restored.presentation(id), None);
     }
 
     #[test]

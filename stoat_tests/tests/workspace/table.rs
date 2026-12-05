@@ -314,22 +314,28 @@ fn the_table_key_swaps_the_editor_for_a_table_and_back() {
 #[test]
 fn the_key_is_offered_only_on_a_data_file() {
     let mut h = TestHarness::default();
-    open(&mut h, "sales.csv", SALES_CSV);
-    let on_data = table_keys(&h);
-    let editor = open(&mut h, "notes.txt", "plain\n");
-    let on_text = table_keys(&h);
+    let keys = [
+        ("sales.csv", SALES_CSV),
+        ("a.yaml", "a: 1\n"),
+        ("a.ron", "(a: 1)\n"),
+        ("notes.txt", "plain\n"),
+    ]
+    .map(|(name, text)| {
+        open(&mut h, name, text);
+        (name, table_keys(&h).join(" "))
+    });
+    let editor = focused_editor(&h);
     action_handlers::dispatch(&mut h.stoat, &TableView);
 
     assert_eq!(
+        (keys, h.stoat.pending_message.as_deref(), focused_view(&h)),
         (
-            on_data,
-            on_text,
-            h.stoat.pending_message.as_deref(),
-            focused_view(&h),
-        ),
-        (
-            vec!["T".to_string()],
-            vec![],
+            [
+                ("sales.csv", "T".to_string()),
+                ("a.yaml", "T".to_string()),
+                ("a.ron", "T".to_string()),
+                ("notes.txt", String::new()),
+            ],
             Some("no table view for this file"),
             View::Editor(editor),
         ),

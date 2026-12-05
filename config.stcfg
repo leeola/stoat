@@ -786,7 +786,8 @@ on init {
 #                  buffer's language
 #   blame          the focused pane shows the Blame Column
 #   blame_card     the Blame Card shows, which Escape closes
-#   tabular        the focused file has a table view (csv, tsv, json, ndjson)
+#   tabular        the focused file has a data extension (csv, tsv, json,
+#                  jsonc, json5, ndjson, jsonl, ron, yaml, yml)
 #   table_focus    the part of the focused table view that takes the keys,
 #                  grid, query, or menu, absent with no table focused
 #   table_layout   the focused table view's layout, grid or tree, absent with

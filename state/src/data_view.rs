@@ -1,0 +1,156 @@
+//! Which files hold data, and how a data file's buffer shows.
+//!
+//! A data file holds records rather than prose. A csv or tsv file is a table,
+//! and a json, ron, or yaml file holds nested values. Such a file opens in Data
+//! View, and the reader can flip its buffer to plain Text and back. This module
+//! tells a data file from any other by its extension, and holds the two
+//! presentations a reader chooses between.
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// The format of a data file, by its extension.
+///
+/// Two extensions read as one format where they spell the same grammar, so
+/// jsonl is [`DataFormat::Ndjson`] and yml is [`DataFormat::Yaml`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum DataFormat {
+    Csv,
+    Tsv,
+    Json,
+    Jsonc,
+    Json5,
+    Ndjson,
+    Ron,
+    Yaml,
+}
+
+/// The form Data View gives a data file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum DataKind {
+    /// Rows of delimited fields, read as a table grid.
+    Table,
+    /// Nested values, read as structured text.
+    StructuredText,
+}
+
+/// How a data file's buffer shows, in Data View or as plain Text.
+///
+/// A reader's choice for a buffer outlives the pane it was made in, so a saved
+/// session restores it with the buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
+pub enum Presentation {
+    DataView,
+    Text,
+}
+
+impl DataFormat {
+    /// The data format of the file at `path`, or `None` for a file that is not
+    /// data.
+    ///
+    /// The extension compares without case, after one `.gz` is stripped, so
+    /// `sales.csv.gz` reads as CSV.
+    pub fn of(path: &Path) -> Option<Self> {
+        match extension(path)?.as_str() {
+            "csv" => Some(Self::Csv),
+            "tsv" => Some(Self::Tsv),
+            "json" => Some(Self::Json),
+            "jsonc" => Some(Self::Jsonc),
+            "json5" => Some(Self::Json5),
+            "ndjson" | "jsonl" => Some(Self::Ndjson),
+            "ron" => Some(Self::Ron),
+            "yaml" | "yml" => Some(Self::Yaml),
+            _ => None,
+        }
+    }
+
+    /// The form Data View gives a file of this format.
+    pub fn kind(self) -> DataKind {
+        match self {
+            Self::Csv | Self::Tsv => DataKind::Table,
+            Self::Json | Self::Jsonc | Self::Json5 | Self::Ndjson | Self::Ron | Self::Yaml => {
+                DataKind::StructuredText
+            },
+        }
+    }
+
+    /// The format's lowercase name.
+    ///
+    /// A format with two extensions reads as its canonical one, so a jsonl
+    /// file's format is `ndjson` and a yml file's is `yaml`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
+            Self::Json => "json",
+            Self::Jsonc => "jsonc",
+            Self::Json5 => "json5",
+            Self::Ndjson => "ndjson",
+            Self::Ron => "ron",
+            Self::Yaml => "yaml",
+        }
+    }
+}
+
+/// The lowercased extension of the file at `path`, looking through one `.gz`
+/// suffix.
+///
+/// A `.gz` suffix marks a compression rather than a format, so `Sales.CSV.gz`
+/// has the extension `csv`. Only one layer is looked through, so `a.csv.gz.gz`
+/// has the extension `gz`.
+pub fn extension(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let unzipped = Path::new(name.strip_suffix(".gz").unwrap_or(&name));
+    unzipped.extension()?.to_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DataFormat, DataKind};
+    use std::path::Path;
+
+    #[test]
+    fn a_data_extension_reads_through_one_gzip_suffix() {
+        let table = [
+            ("a.csv", Some(DataFormat::Csv)),
+            ("a.tsv", Some(DataFormat::Tsv)),
+            ("a.json", Some(DataFormat::Json)),
+            ("a.jsonc", Some(DataFormat::Jsonc)),
+            ("a.json5", Some(DataFormat::Json5)),
+            ("a.ndjson", Some(DataFormat::Ndjson)),
+            ("a.jsonl", Some(DataFormat::Ndjson)),
+            ("a.ron", Some(DataFormat::Ron)),
+            ("a.yaml", Some(DataFormat::Yaml)),
+            ("a.yml", Some(DataFormat::Yaml)),
+            ("A.CSV.GZ", Some(DataFormat::Csv)),
+            ("a.csv.gz.gz", None),
+            ("a.rs", None),
+        ];
+
+        assert_eq!(
+            table.map(|(name, _)| (name, DataFormat::of(Path::new(name)))),
+            table
+        );
+    }
+
+    #[test]
+    fn csv_and_tsv_are_tables_and_the_rest_structured_text() {
+        let tables = [DataFormat::Csv, DataFormat::Tsv];
+        let structured = [
+            DataFormat::Json,
+            DataFormat::Jsonc,
+            DataFormat::Json5,
+            DataFormat::Ndjson,
+            DataFormat::Ron,
+            DataFormat::Yaml,
+        ];
+
+        assert_eq!(
+            (
+                tables.map(DataFormat::kind),
+                structured.map(DataFormat::kind)
+            ),
+            ([DataKind::Table; 2], [DataKind::StructuredText; 6]),
+        );
+    }
+}
