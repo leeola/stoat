@@ -83,6 +83,19 @@ impl DataFormat {
         }
     }
 
+    /// The form a list row says a file of this format opens in.
+    ///
+    /// A csv or tsv file opens as a `table`, and the json family as `json`,
+    /// since a row shows the presentation, not the dialect.
+    pub fn opens_as(self) -> &'static str {
+        match self {
+            Self::Csv | Self::Tsv => "table",
+            Self::Json | Self::Jsonc | Self::Json5 | Self::Ndjson => "json",
+            Self::Ron => "ron",
+            Self::Yaml => "yaml",
+        }
+    }
+
     /// The data format a lowercase extension reads as.
     fn of_extension(ext: &str) -> Option<Self> {
         match ext {
@@ -182,6 +195,25 @@ mod tests {
                 structured.map(DataFormat::kind)
             ),
             ([DataKind::Table; 2], [DataKind::StructuredText; 6]),
+        );
+    }
+
+    #[test]
+    fn a_row_says_a_table_or_the_format_family_it_opens_as() {
+        let formats = [
+            DataFormat::Csv,
+            DataFormat::Tsv,
+            DataFormat::Json,
+            DataFormat::Jsonc,
+            DataFormat::Json5,
+            DataFormat::Ndjson,
+            DataFormat::Ron,
+            DataFormat::Yaml,
+        ];
+
+        assert_eq!(
+            formats.map(DataFormat::opens_as),
+            ["table", "table", "json", "json", "json", "json", "ron", "yaml"],
         );
     }
 

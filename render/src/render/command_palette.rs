@@ -5,7 +5,10 @@ use crate::render::{
     },
     cmd_line::{self, CmdLine, CmdStatus},
     paint::style_rgb,
-    picker::{Footer, ListWindow, PathRows, RowMarks, FOOTER_ROWS, PREVIEW_TEXT_COLUMNS},
+    picker::{
+        Footer, ListWindow, PathRows, RowMarks, DEFAULT_DATA_OPEN, FOOTER_ROWS,
+        PREVIEW_TEXT_COLUMNS,
+    },
     pixel_rows::{self, row_metrics_of, PixelBar, Placer, RowMetrics, ROW_PAD},
     run_pane,
     text::{clip_to_width, grouped, pre_wrap_rows, wrap_text, write_str, write_str_clipped},
@@ -17,8 +20,14 @@ use ratatui::{
     style::{Modifier, Style},
     widgets::{Block, Borders, StatefulWidget},
 };
-use std::{borrow::Cow, collections::HashMap, ops::Range, path::Path};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    path::Path,
+};
 use stoat_action::ValueSource;
+use stoat_config::DataOpen;
 use stoat_state::{
     command_palette::{
         doc_rows, is_action_row, split_head, typed_head, ArgList, ArgPicker, Availability,
@@ -472,7 +481,8 @@ pub fn palette_arg_layout(
         Some(fit) => (fit.list, fit.preview_text),
         None => {
             let list_rows = arg_list_rows(rows)?;
-            let widest = crate::render::picker::widest_label(&arg_rows(picker, home), list_rows);
+            let rows = arg_rows(picker, home, &DEFAULT_DATA_OPEN);
+            let widest = crate::render::picker::widest_label(&rows, list_rows);
             (
                 crate::render::picker::list_columns(widest),
                 PREVIEW_TEXT_COLUMNS,
@@ -525,7 +535,7 @@ pub fn refit_arg_plate(
         return;
     };
     let held = palette.arg_plate_fit.take();
-    let rows = arg_rows(picker, home);
+    let rows = arg_rows(picker, home, &DEFAULT_DATA_OPEN);
     let fit = crate::render::picker::plate_fit(held, &rows, list_rows, fs_host);
     palette.arg_plate_fit = Some(fit);
 }
@@ -579,12 +589,14 @@ fn arg_body_rows(inner: Rect, header_rows: u16) -> Option<(u16, u16)> {
 /// that the input names. The signature and the doc of a `cli` command read
 /// its loaded help in `specs`. A pick list's preview takes the board's pad
 /// inside its Island where `insets` says the terminal starts a page at its
-/// pool's inset.
+/// pool's inset. The argument picker's rows of data files take the `opens as`
+/// tags that `data_open`, the `data_view.open` setting, decides.
 #[allow(clippy::too_many_arguments)]
 pub fn render_command_palette(
     palette: &mut CommandPalette,
     ws: &mut Workspace,
     home: Option<&Path>,
+    data_open: &BTreeMap<String, DataOpen>,
     theme: &stoat_state::theme::Theme,
     chrome: &crate::render::editor::ResolvedChrome,
     area: Rect,
@@ -625,6 +637,7 @@ pub fn render_command_palette(
             palette,
             ws,
             home,
+            data_open,
             theme,
             chrome,
             area,
@@ -1031,6 +1044,7 @@ fn render_palette_arg_picker(
     palette: &mut CommandPalette,
     ws: &mut Workspace,
     home: Option<&Path>,
+    data_open: &BTreeMap<String, DataOpen>,
     theme: &stoat_state::theme::Theme,
     chrome: &crate::render::editor::ResolvedChrome,
     area: Rect,
@@ -1125,7 +1139,7 @@ fn render_palette_arg_picker(
     let pixels = row_metrics_of(theme, scene);
     palette.row_metrics = pixels;
     let window = crate::render::picker::list_window(
-        &arg_rows(picker, home),
+        &arg_rows(picker, home, data_open),
         list.width,
         list.height,
         pixels,
@@ -1142,7 +1156,7 @@ fn render_palette_arg_picker(
     };
     if pixels.is_none() {
         crate::render::picker::paint_path_rows(
-            &arg_rows(picker, home),
+            &arg_rows(picker, home, data_open),
             RowMarks::Modified(picker.modified_paths()),
             list,
             RowStart {
@@ -1170,11 +1184,16 @@ fn render_palette_arg_picker(
 }
 
 /// The results of the argument picker as its list paints them, the active
-/// picker's rows under the typed directory of a browse.
+/// picker's rows under the typed directory of a browse, whose data files'
+/// tags read `data_open`.
 ///
 /// The live list, its pooled pages, and the hit test all read the rows through
 /// this, so they measure every result alike.
-pub(crate) fn arg_rows<'a>(picker: &'a ArgPicker, home: Option<&'a Path>) -> PathRows<'a> {
+pub(crate) fn arg_rows<'a>(
+    picker: &'a ArgPicker,
+    home: Option<&'a Path>,
+    data_open: &'a BTreeMap<String, DataOpen>,
+) -> PathRows<'a> {
     let core = picker.active_core_ref();
     let prefix = picker
         .browse
@@ -1186,6 +1205,7 @@ pub(crate) fn arg_rows<'a>(picker: &'a ArgPicker, home: Option<&'a Path>) -> Pat
         git_root: &core.git_root,
         home,
         prefix,
+        data_open,
     }
 }
 

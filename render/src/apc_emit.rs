@@ -2094,6 +2094,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .map(|browse| browse.typed_dir.clone())
             .unwrap_or_default();
         let home = stoat.home.as_deref();
+        let data_open = &stoat.settings.data_view_open;
         {
             let core = finder.active_core();
             let through = core
@@ -2112,7 +2113,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let finder = &*finder;
         let core = finder.active_core_ref();
         let window = crate::render::picker::list_window(
-            &crate::render::file_finder::finder_rows(finder, home),
+            &crate::render::file_finder::finder_rows(finder, home, data_open),
             list.width,
             list.height,
             pixels,
@@ -2122,8 +2123,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // The visible rows are the active picker's filtered indices, and in
         // browse mode the typed directory re-roots them, so both feed the
         // pool's content version: a re-filter or a re-root refills it. The
-        // rows' marks read the scopes' lists, and a pixel list's measure
-        // places every row, so both feed the version too.
+        // rows' marks read the scopes' lists, a pixel list's measure places
+        // every row, and the rows' tags read the data_view.open setting, which
+        // a config reload swaps, so all three feed the version too.
         let content_version = {
             let mut hasher = DefaultHasher::new();
             stoat.theme_epoch.hash(&mut hasher);
@@ -2136,6 +2138,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             core.picklist.filter_generation.hash(&mut hasher);
             finder.scopes.base_generation.hash(&mut hasher);
             hash_row_metrics(pixels, &mut hasher);
+            data_open.hash(&mut hasher);
             hasher.finish()
         };
         let selected = core.picklist.selected;
@@ -2157,6 +2160,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 crate::smooth_scroll::render_finder_page(
                     finder,
                     home,
+                    data_open,
                     tops,
                     page,
                     theme,
@@ -2564,6 +2568,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .map(|browse| browse.typed_dir.clone())
             .unwrap_or_default();
         let home = stoat.home.as_deref();
+        let data_open = &stoat.settings.data_view_open;
         {
             let core = picker.active_core();
             let through = core
@@ -2582,7 +2587,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let picker = &*picker;
         let core = picker.active_core_ref();
         let window = crate::render::picker::list_window(
-            &crate::render::command_palette::arg_rows(picker, home),
+            &crate::render::command_palette::arg_rows(picker, home, data_open),
             list.width,
             list.height,
             pixels,
@@ -2594,8 +2599,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // leading discriminant keeps this arg-mode list from aliasing a
         // filter-mode list that shares this pool id, and the browse typed
         // directory folds re-roots in so two same-shaped filtered sets from
-        // different roots cannot alias. The marks and a pixel list's measure
-        // feed it as they do the finder's.
+        // different roots cannot alias. The marks, a pixel list's measure, and
+        // the data_view.open setting feed it as they do the finder's.
         let content_version = {
             let mut hasher = DefaultHasher::new();
             stoat.theme_epoch.hash(&mut hasher);
@@ -2613,6 +2618,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 .map(|scopes| scopes.base_generation)
                 .hash(&mut hasher);
             hash_row_metrics(pixels, &mut hasher);
+            data_open.hash(&mut hasher);
             hasher.finish()
         };
         let selected = core.picklist.selected;
@@ -2634,6 +2640,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 crate::smooth_scroll::render_arg_page(
                     picker,
                     home,
+                    data_open,
                     tops,
                     page,
                     theme,

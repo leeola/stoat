@@ -132,13 +132,21 @@ impl ModalSurfaces {
             },
             ListRows::Finder => {
                 let finder = stoat.file_finder.as_ref()?;
-                let rows = crate::render::file_finder::finder_rows(finder, home);
+                let rows = crate::render::file_finder::finder_rows(
+                    finder,
+                    home,
+                    &stoat.settings.data_view_open,
+                );
                 (rows, finder.row_metrics)
             },
             ListRows::PaletteArg => {
                 let palette = stoat.command_palette.as_ref()?;
                 let picker = palette.arg_picker.as_ref()?;
-                let rows = crate::render::command_palette::arg_rows(picker, home);
+                let rows = crate::render::command_palette::arg_rows(
+                    picker,
+                    home,
+                    &stoat.settings.data_view_open,
+                );
                 (rows, palette.row_metrics)
             },
         };

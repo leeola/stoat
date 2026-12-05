@@ -20,7 +20,7 @@ use stoat::{
     workspace::{diff, Workspace},
     EventLoop,
 };
-use stoat_config::{LineNumbers, WrapMode};
+use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_text::Point;
 use stoat_widgets::{pool, ApcScene};
 use stoatty_protocol::{
@@ -6544,6 +6544,67 @@ fn a_pixel_finder_list_refills_when_its_marks_land() {
     // right edge, and one char at the test build's full-cell Caption scale
     // advances 16.
     assert_eq!(marks, [(list.width as i16 * 16 - 36, 0)]);
+}
+
+/// The `opens as` tags of a pixel list read the `data_view.open` setting,
+/// which a config reload swaps, so a setting that opens csv files as Text
+/// refills the finder's and the argument list's resident pools, and the csv
+/// file's row draws no tag.
+#[test]
+fn a_pixel_list_refills_when_the_data_view_setting_changes() {
+    use stoat_action::OpenFileFinder;
+
+    let finder = data_tag_refill(stoat::pool_state::non_pane_pool::FINDER, |h| {
+        action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
+        h.settle();
+    });
+    let argument = data_tag_refill(stoat::pool_state::non_pane_pool::PALETTE, |h| {
+        h.type_text(":o ");
+    });
+
+    let refilled = [vec!["sales.csv", "opens as", "table"], vec!["sales.csv"]];
+    assert_eq!([finder, argument], [refilled.clone(), refilled]);
+}
+
+/// The text runs of the first page of `pool`, a pixel list that `open` shows
+/// over `sales.csv`, before and after the setting opens csv files as Text.
+fn data_tag_refill(
+    pool: u32,
+    open: impl FnOnce(&mut stoat::test_harness::TestHarness),
+) -> [Vec<String>; 2] {
+    use stoatty_protocol::command::Command;
+
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+
+    let root = PathBuf::from("/data-tag");
+    h.fake_fs().insert_file(root.join("sales.csv"), b"a,b\n");
+    h.stoat.active_workspace_mut().git_root = root;
+    open(&mut h);
+    h.snapshot();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    let mut runs = |h: &mut stoat::test_harness::TestHarness| -> Vec<String> {
+        let pooled = emit_raw(h, &mut rx);
+        command::decode_stream(fill_payload(&pooled, pool, 0))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some(run.text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let tagged = runs(&mut h);
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_owned(), DataOpen::Text);
+    h.stoat.render();
+    [tagged, runs(&mut h)]
 }
 
 /// A pixel finder list asks one time for each declaration of its pool to have

@@ -2,7 +2,7 @@ use ratatui::{
     buffer::{Buffer, Cell},
     layout::Rect,
 };
-use std::{ops::Range, path::PathBuf};
+use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 use stoat::{
     file_finder::FileFinder,
     render::{
@@ -42,6 +42,7 @@ fn a_finder_with_no_match_keeps_its_full_box() {
         &mut finder,
         h.stoat.active_workspace_mut(),
         None,
+        &BTreeMap::new(),
         &theme,
         &chrome,
         area,
@@ -249,7 +250,19 @@ fn painted_finder(
     let mut scene = ApcScene::new();
     scene.set_live(false);
     render_file_finder(
-        finder, ws, None, theme, &chrome, area, 0, None, None, false, &mut buf, &mut scene,
+        finder,
+        ws,
+        None,
+        &BTreeMap::new(),
+        theme,
+        &chrome,
+        area,
+        0,
+        None,
+        None,
+        false,
+        &mut buf,
+        &mut scene,
     );
     let layout = finder_layout(area, finder, None, 0, None, None).expect("the finder fits");
     (buf, layout)
@@ -278,6 +291,7 @@ fn under_the_plate_the_list_and_the_preview_draw_as_islands() {
         &mut finder,
         h.stoat.active_workspace_mut(),
         None,
+        &BTreeMap::new(),
         &theme,
         &chrome,
         area,

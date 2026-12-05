@@ -26,7 +26,9 @@ use std::{
     path::{Path, PathBuf},
     str,
 };
+use stoat_config::DataOpen;
 use stoat_state::{
+    data_view::{self, DataFormat},
     display_map::{DisplaySnapshot, WRAP_MARK},
     editor_state::EditorState,
     fuzzy,
@@ -1311,6 +1313,13 @@ pub fn label_columns(list_width: u16) -> usize {
     usize::from(list_width.saturating_sub(LABEL_PAD + MARK_COLUMNS)).max(1)
 }
 
+/// The `data_view.open` setting with no entry, under which every data file
+/// opens in Data View.
+///
+/// A list that only measures its rows reads them under this, since no tag
+/// moves a row's height or its label's width.
+pub(crate) static DEFAULT_DATA_OPEN: BTreeMap<String, DataOpen> = BTreeMap::new();
+
 /// The results of a path list, and what each label reads from.
 ///
 /// The live list, the pages that glide it, and the hit test all measure and
@@ -1321,6 +1330,9 @@ pub(crate) struct PathRows<'a> {
     pub(crate) home: Option<&'a Path>,
     /// The text before every label, the typed directory of a browse.
     pub(crate) prefix: &'a str,
+    /// The `data_view.open` setting, which the `opens as` tag of a data
+    /// file's row reads.
+    pub(crate) data_open: &'a BTreeMap<String, DataOpen>,
 }
 
 impl PathRows<'_> {
@@ -1457,6 +1469,14 @@ impl ListWindow {
 /// last cell holds `●` in that scope's style. A theme that leaves the scope
 /// unset draws no dot.
 ///
+/// A data file's path ends its first row in an `opens as` tag, whose chip
+/// reads the form [`DataFormat::opens_as`] gives the file. The words read in
+/// `ui.text.muted` and the chip in `ui.data.chip`, and the tag ends where the
+/// [`MARK_COLUMNS`] start. It draws only where a blank cell parts it from the
+/// label's first line, and it takes no cell from the label, so a result's
+/// height stays a function of its label and the list width. A file whose
+/// extension [`PathRows::data_open`] opens as Text takes no tag.
+///
 /// With `pixels` the list is a pixel list, which sets its results at the
 /// boards' pixel sizes and writes no cell of `buf`, and `start` counts physical
 /// px. A result is a box of its lines with [`pixel_rows::ROW_PAD`] over and
@@ -1471,6 +1491,14 @@ impl ListWindow {
 /// A pixel list's marks end [`MARK_INSET`] inside its right edge. The `M`
 /// draws at the Caption size on the result's first line, and the dot is
 /// [`DIRTY_DOT_SIZE`] across.
+///
+/// A pixel list's tag stands as the board's finder row sets it. The chip is a
+/// rounded bar in the chip's background, [`TAG_CHIP_HEIGHT`] tall and
+/// [`TAG_CHIP_DROP`] under the top of its box, around its label at the Caption
+/// size. The chip ends [`TAG_INSET`] inside the list's right edge, or
+/// [`TAG_GAP`] before a mark, and the words at the Small size end [`TAG_GAP`]
+/// before the chip. The tag draws only where [`TAG_GAP`] parts it from the
+/// label, and a chip whose background has no RGB value draws its label alone.
 ///
 /// [`chrome::selected_row`]: crate::render::chrome::selected_row
 /// [`file_tag::tagged_name`]: stoat_state::file_tag::tagged_name
@@ -1555,10 +1583,68 @@ pub(crate) fn paint_path_rows(
                 RowMarks::Modified(_) | RowMarks::Dirty(_) => {},
             }
         }
+        if let Some(tag) = opens_tag(rows, measured)
+            && shown.contains(&top)
+        {
+            let label_end = (area.x + LABEL_PAD)
+                .saturating_add(u16::try_from(painter.first_line_chars()).unwrap_or(u16::MAX));
+            paint_cell_tag(tag, label_end, area, top as u16, &painter, buf);
+        }
 
         top = bottom;
         result += 1;
     }
+}
+
+/// The words before the chip of an `opens as` tag.
+const OPENS_AS: &str = "opens as";
+
+/// The form that the `opens as` tag at the end of `measured`'s first row
+/// reads, or `None` for a result that takes no tag.
+///
+/// Only a data file takes a tag, and one whose extension the setting opens
+/// as Text takes none.
+fn opens_tag(rows: &PathRows<'_>, measured: Measured<'_>) -> Option<&'static str> {
+    if !measured.is_path {
+        return None;
+    }
+    let format = DataFormat::of(measured.path)?;
+
+    match rows.data_open.get(&data_view::extension(measured.path)?) {
+        Some(DataOpen::Text) => None,
+        Some(DataOpen::Data) | None => Some(format.opens_as()),
+    }
+}
+
+/// Paint the `opens as` tag reading `tag` on row `y` of `area`, ending
+/// where the [`MARK_COLUMNS`] start, after a label whose first line ends
+/// before column `label_end`.
+///
+/// The words read muted, then a blank parts them from the chip, which holds
+/// `tag` between two blanks in `ui.data.chip`. A tag that would leave no blank
+/// cell after the label draws nothing.
+fn paint_cell_tag(
+    tag: &str,
+    label_end: u16,
+    area: Rect,
+    y: u16,
+    painter: &RowPainter<'_, '_>,
+    buf: &mut Buffer,
+) {
+    let words = OPENS_AS.len() as u16;
+    let chip = tag.len() as u16 + 2;
+    let end = (area.x + area.width).saturating_sub(MARK_COLUMNS);
+    let Some(start) = end.checked_sub(words + 1 + chip) else {
+        return;
+    };
+    if label_end >= start {
+        return;
+    }
+
+    let chip_x = start + words + 1;
+    write_str(buf, start, y, OPENS_AS, painter.dir_style);
+    buf.set_style(Rect::new(chip_x, y, chip, 1), painter.chip_style);
+    write_str(buf, chip_x + 1, y, tag, painter.chip_style);
 }
 
 /// The logical px from the top of a pixel list's result box to the top of its
@@ -1573,6 +1659,27 @@ const DIRTY_DOT_SIZE: u16 = 6;
 /// the 8 px of the row's padding.
 const MARK_INSET: u16 = 11;
 
+/// The logical px between two items of a finder row, as the board's
+/// `gap:10px` parts the label, the `opens as` words, the chip, and the mark.
+const TAG_GAP: u16 = 10;
+
+/// The logical px from a pixel list's right edge to the chip of a row with no
+/// mark, as the board's `padding:0 12px` sets it.
+const TAG_INSET: u16 = 12;
+
+/// The logical px of pad at each side of the label of an `opens as` chip.
+const TAG_CHIP_PAD: u16 = 6;
+
+/// The logical px tall of an `opens as` chip, its board `line-height`.
+const TAG_CHIP_HEIGHT: u16 = 16;
+
+/// The logical px from the top of a pixel row's box to the top of its chip,
+/// which centers the chip on the row's 18 px line.
+const TAG_CHIP_DROP: u16 = 2;
+
+/// The corner radius of an `opens as` chip, in logical px.
+const TAG_CHIP_RADIUS: u8 = 4;
+
 /// What every result of one paint of a path list shares, with the scratch that
 /// its results reuse.
 struct RowPainter<'r, 'a> {
@@ -1580,6 +1687,7 @@ struct RowPainter<'r, 'a> {
     theme: &'r Theme,
     match_style: Style,
     dir_style: Style,
+    chip_style: Style,
     wrap_fg: Option<Color>,
     /// The chars that a label's first line holds.
     width: usize,
@@ -1614,6 +1722,31 @@ enum PixelMark {
     Dot([u8; 3]),
 }
 
+impl PixelMark {
+    /// The sixteenth that the mark's left edge stands at, where its right end
+    /// stands at `end` and a glyph draws at `caption`.
+    fn left(self, end: u16, metrics: &RowMetrics, caption: u16) -> u16 {
+        match self {
+            Self::Glyph(..) => end.saturating_sub(text_run::advance_sixteenths(1, caption)),
+            Self::Dot(_) => end.saturating_sub(metrics.cols(DIRTY_DOT_SIZE)),
+        }
+    }
+}
+
+/// Where the `opens as` tag of a pixel row stands, in sixteenths from the
+/// list's left edge.
+#[derive(Clone, Copy)]
+struct PixelTag {
+    /// The form the chip reads.
+    tag: &'static str,
+    /// The left edge of the `opens as` words.
+    words: u16,
+    /// The left edge of the chip.
+    chip: u16,
+    /// The chip's width.
+    width: u16,
+}
+
 impl<'r, 'a> RowPainter<'r, 'a> {
     fn new(rows: &'r PathRows<'a>, theme: &'r Theme, list_width: u16) -> Self {
         Self {
@@ -1621,6 +1754,7 @@ impl<'r, 'a> RowPainter<'r, 'a> {
             theme,
             match_style: theme.list_match(),
             dir_style: theme.get(scope::UI_TEXT_MUTED),
+            chip_style: theme.get(scope::UI_DATA_CHIP),
             wrap_fg: editor::wrap_mark_style(theme).fg,
             width: label_columns(list_width),
             prefix_len: rows.prefix.chars().count() as u32,
@@ -1644,6 +1778,14 @@ impl<'r, 'a> RowPainter<'r, 'a> {
             path,
             lines: self.starts.len() as u32,
         })
+    }
+
+    /// The chars of the first line of the result this painter measured last.
+    fn first_line_chars(&self) -> usize {
+        match self.starts.get(1) {
+            Some(&next) => next,
+            None => self.label.chars().count(),
+        }
     }
 
     /// Paint the lines of `measured` that fall on the rows of `area`, where its
@@ -1754,6 +1896,11 @@ fn paint_pixel_rows(
     let theme = painter.theme;
     let selected = theme.list_selected(scope::UI_SELECTION);
     let fallback = style_rgb(Some(crate::render::themed_fg(theme))).unwrap_or([0xff; 3]);
+    let (caption, small) = (
+        theme.type_scale(TypeRole::Caption),
+        theme.type_scale(TypeRole::Small),
+    );
+    let chip_box = style_rgb(painter.chip_style.bg);
     let line_height = i64::from(metrics.cell[1]);
     let height = i64::from(area.height) * line_height;
     let inside = |y: i64| (0..height).contains(&y);
@@ -1799,6 +1946,23 @@ fn paint_pixel_rows(
             .width
             .saturating_mul(16)
             .saturating_sub(metrics.cols(MARK_INSET));
+        let mark_left = mark.map(|mark| mark.left(mark_end, &metrics, caption));
+        let tag = opens_tag(painter.rows, measured).and_then(|tag| {
+            let right = match mark_left {
+                Some(left) => left.saturating_sub(metrics.cols(TAG_GAP)),
+                None => area
+                    .width
+                    .saturating_mul(16)
+                    .saturating_sub(metrics.cols(TAG_INSET)),
+            };
+            pixel_tag(
+                tag,
+                painter.first_line_chars(),
+                right,
+                &metrics,
+                [caption, small],
+            )
+        });
 
         for line in 0..lines {
             let top = y + i64::from(metrics.px(ROW_PAD)) + i64::from(line) * line_height;
@@ -1812,13 +1976,12 @@ fn paint_pixel_rows(
                 fallback,
             };
             pixel_rows::emit_cells(&scratch, line as u16, 0..area.width, &at, buf, scene);
-            if let (0, Some(PixelMark::Glyph(glyph, color))) = (line, mark) {
-                let scale = theme.type_scale(TypeRole::Caption);
+            if let (0, Some(PixelMark::Glyph(glyph, color)), Some(left)) = (line, mark, mark_left) {
                 let mut utf8 = [0; 4];
                 TextRun {
-                    col: mark_end.saturating_sub(text_run::advance_sixteenths(1, scale)) as i16,
+                    col: left as i16,
                     row: 0,
-                    scale,
+                    scale: caption,
                     color,
                     bg: None,
                     bold: false,
@@ -1829,20 +1992,43 @@ fn paint_pixel_rows(
                 }
                 .render(at.anchor, buf, scene);
             }
+            if let (0, Some(tag)) = (line, tag) {
+                let words = [(OPENS_AS, painter.dir_style)];
+                pixel_rows::emit_spans(&words, tag.words, small, at.anchor, fallback, buf, scene);
+                let label = [(tag.tag, painter.chip_style)];
+                let col = tag.chip + metrics.cols(TAG_CHIP_PAD);
+                pixel_rows::emit_spans(&label, col, caption, at.anchor, fallback, buf, scene);
+            }
         }
 
         let dot_top = y + i64::from(metrics.px(DIRTY_DOT_DROP));
-        if let Some(PixelMark::Dot(color)) = mark
+        if let (Some(PixelMark::Dot(color)), Some(left)) = (mark, mark_left)
             && inside(dot_top)
         {
-            let size = metrics.cols(DIRTY_DOT_SIZE);
             let bar = PixelBar {
-                x: mark_end.saturating_sub(size) as i16,
+                x: left as i16,
                 y: dot_top as u32,
-                width: size,
+                width: metrics.cols(DIRTY_DOT_SIZE),
                 height: metrics.rows16(DIRTY_DOT_SIZE),
                 color,
                 radius: (DIRTY_DOT_SIZE / 2) as u8,
+            };
+            pixel_rows::bar(&mut placer, &metrics, area, &bar, buf, scene);
+        }
+
+        // The chip's bar stands where its own top lies, as the dot does, so a
+        // box cut by a page's edge keeps its bar on the page that holds it.
+        let chip_top = y + i64::from(metrics.px(TAG_CHIP_DROP));
+        if let (Some(tag), Some(color)) = (tag, chip_box)
+            && inside(chip_top)
+        {
+            let bar = PixelBar {
+                x: tag.chip as i16,
+                y: chip_top as u32,
+                width: tag.width,
+                height: metrics.rows16(TAG_CHIP_HEIGHT),
+                color,
+                radius: TAG_CHIP_RADIUS,
             };
             pixel_rows::bar(&mut placer, &metrics, area, &bar, buf, scene);
         }
@@ -1881,6 +2067,34 @@ fn pixel_mark(
         },
         RowMarks::Modified(_) | RowMarks::Dirty(_) => None,
     }
+}
+
+/// The `opens as` tag reading `tag` on a pixel row whose label's first line
+/// holds `chars` chars, with its chip's right edge at sixteenth `right`, or
+/// `None` where the tag would stand within [`TAG_GAP`] of the label.
+///
+/// The chip is its label at the Caption size of `[caption, small]` with
+/// [`TAG_CHIP_PAD`] at each side, and the words at the Small size end
+/// [`TAG_GAP`] before it.
+fn pixel_tag(
+    tag: &'static str,
+    chars: usize,
+    right: u16,
+    metrics: &RowMetrics,
+    [caption, small]: [u16; 2],
+) -> Option<PixelTag> {
+    let gap = metrics.cols(TAG_GAP);
+    let width = text_run::advance_sixteenths(tag.len(), caption) + 2 * metrics.cols(TAG_CHIP_PAD);
+    let chip = right.checked_sub(width)?;
+    let words = chip.checked_sub(gap + text_run::advance_sixteenths(OPENS_AS.len(), small))?;
+    let label_end = text_run::advance_sixteenths(usize::from(LABEL_PAD) + chars, FULL_CELL_SCALE);
+
+    (label_end.saturating_add(gap) <= words).then_some(PixelTag {
+        tag,
+        words,
+        chip,
+        width,
+    })
 }
 
 /// The style of the `M` that ends a modified file's row.
@@ -2174,6 +2388,7 @@ pub(crate) fn ensure_row_tops(
         git_root,
         home,
         prefix,
+        data_open: &DEFAULT_DATA_OPEN,
     };
     let width = label_columns(list_width);
     let (mut label, mut starts) = (String::new(), Vec::new());
@@ -3829,13 +4044,15 @@ mod tests {
         }
     }
 
-    /// The results of `list` under the root `/r`, with no prefix.
+    /// The results of `list` under the root `/r`, with no prefix and the
+    /// default `data_view.open` setting.
     fn rows_of<'a>(list: &'a PickList, home: Option<&'a Path>) -> PathRows<'a> {
         PathRows {
             picklist: list,
             git_root: Path::new("/r"),
             home,
             prefix: "",
+            data_open: &DEFAULT_DATA_OPEN,
         }
     }
 
@@ -4311,6 +4528,147 @@ mod tests {
     fn fg_and_bold(buf: &Buffer, col: u16) -> (Color, bool) {
         let cell = &buf[(col, 0)];
         (cell.fg, cell.modifier.contains(Modifier::BOLD))
+    }
+
+    /// A data file's row ends in `opens as` and the form it opens in, its
+    /// chip's last blank standing before the list's two mark cells: `table`
+    /// for a gzip csv file, and its format for a json, ron, or yaml file. A
+    /// Rust file takes no tag.
+    #[test]
+    fn a_data_file_row_ends_in_its_opens_as_tag() {
+        let paths = [
+            "/r/data/sales.csv.gz",
+            "/r/orders.json",
+            "/r/theme.ron",
+            "/r/ci.yaml",
+            "/r/main.rs",
+        ];
+
+        assert_eq!(
+            tag_rows(&paths, &[], &DEFAULT_DATA_OPEN),
+            [
+                tagged("data/sales.csv.gz", 42, "opens as  table"),
+                tagged("orders.json", 43, "opens as  json"),
+                tagged("theme.ron", 44, "opens as  ron"),
+                tagged("ci.yaml", 43, "opens as  yaml"),
+                " main.rs".to_owned(),
+            ],
+        );
+    }
+
+    /// The tag draws only where a blank cell parts it from the label, so a
+    /// 40-char label keeps its tag at column 42 and a 41-char one drops it. A
+    /// label that fills the row keeps one row, as the same label of a file
+    /// that is not data does, since the tag takes no cell from the label.
+    #[test]
+    fn a_long_label_drops_the_tag_and_keeps_its_height() {
+        let name = |stem: usize, ext: &str| format!("{}.{ext}", "x".repeat(stem));
+        let [fits, cut, full, plain] =
+            [(36, "csv"), (37, "csv"), (53, "csv"), (53, "txt")].map(|(stem, ext)| name(stem, ext));
+        let paths = [&fits, &cut, &full, &plain].map(|name| format!("/r/{name}"));
+        let list = list_of(
+            paths.each_ref().map(PathBuf::from).to_vec(),
+            vec![vec![]; 4],
+        );
+        let rows = rows_of(&list, None);
+        let height = |result| {
+            rows.height(
+                result,
+                label_columns(60),
+                &mut String::new(),
+                &mut Vec::new(),
+            )
+        };
+        let labels = paths.each_ref().map(String::as_str);
+
+        assert_eq!(
+            (
+                tag_rows(&labels[..3], &[], &DEFAULT_DATA_OPEN),
+                [height(2), height(3)],
+            ),
+            (
+                vec![
+                    tagged(&fits, 42, "opens as  table"),
+                    format!(" {cut}"),
+                    format!(" {full}")
+                ],
+                [1, 1],
+            ),
+        );
+    }
+
+    /// An extension that the `data_view.open` setting opens as Text takes no
+    /// tag, and a data extension the setting leaves out keeps its tag.
+    #[test]
+    fn an_extension_set_to_text_takes_no_tag() {
+        let csv_as_text = BTreeMap::from([("csv".to_owned(), DataOpen::Text)]);
+
+        assert_eq!(
+            tag_rows(&["/r/sales.csv", "/r/orders.json"], &[], &csv_as_text),
+            [
+                " sales.csv".to_owned(),
+                tagged("orders.json", 43, "opens as  json")
+            ],
+        );
+    }
+
+    /// A relative entry is a label, such as a branch name, and not a file, so
+    /// it takes no tag even when it ends in a data extension.
+    #[test]
+    fn a_label_that_is_no_path_takes_no_tag() {
+        assert_eq!(
+            tag_rows(&["release/data.json"], &[], &DEFAULT_DATA_OPEN),
+            [" release/data.json".to_owned()],
+        );
+    }
+
+    /// A modified data file's row ends in its tag, a blank, and the `M`.
+    #[test]
+    fn the_tag_stands_left_of_the_modified_mark() {
+        assert_eq!(
+            tag_rows(
+                &["/r/sales.csv"],
+                &[PathBuf::from("/r/sales.csv")],
+                &DEFAULT_DATA_OPEN
+            ),
+            [tagged("sales.csv", 42, "opens as  table  M")],
+        );
+    }
+
+    /// The text of the unselected rows of a list 60 cells wide that paints
+    /// `paths` under `data_open`, with the `M` of each path in `modified`.
+    fn tag_rows(
+        paths: &[&str],
+        modified: &[PathBuf],
+        data_open: &BTreeMap<String, DataOpen>,
+    ) -> Vec<String> {
+        let list = list_of(
+            paths.iter().map(PathBuf::from).collect(),
+            vec![vec![]; paths.len()],
+        );
+        let area = Rect::new(0, 0, 60, paths.len() as u16);
+        let mut buf = Buffer::empty(area);
+        paint_path_rows(
+            &PathRows {
+                data_open,
+                ..rows_of(&list, None)
+            },
+            RowMarks::Modified(modified),
+            area,
+            from_result(0),
+            &Theme::empty(),
+            Style::default(),
+            false,
+            None,
+            &mut buf,
+            &mut stoat_widgets::ApcScene::new(),
+        );
+        row_texts(&buf, area)
+    }
+
+    /// The row text of `label` one cell in, then `tail` from column `col`.
+    fn tagged(label: &str, col: usize, tail: &str) -> String {
+        format!(" {label:<width$}{tail}", width = col - 1)
     }
 
     /// The box asks for a fixed size rather than growing with its candidates,
@@ -4863,6 +5221,91 @@ mod tests {
                 Command::Nudge([0, 0]),
             ]
         );
+    }
+
+    /// A pixel row's tag is a chip 16 px tall, 14 sixteenths of the 18 px row,
+    /// 2 px under its box's top, around its label with 6 px, 11 sixteenths, of
+    /// pad, and the words end 10 px, 18 sixteenths, before the chip. Every run
+    /// draws at the test build's full cell.
+    ///
+    /// In a list 640 sixteenths wide, the modified `sales.csv` chip ends 10 px
+    /// before the `M` at 604, so it spans 484 to 586. The unmarked `orders.json`
+    /// chip ends 12 px, 21 sixteenths, inside the list's right edge at 619.
+    #[test]
+    fn a_pixel_row_draws_the_tag_as_a_chip_and_two_runs() {
+        let theme = theme_of(
+            r##"ui.text.muted.fg = "#838a98"; diff.modified.fg = "#0a0b0c";
+                ui.data.chip.fg = "#6cc7d6"; ui.data.chip.bg = "#1b2a2d";"##,
+        );
+        let paths = ["/r/sales.csv", "/r/orders.json"].map(PathBuf::from);
+        let list = list_of(paths.to_vec(), vec![vec![]; 2]);
+        let area = Rect::new(0, 0, 40, 2);
+        let mut scene = stoat_widgets::ApcScene::new();
+        paint_path_rows(
+            &rows_of(&list, None),
+            RowMarks::Modified(&paths[..1]),
+            area,
+            from_result(0),
+            &theme,
+            Style::default(),
+            false,
+            Some(PIXELS),
+            &mut Buffer::empty(area),
+            &mut scene,
+        );
+        let commands: Vec<Command> = decode_stream(scene.bytes())
+            .into_iter()
+            .filter(|command| *command != Command::TextRunEnd)
+            .collect();
+        let (muted, chip_fg) = ([0x83, 0x8a, 0x98], [0x6c, 0xc7, 0xd6]);
+        let chip = |x, y, width| {
+            Command::Bar(BarCommand {
+                x,
+                y,
+                width,
+                height: 14,
+                color: [0x1b, 0x2a, 0x2d],
+                occludes: false,
+                hatch: None,
+                radius: 4,
+                corners: 0,
+            })
+        };
+
+        assert_eq!(
+            commands,
+            [
+                Command::Nudge([0, 1]),
+                pixel_run(16, 0, "sales.csv", UNTHEMED, true),
+                pixel_run(604, 0, "M", [10, 11, 12], false),
+                pixel_run(338, 0, "opens as", muted, false),
+                pixel_run(495, 0, "table", chip_fg, false),
+                Command::Nudge([0, 2]),
+                chip(484, 0, 102),
+                Command::Nudge([0, 4]),
+                pixel_run(16, 16, "orders.json", UNTHEMED, true),
+                pixel_run(387, 16, "opens as", muted, false),
+                pixel_run(544, 16, "json", chip_fg, false),
+                Command::Nudge([0, 5]),
+                chip(533, 16, 86),
+                Command::Nudge([0, 0]),
+            ]
+        );
+    }
+
+    /// At the board's Caption and Small sizes, a `table` chip is its 68
+    /// sixteenth label with 11 sixteenths of pad at each side, and the 104
+    /// sixteenths of the words end 18 before it. A label whose first line ends
+    /// 18 sixteenths before the words keeps the tag, and one char more drops
+    /// it.
+    #[test]
+    fn a_pixel_tag_takes_the_board_sizes_and_keeps_its_gap() {
+        let at = |chars| {
+            pixel_tag("table", chars, 582, &PIXELS, [216, 208])
+                .map(|tag| (tag.words, tag.chip, tag.width))
+        };
+
+        assert_eq!([at(21), at(22)], [Some((370, 492, 90)), None]);
     }
 
     /// In a page 36 px high, `c.rs` 8 px into the list draws from pixel row 35

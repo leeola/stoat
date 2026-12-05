@@ -46,7 +46,13 @@ use ratatui::{
     style::{Color, Style},
     widgets::StatefulWidget,
 };
-use std::{collections::HashMap, ops::Range, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    path::Path,
+    sync::Arc,
+};
+use stoat_config::DataOpen;
 pub(crate) use stoat_state::pool_state::non_pane_pool;
 use stoat_state::{
     blame::{BlameBase, BlameRows},
@@ -1077,12 +1083,14 @@ fn render_rows_page(
 ///
 /// With `pixels` the page is a page of a pixel list, which starts at the
 /// page's first physical px row and draws its rows as nudged runs and bars.
+/// `data_open` decides the `opens as` tags of the rows of data files.
 ///
 /// [`row_tops`]: crate::render::picker::row_tops
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_finder_page(
     finder: &FileFinder,
     home: Option<&Path>,
+    data_open: &BTreeMap<String, DataOpen>,
     tops: &[u32],
     page: u64,
     theme: &stoat_state::theme::Theme,
@@ -1099,7 +1107,9 @@ pub(crate) fn render_finder_page(
             let Some(start) = list_page_start(tops, page, region_height, pixels) else {
                 return;
             };
-            paint_finder_rows(finder, home, area, start, theme, false, pixels, buf, scene)
+            paint_finder_rows(
+                finder, home, data_open, area, start, theme, false, pixels, buf, scene,
+            )
         },
     )
 }
@@ -1248,12 +1258,13 @@ pub(crate) fn render_palette_page(
 /// Mirrors [`render_finder_page`] but paints the picker's path rows through the
 /// shared [`crate::render::picker::paint_path_rows`], so a pooled page matches
 /// the live inline picker. `tops` places the page's first row, and `pixels`
-/// makes it a page of a pixel list, as they do for the finder. The picker is
-/// read-only here.
+/// makes it a page of a pixel list, and `data_open` decides the tags, as they
+/// do for the finder. The picker is read-only here.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_arg_page(
     picker: &ArgPicker,
     home: Option<&Path>,
+    data_open: &BTreeMap<String, DataOpen>,
     tops: &[u32],
     page: u64,
     theme: &stoat_state::theme::Theme,
@@ -1276,7 +1287,7 @@ pub(crate) fn render_arg_page(
                 theme.get(stoat_state::theme::scope::UI_TEXT)
             };
             crate::render::picker::paint_path_rows(
-                &arg_rows(picker, home),
+                &arg_rows(picker, home, data_open),
                 RowMarks::Modified(picker.modified_paths()),
                 area,
                 start,

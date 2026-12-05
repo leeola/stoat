@@ -1,5 +1,8 @@
 use ratatui::{buffer::Buffer, layout::Rect};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 use stoat::{
     cli_spec::RG_HELP,
     command_palette::PaletteBlock,
@@ -98,6 +101,7 @@ fn arg_key_line(keys: &str) -> String {
         &mut palette,
         h.stoat.active_workspace_mut(),
         None,
+        &BTreeMap::new(),
         &theme,
         &chrome,
         area,
@@ -136,6 +140,7 @@ fn under_the_plate_the_list_and_the_doc_pane_draw_as_islands() {
         &mut palette,
         h.stoat.active_workspace_mut(),
         None,
+        &BTreeMap::new(),
         &theme,
         &chrome,
         area,
@@ -317,6 +322,7 @@ fn pixel_palette(h: &mut TestHarness) -> (Vec<Command>, Vec<(Rect, [Edge; 4])>) 
         &mut palette,
         h.stoat.active_workspace_mut(),
         None,
+        &BTreeMap::new(),
         &theme,
         &chrome,
         area,

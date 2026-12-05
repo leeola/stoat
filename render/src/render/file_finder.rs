@@ -1,6 +1,9 @@
 use crate::render::{
     paint::style_rgb,
-    picker::{FilterHeader, Footer, PathRows, RowMarks, FILTER_PROMPT, PREVIEW_TEXT_COLUMNS},
+    picker::{
+        FilterHeader, Footer, PathRows, RowMarks, DEFAULT_DATA_OPEN, FILTER_PROMPT,
+        PREVIEW_TEXT_COLUMNS,
+    },
     pixel_rows::{row_metrics_of, RowMetrics},
     text::{clip_to_width, write_str_clipped},
     TypeScale,
@@ -11,7 +14,8 @@ use ratatui::{
     style::Style,
     widgets::{Block, Borders, StatefulWidget},
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
+use stoat_config::DataOpen;
 use stoat_state::{
     display_map::DisplayPoint,
     editor_state::EditorState,
@@ -187,7 +191,8 @@ pub fn finder_layout(
         Some(fit) => (fit.list, fit.preview_text),
         None => {
             let list_rows = body_rows(rows)?.height;
-            let widest = crate::render::picker::widest_label(&finder_rows(finder, home), list_rows);
+            let rows = finder_rows(finder, home, &DEFAULT_DATA_OPEN);
+            let widest = crate::render::picker::widest_label(&rows, list_rows);
             (
                 crate::render::picker::list_columns(widest),
                 PREVIEW_TEXT_COLUMNS,
@@ -263,7 +268,7 @@ pub fn refit_finder_plate(
         return;
     };
     let held = finder.plate_fit.take();
-    let rows = finder_rows(finder, home);
+    let rows = finder_rows(finder, home, &DEFAULT_DATA_OPEN);
     let fit = crate::render::picker::plate_fit(held, &rows, list_rows, fs_host);
     finder.plate_fit = Some(fit);
 }
@@ -316,11 +321,15 @@ fn body_rows(modal: Rect) -> Option<BodyRows> {
 /// the preview's pad to [`PREVIEW_HEAD_INSET`] at the top, so the header takes
 /// one row and the page's first line stands 2 px under the header's rule. Any
 /// other paint sets no pad.
+///
+/// `data_open` is the `data_view.open` setting, which decides the `opens as`
+/// tags of the rows of data files.
 #[allow(clippy::too_many_arguments)]
 pub fn render_file_finder(
     finder: &mut FileFinder,
     ws: &mut Workspace,
     home: Option<&Path>,
+    data_open: &BTreeMap<String, DataOpen>,
     theme: &stoat_state::theme::Theme,
     chrome: &crate::render::editor::ResolvedChrome,
     area: Rect,
@@ -434,7 +443,7 @@ pub fn render_file_finder(
             paint_no_match(&finder.input.text(ws), layout.list, theme, buf);
             0
         },
-        false => render_list(finder, home, layout.list, theme, buf, scene),
+        false => render_list(finder, home, data_open, layout.list, theme, buf, scene),
     };
     finder.active_core().picklist.viewport_rows = Some(whole.max(1));
 
@@ -547,6 +556,7 @@ pub(crate) fn scope_words(scope: &FinderScope) -> &str {
 fn render_list(
     finder: &FileFinder,
     home: Option<&Path>,
+    data_open: &BTreeMap<String, DataOpen>,
     area: Rect,
     theme: &stoat_state::theme::Theme,
     buf: &mut Buffer,
@@ -554,7 +564,7 @@ fn render_list(
 ) -> usize {
     let pixels = finder.row_metrics;
     let window = crate::render::picker::list_window(
-        &finder_rows(finder, home),
+        &finder_rows(finder, home, data_open),
         area.width,
         area.height,
         pixels,
@@ -566,22 +576,30 @@ fn render_list(
         result: window.first,
         skip: 0,
     };
-    paint_finder_rows(finder, home, area, start, theme, true, None, buf, scene);
+    paint_finder_rows(
+        finder, home, data_open, area, start, theme, true, None, buf, scene,
+    );
     window.whole(u32::from(area.height))
 }
 
 /// The finder's results as its list paints them, the active picker's rows
-/// under the typed directory of a browse.
+/// under the typed directory of a browse, whose data files' tags read
+/// `data_open`.
 ///
 /// The live list, its pooled pages, and the hit test all read the rows through
 /// this, so they measure every result alike.
-pub(crate) fn finder_rows<'a>(finder: &'a FileFinder, home: Option<&'a Path>) -> PathRows<'a> {
+pub(crate) fn finder_rows<'a>(
+    finder: &'a FileFinder,
+    home: Option<&'a Path>,
+    data_open: &'a BTreeMap<String, DataOpen>,
+) -> PathRows<'a> {
     let core = finder.active_core_ref();
     PathRows {
         picklist: &core.picklist,
         git_root: &core.git_root,
         home,
         prefix: row_prefix(finder),
+        data_open,
     }
 }
 
@@ -601,6 +619,7 @@ pub(crate) fn finder_rows<'a>(finder: &'a FileFinder, home: Option<&'a Path>) ->
 pub(crate) fn paint_finder_rows(
     finder: &FileFinder,
     home: Option<&Path>,
+    data_open: &BTreeMap<String, DataOpen>,
     area: Rect,
     start: RowStart,
     theme: &stoat_state::theme::Theme,
@@ -619,7 +638,7 @@ pub(crate) fn paint_finder_rows(
         false => RowMarks::Modified(&finder.scopes.modified_paths),
     };
     crate::render::picker::paint_path_rows(
-        &finder_rows(finder, home),
+        &finder_rows(finder, home, data_open),
         marks,
         area,
         start,

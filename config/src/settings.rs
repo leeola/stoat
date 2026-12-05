@@ -83,7 +83,7 @@ pub enum WrapMode {
 
 /// How a file of one data extension opens, chosen per extension by
 /// `data_view.open.<ext>`. An extension with no entry opens in Data View.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DataOpen {
     Data,
     Text,
