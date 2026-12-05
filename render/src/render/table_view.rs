@@ -17,7 +17,7 @@ use ratatui::{
     widgets::StatefulWidget,
 };
 use slotmap::SlotMap;
-use std::{array, borrow::Cow, iter, ops::Range, path::Path};
+use std::{array, borrow::Cow, fmt::Write, iter, ops::Range, path::Path};
 use stoat_config::LineNumbers;
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
@@ -117,6 +117,14 @@ const LABEL_PAD_PX: u16 = 5;
 /// text, past the board's 26 px number column and its 1 px rule with 8 px on
 /// each side.
 const QUERY_TEXT_PX: u16 = 43;
+
+/// The board px from a pixel table's frame inner left to where its Query
+/// Editor's line numbers end, the right edge of the board's number column.
+const QUERY_NUMBER_PX: u16 = 26;
+
+/// The board px from a pixel table's frame inner left to its Query Editor's
+/// 1 px rule, past the number column and the rule's 8 px margin.
+const QUERY_RULE_PX: u16 = 34;
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -371,9 +379,115 @@ struct FramePixels<'a> {
 struct QueryText {
     /// The editor's text cells, right of its gutter.
     rect: Rect,
+    /// Each row of the grid that a line's first row lands on, with the line's
+    /// number from 1, as the editor's gutter numbers its rows.
+    numbered: Vec<(u16, u32)>,
+    /// The line of the primary cursor, from 1, while the query holds the
+    /// focus.
+    cursor_line: Option<u32>,
     /// The cell of the primary cursor whose block [`paint_query`] lifted off
     /// the grid, and the char the block covered.
     caret: Option<((u16, u16), String)>,
+}
+
+/// A pixel query's gutter, the board's line numbers right-aligned in its
+/// number column and the 1 px rule after them, with its colors resolved once
+/// for every line.
+struct QueryGutter {
+    /// The text scale the numbers draw at.
+    scale: u16,
+    /// The sixteenths from the pane's left to where each number ends.
+    end: u16,
+    /// The color of the cursor's line's number while the query holds the
+    /// focus.
+    cursor: [u8; 3],
+    /// The color of every other line's number.
+    muted: [u8; 3],
+    /// The rule's left edge in sixteenths from the pane's left, and its color,
+    /// or `None` under a theme whose divider has no RGB value.
+    rule: Option<(i16, [u8; 3])>,
+    /// The digits of the number a line draws, kept from line to line.
+    digits: String,
+}
+
+impl QueryGutter {
+    /// The gutter of `scratch`'s frame under `theme`, its colors faded as the
+    /// pane's are.
+    ///
+    /// A number whose scope has no RGB value takes the color of a cell with
+    /// none.
+    fn new(scratch: &Scratch<'_>, theme: &Theme) -> Self {
+        let look = scratch.look;
+        let m = &look.metrics;
+        let left = look.inner()[0];
+        let fg = |name: &str| paint::style_rgb(theme.get(name).fg);
+        let number = |name: &str| scratch.faded(fg(name).unwrap_or(scratch.fallback));
+
+        Self {
+            scale: theme.type_scale(TypeRole::Small),
+            end: m.px_cols(left + m.px(QUERY_NUMBER_PX)),
+            cursor: number(scope::UI_TEXT),
+            muted: number(scope::UI_TEXT_MUTED),
+            rule: fg(scope::UI_DIVIDER).map(|rgb| {
+                let x = m.px_cols(left + m.px(QUERY_RULE_PX));
+                (i16::try_from(x).unwrap_or(i16::MAX), scratch.faded(rgb))
+            }),
+            digits: String::new(),
+        }
+    }
+
+    /// Draw the gutter of `look`'s query line `placed`.
+    ///
+    /// The rule runs down the line's row. The number of the line of `query`
+    /// that starts on the row, if one does, ends left of the rule.
+    fn paint(
+        &mut self,
+        look: &TableBox,
+        query: &QueryText,
+        placed: PlacedRow,
+        placer: &mut Placer,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        let (m, area) = (&look.metrics, look.area);
+        if let Some((x, color)) = self.rule {
+            let rule = PixelBar {
+                x,
+                y: placed.top,
+                width: m.cols(1),
+                height: m.px_rows16(placed.height),
+                color,
+                radius: 0,
+            };
+            pixel_rows::bar(placer, m, area, &rule, buf, scene);
+        }
+
+        let Some(&(_, number)) = query.numbered.iter().find(|&&(row, _)| row == placed.row) else {
+            return;
+        };
+        self.digits.clear();
+        write!(self.digits, "{number}").expect("writing to a String is infallible");
+        let advance = text_run::advance_sixteenths(self.digits.len(), self.scale);
+        let color = match query.cursor_line == Some(number) {
+            true => self.cursor,
+            false => self.muted,
+        };
+
+        let anchor = placer.line(m, area, placed.line, scene);
+        TextRun {
+            col: i16::try_from(self.end.saturating_sub(advance)).unwrap_or(i16::MAX),
+            row: 0,
+            scale: self.scale,
+            color,
+            bg: None,
+            text: &self.digits,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+        }
+        .render(anchor, buf, scene);
+    }
 }
 
 /// Paint `state`'s grid over `pane`'s area.
@@ -641,6 +755,12 @@ fn paint_surface(
 /// column, and stop at the frame's inner right. A bar spans each stretch of
 /// them off the box's color, such as a selection's wash.
 ///
+/// Each line's row starts with the board's gutter, by [`QueryGutter`]. The
+/// number of a line that starts on the row draws at the Small size and ends
+/// 26 px into the frame, in `ui.text.muted`, or in `ui.text` on the cursor's
+/// line while the query holds the focus. A 1 px rule in `ui.divider` runs down
+/// the row 34 px into the frame. A wrapped line numbers only its first row.
+///
 /// A focused query's caret is the board's block in `ui.table.query.cursor`'s
 /// background, one char wide and 15 px tall under 1 px of its line, with the
 /// char it covers over it in the scope's foreground.
@@ -684,10 +804,12 @@ fn paint_query_px(
 
     let caret_row = query.caret.as_ref().map(|&((_, y), _)| y);
     let mut caret_line = None;
+    let mut gutter = QueryGutter::new(scratch, theme);
     for placed in rows {
         if Some(placed.row) == caret_row {
             caret_line = Some(placed.line);
         }
+        gutter.paint(look, query, placed, placer, buf, scene);
         let span = Span {
             cells: cells.clone(),
             col,
@@ -1029,8 +1151,8 @@ fn tree_starts(regions: TableRegions) -> [u16; 4] {
 ///
 /// With `lift_caret` the focused editor's primary cursor leaves no block, for
 /// a caller that draws its own caret where the answer says the block stood.
-/// The answer also says where the editor's text landed, and is `None` where
-/// the editor drew no text.
+/// The answer also says where the editor's text landed and which of its rows
+/// start a line, and is `None` where the editor drew no text.
 #[allow(clippy::too_many_arguments)]
 fn paint_query(
     state: &TableState,
@@ -1116,7 +1238,17 @@ fn paint_query(
         .filter(|_| lift_caret && editor_focused)
         .and_then(|rect| lift_caret_block(editor, rect, body, buf));
     tint_clauses(state, editor, area, body, theme, buf, scene);
-    rect.map(|rect| QueryText { rect, caret })
+
+    let rect = rect?;
+    let cursor_line = editor::editor_cursor_position(editor)
+        .filter(|_| editor_focused)
+        .map(|(line, _)| line);
+    Some(QueryText {
+        rect,
+        numbered: numbered_rows(editor, rect),
+        cursor_line,
+        caret,
+    })
 }
 
 /// Take the block of `editor`'s primary cursor off `buf`, where the editor
@@ -1220,6 +1352,32 @@ fn tint_clauses(
             }
         }
     }
+}
+
+/// Each row of `text` that a line of `editor` starts on, with the line's
+/// number from 1, from the editor's first shown row.
+///
+/// The rows fold as the editor's gutter folds them, by
+/// [`editor::gutter_geometry`]. A wrapped line's later rows and the rows past
+/// the end of the text start no line, and a first row partway through a line
+/// takes that line's number.
+fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
+    let snapshot = editor.display_map.snapshot();
+    let visible = snapshot
+        .line_count()
+        .saturating_sub(editor.scroll_row)
+        .min(u32::from(text.height));
+    let (lines, _) = editor::gutter_geometry(&snapshot, editor.scroll_row, visible);
+
+    let mut row = text.y;
+    lines
+        .into_iter()
+        .map(|(number, height)| {
+            let start = row;
+            row = row.saturating_add(height);
+            (start, number)
+        })
+        .collect()
 }
 
 /// Paint the chip strip over `area`, the row between `state`'s query and its

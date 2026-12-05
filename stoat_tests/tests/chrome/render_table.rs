@@ -49,8 +49,12 @@ const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
 /// ermine_night's Query Editor surface, darker than the editor's.
 const QUERY_SURFACE: [u8; 3] = [0x14, 0x16, 0x19];
 
-/// ermine_night's text color, which fills a pixel table's query caret.
+/// ermine_night's text color, which fills a pixel table's query caret and
+/// numbers the caret's line.
 const CARET: [u8; 3] = [0xdf, 0xe2, 0xe8];
+
+/// ermine_night's muted text color, which numbers a pixel query's lines.
+const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
 
 /// ermine_night's query result ring and Frame Label colors.
 const QUERY_RING: [u8; 3] = [0x5d, 0x4f, 0x73];
@@ -81,6 +85,13 @@ type CaretBlock = (i16, i32, u16, u16);
 
 /// The run of the char a query caret covers, as its left, px top, and text.
 type CaretChar = (i16, i32, String);
+
+/// A query gutter's number in a scene, as its left, px top, scale, text, and
+/// color.
+type GutterNumber = (i16, i32, u16, String, [u8; 3]);
+
+/// A query gutter's rule in a scene, as its left, px top, width, and height.
+type GutterRule = (i16, i32, u16, u16);
 
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
@@ -2459,8 +2470,8 @@ fn the_query_box_fills_its_padding_and_rows() {
 }
 
 /// A pixel table's query text draws at the Ui size from 43 px into the frame,
-/// past the board's number column, on its line 4 px under the frame's inner
-/// top.
+/// past the board's number column and the line's number in it, on its line
+/// 4 px under the frame's inner top.
 #[test]
 fn the_query_text_starts_past_the_number_column() {
     let mut h = shown_in_pixels("sales.csv", SALES_CSV);
@@ -2477,10 +2488,13 @@ fn the_query_text_starts_past_the_number_column() {
         .collect();
 
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
     let col = |chars: usize| px_col(left + 43) + text_run::advance_sixteenths(chars, ui) as i16;
+    let number = px_col(left + 26) - text_run::advance_sixteenths(1, small) as i16;
     assert_eq!(
         line,
         [
+            (number, small, "1".to_string()),
             (col(0), ui, "take".to_string()),
             (col(5), ui, "2".to_string()),
         ],
@@ -2517,7 +2531,8 @@ fn the_focused_query_draws_a_fifteen_px_cursor() {
 }
 
 /// A selection in a focused pixel query washes the chars it covers but the
-/// cursor's, from where the first of them draws at the Ui advance.
+/// cursor's, from where the first of them draws at the Ui advance. The line's
+/// only other bar is its gutter's rule.
 #[test]
 fn a_selection_in_a_pixel_query_washes_under_its_chars() {
     let mut h = shown_in_pixels("sales.csv", SALES_CSV);
@@ -2541,11 +2556,14 @@ fn a_selection_in_a_pixel_query_washes_under_its_chars() {
     let wash = style_rgb(h.stoat.theme.get(scope::UI_SELECTION_EDITOR).bg).expect("an RGB wash");
     assert_eq!(
         fills,
-        [(
-            px_col(left + 43) + advance(2) as i16,
-            advance(4) - advance(2),
-            wash,
-        )],
+        [
+            (px_col(left + 34), M1.cols(1), STRIP_LINE),
+            (
+                px_col(left + 43) + advance(2) as i16,
+                advance(4) - advance(2),
+                wash,
+            ),
+        ],
     );
 }
 
@@ -2602,6 +2620,170 @@ fn a_focused_query_in_cells_keeps_its_cursor_block() {
         cursor.bg.is_none_or(|bg| cell.bg == bg) && cell.modifier.contains(cursor.add_modifier);
 
     assert_eq!((cell.symbol(), block), ("t", true));
+}
+
+/// A pixel query numbers each line at the Small size, ending 26 px into the
+/// frame, muted but for the cursor's line in the text color while the query
+/// holds the focus. A 1 px rule in the divider color runs down each line 34 px
+/// into the frame. With the grid focused every number is muted.
+#[test]
+fn the_query_numbers_its_lines_in_the_gutter() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("take 2");
+    h.type_keys("Enter");
+    h.type_text("select {qty}");
+    h.type_keys("Escape");
+    h.snapshot();
+    let focused = gutter_parts(&h, 2);
+    h.type_keys("Tab");
+    h.snapshot();
+
+    let numbers = |[first, second]: [[u8; 3]; 2]| {
+        vec![
+            gutter_number(&h, 0, "1", first),
+            gutter_number(&h, 1, "2", second),
+        ]
+    };
+    let rules = vec![gutter_rule(&h, 0), gutter_rule(&h, 1)];
+    assert_eq!(
+        [focused, gutter_parts(&h, 2)],
+        [
+            (numbers([MUTED, CARET]), rules.clone()),
+            (numbers([MUTED, MUTED]), rules),
+        ],
+    );
+}
+
+/// A wrapped query line numbers only its first row, and the line under it
+/// takes its number on the row after the wrap. Every row keeps its rule.
+#[test]
+fn a_wrapped_query_line_numbers_only_its_first_row() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    let [_, right, _, left] = frame_inner(&h);
+    let cells = usize::try_from((right - left) / 9).expect("a frame on screen");
+    ran_query(
+        &mut h,
+        &format!("{}\ntake 2\nselect {{qty}}", "x".repeat(cells)),
+    );
+
+    assert_eq!(
+        gutter_parts(&h, 3),
+        (
+            vec![
+                gutter_number(&h, 0, "1", MUTED),
+                gutter_number(&h, 2, "2", MUTED),
+            ],
+            (0..3).map(|line| gutter_rule(&h, line)).collect(),
+        ),
+    );
+}
+
+/// A one-line query scrolled to its wrapped line's last row numbers that row
+/// with the line's number, as the editor's gutter does.
+#[test]
+fn a_query_scrolled_into_a_wrapped_line_keeps_its_number() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    let [_, right, _, left] = frame_inner(&h);
+    let cells = usize::try_from((right - left) / 9).expect("a frame on screen");
+    h.type_keys("i");
+    h.type_text(&"x".repeat(cells));
+    h.type_keys("Escape");
+    h.snapshot();
+    let scroll = {
+        let ws = h.stoat.active_workspace();
+        let table = ws.focused_table().expect("a table");
+        ws.editors[table.query_editor].scroll_row
+    };
+
+    assert_eq!(
+        (scroll, gutter_parts(&h, 1).0),
+        (1, vec![gutter_number(&h, 0, "1", CARET)]),
+    );
+}
+
+/// An unfocused pixel query's rule and numbers fade toward the surface as the
+/// pane's colors do.
+#[test]
+fn an_unfocused_pixel_query_gutter_fades_with_its_pane() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    let (number, ..) = gutter_number(&h, 0, "1", MUTED);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let gutters: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::TextRun(run) if (run.col, run.text.as_str()) == (number, "1") => {
+                Some(run.color)
+            },
+            Command::Bar(bar) if (bar.width, bar.height) == (M1.cols(1), M1.rows16(18)) => {
+                Some(bar.color)
+            },
+            _ => None,
+        })
+        .collect();
+
+    let faded = |rgb| dim_rgb(rgb, SURFACE, 0.5);
+    assert_eq!(
+        gutters,
+        [faded(STRIP_LINE), faded(MUTED), STRIP_LINE, MUTED],
+    );
+}
+
+/// The runs that start left of the gutter's rule and the bars in the divider
+/// color that `h`'s scene draws on the first `lines` lines of its pixel query.
+///
+/// The harness draws every type role at a full cell, so the runs part from the
+/// query's text by where they start, not by their scale.
+fn gutter_parts(h: &TestHarness, lines: i32) -> (Vec<GutterNumber>, Vec<GutterRule>) {
+    let [top, _, _, left] = frame_inner(h);
+    let on_lines = |row: i16, nudge| {
+        let top_px = px_top(row, nudge);
+        (top + 4..top + 4 + lines * 18).contains(&top_px)
+    };
+    let rule = px_col(left + 34);
+    let (mut numbers, mut rules) = (vec![], vec![]);
+    for (nudge, command) in placed(h) {
+        match command {
+            Command::TextRun(run) if run.col < rule && on_lines(run.row, nudge) => {
+                let top_px = px_top(run.row, nudge);
+                numbers.push((run.col, top_px, run.scale, run.text, run.color));
+            },
+            Command::Bar(bar) if bar.color == STRIP_LINE && on_lines(bar.y, nudge) => {
+                rules.push((bar.x, px_top(bar.y, nudge), bar.width, bar.height));
+            },
+            _ => {},
+        }
+    }
+    (numbers, rules)
+}
+
+/// The number `text` that a pixel query's gutter draws on query line `line` of
+/// `h` in `color`, ending 26 px into the frame at the Small size.
+fn gutter_number(h: &TestHarness, line: i32, text: &str, color: [u8; 3]) -> GutterNumber {
+    let [top, _, _, left] = frame_inner(h);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let advance = text_run::advance_sixteenths(text.len(), small);
+    (
+        px_col(left + 26) - advance as i16,
+        top + 4 + line * 18,
+        small,
+        text.to_string(),
+        color,
+    )
+}
+
+/// The rule that a pixel query's gutter draws down query line `line` of `h`,
+/// 1 px wide and 34 px into the frame.
+fn gutter_rule(h: &TestHarness, line: i32) -> GutterRule {
+    let [top, _, _, left] = frame_inner(h);
+    (
+        px_col(left + 34),
+        top + 4 + line * 18,
+        M1.cols(1),
+        M1.rows16(18),
+    )
 }
 
 /// Each bar in the query caret's color in `h`'s scene, and each run in the
