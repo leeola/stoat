@@ -51,6 +51,11 @@ const STRIP_LINE: [u8; 3] = [0x22, 0x25, 0x2b];
 const STRUCTURED_NOTE: &str =
     "every byte as written: no parse notes, fold chips, guides or View Format";
 
+/// ermine_night's words and box of the status row's Data View chip, the
+/// board's teal over its dark teal.
+const DATA_CHIP_WORDS: [u8; 3] = [0x6c, 0xc7, 0xd6];
+const DATA_CHIP_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
+
 /// The frames of a raw table and of a query result under ermine_night.
 const RAW: Look = (BorderStyle::Dashed, RAW_RING, RAW_LABEL);
 const QUERY: Look = (BorderStyle::Light, QUERY_RING, QUERY_LABEL);
@@ -338,8 +343,11 @@ fn the_grid_shows_names_then_rows() {
         text.lines()
             .last()
             .map(|row| row.trim_end_matches('\u{2500}')),
-        Some(" NOR  (unnamed) sales.csv  raw csv  7 cols \u{b7} comma \u{b7} header row "),
-        "status row",
+        Some(
+            " NOR  (unnamed)  data view \u{b7} table  sales.csv  raw csv  7 cols \u{b7} comma \
+             \u{b7} header"
+        ),
+        "status row, its facts cut at the pane's end",
     );
 }
 
@@ -1007,7 +1015,8 @@ fn the_status_row_shows_the_source() {
     assert_eq!(
         status_runs(&h),
         [
-            " NOR  (unnamed) sales.csv  raw csv  7 cols \u{b7} comma \u{b7} header row ",
+            " NOR  (unnamed)  data view \u{b7} table  sales.csv  raw csv  7 cols \u{b7} comma \
+             \u{b7} header row ",
             " 1 / 10 \u{b7} order_id",
         ],
     );
@@ -1030,15 +1039,15 @@ fn the_status_row_shows_the_cursor_place() {
 /// its grid's place counts the cursor's row and reads its column's name.
 #[test]
 fn a_json_table_counts_its_records() {
-    let mut h = shown_as_table(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
+    let mut h = shown_as_table(TestHarness::with_size(140, 24), "orders.json", ORDERS_JSON);
     h.type_keys("t");
     h.snapshot();
 
     assert_eq!(
         status_runs(&h),
         [
-            " NOR  (unnamed) orders.json  raw json  array of 3 objects \u{b7} 7 keys seen \u{b7} \
-             2 schema warnings ",
+            " NOR  (unnamed)  data view \u{b7} table  orders.json  raw json  array of 3 objects \
+             \u{b7} 7 keys seen \u{b7} 2 schema warnings ",
             " 1 / 3 \u{b7} order_id",
         ],
     );
@@ -1048,7 +1057,7 @@ fn a_json_table_counts_its_records() {
 /// ones, and its tree's place reads the cursor row's path.
 #[test]
 fn the_status_row_counts_keys_and_warnings() {
-    let mut h = shown_as_table(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
+    let mut h = shown_as_table(TestHarness::with_size(140, 24), "orders.json", ORDERS_JSON);
     let top = status_runs(&h).pop();
     h.type_keys("j j");
     h.snapshot();
@@ -1058,8 +1067,8 @@ fn the_status_row_counts_keys_and_warnings() {
         (
             Some(" $[0]".to_string()),
             vec![
-                " NOR  (unnamed) orders.json  raw json  array of 3 objects \u{b7} 7 keys seen \
-                 \u{b7} 2 schema warnings "
+                " NOR  (unnamed)  data view \u{b7} table  orders.json  raw json  array of 3 \
+                 objects \u{b7} 7 keys seen \u{b7} 2 schema warnings "
                     .to_string(),
                 " $[0].status".to_string(),
             ],
@@ -1079,8 +1088,8 @@ fn a_gzip_status_row_reads_both_sizes() {
         status_runs(&h).first().map(String::as_str),
         Some(
             format!(
-                " NOR  (unnamed) sales.csv.gz  raw csv \u{b7} gzip  7 cols \u{b7} comma \u{b7} \
-                 header row \u{b7} {sizes} "
+                " NOR  (unnamed)  data view \u{b7} table  sales.csv.gz  raw csv \u{b7} gzip  \
+                 7 cols \u{b7} comma \u{b7} header row \u{b7} {sizes} "
             )
             .as_str()
         ),
@@ -1123,7 +1132,10 @@ fn a_table_before_its_first_read_shows_no_facts() {
     h.hold_blocking();
     let h = shown_as_table(h, "sales.csv", SALES_CSV);
 
-    assert_eq!(status_runs(&h), [" NOR  (unnamed) sales.csv  raw csv "]);
+    assert_eq!(
+        status_runs(&h),
+        [" NOR  (unnamed)  data view \u{b7} table  sales.csv  raw csv "],
+    );
 }
 
 /// A two-line query takes the two rows between the frame's top row and the chip
@@ -1765,6 +1777,49 @@ fn strip_row(h: &TestHarness, left: &str, tail: &str) -> String {
     format!("{left}{}{tail}", " ".repeat(room))
 }
 
+/// The panels on `h`'s status row, the frame's last row, in the box color of
+/// the Data View chip.
+fn data_chip_panels(h: &TestHarness) -> Vec<PanelCommand> {
+    let row = h.rendered_buffer().area.bottom() - 1;
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Panel(panel) if panel.top == row && panel.fill == Some(DATA_CHIP_BOX) => {
+                Some(panel)
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The Data View chip's panel with `edges` over the 19 cells of
+/// ` data view · table ` on `h`'s status row.
+///
+/// The harness draws every type role at a full cell, so the chip's box starts
+/// after the five cells of ` NOR ` and the eleven of ` (unnamed) `, and holds
+/// one cell per char.
+fn table_chip_panel(h: &TestHarness, edges: [Edge; 4]) -> PanelCommand {
+    PanelCommand {
+        top: h.rendered_buffer().area.bottom() - 1,
+        left: focused_area(h).x + 16,
+        width: 19,
+        height: 1,
+        style: BorderStyle::None_,
+        border: DATA_CHIP_BOX,
+        corner_radius: 4,
+        fill: Some(DATA_CHIP_BOX),
+        shadow: PanelShadow::None_,
+        edges,
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: false,
+        anchor: None,
+    }
+}
+
 /// A csv file shown as Text draws the strip on its pane's first row, the chip
 /// and the note at the left and the chord at the right, and its first line on
 /// the row under the strip.
@@ -1921,4 +1976,224 @@ fn a_read_only_strip_draws_no_ring() {
         (focused_editor(&h).head_rows, frame_marks(&h)),
         (1, Vec::new()),
     );
+}
+
+/// A table's status row names its Data View in a chip before the file's
+/// name, its words in the chip's teal.
+#[test]
+fn the_status_row_chips_a_table_as_data_view() {
+    let h = shown_as_table(TestHarness::with_size(120, 24), "sales.csv", SALES_CSV);
+    let words = decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .find_map(|command| match command {
+            Command::TextRun(run) if run.text == " data view \u{b7} table " => Some(run.color),
+            _ => None,
+        });
+
+    assert_eq!(
+        (status_runs(&h), words),
+        (
+            vec![
+                " NOR  (unnamed)  data view \u{b7} table  sales.csv  raw csv  7 cols \u{b7} \
+                 comma \u{b7} header row "
+                    .to_string(),
+                " 1 / 10 \u{b7} order_id".to_string(),
+            ],
+            Some(DATA_CHIP_WORDS),
+        ),
+    );
+}
+
+/// A Structured Text file in Data View names it in a chip before the name of
+/// the editor's file.
+#[test]
+fn the_status_row_chips_structured_text() {
+    let h = opened(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  (unnamed)  data view \u{b7} structured text  /test/orders.json ",
+            " 1:1",
+        ],
+    );
+}
+
+/// The chip stands before the name only where the row holds the whole name
+/// after it, so a row one cell too narrow for both keeps the name alone.
+///
+/// At 64 columns the name's closing pad is the row's last cell, which the
+/// frame's text trims.
+#[test]
+fn a_row_too_narrow_for_the_chip_keeps_the_name() {
+    let runs = |width| {
+        status_runs(&opened(
+            TestHarness::with_size(width, 24),
+            "orders.json",
+            ORDERS_JSON,
+        ))
+    };
+
+    assert_eq!(
+        [runs(64), runs(63)],
+        [
+            vec![" NOR  (unnamed)  data view \u{b7} structured text  /test/orders.json"],
+            vec![" NOR  (unnamed) /test/orders.json ", " 1:1"],
+        ],
+    );
+}
+
+/// A table format shown as Text reads its format and its line count after
+/// the name, and no chip. A final newline ends the last line, and a single
+/// line reads in the singular.
+#[test]
+fn text_of_a_csv_reads_its_format_and_line_count() {
+    let runs = |name, text| {
+        status_runs(&opened(
+            shows_text(TestHarness::with_size(120, 24)),
+            name,
+            text,
+        ))
+    };
+
+    assert_eq!(
+        [runs("sales.csv", SALES_CSV), runs("pair.csv", "a,b")],
+        [
+            [
+                " NOR  (unnamed) /test/sales.csv  text \u{b7} csv \u{b7} 11 lines ",
+                " 1:1",
+            ],
+            [
+                " NOR  (unnamed) /test/pair.csv  text \u{b7} csv \u{b7} 1 line ",
+                " 1:1",
+            ],
+        ],
+    );
+}
+
+/// A Structured Text format shown as Text reads its format alone.
+#[test]
+fn text_of_json_reads_its_format_alone() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("json".to_string(), DataOpen::Text);
+    let h = opened(h, "orders.json", ORDERS_JSON);
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  (unnamed) /test/orders.json  text \u{b7} json ",
+            " 1:1"
+        ],
+    );
+}
+
+/// A gzip csv shown as Text reads its Text words in place of the read-only
+/// note that names its sizes.
+#[test]
+fn text_of_a_gzip_csv_drops_the_read_only_note() {
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    let h = shown_bytes(
+        shows_text(TestHarness::with_size(120, 24)),
+        "sales.csv.gz",
+        &bytes,
+    );
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  (unnamed) /test/sales.csv.gz  text \u{b7} csv \u{b7} 11 lines ",
+            " 1:1",
+        ],
+    );
+}
+
+/// A file that holds no data reads neither a chip nor Text words.
+#[test]
+fn a_rust_file_reads_no_presentation() {
+    let h = opened(TestHarness::with_size(120, 24), "main.rs", "fn main() {}\n");
+
+    assert_eq!(status_runs(&h), [" NOR  (unnamed) /test/main.rs ", " 1:1"]);
+}
+
+/// Under a known cell width the chip stands its label's px plus 12 wide.
+///
+/// The harness draws the 19 chars at a full 9 px cell, so the box is 171 px
+/// around a 153 px label and a 165 px chip, which stands 3 px inside each end
+/// and 1 px inside the row's top and bottom.
+#[test]
+fn the_data_chip_draws_at_its_label_plus_twelve_px() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    let h = shown_as_table(h, "sales.csv", SALES_CSV);
+    let edges = [
+        Edge::Inset(1),
+        Edge::Inset(3),
+        Edge::Inset(1),
+        Edge::Inset(3),
+    ];
+
+    assert_eq!(data_chip_panels(&h), [table_chip_panel(&h, edges)]);
+}
+
+/// An editor's row draws its chip again when the cell width moves, though its
+/// segments hold still, since the chip's edges stand at px of the cell.
+///
+/// The 29 chars of ` data view · structured text ` take 29 cells around a
+/// 27-char label, which leaves 6 px of a 9 px cell's box and 24 px of an 18
+/// px cell's box beside the chip.
+#[test]
+fn the_data_chip_follows_a_cell_width_change() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    let mut h = opened(h, "orders.json", ORDERS_JSON);
+    let edges = |h: &TestHarness| {
+        data_chip_panels(h)
+            .into_iter()
+            .map(|panel| panel.edges)
+            .collect::<Vec<_>>()
+    };
+    let narrow = edges(&h);
+    h.stoat.cell_pixels = Some((18, 36));
+    h.snapshot();
+
+    assert_eq!(
+        [narrow, edges(&h)],
+        [
+            [
+                Edge::Inset(1),
+                Edge::Inset(3),
+                Edge::Inset(1),
+                Edge::Inset(3)
+            ],
+            [
+                Edge::Inset(1),
+                Edge::Inset(12),
+                Edge::Inset(1),
+                Edge::Inset(12)
+            ],
+        ]
+        .map(|edges| vec![edges]),
+    );
+}
+
+/// A terminal that states no cell size draws the chip as a File Kind Tag's
+/// panel, 2 px inside each end.
+#[test]
+fn the_data_chip_keeps_the_tag_panel_without_cell_px() {
+    let h = shown_as_table(TestHarness::with_size(120, 24), "sales.csv", SALES_CSV);
+    let edges = [
+        Edge::Inset(1),
+        Edge::Inset(2),
+        Edge::Inset(1),
+        Edge::Inset(2),
+    ];
+
+    assert_eq!(data_chip_panels(&h), [table_chip_panel(&h, edges)]);
 }

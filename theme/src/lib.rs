@@ -862,6 +862,12 @@ pub mod scope {
     /// The chord that flips the header strip's file back to Data View, as
     /// its foreground.
     pub const UI_DATA_STRIP_KEY: &str = "ui.data.strip.key";
+    /// The chip before the status row's file name that says the file shows
+    /// in Data View, as its foreground and its box.
+    ///
+    /// A theme that leaves the background unset draws the chip's words with
+    /// no box.
+    pub const UI_DATA_CHIP: &str = "ui.data.chip";
     /// The surface of the Blame Column at the left of a blamed pane, as its
     /// background.
     ///
@@ -2248,6 +2254,22 @@ mod tests {
                 [0xfafafa, 0x333842, 0x333842, 0x636d83, 0x56b6c2, 0x636d83],
             ]
             .map(|colors| colors.map(|hex| Some(rgb(hex)))),
+        );
+    }
+
+    /// Both shipped themes draw the status row's Data View chip in their info
+    /// color over a box, the board's teal over its dark teal under ermine.
+    #[test]
+    fn the_shipped_themes_color_the_data_chip() {
+        let chip = |theme: &Theme| {
+            let style = theme.get(scope::UI_DATA_CHIP);
+            [style.fg, style.bg]
+        };
+
+        assert_eq!(
+            shipped_themes().each_ref().map(chip),
+            [[0x6cc7d6, 0x1b2a2d], [0x56b6c2, 0x333842]]
+                .map(|colors| colors.map(|hex| Some(rgb(hex)))),
         );
     }
 

@@ -36,12 +36,14 @@ use std::{
     ops::Range,
     path::Path,
 };
+use stoat_config::DataOpen;
 use stoat_state::{
     app::{MessageKind, SPINNER_FRAMES, STATUS_ROW_PAD, TAB_BAR_PAD},
     blame::{self, LineBlame},
     buffer::BufferId,
     buffer_registry::{BufferRegistry, ReadOnly},
     conflict_session::{ConflictLabels, ConflictLayout, ConflictPosition},
+    data_view::{DataFormat, DataKind, Presentation},
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats},
     diff_map::{MarkKind, MarkState},
     display_map::FoldScope,
@@ -1319,6 +1321,9 @@ pub enum BoxShape {
     /// A File Kind Tag, a chip in its background as [`kind_tag_panel`] draws
     /// it, with its label at [`TypeRole::Small`].
     Tag,
+    /// The Data View chip, as [`data_chip_panel`] draws it around a segment
+    /// `chars` chars long, with its label at [`TypeRole::Caption`].
+    Data { chars: u16 },
 }
 
 /// The box a run that leads with the mode chip draws it in, or none for a run
@@ -1370,6 +1375,50 @@ fn kind_tag_panel(fill: [u8; 3]) -> Panel {
             Edge::Inset(2),
             Edge::Inset(1),
             Edge::Inset(2),
+        ],
+        ..Panel::chip(fill)
+    }
+}
+
+/// The Data View chip's panel in `fill`, inside the box of whole cells that a
+/// `chars`-char segment takes at `scale`, where a cell is `cell_width`
+/// logical px wide.
+///
+/// The boards draw the chip 16 px tall on an 18 px row, with 6 px of pad at
+/// each side of its label. The segment's first and last chars are pad blanks,
+/// so its label is the chars between them. The panel stands the label's px
+/// plus both pads wide, centered in the box, and the box centers the segment,
+/// so the label keeps its 6 px at each side. An odd spare leaves the end one
+/// px more than the start, as the mode chip's does. A box narrower than the
+/// chip lets the panel stand outside its cells.
+///
+/// Without a cell width the label's px are unknown, so the chip draws as a
+/// File Kind Tag's panel does.
+fn data_chip_panel(fill: [u8; 3], chars: u16, scale: u16, cell_width: Option<u16>) -> Panel {
+    let Some(cell_width) = cell_width else {
+        return kind_tag_panel(fill);
+    };
+
+    let advance = |chars: u16| i64::from(text_run::advance_sixteenths(usize::from(chars), scale));
+    let cell = i64::from(cell_width);
+    let label = (advance(chars.saturating_sub(2)) * cell + 8) / 16;
+    let cells = (advance(chars) + 15) / 16;
+    let spare = cells * cell - (label + 12);
+    let start = spare / 2;
+    let edge = |px: i64| {
+        let magnitude = u8::try_from(px.unsigned_abs()).unwrap_or(u8::MAX);
+        match px < 0 {
+            true => Edge::Outset(magnitude),
+            false => Edge::Inset(magnitude),
+        }
+    };
+
+    Panel {
+        edges: [
+            Edge::Inset(1),
+            edge(spare - start),
+            Edge::Inset(1),
+            edge(start),
         ],
         ..Panel::chip(fill)
     }
@@ -1624,10 +1673,13 @@ pub(crate) fn paint_pane_status_cells(cells: &PaneStatusCells, area: Rect, buf: 
 /// A run's [`RunBox`]es reach the bar as [`SegmentBox`]es, each with its
 /// shape's panels in its first segment's background. The mode chip's box
 /// draws its label at [`TypeRole::Mode`], a File Kind Tag's box at
-/// [`TypeRole::Small`], and every other segment at [`TypeRole::Ui`].
+/// [`TypeRole::Small`], the Data View chip's box at [`TypeRole::Caption`], and
+/// every other segment at [`TypeRole::Ui`].
 ///
-/// With a `cache`, a repaint whose runs and colors all hold splices the
-/// recorded frame. Splicing is only sound because
+/// With a `cache`, a repaint whose runs, colors, and cell width all hold
+/// splices the recorded frame. The cell width counts because the Data View
+/// chip's panel stands at px that [`data_chip_panel`] works out from it.
+/// Splicing is only sound because
 /// [`StatusBar::draw_components_within`] reads nothing outside those, and
 /// writes nothing but the scene, so a skipped encode leaves no cell unpainted.
 ///
@@ -1656,7 +1708,8 @@ fn render_status_runs(
         return false;
     };
 
-    let key = status_scene_key(runs, separator);
+    let cell_width = cell_width_px(scene);
+    let key = status_scene_key(runs, separator, cell_width);
     if let Some(cache) = &cache
         && cache.key == Some(key)
     {
@@ -1681,6 +1734,7 @@ fn render_status_runs(
 
     let start = scene.bytes().len();
     let scale = frame.theme.type_scale(TypeRole::Ui);
+    let caption = frame.theme.type_scale(TypeRole::Caption);
     for (run, (bg, left, right)) in runs.iter().zip(&rich) {
         let boxes: Vec<SegmentBox> = run
             .boxes
@@ -1694,10 +1748,14 @@ fn render_status_runs(
                         BoxShape::Chip => vec![mode_chip_panel(first.bg)],
                         BoxShape::Tab => vec![tab_pill_panel(first.bg, frame.chrome_bands)],
                         BoxShape::Tag => vec![kind_tag_panel(first.bg)],
+                        BoxShape::Data { chars } => {
+                            vec![data_chip_panel(first.bg, chars, caption, cell_width)]
+                        },
                     }),
                 scale: match run_box.shape {
                     Some(BoxShape::Chip) => Some(frame.theme.type_scale(TypeRole::Mode)),
                     Some(BoxShape::Tag) => Some(frame.theme.type_scale(TypeRole::Small)),
+                    Some(BoxShape::Data { .. }) => Some(caption),
                     Some(BoxShape::Tab) | None => None,
                 },
             })
@@ -1734,11 +1792,24 @@ fn paint_runs_fallback(buf: &mut Buffer, runs: &[StatusRun]) {
 /// they are compared as on the windowed path too. Resolving them to RGB is
 /// itself part of the work the cache exists to skip, and the resolution is a
 /// function of the runs hashed here.
-fn status_scene_key(runs: &[StatusRun], separator: [u8; 3]) -> u64 {
+fn status_scene_key(runs: &[StatusRun], separator: [u8; 3], cell_width: Option<u16>) -> u64 {
     let mut hasher = DefaultHasher::new();
     runs.hash(&mut hasher);
     separator.hash(&mut hasher);
+    cell_width.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The logical px width of a grid cell under `scene`, or `None` while the
+/// host has stated no cell size.
+///
+/// Pixel rows state the cell in physical px with the display scale. A host
+/// that draws scaled pools but states no scale reads as scale 1.
+fn cell_width_px(scene: &ApcScene) -> Option<u16> {
+    match scene.pixel_rows() {
+        Some(([width, _], scale)) if scale > 0.0 => Some((f32::from(width) / scale).round() as u16),
+        _ => scene.scaled_cell().map(|[width, _]| width),
+    }
 }
 
 /// Paint the tab bar across `area`, the workspace name first and then one label
@@ -2501,6 +2572,9 @@ fn status_segments(
     // at this index after the rest is in.
     let mut scope_at = None;
     let mut chip_end = None;
+    // A data file in Data View names it in a chip before the name, whose box
+    // the row's run carries after the mode chip's.
+    let mut data_box = None;
     if is_focused {
         let (label, mode_bg) = frame.mode_label;
         let mode_style = theme
@@ -2560,27 +2634,50 @@ fn status_segments(
         && prompt.is_none()
         && modal.is_none()
     {
-        // A name that opens the row or meets the mode chip takes a pad cell,
-        // so it stands clear of the row's edge or of the chip's box.
-        let left_pad = if cursor == pane_x || chip_end == Some(cursor) {
-            " "
-        } else {
-            ""
-        };
         let name_style = if is_focused {
             tinted(bar_style, theme, stoat_state::theme::scope::UI_TEXT)
         } else {
             bar_style
         };
-        let segments = name_segments(
-            name,
-            left_pad,
-            status.dirty,
-            status.buffer_id.is_some(),
-            name_style,
-            bar_style,
-            theme,
-        );
+        let named = |pad| {
+            name_segments(
+                name,
+                pad,
+                status.dirty,
+                status.buffer_id.is_some(),
+                name_style,
+                bar_style,
+                theme,
+            )
+        };
+        // The chip stands before the name only where the row holds the whole
+        // name after it, since the name says which file the row is about.
+        let chipped = data_chip_text(&status)
+            .map(|text| (text, named(" ")))
+            .filter(|(text, segments)| {
+                let width = segments
+                    .iter()
+                    .fold(text.chars().count(), |sum, (text, _)| {
+                        sum + text.chars().count()
+                    });
+                usize::from(cursor) + width <= usize::from(pane_end)
+            });
+        let segments = match chipped {
+            Some((text, segments)) => {
+                let style = theme.get(stoat_state::theme::scope::UI_DATA_CHIP);
+                let chars = text.chars().count() as u16;
+                data_box = Some(RunBox {
+                    segments: left.len()..left.len() + 1,
+                    shape: style.bg.is_some().then_some(BoxShape::Data { chars }),
+                });
+                push_left(&mut left, &mut cursor, pane_end, text.to_owned(), style);
+                segments
+            },
+            // A name that opens the row or meets the mode chip takes a pad
+            // cell, so it stands clear of the row's edge or of the chip's box.
+            None if cursor == pane_x || chip_end == Some(cursor) => named(" "),
+            None => named(""),
+        };
         for (text, style) in segments {
             push_left(&mut left, &mut cursor, pane_end, text, style);
         }
@@ -2596,12 +2693,17 @@ fn status_segments(
         if is_focused && let View::DiffChanges(id) = view {
             scope_at = Some((*id, left.len()));
         }
-        if let Some(note) = read_only_note(
-            status.read_only,
-            status.disk_len,
-            status.text_len,
-            status.revision.as_deref(),
-        ) {
+        // The boards draw no read-only note beside a data file's Text words,
+        // so a gzip file shown as Text drops its sizes.
+        let note = data_text_note(&status).or_else(|| {
+            read_only_note(
+                status.read_only,
+                status.disk_len,
+                status.text_len,
+                status.revision.as_deref(),
+            )
+        });
+        if let Some(note) = note {
             let muted = muted_tint(bar_style, theme);
             push_left(&mut left, &mut cursor, pane_end, note, muted);
         }
@@ -2894,6 +2996,10 @@ fn status_segments(
     }
     let _ = cursor;
     let _ = right_anchor;
+    let lead_boxes: Vec<RunBox> = mode_chip_box(chip_end.is_some())
+        .into_iter()
+        .chain(data_box)
+        .collect();
 
     match (split, thirds) {
         (Some([(base, base_segments), (target, target_segments)]), _) => {
@@ -2923,7 +3029,7 @@ fn status_segments(
                     left,
                     right,
                     hairline: true,
-                    boxes: mode_chip_box(chip_end.is_some()),
+                    boxes: lead_boxes,
                 },
             ]
         },
@@ -2950,7 +3056,7 @@ fn status_segments(
                     left,
                     right,
                     hairline: true,
-                    boxes: mode_chip_box(chip_end.is_some()),
+                    boxes: lead_boxes,
                 },
                 StatusRun {
                     area: theirs,
@@ -2970,12 +3076,47 @@ fn status_segments(
             left,
             right,
             hairline: true,
-            boxes: mode_chip_box(chip_end.is_some())
-                .into_iter()
-                .chain(inline_tag)
-                .collect(),
+            boxes: lead_boxes.into_iter().chain(inline_tag).collect(),
         }],
     }
+}
+
+/// The status row's chip for a pane that shows a data file in Data View, or
+/// `None` for any other pane.
+///
+/// A table view reads `table` whatever its file's format, since it draws a
+/// grid. An editor reads the form Data View gives its file's format.
+fn data_chip_text(status: &PaneStatusInfo) -> Option<&'static str> {
+    let (format, Presentation::DataView) = status.data? else {
+        return None;
+    };
+    let kind = match status.table {
+        Some(_) => DataKind::Table,
+        None => format.kind(),
+    };
+
+    Some(match kind {
+        DataKind::Table => " data view \u{b7} table ",
+        DataKind::StructuredText => " data view \u{b7} structured text ",
+    })
+}
+
+/// The muted words the status row reads after the name of a data file shown
+/// as Text, or `None` for any other pane.
+///
+/// The words name the format, and a table format's words also count the
+/// text's lines.
+fn data_text_note(status: &PaneStatusInfo) -> Option<String> {
+    let (format, Presentation::Text) = status.data? else {
+        return None;
+    };
+    let label = format.label();
+
+    Some(match (format.kind(), status.lines) {
+        (DataKind::Table, 1) => format!(" text \u{b7} {label} \u{b7} 1 line "),
+        (DataKind::Table, lines) => format!(" text \u{b7} {label} \u{b7} {lines} lines "),
+        (DataKind::StructuredText, _) => format!(" text \u{b7} {label} "),
+    })
 }
 
 /// The status row's segment for the commit of a blamed pane's cursor line.
@@ -4081,6 +4222,7 @@ fn pane_status_info(
             *editor_id,
             frame.workspace_root,
             frame.home,
+            frame.data_view_open,
             editors,
             buffers,
         ),
@@ -4108,6 +4250,7 @@ fn pane_status_info(
                 excerpt.editor_id,
                 frame.workspace_root,
                 frame.home,
+                frame.data_view_open,
                 editors,
                 buffers,
             ),
@@ -4119,10 +4262,14 @@ fn pane_status_info(
 
 /// What the status bar reads off editor `editor_id`, which an editor pane
 /// shows and a changes view shows as its focused excerpt.
+///
+/// `open` is the `data_view.open.<ext>` setting, which decides how a data
+/// file shows when its buffer holds no choice.
 fn editor_status_info(
     editor_id: EditorId,
     workspace_root: &Path,
     home: Option<&Path>,
+    open: &std::collections::BTreeMap<String, DataOpen>,
     editors: &mut SlotMap<EditorId, EditorState>,
     buffers: &BufferRegistry,
 ) -> PaneStatusInfo {
@@ -4130,6 +4277,7 @@ fn editor_status_info(
         return PaneStatusInfo::default();
     };
     let buffer_id = editor.buffer_id;
+    let data = data_strip::presented(editor, buffers, open);
     let revision = buffers.revision(buffer_id);
     let path = buffers
         .path_for(buffer_id)
@@ -4139,16 +4287,18 @@ fn editor_status_info(
     // wants them together. One acquisition answers for all of them, so the
     // staged label takes no lock of its own.
     let shared = buffers.get(buffer_id);
-    let (dirty, staged_counts, mark_kind, text_len) = shared
+    let (dirty, staged_counts, mark_kind, text_len, lines) = shared
         .as_ref()
         .and_then(|b| b.read().ok())
         .map(|g| {
             let map = g.diff_map.as_ref();
+            let end = g.rope().max_point();
             (
                 g.dirty,
                 map.map(|dm| dm.staged_counts()),
                 map.map(|dm| dm.mark_kind()).unwrap_or_default(),
                 g.rope().len(),
+                end.row + u32::from(end.column > 0),
             )
         })
         .unwrap_or_default();
@@ -4168,6 +4318,8 @@ fn editor_status_info(
         staged_counts,
         mark_kind,
         table: None,
+        data,
+        lines,
     }
 }
 
@@ -4177,6 +4329,10 @@ fn editor_status_info(
 /// A compressed source also reads the file's size on disk and its text's size,
 /// which the table's facts end with as [`read_only_note`] words them. The status
 /// leaves the read-only kind unset, since the table's kind already says `gzip`.
+///
+/// A data file's table reads as its Data View whatever presentation its buffer
+/// holds, since the grid is what the pane draws. A Structured Text file's
+/// flip to Text closes only a focused table view of it.
 fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatusInfo {
     let compressed = buffers.read_only(table.buffer) == Some(ReadOnly::Compressed);
     let text_len = buffers
@@ -4185,12 +4341,17 @@ fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatus
         .and_then(|buffer| buffer.read().ok())
         .map_or(0, |buffer| buffer.rope().len());
     let status = table::status(table, compressed);
+    let data = buffers
+        .path_for(table.buffer)
+        .and_then(DataFormat::of)
+        .map(|format| (format, Presentation::DataView));
 
     PaneStatusInfo {
         filename: Some(status.name.clone()),
         disk_len: buffers.disk_len(table.buffer).filter(|_| compressed),
         text_len,
         table: Some(status),
+        data,
         ..Default::default()
     }
 }
@@ -4228,6 +4389,16 @@ struct PaneStatusInfo {
     /// The source and the cursor's place a table view reads, which the bar says
     /// after the name and at the right end.
     table: Option<TableStatus>,
+    /// The data format of the file the view shows and its presentation, which
+    /// the bar names in a chip before the name in Data View and in muted words
+    /// after it in Text. `None` for a file that is not data, and for a diff or
+    /// a conflict view.
+    data: Option<(DataFormat, Presentation)>,
+    /// The buffer's line count, which the Text words of a table format name.
+    ///
+    /// A final newline ends the last line rather than opening an empty one, so
+    /// a file of 60 newline-ended rows counts 60.
+    lines: u32,
 }
 
 /// The rendered filename for `editor`, reusing the last one when nothing it was
@@ -4309,10 +4480,10 @@ fn render_image_pane(
 #[cfg(test)]
 mod tests {
     use super::{
-        byte_size, conflict_chip_text, diff_base_lead, focused_staged_label, head_reserve,
-        merge_facts, metrics_half, muted_tint, paint_status_fallback, read_only_note,
-        repo_segments, resolve_rich_segments, split_halves, split_thirds, status_filename,
-        status_message_style, tab_mark, DiffMetrics,
+        byte_size, conflict_chip_text, data_chip_panel, diff_base_lead, focused_staged_label,
+        head_reserve, kind_tag_panel, merge_facts, metrics_half, muted_tint, paint_status_fallback,
+        read_only_note, repo_segments, resolve_rich_segments, split_halves, split_thirds,
+        status_filename, status_message_style, tab_mark, DiffMetrics,
     };
     use crate::render::pixel_rows::RowMetrics;
     use ratatui::{buffer::Buffer, layout::Rect};
@@ -4334,6 +4505,7 @@ mod tests {
             TabConflictMark,
         },
     };
+    use stoatty_protocol::command::Edge;
 
     /// A head reserves nothing at 0 px and one row in cells, and under pixel
     /// rows it takes the cell rows its px round up to.
@@ -4353,6 +4525,51 @@ mod tests {
                 head_reserve(27, at([18, 36], 2.0)),
             ],
             [(0, 0), (0, 1), (27, 2), (36, 2), (27, 2)],
+        );
+    }
+
+    /// The Data View chip's panel stands 6 px inside each end of its label.
+    ///
+    /// At the board's 9 px cell and caption scale, the 19 chars of
+    /// ` data view · table ` take 17 cells, 153 px, around a 129 px label and
+    /// its 141 px chip. The 8 chars of a narrower label take 7 cells, 63 px,
+    /// around a 46 px label, so the 58 px chip leaves 5 px, 2 at the start and
+    /// 3 at the end. Under a 4 px cell at a full-cell scale the 68 px label
+    /// and its 80 px chip outgrow the 76 px box by 2 px at each end. Without a
+    /// cell width the chip keeps a File Kind Tag's edges.
+    #[test]
+    fn the_data_chip_panel_is_the_label_plus_its_pad() {
+        let edges =
+            |chars, scale, cell_width| data_chip_panel([1, 2, 3], chars, scale, cell_width).edges;
+
+        assert_eq!(
+            [
+                edges(19, 216, Some(9)),
+                edges(8, 216, Some(9)),
+                edges(19, 256, Some(4)),
+                edges(19, 216, None),
+            ],
+            [
+                [
+                    Edge::Inset(1),
+                    Edge::Inset(6),
+                    Edge::Inset(1),
+                    Edge::Inset(6)
+                ],
+                [
+                    Edge::Inset(1),
+                    Edge::Inset(3),
+                    Edge::Inset(1),
+                    Edge::Inset(2)
+                ],
+                [
+                    Edge::Inset(1),
+                    Edge::Outset(2),
+                    Edge::Inset(1),
+                    Edge::Outset(2)
+                ],
+                kind_tag_panel([1, 2, 3]).edges,
+            ],
         );
     }
 

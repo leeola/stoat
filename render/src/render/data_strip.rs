@@ -27,7 +27,7 @@ use std::{
 use stoat_config::DataOpen;
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
-    data_view::{self, DataKind, Presentation},
+    data_view::{self, DataFormat, DataKind, Presentation},
     editor_state::EditorState,
     theme::{scope, Theme, TypeRole},
 };
@@ -173,17 +173,13 @@ impl Inks {
 
 /// The strip that `editor`'s pane draws, or `None` for a pane with none.
 ///
-/// A plain editor of a data file that shows as Text draws the strip. A diff
-/// view and a conflict view draw heads of their own, so they draw none.
+/// A plain editor of a data file that shows as Text draws the strip.
 pub(crate) fn model(
     editor: &EditorState,
     buffers: &BufferRegistry,
     open: &BTreeMap<String, DataOpen>,
 ) -> Option<StripModel> {
-    if editor.diff_view || editor.conflict_view.is_some() {
-        return None;
-    }
-    let (format, shown) = data_view::presented(buffers, open, editor.buffer_id)?;
+    let (format, shown) = presented(editor, buffers, open)?;
     if shown != Presentation::Text {
         return None;
     }
@@ -195,6 +191,22 @@ pub(crate) fn model(
         },
         gzip: buffers.read_only(editor.buffer_id) == Some(ReadOnly::Compressed),
     })
+}
+
+/// The data format of the file `editor` shows and the presentation it shows
+/// it in, or `None` for a file that is not data.
+///
+/// A diff view and a conflict view show a diff of the file rather than either
+/// presentation, so they answer `None`. The status row reads the answer too.
+pub(crate) fn presented(
+    editor: &EditorState,
+    buffers: &BufferRegistry,
+    open: &BTreeMap<String, DataOpen>,
+) -> Option<(DataFormat, Presentation)> {
+    if editor.diff_view || editor.conflict_view.is_some() {
+        return None;
+    }
+    data_view::presented(buffers, open, editor.buffer_id)
 }
 
 /// The metrics the strip lays its pixel form out by under `scene`, or `None`

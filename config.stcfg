@@ -105,6 +105,7 @@ theme default_dark {
     ui.data.strip.rule.fg = subtle;
     ui.data.strip.gap.fg = muted;
     ui.data.strip.key.fg = info;
+    ui.data.chip = { fg: info, bg: subtle };
 
     ui.walkthrough.focus.fg = danger;
     ui.walkthrough.card = { fg: warning, bg: subtle };
@@ -447,6 +448,7 @@ theme ermine_night inherits default_dark {
     ui.data.strip.rule.fg = divider;
     ui.data.strip.gap.fg = strong;
     ui.data.strip.key.fg = info;
+    ui.data.chip = { fg: info, bg: tint_internal };
 
     ui.blame.column.bg = blame_surface;
     ui.blame.age.1.fg  = blame_age_1;
