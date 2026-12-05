@@ -850,7 +850,7 @@ fn make_rust() -> Language {
 fn make_json() -> Language {
     make_language(
         "json",
-        &["json"],
+        &["json", "jsonc", "json5", "ndjson", "jsonl"],
         grammar::json(),
         include_str!("../../vendor/zed/crates/languages/src/json/highlights.scm"),
         AuxQuerySources {
@@ -1202,6 +1202,11 @@ mod tests {
         let reg = LanguageRegistry::standard();
         assert_eq!(reg.for_path(Path::new("a.rs")).unwrap().name, "rust");
         assert_eq!(reg.for_path(Path::new("a.json")).unwrap().name, "json");
+        assert_eq!(reg.for_path(Path::new("a.jsonc")).unwrap().name, "json");
+        assert_eq!(reg.for_path(Path::new("a.json5")).unwrap().name, "json");
+        assert_eq!(reg.for_path(Path::new("a.ndjson")).unwrap().name, "json");
+        assert_eq!(reg.for_path(Path::new("a.jsonl")).unwrap().name, "json");
+        assert_eq!(reg.for_path(Path::new("a.jsonl.gz")).unwrap().name, "json");
         assert_eq!(reg.for_path(Path::new("a.toml")).unwrap().name, "toml");
         assert_eq!(reg.for_path(Path::new("a.yaml")).unwrap().name, "yaml");
         assert_eq!(reg.for_path(Path::new("a.yml")).unwrap().name, "yaml");
@@ -1221,6 +1226,7 @@ mod tests {
         );
         assert_eq!(reg.for_path(Path::new("a.RS")).unwrap().name, "rust");
         assert!(reg.for_path(Path::new("a.txt")).is_none());
+        assert!(reg.for_path(Path::new("a.tsv")).is_none());
         assert!(reg.for_path(Path::new("noext")).is_none());
     }
 
