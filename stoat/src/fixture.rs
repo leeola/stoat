@@ -423,6 +423,117 @@ converts an index from 2.x. Read the upgrade notes before you upgrade,
 because brine 2.x does not open a 3.x index.
 ";
 
+/// The csv the `data-view` fixture commits plain and gzipped.
+///
+/// It holds the header and the ten orders the table tests read, then 49 more,
+/// so its Text runs the Data View boards' 60 lines.
+const DATA_VIEW_SALES_CSV: &str = "\
+order_id,date,region,product,qty,revenue,rep
+10241,2026-10-13,west,stoat tee,6,144.00,ada
+10242,2026-10-12,west,ermine mug,9,126.00,rue
+10243,2026-10-03,south,ermine mug,4,56.00,mo
+10244,2026-10-03,south,stoat tee,2,48.00,ada
+10245,2026-10-31,east,ermine mug,10,140.00,sol
+10246,2026-10-31,west,den lamp,11,649.00,rue
+10247,2026-10-02,east,whisker pen,10,62.50,ada
+10248,2026-10-10,south,stoat tee,9,216.00,lin
+10249,2026-10-19,north,ermine mug,9,126.00,rue
+10250,2026-10-04,east,stoat tee,11,264.00,kai
+10251,2026-10-12,north,ermine mug,8,112.00,kai
+10252,2026-10-23,east,den lamp,3,177.00,lin
+10253,2026-10-03,south,whisker pen,10,62.50,sol
+10254,2026-10-14,west,ermine mug,5,70.00,mo
+10255,2026-10-25,north,den lamp,12,708.00,rue
+10256,2026-10-05,east,whisker pen,7,43.75,ada
+10257,2026-10-16,south,stoat tee,2,48.00,kai
+10258,2026-10-27,west,den lamp,9,531.00,lin
+10259,2026-10-07,north,whisker pen,4,25.00,sol
+10260,2026-10-18,east,stoat tee,11,264.00,mo
+10261,2026-10-29,south,ermine mug,6,84.00,rue
+10262,2026-10-09,west,whisker pen,1,6.25,ada
+10263,2026-10-20,north,stoat tee,8,192.00,kai
+10264,2026-10-31,east,ermine mug,3,42.00,lin
+10265,2026-10-11,south,den lamp,10,590.00,sol
+10266,2026-10-22,west,stoat tee,5,120.00,mo
+10267,2026-10-02,north,ermine mug,12,168.00,rue
+10268,2026-10-13,east,den lamp,7,413.00,ada
+10269,2026-10-24,south,whisker pen,2,12.50,kai
+10270,2026-10-04,west,ermine mug,9,126.00,lin
+10271,2026-10-15,north,den lamp,4,236.00,sol
+10272,2026-10-26,east,whisker pen,11,68.75,mo
+10273,2026-10-06,south,stoat tee,6,144.00,rue
+10274,2026-10-17,west,den lamp,1,59.00,ada
+10275,2026-10-28,north,whisker pen,8,50.00,kai
+10276,2026-10-08,east,stoat tee,3,72.00,lin
+10277,2026-10-19,south,ermine mug,10,140.00,sol
+10278,2026-10-30,west,whisker pen,5,31.25,mo
+10279,2026-10-10,north,stoat tee,12,288.00,rue
+10280,2026-10-21,east,ermine mug,7,98.00,ada
+10281,2026-10-01,south,den lamp,2,118.00,kai
+10282,2026-10-12,west,stoat tee,9,216.00,lin
+10283,2026-10-23,north,ermine mug,4,56.00,sol
+10284,2026-10-03,east,den lamp,11,649.00,mo
+10285,2026-10-14,south,whisker pen,6,37.50,rue
+10286,2026-10-25,west,ermine mug,1,14.00,ada
+10287,2026-10-05,north,den lamp,8,472.00,kai
+10288,2026-10-16,east,whisker pen,3,18.75,lin
+10289,2026-10-27,south,stoat tee,10,240.00,sol
+10290,2026-10-07,west,den lamp,5,295.00,mo
+10291,2026-10-18,north,whisker pen,12,75.00,rue
+10292,2026-10-29,east,stoat tee,7,168.00,ada
+10293,2026-10-09,south,ermine mug,2,28.00,kai
+10294,2026-10-20,west,whisker pen,9,56.25,lin
+10295,2026-10-31,north,stoat tee,4,96.00,sol
+10296,2026-10-11,east,ermine mug,11,154.00,mo
+10297,2026-10-22,south,den lamp,6,354.00,rue
+10298,2026-10-02,west,stoat tee,1,24.00,ada
+10299,2026-10-13,north,ermine mug,8,112.00,kai
+";
+
+/// The JSON the `data-view` fixture commits, three orders with nested records,
+/// lists, a missing key, and a null, as the StructRaw board draws them.
+const DATA_VIEW_ORDERS_JSON: &str = r#"[
+  {"order_id": 10241, "status": "paid", "customer": {"name": "Ada", "tier": "gold"},
+   "items": [{"sku": "mug", "qty": 2}, {"sku": "tee", "qty": 1}], "coupon": "ERM10", "total": 52.00},
+  {"order_id": 10242, "status": "refunded", "customer": {"name": "Lin", "tier": "silver"},
+   "items": [{"sku": "lamp", "qty": 2}], "total": "59.00"},
+  {"order_id": 10243, "status": "paid", "customer": {"name": "Kai", "tier": "gold"},
+   "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}],
+   "coupon": null, "total": 77.50}
+]
+"#;
+
+/// The RON the `data-view` fixture commits, a struct with a nested map and a
+/// list.
+const DATA_VIEW_THEME_RON: &str = r##"Theme(
+    name: "ermine_night",
+    inherits: Some("default_dark"),
+    palette: {
+        "base": "#17191e",
+        "green": "#8fd18a",
+        "yellow": "#e8bd6a",
+    },
+    ramp: ["#4f5a6e", "#5d79a8", "#a9c8ff"],
+)
+"##;
+
+/// The YAML the `data-view` fixture commits, a CI workflow with nested
+/// mappings and a sequence of steps.
+const DATA_VIEW_CI_YAML: &str = "\
+name: ci
+on:
+  push:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace
+      - run: cargo test --workspace
+";
+
 /// `src/chrome.rs` of the `blame` fixture at Lee's first commit.
 ///
 /// The file holds the `modal_box` and `zoomed` functions that the BlameView
@@ -719,6 +830,10 @@ pub enum FixtureError {
 ///   tree.
 /// - `read-only`: one commit of `CHANGELOG.md.gz`, a 60-line markdown changelog compressed with
 ///   gzip, so the file opens read-only and its pane draws the read-only ring and label.
+/// - `data-view`: one commit of the Data View boards' files. `data/sales.csv` is a header and 59
+///   orders, so its Text runs 60 lines, and `data/sales.csv.gz` holds the same text under gzip.
+///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text. The csv opens as the table
+///   grid, and the chord that flips it to Text shows the header strip over its text.
 /// - `walkthrough`: a four-file cargo crate committed with a six-stop tour under
 ///   `.stoat/walkthroughs/tour.json`, so the walkthrough player opens on real code. The tour covers
 ///   a one-line focus, a many-line focus, a step that glides more than a screen, several
@@ -779,6 +894,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "rust-lsp" => materialize_rust_lsp(dest),
         "rust-diff" => materialize_rust_diff(dest),
         "read-only" => materialize_read_only(dest),
+        "data-view" => materialize_data_view(dest),
         "walkthrough" => walkthrough::tour::materialize(dest),
         "walkthrough-marks" => walkthrough::marks::materialize(dest),
         "walkthrough-card" => walkthrough::card::materialize(dest),
@@ -987,6 +1103,32 @@ fn materialize_read_only(dest: &Path) -> Result<(), FixtureError> {
 
     let mut repo = FixtureRepo::init(dest)?;
     repo.commit_bytes("initial commit", &[(name, &changelog)])?;
+    Ok(())
+}
+
+fn materialize_data_view(dest: &Path) -> Result<(), FixtureError> {
+    let gzip_name = "data/sales.csv.gz";
+    let sales_gzip = {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(DATA_VIEW_SALES_CSV.as_bytes())
+            .and_then(|()| encoder.finish())
+            .context(IoSnafu {
+                path: dest.join(gzip_name),
+            })?
+    };
+
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit_bytes(
+        "initial commit",
+        &[
+            ("data/sales.csv", DATA_VIEW_SALES_CSV.as_bytes()),
+            (gzip_name, &sales_gzip),
+            ("orders.json", DATA_VIEW_ORDERS_JSON.as_bytes()),
+            ("theme.ron", DATA_VIEW_THEME_RON.as_bytes()),
+            ("ci.yaml", DATA_VIEW_CI_YAML.as_bytes()),
+        ],
+    )?;
     Ok(())
 }
 
@@ -1256,7 +1398,7 @@ mod tests {
     use crate::host::{
         CherryPickOutcome, CommitFileChangeKind, GitHost, LocalGit, RebaseTodo, RebaseTodoOp,
     };
-    use git2::Sort;
+    use git2::{ObjectType, Sort, TreeWalkMode, TreeWalkResult};
 
     #[test]
     fn basic_diff_reports_staged_and_unstaged_split() {
@@ -1611,6 +1753,56 @@ mod tests {
             (repo.changed_files().len(), text),
             (0, READ_ONLY_CHANGELOG.to_string()),
             "a clean tree whose one file holds the changelog",
+        );
+    }
+
+    /// The five data files are the commit's whole tree, the gzip csv decodes
+    /// to the plain csv, and the csv runs 60 lines.
+    #[test]
+    fn data_view_commits_five_data_files() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        materialize("data-view", dir.path()).unwrap();
+
+        let git = Repository::open(dir.path()).unwrap();
+        let mut names = Vec::new();
+        git.head()
+            .unwrap()
+            .peel_to_tree()
+            .unwrap()
+            .walk(TreeWalkMode::PreOrder, |root, entry| {
+                if entry.kind() == Some(ObjectType::Blob) {
+                    names.push(format!("{root}{}", entry.name().unwrap()));
+                }
+                TreeWalkResult::Ok
+            })
+            .unwrap();
+        names.sort();
+
+        let csv = std::fs::read_to_string(dir.path().join("data/sales.csv")).unwrap();
+        let mut gunzipped = String::new();
+        flate2::read::MultiGzDecoder::new(
+            std::fs::File::open(dir.path().join("data/sales.csv.gz")).unwrap(),
+        )
+        .read_to_string(&mut gunzipped)
+        .unwrap();
+
+        assert_eq!(
+            (names, gunzipped == csv, csv.lines().count()),
+            (
+                [
+                    "ci.yaml",
+                    "data/sales.csv",
+                    "data/sales.csv.gz",
+                    "orders.json",
+                    "theme.ron",
+                ]
+                .map(String::from)
+                .to_vec(),
+                true,
+                60,
+            ),
         );
     }
 

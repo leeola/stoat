@@ -4378,6 +4378,136 @@ fn a_read_only_pane_draws_the_dashed_ring_over_its_text() {
     );
 }
 
+/// A gzip csv opens as the table grid, so the status row leads with the Data
+/// View chip.
+///
+/// [`expect_data_view_chip`] reads the chip.
+#[test]
+fn a_csv_opens_as_the_table_grid() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(home.path(), "data-view", "data/sales.csv.gz", "");
+
+    expect_data_view_chip(&shot, &mut home, "csv_opens_as_grid");
+}
+
+/// The data chord flips the csv to its Text, under a 22 px header strip.
+///
+/// The tab bar's band takes rows 0 and 1, so the content top is pixel row 36.
+/// The strip's rule takes the pixel row 22 px down, 58, across the pane's 150
+/// cells from pixel column 9, and the pixel rows 57 and 59 on either side of
+/// it read the base. The chip's box stands 10 px into the pane and 3 px down,
+/// 16 px tall and 43 px wide for the word `text` at the caption size and its
+/// 6 px pads, so it spans the pixels from (19, 39) to (61, 54).
+///
+/// The strip, its rule, and a 4 px pad take 27 px, so the text starts on the
+/// next cell edge, row 4 at pixel row 72, 36 px under the content top. The
+/// pixel rows 59 to 71 hold the base alone, and row 4 holds the header line's
+/// number and text from cell 2, past the lane column. While the strip shows,
+/// the gzip file draws no read-only ring, so no pixel from the content top to
+/// the status row takes the ring's color.
+#[test]
+fn the_data_chord_shows_text_under_a_22_px_strip() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "data-view",
+        "data/sales.csv.gz",
+        "<Space>Tt<Settle>",
+    );
+
+    expect_region(&shot, &mut home, (9, 57, 1350, 1), BASE, "over_the_rule");
+    expect_region(&shot, &mut home, (9, 59, 1350, 1), BASE, "under_the_rule");
+    expect_color_box(
+        &shot,
+        &mut home,
+        DIVIDER,
+        36..58,
+        (19, 39, 61, 54),
+        "strip_chip_box",
+    );
+
+    let checks = [
+        (
+            "the rule spans the pane",
+            longest_run(&shot, (9, 58, 1350), DIVIDER) == 1350,
+        ),
+        (
+            "the base alone between the rule and the text",
+            distinct_colors(&shot, (9, 59, 1350, 13)) == 1 && pixel(&shot, 9, 59) == BASE,
+        ),
+        (
+            "the header line's glyphs on row 4",
+            brightest(&shot, cell_rect(2, 4, 149, 1)) > 0x80,
+        ),
+        (
+            "no read-only ring",
+            pixels_of(&shot, cell_rect(0, 2, 160, 47), READONLY_FRAME) == 0,
+        ),
+    ];
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|(_, held)| !held)
+        .map(|(check, _)| *check)
+        .collect();
+    if !failed.is_empty() {
+        let frame = keep_frame(&shot, &mut home, "data_strip");
+        panic!(
+            "these checks fail: {failed:?}; the frame is {}",
+            frame.display(),
+        );
+    }
+}
+
+/// The data chord's second press returns the csv to the table grid, and the
+/// status row's Data View chip with it.
+///
+/// [`expect_data_view_chip`] reads the chip, which the Text presentation
+/// draws none of.
+#[test]
+fn the_data_chord_returns_to_the_grid() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "data-view",
+        "data/sales.csv.gz",
+        "<Space>Tt<Settle><Space>Tt<Settle>",
+    );
+
+    expect_data_view_chip(&shot, &mut home, "chord_returns_to_grid");
+}
+
+/// A finder row of a data file ends in its `opens as` chip, on the chip's
+/// tint.
+///
+/// The finder's list takes cells 33 to 65 from pixel row 216, and its results
+/// stand 21 px apart, 20 px each. An empty query lists the fixture's five
+/// files in path order, so `orders.json` is the fourth, in the pixel rows 279
+/// to 298. Its `json` chip ends the row, inside the list's right third, the
+/// cells 55 to 65 from pixel column 495. There the tint takes exactly the 16
+/// pixel rows 281 to 296, 2 px inside the row's top and bottom.
+#[test]
+fn a_finder_row_of_a_data_file_carries_its_tag_chip() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "data-view",
+        "data/sales.csv.gz",
+        "<Space>p<Settle>",
+    );
+
+    let tinted: Vec<u32> = (279..299)
+        .filter(|&y| pixels_of(&shot, (495, y, 99, 1), TINT_INTERNAL) > 0)
+        .collect();
+    if tinted != (281..297).collect::<Vec<u32>>() {
+        let frame = keep_frame(&shot, &mut home, "finder_tag_chip");
+        panic!(
+            "the right third of the orders.json row holds the chip's tint on the pixel rows \
+             {tinted:?}, not 281 to 296; the frame is {}",
+            frame.display(),
+        );
+    }
+}
+
 /// The conflict view paints as the MergeGrid on the Ermine palette.
 ///
 /// The fixture pauses a merge with one conflict in `file.txt`. The tab bar's
@@ -5042,6 +5172,40 @@ fn expect_color_box(
     panic!(
         "{what}: the pixels of {} span {found:?}, not {want:?}; the frame is {}",
         hex(color),
+        frame.display(),
+    );
+}
+
+/// Panics unless the status row leads with the Data View chip, its words in
+/// the info color on its tint.
+///
+/// The status row is row 49, and its elements draw 3 px above it, so the
+/// chip's panel, 1 px inside the row's top and bottom, takes the pixel rows
+/// 880 to 895. Its box starts on cell 6, the next whole cell past the mode
+/// chip, and the 19 chars of ` data view · table ` take 17 cells there at the
+/// caption size, 153 px. The 129 px label and its 6 px pads make a 141 px
+/// panel, centered in the pixel columns 60 to 200. More than half of the
+/// panel's 2256 pixels take the tint. The words draw at the caption size,
+/// where few pixels take the info color whole, so the check reads their hue.
+/// A miss saves the frame as [`expect_region`] does.
+fn expect_data_view_chip(shot: &Snapshot, home: &mut TempDir, what: &str) {
+    fn gap(a: u8, b: u8) -> i32 {
+        i32::from(a) - i32::from(b)
+    }
+    let info = |[r, g, b]: [u8; 3]| gap(g, r) > 40 && gap(b, r) > 40;
+    let chip = (60, 880, 141, 16);
+    let (tint, ink) = (
+        pixels_of(shot, chip, TINT_INTERNAL),
+        pixels_where(shot, chip, info),
+    );
+    if tint > 141 * 16 / 2 && ink > 0 {
+        return;
+    }
+
+    let frame = keep_frame(shot, home, what);
+    panic!(
+        "{what}: the status row's chip panel reads {tint} tint pixels and {ink} info pixels; want \
+         more than 1128 tint pixels under an info label; the frame is {}",
         frame.display(),
     );
 }
