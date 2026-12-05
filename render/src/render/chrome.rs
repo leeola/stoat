@@ -1139,22 +1139,7 @@ pub(crate) fn labeled_ring(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    Panel {
-        style: spec.style,
-        border: spec.ring,
-        corner_radius: spec.radius,
-        fill: None,
-        shadow: PanelShadow::None_,
-        edges: spec.edges,
-        corners: 0,
-        fillets: 0,
-        fillet_radius: 2,
-        hatch: None,
-        above_pools: false,
-        backdrop: true,
-        anchor: None,
-    }
-    .draw_components(area, scene);
+    ring(area, spec, scene);
 
     let chip_width = spec.label.chars().count() as u16 + 2;
     let Some(x) = area
@@ -1201,6 +1186,29 @@ pub(crate) fn labeled_ring(
         anchor: None,
     }
     .render(Rect::new(x + 1, area.y, 1, 1), buf, scene);
+}
+
+/// Declare `spec`'s ring around `area`, with no label.
+///
+/// The ring is the backdrop panel of [`labeled_ring`], for a caller that cuts
+/// the label into the ring's top edge itself.
+pub(crate) fn ring(area: Rect, spec: &LabeledRing<'_>, scene: &mut ApcScene) {
+    Panel {
+        style: spec.style,
+        border: spec.ring,
+        corner_radius: spec.radius,
+        fill: None,
+        shadow: PanelShadow::None_,
+        edges: spec.edges,
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: true,
+        anchor: None,
+    }
+    .draw_components(area, scene);
 }
 
 #[cfg(test)]

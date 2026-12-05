@@ -25,6 +25,7 @@ use stoat::{
 };
 use stoat_action::TableView;
 use stoat_config::DataOpen;
+use stoat_widgets::text_run;
 use stoatty_protocol::{
     command::{
         decode_stream, BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow,
@@ -39,6 +40,9 @@ const COLUMN_CURSOR: Color = Color::Rgb(4, 5, 6);
 /// ermine_night's raw table ring and Frame Label colors.
 const RAW_RING: [u8; 3] = [0x8a, 0x76, 0x50];
 const RAW_LABEL: [u8; 3] = [0xc9, 0xb3, 0x83];
+
+/// ermine_night's editor surface, which fills a pixel table's Frame Label box.
+const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
 
 /// ermine_night's query result ring and Frame Label colors.
 const QUERY_RING: [u8; 3] = [0x5d, 0x4f, 0x73];
@@ -2343,4 +2347,70 @@ fn a_table_before_the_ink_protocol_keeps_its_cells() {
     };
 
     assert_eq!(shown(Some((9, 18))), shown(None));
+}
+
+/// A pixel table's Frame Label is a box of the surface 12 px tall, its right
+/// end 12 px in from the ring's inner right and its top 7 px over the ring's
+/// inner top, with the text 5 px into the box on a line centered on it. A plain
+/// panel 1 px wider than the box at each end cuts the ring under it.
+///
+/// A pane under another starts the line in the row between them, and a pane at
+/// the screen's top keeps the line on screen.
+#[test]
+fn the_frame_label_stands_twelve_px_inside_the_frame_corner() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let label = "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only";
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let top_of = |row: i16, nudge: [i16; 2]| i32::from(row) * 18 / 16 + i32::from(nudge[1]);
+    let (mut frames, mut cuts, mut fills, mut runs) = (vec![], vec![], vec![], vec![]);
+    for (nudge, command) in placed(&h) {
+        match command {
+            Command::Panel(ring) if ring.style == BorderStyle::Dashed => {
+                frames.push(outer(&ring, nudge));
+            },
+            Command::Panel(cut) if cut.fill.is_none() && !cut.backdrop => {
+                cuts.push(outer(&cut, nudge));
+            },
+            Command::Bar(fill) if fill.occludes && fill.color == SURFACE => {
+                fills.push((fill.x, fill.width, top_of(fill.y, nudge), fill.height));
+            },
+            Command::TextRun(run) if run.text == label => {
+                runs.push((run.col, top_of(run.row, nudge), run.scale, run.color));
+            },
+            _ => {},
+        }
+    }
+
+    let advance = i32::from(text_run::advance_sixteenths(label.chars().count(), small));
+    let text = (advance * 9 + 15) / 16;
+    let col = |px: i32| M1.px_cols(u32::try_from(px).expect("a box on screen"));
+    let (mut cut, mut fill, mut run) = (vec![], vec![], vec![]);
+    for &[top, right, _, _] in &frames {
+        let (end, top) = (right - 1 - 12, top + 1 - 7);
+        let start = end - text - 2 * 5;
+        cut.push([top, end + 1, top + 12, start - 1]);
+        fill.push((col(start) as i16, col(end) - col(start), top, M1.rows16(12)));
+        run.push((col(start + 5) as i16, (top - 3).max(0), small, RAW_LABEL));
+    }
+    assert_eq!((cuts, fills, runs), (cut, fill, run));
+}
+
+/// The px of `panel`'s box at a 9 by 18 px cell and the scale 1 under `nudge`,
+/// top, right, bottom, then left.
+fn outer(panel: &PanelCommand, nudge: [i16; 2]) -> [i32; 4] {
+    let reach = |side: usize| match panel.edges[side] {
+        Edge::Inset(px) => -i32::from(px),
+        Edge::Outset(px) => i32::from(px),
+        edge => panic!("a box edge {edge:?}"),
+    };
+    let [x, y, width, height] = [panel.left, panel.top, panel.width, panel.height].map(i32::from);
+    let dy = i32::from(nudge[1]);
+    [
+        y * 18 + dy - reach(0),
+        (x + width) * 9 + reach(1),
+        (y + height) * 18 + dy + reach(2),
+        x * 9 - reach(3),
+    ]
 }

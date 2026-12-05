@@ -36,8 +36,13 @@ use stoat_state::{
     theme_colors::ResolvedChrome,
 };
 use stoat_text::Point;
-use stoat_widgets::{bar::Bar, panel::Panel, ApcScene};
-use stoatty_protocol::command::{BorderStyle, Edge};
+use stoat_widgets::{
+    bar::Bar,
+    panel::Panel,
+    text_run::{self, TextRun},
+    ApcScene,
+};
+use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
 /// The corner radius of a raw table's ring, in logical pixels, as the
 /// TableFrames board draws it.
@@ -89,6 +94,22 @@ const MENU_WIDTH: u16 = 26;
 /// The px from a pixel table row's bottom up to the top of the 1 px bar that
 /// underlines a cell, as the Query Editor's cells mark a diagnostic.
 const UNDERLINE_RISE_PX: u16 = 2;
+
+/// The height of a pixel table's Frame Label box in board px, the line height
+/// the TableRaw board sets the label in.
+const LABEL_HEIGHT_PX: u16 = 12;
+
+/// The board px from the right end of a pixel table's Frame Label box to the
+/// frame's inner right edge.
+const LABEL_RIGHT_PX: u16 = 12;
+
+/// The board px from the top of a pixel table's Frame Label box down to the
+/// frame's inner top.
+const LABEL_RISE_PX: u16 = 7;
+
+/// The board px between each end of a pixel table's Frame Label box and its
+/// text.
+const LABEL_PAD_PX: u16 = 5;
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -280,6 +301,17 @@ impl Scratch<'_> {
     }
 }
 
+/// Where a pixel table's frame draws in its pane.
+///
+/// The ring stands at the board's margins inside the Island, whose sides reach
+/// `reach` px past the pane, and the label's box and line go out through the
+/// placer of the surface's lines.
+struct FramePixels<'a> {
+    look: &'a TableBox,
+    reach: [i32; 4],
+    placer: &'a mut Placer,
+}
+
 /// Paint `state`'s grid over `pane`'s area.
 ///
 /// The header row fills with `ui.table.header` and holds each column's name,
@@ -327,11 +359,11 @@ pub(crate) fn render_table(
             let reach = pane::island_reach(pane.area, frame, metrics);
             (TableBox::of(metrics, pane.area, reach, query_lines), reach)
         });
-    paint_frame(pane, state, ctx.buffers, look.as_ref(), frame, buf, scene);
 
     match look {
-        Some((look, _)) => paint_surface(&look, focused, state, ctx, frame, buf, scene),
+        Some(look) => paint_surface(&look, focused, state, ctx, frame, buf, scene),
         None => {
+            paint_frame(pane.area, state, ctx.buffers, None, frame, buf, scene);
             let regions = table::regions(pane.area, state.result.rows.len(), query_lines);
             state.fit_rows(regions.body.height);
             paint_regions(pane.area, regions, focused, state, ctx, frame, buf, scene);
@@ -426,8 +458,12 @@ fn paint_regions(
 /// pane's cells do, and each of its rows draws as bars and text runs where
 /// `look` places it. A rule in `ui.divider` closes off the Query Editor, the
 /// chip strip, and the header.
+///
+/// The frame goes out last, its ring at the board's margins inside the Island,
+/// whose sides reach `reach` px past the pane. Its label then stays over the
+/// regions, as the boards stack it.
 fn paint_surface(
-    look: &TableBox,
+    (look, reach): &(TableBox, [i32; 4]),
     focused: bool,
     state: &mut TableState,
     ctx: TableCtx<'_>,
@@ -436,6 +472,7 @@ fn paint_surface(
     scene: &mut ApcScene,
 ) {
     let theme = frame.theme;
+    let buffers = ctx.buffers;
     let regions = look.scratch(state.result.rows.len());
     let mut grid = Buffer::filled(look.scratch_area(), render::surface_blank(theme));
     // The grid stands nowhere on screen. Its query cursor paints as a block,
@@ -497,6 +534,13 @@ fn paint_surface(
             pixel_rows::bar(&mut placer, m, look.area, &rule, buf, scene);
         }
     }
+
+    let pixels = FramePixels {
+        look,
+        reach: *reach,
+        placer: &mut placer,
+    };
+    paint_frame(look.area, state, buffers, Some(pixels), frame, buf, scene);
     placer.end(scene);
 }
 
@@ -1176,8 +1220,8 @@ fn cell_count(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
 }
 
-/// Declare the Table Frame of table `state` over `pane`'s area, a ring set in
-/// from the island with the Frame Label cut into its top edge.
+/// Declare the Table Frame of table `state` over the pane's `area`, a ring set
+/// in from the island with the Frame Label cut into its top edge.
 ///
 /// Rows that each map to one record of the source take a dashed ring in the
 /// `ui.table.frame.raw` colors, and rows a query derived a light one in the
@@ -1186,13 +1230,13 @@ fn cell_count(text: &str) -> u16 {
 /// stoatty draws either, at the backdrop panel protocol or later, under a
 /// theme that colors the frame's ring, its label, and the editor surface.
 ///
-/// A pixel table's `look` holds its [`TableBox`] and the reach of its Island,
-/// and its ring stands at the board's margins inside the Island.
+/// A pixel table's frame draws where its `pixels` place it, with the label in
+/// px on the ring's top edge as [`paint_label`] draws it.
 fn paint_frame(
-    pane: &Pane,
+    area: Rect,
     state: &TableState,
     buffers: &BufferRegistry,
-    look: Option<&(TableBox, [i32; 4])>,
+    pixels: Option<FramePixels<'_>>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
@@ -1228,7 +1272,9 @@ fn paint_frame(
     let spec = LabeledRing {
         style,
         radius: FRAME_RADIUS,
-        edges: look.map_or(FRAME_EDGES, |(look, reach)| frame_edges(look, *reach)),
+        edges: pixels
+            .as_ref()
+            .map_or(FRAME_EDGES, |pixels| frame_edges(pixels.look, pixels.reach)),
         ring,
         label: &label,
         label_color,
@@ -1236,7 +1282,15 @@ fn paint_frame(
         label_inset: 1,
     };
     let scale = theme.type_scale(TypeRole::Small);
-    chrome::labeled_ring(pane.area, &spec, scale, buf, scene);
+    let Some(pixels) = pixels else {
+        chrome::labeled_ring(area, &spec, scale, buf, scene);
+        return;
+    };
+
+    // A nudge offsets a panel as it does a run, so the ring goes out under none.
+    pixels.placer.end(scene);
+    chrome::ring(area, &spec, scene);
+    paint_label(pixels.look, &spec, scale, pixels.placer, buf, scene);
 }
 
 /// Where a pixel table's ring stands from its pane's outer cells, top, right,
@@ -1248,14 +1302,134 @@ fn paint_frame(
 fn frame_edges(look: &TableBox, reach: [i32; 4]) -> [Edge; 4] {
     array::from_fn(|side| {
         let reach = (reach[side] as f32 / look.metrics.scale).round() as i32;
-        let inset = i32::from(table::FRAME_MARGIN_PX[side]) - reach;
-        let px = u8::try_from(inset.unsigned_abs()).unwrap_or(u8::MAX);
-        if inset >= 0 {
-            Edge::Inset(px)
-        } else {
-            Edge::Outset(px)
-        }
+        edge(i32::from(table::FRAME_MARGIN_PX[side]) - reach)
     })
+}
+
+/// Draw `spec`'s label on the top edge of `look`'s frame, as the TableRaw
+/// board places it.
+///
+/// The label is a box in the surface color 12 px tall, which hides the ring's
+/// stroke behind the text. The board offsets it from the frame inside its
+/// border, so the box's right end stands 12 px in from the inner right edge and
+/// its top 7 px over the inner top. The text starts 5 px into the box at
+/// `scale`, on a line centered on the box. A frame too narrow to hold the box
+/// draws no label.
+fn paint_label(
+    look: &TableBox,
+    spec: &LabeledRing<'_>,
+    scale: u16,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let m = &look.metrics;
+    let [left, top, width, _] = look.inner();
+    let cell = u32::from(m.cell[0]);
+    let pad = m.px(LABEL_PAD_PX);
+    let chars = spec.label.chars().count();
+    let text = (u32::from(text_run::advance_sixteenths(chars, scale)) * cell).div_ceil(16);
+    let end = (left + width).saturating_sub(m.px(LABEL_RIGHT_PX));
+    let Some(start) = end
+        .checked_sub(text + 2 * pad)
+        .filter(|&start| start >= left)
+    else {
+        return;
+    };
+
+    // The box and its line start over the frame's top, which can stand in the
+    // pane's first row. They anchor on the row above, where the Island's top
+    // reaches, so only the screen's top clamps them.
+    let area = look.area;
+    let above = u16::from(area.y > 0);
+    let lifted = Rect::new(
+        area.x,
+        area.y - above,
+        area.width,
+        area.height.saturating_add(above),
+    );
+    let row = u32::from(m.cell[1]);
+    let box_top = (top + u32::from(above) * row).saturating_sub(m.px(LABEL_RISE_PX));
+
+    // A panel's stroke hides only under a later panel, and only past that
+    // panel's rim px, so a plain panel 1 px wider than the box at each end cuts
+    // the ring. A panel leaves its rim px to the bars under it too, so an
+    // occluding bar paints the box.
+    let (first, last) = (start / cell, end.div_ceil(cell));
+    let logical = |px: u32| (px as f32 / m.scale).round() as i32;
+    let edges = [
+        0,
+        logical(last * cell - end) - 1,
+        logical(row) - i32::from(LABEL_HEIGHT_PX),
+        logical(start - first * cell) - 1,
+    ]
+    .map(edge);
+    let cells = |px: u32| u16::try_from(px).unwrap_or(u16::MAX);
+
+    let line = placer.line(m, lifted, box_top, scene);
+    Panel {
+        style: BorderStyle::None_,
+        border: spec.base,
+        corner_radius: 0,
+        fill: None,
+        shadow: PanelShadow::None_,
+        edges,
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: false,
+        anchor: None,
+    }
+    .draw_components(
+        Rect::new(
+            line.x.saturating_add(cells(first)),
+            line.y,
+            cells(last - first),
+            1,
+        ),
+        scene,
+    );
+
+    let (box_left, box_right) = (m.px_cols(start), m.px_cols(end));
+    Bar {
+        x: i16::try_from(box_left).unwrap_or(i16::MAX),
+        y: 0,
+        width: box_right - box_left,
+        height: m.rows16(LABEL_HEIGHT_PX),
+        color: spec.base,
+        radius: 0,
+        corners: 0,
+    }
+    .render_occluding(line, scene);
+
+    let line_top = (box_top + m.px(LABEL_HEIGHT_PX) / 2).saturating_sub(row / 2);
+    let line = placer.line(m, lifted, line_top, scene);
+    TextRun {
+        col: i16::try_from(m.px_cols(start + pad)).unwrap_or(i16::MAX),
+        row: 0,
+        scale,
+        color: spec.label_color,
+        bg: None,
+        text: spec.label,
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+    }
+    .render(line, buf, scene);
+}
+
+/// The edge of a panel's side that stands `inset` logical px inside the
+/// panel's outer cells, or outside them for a negative `inset`.
+fn edge(inset: i32) -> Edge {
+    let px = u8::try_from(inset.unsigned_abs()).unwrap_or(u8::MAX);
+    if inset >= 0 {
+        Edge::Inset(px)
+    } else {
+        Edge::Outset(px)
+    }
 }
 
 /// The columns of `widths` from column `first` that fit the grid, from the
