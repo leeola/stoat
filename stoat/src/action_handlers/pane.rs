@@ -539,8 +539,9 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
         }
         return UpdateEffect::Redraw;
     }
-    // A table belongs to one pane too, so the split shows its file as text,
-    // in an editor of its own over the table's buffer.
+    // A table belongs to one pane too, so the split gets an editor of its own
+    // over the table's buffer, which the next pump covers with a table of its
+    // own while the buffer presents as Data View.
     if let View::Table(source) = ws.panes.pane(new_pane_id).view {
         let buffer = ws
             .tables

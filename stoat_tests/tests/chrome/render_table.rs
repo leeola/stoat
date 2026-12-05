@@ -8,6 +8,7 @@ use std::{ops::Range, path::Path};
 use stoat::{
     app::DEFAULT_KEYMAP,
     buffer_lifecycle,
+    data_view::{DataFormat, DataKind},
     render::TypeScale,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
@@ -45,7 +46,9 @@ type Look = (BorderStyle, [u8; 3], [u8; 3]);
 fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
     let path = h.write_file(name, text);
     h.open_file(&path);
-    h.type_keys("space T");
+    if !opens_as_table(name) {
+        h.type_keys("space T");
+    }
     h.settle();
     h.snapshot();
     h
@@ -138,10 +141,18 @@ fn shown_bytes(mut h: TestHarness, name: &str, bytes: &[u8]) -> TestHarness {
     h.settle();
     // A `.gz` name reads on the blocking pool, and the run loop installs it.
     buffer_lifecycle::install_pending_opens(&mut h.stoat);
-    h.type_keys("space T");
+    if !opens_as_table(name) {
+        h.type_keys("space T");
+    }
     h.settle();
     h.snapshot();
     h
+}
+
+/// Whether the file `name` shows as a table once it opens, as a CSV or TSV
+/// file does, where any other data file takes the table key.
+fn opens_as_table(name: &str) -> bool {
+    DataFormat::of(Path::new(name)).is_some_and(|format| format.kind() == DataKind::Table)
 }
 
 /// The dashed panels and the panels in [`QUERY_RING`], and the runs in either
@@ -717,8 +728,8 @@ fn the_tree_cursor_row_is_filled() {
     );
 }
 
-/// A split leaves the table in the pane on the left and moves the focus to
-/// the file's text on the right. The unfocused pane fades every color, so
+/// A split leaves the table in the pane on the left and moves the focus to a
+/// table of its own on the right. The unfocused pane fades every color, so
 /// the cursor's header cell and row read as the cells beside them.
 #[test]
 fn an_unfocused_table_draws_no_cursor() {

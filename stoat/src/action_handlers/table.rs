@@ -4,6 +4,7 @@
 use crate::{
     action_handlers::pane,
     app::{Stoat, UpdateEffect},
+    data_view::{DataKind, Presentation},
     kit::{
         chip,
         edit::{self, TextEdit},
@@ -20,13 +21,34 @@ use crate::{
 /// whose cursor stands on a tree row rather than a cell.
 const TREE_HINT: &str = "switch to the table layout with t";
 
-/// Open a table view over the focused data file's editor, or close a focused
-/// table view back to the view it covers.
+/// Switch the focused CSV or TSV file between its table and its text, or open
+/// a table view over the focused JSON or NDJSON file's editor and close a
+/// focused one back to the view it covers.
 ///
-/// The table covers the editor, which keeps its cursor and undo history for
-/// the close to show again. A focus that is neither a table nor an editor of a
-/// file a table reads sets a status that says so.
+/// A CSV or TSV switch sets the buffer's presentation, so every pane over the
+/// buffer follows it, and a table that gives way to the text keeps its query
+/// for its return. A JSON or NDJSON table covers the editor, which keeps its
+/// cursor and undo history for the close to show again. A focus that is
+/// neither a table nor an editor of a file a table reads sets a status that
+/// says so.
 pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
+    if let Some((format, shown)) = stoat.focused_presentation()
+        && format.kind() == DataKind::Table
+        && let Some(buffer) = stoat.active_workspace().focused_buffer()
+    {
+        let flipped = match shown {
+            Presentation::DataView => Presentation::Text,
+            Presentation::Text => Presentation::DataView,
+        };
+        stoat
+            .active_workspace_mut()
+            .buffers
+            .set_presentation(buffer, Some(flipped));
+        table::sync_data_views(stoat);
+        stoat.set_focused_mode("normal".to_string());
+        return UpdateEffect::Redraw;
+    }
+
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let focus = ws.panes.focus();

@@ -5478,17 +5478,16 @@ impl Stoat {
     /// The data format of the focused pane's file and how it shows, or `None`
     /// when the pane shows no data file.
     ///
-    /// A table view answers for the file it reads, whichever of its parts holds
-    /// the focus. Any other pane answers for the buffer of its focused editor,
-    /// as [`Workspace::focused_editor`] resolves it, so a modal over the pane
-    /// leaves the answer as it was.
+    /// The file is the one [`Workspace::focused_buffer`] resolves, so a table
+    /// view answers for the file it reads whichever of its parts holds the
+    /// focus, and a modal over the pane leaves the answer as it was.
     pub fn focused_presentation(&self) -> Option<(DataFormat, Presentation)> {
         let ws = self.active_workspace();
-        let buffer = match ws.focused_table() {
-            Some(table) => table.buffer,
-            None => ws.focused_editor()?.1,
-        };
-        data_view::presented(&ws.buffers, &self.settings.data_view_open, buffer)
+        data_view::presented(
+            &ws.buffers,
+            &self.settings.data_view_open,
+            ws.focused_buffer()?,
+        )
     }
 
     /// Whether the focused pane builds a selection, which a motion reads to

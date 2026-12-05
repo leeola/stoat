@@ -1,6 +1,8 @@
 //! End-to-end tests for the display map, driven through
 //! [`stoat::test_harness::TestHarness`].
 
+use stoat_config::DataOpen;
+
 #[test]
 fn typing_mid_buffer_keeps_the_last_line_rendered() {
     let mut h = stoat::test_harness::TestHarness::with_size(40, 10);
@@ -57,6 +59,10 @@ fn snapshot_open_ron_file_highlights() {
 #[test]
 fn snapshot_open_csv_file_highlights() {
     let mut h = stoat::test_harness::TestHarness::with_size(40, 6);
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
     let path = h.write_file("sample.csv", "a,b\n1,2\n");
 
     h.open_file(&path);

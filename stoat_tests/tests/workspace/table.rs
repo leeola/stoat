@@ -10,6 +10,7 @@ use stoat::{
     action_handlers::{self, pane},
     app::UpdateEffect,
     buffer_lifecycle,
+    buffer_registry::ReadOnly,
     data_view::{DataFormat, Presentation},
     editor_state::EditorId,
     file_finder::FinderPathCache,
@@ -20,23 +21,51 @@ use stoat::{
         self, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableState,
     },
     test_fixture::table::{ORDERS_JSON, SALES_CSV},
-    test_harness::TestHarness,
+    test_harness::{self, TestHarness},
+    EventLoop,
 };
 use stoat_action::{GotoLastAccessed, NewTab, SplitRight, TableDown, TableRedoQuery, TableView};
 use stoat_config::DataOpen;
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
-/// that shows it.
+/// that shows it, the one under the table when the file shows as a table.
 fn open(h: &mut TestHarness, name: &str, text: &str) -> EditorId {
     let path = h.write_file(name, text);
     h.open_file(&path);
     h.settle();
-    focused_editor(h)
+    let covered = h
+        .stoat
+        .active_workspace()
+        .focused_table()
+        .and_then(|table| table.covered.clone());
+    match covered {
+        Some(View::Editor(editor)) => editor,
+        _ => focused_editor(h),
+    }
+}
+
+/// Shows the focused file as a table, which a csv or tsv file is once the
+/// pumps settle, and any other data file becomes through [`TableView`].
+fn show_table(h: &mut TestHarness) {
+    h.settle();
+    if h.stoat.active_workspace().focused_table().is_none() {
+        action_handlers::dispatch(&mut h.stoat, &TableView);
+        h.settle();
+    }
 }
 
 /// Opens `text` as the file `name` and puts a table over its buffer, which
 /// has read nothing yet.
+///
+/// A csv or tsv file opens as text, so the keys a test types reach its editor
+/// and the table this puts in is the only one.
 fn table_over(h: &mut TestHarness, name: &str, text: &str) -> TableId {
+    for extension in ["csv", "tsv"] {
+        h.stoat
+            .settings
+            .data_view_open
+            .insert(extension.to_string(), DataOpen::Text);
+    }
     let editor = open(h, name, text);
     let format = table::source_format(Path::new(name)).expect("a table format");
     let executor = h.stoat.executor.clone();
@@ -104,8 +133,7 @@ fn sales_table(height: u16) -> TestHarness {
 fn shown_table(name: &str, text: &str, height: u16) -> TestHarness {
     let mut h = TestHarness::with_size(80, height);
     open(&mut h, name, text);
-    h.type_keys("space T");
-    h.settle();
+    show_table(&mut h);
     h.snapshot();
     h
 }
@@ -279,37 +307,264 @@ fn a_run_held_on_the_pool_lands_on_a_later_pump() {
 }
 
 #[test]
-fn the_table_key_swaps_the_editor_for_a_table_and_back() {
+fn a_csv_opens_as_a_table_and_the_table_key_shows_its_text() {
     let mut h = TestHarness::default();
     let editor = open(&mut h, "sales.csv", SALES_CSV);
-    h.type_keys("space T");
     let shown = focused_view(&h);
-    let open: Vec<View> = h
+    let tables: Vec<View> = h
         .stoat
         .active_workspace()
         .tables
         .keys()
         .map(View::Table)
         .collect();
-    h.type_keys("q");
-    let closed_by_q = (focused_view(&h), h.stoat.focused_mode().to_string());
-    h.type_keys("space T space T");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let ws = h.stoat.active_workspace();
+    let text = (
+        focused_view(&h),
+        ws.tables
+            .values()
+            .map(|table| table.parked)
+            .collect::<Vec<_>>(),
+        ws.buffers.presentation(ws.editors[editor].buffer_id),
+        h.stoat.focused_mode().to_string(),
+    );
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+
+    assert_eq!(
+        (vec![shown.clone()], text, focused_view(&h)),
+        (
+            tables,
+            (
+                View::Editor(editor),
+                vec![true],
+                Some(Presentation::Text),
+                "normal".to_string()
+            ),
+            shown,
+        ),
+    );
+}
+
+#[test]
+fn a_gzip_csv_opens_as_a_table() {
+    let mut h = TestHarness::default();
+    let path = Path::new("/test/sales.csv.gz");
+    h.fake_fs()
+        .insert_file(path, test_harness::gzip(SALES_CSV.as_bytes()));
+    h.open_file(path);
+    h.settle();
+    // A `.gz` name reads on the blocking pool, and the run loop installs it.
+    buffer_lifecycle::install_pending_opens(&mut h.stoat);
+    h.settle();
+    let table = focused_table(&h);
 
     assert_eq!(
         (
-            vec![shown],
-            closed_by_q,
+            table.name.as_str(),
+            h.stoat.active_workspace().buffers.read_only(table.buffer),
+        ),
+        ("sales.csv.gz", Some(ReadOnly::Compressed)),
+    );
+}
+
+#[test]
+fn the_setting_opens_a_csv_as_text() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    let editor = open(&mut h, "sales.csv", SALES_CSV);
+
+    assert_eq!(
+        (focused_view(&h), h.stoat.active_workspace().tables.len()),
+        (View::Editor(editor), 0),
+    );
+}
+
+#[test]
+fn a_json_file_opens_as_its_editor() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+
+    assert_eq!(
+        (
             focused_view(&h),
             h.stoat.active_workspace().tables.len(),
-            h.stoat.focused_mode(),
+            h.stoat.focused_presentation(),
         ),
         (
-            open,
-            (View::Editor(editor), "normal".to_string()),
             View::Editor(editor),
             0,
-            "normal"
+            Some((DataFormat::Json, Presentation::DataView))
         ),
+    );
+}
+
+/// The query comes back with the table, and so does its result, which the
+/// return does not run again. The query's focus does not, so the grid takes
+/// the keys.
+#[test]
+fn a_table_returns_with_its_query_after_a_visit_to_text() {
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.type_text("take 2");
+    h.type_keys("Escape");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let id = h.stoat.active_workspace().focused_table_id();
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let text = focused_view(&h);
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            matches!(text, View::Editor(_)),
+            h.stoat.active_workspace().focused_table_id(),
+            query_text(&h),
+            table.result.rows.len(),
+            table.focus,
+        ),
+        (true, id, "take 2".to_string(), 2, TableFocus::Grid),
+    );
+}
+
+/// A table parked under the text runs nothing while the text is edited, and
+/// runs the edit once it returns.
+#[test]
+fn a_parked_table_runs_nothing_until_it_returns() {
+    let mut h = sales_table(24);
+    let id = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("a focused table");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    h.type_keys("x d");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let parked = result(&h, id).rows.len();
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!((parked, result(&h, id).rows.len()), (10, 9));
+}
+
+#[test]
+fn closing_the_buffer_drops_a_parked_table() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "sales.csv", SALES_CSV);
+    let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let parked: Vec<bool> = h
+        .stoat
+        .active_workspace()
+        .tables
+        .values()
+        .map(|table| table.parked)
+        .collect();
+    buffer_lifecycle::close_buffer_by_id(&mut h.stoat, buffer);
+    h.settle();
+
+    assert_eq!(
+        (parked, h.stoat.active_workspace().tables.len()),
+        (vec![true], 0),
+    );
+}
+
+/// The pane moves on, and a later open of the file seeds an editor of its
+/// own, so nothing could bring the table back to the editor it covers.
+#[test]
+fn opening_another_file_drops_a_parked_table() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "sales.csv", SALES_CSV);
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let parked = h.stoat.active_workspace().tables.len();
+    open(&mut h, "notes.txt", "plain\n");
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (parked, ws.tables.len(), ws.editors.contains_key(editor)),
+        (1, 0, false),
+    );
+}
+
+#[test]
+fn opening_the_same_file_again_keeps_the_table() {
+    let mut h = TestHarness::default();
+    let path = h.write_file("sales.csv", SALES_CSV);
+    h.open_file(&path);
+    h.settle();
+    let shown = (focused_view(&h), focused_table(&h).covered.clone());
+    h.open_file(&path);
+    h.settle();
+    let covered: Vec<Option<View>> = h
+        .stoat
+        .active_workspace()
+        .tables
+        .values()
+        .map(|table| table.covered.clone())
+        .collect();
+
+    assert_eq!((focused_view(&h), covered), (shown.0, vec![shown.1]));
+}
+
+#[test]
+fn a_saved_session_restores_a_csv_as_a_table() {
+    let mut h = TestHarness::default();
+    open(&mut h, "sales.csv", SALES_CSV);
+    let state = PathBuf::from("/state/session.ron");
+    h.stoat
+        .active_workspace()
+        .save_state(&state, &*h.stoat.fs_host)
+        .expect("the session saves");
+    let target = h.create_workspace();
+    h.set_active_workspace(target);
+    h.stoat.spawn_workspace_restore(target, state);
+    h.settle();
+    h.stoat.drive_background();
+    let name = h
+        .stoat
+        .active_workspace()
+        .focused_table()
+        .map(|table| table.name.clone());
+
+    assert_eq!(name, Some("sales.csv".to_string()));
+}
+
+/// A diff view keeps its editor while a plain editor over the same kind of
+/// file shows a table.
+#[test]
+fn a_diff_of_a_csv_keeps_its_editor() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    h.open_side_by_side(("/pair/a.csv", "a,b\n1,2\n"), ("/pair/b.csv", "a,b\n1,3\n"));
+    h.type_action("DiffPair()");
+    let diff = focused_editor(&h);
+    h.stoat.settings.data_view_open.clear();
+    h.settle();
+    let ws = h.stoat.active_workspace();
+    let tables: Vec<View> = ws.tables.keys().map(View::Table).collect();
+    let views: Vec<View> = ws
+        .panes
+        .shown_panes()
+        .map(|(_, pane)| pane.view.clone())
+        .collect();
+
+    assert_eq!(
+        (views, ws.editors[diff].diff_view),
+        ([tables, vec![View::Editor(diff)]].concat(), true),
     );
 }
 
@@ -364,51 +619,80 @@ fn a_table_view_answers_for_the_file_it_reads() {
         (on_editor, on_table, h.stoat.focused_presentation()),
         (
             Some((DataFormat::Csv, Presentation::Text)),
-            (true, Some((DataFormat::Csv, Presentation::Text))),
+            (true, Some((DataFormat::Csv, Presentation::DataView))),
             None,
         ),
     );
 }
 
+/// The split's table and its editor go with the split, and the first pane
+/// keeps its own table over its editor.
 #[test]
 fn closing_the_pane_drops_the_table_and_its_editor() {
     let mut h = TestHarness::default();
     let first = open(&mut h, "sales.csv", SALES_CSV);
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     let second = focused_editor(&h);
-    h.type_keys("space T");
+    show_table(&mut h);
     let focus = h.stoat.active_workspace().panes.focus();
     pane::close_pane_by_id(&mut h.stoat, focus);
     let ws = h.stoat.active_workspace();
-
-    assert_eq!(
-        (
-            ws.tables.len(),
-            ws.editors.contains_key(first),
-            ws.editors.contains_key(second),
-        ),
-        (0, true, false),
-    );
-}
-
-#[test]
-fn a_split_shows_the_file_as_text() {
-    let mut h = TestHarness::default();
-    let covered = open(&mut h, "sales.csv", SALES_CSV);
-    h.type_keys("space T");
-    h.type_action("SplitRight()");
-    let editor = focused_editor(&h);
-    let ws = h.stoat.active_workspace();
-    let buffer = ws.editors[covered].buffer_id;
-    let tables: Vec<(_, &str)> = ws
+    let covered: Vec<Option<View>> = ws
         .tables
         .values()
-        .map(|table| (table.buffer, table.mode.as_str()))
+        .map(|table| table.covered.clone())
         .collect();
 
     assert_eq!(
-        (editor == covered, ws.editors[editor].buffer_id, tables),
-        (false, buffer, vec![(buffer, "normal")]),
+        (
+            covered,
+            ws.editors.contains_key(first),
+            ws.editors.contains_key(second),
+        ),
+        (vec![Some(View::Editor(first))], true, false),
+    );
+}
+
+/// The split takes an editor of its own over the file, and a table over that
+/// editor. The table the split was issued from rests in normal mode.
+#[test]
+fn a_split_shows_a_table_of_its_own() {
+    let mut h = TestHarness::default();
+    let covered = open(&mut h, "sales.csv", SALES_CSV);
+    h.type_action("SplitRight()");
+    h.settle();
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.editors[covered].buffer_id;
+    let tables: Vec<_> = ws
+        .tables
+        .values()
+        .map(|table| {
+            let editor = match table.covered {
+                Some(View::Editor(editor)) => editor,
+                ref view => panic!("the table covers {view:?}"),
+            };
+            let editor_buffer = ws.editors[editor].buffer_id;
+            (
+                editor == covered,
+                editor_buffer,
+                table.buffer,
+                table.mode.as_str(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        (
+            focused_table(&h).covered != Some(View::Editor(covered)),
+            tables
+        ),
+        (
+            true,
+            vec![
+                (true, buffer, buffer, "normal"),
+                (false, buffer, buffer, "normal")
+            ],
+        ),
     );
 }
 
@@ -416,7 +700,7 @@ fn a_split_shows_the_file_as_text() {
 fn opening_another_file_in_the_pane_ends_the_table() {
     let mut h = TestHarness::default();
     open(&mut h, "sales.csv", SALES_CSV);
-    h.type_keys("space T");
+    show_table(&mut h);
     open(&mut h, "notes.txt", "plain\n");
     let shown = h.focused_buffer_text();
     action_handlers::dispatch(&mut h.stoat, &GotoLastAccessed);
@@ -435,7 +719,7 @@ fn opening_another_file_in_the_pane_ends_the_table() {
 fn a_saved_session_holds_the_covered_editor() {
     let mut h = TestHarness::default();
     let editor = open(&mut h, "sales.csv", SALES_CSV);
-    h.type_keys("space T");
+    show_table(&mut h);
     let active = saved_view(&h.stoat.active_workspace().to_state().panes);
     action_handlers::dispatch(&mut h.stoat, &NewTab);
     let state = h.stoat.active_workspace().to_state();
@@ -452,7 +736,7 @@ fn closing_the_buffer_closes_the_table() {
     let mut h = TestHarness::default();
     let editor = open(&mut h, "sales.csv", SALES_CSV);
     let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
-    h.type_keys("space T");
+    show_table(&mut h);
     buffer_lifecycle::close_buffer_by_id(&mut h.stoat, buffer);
     h.settle();
 
@@ -462,12 +746,15 @@ fn closing_the_buffer_closes_the_table() {
     );
 }
 
+/// The chord starts on the split's table and lands on the first pane's table,
+/// and the table it left rests in normal mode.
 #[test]
 fn leaving_the_table_from_a_chord_rests_its_mode() {
     let mut h = TestHarness::default();
     let first = open(&mut h, "sales.csv", SALES_CSV);
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
-    h.type_keys("space T space a e 1");
+    show_table(&mut h);
+    h.type_keys("space a e 1");
     let modes: Vec<&str> = h
         .stoat
         .active_workspace()
@@ -477,8 +764,8 @@ fn leaving_the_table_from_a_chord_rests_its_mode() {
         .collect();
 
     assert_eq!(
-        (focused_view(&h), modes),
-        (View::Editor(first), vec!["normal"])
+        (focused_table(&h).covered.clone(), modes),
+        (Some(View::Editor(first)), vec!["normal", "normal"])
     );
 }
 
@@ -572,10 +859,9 @@ fn a_shorter_result_pulls_the_cursor_in() {
 #[test]
 fn a_movement_key_redraws_only_on_a_table() {
     let mut h = TestHarness::default();
-    open(&mut h, "sales.csv", SALES_CSV);
+    open(&mut h, "notes.txt", "plain\n");
     let off = action_handlers::dispatch(&mut h.stoat, &TableDown);
-    h.type_keys("space T");
-    h.settle();
+    open(&mut h, "sales.csv", SALES_CSV);
     let on = action_handlers::dispatch(&mut h.stoat, &TableDown);
 
     assert_eq!([off, on], [UpdateEffect::None, UpdateEffect::Redraw]);
@@ -655,9 +941,32 @@ fn the_query_is_never_unsaved() {
     assert_eq!((dirty, query_text(&h)), (0, String::new()));
 }
 
+/// `q` on a csv table shows the text, and the table waits under it with its
+/// query's editor and buffer.
+#[test]
+fn showing_the_text_keeps_the_query_for_the_return() {
+    let mut h = sales_table(24);
+    let (editor, buffer) = {
+        let table = focused_table(&h);
+        (table.query_editor, table.query_buffer)
+    };
+    h.type_keys("q");
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (
+            matches!(focused_view(&h), View::Editor(_)),
+            ws.editor_referenced(editor),
+            ws.editors.contains_key(editor),
+            ws.buffers.get(buffer).is_some()
+        ),
+        (true, true, true, true),
+    );
+}
+
 #[test]
 fn closing_the_table_drops_the_query_editor_and_buffer() {
-    let mut h = sales_table(24);
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
     let (editor, buffer) = {
         let table = focused_table(&h);
         (table.query_editor, table.query_buffer)
@@ -984,11 +1293,14 @@ fn a_file_source_joins_a_file_that_is_not_open() {
 fn a_bare_name_prefers_an_open_buffer() {
     let mut h = TestHarness::with_size(80, 24);
     open(&mut h, "reps.txt", "notes\n");
-    open(&mut h, "reps.csv", REPS_CSV);
-    h.edit_focused(21..26, "polar");
+    let reps = open(&mut h, "reps.csv", REPS_CSV);
+    {
+        let ws = h.stoat.active_workspace();
+        let buffer = ws.buffers.get(ws.editors[reps].buffer_id).expect("reps");
+        buffer.write().expect("poisoned").edit(21..26, "polar");
+    }
     open(&mut h, "sales.csv", SALES_CSV);
-    h.type_keys("space T");
-    h.settle();
+    show_table(&mut h);
     sales_query(
         &mut h,
         "join reps (rep == reps.id)\nselect {order_id, team = reps.team}",

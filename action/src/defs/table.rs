@@ -6,9 +6,11 @@ define_action!(
     "TableView",
     ActionKind::TableView,
     "show the file as a table",
-    "Open a table view of the focused CSV, TSV, JSON, or NDJSON file in its \
-     pane, its records as a grid. On a focused table view, close it back to \
-     the text, with its cursor and undo history as they were.",
+    "On a CSV or TSV file, switch between its table and its text in every \
+     pane that shows the file, the table keeping its query for its return. On \
+     a JSON or NDJSON file, open a table of its records in its pane, or close \
+     a focused one back to the text, with its cursor and undo history as they \
+     were.",
     ActionPriority::Common,
     command_name = "table"
 );

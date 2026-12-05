@@ -11,6 +11,7 @@ use crate::{
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     buffer_registry::BufferRegistry,
     cell_text,
+    data_view::{self, DataKind, Presentation},
     diagnostics::{DiagnosticSet, PublishedSpan},
     display_map::syntax_theme::SyntaxStyles,
     editor_state::{EditorId, EditorState},
@@ -30,7 +31,7 @@ use ratatui::layout::Rect;
 use slotmap::{new_key_type, SlotMap};
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
     io,
     path::{Path, PathBuf},
@@ -41,6 +42,7 @@ use std::{
     },
     time::Duration,
 };
+use stoat_config::DataOpen;
 use stoat_kit::{
     chip::{self, Chip, ChipKind},
     diag::{Code, Diagnostic, Severity},
@@ -298,6 +300,12 @@ pub struct TableState {
     /// The view the table covers in its pane, which closing the table shows
     /// again.
     pub covered: Option<View>,
+    /// Whether the table left its pane for the editor it covers.
+    ///
+    /// A parked table keeps its query, its sort, and its layout, and runs
+    /// nothing, until its buffer presents as Data View again and it takes the
+    /// pane back.
+    pub parked: bool,
     /// The keymap mode of the grid's keys, `normal` when the table opens. The
     /// query's editor keeps a mode of its own.
     pub mode: String,
@@ -388,6 +396,7 @@ impl TableState {
             name,
             format,
             covered,
+            parked: false,
             mode: "normal".to_string(),
             focus: TableFocus::Grid,
             query_editor,
@@ -1357,15 +1366,160 @@ impl Catalog for TableCatalog {
     }
 }
 
-/// Reads each query of the active workspace's tables that changed, starts a
-/// run for each table whose buffer or query changed since its last run, and
-/// takes in what the runs have sent.
+/// Show each data file in the active workspace's panes as its buffer
+/// presents, answering whether a pane or a table changed.
 ///
-/// A table of the active tab whose buffer has left the registry closes back
-/// to the view it covered, and one elsewhere stays as it is. Answers whether a
-/// table closed, a query was read, a run started, or a message came in, so a
-/// caller that drives the pumps to rest stops once nothing moves.
+/// A pane whose plain editor holds a CSV or TSV buffer presenting as Data View
+/// shows a table over that editor, the one parked there when one waits, or a
+/// fresh one. A pane whose table reads a CSV or TSV buffer presenting as Text
+/// parks the table. A diff view and a conflict view keep their editor, and a
+/// Structured Text format shows its editor whatever it presents as.
+///
+/// A parked table leaves the workspace once its buffer is closed or no pane in
+/// any tab shows the editor it covers, since nothing can bring it back then.
+pub fn sync_data_views(stoat: &mut Stoat) -> bool {
+    let Stoat {
+        workspaces,
+        active_workspace,
+        settings,
+        executor,
+        ..
+    } = stoat;
+    let ws = &mut workspaces[*active_workspace];
+    let open = &settings.data_view_open;
+
+    let pane_ids: Vec<PaneId> = ws.panes.all_panes().map(|(id, _)| id).collect();
+    let mut changed = false;
+    for pane_id in pane_ids {
+        changed |= match ws.panes.pane(pane_id).view {
+            View::Editor(editor_id) => show_table_over(ws, open, executor, pane_id, editor_id),
+            View::Table(id) => {
+                let text = ws.tables.get(id).is_some_and(|table| {
+                    table_presentation(&ws.buffers, open, table.buffer) == Some(Presentation::Text)
+                });
+                text && park_table(ws, pane_id)
+            },
+            _ => false,
+        };
+    }
+
+    let dropped = drop_stranded_tables(ws);
+    changed || dropped
+}
+
+/// Show a table in pane `pane_id` over its editor `editor_id` when the editor
+/// is a plain one over a buffer presenting as a Data View table, answering
+/// whether it did.
+fn show_table_over(
+    ws: &mut Workspace,
+    open: &BTreeMap<String, DataOpen>,
+    executor: &Executor,
+    pane_id: PaneId,
+    editor_id: EditorId,
+) -> bool {
+    let Some(editor) = ws.editors.get(editor_id) else {
+        return false;
+    };
+    let buffer = editor.buffer_id;
+    if editor.diff_view
+        || editor.conflict_view.is_some()
+        || table_presentation(&ws.buffers, open, buffer) != Some(Presentation::DataView)
+    {
+        return false;
+    }
+
+    let covered = Some(View::Editor(editor_id));
+    let parked = ws
+        .tables
+        .iter()
+        .find(|(_, table)| table.parked && table.covered == covered)
+        .map(|(id, _)| id);
+    let id = match parked {
+        Some(id) => id,
+        None => {
+            let source = ws.buffers.path_for(buffer).and_then(|path| {
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                Some((name, source_format(path)?))
+            });
+            let Some((name, format)) = source else {
+                return false;
+            };
+            insert_table(ws, executor.clone(), buffer, name, format, covered)
+        },
+    };
+
+    if let Some(table) = ws.tables.get_mut(id) {
+        table.parked = false;
+    }
+    // The editor waits under the table, so a chord mode left on it would come
+    // back with it when the buffer turns to Text.
+    if let Some(editor) = ws.editors.get_mut(editor_id) {
+        editor.mode = "normal".to_string();
+    }
+    ws.panes.pane_mut(pane_id).view = View::Table(id);
+    true
+}
+
+/// How buffer `id` presents when it holds a CSV or TSV file, the formats Data
+/// View shows as a table, or `None` for any other buffer.
+fn table_presentation(
+    buffers: &BufferRegistry,
+    open: &BTreeMap<String, DataOpen>,
+    id: BufferId,
+) -> Option<Presentation> {
+    let (format, shown) = data_view::presented(buffers, open, id)?;
+    (format.kind() == DataKind::Table).then_some(shown)
+}
+
+/// Take each parked table that nothing can bring back out of `ws`, answering
+/// whether one left.
+///
+/// A parked table returns only to the editor it covers, in a pane that shows
+/// that editor. It is stranded once its buffer is closed, its editor is gone,
+/// or no pane in any tab shows the editor, as after the pane opens another
+/// file, since a later open of the file seeds an editor of its own. The editor
+/// goes with the table unless something else still holds it.
+fn drop_stranded_tables(ws: &mut Workspace) -> bool {
+    let stranded: Vec<(TableId, EditorId)> = ws
+        .tables
+        .iter()
+        .filter_map(|(id, table)| match table.covered {
+            Some(View::Editor(editor_id)) if table.parked => Some((id, editor_id, table.buffer)),
+            _ => None,
+        })
+        .filter(|&(_, editor_id, buffer)| {
+            let shown = ws.pane_trees().any(|tree| {
+                tree.all_panes()
+                    .any(|(_, pane)| pane.view == View::Editor(editor_id))
+            });
+            !shown || !ws.editors.contains_key(editor_id) || ws.buffers.get(buffer).is_none()
+        })
+        .map(|(id, editor_id, _)| (id, editor_id))
+        .collect();
+
+    for &(id, editor_id) in &stranded {
+        take_table(ws, id);
+        view_lifecycle::gc_editor_if_unreferenced(ws, editor_id);
+    }
+    !stranded.is_empty()
+}
+
+/// Shows each pane's data file as its buffer presents, reads each query of the
+/// active workspace's tables that changed, starts a run for each table whose
+/// buffer or query changed since its last run, and takes in what the runs have
+/// sent.
+///
+/// A parked table runs nothing until it returns to its pane. A table of the
+/// active tab whose buffer has left the registry closes back to the view it
+/// covered, and one elsewhere stays as it is. Answers whether a pane changed
+/// its view, a table closed, a query was read, a run started, or a message
+/// came in, so a caller that drives the pumps to rest stops once nothing
+/// moves.
+///
+/// See also:
+/// - [`sync_data_views`], the first step, for how a pane follows its buffer's presentation.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
+    let synced = sync_data_views(stoat);
     let Stoat {
         workspaces,
         active_workspace,
@@ -1390,7 +1544,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             _ => None,
         })
         .collect();
-    let mut moved = !orphaned.is_empty();
+    let mut moved = synced || !orphaned.is_empty();
     for pane_id in orphaned {
         close_table_for_open(ws, executor, pane_id);
     }
@@ -1406,7 +1560,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             .map(|cache| &cache.paths),
         fs: fs_host,
     };
-    for table in ws.tables.values_mut() {
+    for table in ws.tables.values_mut().filter(|table| !table.parked) {
         let Some(buffer) = ws.buffers.get(table.buffer) else {
             continue;
         };
@@ -1810,6 +1964,40 @@ pub fn close_table_for_open(ws: &mut Workspace, executor: &Executor, pane_id: Pa
         .filter(|view| view_lifecycle::view_is_live(ws, Some(view)))
         .unwrap_or_else(|| view_lifecycle::scratch_editor_view(ws, executor.clone()));
     ws.panes.pane_mut(pane_id).view = view;
+}
+
+/// Park the table that pane `pane_id` shows and put the editor it covers back
+/// in the pane, answering whether it did.
+///
+/// The table keeps its query, its sort, and its layout for its return. It
+/// comes back with the grid taking the keys in normal mode and its Column Menu
+/// closed. A pane that shows no table, or a table that covers no live editor,
+/// stays as it was.
+///
+/// See also:
+/// - [`sync_data_views`], which parks a table whose buffer turns to Text and brings it back when
+///   the buffer turns to Data View.
+pub fn park_table(ws: &mut Workspace, pane_id: PaneId) -> bool {
+    let View::Table(id) = ws.panes.pane(pane_id).view else {
+        return false;
+    };
+    let Some(table) = ws.tables.get_mut(id) else {
+        return false;
+    };
+    let Some(View::Editor(editor_id)) = table.covered else {
+        return false;
+    };
+    let Some(editor) = ws.editors.get_mut(editor_id) else {
+        return false;
+    };
+
+    table.parked = true;
+    table.focus = TableFocus::Grid;
+    table.menu = None;
+    table.mode = "normal".to_string();
+    editor.mode = "normal".to_string();
+    ws.panes.pane_mut(pane_id).view = View::Editor(editor_id);
+    true
 }
 
 /// The format of the file at `path`, by its extension, or `None` for a file

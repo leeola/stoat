@@ -1178,6 +1178,18 @@ impl Workspace {
         }
     }
 
+    /// The buffer of the file the focused pane or dock shows.
+    ///
+    /// A table view answers its source's buffer whichever of its parts holds
+    /// the focus. Any other view answers the buffer of
+    /// [`Self::focused_editor`].
+    pub fn focused_buffer(&self) -> Option<BufferId> {
+        match self.focused_table() {
+            Some(table) => Some(table.buffer),
+            None => self.focused_editor().map(|(_, buffer)| buffer),
+        }
+    }
+
     /// Every pane tree in the workspace, the active one first.
     ///
     /// Use this for questions about whether anything still references an

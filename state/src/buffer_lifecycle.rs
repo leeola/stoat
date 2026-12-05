@@ -22,7 +22,7 @@ use crate::{
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
     search_state::SearchText,
-    table,
+    table::{self, SourceFormat},
     view_lifecycle::{
         dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, EditorDisposal,
     },
@@ -849,6 +849,11 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// The buffer opens over the view the changes view covered, so that view is
 /// the one displaced.
 ///
+/// A CSV or TSV table over the buffer parks, so the open lands on the editor
+/// it covers and the next pump shows the table again, its query kept. A table
+/// over any other buffer closes back to the view it covered, which the open
+/// then displaces.
+///
 /// A displaced Run pane ends as a pane close ends it, its running processes
 /// killed and its Cmds gone, unless another pane or a dock shows the same
 /// run.
@@ -873,7 +878,20 @@ pub fn show_buffer_in_pane(
     // view covered, which the editor swap below then records as the pane's
     // last accessed buffer.
     diff_changes::close_diff_changes_for_open(ws, &executor, target);
-    table::close_table_for_open(ws, &executor, target);
+    // A csv or tsv table over the opening buffer parks rather than closes, so
+    // the early return below answers the editor it covers, and the next pump
+    // shows the table again with its query.
+    let same_table = match ws.panes.pane(target).view {
+        View::Table(id) => ws.tables.get(id).is_some_and(|table| {
+            table.buffer == buffer_id
+                && matches!(table.format, SourceFormat::Csv | SourceFormat::Tsv)
+        }),
+        _ => false,
+    };
+    let parked = same_table && table::park_table(ws, target);
+    if !parked {
+        table::close_table_for_open(ws, &executor, target);
+    }
     ws.buffers.mark_shown(buffer_id);
     if let View::Editor(eid) = ws.panes.pane(target).view
         && ws
