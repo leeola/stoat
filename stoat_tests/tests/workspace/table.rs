@@ -11,11 +11,11 @@ use stoat::{
     app::{self, UpdateEffect},
     buffer_lifecycle,
     buffer_registry::ReadOnly,
-    data_view::{DataFormat, Presentation},
+    data_view::{DataFormat, DataKind, Presentation},
     editor_state::EditorId,
     file_finder::FinderPathCache,
     keymap::{KeymapState, StateValue},
-    keymap_state::StoatKeymapState,
+    keymap_state::{self, StoatKeymapState},
     pane::{PaneTree, View},
     table::{
         self, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableState,
@@ -24,7 +24,10 @@ use stoat::{
     test_harness::{self, TestHarness},
     EventLoop,
 };
-use stoat_action::{GotoLastAccessed, NewTab, SplitRight, TableDown, TableRedoQuery, TableView};
+use stoat_action::{
+    GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableDown, TableRedoQuery,
+    TableView, ToggleDataView,
+};
 use stoat_config::DataOpen;
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
@@ -45,13 +48,23 @@ fn open(h: &mut TestHarness, name: &str, text: &str) -> EditorId {
 }
 
 /// Shows the focused file as a table, which a csv or tsv file is once the
-/// pumps settle, and any other data file becomes through [`TableView`].
+/// pumps settle or becomes through [`ToggleDataView`] from its text, and any
+/// other data file becomes through [`TableView`].
 fn show_table(h: &mut TestHarness) {
     h.settle();
-    if h.stoat.active_workspace().focused_table().is_none() {
-        action_handlers::dispatch(&mut h.stoat, &TableView);
-        h.settle();
+    if h.stoat.active_workspace().focused_table().is_some() {
+        return;
     }
+    let tabular = h
+        .stoat
+        .focused_presentation()
+        .is_some_and(|(format, _)| format.kind() == DataKind::Table);
+    if tabular {
+        action_handlers::dispatch(&mut h.stoat, &ToggleDataView);
+    } else {
+        action_handlers::dispatch(&mut h.stoat, &TableView);
+    }
+    h.settle();
 }
 
 /// Opens `text` as the file `name` and puts a table over its buffer, which
@@ -91,12 +104,13 @@ fn saved_view(tree: &PaneTree) -> View {
     tree.pane(tree.focus()).view.clone()
 }
 
-/// The keys of space mode that run the table action.
-fn table_keys(h: &TestHarness) -> Vec<String> {
+/// The keys of space mode that open the data submenu, which the hint box
+/// reads as `+data`.
+fn data_menu_keys(h: &TestHarness) -> Vec<String> {
     h.stoat
         .active_keys_for_mode("space")
         .into_iter()
-        .filter(|(_, actions)| actions.iter().any(|action| action.name == "TableView"))
+        .filter(|(_, actions)| keymap_state::binding_display_desc(actions, None) == "+data")
         .map(|(key, _)| key.to_key_token())
         .collect()
 }
@@ -579,7 +593,7 @@ fn the_key_is_offered_only_on_a_data_file() {
     ]
     .map(|(name, text)| {
         open(&mut h, name, text);
-        (name, table_keys(&h).join(" "))
+        (name, data_menu_keys(&h).join(" "))
     });
     let editor = focused_editor(&h);
     action_handlers::dispatch(&mut h.stoat, &TableView);
@@ -622,6 +636,148 @@ fn a_table_view_answers_for_the_file_it_reads() {
             (true, Some((DataFormat::Csv, Presentation::DataView))),
             None,
         ),
+    );
+}
+
+#[test]
+fn the_data_chord_shows_text_and_the_same_chord_returns() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "sales.csv", SALES_CSV);
+    let table = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("the csv opens as a table");
+    h.type_keys("space T t");
+    h.settle();
+    let text = (focused_view(&h), h.stoat.focused_mode().to_string());
+    h.type_keys("space T t");
+    h.settle();
+
+    assert_eq!(
+        (text, (focused_view(&h), h.stoat.focused_mode().to_string())),
+        (
+            (View::Editor(editor), "normal".to_string()),
+            (View::Table(table), "normal".to_string()),
+        ),
+    );
+}
+
+#[test]
+fn the_text_command_on_text_changes_nothing() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "sales.csv", SALES_CSV);
+    for _ in 0..2 {
+        action_handlers::dispatch(&mut h.stoat, &ShowText);
+        h.settle();
+    }
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (
+            focused_view(&h),
+            ws.tables
+                .values()
+                .map(|table| table.parked)
+                .collect::<Vec<_>>(),
+            h.stoat.focused_presentation(),
+        ),
+        (
+            View::Editor(editor),
+            vec![true],
+            Some((DataFormat::Csv, Presentation::Text)),
+        ),
+    );
+}
+
+/// A command for the presentation the setting already shows records no
+/// choice on the buffer, so the setting keeps deciding.
+#[test]
+fn a_command_for_the_shown_presentation_records_no_choice() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    let editor = open(&mut h, "sales.csv", SALES_CSV);
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(ws.buffers.presentation(ws.editors[editor].buffer_id), None);
+}
+
+#[test]
+fn the_data_command_shows_the_grid() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    open(&mut h, "sales.csv", SALES_CSV);
+    action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+    h.settle();
+
+    assert_eq!(
+        (
+            matches!(focused_view(&h), View::Table(_)),
+            h.stoat.focused_presentation(),
+        ),
+        (true, Some((DataFormat::Csv, Presentation::DataView))),
+    );
+}
+
+#[test]
+fn the_chord_on_yaml_flips_the_recorded_presentation() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "ci.yaml", "on: push\n");
+    h.type_keys("space T t");
+    h.settle();
+
+    assert_eq!(
+        (
+            h.stoat.focused_presentation(),
+            focused_view(&h),
+            h.stoat.focused_mode(),
+        ),
+        (
+            Some((DataFormat::Yaml, Presentation::Text)),
+            View::Editor(editor),
+            "normal",
+        ),
+    );
+}
+
+#[test]
+fn the_chord_closes_a_json_summary_table() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    show_table(&mut h);
+    h.type_keys("space T t");
+    h.settle();
+
+    assert_eq!(
+        (
+            focused_view(&h),
+            h.stoat.active_workspace().tables.len(),
+            h.stoat.focused_presentation(),
+        ),
+        (
+            View::Editor(editor),
+            0,
+            Some((DataFormat::Json, Presentation::Text)),
+        ),
+    );
+}
+
+#[test]
+fn a_file_with_no_data_extension_reports_no_data_view() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "notes.txt", "plain\n");
+    action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+
+    assert_eq!(
+        (h.stoat.pending_message.as_deref(), focused_view(&h)),
+        (Some("no data view for this file"), View::Editor(editor)),
     );
 }
 
@@ -1195,7 +1351,7 @@ fn fixing_the_query_clears_the_diagnostic() {
 fn a_step_the_engine_does_not_run_marks_that_step() {
     let mut h = TestHarness::default();
     open(&mut h, "orders.json", ORDERS_JSON);
-    h.type_keys("space T");
+    show_table(&mut h);
     type_query(&mut h, "delete");
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
 

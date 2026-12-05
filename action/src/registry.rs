@@ -24,6 +24,7 @@ use crate::{
             ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine, ConflictPickTheirs,
             ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk,
         },
+        data::{ShowDataView, ShowText, ToggleDataView},
         diff_changes::{
             CloseDiffChanges, DiffChanges, DiffChangesCollapse, DiffChangesExpandAll,
             DiffChangesExpandDown, DiffChangesExpandUp, DiffChangesFirst, DiffChangesHalfPageDown,
@@ -1126,6 +1127,9 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableMenuClose::DEF, |_| Ok(Box::new(TableMenuClose)));
     add(TableMenuAccept::DEF, |_| Ok(Box::new(TableMenuAccept)));
     add(TableFormatQuery::DEF, |_| Ok(Box::new(TableFormatQuery)));
+    add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
+    add(ShowDataView::DEF, |_| Ok(Box::new(ShowDataView)));
+    add(ShowText::DEF, |_| Ok(Box::new(ShowText)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1880,6 +1884,9 @@ mod tests {
         "TableMenuClose",
         "TableMenuAccept",
         "TableFormatQuery",
+        "ToggleDataView",
+        "ShowDataView",
+        "ShowText",
     ];
 
     #[test]
@@ -1909,6 +1916,14 @@ mod tests {
     #[test]
     fn jobs_is_a_command_name() {
         assert_eq!(lookup_alias("jobs").map(|e| e.def.name()), Some("Jobs"));
+    }
+
+    #[test]
+    fn data_and_text_are_command_names() {
+        assert_eq!(
+            ["data", "text"].map(|token| lookup_alias(token).map(|e| e.def.name())),
+            [Some("ShowDataView"), Some("ShowText")],
+        );
     }
 
     /// Curating a command name lets the identical alias be deleted, so this
@@ -2637,7 +2652,8 @@ mod tests {
         // + 6 table query writes.
         // + 5 table column menu.
         // + 1 TableFormatQuery.
-        assert_eq!(all().count(), 580);
+        // + 3 data view presentation.
+        assert_eq!(all().count(), 583);
     }
 
     #[test]

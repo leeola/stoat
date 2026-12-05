@@ -4754,6 +4754,27 @@ mod tests {
     }
 
     #[test]
+    fn space_data_binds_t_to_the_presentation_toggle() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+
+        let space_data = TestState::new().set("mode", StateValue::String("space_data".into()));
+        let t = keymap
+            .lookup(
+                &space_data,
+                &key_event(KeyCode::Char('t'), KeyModifiers::NONE),
+            )
+            .expect("t is bound in space_data");
+
+        assert_eq!(
+            t.iter()
+                .map(|action| action.name.as_str())
+                .collect::<Vec<_>>(),
+            ["ToggleDataView", "SetMode"],
+        );
+    }
+
+    #[test]
     fn the_git_chord_binds_its_mode_toggles() {
         let config = parse_config(DEFAULT_KEYMAP);
         let keymap = Keymap::compile(&config);

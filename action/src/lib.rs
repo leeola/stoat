@@ -12,9 +12,9 @@ pub use action::{Action, ActionDef, ActionPriority};
 // the moment an action is added, and a consumer that fails to find a name at the
 // root deep-paths around the gap instead of noticing it.
 pub use defs::{
-    agent::*, app::*, blame::*, commits::*, conflict::*, diff_changes::*, dump::*, editor::*,
-    file::*, file_finder::*, git_status::*, help::*, jobs::*, lsp::*, palette::*, pane::*,
-    picker::*, prompt::*, rebase::*, review::*, run::*, set_theme::*, tab::*, table::*,
+    agent::*, app::*, blame::*, commits::*, conflict::*, data::*, diff_changes::*, dump::*,
+    editor::*, file::*, file_finder::*, git_status::*, help::*, jobs::*, lsp::*, palette::*,
+    pane::*, picker::*, prompt::*, rebase::*, review::*, run::*, set_theme::*, tab::*, table::*,
     terminal::*, walkthrough::*, workspace::*,
 };
 pub use kind::ActionKind;

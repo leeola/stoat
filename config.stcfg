@@ -2179,7 +2179,7 @@ on key {
         }
 
         tabular || view == table {
-            T -> [TableView(), SetMode(normal)] "table";
+            T -> SetMode(space_data);
         }
 
         p -> OpenFileFinder() "files";
@@ -2247,6 +2247,10 @@ on key {
         pane == editor && !modified {
             d -> [CloseBuffer(), SetMode(normal)];
         }
+    }
+    mode == space_data {
+        Escape -> SetMode(normal);
+        t -> [ToggleDataView(), SetMode(normal)] "data view / text";
     }
     # The goto chord. `a` mirrors the normal-mode `g a` so both spellings of
     # goto reach the last buffer, and n/p repeat the change hops that the

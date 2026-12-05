@@ -6,6 +6,7 @@ use ratatui::{
 };
 use std::{ops::Range, path::Path};
 use stoat::{
+    action_handlers,
     app::DEFAULT_KEYMAP,
     buffer_lifecycle,
     data_view::{DataFormat, DataKind},
@@ -16,6 +17,7 @@ use stoat::{
     theme::{scope, Theme, TypeRole},
     EventLoop,
 };
+use stoat_action::TableView;
 use stoatty_protocol::{
     command::{
         decode_stream, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
@@ -47,7 +49,7 @@ fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
     let path = h.write_file(name, text);
     h.open_file(&path);
     if !opens_as_table(name) {
-        h.type_keys("space T");
+        action_handlers::dispatch(&mut h.stoat, &TableView);
     }
     h.settle();
     h.snapshot();
@@ -142,7 +144,7 @@ fn shown_bytes(mut h: TestHarness, name: &str, bytes: &[u8]) -> TestHarness {
     // A `.gz` name reads on the blocking pool, and the run loop installs it.
     buffer_lifecycle::install_pending_opens(&mut h.stoat);
     if !opens_as_table(name) {
-        h.type_keys("space T");
+        action_handlers::dispatch(&mut h.stoat, &TableView);
     }
     h.settle();
     h.snapshot();

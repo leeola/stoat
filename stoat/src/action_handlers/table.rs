@@ -32,19 +32,14 @@ const TREE_HINT: &str = "switch to the table layout with t";
 /// neither a table nor an editor of a file a table reads sets a status that
 /// says so.
 pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
-    if let Some((format, shown)) = stoat.focused_presentation()
-        && format.kind() == DataKind::Table
-        && let Some(buffer) = stoat.active_workspace().focused_buffer()
+    if stoat
+        .focused_presentation()
+        .is_some_and(|(format, _)| format.kind() == DataKind::Table)
     {
-        let flipped = match shown {
-            Presentation::DataView => Presentation::Text,
-            Presentation::Text => Presentation::DataView,
-        };
-        stoat
-            .active_workspace_mut()
-            .buffers
-            .set_presentation(buffer, Some(flipped));
-        table::sync_data_views(stoat);
+        return set_presentation(stoat, None);
+    }
+
+    if close_focused_table(stoat) {
         stoat.set_focused_mode("normal".to_string());
         return UpdateEffect::Redraw;
     }
@@ -52,13 +47,6 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let focus = ws.panes.focus();
-    if let Some(id) = ws.focused_table_id() {
-        let covered = table::take_table(ws, id).and_then(|table| table.covered);
-        pane::show_view_or_scratch(stoat, focus, covered);
-        stoat.set_focused_mode("normal".to_string());
-        return UpdateEffect::Redraw;
-    }
-
     let editor_id = match (ws.focus, &ws.panes.pane(focus).view) {
         (FocusTarget::SplitPane, View::Editor(editor_id)) => Some(*editor_id),
         _ => None,
@@ -83,6 +71,42 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
     let covered = Some(View::Editor(editor_id));
     let id = table::insert_table(ws, executor, buffer, name, format, covered);
     ws.panes.pane_mut(focus).view = View::Table(id);
+    UpdateEffect::Redraw
+}
+
+/// Show the focused data file in the presentation `to`, or in the one it does
+/// not show for `None`.
+///
+/// The choice is the buffer's, so every pane over the buffer follows it. A CSV
+/// or TSV file swaps between its table and its text. A Structured Text file
+/// records the choice, and its turn to Text closes a focused table view of it.
+/// A file that already shows `to` stays as it is, and a focus that shows no
+/// data file sets a status that says so.
+pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> UpdateEffect {
+    let focused = stoat
+        .focused_presentation()
+        .zip(stoat.active_workspace().focused_buffer());
+    let Some(((format, shown), buffer)) = focused else {
+        stoat.set_status("no data view for this file");
+        return UpdateEffect::Redraw;
+    };
+    let target = to.unwrap_or(match shown {
+        Presentation::DataView => Presentation::Text,
+        Presentation::Text => Presentation::DataView,
+    });
+    if target == shown {
+        return UpdateEffect::Redraw;
+    }
+
+    stoat
+        .active_workspace_mut()
+        .buffers
+        .set_presentation(buffer, Some(target));
+    if format.kind() == DataKind::StructuredText && target == Presentation::Text {
+        close_focused_table(stoat);
+    }
+    table::sync_data_views(stoat);
+    stoat.set_focused_mode("normal".to_string());
     UpdateEffect::Redraw
 }
 
@@ -306,6 +330,19 @@ pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
         (_, Some(step)) => write_query(stoat, |text, query| Ok(edit::add_step(text, query, &step))),
         (_, None) => UpdateEffect::Redraw,
     }
+}
+
+/// Take the focused table out of the workspace and show the view it covers in
+/// its pane, answering whether a table held the focus.
+fn close_focused_table(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace_mut();
+    let Some(id) = ws.focused_table_id() else {
+        return false;
+    };
+    let focus = ws.panes.focus();
+    let covered = table::take_table(ws, id).and_then(|table| table.covered);
+    pane::show_view_or_scratch(stoat, focus, covered);
+    true
 }
 
 /// Run `act` on the focused table and redraw, or do nothing with no table

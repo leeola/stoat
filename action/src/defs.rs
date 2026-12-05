@@ -3,6 +3,7 @@ pub mod app;
 pub mod blame;
 pub mod commits;
 pub mod conflict;
+pub mod data;
 pub mod diff_changes;
 pub mod dump;
 pub mod editor;
