@@ -578,6 +578,9 @@ pub struct TableState {
     pub scroll: (usize, usize),
     /// The body rows and the whole columns the last paint showed, which the
     /// view follows the cursor by and a page key steps.
+    ///
+    /// Under the tree layout the rows count only the tree's rows that scroll,
+    /// and leave out its root row.
     pub viewport: (u16, u16),
     /// The document of the buffer's text, with the buffer version it was
     /// read at, so a run over that version reads no text.
@@ -724,9 +727,15 @@ impl TableState {
     /// A pane whose size moved scrolls here, where no key moved the cursor. A
     /// pane that shrank scrolls down to the cursor's row, and one that grew
     /// scrolls up as far as the rows fill it. While a run sends its rows the
-    /// scroll stays, since the rows so far are not the result's. Under the tree
-    /// layout the tree's rows scroll.
+    /// scroll stays, since the rows so far are not the result's.
+    ///
+    /// Under the tree layout the tree's rows scroll under its root row, which
+    /// takes the body's first row and stays, so they fit one row fewer.
     pub fn fit_rows(&mut self, rows: u16) {
+        let rows = match self.layout {
+            TableLayout::Grid => rows,
+            TableLayout::Tree => rows.saturating_sub(1),
+        };
         self.viewport.0 = rows;
         let (cursor, scroll, count) = match self.layout {
             TableLayout::Grid => (self.cursor.0, &mut self.scroll.0, self.result.rows.len()),
@@ -3252,6 +3261,9 @@ mod tests {
     /// Under the tree layout the cursor steps through the tree's rows, a step
     /// of columns does nothing, it stops at either end, and the view keeps it
     /// shown. The place reads the cursor row's path.
+    ///
+    /// A body of four rows shows three of the tree's rows under its root row,
+    /// so the last of the 20 rows scrolls the view to row 17.
     #[test]
     fn the_tree_cursor_steps_its_rows_and_the_place_reads_its_path() {
         let mut table = json_table(ORDERS_JSON);
@@ -3280,9 +3292,9 @@ mod tests {
             [
                 (2, 0, place("$[0].status")),
                 (2, 0, place("$[0].status")),
-                (19, 16, place("$[2].total")),
+                (19, 17, place("$[2].total")),
                 (0, 0, place("$[0]")),
-                (19, 16, place("$[2].total")),
+                (19, 17, place("$[2].total")),
             ],
         );
     }

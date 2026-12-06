@@ -829,48 +829,77 @@ fn path_columns_head_the_grid() {
     );
 }
 
-/// The tree reads each record's fields as rows of a label, a type, and a value,
-/// a closed record or list as a preview, and a key some records lack with its
-/// schema note.
+/// Under its root row the tree reads each record's fields as rows of a label,
+/// a type, and a value, a closed record or list as a preview, and a key some
+/// records lack with its schema note.
 #[test]
 fn the_tree_draws_path_type_value_and_schema() {
     let h = shown_in_cells("orders.json", ORDERS_JSON);
 
     assert_eq!(
-        [3, 4, 5, 6, 7, 8, 9, 10].map(|y| tree_cells(&h, y)),
+        [3, 5, 6, 7, 8, 9, 10, 11].map(|y| tree_cells(&h, y)),
         [
             ["path", "type", "value", "schema"],
-            ["\u{25be} [0]", "object \u{b7} 6 keys", "", ""],
-            ["    order_id", "number", "10241", ""],
-            ["    status", "string", "\"paid\"", ""],
+            ["  \u{25be} [0]", "object \u{b7} 6 keys", "", ""],
+            ["      order_id", "number", "10241", ""],
+            ["      status", "string", "\"paid\"", ""],
             [
-                "  \u{25b8} customer",
+                "    \u{25b8} customer",
                 "object \u{b7} 2 keys",
                 "{\u{2026}}",
                 ""
             ],
             [
-                "  \u{25b8} items",
+                "    \u{25b8} items",
                 "array \u{b7} 2",
                 "[{\u{2026}}, {\u{2026}}]",
                 ""
             ],
             [
-                "    coupon",
+                "      coupon",
                 "string",
                 "\"ERM10\"",
                 "\u{25b2} only in 2 of 3"
             ],
-            ["    total", "number", "52.00", ""],
+            ["      total", "number", "52.00", ""],
         ]
         .map(|row| row.map(String::from)),
     );
 }
 
-/// A tree draws a key in the key color and a record's place in the text
-/// color, a type in the header's type color, a string in the theme's string
-/// color, a number in the int color, a closed record in the null color, and a
-/// schema note in the note color.
+/// The tree opens under a root row that reads `$`, the path of the whole
+/// result, typed as an array of the result's 3 records. The root row draws no
+/// value and no note, and each record's row stands two cells right of it.
+#[test]
+fn the_tree_opens_under_a_root_row() {
+    let h = shown_in_cells("orders.json", ORDERS_JSON);
+    let row = |path: &str, kind: &str| format!("{:<36}{kind}", format!("      {path}"));
+
+    assert_eq!(
+        rows(&h, 6)[4..],
+        [
+            row("\u{25be} $", "array \u{b7} 3"),
+            row("  \u{25be} [0]", "object \u{b7} 6 keys"),
+        ],
+    );
+}
+
+/// A tree pane with room inside its frame for its header alone draws no root
+/// row on the frame under the header.
+#[test]
+fn a_tree_with_no_body_rows_draws_no_root() {
+    let mut h = TestHarness::with_size(120, 4);
+    h.stoat.stoatty = false;
+    let h = shown_as_table(h, "orders.json", ORDERS_JSON);
+    let header = format!("{:<36}{:<18}{:<24}schema", "      path", "type", "value");
+
+    assert_eq!(rows(&h, 3), [String::new(), header, String::new()]);
+}
+
+/// A tree draws its root's `$` and a record's place in the text color, a key
+/// in the key color, a type in the header's type color, a string in the
+/// theme's string color, a number in the int color, a closed record in the
+/// null color, and a schema note in the note color.
 #[test]
 fn the_tree_colors_each_part() {
     let h = shown_in_cells("orders.json", ORDERS_JSON);
@@ -878,14 +907,18 @@ fn the_tree_colors_each_part() {
     assert_eq!(
         [
             ink(&h, 8, 4),
+            ink(&h, 36, 4),
             ink(&h, 10, 5),
-            ink(&h, 36, 5),
-            ink(&h, 54, 6),
-            ink(&h, 54, 5),
+            ink(&h, 12, 6),
+            ink(&h, 36, 6),
             ink(&h, 54, 7),
-            ink(&h, 78, 9),
+            ink(&h, 54, 6),
+            ink(&h, 54, 8),
+            ink(&h, 78, 10),
         ],
         [
+            scope::UI_TEXT,
+            scope::UI_TABLE_HEADER_TYPE,
             scope::UI_TEXT,
             scope::UI_TABLE_TREE_KEY,
             scope::UI_TABLE_HEADER_TYPE,
@@ -971,8 +1004,21 @@ fn the_tree_cursor_row_is_filled() {
 
     assert_eq!(
         (top, runs_of(&h, ROW_CURSOR)),
-        (vec![(4, 1..119)], vec![(5, 1..119)]),
+        (vec![(5, 1..119)], vec![(6, 1..119)]),
     );
+}
+
+/// The tree's cursor opens on the first record's row under the root row, and
+/// `k` keeps it there, since the root row is no stop of the cursor.
+#[test]
+fn the_tree_cursor_never_rests_on_the_root() {
+    let mut h = shown_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
+    h.type_keys("k k");
+    h.snapshot();
+    let ws = h.stoat.active_workspace();
+    let cursor = ws.focused_table().expect("a table").tree_cursor;
+
+    assert_eq!((cursor, runs_of(&h, ROW_CURSOR)), (0, vec![(5, 1..119)]));
 }
 
 /// A split leaves the table in the pane on the left and moves the focus to a
@@ -4208,11 +4254,12 @@ fn a_cell_grid_rules_its_header_off_in_the_strip_rules_color() {
 /// A pixel tree's columns stand 8 px past the 34 px lead and then 8 px past
 /// each of its 260, 160, and 200 px columns, as the StructRaw board sets them.
 ///
-/// The header names the columns bold. A record's row leads with the record's
-/// number and reads its label in the text color and no run for its open value.
-/// A key's row steps its label 16 px in, in `ui.table.tree.key`, and reads its
+/// The header names the columns bold. The root row reads [`root_runs`] with no
+/// number. A record's row leads with the record's number, steps its label 16 px
+/// in, reads it in the text color, and draws no run for its open value. A key's
+/// row steps its label 16 px further, in `ui.table.tree.key`, and reads its
 /// type at the Small size in `ui.table.header.type` and its value in the number
-/// color. Row 7 holds the second record.
+/// color. Row 8 holds the second record.
 #[test]
 fn tree_columns_stand_at_the_board_offsets() {
     let h = shown_in_pixels("orders.json", ORDERS_JSON);
@@ -4223,21 +4270,28 @@ fn tree_columns_stand_at_the_board_offsets() {
     assert_eq!(
         (
             tree_runs(&h, None),
-            [0, 1, 7].map(|row| lead_runs(&h, row)),
-            tree_runs(&h, Some(0)),
-            tree_runs(&h, Some(1)),
+            [0, 1, 2, 8].map(|row| lead_runs(&h, row)),
+            [0, 1, 2].map(|row| tree_runs(&h, Some(row))),
         ),
         (
             header.to_vec(),
-            [row_number(&h, "1"), Vec::new(), row_number(&h, "2")],
-            vec![
-                tree_run(&h, 42, ui, false, CARET, "\u{25be} [0]"),
-                tree_run(&h, 310, small, false, TREE_TYPE, "object \u{b7} 6 keys"),
+            [
+                Vec::new(),
+                row_number(&h, "1"),
+                Vec::new(),
+                row_number(&h, "2")
             ],
-            vec![
-                tree_run(&h, 58, ui, false, TREE_KEY, "  order_id"),
-                tree_run(&h, 310, small, false, TREE_TYPE, "number"),
-                tree_run(&h, 478, ui, false, CELL_INT, "10241"),
+            [
+                root_runs(&h),
+                vec![
+                    tree_run(&h, 58, ui, false, CARET, "\u{25be} [0]"),
+                    tree_run(&h, 310, small, false, TREE_TYPE, "object \u{b7} 6 keys"),
+                ],
+                vec![
+                    tree_run(&h, 74, ui, false, TREE_KEY, "  order_id"),
+                    tree_run(&h, 310, small, false, TREE_TYPE, "number"),
+                    tree_run(&h, 478, ui, false, CELL_INT, "10241"),
+                ],
             ],
         ),
     );
@@ -4251,14 +4305,15 @@ fn a_tree_schema_note_reads_small_in_yellow() {
     let note = "\u{25b2} only in 2 of 3";
 
     assert_eq!(
-        tree_runs(&h, Some(5)).pop(),
+        tree_runs(&h, Some(6)).pop(),
         Some(tree_run(&h, 686, TypeRole::Small, false, TREE_NOTE, note)),
     );
 }
 
 /// A focused pixel tree fills its cursor's 18 px row across the frame in
-/// `ui.table.row.cursor`, and `j` moves the fill a row down. The tree fills no
-/// row while its Query Editor holds the keys.
+/// `ui.table.row.cursor`, from the first record's row under the root row, and
+/// `j` moves the fill a row down. The tree fills no row while its Query Editor
+/// holds the keys.
 #[test]
 fn a_focused_pixel_tree_fills_its_cursor_row() {
     let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
@@ -4271,7 +4326,7 @@ fn a_focused_pixel_tree_fills_its_cursor_row() {
 
     assert_eq!(
         fills,
-        [vec![cursor_row(&h, 0)], vec![cursor_row(&h, 1)], vec![]]
+        [vec![cursor_row(&h, 1)], vec![cursor_row(&h, 2)], vec![]]
     );
 }
 
@@ -4302,11 +4357,11 @@ fn a_narrow_pixel_tree_cuts_its_columns_at_the_frame() {
         .map(|(x, name)| tree_run(&h, x, ui, true, CARET, name));
 
     assert_eq!(
-        (tree_runs(&h, None), tree_runs(&h, Some(5))),
+        (tree_runs(&h, None), tree_runs(&h, Some(6))),
         (
             header.to_vec(),
             vec![
-                tree_run(&h, 58, ui, false, TREE_KEY, "  coupon"),
+                tree_run(&h, 74, ui, false, TREE_KEY, "  coupon"),
                 tree_run(&h, 310, small, false, TREE_TYPE, "string"),
                 tree_run(&h, 478, ui, false, TREE_STRING, "\"E\u{2026}"),
             ],
@@ -4314,8 +4369,10 @@ fn a_narrow_pixel_tree_cuts_its_columns_at_the_frame() {
     );
 }
 
-/// A scrolled pixel tree draws its rows from its scroll, so with the cursor on
-/// the tree's last row the last body row reads the last record's last key.
+/// A scrolled pixel tree draws its rows from its scroll under its root row,
+/// which stays on the first body row. With the cursor on the tree's last row
+/// the last body row reads the last record's last key. The viewport counts the
+/// rows that scroll, so that body row's index is the viewport's height.
 #[test]
 fn a_scrolled_pixel_tree_draws_from_its_scroll() {
     let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
@@ -4323,16 +4380,19 @@ fn a_scrolled_pixel_tree_draws_from_its_scroll() {
     ws.focused_table_mut().expect("a table").tree_cursor = 19;
     h.snapshot();
     let ws = h.stoat.active_workspace();
-    let last = ws.focused_table().expect("a table").viewport.0 - 1;
+    let last = ws.focused_table().expect("a table").viewport.0;
     let (ui, small) = (TypeRole::Ui, TypeRole::Small);
 
     assert_eq!(
-        tree_runs(&h, Some(last)),
-        [
-            tree_run(&h, 58, ui, false, TREE_KEY, "  total"),
-            tree_run(&h, 310, small, false, TREE_TYPE, "number"),
-            tree_run(&h, 478, ui, false, CELL_INT, "77.50"),
-        ],
+        (tree_runs(&h, Some(0)), tree_runs(&h, Some(last))),
+        (
+            root_runs(&h),
+            vec![
+                tree_run(&h, 74, ui, false, TREE_KEY, "  total"),
+                tree_run(&h, 310, small, false, TREE_TYPE, "number"),
+                tree_run(&h, 478, ui, false, CELL_INT, "77.50"),
+            ],
+        ),
     );
 }
 
@@ -4809,4 +4869,13 @@ fn tree_run(
     let [.., left] = frame_inner(h);
     let scale = h.stoat.theme.type_scale(role);
     (px_col(left + x), color, scale, bold, text.to_string())
+}
+
+/// The runs of the root row of `h`'s pixel tree over [`ORDERS_JSON`], its open
+/// `$` at the path column's left and its type of an array of the 3 records.
+fn root_runs(h: &TestHarness) -> Vec<TreeRun> {
+    vec![
+        tree_run(h, 42, TypeRole::Ui, false, CARET, "\u{25be} $"),
+        tree_run(h, 310, TypeRole::Small, false, TREE_TYPE, "array \u{b7} 3"),
+    ]
 }
