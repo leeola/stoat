@@ -126,6 +126,10 @@ const QUERY_NUMBER_PX: u16 = 26;
 /// 1 px rule, past the number column and the rule's 8 px margin.
 const QUERY_RULE_PX: u16 = 34;
 
+/// The board px width of the accent at the left edge of a pixel query's row
+/// that a Filter or Sort Chip's clause takes.
+const CLAUSE_ACCENT_PX: u16 = 2;
+
 /// What a table view's paint reads beside its own state.
 ///
 /// The editors hold the Query Editor's editor, the buffers hold the source and
@@ -385,6 +389,9 @@ struct QueryText {
     /// The line of the primary cursor, from 1, while the query holds the
     /// focus.
     cursor_line: Option<u32>,
+    /// Each row of the grid that a Filter or Sort Chip's clause takes, with the
+    /// chip's style. A paint in pixels leaves the rows untinted in the grid.
+    clauses: Vec<(u16, Style)>,
     /// The cell of the primary cursor whose block [`paint_query`] lifted off
     /// the grid, and the char the block covered.
     caret: Option<((u16, u16), String)>,
@@ -761,6 +768,9 @@ fn paint_surface(
 /// line while the query holds the focus. A 1 px rule in `ui.divider` runs down
 /// the row 34 px into the frame. A wrapped line numbers only its first row.
 ///
+/// A row that a Filter or Sort Chip's clause takes tints under its gutter and
+/// text, by [`tint_clause_px`].
+///
 /// A focused query's caret is the board's block in `ui.table.query.cursor`'s
 /// background, one char wide and 15 px tall under 1 px of its line, with the
 /// char it covers over it in the scope's foreground.
@@ -809,6 +819,9 @@ fn paint_query_px(
         if Some(placed.row) == caret_row {
             caret_line = Some(placed.line);
         }
+        if let Some(&(_, style)) = query.clauses.iter().find(|&&(row, _)| row == placed.row) {
+            tint_clause_px(scratch, style, placed, placer, buf, scene);
+        }
         gutter.paint(look, query, placed, placer, buf, scene);
         let span = Span {
             cells: cells.clone(),
@@ -844,6 +857,45 @@ fn paint_query_px(
         buf,
         scene,
     );
+}
+
+/// Tint `scratch`'s query line `placed`, whose row the clause of a chip in
+/// `style` takes, as the TableRaw board tints a clause's row.
+///
+/// A bar in the chip's background spans the frame's inner width down the row,
+/// and a 2 px bar in its foreground marks the row's left edge, each faded as
+/// the pane's colors are. A color with no RGB value draws no bar.
+fn tint_clause_px(
+    scratch: &Scratch<'_>,
+    style: Style,
+    placed: PlacedRow,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let [left, _, width, _] = look.inner();
+    let x = i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX);
+
+    let marks = [
+        (style.bg, m.px_cols(width)),
+        (style.fg, m.cols(CLAUSE_ACCENT_PX)),
+    ];
+    for (color, width) in marks {
+        let Some(rgb) = paint::style_rgb(color) else {
+            continue;
+        };
+        let mark = PixelBar {
+            x,
+            y: placed.top,
+            width,
+            height: m.px_rows16(placed.height),
+            color: scratch.faded(rgb),
+            radius: 0,
+        };
+        pixel_rows::bar(placer, m, area, &mark, buf, scene);
+    }
 }
 
 /// Swap the colors of each reversed cell of `grid` and clear its reversal.
@@ -1145,20 +1197,23 @@ fn tree_starts(regions: TableRegions) -> [u16; 4] {
 /// surface under a theme that leaves it unset. Inside stoatty a hairline in
 /// `ui.divider` rules the query off from the grid. The editor draws as a
 /// focused one while the pane is `focused` and the query holds its focus. The
-/// query's diagnostics draw on its text as a file's do. The rows a Filter or
-/// Sort Chip's clause takes are tinted after the editor paints, by
-/// [`tint_clauses`].
+/// query's diagnostics draw on its text as a file's do.
 ///
-/// With `lift_caret` the focused editor's primary cursor leaves no block, for
-/// a caller that draws its own caret where the answer says the block stood.
-/// The answer also says where the editor's text landed and which of its rows
-/// start a line, and is `None` where the editor drew no text.
+/// With `pixels` the caller draws the query in pixels from `buf`, with a caret
+/// and clause tints of its own. The focused editor's primary cursor then
+/// leaves no block, and the rows a Filter or Sort Chip's clause takes keep the
+/// query's surface. Without it those rows are tinted after the editor paints,
+/// by [`tint_clauses`].
+///
+/// The answer says where the editor's text landed, which of its rows start a
+/// line, where the lifted block stood, and which rows the clauses take. It is
+/// `None` where the editor drew no text.
 #[allow(clippy::too_many_arguments)]
 fn paint_query(
     state: &TableState,
     focused: bool,
     area: Rect,
-    lift_caret: bool,
+    pixels: bool,
     ctx: TableCtx<'_>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
@@ -1232,12 +1287,13 @@ fn paint_query(
         false,
     );
     let rect = editor.text_rect;
-    // The lift comes before the tint, so a tinted row's tint covers the cell
-    // the block stood on as it covers the cells around it.
     let caret = rect
-        .filter(|_| lift_caret && editor_focused)
+        .filter(|_| pixels && editor_focused)
         .and_then(|rect| lift_caret_block(editor, rect, body, buf));
-    tint_clauses(state, editor, area, body, theme, buf, scene);
+    let clauses = clause_rows(state, editor, area, theme);
+    if !pixels {
+        tint_clauses(&clauses, area, body, buf, scene);
+    }
 
     let rect = rect?;
     let cursor_line = editor::editor_cursor_position(editor)
@@ -1247,6 +1303,7 @@ fn paint_query(
         rect,
         numbered: numbered_rows(editor, rect),
         cursor_line,
+        clauses,
         caret,
     })
 }
@@ -1281,25 +1338,61 @@ fn lift_caret_block(
     Some(((x, y), covered))
 }
 
-/// Tint each row of the query in `area` that the clause of a Filter or Sort
-/// Chip takes, in the chip's background, the first chip's where two take a row.
+/// Tint `rows`, the rows of the query in `area` that the clauses of Filter and
+/// Sort Chips take by [`clause_rows`], each in its chip's background.
 ///
 /// The editor paints first, and only the cells it left on the query's `body`
 /// background take the tint, so a selection, a search match, and the cursor
-/// keep their own. A wrapped line tints each row it takes. Inside stoatty a bar
-/// in the chip's foreground marks the row's left edge.
+/// keep their own. Inside stoatty a bar in the chip's foreground marks the
+/// row's left edge.
 fn tint_clauses(
-    state: &TableState,
-    editor: &mut EditorState,
+    rows: &[(u16, Style)],
     area: Rect,
     body: Color,
-    theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
+    for &(y, style) in rows {
+        let Some(tint) = style.bg else {
+            continue;
+        };
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.bg == body {
+                cell.set_bg(tint);
+            }
+        }
+
+        if let Some(color) = paint::style_rgb(style.fg).filter(|_| scene.live()) {
+            Bar {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 16,
+                color,
+                radius: 0,
+                corners: 0,
+            }
+            .render(Rect::new(area.x, y, 1, 1), buf, scene);
+        }
+    }
+}
+
+/// Each row of the query in `area` that the clause of a Filter or Sort Chip of
+/// `state` takes, with the chip's style, the first chip's where two take a
+/// row.
+///
+/// A wrapped line gives each row it takes. A chip whose style has no
+/// background takes no row, so a later chip's clause can take it.
+fn clause_rows(
+    state: &TableState,
+    editor: &mut EditorState,
+    area: Rect,
+    theme: &Theme,
+) -> Vec<(u16, Style)> {
     let snapshot = editor.display_map.snapshot();
     let rope = snapshot.buffer_snapshot().rope();
-    let mut tinted: Vec<u16> = Vec::new();
+    let mut rows: Vec<(u16, Style)> = Vec::new();
 
     for chip in &state.chips {
         let scope = match chip.kind {
@@ -1308,9 +1401,9 @@ fn tint_clauses(
             _ => continue,
         };
         let style = theme.get(scope);
-        let Some(tint) = style.bg else {
+        if style.bg.is_none() {
             continue;
-        };
+        }
         let span = chip.span.range();
         let first = rope.offset_to_point(span.start.min(rope.len())).row;
         let last = rope.offset_to_point(span.end.min(rope.len())).row;
@@ -1327,31 +1420,12 @@ fn tint_clauses(
             else {
                 continue;
             };
-            if tinted.contains(&y) {
-                continue;
-            }
-            tinted.push(y);
-
-            for x in area.left()..area.right() {
-                let cell = &mut buf[(x, y)];
-                if cell.bg == body {
-                    cell.set_bg(tint);
-                }
-            }
-            if let Some(color) = paint::style_rgb(style.fg).filter(|_| scene.live()) {
-                Bar {
-                    x: 0,
-                    y: 0,
-                    width: 4,
-                    height: 16,
-                    color,
-                    radius: 0,
-                    corners: 0,
-                }
-                .render(Rect::new(area.x, y, 1, 1), buf, scene);
+            if rows.iter().all(|&(taken, _)| taken != y) {
+                rows.push((y, style));
             }
         }
     }
+    rows
 }
 
 /// Each row of `text` that a line of `editor` starts on, with the line's

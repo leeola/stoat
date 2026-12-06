@@ -64,6 +64,11 @@ const QUERY_LABEL: [u8; 3] = [0xc5, 0x9a, 0xf0];
 /// divider color.
 const STRIP_LINE: [u8; 3] = [0x22, 0x25, 0x2b];
 
+/// ermine_night's Filter and Sort Chip backgrounds then foregrounds, which
+/// tint a pixel query's clause rows and mark their left edges.
+const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
+const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
+
 /// The note of a Structured Text file's strip.
 const STRUCTURED_NOTE: &str =
     "every byte as written: no parse notes, fold chips, guides or View Format";
@@ -92,6 +97,10 @@ type GutterNumber = (i16, i32, u16, String, [u8; 3]);
 
 /// A query gutter's rule in a scene, as its left, px top, width, and height.
 type GutterRule = (i16, i32, u16, u16);
+
+/// A bar on a pixel query's line in a scene, as its left, px top, width,
+/// height, and color.
+type QueryBar = (i16, i32, u16, u16, [u8; 3]);
 
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
@@ -2731,6 +2740,64 @@ fn an_unfocused_pixel_query_gutter_fades_with_its_pane() {
     );
 }
 
+/// A pixel query's filter line and sort line each tint across the frame's
+/// inner width in their chip's background, with a 2 px accent at the inner
+/// left in its foreground and the gutter's rule over the tint. A line of
+/// another step keeps the query's surface.
+#[test]
+fn a_clause_row_tints_its_whole_row_in_pixels() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}\ntake 2");
+    let [top, right, _, left] = frame_inner(&h);
+    let inner = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
+
+    let bar = |line: i32, x, width, color| (x, top + 4 + line * 18, width, M1.rows16(18), color);
+    let rule = |line| bar(line, px_col(left + 34), M1.cols(1), STRIP_LINE);
+    let clause = |line, [tint, accent]: [[u8; 3]; 2]| {
+        [
+            bar(line, px_col(left), inner, tint),
+            bar(line, px_col(left), M1.cols(2), accent),
+            rule(line),
+        ]
+    };
+    assert_eq!(
+        line_bars(&h, 3),
+        [
+            &clause(0, FILTER_CHIP)[..],
+            &clause(1, SORT_CHIP),
+            &[rule(2)]
+        ]
+        .concat(),
+    );
+}
+
+/// An unfocused pixel query's clause tint and accent fade toward the surface
+/// as the pane's colors do. The split beside it takes a table of its own,
+/// whose empty query tints no row.
+#[test]
+fn an_unfocused_pixel_clause_tint_fades_with_its_pane() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    ran_query(&mut h, "filter region == \"west\"");
+    let [.., left] = frame_inner(&h);
+    h.type_action("SplitDown()");
+    h.snapshot();
+
+    let faded = FILTER_CHIP.map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    let either = [FILTER_CHIP, faded].concat();
+    let drawn: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if bar.x == px_col(left) && either.contains(&bar.color) => {
+                Some(bar.color)
+            },
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(drawn, faded);
+}
+
 /// The runs that start left of the gutter's rule and the bars in the divider
 /// color that `h`'s scene draws on the first `lines` lines of its pixel query.
 ///
@@ -2784,6 +2851,25 @@ fn gutter_rule(h: &TestHarness, line: i32) -> GutterRule {
         M1.cols(1),
         M1.rows16(18),
     )
+}
+
+/// Each bar that `h`'s scene draws on the first `lines` lines of its pixel
+/// query, in the order the scene draws them.
+fn line_bars(h: &TestHarness, lines: i32) -> Vec<QueryBar> {
+    let [top, ..] = frame_inner(h);
+    let on_lines = top + 4..top + 4 + lines * 18;
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) => {
+                let y = px_top(bar.y, nudge);
+                on_lines
+                    .contains(&y)
+                    .then_some((bar.x, y, bar.width, bar.height, bar.color))
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// Each bar in the query caret's color in `h`'s scene, and each run in the
