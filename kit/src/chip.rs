@@ -8,7 +8,7 @@
 use crate::{
     span::Span,
     syntax::ast::{
-        BinaryOp, Expr, ExprKind, Item, Lit, Path, Query, SegmentKind, Step, StepKind, UnaryOp,
+        BinaryOp, Expr, ExprKind, Item, Path, Query, SegmentKind, Step, StepKind, UnaryOp,
     },
 };
 
@@ -38,7 +38,10 @@ pub enum ChipKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chip {
     pub kind: ChipKind,
-    /// The text the chip draws, such as `region = west`.
+    /// The text the chip draws, such as `region == "west"`.
+    ///
+    /// A filter's chip reads its condition as the query writes it, and a sort's
+    /// chip reads an arrow before its key.
     pub label: String,
     /// The part of the query the chip stands for, which is a filter's
     /// condition, a sort's key, or a whole step.
@@ -56,14 +59,17 @@ pub struct Chip {
 /// condition in parentheses and an `||` stay one chip, and a `sort` gives a
 /// chip per key. Every other step gives one chip, and a step that does not
 /// parse gives none.
-pub fn chips(query: &Query) -> Vec<Chip> {
+///
+/// `text` is the text `query` was parsed from, which a filter's chip reads
+/// its condition from as written.
+pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
     let mut chips = Vec::new();
     for (index, step) in query.steps.iter().enumerate() {
         match &step.kind {
             StepKind::Filter(expr) => chips.extend(
                 conjuncts(expr)
                     .into_iter()
-                    .map(|operand| filter_chip(operand, index)),
+                    .map(|operand| filter_chip(text, operand, index)),
             ),
             StepKind::Sort(tuple) => {
                 chips.extend(tuple.items.iter().map(|item| sort_chip(item, index)))
@@ -121,45 +127,62 @@ pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
     operands
 }
 
-/// The chip of one condition of a `filter`.
-fn filter_chip(operand: &Expr, step: usize) -> Chip {
-    let (label, column) = match column_test(operand) {
-        Some((path, sign, value)) => (format!("{path} {sign} {value}"), Some(path)),
-        None => (operand.to_string(), None),
-    };
+/// The chip of one condition of a `filter`, labeled with the condition's text
+/// in `text`.
+fn filter_chip(text: &str, operand: &Expr, step: usize) -> Chip {
     Chip {
         kind: ChipKind::Filter,
-        label,
+        label: one_line(&text[operand.span.range()]),
         span: operand.span,
         step,
-        column,
+        column: tested_column(operand),
     }
 }
 
-/// A condition that tests one column against a literal, as the column's path,
-/// the sign the chip reads it with, and the literal.
+/// `text` on one line, each line break and the indentation around it read as
+/// one space.
 ///
-/// That is a comparison with the path on its left, or `has xs v`.
-fn column_test(operand: &Expr) -> Option<(String, &'static str, String)> {
+/// A condition may span lines inside brackets, and a chip draws on one row.
+/// Spaces within a line stay, so a string literal keeps its text.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for part in text.lines().map(str::trim).filter(|part| !part.is_empty()) {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(part);
+    }
+    line
+}
+
+/// The column a condition tests against a literal.
+///
+/// That is a comparison with the column's path on its left and a literal on
+/// its right, or `has xs v` with a literal `v`.
+fn tested_column(operand: &Expr) -> Option<String> {
     match &operand.kind {
-        ExprKind::Binary { op, left, right } => {
-            let sign = match op {
-                BinaryOp::Eq => "=",
-                BinaryOp::NotEq => "\u{2260}",
-                BinaryOp::GtEq => "\u{2265}",
-                BinaryOp::LtEq => "\u{2264}",
-                BinaryOp::Gt => ">",
-                BinaryOp::Lt => "<",
-                _ => return None,
-            };
-            Some((path_text(left)?, sign, literal_text(right)?))
+        ExprKind::Binary { op, left, right } if is_comparison(*op) && is_literal(right) => {
+            path_text(left)
         },
         ExprKind::Call { func, args } if is_named(func, "has") => match args.as_slice() {
-            [list, value] => Some((path_text(list)?, "\u{220b}", literal_text(value)?)),
+            [list, value] if is_literal(value) => path_text(list),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// Whether `op` compares its operands.
+fn is_comparison(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::GtEq
+            | BinaryOp::LtEq
+            | BinaryOp::Gt
+            | BinaryOp::Lt
+    )
 }
 
 /// The chip of one key of a `sort`.
@@ -171,12 +194,12 @@ fn sort_chip(item: &Item, step: usize) -> Chip {
         ExprKind::Unary {
             op: UnaryOp::Neg,
             expr,
-        } => (expr.as_ref(), "\u{25bc}"),
-        _ => (&item.value, "\u{25b2}"),
+        } => (expr.as_ref(), '\u{2193}'),
+        _ => (&item.value, '\u{2191}'),
     };
     Chip {
         kind: ChipKind::Sort,
-        label: format!("{key} {arrow}"),
+        label: format!("{arrow} {key}"),
         span: item.span,
         step,
         column: path_text(key),
@@ -213,13 +236,9 @@ fn path_text(expr: &Expr) -> Option<String> {
     }
 }
 
-/// The text a literal reads as on a chip, a string without its quotes.
-fn literal_text(expr: &Expr) -> Option<String> {
-    match &expr.kind {
-        ExprKind::Lit(Lit::Str(text)) => Some(text.clone()),
-        ExprKind::Lit(lit) => Some(lit.to_string()),
-        _ => None,
-    }
+/// Whether `expr` is a literal.
+fn is_literal(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Lit(_))
 }
 
 /// Whether `path` is the one plain name `name`.
@@ -238,7 +257,7 @@ mod tests {
     };
 
     fn chips_of(text: &str) -> Vec<Chip> {
-        chips(&parser::parse(text).node)
+        chips(text, &parser::parse(text).node)
     }
 
     /// Each of `chips`, as its kind, its step, its label, the part of `text`
@@ -294,7 +313,7 @@ mod tests {
                 (
                     ChipKind::Sort,
                     2,
-                    "revenue \u{25bc}",
+                    "\u{2193} revenue",
                     "-revenue",
                     Some("revenue")
                 ),
@@ -313,18 +332,12 @@ mod tests {
             (view(&split_chips, split), view(&whole_chips, whole)),
             (
                 vec![
-                    (
-                        ChipKind::Filter,
-                        0,
-                        "qty \u{2265} 3",
-                        "qty >= 3",
-                        Some("qty")
-                    ),
+                    (ChipKind::Filter, 0, "qty >= 3", "qty >= 3", Some("qty")),
                     (ChipKind::Filter, 0, "(a || b)", "(a || b)", None),
                     (
                         ChipKind::Filter,
                         0,
-                        "region = west",
+                        "region == \"west\"",
                         "region == \"west\"",
                         Some("region")
                     ),
@@ -334,64 +347,88 @@ mod tests {
         );
     }
 
-    /// A key that is no bare path reads by its expression and has no column.
+    /// A descending key reads a down arrow and an ascending one an up arrow,
+    /// each before the key. A key that is no bare path reads by its expression
+    /// and has no column.
     #[test]
-    fn sort_keys_are_chips_with_arrows() {
-        let text = "sort {-revenue, date, qty * 2}";
+    fn a_sort_chip_reads_the_arrow_before_the_key() {
+        let braced = "sort {-revenue, date, qty * 2}";
+        let bare = "sort -revenue";
+        let (braced_chips, bare_chips) = (chips_of(braced), chips_of(bare));
+
+        assert_eq!(
+            (view(&braced_chips, braced), view(&bare_chips, bare)),
+            (
+                vec![
+                    (
+                        ChipKind::Sort,
+                        0,
+                        "\u{2193} revenue",
+                        "-revenue",
+                        Some("revenue")
+                    ),
+                    (ChipKind::Sort, 0, "\u{2191} date", "date", Some("date")),
+                    (ChipKind::Sort, 0, "\u{2191} qty * 2", "qty * 2", None),
+                ],
+                vec![(
+                    ChipKind::Sort,
+                    0,
+                    "\u{2193} revenue",
+                    "-revenue",
+                    Some("revenue")
+                )],
+            ),
+        );
+    }
+
+    /// A condition reads as the query writes it, its signs, quotes, and spacing
+    /// kept and a line break read as a space. A comparison tests a column only
+    /// between a path and a literal.
+    #[test]
+    fn a_filter_chip_reads_the_condition_as_written() {
+        let text = "filter a != 1 && b <= 2 && c > 3 && d < 4 && e >= 5 \
+                    && region==\"west\" && starts name \"x\" && a + 1 == 2 && b == c \
+                    && (f ||\n    g)";
+        let read: Vec<(String, Option<String>)> = chips_of(text)
+            .into_iter()
+            .map(|chip| (chip.label, chip.column))
+            .collect();
+        let expected = [
+            ("a != 1", Some("a")),
+            ("b <= 2", Some("b")),
+            ("c > 3", Some("c")),
+            ("d < 4", Some("d")),
+            ("e >= 5", Some("e")),
+            ("region==\"west\"", Some("region")),
+            ("starts name \"x\"", None),
+            ("a + 1 == 2", None),
+            ("b == c", None),
+            ("(f || g)", None),
+        ]
+        .map(|(label, column)| (label.to_string(), column.map(str::to_string)));
+
+        assert_eq!(read, expected);
+    }
+
+    /// A `has` of a literal tests its list's column, and a `has` of anything
+    /// else tests none.
+    #[test]
+    fn has_tests_its_list_column() {
+        let text = "filter has tags \"gift\" && has tags kind";
         let chips = chips_of(text);
 
         assert_eq!(
             view(&chips, text),
             [
                 (
-                    ChipKind::Sort,
+                    ChipKind::Filter,
                     0,
-                    "revenue \u{25bc}",
-                    "-revenue",
-                    Some("revenue")
+                    "has tags \"gift\"",
+                    "has tags \"gift\"",
+                    Some("tags")
                 ),
-                (ChipKind::Sort, 0, "date \u{25b2}", "date", Some("date")),
-                (ChipKind::Sort, 0, "qty * 2 \u{25b2}", "qty * 2", None),
+                (ChipKind::Filter, 0, "has tags kind", "has tags kind", None),
             ],
-        );
-    }
-
-    /// A comparison reads by its sign only between a path and a literal, and a
-    /// call only as `has`, so any other comparison or call prints as written.
-    #[test]
-    fn each_comparison_reads_with_its_sign() {
-        let text = "filter a != 1 && b <= 2 && c > 3 && d < 4 && starts name \"x\" \
-                    && a + 1 == 2 && b == c";
-        let labels: Vec<String> = chips_of(text).into_iter().map(|chip| chip.label).collect();
-
-        assert_eq!(
-            labels,
-            [
-                "a \u{2260} 1",
-                "b \u{2264} 2",
-                "c > 3",
-                "d < 4",
-                "starts name \"x\"",
-                "a + 1 == 2",
-                "b == c",
-            ],
-        );
-    }
-
-    #[test]
-    fn has_reads_as_membership() {
-        let text = "filter has tags \"gift\"";
-        let chips = chips_of(text);
-
-        assert_eq!(
-            view(&chips, text),
-            [(
-                ChipKind::Filter,
-                0,
-                "tags \u{220b} gift",
-                "has tags \"gift\"",
-                Some("tags")
-            )],
         );
     }
 
@@ -410,7 +447,7 @@ mod tests {
                 (
                     ChipKind::Filter,
                     0,
-                    "order_id = 10243",
+                    "order_id == 10243",
                     "order_id == 10243",
                     Some("order_id")
                 ),
@@ -418,7 +455,7 @@ mod tests {
                 (
                     ChipKind::Filter,
                     2,
-                    "sku = pen",
+                    "sku == \"pen\"",
                     "sku == \"pen\"",
                     Some("sku")
                 ),

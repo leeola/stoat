@@ -581,7 +581,8 @@ mod tests {
     fn a_stale_chip_removes_nothing() {
         let text = "filter a && b";
         let query = parser::parse(text).node;
-        let other = chips(&parser::parse("filter c && d && e\nsort f").node);
+        let other_text = "filter c && d && e\nsort f";
+        let other = chips(other_text, &parser::parse(other_text).node);
         let nothing = TextEdit {
             range: 0..0,
             text: String::new(),
@@ -616,7 +617,7 @@ mod tests {
     /// `text` with its chip at `index` removed.
     fn removed(text: &str, index: usize) -> String {
         let query = parser::parse(text).node;
-        let chip = &chips(&query)[index];
+        let chip = &chips(text, &query)[index];
         apply(text, &remove_chip(text, &query, chip))
     }
 }

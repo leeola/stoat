@@ -382,8 +382,8 @@ impl TableBox {
 pub struct HeaderMarks {
     /// Whether a Filter Chip tests the column.
     pub filtered: bool,
-    /// The arrow of the first Sort Chip that orders by the column, the one its
-    /// label ends in.
+    /// The triangle of the first Sort Chip that orders by the column, pointing
+    /// down for a descending key and up for an ascending one.
     pub sorted: Option<char>,
 }
 
@@ -1044,7 +1044,7 @@ impl TableState {
         editor
             .display_map
             .set_semantic_token_channel(self.query_buffer, colors, true);
-        let chips = chip::chips(&parser::parse(&text).node);
+        let chips = chip::chips(&text, &parser::parse(&text).node);
         let remarked = self.result.columns.iter().any(|column| {
             header_marks(&self.chips, &column.name) != header_marks(&chips, &column.name)
         });
@@ -2060,7 +2060,8 @@ pub fn type_tag(table: &TableState, column: &Column) -> Option<&'static str> {
 /// header.
 ///
 /// A chip marks the column it reads, the one a filter condition tests against
-/// a literal or a sort key orders by as a bare path.
+/// a literal or a sort key orders by as a bare path. A sort's mark is a
+/// triangle that points the way its chip's arrow does.
 pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
     let marks = |chip: &&Chip, kind| chip.kind == kind && chip.column.as_deref() == Some(name);
     HeaderMarks {
@@ -2068,7 +2069,11 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
         sorted: chips
             .iter()
             .find(|chip| marks(chip, ChipKind::Sort))
-            .and_then(|chip| chip.label.chars().last()),
+            .and_then(|chip| match chip.label.chars().next() {
+                Some('\u{2193}') => Some('\u{25bc}'),
+                Some('\u{2191}') => Some('\u{25b2}'),
+                _ => None,
+            }),
     }
 }
 
@@ -3140,8 +3145,8 @@ mod tests {
     fn marks_widen_their_columns() {
         let rows = csv_rows(SALES);
         let columns = shape::columns(&rows);
-        let query = parser::parse("filter qty > 1 && qty < 9\nsort {-qty, order_id}");
-        let chips = chip::chips(&query.node);
+        let text = "filter qty > 1 && qty < 9\nsort {-qty, order_id}";
+        let chips = chip::chips(text, &parser::parse(text).node);
         let marks: Vec<_> = columns
             .iter()
             .map(|column| header_marks(&chips, &column.name))

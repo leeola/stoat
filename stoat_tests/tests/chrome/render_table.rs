@@ -1524,8 +1524,8 @@ fn ran_query(h: &mut TestHarness, text: &str) {
 fn the_strip_reads_chips_then_count_then_capabilities() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
     ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
-    let strip = "  filter  region = west \u{d7}  sort  revenue \u{25bc} \u{d7}  chips and the \
-                 column\u{2026} 3 of 10 rows \u{2502}  sort   filter   SQL   join   edit";
+    let strip = "  filter  region == \"west\" \u{d7}  sort  \u{2193} revenue \u{d7}  chips and \
+                 the col\u{2026} 3 of 10 rows \u{2502}  sort   filter   SQL   join   edit";
 
     assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
 }
@@ -1535,8 +1535,8 @@ fn the_strip_reads_chips_then_count_then_capabilities() {
 fn each_kind_of_chip_has_one_word() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
     ran_query(&mut h, "filter qty > 5 && qty < 11\nsort {-qty, date}");
-    let strip = "  filter  qty > 5 \u{d7}   qty < 11 \u{d7}  sort  qty \u{25bc} \u{d7}   \
-                 date \u{25b2} \u{d7}  chips \u{2026} 6 of 10 rows \u{2502}  sort   filter   \
+    let strip = "  filter  qty > 5 \u{d7}   qty < 11 \u{d7}  sort  \u{2193} qty \u{d7}   \
+                 \u{2191} date \u{d7}  chips \u{2026} 6 of 10 rows \u{2502}  sort   filter   \
                  SQL   join   edit";
 
     assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
@@ -1577,7 +1577,7 @@ fn chips_take_their_kind_colors() {
         ),
         (
             Some(
-                "  filter  qty > 1 \u{d7}  sort  date \u{25b2} \u{d7}   x \u{d7}   take 2 \u{d7}   \
+                "  filter  qty > 1 \u{d7}  sort  \u{2191} date \u{d7}   x \u{d7}   take 2 \u{d7}   \
                  delete \u{d7}   out \u{d7}  10 rows \u{2502}  sort   filter   SQL   join   edit"
                     .to_string()
             ),
@@ -1607,7 +1607,7 @@ fn a_skip_is_counted_beside_the_rows() {
         (rows(&h, 3).pop(), ink(&h, 54, 2)),
         (
             Some(
-                "  filter  qty \u{2265} 3 \u{d7}  chips and the co\u{2026} 8 of 10 rows \u{b7} 1 \
+                "  filter  qty >= 3 \u{d7}  chips and the c\u{2026} 8 of 10 rows \u{b7} 1 \
                  skipped: qty is a string \u{2502}  sort   filter   SQL   join   edit"
                     .to_string()
             ),

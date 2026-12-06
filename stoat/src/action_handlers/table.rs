@@ -217,7 +217,7 @@ pub(super) fn filter(stoat: &mut Stoat, negate: bool) -> UpdateEffect {
 /// from its query, or set a status that says the column has none.
 pub(super) fn remove_chip(stoat: &mut Stoat) -> UpdateEffect {
     write_at_cursor(stoat, |text, query, column, _| {
-        let chips = chip::chips(query);
+        let chips = chip::chips(text, query);
         let last = chips
             .iter()
             .rev()
