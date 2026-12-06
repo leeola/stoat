@@ -1362,7 +1362,7 @@ fn the_focused_query_line_shows_its_message() {
     );
 }
 
-/// The query's step word and its string draw in the theme's `keyword` and
+/// The query's step word and its string draw in the theme's `keyword.kit` and
 /// `string` colors.
 #[test]
 fn the_query_draws_keywords_and_strings_in_their_theme_colors() {
@@ -1376,7 +1376,39 @@ fn the_query_draws_keywords_and_strings_in_their_theme_colors() {
 
     assert_eq!(
         [fg(6), fg(24)],
-        [theme("syntax.keyword"), theme("syntax.string")],
+        [theme("syntax.keyword.kit"), theme("syntax.string")],
+    );
+}
+
+/// Under ermine_night a query's step word draws bold in magenta, a field in
+/// blue, an operator in gray, and a string in green, as board TableRaw draws a
+/// query. Every cell of a token takes the token's one style.
+#[test]
+fn the_query_keyword_reads_bold_magenta() {
+    let mut h = shown_under(DEFAULT_KEYMAP, "ermine_night", "sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"");
+    let token = |cols: Range<u16>| {
+        let buf = h.rendered_buffer();
+        let mut styles: Vec<(Color, bool)> = cols
+            .map(|x| {
+                (
+                    buf[(x, 1)].fg,
+                    buf[(x, 1)].modifier.contains(Modifier::BOLD),
+                )
+            })
+            .collect();
+        styles.dedup();
+        styles
+    };
+
+    assert_eq!(
+        [token(6..12), token(13..19), token(20..22), token(23..29)],
+        [
+            [(Color::Rgb(0xc5, 0x9a, 0xf0), true)],
+            [(Color::Rgb(0x7f, 0xb0, 0xff), false)],
+            [(Color::Rgb(0x7c, 0x83, 0x90), false)],
+            [(Color::Rgb(0x8f, 0xd1, 0x8a), false)],
+        ],
     );
 }
 

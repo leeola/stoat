@@ -50,6 +50,13 @@ const THEME_KEYS: &[&str] = &[
     "emphasis.strong.markup",
     "text.literal.markup",
     "strikethrough.markup",
+    // Kit's own stems. No capture name has a `kit` part, so no tree-sitter
+    // language reaches them, and a theme that sets none colors Kit text by the
+    // family each stem falls back to.
+    "keyword.kit",
+    "property.kit",
+    "operator.kit",
+    "punctuation.kit",
 ];
 
 /// Translate a flat [`THEME_KEYS`] stem into the hierarchical scope used

@@ -43,22 +43,26 @@ pub(crate) fn is_kit_path(path: &Path) -> bool {
 
 /// The syntax theme key a Kit token of `class` draws in.
 ///
-/// The keys are the ones a tree-sitter capture resolves through, so Kit colors
-/// under every theme as a file in another language does.
+/// Most keys are the ones a tree-sitter capture resolves through, so Kit
+/// colors under every theme as a file in another language does.
+///
+/// A keyword, a field, an operator, and a bracket or delimiter take Kit's own
+/// `.kit` keys instead. The boards draw a query's step words, fields, and
+/// operators in colors a theme gives no other language's tokens, and a theme
+/// that sets no `.kit` scope draws them in their family's colors.
 fn scope_of(class: TokenClass) -> &'static str {
     match class {
-        TokenClass::Keyword => "keyword",
+        TokenClass::Keyword => "keyword.kit",
         TokenClass::Function => "function",
         TokenClass::Option => "attribute",
         TokenClass::Meta => "variable.special",
-        TokenClass::Field => "property",
+        TokenClass::Field => "property.kit",
         TokenClass::String => "string",
         TokenClass::Number => "number",
         TokenClass::Constant => "constant.builtin",
         TokenClass::Comment => "comment",
-        TokenClass::Operator => "operator",
-        TokenClass::Bracket => "punctuation.bracket",
-        TokenClass::Delimiter => "punctuation.delimiter",
+        TokenClass::Operator => "operator.kit",
+        TokenClass::Bracket | TokenClass::Delimiter => "punctuation.kit",
     }
 }
 
@@ -66,7 +70,7 @@ fn scope_of(class: TokenClass) -> &'static str {
 mod tests {
     use super::{is_kit_path, scope_of};
     use crate::{app, display_map::syntax_theme, theme::Theme};
-    use ratatui::style::Color;
+    use ratatui::style::{Color, Modifier};
     use std::path::Path;
     use stoat_kit::syntax::highlight::TokenClass;
 
@@ -107,6 +111,62 @@ mod tests {
             .expect("the number key has a scope");
 
         assert_eq!(theme.get(&number).fg, Some(Color::Rgb(0xf2, 0xa8, 0x69)));
+    }
+
+    /// ermine_night draws a step word bold in magenta, a field in blue, and an
+    /// operator, a bracket, and a delimiter in one gray, as board TableRaw draws
+    /// a query. A string and a number keep their family colors, which match the
+    /// boards.
+    #[test]
+    fn ermine_night_draws_kit_tokens_in_the_board_colors() {
+        let theme = Theme::from_config(app::embedded_config(), "ermine_night")
+            .expect("the shipped theme builds");
+        let gray = (Some(Color::Rgb(0x7c, 0x83, 0x90)), false);
+
+        assert_eq!(
+            [
+                TokenClass::Keyword,
+                TokenClass::Field,
+                TokenClass::Operator,
+                TokenClass::Bracket,
+                TokenClass::Delimiter,
+                TokenClass::String,
+                TokenClass::Number,
+            ]
+            .map(|class| drawn(&theme, class)),
+            [
+                (Some(Color::Rgb(0xc5, 0x9a, 0xf0)), true),
+                (Some(Color::Rgb(0x7f, 0xb0, 0xff)), false),
+                gray,
+                gray,
+                gray,
+                (Some(Color::Rgb(0x8f, 0xd1, 0x8a)), false),
+                (Some(Color::Rgb(0xf2, 0xa8, 0x69)), false),
+            ],
+        );
+    }
+
+    /// The foreground and the weight `theme` draws a Kit token of `class` in.
+    fn drawn(theme: &Theme, class: TokenClass) -> (Option<Color>, bool) {
+        let scope = syntax_theme::highlight_id_for_key(scope_of(class))
+            .and_then(syntax_theme::theme_scope_for_id)
+            .expect("the class's key has a scope");
+        let style = theme.get(&scope);
+        (style.fg, style.add_modifier.contains(Modifier::BOLD))
+    }
+
+    /// A theme that sets no `.kit` scope draws Kit text in each stem's family
+    /// colors, so only a theme that sets them moves a query's colors.
+    #[test]
+    fn default_dark_keeps_the_family_colors_for_kit() {
+        let theme = Theme::from_config(app::embedded_config(), "default_dark")
+            .expect("the shipped theme builds");
+        let families = ["keyword", "property", "operator", "punctuation"];
+
+        assert_eq!(
+            families.map(|family| theme.get(&format!("syntax.{family}.kit"))),
+            families.map(|family| theme.get(&format!("syntax.{family}"))),
+        );
     }
 
     #[test]

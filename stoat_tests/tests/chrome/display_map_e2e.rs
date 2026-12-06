@@ -204,7 +204,7 @@ fn a_kit_file_draws_keywords_strings_and_comments_in_theme_colors() {
     assert_eq!(
         ["f", "\"", "#"].map(|symbol| row_fg(&h, "filter region", symbol)),
         [
-            theme("syntax.keyword"),
+            theme("syntax.keyword.kit"),
             theme("syntax.string"),
             theme("syntax.comment")
         ],
@@ -226,7 +226,10 @@ fn typing_recolors_a_kit_file_with_no_wait() {
 
     assert_eq!(
         ["t", "7"].map(|symbol| row_fg(&h, "take 7", symbol)),
-        [theme("syntax.keyword"), theme("syntax.constant.numeric")],
+        [
+            theme("syntax.keyword.kit"),
+            theme("syntax.constant.numeric")
+        ],
     );
 }
 

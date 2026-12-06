@@ -286,6 +286,7 @@ theme ermine_night inherits default_dark {
     let disabled         = "#5b616d";
     let brand            = "#c98a5a";
     let number           = "#f2a869";
+    let operator         = "#7c8390";
     let wash             = "#2a3c5a";
     let tab_wash         = "#243552";
     let cursor_secondary = "#8a909c";
@@ -557,6 +558,14 @@ theme ermine_night inherits default_dark {
     syntax.constant.fg    = info;
     syntax.punctuation.fg = muted;
     syntax.constant.numeric.fg = number;
+
+    # Kit draws a query as the boards do, its step words bold and its
+    # operators and braces in a gray of their own. Other languages keep the
+    # family scopes above.
+    syntax.keyword.kit        = { fg: magenta, modifiers: [bold] };
+    syntax.property.kit.fg    = blue;
+    syntax.operator.kit.fg    = operator;
+    syntax.punctuation.kit.fg = operator;
 
     vcs.lane.1.fg = accent;
     vcs.lane.2.fg = success;
