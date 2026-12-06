@@ -2027,6 +2027,47 @@ fn the_menu_names_its_column_and_what_it_adds() {
     );
 }
 
+/// A Column Menu over a result with no rows hangs under its column's header as
+/// over rows. On order_id, the cursor's column, its box stands from column 6
+/// of the first body row over the end of the no-rows message. Its filters read
+/// `missing`, the cell no row holds.
+#[test]
+fn the_menu_draws_over_a_result_with_no_rows() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 100");
+    h.type_keys("m");
+    h.snapshot();
+    let bar = "\u{2500}".repeat(56);
+    let edge = |head: &str, [left, right]: [char; 2]| format!("{head:6}{left}{bar}{right}");
+    let line = |text: &str| format!("{:6}\u{2502} {text:55}\u{2502}", "");
+    let rule = format!("{:6}\u{2502}{bar}\u{2502}", "");
+    let text = h.rendered_text();
+
+    assert_eq!(
+        text.lines()
+            .skip(4)
+            .take(14)
+            .map(str::trim_end)
+            .collect::<Vec<_>>(),
+        [
+            edge("  no r", ['\u{250c}', '\u{2510}']),
+            line("order_id \u{b7} int \u{b7} 0 distinct"),
+            line("=  missing"),
+            line("\u{2260}  missing"),
+            line("contains \u{2026}"),
+            line("in ( pick values \u{2026} )"),
+            rule.clone(),
+            line("sort \u{25b2}"),
+            line("sort \u{25bc}"),
+            line("group by order_id"),
+            line("hide column"),
+            rule,
+            line("adds filter missing order_id"),
+            edge("", ['\u{2514}', '\u{2518}']),
+        ],
+    );
+}
+
 /// `h` with its csv and tsv files opening as Text, as the `data_view.open`
 /// setting shows them.
 fn shows_text(mut h: TestHarness) -> TestHarness {
@@ -3944,46 +3985,12 @@ fn the_column_menu_hangs_under_its_column_in_pixels() {
     h.type_keys("l m");
     h.snapshot();
     let (x, top) = date_corner(&h);
-    let scene = placed(&h);
-    let at = |found: &dyn Fn(&Command) -> bool| {
-        let at = scene.iter().position(|(_, command)| found(command));
-        at.expect("a command in the scene")
-    };
-    let last_cell = at(&|command| matches!(command, Command::TextRun(run) if run.text == "kai"));
-    let menu_box = at(&|command| matches!(command, Command::Bar(bar) if bar.color == RAISED));
+    let (last_cell, menu_box) = run_and_menu_box(&h, "kai");
+    let adds = "adds filter date == @2026-10-13";
 
-    let rule = "\u{2500}".repeat(52);
-    let lines = [
-        "date \u{b7} date \u{b7} 8 distinct",
-        "=  @2026-10-13",
-        "\u{2260}  @2026-10-13",
-        "contains \u{2026}",
-        "in ( pick values \u{2026} )",
-        &rule,
-        "sort \u{25b2}",
-        "sort \u{25bc}",
-        "group by date",
-        "hide column",
-        &rule,
-        "adds filter date == @2026-10-13",
-    ];
-    let runs = lines.into_iter().zip(1..).map(|(text, row)| {
-        let col = if text == rule { x + 16 } else { x + 32 };
-        (col, top + 18 * row, text.to_string())
-    });
     assert_eq!(
-        (last_cell < menu_box, scene[menu_box].0, menu_px(&h)),
-        (
-            true,
-            [0, 0],
-            (
-                vec![
-                    (RAISED, true, x, top, 54 * 16, 14 * 16),
-                    (LIST_SELECTED, false, x + 16, top + 36, 52 * 16, 16),
-                ],
-                runs.collect(),
-            ),
-        ),
+        (last_cell < menu_box, placed(&h)[menu_box].0, menu_px(&h)),
+        (true, [0, 0], date_menu(x, top, 8, "@2026-10-13", adds)),
     );
 }
 
@@ -4031,6 +4038,33 @@ fn a_pixel_column_menu_ends_at_the_bottom_of_a_short_body() {
                 vec![(RAISED, true, x, top, 54 * 16, 2 * 16)],
                 vec![(x + 32, top + 18, heading)],
             ),
+        ),
+    );
+}
+
+/// A pixel Column Menu over a result with no rows hangs from date's left edge
+/// at the body's top as over rows. Its filters read `missing`, the cell no row
+/// holds.
+///
+/// The no-rows message stands left of the box on the first body row. It goes
+/// out before the box, as rows do, so a box over it hides it.
+#[test]
+fn a_pixel_column_menu_draws_over_a_result_with_no_rows() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 100");
+    h.type_keys("l m");
+    h.snapshot();
+    let (x, top) = date_corner(&h);
+    let [.., left] = frame_inner(&h);
+    let (message, menu_box) = run_and_menu_box(&h, "no rows");
+    let no_rows = (px_col(left + 34), MUTED, false, "no rows".to_string());
+
+    assert_eq!(
+        (message < menu_box, menu_px(&h), grid_runs(&h, top)),
+        (
+            true,
+            date_menu(x, top, 0, "missing", "adds filter missing date"),
+            vec![no_rows],
         ),
     );
 }
@@ -4535,4 +4569,59 @@ fn menu_px(h: &TestHarness) -> (Vec<MenuBar>, Vec<MenuRun>) {
         }
     }
     (bars, runs)
+}
+
+/// Where `h`'s scene draws its first run of `text` and its pixel Column Menu's
+/// box, the first bar in [`RAISED`], as positions in the scene's draw order.
+fn run_and_menu_box(h: &TestHarness, text: &str) -> (usize, usize) {
+    let scene = placed(h);
+    let at = |found: &dyn Fn(&Command) -> bool| {
+        let at = scene.iter().position(|(_, command)| found(command));
+        at.expect("a command in the scene")
+    };
+    let run = at(&|command| matches!(command, Command::TextRun(run) if run.text == text));
+    let menu_box = at(&|command| matches!(command, Command::Bar(bar) if bar.color == RAISED));
+    (run, menu_box)
+}
+
+/// What [`menu_px`] reads for a pixel Column Menu on the date column of
+/// [`SALES_CSV`] whose box's top-left corner stands at `x` and screen px `top`,
+/// with its first entry selected.
+///
+/// Its heading counts `distinct` values, its filters read `value`, and its last
+/// row reads `adds`. The box is 54 cells wide and 14 rows tall.
+fn date_menu(
+    x: i16,
+    top: i32,
+    distinct: usize,
+    value: &str,
+    adds: &str,
+) -> (Vec<MenuBar>, Vec<MenuRun>) {
+    let heading = format!("date \u{b7} date \u{b7} {distinct} distinct");
+    let (equal, not_equal) = (format!("=  {value}"), format!("\u{2260}  {value}"));
+    let rule = "\u{2500}".repeat(52);
+    let lines = [
+        heading.as_str(),
+        &equal,
+        &not_equal,
+        "contains \u{2026}",
+        "in ( pick values \u{2026} )",
+        &rule,
+        "sort \u{25b2}",
+        "sort \u{25bc}",
+        "group by date",
+        "hide column",
+        &rule,
+        adds,
+    ];
+    let runs = lines.into_iter().zip(1..).map(|(text, row)| {
+        let col = if text == rule { x + 16 } else { x + 32 };
+        (col, top + 18 * row, text.to_string())
+    });
+
+    let bars = vec![
+        (RAISED, true, x, top, 54 * 16, 14 * 16),
+        (LIST_SELECTED, false, x + 16, top + 36, 52 * 16, 16),
+    ];
+    (bars, runs.collect())
 }

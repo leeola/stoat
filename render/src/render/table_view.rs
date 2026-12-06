@@ -843,6 +843,9 @@ fn paint_regions(
 
     if result.rows.is_empty() {
         paint_no_rows(result, regions.body, frame.theme, buf);
+        if grid_focused && let Some(area) = menu_area {
+            paint_menu(state, columns, regions, area, frame.theme, buf, scene);
+        }
         return strip;
     }
 
@@ -1702,7 +1705,9 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// [`paint_menu_px`].
 ///
 /// A result with no rows draws the [`no_rows_message`] on the first body row
-/// instead, muted, from 34 px into the frame and cut at its inner right.
+/// instead, muted, from 34 px into the frame and cut at its inner right. A
+/// `grid_focused` grid's Column Menu draws over the message as over rows,
+/// since an empty result keeps its columns and an open menu holds the keys.
 #[allow(clippy::too_many_arguments)]
 fn paint_grid_px(
     scratch: &Scratch<'_>,
@@ -1730,6 +1735,9 @@ fn paint_grid_px(
     if result.rows.is_empty() {
         if let Some(first) = body.next() {
             paint_no_rows_px(scratch, result, first, theme, placer, buf, scene);
+        }
+        if grid_focused {
+            paint_menu_px(scratch, state, regions, columns, theme, placer, buf, scene);
         }
         return;
     }
