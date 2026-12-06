@@ -72,6 +72,38 @@ const READ_SALES: &str = "SELECT t0.\"id\" AS c0, t0.\"region\" AS c1, t0.\"prod
     t0.\"qty\" AS c3, t0.\"units\" AS c4, t0.\"revenue\" AS c5, t0.\"paid\" AS c6, \
     t0.\"day\" AS c7 FROM \"main\".\"sales\" AS t0";
 
+/// A table of numbers and times that a CSV cannot type.
+///
+/// It holds a DOUBLE with NaN, both infinities, and both zeros, a FLOAT, a
+/// DECIMAL too wide to compare in DuckDB, a HUGEINT past `i64`, and a
+/// TIMESTAMP with an infinity. The negative zero is a quoted text, since
+/// DuckDB reads `-0.0` as a DECIMAL zero, which has no sign.
+const NUMBERS: &str = "CREATE TABLE numbers (id INTEGER, d DOUBLE, f FLOAT, \
+    big DECIMAL(20,2), h HUGEINT, t TIMESTAMP); INSERT INTO numbers VALUES \
+    (1, 1.5, 1.5, 1.50, 1, '2026-01-02 10:00:00'), \
+    (2, 'NaN', 0.1, 12345678901234567.25, 170141183460469231731687303715884105727, 'infinity'), \
+    (3, '-0.0', NULL, NULL, NULL, NULL), \
+    (4, 0.0, 2.5, -2.00, -5, '2026-01-01 00:00:00'), \
+    (5, NULL, 'inf', 0.10, 0, '2026-01-02 10:00:00'), \
+    (6, '-inf', -1, 3.00, 7, NULL), \
+    (7, 'inf', 1.5, 1.50, 1, '2025-06-30 23:59:59'), \
+    (8, 2.0, 0.1, 0.10, 2, '2026-01-02 10:00:00')";
+
+/// People with a NULL STRUCT, a STRUCT of NULL fields, and a LIST that is
+/// NULL or empty.
+const PEOPLE: &str = "CREATE TABLE people (id INTEGER, \
+    who STRUCT(name VARCHAR, tier VARCHAR, pts INTEGER), tags VARCHAR[]); \
+    INSERT INTO people VALUES (1, {'name': 'Rue', 'tier': 'gold', 'pts': 5}, ['a', 'b']), \
+    (2, NULL, NULL), (3, {'name': 'Ada', 'tier': NULL, 'pts': 1}, []), \
+    (4, {'name': NULL, 'tier': 'tin', 'pts': NULL}, ['c']), \
+    (5, {'name': 'Mo', 'tier': 'gold', 'pts': 7}, NULL)";
+
+/// Words in columns that compare without case, where Kit compares the bytes
+/// of a string.
+const WORDS: &str = "CREATE TABLE words (id INTEGER, w VARCHAR COLLATE NOCASE, \
+    v VARCHAR COLLATE NOCASE); INSERT INTO words VALUES (1, 'west', 'West'), \
+    (2, 'West', 'west'), (3, 'b', 'B'), (4, 'B', NULL), (5, NULL, 'b')";
+
 /// A catalog of relations by name, the first of which a query with no `from`
 /// reads.
 ///
@@ -350,6 +382,21 @@ fn agree(query: &str) -> Pushed {
     report.expect("the run hands DuckDB a statement")
 }
 
+/// What the run of `query` over `table` with its leading steps in DuckDB
+/// handed DuckDB, once it agrees with the native run over the rows DuckDB
+/// returns, in the database `sql` seeds.
+///
+/// It serves the types a CSV cannot spell, so no run reads a document.
+fn agree_typed(sql: &str, table: &str, query: &str) -> Pushed {
+    let duckdb = database(sql);
+    let unpushed: Arc<dyn Relation> = Arc::new(Unpushed(relation(&duckdb, table)));
+    let (through, _) = ran(query, &Tables::new([(table, unpushed)]));
+    let (rows, report) = ran(query, &Tables::new([(table, relation(&duckdb, table))]));
+
+    assert_eq!(rows, through, "{query}");
+    report.expect("the run hands DuckDB a statement")
+}
+
 /// The read of a view that only an interrupt ends, while a second thread runs
 /// `stop` every millisecond once the read's statement is about to run, and
 /// whether the read ended within 60 s.
@@ -449,6 +496,169 @@ fn take_pushes_as_a_limit() {
             (limit(5, 0), 1, false),
         ]
     );
+}
+
+#[test]
+fn each_pushed_filter_agrees_with_the_native_engine() {
+    for query in [
+        "filter qty == 3",
+        "filter qty != 3",
+        "filter qty > 2",
+        "filter !(qty > 2)",
+        "filter qty >= -7 && qty < 9",
+        "filter qty == null",
+        "filter qty != null",
+        "filter qty in [3, 9]",
+        "filter qty > 2.5",
+        "filter qty == 3.0",
+        "filter 3 < qty",
+        "filter units <= 3",
+        "filter qty == units",
+        "filter revenue > 1.5",
+        "filter revenue == 1.50d",
+        "filter revenue >= 2",
+        "filter revenue < -0.5",
+        "filter revenue != null",
+        "filter region == \"west\"",
+        "filter region != \"west\"",
+        "filter region < \"b\"",
+        "filter region >= \"West\"",
+        "filter region in [\"west\", \"\u{c9}lan\"]",
+        "filter region == null || product == \"\"",
+        "filter region == product",
+        "filter paid",
+        "filter !paid",
+        "filter paid == false || qty == 0",
+        "filter day == @2026-01-02",
+        "filter day != @2026-01-02",
+        "filter qty > 0 | take 2",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.steps, pushed.whole),
+            (query.split(" | ").count(), true),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn a_filter_writes_its_where_clause() {
+    assert_eq!(
+        agree("filter region == \"west\" && qty > 2 | filter paid").sql,
+        format!(
+            "{READ_SALES} WHERE ((t0.\"region\" COLLATE \"C\" IS NOT DISTINCT FROM 'west' AND \
+             COALESCE(t0.\"qty\" > 2, FALSE))) AND (COALESCE(t0.\"paid\", FALSE))"
+        ),
+    );
+}
+
+#[test]
+fn a_filter_outside_the_exact_set_stays_native() {
+    for query in [
+        "filter qty > \"a\"",
+        "filter region == 3",
+        "filter day > @2026-01-01",
+        "filter day == null",
+        "filter qty + 1 > 3",
+        "filter text.lower region == \"west\"",
+        "filter exists region",
+        "filter qty > 2.5d",
+        "filter qty in [3, null]",
+        "filter region ~= \"^w\"",
+        "filter qty < null",
+        "filter qty",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.sql.as_str(), pushed.steps, pushed.whole),
+            (READ_SALES, 0, false),
+            "{query}"
+        );
+    }
+
+    let after_take = agree("take 5 | filter qty > 0");
+    assert_eq!(
+        (after_take.sql, after_take.steps, after_take.whole),
+        (format!("{READ_SALES} LIMIT 5 OFFSET 0"), 1, false),
+    );
+}
+
+/// A DOUBLE's NaN, infinities, and zeros compare in DuckDB as Kit compares
+/// them, while a FLOAT, a wide DECIMAL, a HUGEINT, and an order of
+/// timestamps stay native.
+#[test]
+fn float_and_wide_number_filters_agree() {
+    let pushed = |query: &str| {
+        let pushed = agree_typed(NUMBERS, "numbers", query);
+        (pushed.steps, pushed.whole)
+    };
+    for query in [
+        "filter d > 1",
+        "filter d <= 0",
+        "filter !(d > 1)",
+        "filter d == 1.5",
+        "filter d != 1.5",
+        "filter d == 2",
+        "filter d == 0",
+        "filter d == null",
+        "filter t == @2026-01-02T10:00:00",
+    ] {
+        assert_eq!(pushed(query), (1, true), "{query}");
+    }
+    for query in [
+        "filter f > 1",
+        "filter big > 1",
+        "filter h == 1",
+        "filter t > @2026-01-01T00:00:00",
+        "filter d > 1.5d",
+    ] {
+        assert_eq!(pushed(query), (0, false), "{query}");
+    }
+}
+
+/// A field of a NULL STRUCT is missing in Kit and NULL in SQL, and every
+/// pushed filter of a field tells the two apart as Kit does.
+#[test]
+fn struct_path_filters_agree() {
+    let pushed = |query: &str| {
+        let pushed = agree_typed(PEOPLE, "people", query);
+        (pushed.steps, pushed.whole)
+    };
+    for query in [
+        "filter who.tier == \"gold\"",
+        "filter who.tier != \"gold\"",
+        "filter who.tier == null",
+        "filter who.tier != null",
+        "filter who.pts > 3",
+        "filter !(who.pts > 3)",
+        "filter who == null",
+    ] {
+        assert_eq!(pushed(query), (1, true), "{query}");
+    }
+    for query in [
+        "filter who.nope == 1",
+        "filter tags == null",
+        "filter tags[0] == \"a\"",
+    ] {
+        assert_eq!(pushed(query), (0, false), "{query}");
+    }
+}
+
+/// A text column's own collation leaves every pushed text filter comparing
+/// bytes, as Kit compares strings.
+#[test]
+fn a_text_filter_ignores_the_column_collation() {
+    for query in [
+        "filter w == \"west\"",
+        "filter w != \"west\"",
+        "filter w < \"b\"",
+        "filter w in [\"west\"]",
+        "filter w == v",
+    ] {
+        let pushed = agree_typed(WORDS, "words", query);
+        assert_eq!((pushed.steps, pushed.whole), (1, true), "{query}");
+    }
 }
 
 #[test]

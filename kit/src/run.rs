@@ -2406,8 +2406,8 @@ mod tests {
     fn a_sql_relation_reads_through_its_statement() {
         let limited = format!("{READ_T} LIMIT 2 OFFSET 0");
         let found = [
-            "filter name == \"b\"",
-            "filter name == \"z\"",
+            "filter name ~= \"b\"",
+            "filter name ~= \"z\"",
             "from (from t | take 2) | filter name == \"b\"",
         ]
         .map(|text| read_through(text, two_rows(), vec![]));

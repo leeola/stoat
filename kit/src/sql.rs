@@ -8,11 +8,21 @@
 //! after it over the statement's rows.
 
 use crate::{
-    plan::{Op, PlanStep},
-    source::SqlTable,
+    plan::{Expr, Op, PathExpr, PlanStep, Root, Seg, SegKind},
+    source::{SqlTable, SqlType},
+    syntax::ast::BinaryOp,
+    temporal::Temporal,
     value::{Record, Value},
 };
-use std::sync::Arc;
+use std::{fmt::Display, sync::Arc};
+
+/// The most digits a DECIMAL column or literal holds for a comparison of it
+/// to keep Kit's meaning.
+///
+/// Kit compares a decimal with a fraction as its `f64`. Two decimals of this
+/// many digits or fewer convert to distinct doubles in their order, so the
+/// doubles compare as the engine compares the decimals.
+const EXACT_DECIMAL_DIGITS: usize = 15;
 
 /// A statement that runs the leading steps of a plan over one table.
 pub struct Compiled {
@@ -41,10 +51,34 @@ pub enum Shape {
 struct Select {
     /// The `FROM` item, the table under the alias `t0`.
     from: String,
-    /// Each field of a result row, with the SQL expression of its value.
-    cells: Vec<(Arc<str>, String)>,
+    /// Each field of a result row, with how the statement computes it.
+    cells: Vec<(Arc<str>, Cell)>,
+    /// The conditions of the `WHERE` clause, one for each filter in step
+    /// order, which a row must meet all of.
+    wheres: Vec<String>,
     /// The skip and the count of the `take` the statement ends with.
     limit: Option<(u64, u64)>,
+}
+
+/// How a statement computes one field of its result rows.
+enum Cell {
+    /// A value the statement reads from its table.
+    Value(Leaf),
+}
+
+/// A value a statement reads from its table, a column or a field of a STRUCT
+/// column.
+#[derive(Clone)]
+struct Leaf {
+    /// The SQL expression that reads the value.
+    sql: String,
+    ty: SqlType,
+    /// The SQL test that every STRUCT above the value is not NULL, for a field
+    /// of a STRUCT.
+    ///
+    /// SQL reads a field of a NULL STRUCT as NULL, while Kit reads the path to
+    /// it as missing, which equals nothing, not even null.
+    present: Option<String>,
 }
 
 impl Shape {
@@ -99,22 +133,37 @@ impl Select {
             .columns
             .iter()
             .map(|column| {
-                let expr = format!("t0.{}", quote_ident(&column.name));
-                (Arc::clone(&column.name), expr)
+                let leaf = Leaf {
+                    sql: format!("t0.{}", quote_ident(&column.name)),
+                    ty: column.ty.clone(),
+                    present: None,
+                };
+                (Arc::clone(&column.name), Cell::Value(leaf))
             })
             .collect();
 
         Select {
             from,
             cells,
+            wheres: Vec::new(),
             limit: None,
         }
     }
 
     /// Take `op` into the statement, or answer `false` when the statement
     /// cannot run it after the steps it holds.
+    ///
+    /// SQL filters a statement's rows before its `LIMIT`, so a filter joins
+    /// the statement only while no `take` has.
     fn push(&mut self, op: &Op) -> bool {
         match op {
+            Op::Filter(expr) if self.limit.is_none() => {
+                let Some(condition) = self.condition(expr) else {
+                    return false;
+                };
+                self.wheres.push(condition);
+                true
+            },
             Op::Take { skip, count } if self.limit.is_none() => {
                 self.limit = Some((*skip, *count));
                 true
@@ -129,12 +178,26 @@ impl Select {
             .cells
             .iter()
             .enumerate()
-            .map(|(column, (_, expr))| format!("{expr} AS c{column}"))
+            .map(|(column, (_, Cell::Value(leaf)))| format!("{} AS c{column}", leaf.sql))
             .collect();
+        let conditions: Vec<String> = self
+            .wheres
+            .iter()
+            .map(|condition| format!("({condition})"))
+            .collect();
+        let filter = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", conditions.join(" AND "))
+        };
         let limit = self.limit.map_or_else(String::new, |(skip, count)| {
             format!(" LIMIT {count} OFFSET {skip}")
         });
-        let sql = format!("SELECT {} FROM {}{limit}", items.join(", "), self.from);
+        let sql = format!(
+            "SELECT {} FROM {}{filter}{limit}",
+            items.join(", "),
+            self.from
+        );
 
         let shape = Shape::Record(
             self.cells
@@ -144,6 +207,226 @@ impl Select {
                 .collect(),
         );
         (sql, shape)
+    }
+
+    /// The SQL condition that holds for exactly the rows a `filter` of `expr`
+    /// keeps, or `None` when no condition is known to.
+    ///
+    /// Every condition is TRUE or FALSE and never NULL. A filter keeps a row
+    /// only for `true` and Kit has no unknown, so `!(qty > 2)` keeps a row
+    /// whose `qty` is null, and a comparison is closed before a `NOT` can see
+    /// a NULL.
+    fn condition(&self, expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Binary {
+                op: BinaryOp::And,
+                left,
+                right,
+            } => Some(format!(
+                "({} AND {})",
+                self.condition(left)?,
+                self.condition(right)?
+            )),
+            Expr::Binary {
+                op: BinaryOp::Or,
+                left,
+                right,
+            } => Some(format!(
+                "({} OR {})",
+                self.condition(left)?,
+                self.condition(right)?
+            )),
+            Expr::Binary {
+                op: BinaryOp::In,
+                left,
+                right,
+            } => self.membership(left, right),
+            Expr::Binary { op, left, right } => self.comparison(*op, left, right),
+            Expr::Not(inner) => Some(format!("(NOT {})", self.condition(inner)?)),
+            Expr::Path(path) => {
+                let leaf = self.resolve(path)?;
+                (leaf.ty == SqlType::Bool).then(|| format!("COALESCE({}, FALSE)", leaf.sql))
+            },
+            _ => None,
+        }
+    }
+
+    /// The condition of `left op right`, a path compared with a literal on
+    /// either side, or two columns compared.
+    fn comparison(&self, op: BinaryOp, left: &Expr, right: &Expr) -> Option<String> {
+        match (left, right) {
+            (Expr::Path(left), Expr::Path(right)) => self.columns_compared(op, left, right),
+            (Expr::Path(path), constant) => {
+                self.resolve(path)?.compared_with(op, &literal(constant)?)
+            },
+            (constant, Expr::Path(path)) => self
+                .resolve(path)?
+                .compared_with(flipped(op), &literal(constant)?),
+            _ => None,
+        }
+    }
+
+    /// The condition of `left in right`, a path in a list of at least one
+    /// literal that the path's type takes.
+    ///
+    /// Kit's `in` is membership by `==`, and a missing or null value is in no
+    /// list of literals.
+    fn membership(&self, left: &Expr, right: &Expr) -> Option<String> {
+        let (Expr::Path(path), Expr::List(elements)) = (left, right) else {
+            return None;
+        };
+        if elements.is_empty() {
+            return None;
+        }
+        let leaf = self.resolve(path)?;
+        let literals = elements
+            .iter()
+            .map(|element| operand(&leaf.ty, &literal(element)?, false))
+            .collect::<Option<Vec<String>>>()?;
+        Some(format!(
+            "COALESCE({} IN ({}), FALSE)",
+            leaf.compared(),
+            literals.join(", ")
+        ))
+    }
+
+    /// The condition of `==` or `!=` between two columns whose values Kit
+    /// and the engine compare alike.
+    ///
+    /// A field of a STRUCT is refused, since two missing fields are unequal
+    /// in Kit while their two NULLs are not distinct in SQL.
+    fn columns_compared(&self, op: BinaryOp, left: &PathExpr, right: &PathExpr) -> Option<String> {
+        let test = match op {
+            BinaryOp::Eq => "IS NOT DISTINCT FROM",
+            BinaryOp::NotEq => "IS DISTINCT FROM",
+            _ => return None,
+        };
+        let (left, right) = (self.resolve(left)?, self.resolve(right)?);
+        let alike = match (&left.ty, &right.ty) {
+            (SqlType::Int { .. }, SqlType::Int { .. })
+            | (SqlType::Text, SqlType::Text)
+            | (SqlType::Bool, SqlType::Bool) => true,
+            (SqlType::Decimal { width: a, .. }, SqlType::Decimal { width: b, .. }) => {
+                exact_width(*a) && exact_width(*b)
+            },
+            _ => false,
+        };
+        (alike && left.present.is_none() && right.present.is_none())
+            .then(|| format!("{} {test} {}", left.compared(), right.compared()))
+    }
+
+    /// The value `path` reads from a row of the statement, or `None` for a
+    /// path that reads anything else.
+    ///
+    /// The path is a column, or fields of a STRUCT column by name. A row's
+    /// last field of a name is the one a path reads.
+    fn resolve(&self, path: &PathExpr) -> Option<Leaf> {
+        if path.root != Root::Row {
+            return None;
+        }
+        let mut names = path.segments.iter().map(|segment| match segment {
+            Seg {
+                kind: SegKind::Field(name),
+                descent: false,
+            } => Some(name),
+            _ => None,
+        });
+        let first = names.next()??;
+        let (_, Cell::Value(column)) = self.cells.iter().rev().find(|(name, _)| name == first)?;
+        names.try_fold(column.clone(), |leaf, name| leaf.field(name?))
+    }
+}
+
+impl Leaf {
+    /// The field `name` of this STRUCT value, or `None` when the value is no
+    /// STRUCT or has no field of the name.
+    fn field(&self, name: &str) -> Option<Leaf> {
+        let SqlType::Struct(fields) = &self.ty else {
+            return None;
+        };
+        let (_, ty) = fields.iter().find(|(field, _)| **field == *name)?;
+        let parent = format!("{} IS NOT NULL", self.sql);
+        let present = match &self.present {
+            Some(above) => format!("{above} AND {parent}"),
+            None => parent,
+        };
+
+        Some(Leaf {
+            sql: format!("struct_extract({}, {})", self.sql, quote_text(name)),
+            ty: ty.clone(),
+            present: Some(present),
+        })
+    }
+
+    /// The SQL of the value as a comparison reads it, which for a text is its
+    /// bytes, in the order Kit compares strings in.
+    fn compared(&self) -> String {
+        match self.ty {
+            SqlType::Text => format!("{} COLLATE \"C\"", self.sql),
+            _ => self.sql.clone(),
+        }
+    }
+
+    /// The condition of this value `op` the literal `value`, or `None` when
+    /// the engine would not compare the two as Kit does.
+    fn compared_with(&self, op: BinaryOp, value: &Value) -> Option<String> {
+        if matches!(value, Value::Null) {
+            return self.null_test(op);
+        }
+        let compared = self.compared();
+        match op {
+            BinaryOp::Eq => Some(format!(
+                "{compared} IS NOT DISTINCT FROM {}",
+                operand(&self.ty, value, false)?
+            )),
+            BinaryOp::NotEq => Some(format!(
+                "{compared} IS DISTINCT FROM {}",
+                operand(&self.ty, value, false)?
+            )),
+            _ => {
+                let symbol = order_symbol(op)?;
+                let literal = operand(&self.ty, value, true)?;
+                // DuckDB orders NaN above every number, while Kit orders it
+                // against none.
+                let not_nan = match self.ty {
+                    SqlType::Float => format!(" AND NOT isnan({})", self.sql),
+                    _ => String::new(),
+                };
+                Some(format!(
+                    "COALESCE({compared} {symbol} {literal}{not_nan}, FALSE)"
+                ))
+            },
+        }
+    }
+
+    /// The condition of this value `==` or `!=` null.
+    ///
+    /// Only a type whose NULL is the one value the host reads as null takes
+    /// one. The host also reads some values of the other types as null, such
+    /// as a date past year 9999 and the time 24:00:00.
+    fn null_test(&self, op: BinaryOp) -> Option<String> {
+        let nullable = matches!(
+            self.ty,
+            SqlType::Bool
+                | SqlType::Int { .. }
+                | SqlType::Float
+                | SqlType::Decimal { .. }
+                | SqlType::Text
+                | SqlType::Struct(_)
+        );
+        if !nullable {
+            return None;
+        }
+        let test = match &self.present {
+            Some(present) => format!("({present} AND {} IS NULL)", self.sql),
+            None => format!("({} IS NULL)", self.sql),
+        };
+
+        match op {
+            BinaryOp::Eq => Some(test),
+            BinaryOp::NotEq => Some(format!("(NOT {test})")),
+            _ => None,
+        }
     }
 }
 
@@ -168,11 +451,258 @@ pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// `text` as a SQL string literal, in single quotes with each `'` doubled.
+fn quote_text(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// The constant `expr` stands for, a literal or a negated number literal.
+///
+/// A `-` before a number literal is part of the literal, which the native
+/// engine negates as written.
+fn literal(expr: &Expr) -> Option<Value> {
+    match expr {
+        Expr::Const(value) => Some(value.clone()),
+        Expr::Neg(inner) => match &**inner {
+            Expr::Const(Value::Int(int)) => int.checked_neg().map(Value::Int),
+            Expr::Const(Value::Float(float)) => Some(Value::Float(-float)),
+            Expr::Const(Value::Decimal(decimal)) => Some(Value::Decimal(-*decimal)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The operator that compares the two sides of `op` the other way round, so
+/// `3 < qty` reads as `qty > 3`.
+fn flipped(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Lt => BinaryOp::Gt,
+        BinaryOp::LtEq => BinaryOp::GtEq,
+        BinaryOp::Gt => BinaryOp::Lt,
+        BinaryOp::GtEq => BinaryOp::LtEq,
+        other => other,
+    }
+}
+
+/// The SQL operator of an order comparison.
+fn order_symbol(op: BinaryOp) -> Option<&'static str> {
+    match op {
+        BinaryOp::Lt => Some("<"),
+        BinaryOp::LtEq => Some("<="),
+        BinaryOp::Gt => Some(">"),
+        BinaryOp::GtEq => Some(">="),
+        _ => None,
+    }
+}
+
+/// The SQL literal that stands for `value` in a comparison with a value of
+/// type `ty`, or `None` when the engine would not compare the two as Kit
+/// does.
+///
+/// `ordered` is true for `<`, `<=`, `>`, and `>=`, which a bool or a temporal
+/// never takes.
+fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
+    match (ty, value) {
+        (SqlType::Bool, Value::Bool(flag)) if !ordered => {
+            Some(if *flag { "TRUE" } else { "FALSE" }.to_string())
+        },
+        (SqlType::Int { .. }, _) => int_operand(value),
+        (SqlType::Float, _) => float_operand(value),
+        (SqlType::Decimal { width, .. }, _) if exact_width(*width) => decimal_operand(value),
+        // DuckDB takes a statement as C text, which holds no NUL byte.
+        (SqlType::Text, Value::Str(text)) if !text.contains('\0') => Some(quote_text(text)),
+        (_, Value::Temporal(temporal)) if !ordered => temporal_operand(ty, temporal),
+        _ => None,
+    }
+}
+
+/// A number as an integer column compares with it.
+///
+/// An integral number is its integer digits, since Kit compares it as an
+/// integer. A float with a fraction is that double, and both engines compare
+/// it with each integer's nearest double. A decimal with a fraction is
+/// refused, since its conversion to a double is not the engine's.
+fn int_operand(value: &Value) -> Option<String> {
+    match value {
+        Value::Int(int) => Some(int.to_string()),
+        Value::Decimal(decimal) if decimal.is_integer() => {
+            let int = i64::try_from(decimal.mantissa() / 10i128.pow(decimal.scale())).ok()?;
+            Some(int.to_string())
+        },
+        Value::Float(float) if float.is_finite() && float.fract() == 0.0 => {
+            (float.abs() < 2f64.powi(63)).then(|| (*float as i64).to_string())
+        },
+        Value::Float(float) if float.is_finite() => Some(double(float)),
+        _ => None,
+    }
+}
+
+/// A number as a DOUBLE column compares with it, a finite float or an
+/// integer that a double holds exactly.
+fn float_operand(value: &Value) -> Option<String> {
+    match value {
+        Value::Float(float) if float.is_finite() => Some(double(float)),
+        Value::Int(int) if int.unsigned_abs() <= 1 << 53 => Some(double(int)),
+        _ => None,
+    }
+}
+
+/// A number as a DECIMAL column of [`EXACT_DECIMAL_DIGITS`] digits or fewer
+/// compares with it, as the decimal its text reads as.
+///
+/// Kit compares the column's values and such a literal by their nearest
+/// doubles, which order as the decimals do. A float's shortest text is the
+/// one short decimal nearest it whenever one is, so the engine's exact
+/// decimal comparison gives the same answer.
+fn decimal_operand(value: &Value) -> Option<String> {
+    match value {
+        Value::Int(_) | Value::Decimal(_) => {
+            let text = value.to_string();
+            (digits(&text) <= EXACT_DECIMAL_DIGITS).then_some(text)
+        },
+        Value::Float(float) if *float == 0.0 || (1e-9..=1e15).contains(&float.abs()) => {
+            Some(float.to_string())
+        },
+        _ => None,
+    }
+}
+
+/// A temporal of the variant a column of `ty` holds, as the typed literal
+/// DuckDB reads as the same value.
+///
+/// The temporal must lie in a year from 1 to 9999 and on a whole
+/// microsecond, the finest DuckDB holds. A zoned one must also lie at an
+/// offset of whole minutes, since its text writes the offset to the minute.
+fn temporal_operand(ty: &SqlType, temporal: &Temporal) -> Option<String> {
+    let keyword = match (ty, temporal) {
+        (SqlType::Date, Temporal::Date(date)) if plain_year(date.year()) => "DATE",
+        (SqlType::Time, Temporal::Time(time)) if whole_micros(time.nanosecond()) => "TIME",
+        (SqlType::Timestamp, Temporal::Timestamp(stamp))
+            if plain_year(stamp.year()) && whole_micros(stamp.nanosecond()) =>
+        {
+            "TIMESTAMP"
+        },
+        (SqlType::TimestampTz, Temporal::Zoned(zoned))
+            if plain_year(zoned.year())
+                && whole_micros(zoned.nanosecond())
+                && zoned.offset().seconds_past_minute() == 0 =>
+        {
+            "TIMESTAMPTZ"
+        },
+        _ => return None,
+    };
+    Some(format!("{keyword} '{temporal}'"))
+}
+
+/// `number` as a DOUBLE read from its text, which for a float is the
+/// shortest text that reads back as it.
+fn double(number: impl Display) -> String {
+    format!("CAST('{number}' AS DOUBLE)")
+}
+
+/// Whether a DECIMAL of `width` digits compares as Kit compares decimals.
+fn exact_width(width: u8) -> bool {
+    usize::from(width) <= EXACT_DECIMAL_DIGITS
+}
+
+/// The count of digits in a number's text.
+fn digits(text: &str) -> usize {
+    text.bytes().filter(u8::is_ascii_digit).count()
+}
+
+/// Whether a year lies from 1 to 9999, the years Kit and DuckDB write alike.
+///
+/// Kit holds no year past 9999, and it writes a year before 1 as 0 or below,
+/// where DuckDB writes the year with a `(BC)` era.
+fn plain_year(year: i32) -> bool {
+    (1..=9999).contains(&year)
+}
+
+/// Whether a time's fraction of a second is whole microseconds, the finest
+/// DuckDB holds.
+fn whole_micros(nanosecond: u32) -> bool {
+    nanosecond.is_multiple_of(1000)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{quote_ident, Shape};
-    use crate::value::Value;
+    use super::{compile, operand, quote_ident, Shape};
+    use crate::{
+        plan,
+        source::{EmptyCatalog, SqlColumn, SqlTable, SqlType},
+        syntax::parser,
+        temporal::Temporal,
+        value::Value,
+    };
     use std::sync::Arc;
+    use time::UtcOffset;
+
+    /// The count of steps and the statement that compile from `query` over
+    /// [`table`].
+    fn compiled(query: &str) -> (usize, String) {
+        let plan = plan::plan(&parser::parse(query).node, &EmptyCatalog).expect("the query plans");
+        let compiled = compile(&table(), &plan.steps);
+        (compiled.steps, compiled.sql)
+    }
+
+    /// A table with a column of each [`SqlType`], two texts, two integers, and
+    /// a STRUCT that nests another.
+    fn table() -> SqlTable {
+        let name = |text: &str| Arc::<str>::from(text);
+        let int = SqlType::Int { wide: false };
+        let tiers = SqlType::Struct(vec![
+            (name("tier"), SqlType::Text),
+            (name("pts"), int.clone()),
+            (
+                name("inner"),
+                SqlType::Struct(vec![(name("x"), int.clone())]),
+            ),
+        ]);
+        let columns = [
+            ("flag", SqlType::Bool),
+            ("qty", SqlType::Int { wide: true }),
+            ("units", int),
+            ("d", SqlType::Float),
+            ("price", SqlType::Decimal { width: 9, scale: 2 }),
+            (
+                "cents",
+                SqlType::Decimal {
+                    width: 15,
+                    scale: 2,
+                },
+            ),
+            (
+                "big",
+                SqlType::Decimal {
+                    width: 16,
+                    scale: 2,
+                },
+            ),
+            ("name", SqlType::Text),
+            ("label", SqlType::Text),
+            ("day", SqlType::Date),
+            ("at", SqlType::Time),
+            ("ts", SqlType::Timestamp),
+            ("tz", SqlType::TimestampTz),
+            ("s", tiers),
+            ("blob", SqlType::Other),
+        ];
+
+        SqlTable {
+            database: name("/w/t.duckdb"),
+            schema: name("main"),
+            name: name("t"),
+            columns: columns
+                .into_iter()
+                .map(|(column, ty)| SqlColumn {
+                    name: name(column),
+                    ty,
+                })
+                .collect(),
+            row_ids: true,
+        }
+    }
 
     #[test]
     fn identifiers_double_their_quotes() {
@@ -214,6 +744,220 @@ mod tests {
                     (vec![name("note")], 1),
                 ],
             ),
+        );
+    }
+
+    #[test]
+    fn each_literal_kind_compiles_against_its_column_type() {
+        let read = compiled("").1;
+        for (condition, sql) in [
+            ("flag", "COALESCE(t0.\"flag\", FALSE)"),
+            ("flag != true", "t0.\"flag\" IS DISTINCT FROM TRUE"),
+            ("qty > 2", "COALESCE(t0.\"qty\" > 2, FALSE)"),
+            ("2 >= qty", "COALESCE(t0.\"qty\" <= 2, FALSE)"),
+            ("qty == -7", "t0.\"qty\" IS NOT DISTINCT FROM -7"),
+            ("qty == 3.00d", "t0.\"qty\" IS NOT DISTINCT FROM 3"),
+            ("qty != 3.0", "t0.\"qty\" IS DISTINCT FROM 3"),
+            (
+                "qty < 2.5",
+                "COALESCE(t0.\"qty\" < CAST('2.5' AS DOUBLE), FALSE)",
+            ),
+            ("qty in [3, -9]", "COALESCE(t0.\"qty\" IN (3, -9), FALSE)"),
+            (
+                "name in [\"a\", \"b\"]",
+                "COALESCE(t0.\"name\" COLLATE \"C\" IN ('a', 'b'), FALSE)",
+            ),
+            ("qty == null", "(t0.\"qty\" IS NULL)"),
+            ("null != qty", "(NOT (t0.\"qty\" IS NULL))"),
+            (
+                "qty == units",
+                "t0.\"qty\" IS NOT DISTINCT FROM t0.\"units\"",
+            ),
+            (
+                "d > 1.5",
+                "COALESCE(t0.\"d\" > CAST('1.5' AS DOUBLE) AND NOT isnan(t0.\"d\"), FALSE)",
+            ),
+            (
+                "d == 2",
+                "t0.\"d\" IS NOT DISTINCT FROM CAST('2' AS DOUBLE)",
+            ),
+            ("price == 100.5", "t0.\"price\" IS NOT DISTINCT FROM 100.5"),
+            ("price >= 1.50d", "COALESCE(t0.\"price\" >= 1.50, FALSE)"),
+            ("price < -3", "COALESCE(t0.\"price\" < -3, FALSE)"),
+            (
+                "price == 999999999999999",
+                "t0.\"price\" IS NOT DISTINCT FROM 999999999999999",
+            ),
+            (
+                "price == 1234567890.12345d",
+                "t0.\"price\" IS NOT DISTINCT FROM 1234567890.12345",
+            ),
+            (
+                "price > 0.000000001",
+                "COALESCE(t0.\"price\" > 0.000000001, FALSE)",
+            ),
+            (
+                "price < 1000000000000000.0",
+                "COALESCE(t0.\"price\" < 1000000000000000, FALSE)",
+            ),
+            ("cents == 1", "t0.\"cents\" IS NOT DISTINCT FROM 1"),
+            ("price == 0.0", "t0.\"price\" IS NOT DISTINCT FROM 0"),
+            ("price > -1.25d", "COALESCE(t0.\"price\" > -1.25, FALSE)"),
+            (
+                "price != cents",
+                "t0.\"price\" IS DISTINCT FROM t0.\"cents\"",
+            ),
+            (
+                "flag == flag",
+                "t0.\"flag\" IS NOT DISTINCT FROM t0.\"flag\"",
+            ),
+            ("big != null", "(NOT (t0.\"big\" IS NULL))"),
+            (
+                "d <= -0.5",
+                "COALESCE(t0.\"d\" <= CAST('-0.5' AS DOUBLE) AND NOT isnan(t0.\"d\"), FALSE)",
+            ),
+            (
+                "d == 9007199254740992",
+                "t0.\"d\" IS NOT DISTINCT FROM CAST('9007199254740992' AS DOUBLE)",
+            ),
+            (
+                "name == \"it's\"",
+                "t0.\"name\" COLLATE \"C\" IS NOT DISTINCT FROM 'it''s'",
+            ),
+            (
+                "name < \"b\"",
+                "COALESCE(t0.\"name\" COLLATE \"C\" < 'b', FALSE)",
+            ),
+            (
+                "name != label",
+                "t0.\"name\" COLLATE \"C\" IS DISTINCT FROM t0.\"label\" COLLATE \"C\"",
+            ),
+            (
+                "day != @2026-01-02",
+                "t0.\"day\" IS DISTINCT FROM DATE '2026-01-02'",
+            ),
+            (
+                "at == @10:30:15.5",
+                "t0.\"at\" IS NOT DISTINCT FROM TIME '10:30:15.5'",
+            ),
+            (
+                "ts == @2026-10-31T10:30",
+                "t0.\"ts\" IS NOT DISTINCT FROM TIMESTAMP '2026-10-31T10:30:00'",
+            ),
+            (
+                "tz == @2026-10-31T10:30+02:00",
+                "t0.\"tz\" IS NOT DISTINCT FROM TIMESTAMPTZ '2026-10-31T10:30:00+02:00'",
+            ),
+            ("s == null", "(t0.\"s\" IS NULL)"),
+            (
+                "s.tier == null",
+                "(t0.\"s\" IS NOT NULL AND struct_extract(t0.\"s\", 'tier') IS NULL)",
+            ),
+            (
+                "s.tier == \"gold\"",
+                "struct_extract(t0.\"s\", 'tier') COLLATE \"C\" IS NOT DISTINCT FROM 'gold'",
+            ),
+            (
+                "s.pts > 3",
+                "COALESCE(struct_extract(t0.\"s\", 'pts') > 3, FALSE)",
+            ),
+            (
+                "s.inner.x != null",
+                "(NOT (t0.\"s\" IS NOT NULL AND struct_extract(t0.\"s\", 'inner') IS NOT NULL \
+                 AND struct_extract(struct_extract(t0.\"s\", 'inner'), 'x') IS NULL))",
+            ),
+            (
+                "!(qty > 2) || flag && name == \"a\"",
+                "((NOT COALESCE(t0.\"qty\" > 2, FALSE)) OR (COALESCE(t0.\"flag\", FALSE) AND \
+                 t0.\"name\" COLLATE \"C\" IS NOT DISTINCT FROM 'a'))",
+            ),
+        ] {
+            assert_eq!(
+                compiled(&format!("filter {condition}")),
+                (1, format!("{read} WHERE ({sql})")),
+                "{condition}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_condition_outside_the_set_compiles_no_step() {
+        let read = compiled("").1;
+        for condition in [
+            "qty",
+            "nope == 1",
+            "qty > \"a\"",
+            "name == 3",
+            "flag > false",
+            "flag == 1",
+            "qty + 1 > 3",
+            "exists qty",
+            "name ~= \"^w\"",
+            "qty < null",
+            "qty in [3, null]",
+            "qty in []",
+            "qty in 1..3",
+            "qty > 2.5d",
+            "qty == 9223372036854775808.0",
+            "d > 1.5d",
+            "d == 9007199254740993",
+            "d == d",
+            "qty == price",
+            "price == 1000000000000000",
+            "price == 0.0000000001",
+            "price < 10000000000000000.0",
+            "price == 1.000000000000001d",
+            "big > 1",
+            "at == @10:30:15.0000005",
+            "day == @0000-01-01",
+            "day > @2026-01-01",
+            "day == null",
+            "day == @2026-01-02T00:00",
+            "ts == @0000-06-01T10:00",
+            "ts == @2026-10-31T10:30:00.0000005",
+            "ts == @2026-10-31T10:30Z",
+            "tz == @0000-06-01T10:00Z",
+            "tz == @2026-10-31T10:30:00.0000005Z",
+            "tz == @2026-10-31T10:30",
+            "price == big",
+            "qty == 9223372036854775808d",
+            "d > 1e400",
+            "qty < 1e400",
+            "s..tier == \"gold\"",
+            "blob == 1",
+            "blob == null",
+            "s.nope == 1",
+            "s.tier.x == 1",
+            "s.pts == qty",
+            "qty[0] == 1",
+            "name == \"a\\0b\"",
+        ] {
+            assert_eq!(
+                compiled(&format!("filter {condition}")),
+                (0, read.clone()),
+                "{condition}"
+            );
+        }
+    }
+
+    /// Kit text spells an offset to the minute, so only a zoned value made
+    /// some other way can hold offset seconds, which its text would drop.
+    #[test]
+    fn a_zoned_literal_needs_an_offset_of_whole_minutes() {
+        let Some(Temporal::Zoned(moment)) = Temporal::parse("2026-10-31T10:30+02:00") else {
+            panic!("a zoned timestamp parses");
+        };
+        let at_offset = |seconds: i8| {
+            let offset = UtcOffset::from_hms(2, 0, seconds).expect("an offset");
+            Value::Temporal(Temporal::Zoned(moment.to_offset(offset)))
+        };
+
+        assert_eq!(
+            [0, 30].map(|seconds| operand(&SqlType::TimestampTz, &at_offset(seconds), false)),
+            [
+                Some("TIMESTAMPTZ '2026-10-31T10:30:00+02:00'".to_string()),
+                None
+            ],
         );
     }
 }
