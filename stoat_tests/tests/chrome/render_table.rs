@@ -113,6 +113,13 @@ const CELL_KEY: [u8; 3] = [0x83, 0x8a, 0x98];
 /// `ui.table.row.number` under ermine_night, the disabled gray.
 const ROW_NUMBER: [u8; 3] = [0x5b, 0x61, 0x6d];
 
+/// ermine_night's colors of a tree row's key, of its type, the disabled gray,
+/// of a string value, and of its schema note.
+const TREE_KEY: [u8; 3] = [0x7f, 0xb0, 0xff];
+const TREE_TYPE: [u8; 3] = [0x5b, 0x61, 0x6d];
+const TREE_STRING: [u8; 3] = [0x8f, 0xd1, 0x8a];
+const TREE_NOTE: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
 /// ermine_night's raised surface, which a Column Menu's box takes, and its
 /// list selection's fill, which marks the menu's selected entry.
 const RAISED: [u8; 3] = [0x1e, 0x21, 0x27];
@@ -178,6 +185,10 @@ type GridRun = (i16, [u8; 3], bool, String);
 /// A run in the lead of a pixel grid's row in a scene, as its left, color,
 /// scale, whether it is bold, and its text.
 type LeadRun = (i16, [u8; 3], u16, bool, String);
+
+/// A run on a pixel tree's row in a scene, as its left, color, scale, whether
+/// it is bold, and its text.
+type TreeRun = (i16, [u8; 3], u16, bool, String);
 
 /// A bar a pixel grid fills its cursor with in a scene, as its color, left, px
 /// top, width, and height.
@@ -3798,34 +3809,37 @@ fn a_long_cell_ends_in_an_ellipsis_inside_its_padding() {
     );
 }
 
-/// A pixel grid's header is a band 20 px tall across the frame in the header's
-/// background, with the hairline under it.
+/// A pixel grid's header, and a pixel tree's, is a band 20 px tall across the
+/// frame in the header's background, with the hairline under it.
 #[test]
 fn the_header_band_is_twenty_px_over_a_hairline() {
-    let h = shown_in_pixels("sales.csv", SALES_CSV);
-    let area = focused_area(&h);
-    let look = TableBox::of(M1, area, [0; 4], 1);
-    let [_, right, _, left] = frame_inner(&h);
-    let width = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
-    let top =
-        i32::from(area.y) * 18 + i32::try_from(look.header_top()).expect("a header on screen");
-    let bands: Vec<_> = placed(&h)
-        .into_iter()
-        .filter_map(|(nudge, command)| match command {
-            Command::Bar(bar) if bar.color == HEADER_BAND => {
-                Some((bar.x, px_top(bar.y, nudge), bar.width, bar.height))
-            },
-            _ => None,
-        })
-        .collect();
+    for (name, text) in [("sales.csv", SALES_CSV), ("orders.json", ORDERS_JSON)] {
+        let h = shown_in_pixels(name, text);
+        let area = focused_area(&h);
+        let look = TableBox::of(M1, area, [0; 4], 1);
+        let [_, right, _, left] = frame_inner(&h);
+        let width = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
+        let top =
+            i32::from(area.y) * 18 + i32::try_from(look.header_top()).expect("a header on screen");
+        let bands: Vec<_> = placed(&h)
+            .into_iter()
+            .filter_map(|(nudge, command)| match command {
+                Command::Bar(bar) if bar.color == HEADER_BAND => {
+                    Some((bar.x, px_top(bar.y, nudge), bar.width, bar.height))
+                },
+                _ => None,
+            })
+            .collect();
 
-    assert_eq!(
-        (bands, rules(&h).pop()),
-        (
-            vec![(px_col(left), top, width, M1.rows16(20))],
-            Some((u32::try_from(top + 20).expect("a rule on screen"), HAIRLINE)),
-        ),
-    );
+        assert_eq!(
+            (bands, rules(&h).pop()),
+            (
+                vec![(px_col(left), top, width, M1.rows16(20))],
+                Some((u32::try_from(top + 20).expect("a rule on screen"), HAIRLINE)),
+            ),
+            "{name}",
+        );
+    }
 }
 
 /// A pixel grid's column that the query filters and sorts by draws the filter
@@ -4191,6 +4205,137 @@ fn a_cell_grid_rules_its_header_off_in_the_strip_rules_color() {
     assert_eq!(hairlines, [HAIRLINE]);
 }
 
+/// A pixel tree's columns stand 8 px past the 34 px lead and then 8 px past
+/// each of its 260, 160, and 200 px columns, as the StructRaw board sets them.
+///
+/// The header names the columns bold. A record's row leads with the record's
+/// number and reads its label in the text color and no run for its open value.
+/// A key's row steps its label 16 px in, in `ui.table.tree.key`, and reads its
+/// type at the Small size in `ui.table.header.type` and its value in the number
+/// color. Row 7 holds the second record.
+#[test]
+fn tree_columns_stand_at_the_board_offsets() {
+    let h = shown_in_pixels("orders.json", ORDERS_JSON);
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+    let header = [(42, "path"), (310, "type"), (478, "value"), (686, "schema")]
+        .map(|(x, name)| tree_run(&h, x, ui, true, CARET, name));
+
+    assert_eq!(
+        (
+            tree_runs(&h, None),
+            [0, 1, 7].map(|row| lead_runs(&h, row)),
+            tree_runs(&h, Some(0)),
+            tree_runs(&h, Some(1)),
+        ),
+        (
+            header.to_vec(),
+            [row_number(&h, "1"), Vec::new(), row_number(&h, "2")],
+            vec![
+                tree_run(&h, 42, ui, false, CARET, "\u{25be} [0]"),
+                tree_run(&h, 310, small, false, TREE_TYPE, "object \u{b7} 6 keys"),
+            ],
+            vec![
+                tree_run(&h, 58, ui, false, TREE_KEY, "  order_id"),
+                tree_run(&h, 310, small, false, TREE_TYPE, "number"),
+                tree_run(&h, 478, ui, false, CELL_INT, "10241"),
+            ],
+        ),
+    );
+}
+
+/// A pixel tree row whose key some records lack ends in its schema note at the
+/// Small size in `ui.table.tree.note`, 8 px past the 200 px value column.
+#[test]
+fn a_tree_schema_note_reads_small_in_yellow() {
+    let h = shown_in_pixels("orders.json", ORDERS_JSON);
+    let note = "\u{25b2} only in 2 of 3";
+
+    assert_eq!(
+        tree_runs(&h, Some(5)).pop(),
+        Some(tree_run(&h, 686, TypeRole::Small, false, TREE_NOTE, note)),
+    );
+}
+
+/// A focused pixel tree fills its cursor's 18 px row across the frame in
+/// `ui.table.row.cursor`, and `j` moves the fill a row down. The tree fills no
+/// row while its Query Editor holds the keys.
+#[test]
+fn a_focused_pixel_tree_fills_its_cursor_row() {
+    let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
+    let mut fills = vec![cursor_bars(&h)];
+    for keys in ["j", "Tab"] {
+        h.type_keys(keys);
+        h.snapshot();
+        fills.push(cursor_bars(&h));
+    }
+
+    assert_eq!(
+        fills,
+        [vec![cursor_row(&h, 0)], vec![cursor_row(&h, 1)], vec![]]
+    );
+}
+
+/// A pixel tree whose query keeps no rows says so on its first body row, muted,
+/// from 34 px into the frame.
+#[test]
+fn a_pixel_tree_with_no_rows_says_so() {
+    let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
+    ran_query(&mut h, "filter order_id > 99999");
+
+    assert_eq!(
+        tree_runs(&h, Some(0)),
+        [tree_run(&h, 34, TypeRole::Ui, false, MUTED, "no rows")],
+    );
+}
+
+/// A pixel tree in a frame too narrow for its columns cuts the column that
+/// reaches the frame's inner right and draws none after it.
+///
+/// A 60 cell terminal's frame ends 32 px into the 200 px value column, so the
+/// column's name and the coupon's value keep two chars and U+2026, and the
+/// schema column draws neither its name nor the coupon's note.
+#[test]
+fn a_narrow_pixel_tree_cuts_its_columns_at_the_frame() {
+    let h = shown_in_pixels_at(60, "orders.json", ORDERS_JSON);
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+    let header = [(42, "path"), (310, "type"), (478, "va\u{2026}")]
+        .map(|(x, name)| tree_run(&h, x, ui, true, CARET, name));
+
+    assert_eq!(
+        (tree_runs(&h, None), tree_runs(&h, Some(5))),
+        (
+            header.to_vec(),
+            vec![
+                tree_run(&h, 58, ui, false, TREE_KEY, "  coupon"),
+                tree_run(&h, 310, small, false, TREE_TYPE, "string"),
+                tree_run(&h, 478, ui, false, TREE_STRING, "\"E\u{2026}"),
+            ],
+        ),
+    );
+}
+
+/// A scrolled pixel tree draws its rows from its scroll, so with the cursor on
+/// the tree's last row the last body row reads the last record's last key.
+#[test]
+fn a_scrolled_pixel_tree_draws_from_its_scroll() {
+    let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
+    let ws = h.stoat.active_workspace_mut();
+    ws.focused_table_mut().expect("a table").tree_cursor = 19;
+    h.snapshot();
+    let ws = h.stoat.active_workspace();
+    let last = ws.focused_table().expect("a table").viewport.0 - 1;
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+
+    assert_eq!(
+        tree_runs(&h, Some(last)),
+        [
+            tree_run(&h, 58, ui, false, TREE_KEY, "  total"),
+            tree_run(&h, 310, small, false, TREE_TYPE, "number"),
+            tree_run(&h, 478, ui, false, CELL_INT, "77.50"),
+        ],
+    );
+}
+
 /// The [`strip_parts`] that start left of the strip's hint, the pieces of its
 /// chips.
 fn strip_chips(h: &TestHarness, strip: i32) -> (Vec<StripRun>, Vec<StripBar>) {
@@ -4513,7 +4658,7 @@ fn cursor_at(h: &TestHarness, row: u16, column: usize) -> Vec<CursorBar> {
     let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
-    let [_, right, _, left] = frame_inner(h);
+    let [.., left] = frame_inner(h);
     let x = left
         + 34
         + SALES_COLUMNS[..column]
@@ -4523,12 +4668,20 @@ fn cursor_at(h: &TestHarness, row: u16, column: usize) -> Vec<CursorBar> {
     let end = x + px(SALES_COLUMNS[column].1);
 
     let (top, height) = (grid_line(h, 1, Some(row)), M1.rows16(18));
-    let inner = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
     let cell = u16::try_from(px_col(end) - px_col(x)).expect("a column on screen");
     vec![
-        (ROW_CURSOR_RGB, px_col(left), top, inner, height),
+        cursor_row(h, row),
         (COLUMN_CURSOR_RGB, px_col(x), top, cell, height),
     ]
+}
+
+/// The bar a focused pixel table in `h` fills its cursor's body row `row` with
+/// across the frame's inner width, 18 px tall, under a one-line query.
+fn cursor_row(h: &TestHarness, row: u16) -> CursorBar {
+    let [_, right, _, left] = frame_inner(h);
+    let inner = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
+    let top = grid_line(h, 1, Some(row));
+    (ROW_CURSOR_RGB, px_col(left), top, inner, M1.rows16(18))
 }
 
 /// The left edge of the date column of `h`'s pixel grid, in sixteenths from
@@ -4624,4 +4777,36 @@ fn date_menu(
         (LIST_SELECTED, false, x + 16, top + 36, 52 * 16, 16),
     ];
     (bars, runs.collect())
+}
+
+/// The runs from 34 px into `h`'s pixel tree on the line of its header, or of
+/// its body row `row`, under a one-line query, in the order the scene draws
+/// them.
+fn tree_runs(h: &TestHarness, row: Option<u16>) -> Vec<TreeRun> {
+    let [.., left] = frame_inner(h);
+    let (lead, line) = (px_col(left + 34), grid_line(h, 1, row));
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if px_top(run.row, nudge) == line && run.col >= lead => {
+                Some((run.col, run.color, run.scale, run.bold, run.text))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A run of `text` that `h`'s pixel tree draws `x` px into its frame, at the
+/// size `h`'s theme gives `role`, bold where `bold`, in `color`.
+fn tree_run(
+    h: &TestHarness,
+    x: i32,
+    role: TypeRole,
+    bold: bool,
+    color: [u8; 3],
+    text: &str,
+) -> TreeRun {
+    let [.., left] = frame_inner(h);
+    let scale = h.stoat.theme.type_scale(role);
+    (px_col(left + x), color, scale, bold, text.to_string())
 }

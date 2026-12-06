@@ -25,7 +25,7 @@ use stoat_state::{
     editor_view,
     kit::{
         chip::{Chip, ChipKind},
-        shape::{self, Column},
+        shape::{self, Column, TreeRow},
         value::{Kind, Value},
     },
     pane::Pane,
@@ -91,6 +91,17 @@ const TREE_CLOSED: &str = "\u{25b8} ";
 
 /// The mark before a tree row's schema note, an up triangle.
 const TREE_NOTE_MARK: char = '\u{25b2}';
+
+/// The px of a pixel tree's `path`, `type`, and `value` columns, as the
+/// StructRaw board sets them. The `schema` column takes the rest of the frame.
+const TREE_PX: [u16; 3] = [260, 160, 200];
+
+/// The px between a pixel tree's lead and its first column, and between each
+/// column and the next, the board's flex gap.
+const TREE_GAP_PX: u16 = 8;
+
+/// The px a pixel tree row's path steps in per level of depth.
+const TREE_INDENT_PX: u16 = 16;
 
 /// The narrowest the Column Menu's rows run, in cells, the width of the
 /// TableDuck board's 230 px popout.
@@ -395,37 +406,6 @@ struct Scratch<'a> {
 }
 
 impl Scratch<'_> {
-    /// Draw the grid's cells `cells` of row `placed.row` where they stand
-    /// across the frame, cell for cell, by [`Self::emit_span`].
-    ///
-    /// The grid's first and last columns hold the frame [`table::regions`]
-    /// leaves, so column 1 draws at the frame's inner left and each column
-    /// after it a cell further right, whichever column the cells start from.
-    /// Cells in the frame's columns draw nowhere.
-    fn emit(
-        &self,
-        placed: PlacedRow,
-        cells: Range<u16>,
-        placer: &mut Placer,
-        buf: &mut Buffer,
-        scene: &mut ApcScene,
-    ) {
-        let end = self.look.columns().saturating_add(1);
-        let first = cells.start.clamp(1, end);
-        let skipped = text_run::advance_sixteenths(usize::from(first - 1), FULL_CELL_SCALE);
-        let span = Span {
-            cells: first..cells.end.clamp(first, end),
-            col: self
-                .look
-                .metrics
-                .px_cols(self.look.inner()[0])
-                .saturating_add(skipped),
-            scale: FULL_CELL_SCALE,
-            bare: self.surface,
-        };
-        self.emit_span(placed, span, placer, buf, scene);
-    }
-
     /// Draw the cells `span.cells` of the grid's row `placed.row` in their
     /// place, as a bar under each stretch of cells off `span.bare`, a 1 px bar
     /// under each underlined stretch, and their text as runs on the row's line.
@@ -892,10 +872,10 @@ fn paint_regions(
 /// [`paint_query_px`], the chip strip's words, chips, and view switch by
 /// [`paint_strip_px`], and its hint, count, and Capability Strip against the
 /// frame's right by [`paint_strip_end_px`]. The Grid layout's header and body
-/// rows draw by [`paint_grid_px`] in the columns of [`fit_columns_px`], and
-/// none of their cells from the grid. A rule in `ui.divider` closes off the
-/// Query Editor and the chip strip, and one in `ui.table.strip.rule` the
-/// header.
+/// rows draw by [`paint_grid_px`] in the columns of [`fit_columns_px`], and the
+/// Tree layout's by [`paint_tree_px`], none of their cells from the grid. A
+/// rule in `ui.divider` closes off the Query Editor and the chip strip, and one
+/// in `ui.table.strip.rule` the header.
 ///
 /// The frame goes out after the regions, its ring at the board's margins
 /// inside the Island, whose sides reach `reach` px past the pane. Its label
@@ -983,56 +963,57 @@ fn paint_surface(
         buf,
         scene,
     );
-    let layout = state.layout;
-    let cells = 1..look.columns().saturating_add(1);
-    let mut rings = Vec::new();
-    for placed in rows {
-        match strip {
-            Some(strip) if placed.row == regions.chips.y => {
-                let left_end = paint_strip_px(
-                    &scratch,
-                    state,
-                    strip,
-                    placed,
-                    theme,
-                    &mut placer,
-                    buf,
-                    scene,
-                );
-                rings = paint_strip_end_px(
-                    &scratch,
-                    state,
-                    strip,
-                    placed,
-                    left_end,
-                    theme,
-                    &mut placer,
-                    buf,
-                    scene,
-                );
-            },
-            _ => {
-                // The Grid layout's header and body rows draw by
-                // `paint_grid_px`, after the loop.
-                if layout == TableLayout::Tree {
-                    scratch.emit(placed, cells.clone(), &mut placer, buf, scene);
-                }
-            },
-        }
-    }
+    let chips = rows.find(|placed| placed.row == regions.chips.y);
+    let rings = match (strip, chips) {
+        (Some(strip), Some(placed)) => {
+            let left_end = paint_strip_px(
+                &scratch,
+                state,
+                strip,
+                placed,
+                theme,
+                &mut placer,
+                buf,
+                scene,
+            );
+            paint_strip_end_px(
+                &scratch,
+                state,
+                strip,
+                placed,
+                left_end,
+                theme,
+                &mut placer,
+                buf,
+                scene,
+            )
+        },
+        _ => Vec::new(),
+    };
 
-    if layout == TableLayout::Grid {
-        paint_grid_px(
+    let grid_focused = grid_has_focus(state, focused);
+    match state.layout {
+        TableLayout::Grid => paint_grid_px(
             &scratch,
             state,
             regions,
             &columns,
-            grid_has_focus(state, focused),
+            grid_focused,
             theme,
             &mut placer,
             buf,
             scene,
-        );
+        ),
+        TableLayout::Tree => paint_tree_px(
+            &scratch,
+            state,
+            regions,
+            grid_focused,
+            theme,
+            &mut placer,
+            buf,
+            scene,
+        ),
     }
 
     let m = &look.metrics;
@@ -1875,7 +1856,7 @@ fn paint_no_rows_px(
 /// Draw the header row `header` of `state`'s grid over `columns`, as the
 /// TableRaw board sets it.
 ///
-/// A band in the [`header_style`]'s background fills the row across the frame.
+/// A band fills the row across the frame by [`paint_header_band_px`].
 /// Each column's name draws on it at the Ui size, bold in the header's
 /// foreground, 6 px inside the column and flush right in a column of numbers,
 /// and ends in U+2026 past the column's chars by [`PxColumn::fit`], as a cell
@@ -1898,21 +1879,7 @@ fn paint_header_px(
     let (m, area) = (&look.metrics, look.area);
     let scale = theme.type_scale(TypeRole::Ui);
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
-
-    let style = header_style(theme);
-    if let Some(rgb) = paint::style_rgb(style.bg) {
-        let [left, _, width, _] = look.inner();
-        let band = PixelBar {
-            x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
-            y: header.top,
-            width: m.px_cols(width),
-            height: m.px_rows16(header.height),
-            color: scratch.faded(rgb),
-            radius: 0,
-            corners: 0,
-        };
-        pixel_rows::bar(placer, m, area, &band, buf, scene);
-    }
+    let style = paint_header_band_px(scratch, header, theme, placer, buf, scene);
 
     let mark_style = |scope| Style {
         fg: theme.get(scope).fg.or(style.fg),
@@ -1955,6 +1922,41 @@ fn paint_header_px(
             pen += gap + mark;
         }
     }
+}
+
+/// Fill a pixel table's header row `header` across `scratch`'s frame in the
+/// [`header_style`]'s background, and answer the style the header's names
+/// take.
+///
+/// The band fades as the pane's colors do, and a background with no RGB value
+/// draws no band.
+fn paint_header_band_px(
+    scratch: &Scratch<'_>,
+    header: PlacedRow,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> Style {
+    let look = scratch.look;
+    let m = &look.metrics;
+    let style = header_style(theme);
+    let Some(rgb) = paint::style_rgb(style.bg) else {
+        return style;
+    };
+
+    let [left, _, width, _] = look.inner();
+    let band = PixelBar {
+        x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
+        y: header.top,
+        width: m.px_cols(width),
+        height: m.px_rows16(header.height),
+        color: scratch.faded(rgb),
+        radius: 0,
+        corners: 0,
+    };
+    pixel_rows::bar(placer, m, look.area, &band, buf, scene);
+    style
 }
 
 /// Where text `advance` sixteenths wide starts in a pixel grid column's text
@@ -2084,6 +2086,155 @@ fn paint_menu_px(
         };
         menu_rows.emit_span(placed, span, placer, buf, scene);
     }
+}
+
+/// Draw the header and body rows of `state`'s tree in the StructRaw board's px
+/// columns, where `scratch`'s [`TableBox`] places the rows of `regions`.
+///
+/// The columns stand [`TREE_GAP_PX`] past the 34 px lead and past each other,
+/// [`TREE_PX`] wide, and the `schema` column runs to the frame's inner right.
+/// No column runs past that right, so a narrow frame cuts the column that
+/// reaches it and draws none of the columns after it. The header's band draws
+/// by [`paint_header_band_px`], under the names of [`TREE_HEADERS`] at the Ui
+/// size, bold in the header's foreground.
+///
+/// Each body row from the tree's scroll draws the parts [`paint_tree`] writes
+/// in cells. Its mark and label read at the Ui size, [`TREE_INDENT_PX`] further
+/// in per level of depth, its type and schema note at the Small size, and its
+/// value at the Ui size, each in its [`TreeStyles`] color. A record's row leads
+/// with its number from 1, as a grid row does. A text longer than its column
+/// ends in U+2026 at the column's right, and each color fades as the pane's
+/// colors do.
+///
+/// A `grid_focused` tree fills its cursor's row across the frame in
+/// `ui.table.row.cursor`'s background. A tree with no rows draws the
+/// [`no_rows_message`] on its first body row instead, by [`paint_no_rows_px`].
+#[allow(clippy::too_many_arguments)]
+fn paint_tree_px(
+    scratch: &Scratch<'_>,
+    state: &TableState,
+    regions: TableRegions,
+    grid_focused: bool,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let [left, _, width, _] = look.inner();
+    let (ui, small) = (
+        theme.type_scale(TypeRole::Ui),
+        theme.type_scale(TypeRole::Small),
+    );
+    let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+
+    let lead_end = left + m.px(TableBox::LEAD_PX);
+    let (gap, right) = (m.px(TREE_GAP_PX), left + width);
+    let mut end = lead_end;
+    let spans: [Range<u32>; 4] = array::from_fn(|column| {
+        let start = end + gap;
+        end = TREE_PX
+            .get(column)
+            .map_or(right, |&px| (start + m.px(px)).min(right));
+        start..end
+    });
+
+    let header = look
+        .placed_rows(regions)
+        .find(|placed| placed.row == regions.header.y);
+    if let Some(header) = header {
+        let style = paint_header_band_px(scratch, header, theme, placer, buf, scene);
+        let anchor = placer.line(m, area, header.line, scene);
+        for (span, name) in spans.iter().zip(TREE_HEADERS) {
+            if let Some((col, name)) = tree_fit(m, span.clone(), name, ui) {
+                grid_run(col, &name, fg(style), style, ui).render(anchor, buf, scene);
+            }
+        }
+    }
+
+    let mut body = look
+        .placed_rows(regions)
+        .skip_while(|placed| placed.row < regions.body.y);
+    if state.tree.is_empty() {
+        if let Some(first) = body.next() {
+            paint_no_rows_px(scratch, &state.result, first, theme, placer, buf, scene);
+        }
+        return;
+    }
+
+    let styles = TreeStyles::new(theme);
+    let cursor = paint::style_rgb(theme.get(scope::UI_TABLE_ROW_CURSOR).bg)
+        .filter(|_| grid_focused)
+        .map(|rgb| scratch.faded(rgb));
+    let number_style = row_number_style(theme);
+    let number_end = m.px_cols(lead_end - m.px(ROW_NUMBER_PAD_PX));
+    let mut digits = String::new();
+
+    let shown = state.tree.iter().enumerate().skip(state.tree_scroll);
+    for (placed, (index, row)) in body.zip(shown) {
+        if let Some(color) = cursor.filter(|_| index == state.tree_cursor) {
+            let fill = PixelBar {
+                x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
+                y: placed.top,
+                width: m.px_cols(width),
+                height: m.px_rows16(placed.height),
+                color,
+                radius: 0,
+                corners: 0,
+            };
+            pixel_rows::bar(placer, m, area, &fill, buf, scene);
+        }
+
+        let anchor = placer.line(m, area, placed.line, scene);
+        if row.depth == 0 {
+            digits.clear();
+            write!(digits, "{}", row.record + 1).expect("writing to a String is infallible");
+            let advance = text_run::advance_sixteenths(digits.len(), small);
+            let col = number_end.saturating_sub(advance);
+            grid_run(col, &digits, fg(number_style), number_style, small)
+                .render(anchor, buf, scene);
+        }
+
+        let path = format!("{}{}", tree_mark(row), row.label);
+        let indent = u32::from(row.depth) * m.px(TREE_INDENT_PX);
+        let path_span = spans[0].start + indent..spans[0].end;
+        let key = match row.depth {
+            0 => styles.text,
+            _ => styles.key,
+        };
+        let value = styles.value(row.value_kind);
+        let note = tree_note(&state.result, row).unwrap_or_default();
+
+        let texts = [
+            (path_span, path.as_str(), key, ui),
+            (spans[1].clone(), row.kind.as_str(), styles.kind, small),
+            (spans[2].clone(), row.value.as_str(), value, ui),
+            (spans[3].clone(), note.as_str(), styles.note, small),
+        ];
+        for (span, text, style, scale) in texts {
+            if let Some((col, text)) = tree_fit(m, span, text, scale) {
+                grid_run(col, &text, fg(style), style, scale).render(anchor, buf, scene);
+            }
+        }
+    }
+}
+
+/// Where a pixel tree's text starts in `span`, px from the area's left, and
+/// `text` cut to the chars at `scale` that fit the span, ending in U+2026 when
+/// it is longer.
+///
+/// Answers [`None`] for an empty text, or a span with room for no char.
+fn tree_fit<'a>(
+    m: &RowMetrics,
+    span: Range<u32>,
+    text: &'a str,
+    scale: u16,
+) -> Option<(u16, Cow<'a, str>)> {
+    let col = m.px_cols(span.start);
+    let room = m.px_cols(span.end).saturating_sub(col);
+    let text = fitted(text, pixel_rows::chars_within(room, scale));
+    (!text.is_empty()).then_some((col, text))
 }
 
 /// Swap the colors of each reversed cell of `grid` and clear its reversal.
@@ -2368,13 +2519,8 @@ fn paint_tree(
             _ => surface,
         };
 
-        let mark = match (row.expanded, row.expandable) {
-            (true, _) => TREE_OPEN,
-            (false, true) => TREE_CLOSED,
-            (false, false) => "  ",
-        };
         let indent = "  ".repeat(usize::from(row.depth));
-        let label = format!("{indent}{mark}{}", row.label);
+        let label = format!("{indent}{}{}", tree_mark(row), row.label);
         let key = match row.depth {
             0 => styles.text,
             _ => styles.key,
@@ -2396,13 +2542,7 @@ fn paint_tree(
         let value_style = styles.value(row.value_kind);
         text::write_str_clipped(buf, at(2), y, &value, value_style, ends[2]);
 
-        let note = row.column.and_then(|column| {
-            let column = result.columns.get(column)?;
-            let value = shape::cell(result.rows.get(row.record)?, column)?;
-            shape::schema_note(column, &value, result.rows.len())
-        });
-        if let Some(note) = note {
-            let note = format!("{TREE_NOTE_MARK} {note}");
+        if let Some(note) = tree_note(result, row) {
             let note = fitted(&note, room(3));
             text::write_str_clipped(buf, at(3), y, &note, styles.note, ends[3]);
         }
@@ -2419,6 +2559,26 @@ fn tree_starts(regions: TableRegions) -> [u16; 4] {
         *start = x;
     }
     starts
+}
+
+/// The mark before a tree row's label, which says whether the row is open or
+/// opens, and two spaces for a row with nothing in it.
+fn tree_mark(row: &TreeRow) -> &'static str {
+    match (row.expanded, row.expandable) {
+        (true, _) => TREE_OPEN,
+        (false, true) => TREE_CLOSED,
+        (false, false) => "  ",
+    }
+}
+
+/// The schema note a tree row ends in behind [`TREE_NOTE_MARK`], for a row
+/// that a Path Column of `result` reads and whose value stands out from the
+/// column's others, as [`shape::schema_note`] words it.
+fn tree_note(result: &TableResult, row: &TreeRow) -> Option<String> {
+    let column = result.columns.get(row.column?)?;
+    let value = shape::cell(result.rows.get(row.record)?, column)?;
+    let note = shape::schema_note(column, &value, result.rows.len())?;
+    Some(format!("{TREE_NOTE_MARK} {note}"))
 }
 
 /// Paint the Query Editor over `area`, the query rows of `state`'s pane: their
