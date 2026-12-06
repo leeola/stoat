@@ -113,6 +113,11 @@ const CELL_KEY: [u8; 3] = [0x83, 0x8a, 0x98];
 /// `ui.table.row.number` under ermine_night, the disabled gray.
 const ROW_NUMBER: [u8; 3] = [0x5b, 0x61, 0x6d];
 
+/// ermine_night's raised surface, which a Column Menu's box takes, and its
+/// list selection's fill, which marks the menu's selected entry.
+const RAISED: [u8; 3] = [0x1e, 0x21, 0x27];
+const LIST_SELECTED: [u8; 3] = [0x24, 0x35, 0x52];
+
 /// The columns of [`SALES_CSV`], each name with the chars of the longer of it
 /// and its widest cell, and whether its values are numbers.
 const SALES_COLUMNS: [(&str, u16, bool); 7] = [
@@ -177,6 +182,13 @@ type LeadRun = (i16, [u8; 3], u16, bool, String);
 /// A bar a pixel grid fills its cursor with in a scene, as its color, left, px
 /// top, width, and height.
 type CursorBar = ([u8; 3], i16, i32, u16, u16);
+
+/// A bar of a pixel Column Menu in a scene, as its color, whether it occludes,
+/// and its left, px top, width, and height.
+type MenuBar = ([u8; 3], bool, i16, i32, u16, u16);
+
+/// A run of a pixel Column Menu in a scene, as its left, px top, and text.
+type MenuRun = (i16, i32, String);
 
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
@@ -3916,6 +3928,113 @@ fn a_pixel_grid_cursor_fades_under_a_boxed_modal() {
     assert_eq!(drawn, faded);
 }
 
+/// The pixel Column Menu hangs from date's left edge at the body's top. Its
+/// box is 54 cells wide, group by's 50-char adds line with a pad cell and a
+/// border cell at each side, and 14 rows of 18 px tall.
+///
+/// One occluding bar in the raised surface spans the box, after the grid's
+/// last run, so stoatty hides the cells under it. It goes out under no nudge,
+/// since stoatty hides what it covers where it would stand under none. Each
+/// line of the menu draws on a row of its own inside the border, two cells in,
+/// and each rule one cell in. The selected entry fills its row inside the
+/// border.
+#[test]
+fn the_column_menu_hangs_under_its_column_in_pixels() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.type_keys("l m");
+    h.snapshot();
+    let (x, top) = date_corner(&h);
+    let scene = placed(&h);
+    let at = |found: &dyn Fn(&Command) -> bool| {
+        let at = scene.iter().position(|(_, command)| found(command));
+        at.expect("a command in the scene")
+    };
+    let last_cell = at(&|command| matches!(command, Command::TextRun(run) if run.text == "kai"));
+    let menu_box = at(&|command| matches!(command, Command::Bar(bar) if bar.color == RAISED));
+
+    let rule = "\u{2500}".repeat(52);
+    let lines = [
+        "date \u{b7} date \u{b7} 8 distinct",
+        "=  @2026-10-13",
+        "\u{2260}  @2026-10-13",
+        "contains \u{2026}",
+        "in ( pick values \u{2026} )",
+        &rule,
+        "sort \u{25b2}",
+        "sort \u{25bc}",
+        "group by date",
+        "hide column",
+        &rule,
+        "adds filter date == @2026-10-13",
+    ];
+    let runs = lines.into_iter().zip(1..).map(|(text, row)| {
+        let col = if text == rule { x + 16 } else { x + 32 };
+        (col, top + 18 * row, text.to_string())
+    });
+    assert_eq!(
+        (last_cell < menu_box, scene[menu_box].0, menu_px(&h)),
+        (
+            true,
+            [0, 0],
+            (
+                vec![
+                    (RAISED, true, x, top, 54 * 16, 14 * 16),
+                    (LIST_SELECTED, false, x + 16, top + 36, 52 * 16, 16),
+                ],
+                runs.collect(),
+            ),
+        ),
+    );
+}
+
+/// A pixel Column Menu too wide to hang from rep's left edge in a frame 80
+/// cells wide moves left until its 53-cell box ends at the frame's inner
+/// right.
+#[test]
+fn a_pixel_column_menu_moves_left_to_end_inside_the_frame() {
+    let mut h = shown_in_pixels_at(80, "sales.csv", SALES_CSV);
+    h.type_keys("l l l l l l m");
+    h.snapshot();
+    let [_, right, ..] = frame_inner(&h);
+    let (x, top) = (px_col(right - 53 * 9), grid_line(&h, 1, Some(0)));
+
+    assert_eq!(
+        menu_px(&h).0,
+        [
+            (RAISED, true, x, top, 53 * 16, 14 * 16),
+            (LIST_SELECTED, false, x + 16, top + 36, 51 * 16, 16),
+        ],
+    );
+}
+
+/// A pixel Column Menu over a body of two rows ends at the body's bottom, its
+/// top border on the first row and its heading on the second.
+#[test]
+fn a_pixel_column_menu_ends_at_the_bottom_of_a_short_body() {
+    let h = themed(
+        TestHarness::with_size(120, 9),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    let mut h = shown_as_pixel_table(h, "sales.csv", SALES_CSV);
+    h.type_keys("l m");
+    h.snapshot();
+    let (x, top) = date_corner(&h);
+    let body_rows = TableBox::of(M1, focused_area(&h), [0; 4], 1).body_rows;
+    let heading = "date \u{b7} date \u{b7} 8 distinct".to_string();
+
+    assert_eq!(
+        (body_rows, menu_px(&h)),
+        (
+            2,
+            (
+                vec![(RAISED, true, x, top, 54 * 16, 2 * 16)],
+                vec![(x + 32, top + 18, heading)],
+            ),
+        ),
+    );
+}
+
 /// A pixel grid whose query keeps no rows says so on its first body row, muted,
 /// from 34 px into the frame.
 #[test]
@@ -4376,4 +4495,44 @@ fn cursor_at(h: &TestHarness, row: u16, column: usize) -> Vec<CursorBar> {
         (ROW_CURSOR_RGB, px_col(left), top, inner, height),
         (COLUMN_CURSOR_RGB, px_col(x), top, cell, height),
     ]
+}
+
+/// The left edge of the date column of `h`'s pixel grid, in sixteenths from
+/// the screen's left, and the screen px top of its first body row, under a
+/// one-line query.
+fn date_corner(h: &TestHarness) -> (i16, i32) {
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let order_id = look.column_px(SALES_COLUMNS[0].1, ui);
+    let [.., left] = frame_inner(h);
+    let date = left + 34 + i32::try_from(order_id).expect("a column on screen");
+    (px_col(date), grid_line(h, 1, Some(0)))
+}
+
+/// The bars of `h`'s scene in [`RAISED`] or [`LIST_SELECTED`], a pixel Column
+/// Menu's box and its selected entry, then the runs inside the first of them
+/// that go out after it, each in the order the scene draws them.
+fn menu_px(h: &TestHarness) -> (Vec<MenuBar>, Vec<MenuRun>) {
+    let (mut bars, mut runs): (Vec<MenuBar>, Vec<MenuRun>) = (Vec::new(), Vec::new());
+    for (nudge, command) in placed(h) {
+        match command {
+            Command::Bar(bar) if [RAISED, LIST_SELECTED].contains(&bar.color) => {
+                let top = px_top(bar.y, nudge);
+                bars.push((bar.color, bar.occludes, bar.x, top, bar.width, bar.height));
+            },
+            Command::TextRun(run) => {
+                let top = px_top(run.row, nudge);
+                let inside = bars.first().is_some_and(|&(_, _, x, y, width, height)| {
+                    let right = x + i16::try_from(width).expect("a box on screen");
+                    let bottom = y + i32::from(height) * 18 / 16;
+                    (x..right).contains(&run.col) && (y..bottom).contains(&top)
+                });
+                if inside {
+                    runs.push((run.col, top, run.text));
+                }
+            },
+            _ => {},
+        }
+    }
+    (bars, runs)
 }

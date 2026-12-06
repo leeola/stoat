@@ -791,24 +791,31 @@ pub(crate) fn render_table(
                 TableLayout::Tree => Vec::new(),
             };
             paint_regions(
-                pane.area, regions, &columns, focused, state, frame, buf, scene,
+                Some(pane.area),
+                regions,
+                &columns,
+                focused,
+                state,
+                frame,
+                buf,
+                scene,
             );
         },
     }
 }
 
-/// Paint table `state`'s chip strip, header, and body into `regions`, which
-/// lay out in `area`, the grid's cells in `columns`, and answer where the
-/// strip's pieces landed.
+/// Paint table `state`'s chip strip, header, and body into `regions`, the
+/// grid's cells in `columns`, and answer where the strip's pieces landed.
 ///
 /// The cell form paints them into the pane's own cells, and the pixel form
 /// into the scratch grid of [`paint_surface`]. Each form paints the Query
-/// Editor into `regions.query` itself, by [`paint_query`]. The pixel form
-/// passes no columns here, since [`paint_grid_px`] draws its grid's header and
-/// body rows.
+/// Editor into `regions.query` itself, by [`paint_query`]. The cell form's
+/// Column Menu hangs inside `menu_area`. The pixel form passes no columns and
+/// no menu area here, since [`paint_grid_px`] draws its grid's header and body
+/// rows and [`paint_menu_px`] its menu.
 #[allow(clippy::too_many_arguments)]
 fn paint_regions(
-    area: Rect,
+    menu_area: Option<Rect>,
     regions: TableRegions,
     columns: &[Placed],
     focused: bool,
@@ -866,7 +873,9 @@ fn paint_regions(
 
     if grid_focused {
         paint_cursor(state, columns, regions, frame.theme, buf);
-        paint_menu(state, columns, regions, area, frame.theme, buf, scene);
+        if let Some(area) = menu_area {
+            paint_menu(state, columns, regions, area, frame.theme, buf, scene);
+        }
     }
     strip
 }
@@ -940,7 +949,7 @@ fn paint_surface(
         &mut cells_only,
     );
     let strip = paint_regions(
-        grid.area,
+        None,
         regions,
         &[],
         focused,
@@ -1689,6 +1698,9 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// A cell's text fits its column by [`PxColumn::fit`], so a text longer than
 /// the column's chars ends in U+2026 at the column's right pad.
 ///
+/// A `grid_focused` grid's Column Menu draws over the rows last, by
+/// [`paint_menu_px`].
+///
 /// A result with no rows draws the [`no_rows_message`] on the first body row
 /// instead, muted, from 34 px into the frame and cut at its inner right.
 #[allow(clippy::too_many_arguments)]
@@ -1755,6 +1767,10 @@ fn paint_grid_px(
             let col = aligned_px(px.text_span(m), column, advance);
             grid_run(col, &content, fg(style), style, scale).render(anchor, buf, scene);
         }
+    }
+
+    if grid_focused {
+        paint_menu_px(scratch, state, regions, columns, theme, placer, buf, scene);
     }
 }
 
@@ -1960,6 +1976,108 @@ fn grid_run(col: u16, text: &str, color: [u8; 3], style: Style, scale: u16) -> T
     }
 }
 
+/// Draw `state`'s Column Menu over its pixel grid, the cell form's box hung
+/// from the left edge of its column of `columns` at the top of the body rows
+/// of `regions`.
+///
+/// The box paints by [`paint_menu_box`] into a grid of its own, which fades as
+/// the pane's cells do. Each of its rows draws on a body row, and each of its
+/// cells takes a char's advance at the full cell's size. The box is at most
+/// the frame's inner width wide and the body's rows tall, and moves left as
+/// far as it must to end inside the frame. A column the grid does not show
+/// hangs the box from the frame's inner left.
+///
+/// One bar in the box's surface spans the box under its rows. The bar
+/// occludes, so stoatty draws none of the grid's runs and bars beneath it,
+/// though it draws every run after every bar. The rows draw only the cells
+/// inside the box's border. The border's cells hold the cell form's frame in
+/// the surface's own color, which the bar already shows.
+#[allow(clippy::too_many_arguments)]
+fn paint_menu_px(
+    scratch: &Scratch<'_>,
+    state: &TableState,
+    regions: TableRegions,
+    columns: &[PxColumn],
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some(menu) = state.menu.as_ref() else {
+        return;
+    };
+
+    let look = scratch.look;
+    let body = Rect::new(0, 1, look.columns(), look.body_rows);
+    // `popup_rect` makes a box at least three cells each way, so the grid
+    // holds a box that size under row 0 however small the body.
+    let mut grid = Buffer::empty(Rect::new(0, 0, body.width.max(3), body.height.max(3) + 1));
+    let mut cells_only = ApcScene::new();
+    cells_only.set_live(false);
+    let Some(rect) = paint_menu_box(state, (0, 0), body, theme, &mut grid, &mut cells_only) else {
+        return;
+    };
+
+    resolve_reversed(&mut grid);
+    if let Some(surface) = scratch.surface.filter(|_| scratch.fade > 0.0) {
+        pane::dim_pane_content(&mut grid, rect, surface, scratch.fade);
+    }
+
+    let rows: Vec<PlacedRow> = look
+        .placed_rows(regions)
+        .skip_while(|placed| placed.row < regions.body.y)
+        .zip(rect.top()..rect.bottom())
+        .map(|(placed, row)| PlacedRow { row, ..placed })
+        .collect();
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return;
+    };
+
+    let (m, area) = (&look.metrics, look.area);
+    let [inner_left, _, inner_width, _] = look.inner();
+    let width = u32::from(rect.width) * u32::from(m.cell[0]);
+    let hung = columns
+        .iter()
+        .find(|px| px.index == menu.column)
+        .map_or(inner_left, |px| px.left);
+    let col = m.px_cols(hung.min((inner_left + inner_width).saturating_sub(width)));
+
+    let surface = paint::style_rgb(Some(menu_surface(theme)))
+        .or(scratch.surface)
+        .map(|rgb| scratch.faded(rgb));
+    if let Some(color) = surface {
+        // stoatty hides what an occluding bar covers where the bar would stand
+        // under no nudge, so the bar goes out under none, placed in sixteenths.
+        placer.end(scene);
+        let (top, bottom) = (m.px_rows16(first.top), m.px_rows16(last.top + last.height));
+        Bar {
+            x: i16::try_from(col).unwrap_or(i16::MAX),
+            y: i16::try_from(top).unwrap_or(i16::MAX),
+            width: text_run::advance_sixteenths(usize::from(rect.width), FULL_CELL_SCALE),
+            height: bottom - top,
+            color,
+            radius: 0,
+            corners: 0,
+        }
+        .render_occluding(area, scene);
+    }
+
+    let menu_rows = Scratch {
+        grid: &grid,
+        ..*scratch
+    };
+    let inside = rect.top() + 1..rect.bottom().saturating_sub(1);
+    for &placed in rows.iter().filter(|placed| inside.contains(&placed.row)) {
+        let span = Span {
+            cells: rect.left() + 1..rect.right().saturating_sub(1),
+            col: col + text_run::advance_sixteenths(1, FULL_CELL_SCALE),
+            scale: FULL_CELL_SCALE,
+            bare: surface,
+        };
+        menu_rows.emit_span(placed, span, placer, buf, scene);
+    }
+}
+
 /// Swap the colors of each reversed cell of `grid` and clear its reversal.
 ///
 /// A row of a pixel table draws its cells as bars and runs, which read each
@@ -1997,12 +2115,7 @@ fn stretches<K: PartialEq>(
 }
 
 /// Paint `state`'s Column Menu under its column's header cell, over the grid
-/// in `area`.
-///
-/// The box takes the raised surface, as the TableDuck board's popout does. It
-/// is as wide as the widest of its lines over every entry, so it holds still
-/// as the selection moves. Its last row says what the selected entry adds to
-/// the query, and stays blank for an entry that adds no step.
+/// in `area`, by [`paint_menu_box`].
 fn paint_menu(
     state: &TableState,
     columns: &[Placed],
@@ -2015,9 +2128,32 @@ fn paint_menu(
     let Some(menu) = state.menu.as_ref() else {
         return;
     };
-    let Some(column) = state.result.columns.get(menu.column) else {
-        return;
-    };
+    let anchor = columns
+        .iter()
+        .find(|placed| placed.index == menu.column)
+        .map_or(regions.header.x, |placed| placed.at);
+    paint_menu_box(state, (anchor, regions.header.y), area, theme, buf, scene);
+}
+
+/// Paint `state`'s Column Menu as a box hung from the cell `anchor`, under it
+/// where the box fits in `area`, and answer the box, or `None` with no menu
+/// open.
+///
+/// The box takes the raised surface of [`menu_surface`], as the TableDuck
+/// board's popout does. It is as wide as the widest of its lines over every
+/// entry, so it holds still as the selection moves. Its last row says what the
+/// selected entry adds to the query, and stays blank for an entry that adds no
+/// step.
+fn paint_menu_box(
+    state: &TableState,
+    anchor: (u16, u16),
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> Option<Rect> {
+    let menu = state.menu.as_ref()?;
+    let column = state.result.columns.get(menu.column)?;
     let heading = match table::type_tag(state, column) {
         Some(tag) => format!(
             "{} \u{b7} {tag} \u{b7} {} distinct",
@@ -2047,16 +2183,9 @@ fn paint_menu(
         widest.saturating_add(2).max(MENU_WIDTH),
         u16::try_from(menu.entries.len() + 4).unwrap_or(u16::MAX),
     );
-    let anchor = columns
-        .iter()
-        .find(|placed| placed.index == menu.column)
-        .map_or(regions.header.x, |placed| placed.at);
-    let rect = cursor_popup::popup_rect(area, (anchor, regions.header.y), size, false);
+    let rect = cursor_popup::popup_rect(area, anchor, size, false);
 
-    let bg = theme
-        .try_get(scope::UI_SURFACE_RAISED)
-        .and_then(|style| style.bg)
-        .unwrap_or_else(|| popout::popout_card_bg(theme));
+    let bg = menu_surface(theme);
     let surface = theme.get(scope::UI_TEXT).bg(bg);
     render::clear_modal(rect, buf, theme, surface);
     chrome::popout_frame(buf, rect, bg, bg, theme, scene);
@@ -2079,7 +2208,7 @@ fn paint_menu(
     }
     for (index, (&entry, label)) in menu.entries.iter().zip(&labels).enumerate() {
         let Some(y) = rows.next() else {
-            return;
+            break;
         };
         let style = match index == menu.selected {
             true => {
@@ -2092,7 +2221,7 @@ fn paint_menu(
 
         if entry == MenuEntry::In || index + 1 == menu.entries.len() {
             let Some(y) = rows.next() else {
-                return;
+                break;
             };
             chrome::hline(buf, inner.x, y, inner.width, divider, scene);
         }
@@ -2100,6 +2229,16 @@ fn paint_menu(
     if let (Some(y), Some(adds)) = (rows.next(), &adds[menu.selected]) {
         text::write_str_clipped(buf, x, y, &fitted(adds, room), disabled, end);
     }
+    Some(rect)
+}
+
+/// The Column Menu's surface, `ui.surface.raised`'s background or the popout
+/// card's where the theme sets none.
+fn menu_surface(theme: &Theme) -> Color {
+    theme
+        .try_get(scope::UI_SURFACE_RAISED)
+        .and_then(|style| style.bg)
+        .unwrap_or_else(|| popout::popout_card_bg(theme))
 }
 
 /// The columns `state`'s grid shows over `regions` from its scroll, and how
