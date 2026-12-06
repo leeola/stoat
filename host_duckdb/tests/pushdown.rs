@@ -9,8 +9,8 @@ use std::{
     ops::ControlFlow,
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -83,11 +83,22 @@ struct Tables(Vec<(String, Arc<dyn Relation>)>);
 /// DuckDB returns.
 struct Unpushed(Arc<dyn Relation>);
 
-/// A database that runs `hook` as each read hands out its columns, before the
-/// reader sees them and before DuckDB runs the read's statement.
+/// A database that runs `hook` at each [`Moment`] of a read.
 struct Hooked {
     database: Arc<dyn Database>,
-    hook: Box<dyn Fn() + Send + Sync>,
+    hook: Box<dyn Fn(Moment) + Send + Sync>,
+}
+
+/// A point in a read at which a [`Hooked`] database runs its hook.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Moment {
+    /// The read starts, before the database it wraps has the statement.
+    Start,
+    /// The read hands out its columns, before the reader sees them and before
+    /// DuckDB runs the statement.
+    Columns,
+    /// The read hands out a batch of rows, before the reader sees it.
+    Rows,
 }
 
 impl Tables {
@@ -153,10 +164,12 @@ impl Database for Hooked {
         sql: &str,
         sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
     ) -> Result<(), DuckError> {
+        (self.hook)(Moment::Start);
         self.database.read(sql, &mut |event| {
-            if matches!(event, ReadEvent::Columns(_)) {
-                (self.hook)();
-            }
+            (self.hook)(match &event {
+                ReadEvent::Columns(_) => Moment::Columns,
+                ReadEvent::Rows(_) => Moment::Rows,
+            });
             sink(event)
         })
     }
@@ -237,7 +250,7 @@ fn hooked(
     database: &Arc<dyn Database>,
     name: &str,
     cancel: &Cancel,
-    hook: impl Fn() + Send + Sync + 'static,
+    hook: impl Fn(Moment) + Send + Sync + 'static,
 ) -> DuckRelation {
     let watched: Arc<dyn Database> = Arc::new(Hooked {
         database: Arc::clone(database),
@@ -353,7 +366,11 @@ fn stopped_read(stop: fn(&Cancel, &dyn Database)) -> (Result<SqlResult, SqlError
     let started = Arc::new(AtomicBool::new(false));
     let slow = hooked(&db, "slow", &cancel, {
         let started = Arc::clone(&started);
-        move || started.store(true, Ordering::SeqCst)
+        move |moment| {
+            if moment == Moment::Columns {
+                started.store(true, Ordering::SeqCst);
+            }
+        }
     });
 
     let done = Arc::new(AtomicBool::new(false));
@@ -572,19 +589,17 @@ fn a_dropped_table_ends_the_run_with_a_source_error() {
 fn a_cancelled_relation_reads_nothing() {
     let db = database(&fixtures());
     let cancel = Cancel::new();
-    let reads = Arc::new(AtomicUsize::new(0));
+    let moments = Arc::new(Mutex::new(Vec::new()));
     let sales: Arc<dyn Relation> = Arc::new(hooked(&db, "sales", &cancel, {
-        let reads = Arc::clone(&reads);
-        move || {
-            reads.fetch_add(1, Ordering::SeqCst);
-        }
+        let moments = Arc::clone(&moments);
+        move |moment| moments.lock().expect("the moments").push(moment)
     }));
     cancel.cancel();
 
     assert_eq!(
         (
             only_error("", &Tables::new([("sales", sales)])),
-            reads.load(Ordering::SeqCst)
+            moments.lock().expect("the moments").clone()
         ),
         (
             Diagnostic::new(
@@ -592,7 +607,7 @@ fn a_cancelled_relation_reads_nothing() {
                 Span::new(0, 0),
                 "stoat.duckdb \u{203a} main.sales: interrupted"
             ),
-            0
+            Vec::new()
         ),
     );
 }
@@ -605,9 +620,43 @@ fn a_cancel_during_a_read_ends_it_as_interrupted() {
     let cancel = Cancel::new();
     let sales = hooked(&db, "sales", &cancel, {
         let cancel = cancel.clone();
-        move || cancel.cancel()
+        move |moment| {
+            if moment == Moment::Columns {
+                cancel.cancel();
+            }
+        }
     });
     assert_eq!(sales.select(READ_SALES), Err(SqlError::Interrupted));
+}
+
+/// A cancel that lands as a read starts, before the database has its
+/// statement, stops the read at its columns, so the statement never runs.
+///
+/// The database drops an interrupt that arrives before it takes up a read, so
+/// only the relation's own check stops this read.
+#[test]
+fn a_read_cancelled_as_it_starts_runs_no_statement() {
+    let db = database(&fixtures());
+    let cancel = Cancel::new();
+    let moments = Arc::new(Mutex::new(Vec::new()));
+    let sales = hooked(&db, "sales", &cancel, {
+        let (cancel, moments) = (cancel.clone(), Arc::clone(&moments));
+        move |moment| {
+            if moment == Moment::Start {
+                cancel.cancel();
+            }
+            moments.lock().expect("the moments").push(moment);
+        }
+    });
+
+    let read = sales.select(READ_SALES);
+    assert_eq!(
+        (read, moments.lock().expect("the moments").clone()),
+        (
+            Err(SqlError::Interrupted),
+            vec![Moment::Start, Moment::Columns]
+        ),
+    );
 }
 
 #[test]
