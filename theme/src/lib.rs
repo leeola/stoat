@@ -973,6 +973,13 @@ pub mod scope {
     /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
     /// foreground.
     pub const UI_TABLE_CELL_INT: &str = "ui.table.cell.int";
+    /// A table view's cell in a key column, as its foreground.
+    ///
+    /// A key column holds whole numbers that never repeat among its first
+    /// rows, such as a row identifier, which reads quieter than a quantity.
+    /// A theme that leaves it unset draws the cell in the
+    /// [`UI_TABLE_CELL_INT`] foreground, as any other integer.
+    pub const UI_TABLE_CELL_KEY: &str = "ui.table.cell.key";
     /// A table view's cell that holds a float or a decimal, as its foreground.
     ///
     /// A theme that leaves it unset draws the cell in the [`UI_TEXT`]
@@ -2524,8 +2531,8 @@ mod tests {
     /// header is bold on the hatch surface, its tags and row numbers are dim,
     /// each cell kind takes its own color, and the cursor fills its row and its
     /// column. default_dark sets the header, the tags, the numbers, the
-    /// strings, the nulls, and the cursor from its own roles and leaves the
-    /// other four kinds unset.
+    /// strings, the keys, the nulls, and the cursor from its own roles and
+    /// leaves the other four kinds unset.
     #[test]
     fn the_ermine_theme_colors_the_table_grid() {
         let [ermine, dark] = shipped_themes();
@@ -2535,6 +2542,7 @@ mod tests {
                 scope::UI_TABLE_ROW_NUMBER,
                 scope::UI_TABLE_CELL_STRING,
                 scope::UI_TABLE_CELL_INT,
+                scope::UI_TABLE_CELL_KEY,
                 scope::UI_TABLE_CELL_NUMBER,
                 scope::UI_TABLE_CELL_DATE,
                 scope::UI_TABLE_CELL_NULL,
@@ -2565,6 +2573,7 @@ mod tests {
                         Some(rgb(0x5b616d)),
                         Some(rgb(0xa3a9b5)),
                         Some(rgb(0xf2a869)),
+                        Some(rgb(0x838a98)),
                         Some(rgb(0xdfe2e8)),
                         Some(rgb(0x8fd18a)),
                         Some(rgb(0x838a98)),
@@ -2579,6 +2588,7 @@ mod tests {
                         Some(rgb(0xabb2bf)),
                         Some(rgb(0x636d83)),
                         None,
+                        Some(rgb(0x636d83)),
                         None,
                         None,
                         Some(rgb(0xabb2bf)),

@@ -207,6 +207,37 @@ fn a_table_loads_every_record_of_its_buffer() {
     );
 }
 
+/// A column of whole numbers that never repeat, the sales table's `order_id`,
+/// is a key column, while `qty`, whose numbers repeat, and the columns of other
+/// kinds are not, even a column of words that never repeat.
+///
+/// A lone row makes no column a key, and a hidden column takes its flag with
+/// it, so `id` stays a key once the column before it is hidden.
+#[test]
+fn a_unique_int_column_is_a_key_column() {
+    let keys = |h: &TestHarness| focused_table(h).result.keys.clone();
+    let hidden = {
+        let mut h = shown_table("ids.csv", "n,id,word\n1,1,a\n1,2,b\n", 24);
+        let shown = keys(&h);
+        cursor_on(&mut h, 0, "n");
+        write(&mut h, "m k Enter");
+        [shown, keys(&h)]
+    };
+
+    assert_eq!(
+        (
+            keys(&sales_table(24)),
+            keys(&shown_table("one.csv", "id,n\n1,2\n", 24)),
+            hidden,
+        ),
+        (
+            vec![true, false, false, false, false, false, false],
+            vec![false, false],
+            [vec![false, true, false], vec![true, false]],
+        ),
+    );
+}
+
 #[test]
 fn a_buffer_edit_runs_the_table_again() {
     let mut h = TestHarness::default();

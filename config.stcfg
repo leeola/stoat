@@ -178,6 +178,7 @@ theme default_dark {
     ui.table.row.cursor.bg  = subtle;
     ui.table.column.cursor.bg = selection;
     ui.table.cell.string.fg = muted;
+    ui.table.cell.key.fg    = muted;
     ui.table.cell.null.fg   = dim;
     ui.table.query.cursor   = { fg: black, bg: text };
     ui.table.chip.filter    = { fg: dim, bg: subtle };
@@ -475,6 +476,7 @@ theme ermine_night inherits default_dark {
     ui.table.column.cursor.bg = select;
     ui.table.cell.string.fg = gray;
     ui.table.cell.int.fg    = number;
+    ui.table.cell.key.fg    = dark_gray;
     ui.table.cell.number.fg = white;
     ui.table.cell.date.fg   = green;
     ui.table.cell.null.fg   = dark_gray;

@@ -104,10 +104,11 @@ const VIEW_OFF: [[u8; 3]; 2] = [[0x2c, 0x30, 0x39], [0x83, 0x8a, 0x98]];
 /// under the column names.
 const HEADER_BAND: [u8; 3] = [0x1b, 0x1d, 0x22];
 
-/// ermine_night's colors of a grid cell that holds an integer and of one that
-/// holds a date.
+/// ermine_night's colors of a grid cell that holds an integer, of one that
+/// holds a date, and of an integer in a key column.
 const CELL_INT: [u8; 3] = [0xf2, 0xa8, 0x69];
 const CELL_DATE: [u8; 3] = [0x8f, 0xd1, 0x8a];
+const CELL_KEY: [u8; 3] = [0x83, 0x8a, 0x98];
 
 /// `ui.table.row.number` under ermine_night, the disabled gray.
 const ROW_NUMBER: [u8; 3] = [0x5b, 0x61, 0x6d];
@@ -684,7 +685,7 @@ fn cells_take_their_kind_color() {
 
     assert_eq!(
         [
-            ink(&h, 13, 4),
+            ink(&h, 69, 4),
             ink(&h, 32, 4),
             ink(&h, 20, 4),
             ink(&h, 81, 4)
@@ -696,6 +697,20 @@ fn cells_take_their_kind_color() {
             scope::UI_TABLE_CELL_NUMBER,
         ]
         .map(|name| scope_fg(&h, name)),
+    );
+}
+
+/// A column of whole numbers that never repeat, the sales table's `order_id`,
+/// draws every cell in the key color, the board's muted gray, while `qty`,
+/// whose numbers repeat, keeps the int color.
+#[test]
+fn a_key_column_reads_muted() {
+    let h = shown_in_cells("sales.csv", SALES_CSV);
+    let inks = |x| (4..14).map(|y| ink(&h, x, y)).collect::<Vec<_>>();
+
+    assert_eq!(
+        [inks(13), inks(69)],
+        [CELL_KEY, CELL_INT].map(|[r, g, b]| vec![Color::Rgb(r, g, b); 10]),
     );
 }
 
@@ -3667,6 +3682,8 @@ fn grid_columns_are_content_wide_plus_six_px_padding() {
 
 /// A pixel grid's body cell stands 6 px inside its column in the color of what
 /// it holds, and a number's run ends 6 px inside its column's right edge.
+///
+/// `order_id`, whose numbers never repeat, reads in the key color.
 #[test]
 fn a_numeric_column_ends_six_px_inside_its_right_edge() {
     let h = shown_in_pixels("sales.csv", SALES_CSV);
@@ -3679,7 +3696,7 @@ fn a_numeric_column_ends_six_px_inside_its_right_edge() {
         "144.00",
         "ada",
     ];
-    let colors = [CELL_INT, CELL_DATE, GRAY, GRAY, CELL_INT, CARET, GRAY];
+    let colors = [CELL_KEY, CELL_DATE, GRAY, GRAY, CELL_INT, CARET, GRAY];
 
     assert_eq!(
         grid_runs(&h, grid_line(&h, 1, Some(0))),
@@ -3995,7 +4012,7 @@ fn an_unfocused_pixel_grid_fades_with_its_pane() {
         })
         .collect();
 
-    let whole = [HEADER_BAND, CARET, CELL_INT, ROW_NUMBER];
+    let whole = [HEADER_BAND, CARET, CELL_KEY, ROW_NUMBER];
     let faded = whole.map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
     assert_eq!(drawn, [faded, whole].concat());
 }

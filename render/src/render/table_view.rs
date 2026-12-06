@@ -263,12 +263,16 @@ impl PxColumn {
     }
 }
 
-/// The styles a body cell takes by what it holds, each over `ui.text`, so a
-/// theme that leaves a scope unset draws those cells in the text color.
+/// The styles a body cell takes by what it holds.
+///
+/// Each patches over `ui.text`, so a theme that leaves a scope unset draws
+/// those cells in the text color. The key style patches over the int style,
+/// so such a theme draws a key column as any other column of integers.
 struct CellStyles {
     text: Style,
     string: Style,
     int: Style,
+    key: Style,
     number: Style,
     date: Style,
     null: Style,
@@ -279,10 +283,12 @@ impl CellStyles {
     fn new(theme: &Theme) -> Self {
         let text = theme.get(scope::UI_TEXT);
         let over = |name| text.patch(theme.get(name));
+        let int = over(scope::UI_TABLE_CELL_INT);
         Self {
             text,
             string: over(scope::UI_TABLE_CELL_STRING),
-            int: over(scope::UI_TABLE_CELL_INT),
+            int,
+            key: int.patch(theme.get(scope::UI_TABLE_CELL_KEY)),
             number: over(scope::UI_TABLE_CELL_NUMBER),
             date: over(scope::UI_TABLE_CELL_DATE),
             null: over(scope::UI_TABLE_CELL_NULL),
@@ -294,9 +300,9 @@ impl CellStyles {
     ///
     /// A null reads `null` and a cell with no value a dash, both in the null
     /// style. A value of another kind than most of the column's takes the mixed
-    /// style, a string among them in quotes, and any other value the style of
-    /// its kind.
-    fn of(&self, value: Option<&Value>, column: &Column) -> (Cow<'static, str>, Style) {
+    /// style, a string among them in quotes, an integer of a `key` column the
+    /// key style, and any other value the style of its kind.
+    fn of(&self, value: Option<&Value>, column: &Column, key: bool) -> (Cow<'static, str>, Style) {
         let Some(value) = value else {
             return (Cow::Borrowed("\u{2014}"), self.null);
         };
@@ -305,6 +311,7 @@ impl CellStyles {
             Kind::Null => return (Cow::Borrowed("null"), self.null),
             _ if column.kinds.dominant() != Some(kind) => self.mixed,
             Kind::String => self.string,
+            Kind::Int if key => self.key,
             Kind::Int => self.int,
             Kind::Float | Kind::Decimal => self.number,
             Kind::Date => self.date,
@@ -849,7 +856,8 @@ fn paint_regions(
 
         for placed in columns {
             let column = &result.columns[placed.index];
-            let (content, style) = cells.of(shape::cell(row, column).as_ref(), column);
+            let key = result.keys[placed.index];
+            let (content, style) = cells.of(shape::cell(row, column).as_ref(), column, key);
             let content = fitted(&content, usize::from(placed.end - placed.at));
             let at = aligned(placed, column, content.chars().count());
             text::write_str_clipped(buf, at, y, &content, style, placed.end);
@@ -1740,7 +1748,8 @@ fn paint_grid_px(
 
         for px in columns {
             let column = &result.columns[px.index];
-            let (content, style) = cells.of(shape::cell(row, column).as_ref(), column);
+            let key = result.keys[px.index];
+            let (content, style) = cells.of(shape::cell(row, column).as_ref(), column, key);
             let content = px.fit(&content);
             let advance = text_run::advance_sixteenths(content.chars().count(), scale);
             let col = aligned_px(px.text_span(m), column, advance);

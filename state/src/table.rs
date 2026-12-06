@@ -424,6 +424,12 @@ pub struct TableResult {
     /// The width of each of [`Self::columns`] in chars without its Type Tag,
     /// from [`column_widths`], for a grid whose header leaves the tags out.
     pub untagged_widths: Vec<u16>,
+    /// Whether each of [`Self::columns`] is a key column, whose whole numbers
+    /// never repeat among the first 200 rows, such as a row identifier.
+    ///
+    /// A result of fewer than two rows has none, since a lone value repeats
+    /// nothing whatever the column holds.
+    pub keys: Vec<bool>,
     /// What the last run that finished counted.
     pub summary: Option<Summary>,
     /// Why the last run could not read its document or run its query.
@@ -934,6 +940,7 @@ impl TableState {
     pub fn hide_column(&mut self, name: String) {
         self.result.columns.retain(|column| column.name != name);
         self.hidden.push(name);
+        self.result.keys = key_columns(&self.result.columns, &self.result.rows);
         self.fit_widths();
         self.clamp_cursor();
     }
@@ -1214,7 +1221,7 @@ impl TableState {
     }
 
     /// Make `columns` the result's columns less the hidden ones, measured by
-    /// [`Self::fit_widths`].
+    /// [`Self::fit_widths`] and with their [`TableResult::keys`] found.
     ///
     /// A hidden name that no column of `columns` carries leaves
     /// [`Self::hidden`].
@@ -1222,6 +1229,7 @@ impl TableState {
         self.hidden
             .retain(|name| columns.iter().any(|column| column.name == *name));
         columns.retain(|column| !self.hidden.contains(&column.name));
+        self.result.keys = key_columns(&columns, &self.result.rows);
         self.result.columns = columns;
         self.fit_widths();
     }
@@ -2490,6 +2498,28 @@ pub fn column_widths(
             u16::try_from(header.max(widest))
                 .unwrap_or(u16::MAX)
                 .clamp(MIN_WIDTH, MAX_WIDTH)
+        })
+        .collect()
+}
+
+/// Whether each column is a key column, one whose dominant kind is
+/// [`Kind::Int`] and whose cells hold no value twice among the first
+/// [`WIDTH_SAMPLE`] rows, for [`TableResult::keys`].
+///
+/// A missing cell holds no value, so it repeats nothing, while two nulls
+/// repeat.
+fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
+    columns
+        .iter()
+        .map(|column| {
+            let mut seen = HashSet::new();
+            rows.len() >= 2
+                && column.kinds.dominant() == Some(Kind::Int)
+                && rows
+                    .iter()
+                    .take(WIDTH_SAMPLE)
+                    .filter_map(|row| shape::cell(row, column))
+                    .all(|value| seen.insert(value))
         })
         .collect()
 }

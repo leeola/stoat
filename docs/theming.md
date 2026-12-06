@@ -324,6 +324,11 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   of another kind than most of its column's. A theme that leaves one unset
   draws those cells in `ui.text`. default_dark sets the string and null
   scopes and leaves the other four unset.
+- `ui.table.cell.key` -- the foreground of a table view's cell in a key
+  column, whose whole numbers never repeat among its first 200 rows, such as
+  a row identifier, in a result of two or more rows. A theme that leaves it
+  unset draws those cells in `ui.table.cell.int`. default_dark draws them in
+  its muted role.
 - `ui.table.frame.raw`, `ui.table.frame.raw.label` -- the dashed ring a raw
   table view draws inside stoatty, set in from its pane's island, and the
   Frame Label cut into its top edge, which reads the source's file name,
