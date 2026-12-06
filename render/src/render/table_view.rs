@@ -239,9 +239,10 @@ struct PxColumn {
     width: u32,
     /// The chars the column's values and name measure, which its px hold.
     ///
-    /// A cell fits to these chars rather than to the px, since rounding the
-    /// chars' width to whole px and then to sixteenths can leave the span a
-    /// sixteenth short of the very value the column was sized for.
+    /// Text fits to these chars by [`Self::fit`] rather than to the px, since
+    /// rounding the chars' width to whole px and then to sixteenths can leave
+    /// the span a sixteenth short of the very value or name the column was
+    /// sized for.
     chars: u16,
 }
 
@@ -251,6 +252,14 @@ impl PxColumn {
     fn text_span(&self, m: &RowMetrics) -> Range<u16> {
         let pad = m.px(TableBox::CELL_PAD_PX);
         m.px_cols(self.left + pad)..m.px_cols(self.left + self.width - pad)
+    }
+
+    /// `text` as the column draws it, cut to the column's chars.
+    ///
+    /// A text longer than the chars shows one char fewer and U+2026, as the
+    /// cell form fits a cell.
+    fn fit<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        fitted(text, usize::from(self.chars))
     }
 }
 
@@ -1669,8 +1678,8 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// flush right in a column of numbers. Each color fades as the pane's colors
 /// do.
 ///
-/// A cell's text longer than its column's chars shows one char fewer and
-/// U+2026, which so ends at the column's right pad, as the cell form fits it.
+/// A cell's text fits its column by [`PxColumn::fit`], so a text longer than
+/// the column's chars ends in U+2026 at the column's right pad.
 ///
 /// A result with no rows draws the [`no_rows_message`] on the first body row
 /// instead, muted, from 34 px into the frame and cut at its inner right.
@@ -1732,7 +1741,7 @@ fn paint_grid_px(
         for px in columns {
             let column = &result.columns[px.index];
             let (content, style) = cells.of(shape::cell(row, column).as_ref(), column);
-            let content = fitted(&content, usize::from(px.chars));
+            let content = px.fit(&content);
             let advance = text_run::advance_sixteenths(content.chars().count(), scale);
             let col = aligned_px(px.text_span(m), column, advance);
             grid_run(col, &content, fg(style), style, scale).render(anchor, buf, scene);
@@ -1836,11 +1845,11 @@ fn paint_no_rows_px(
 /// A band in the [`header_style`]'s background fills the row across the frame.
 /// Each column's name draws on it at the Ui size, bold in the header's
 /// foreground, 6 px inside the column and flush right in a column of numbers,
-/// and ends in U+2026 where it does not fit. The marks of
-/// [`table::header_marks`] follow the name 4 px apart when the whole label
-/// fits, [`FILTER_MARK`] in `ui.table.chip.filter`'s foreground and the sort's
-/// triangle in `ui.table.chip.sort`'s. Each color fades as the pane's colors
-/// do, and a background with no RGB value draws no band.
+/// and ends in U+2026 past the column's chars by [`PxColumn::fit`], as a cell
+/// does. The marks of [`table::header_marks`] follow the name 4 px apart when
+/// the whole label fits, [`FILTER_MARK`] in `ui.table.chip.filter`'s foreground
+/// and the sort's triangle in `ui.table.chip.sort`'s. Each color fades as the
+/// pane's colors do, and a background with no RGB value draws no band.
 #[allow(clippy::too_many_arguments)]
 fn paint_header_px(
     scratch: &Scratch<'_>,
@@ -1885,7 +1894,7 @@ fn paint_header_px(
         let column = &state.result.columns[px.index];
         let span = px.text_span(m);
         let room = span.end.saturating_sub(span.start);
-        let name = fitted(&column.name, pixel_rows::chars_within(room, scale));
+        let name = px.fit(&column.name);
         let name_advance = text_run::advance_sixteenths(name.chars().count(), scale);
 
         let marks = table::header_marks(&state.chips, &column.name);
@@ -3307,12 +3316,15 @@ fn fitted(text: &str, room: usize) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use super::frame_edges;
+    use super::{frame_edges, placed_px};
     use ratatui::layout::Rect;
+    use std::borrow::Cow;
     use stoat_state::{
+        picker::RowMetrics,
         table::TableBox,
         test_fixture::render_job_list::{M1, M2},
     };
+    use stoat_widgets::text_run;
     use stoatty_protocol::command::Edge;
 
     /// A pixel table's ring stands at the board's margins inside the Island at
@@ -3333,6 +3345,35 @@ mod tests {
                 Edge::Outset(6),
                 Edge::Inset(5)
             ]; 2],
+        );
+    }
+
+    /// A pixel column fits the name it was sized for whole, though its text
+    /// span rounds a sixteenth short of the name.
+    ///
+    /// At the Ui scale 232 on an 8 by 17 px cell, a 5-char column's span is 72
+    /// sixteenths for the name's advance of 73. A 6-char name still ends in
+    /// U+2026 within the column's 5 chars.
+    #[test]
+    fn a_column_fits_the_name_it_was_sized_for() {
+        let metrics = RowMetrics {
+            cell: [8, 17],
+            scale: 1.0,
+        };
+        let look = TableBox::of(metrics, Rect::new(0, 0, 80, 24), [0; 4], 1);
+        let columns = placed_px(&[5], 0, &look, 232);
+        let [column] = &columns[..] else {
+            panic!("one column, not {}", columns.len());
+        };
+        let span = column.text_span(&metrics);
+
+        assert_eq!(
+            (
+                span.end - span.start,
+                text_run::advance_sixteenths(5, 232),
+                [column.fit("price"), column.fit("prices")].map(Cow::into_owned),
+            ),
+            (72, 73, ["price", "pric\u{2026}"].map(String::from)),
         );
     }
 }
