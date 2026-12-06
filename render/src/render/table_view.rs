@@ -237,6 +237,12 @@ struct PxColumn {
     index: usize,
     left: u32,
     width: u32,
+    /// The chars the column's values and name measure, which its px hold.
+    ///
+    /// A cell fits to these chars rather than to the px, since rounding the
+    /// chars' width to whole px and then to sixteenths can leave the span a
+    /// sixteenth short of the very value the column was sized for.
+    chars: u16,
 }
 
 impl PxColumn {
@@ -1663,6 +1669,9 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// flush right in a column of numbers. Each color fades as the pane's colors
 /// do.
 ///
+/// A cell's text longer than its column's chars shows one char fewer and
+/// U+2026, which so ends at the column's right pad, as the cell form fits it.
+///
 /// A result with no rows draws the [`no_rows_message`] on the first body row
 /// instead, muted, from 34 px into the frame and cut at its inner right.
 #[allow(clippy::too_many_arguments)]
@@ -1723,6 +1732,7 @@ fn paint_grid_px(
         for px in columns {
             let column = &result.columns[px.index];
             let (content, style) = cells.of(shape::cell(row, column).as_ref(), column);
+            let content = fitted(&content, usize::from(px.chars));
             let advance = text_run::advance_sixteenths(content.chars().count(), scale);
             let col = aligned_px(px.text_span(m), column, advance);
             grid_run(col, &content, fg(style), style, scale).render(anchor, buf, scene);
@@ -3086,6 +3096,7 @@ fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<P
             index,
             left: x,
             width,
+            chars,
         });
         x += width;
     }

@@ -3687,6 +3687,47 @@ fn a_numeric_column_ends_six_px_inside_its_right_edge() {
     );
 }
 
+/// A pixel grid's cell longer than its column, which holds at most 40 chars,
+/// shows its first 39 chars and U+2026, the last ending at the column's right
+/// pad.
+#[test]
+fn a_long_cell_ends_in_an_ellipsis_inside_its_padding() {
+    let long = "abcdefghij".repeat(6);
+    let h = shown_in_pixels("long.csv", &format!("id,note\n1,{long}\n"));
+    let look = TableBox::of(M1, focused_area(&h), [0; 4], 1);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
+    let advance =
+        |chars| i16::try_from(text_run::advance_sixteenths(chars, ui)).expect("a run on screen");
+    let [.., left] = frame_inner(&h);
+    let note = left + 34 + px(3);
+    let runs = grid_runs(&h, grid_line(&h, 1, Some(0)));
+    let end = runs
+        .last()
+        .map(|(col, _, _, text)| col + advance(text.chars().count()));
+
+    assert_eq!(
+        (runs, end),
+        (
+            vec![
+                (
+                    px_col(note - 6) - advance(1),
+                    CELL_INT,
+                    false,
+                    "1".to_string()
+                ),
+                (
+                    px_col(note + 6),
+                    GRAY,
+                    false,
+                    format!("{}\u{2026}", &long[..39])
+                ),
+            ],
+            Some(px_col(note + px(40) - 6)),
+        ),
+    );
+}
+
 /// A pixel grid's header is a band 20 px tall across the frame in the header's
 /// background, with the hairline under it.
 #[test]
