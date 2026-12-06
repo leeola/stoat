@@ -1,4 +1,6 @@
-use crate::{ColumnInfo, Database, DuckHost, MemoryDuckHost, RelationInfo, RelationKind};
+use crate::{
+    types::DuckType, ColumnInfo, Database, DuckHost, MemoryDuckHost, RelationInfo, RelationKind,
+};
 use std::{path::Path, sync::Arc};
 
 const PATH: &str = "/w/stoat.duckdb";
@@ -114,4 +116,66 @@ fn relations_count_a_table_whose_name_needs_quotes() {
             None
         )])
     );
+}
+
+#[test]
+fn parse_reads_the_type_texts_duckdb_writes() {
+    let native = [
+        ("BOOLEAN", DuckType::Boolean),
+        ("TINYINT", DuckType::TinyInt),
+        ("SMALLINT", DuckType::SmallInt),
+        ("INTEGER", DuckType::Integer),
+        ("BIGINT", DuckType::BigInt),
+        ("HUGEINT", DuckType::HugeInt),
+        ("UTINYINT", DuckType::UTinyInt),
+        ("USMALLINT", DuckType::USmallInt),
+        ("UINTEGER", DuckType::UInteger),
+        ("UBIGINT", DuckType::UBigInt),
+        ("UHUGEINT", DuckType::UHugeInt),
+        ("FLOAT", DuckType::Float),
+        ("DOUBLE", DuckType::Double),
+        ("VARCHAR", DuckType::Varchar),
+        ("JSON", DuckType::Json),
+        ("DATE", DuckType::Date),
+        ("TIME", DuckType::Time),
+        ("TIMESTAMP", DuckType::Timestamp),
+        ("TIMESTAMP_S", DuckType::TimestampS),
+        ("TIMESTAMP_MS", DuckType::TimestampMs),
+        ("TIMESTAMP_NS", DuckType::TimestampNs),
+        ("TIMESTAMP WITH TIME ZONE", DuckType::TimestampTz),
+        (
+            "DECIMAL(10,2)",
+            DuckType::Decimal {
+                width: 10,
+                scale: 2,
+            },
+        ),
+        (
+            "INTEGER[3]",
+            DuckType::Array(Box::new(DuckType::Integer), 3),
+        ),
+        (
+            "MAP(VARCHAR, INTEGER)",
+            DuckType::Map(Box::new(DuckType::Varchar), Box::new(DuckType::Integer)),
+        ),
+    ];
+    let columns: Vec<String> = native
+        .iter()
+        .enumerate()
+        .map(|(i, (text, _))| format!("c{i} {text}"))
+        .collect();
+    let db = seeded(&format!("CREATE TABLE t ({})", columns.join(", ")));
+
+    let read: Vec<(String, DuckType)> = db
+        .relations()
+        .expect("relations")
+        .remove(0)
+        .columns
+        .into_iter()
+        .map(|column| {
+            let ty = DuckType::parse(&column.type_text);
+            (column.type_text, ty)
+        })
+        .collect();
+    assert_eq!(read, native.map(|(text, ty)| (text.to_string(), ty)));
 }

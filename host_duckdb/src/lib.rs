@@ -5,6 +5,9 @@
 //! statements on it. [`LocalDuck`] serves both over libduckdb. The `memory`
 //! module serves them from in-memory databases for tests, under the
 //! `test-support` feature.
+//!
+//! [`types::DuckType`] reads the type text DuckDB gives a column into a tree
+//! that says which parts of it the host reads natively.
 
 pub use local::LocalDuck;
 #[cfg(any(test, feature = "test-support"))]
@@ -22,6 +25,7 @@ pub mod local;
 #[cfg(any(test, feature = "test-support"))]
 pub mod memory;
 mod session;
+pub mod types;
 
 /// Opens DuckDB databases by path.
 ///
