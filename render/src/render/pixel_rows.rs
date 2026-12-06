@@ -43,6 +43,9 @@ pub(crate) struct PixelBar {
     pub(crate) color: [u8; 3],
     /// The corner radius in logical px.
     pub(crate) radius: u8,
+    /// The corners that round, as [`Bar::corners`] takes them, so 0 rounds
+    /// all four.
+    pub(crate) corners: u8,
 }
 
 /// Where the text runs of a row of cells draw.
@@ -235,7 +238,7 @@ pub(crate) fn bar(
         height: bar.height,
         color: bar.color,
         radius: bar.radius,
-        corners: 0,
+        corners: bar.corners,
     }
     .render(line, buf, scene);
 }
@@ -427,6 +430,7 @@ mod tests {
             height: 18,
             color: [7, 8, 9],
             radius: 4,
+            corners: 0,
         };
         let area = Rect::new(3, 5, 8, 4);
         let mut buf = Buffer::empty(Rect::default());

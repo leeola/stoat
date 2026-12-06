@@ -43,7 +43,10 @@ use stoat_widgets::{
     text_run::{self, TextRun},
     ApcScene,
 };
-use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
+use stoatty_protocol::command::{
+    panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
+    BorderStyle, Edge, PanelShadow,
+};
 use unicode_width::UnicodeWidthStr;
 
 /// The corner radius of a raw table's ring, in logical pixels, as the
@@ -144,6 +147,10 @@ const STRIP_GAP_PX: u16 = 6;
 /// The board px the `sort` word of a pixel chip strip stands further off the
 /// piece before it, so the sort's pieces read apart from the filter's.
 const STRIP_SORT_MARGIN_PX: u16 = 8;
+
+/// The board px the `view` word of a pixel chip strip stands further off the
+/// piece before it, so the view switch reads apart from the query's chips.
+const STRIP_VIEW_MARGIN_PX: u16 = 8;
 
 /// The height of a pixel strip chip's box in board px, the line height the
 /// TableRaw board sets a chip's text in.
@@ -403,6 +410,7 @@ impl Scratch<'_> {
             height,
             color,
             radius: 0,
+            corners: 0,
         };
 
         let fill = |cell: &Cell| paint::style_rgb(Some(cell.bg)).filter(|&bg| Some(bg) != bare);
@@ -641,6 +649,7 @@ impl QueryGutter {
                 height: m.px_rows16(placed.height),
                 color,
                 radius: 0,
+                corners: 0,
             };
             pixel_rows::bar(placer, m, area, &rule, buf, scene);
         }
@@ -911,7 +920,7 @@ fn paint_surface(
             Some(strip) if placed.row == regions.chips.y => {
                 let left_end = paint_strip_px(
                     &scratch,
-                    &state.chips,
+                    state,
                     strip,
                     placed,
                     theme,
@@ -947,6 +956,7 @@ fn paint_surface(
                 height: m.rows16(1),
                 color,
                 radius: 0,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, m, look.area, &rule, buf, scene);
         }
@@ -1008,6 +1018,7 @@ fn paint_query_px(
             height: m.px_rows16(look.rule_tops()[0].saturating_sub(top)),
             color,
             radius: 0,
+            corners: 0,
         };
         pixel_rows::bar(placer, m, area, &fill, buf, scene);
     }
@@ -1122,6 +1133,7 @@ fn tint_clause_px(
             height: m.px_rows16(placed.height),
             color: scratch.faded(rgb),
             radius: 0,
+            corners: 0,
         };
         pixel_rows::bar(placer, m, area, &mark, buf, scene);
     }
@@ -1180,13 +1192,14 @@ fn paint_query_corner(
 /// `placed`, as the TableRaw board sets them, and answer the px past them and
 /// the gap after them, where the strip's hint may start.
 ///
-/// The chips are the first of `chips` that the cell form fit, as `strip` says,
-/// and a count of the rest follows them. The pieces draw at the Caption size
-/// from 8 px into the frame, 6 px apart, and the word `sort` stands a further
-/// 8 px off the piece before it. A word and the count draw in
+/// The chips are the first of `state`'s chips that the cell form fit, as
+/// `strip` says, and a count of the rest follows them. The pieces draw at the
+/// Caption size from 8 px into the frame, 6 px apart, and the word `sort`
+/// stands a further 8 px off the piece before it. A word and the count draw in
 /// `ui.text.muted`. The count keeps the chars that end 6 px short of the
-/// grid's cell `strip.end`, where the view switch draws from the grid's cells
-/// up to `strip.view_end`.
+/// grid's cell `strip.end`, where the cell form's view switch starts. A
+/// structured table's view switch follows them by [`paint_view_px`] when the
+/// cell form fit it.
 ///
 /// A chip is a box 16 px tall with 4 px corners, 4 px under the strip's top, in
 /// its scope's background. Its label starts 6 px into the box in the scope's
@@ -1196,7 +1209,7 @@ fn paint_query_corner(
 #[allow(clippy::too_many_arguments)]
 fn paint_strip_px(
     scratch: &Scratch<'_>,
-    chips: &[Chip],
+    state: &TableState,
     strip: StripCells,
     placed: PlacedRow,
     theme: &Theme,
@@ -1204,6 +1217,7 @@ fn paint_strip_px(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> u32 {
+    let chips = &state.chips;
     let look = scratch.look;
     let (m, area) = (&look.metrics, look.area);
     let scale = theme.type_scale(TypeRole::Caption);
@@ -1241,6 +1255,7 @@ fn paint_strip_px(
                 height: m.rows16(STRIP_CHIP_PX),
                 color: scratch.faded(rgb),
                 radius: STRIP_CHIP_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(placer, m, area, &chip_box, buf, scene);
         }
@@ -1272,8 +1287,90 @@ fn paint_strip_px(
     if strip.view_end == strip.end {
         return pen;
     }
-    scratch.emit(placed, strip.end..strip.view_end, placer, buf, scene);
-    left + u32::from(strip.view_end.saturating_sub(1)) * u32::from(m.cell[0])
+    paint_view_px(
+        scratch,
+        state.layout,
+        placed,
+        pen,
+        theme,
+        placer,
+        buf,
+        scene,
+    )
+}
+
+/// Draw the view switch of `scratch`'s chip strip row `placed` from px `pen`,
+/// as the StructRaw board sets it, and answer the px past it and the gap after
+/// it.
+///
+/// The muted word `view` stands 8 px off `pen` at the Caption size. 6 px past
+/// it the switch is one box 16 px tall, 4 px under the strip's top, with its
+/// outer corners rounded at 4 px. Its halves read `tree` and `table` 6 px in
+/// from each end, the half of `layout` in `ui.table.view.on` and the other in
+/// `ui.table.view.off`. Each color fades as the pane's colors do, and a
+/// background with no RGB value draws no fill.
+#[allow(clippy::too_many_arguments)]
+fn paint_view_px(
+    scratch: &Scratch<'_>,
+    layout: TableLayout,
+    placed: PlacedRow,
+    pen: u32,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> u32 {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let scale = theme.type_scale(TypeRole::Caption);
+    let text_px = |text: &str| {
+        let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+        (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16)
+    };
+    let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+    let (pad, gap) = (m.px(STRIP_CHIP_PAD_PX), m.px(STRIP_GAP_PX));
+
+    let mut pen = pen + m.px(STRIP_VIEW_MARGIN_PX);
+    let muted = fg(theme.get(scope::UI_TEXT_MUTED));
+    let anchor = placer.line(m, area, placed.line, scene);
+    strip_run(m.px_cols(pen), "view", muted, scale).render(anchor, buf, scene);
+    pen += text_px("view") + gap;
+
+    let text_style = theme.get(scope::UI_TEXT);
+    let halves = [
+        (
+            "tree",
+            TableLayout::Tree,
+            CORNER_TOP_LEFT | CORNER_BOTTOM_LEFT,
+        ),
+        (
+            "table",
+            TableLayout::Grid,
+            CORNER_TOP_RIGHT | CORNER_BOTTOM_RIGHT,
+        ),
+    ];
+    for (word, shown, corners) in halves {
+        let style = text_style.patch(theme.get(view_scope(shown == layout)));
+        let end = pen + pad + text_px(word) + pad;
+        if let Some(rgb) = paint::style_rgb(style.bg) {
+            let x = m.px_cols(pen);
+            let half = PixelBar {
+                x: i16::try_from(x).unwrap_or(i16::MAX),
+                y: placed.top + m.px(STRIP_CHIP_DROP_PX),
+                width: m.px_cols(end) - x,
+                height: m.rows16(STRIP_CHIP_PX),
+                color: scratch.faded(rgb),
+                radius: STRIP_CHIP_RADIUS,
+                corners,
+            };
+            pixel_rows::bar(placer, m, area, &half, buf, scene);
+        }
+
+        let anchor = placer.line(m, area, placed.line, scene);
+        strip_run(m.px_cols(pen + pad), word, fg(style), scale).render(anchor, buf, scene);
+        pen = end;
+    }
+    pen + gap
 }
 
 /// Draw the hint, row count, and Capability Strip that close `scratch`'s chip
@@ -1322,6 +1419,7 @@ fn paint_strip_end_px(
         height: m.rows16(STRIP_RULE_PX),
         color,
         radius: 0,
+        corners: 0,
     };
     let gap = m.px(STRIP_GAP_PX);
     let [left, _, width, _] = look.inner();
@@ -1442,6 +1540,7 @@ fn paint_capabilities_px(
                     height: m.rows16(CAPABILITY_PX),
                     color: scratch.faded(fill),
                     radius: STRIP_CHIP_RADIUS,
+                    corners: 0,
                 };
                 pixel_rows::bar(placer, m, area, &word_box, buf, scene);
             }
@@ -1460,6 +1559,7 @@ fn paint_capabilities_px(
                 height: m.rows16(1),
                 color,
                 radius: 0,
+                corners: 0,
             };
             pixel_rows::bar(placer, m, area, &strike, buf, scene);
         }
@@ -2348,17 +2448,23 @@ fn paint_view_chips(
     let mut x = x + cell_count("view") + 1;
     let text_style = theme.get(scope::UI_TEXT);
     for (label, shown) in chips {
-        let scope = match shown == layout {
-            true => scope::UI_TABLE_VIEW_ON,
-            false => scope::UI_TABLE_VIEW_OFF,
-        };
         let width = cell_count(label);
         let cells = Rect::new(x, y, width, 1);
-        let style = chrome::chip_cells(cells, text_style.patch(theme.get(scope)), scene);
+        let chip = text_style.patch(theme.get(view_scope(shown == layout)));
+        let style = chrome::chip_cells(cells, chip, scene);
         text::write_str(buf, x, y, label, style);
         x += width + 1;
     }
     x
+}
+
+/// The scope a view switch's half draws in, `ui.table.view.on` for the
+/// table's layout and `ui.table.view.off` for the other.
+fn view_scope(shown: bool) -> &'static str {
+    match shown {
+        true => scope::UI_TABLE_VIEW_ON,
+        false => scope::UI_TABLE_VIEW_OFF,
+    }
 }
 
 /// The cells `text` takes, one per character.

@@ -1926,6 +1926,7 @@ fn paint_pixel_rows(
                         height: metrics.box16(lines as u16),
                         color,
                         radius: SELECTED_ROW_RADIUS,
+                        corners: 0,
                     };
                     pixel_rows::bar(&mut placer, &metrics, area, &bar, buf, scene);
                 }
@@ -2012,6 +2013,7 @@ fn paint_pixel_rows(
                 height: metrics.rows16(DIRTY_DOT_SIZE),
                 color,
                 radius: (DIRTY_DOT_SIZE / 2) as u8,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, &metrics, area, &bar, buf, scene);
         }
@@ -2029,6 +2031,7 @@ fn paint_pixel_rows(
                 height: metrics.rows16(TAG_CHIP_HEIGHT),
                 color,
                 radius: TAG_CHIP_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, &metrics, area, &bar, buf, scene);
         }

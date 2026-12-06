@@ -1869,6 +1869,7 @@ fn paint_pixel_arg_rows(
                 height: m.box16(1),
                 color,
                 radius: SELECTED_ROW_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, &m, area, &bar, buf, scene);
         }
@@ -2344,6 +2345,7 @@ fn paint_pixel_history_rows(
                 height: box_height,
                 color,
                 radius: SELECTED_ROW_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, &m, area, &bar, buf, scene);
         }
@@ -3187,6 +3189,7 @@ fn paint_doc_name_line(
             height: m.rows16(PIXEL_TAG_HEIGHT),
             color,
             radius: SOURCE_TAG_RADIUS,
+            corners: 0,
         };
         pixel_rows::bar(placer, &m, doc, &bar, buf, scene);
     }
@@ -3888,6 +3891,7 @@ fn paint_pixel_palette_rows(
                 height: 1,
                 color,
                 radius: 0,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, &m, area, &bar, buf, scene);
         }
@@ -3902,6 +3906,7 @@ fn paint_pixel_palette_rows(
                 height: m.box16(1),
                 color,
                 radius: SELECTED_ROW_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, &m, area, &bar, buf, scene);
         }
@@ -3926,6 +3931,7 @@ fn paint_pixel_palette_rows(
                 height: m.rows16(PIXEL_TAG_HEIGHT),
                 color,
                 radius: SOURCE_TAG_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(&mut placer, &m, area, &bar, buf, scene);
         }

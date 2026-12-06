@@ -29,8 +29,9 @@ use stoat_config::{DataOpen, LineNumbers};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
     command::{
-        decode_stream, BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow,
-        TextRunCommand,
+        decode_stream,
+        panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
+        BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
     },
     BACKDROP_PANEL_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
 };
@@ -89,6 +90,11 @@ const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 /// and the word of one it cannot, the disabled gray.
 const CAPABILITY_ON: [[u8; 3]; 2] = [[0x1b, 0x2a, 0x2d], [0x6c, 0xc7, 0xd6]];
 const CAPABILITY_OFF: [u8; 3] = [0x5b, 0x61, 0x6d];
+
+/// ermine_night's box then word of the view switch's half for the table's
+/// layout, then of its other half.
+const VIEW_ON: [[u8; 3]; 2] = [[0x3e, 0x43, 0x4e], [0xdf, 0xe2, 0xe8]];
+const VIEW_OFF: [[u8; 3]; 2] = [[0x2c, 0x30, 0x39], [0x83, 0x8a, 0x98]];
 
 /// The note of a Structured Text file's strip.
 const STRUCTURED_NOTE: &str =
@@ -3222,30 +3228,116 @@ fn the_strip_count_reads_gray_between_hairline_dividers() {
     );
 }
 
-/// A JSON file's pixel strip draws its view switch from the cells that hold it,
-/// and its hint keeps the chars that fit past the switch.
+/// A JSON file's pixel view switch is one box 16 px tall with 4 px outer
+/// corners, its halves sharing an edge and each word 6 px inside its half, and
+/// the muted word `view` stands 6 px left of the box. The half of the table's
+/// layout reads lit, so switching the layout swaps the halves' colors.
 #[test]
-fn a_pixel_strip_draws_its_view_switch_from_its_cells() {
-    let h = shown_in_pixels("orders.json", ORDERS_JSON);
+fn the_view_switch_joins_its_halves() {
+    let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
     let [top, _, _, left] = frame_inner(&h);
-    let (mut runs, _) = strip_parts(&h, top + 4 + 18 + 4 + 1);
-    runs.sort();
+    let strip = top + 4 + 18 + 4 + 1;
+    let parts = |h: &TestHarness| {
+        let (mut runs, _) = strip_parts(h, strip);
+        runs.retain(|run| ["view", "tree", "table"].contains(&run.3.as_str()));
+        runs.sort();
+        let halves: Vec<_> = placed(h)
+            .into_iter()
+            .filter_map(|(nudge, command)| match command {
+                Command::Bar(bar) if px_top(bar.y, nudge) == strip + 4 => Some((
+                    bar.x,
+                    bar.width,
+                    bar.height,
+                    bar.color,
+                    bar.radius,
+                    bar.corners,
+                )),
+                _ => None,
+            })
+            .collect();
+        (runs, halves)
+    };
+    let tree_view = parts(&h);
+    h.type_keys("t");
+    h.snapshot();
+    let grid_view = parts(&h);
 
-    let column = |n: i16| px_col(left) + 16 * (n - 1);
-    let switch: Vec<_> = runs[..3]
-        .iter()
-        .map(|(col, .., text)| (*col, text.as_str()))
-        .collect();
-    assert_eq!(
-        (switch, runs[3].3.as_str()),
+    let caption_px = |text| sized_px(&h, TypeRole::Caption, text);
+    let view = left + 8 + 8;
+    let tree = view + caption_px("view") + 6;
+    let table = tree + 6 + caption_px("tree") + 6;
+    let end = table + 6 + caption_px("table") + 6;
+
+    let caption = |at, color, text| sized_run(&h, TypeRole::Caption, at, color, text);
+    let half = |x: Range<i32>, color, corners| {
+        let width = u16::try_from(px_col(x.end) - px_col(x.start)).expect("a half on screen");
+        (px_col(x.start), width, M1.rows16(16), color, 4, corners)
+    };
+    let drawn = |[tree_ink, table_ink]: [[[u8; 3]; 2]; 2]| {
         (
             vec![
-                (column(2), "view"),
-                (column(8), "tree"),
-                (column(15), "table")
+                caption(view, MUTED, "view"),
+                caption(tree + 6, tree_ink[1], "tree"),
+                caption(table + 6, table_ink[1], "table"),
             ],
-            "chips and the column menu write into the query \u{b7} edi\u{2026}",
-        ),
+            vec![
+                half(
+                    tree..table,
+                    tree_ink[0],
+                    CORNER_TOP_LEFT | CORNER_BOTTOM_LEFT,
+                ),
+                half(
+                    table..end,
+                    table_ink[0],
+                    CORNER_TOP_RIGHT | CORNER_BOTTOM_RIGHT,
+                ),
+            ],
+        )
+    };
+    assert_eq!(
+        [tree_view, grid_view],
+        [drawn([VIEW_ON, VIEW_OFF]), drawn([VIEW_OFF, VIEW_ON])]
+    );
+}
+
+/// An unfocused pixel view switch's word, halves, and half words fade toward
+/// the surface as the pane's colors do.
+#[test]
+fn an_unfocused_pixel_view_switch_fades_with_its_pane() {
+    let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let words = ["view", "tree", "table"];
+    let drawn: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if bar.corners != 0 => Some(bar.color),
+            Command::TextRun(run) if words.contains(&run.text.as_str()) => Some(run.color),
+            _ => None,
+        })
+        .collect();
+
+    let whole = [MUTED, VIEW_ON[0], VIEW_ON[1], VIEW_OFF[0], VIEW_OFF[1]];
+    assert_eq!(drawn, whole.map(|rgb| dim_rgb(rgb, SURFACE, 0.5)));
+}
+
+/// A JSON file's pixel strip keeps the chars of its hint that fit from 6 px
+/// past its view switch to the pieces at its right.
+#[test]
+fn a_pixel_strip_keeps_its_hint_past_its_view_switch() {
+    let h = shown_in_pixels("orders.json", ORDERS_JSON);
+    let [top, ..] = frame_inner(&h);
+    let (runs, _) = strip_parts(&h, top + 4 + 18 + 4 + 1);
+    let hints: Vec<_> = runs
+        .into_iter()
+        .map(|run| run.3)
+        .filter(|text| text.starts_with("chips"))
+        .collect();
+
+    assert_eq!(
+        hints,
+        ["chips and the column menu write into the query \u{b7} edits\u{2026}"]
     );
 }
 

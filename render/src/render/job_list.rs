@@ -595,6 +595,7 @@ fn paint_pixel_rows(
             height: m.rows16(RULE_PX).max(1),
             color,
             radius: 0,
+            corners: 0,
         };
         pixel_rows::bar(&mut placer, &m, body, &bar, buf, scene);
     }
@@ -640,6 +641,7 @@ fn paint_pixel_rows(
                         height: m.box16(1),
                         color,
                         radius: SELECTED_ROW_RADIUS,
+                        corners: 0,
                     };
                     pixel_rows::bar(&mut placer, &m, body, &bar, buf, scene);
                 }

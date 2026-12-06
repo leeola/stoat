@@ -377,6 +377,7 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   after the word `view` in the chip strip of a JSON or NDJSON file's table
   view, the shown layout's in the on scope and the other's in the off scope,
   each with the foreground for its name and the background for its box.
+  Inside stoatty the two boxes join into one with rounded outer corners.
   default_dark lays both on its subtle surface, the shown one in its text
   color and the other in its dim text.
 - `ui.pane_picker.badge` -- the digit badge the Pane Picker draws on each

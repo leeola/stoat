@@ -580,6 +580,7 @@ impl PixelColumn<'_> {
                 height: u16::try_from(16 * rows).unwrap_or(u16::MAX),
                 color,
                 radius: SELECTED_ROW_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(&mut self.placer, &m, self.area, &bar, buf, scene);
         }
@@ -591,6 +592,7 @@ impl PixelColumn<'_> {
                 height: m.rows16(TAG_PX),
                 color,
                 radius: TAG_RADIUS,
+                corners: 0,
             };
             pixel_rows::bar(&mut self.placer, &m, self.area, &bar, buf, scene);
         }
@@ -933,6 +935,7 @@ fn pixel_tray(
             height: m.rows16(RULE_PX).max(1),
             color: inks.rule,
             radius: 0,
+            corners: 0,
         };
         pixel_rows::bar(&mut placer, &m, area, &rule, buf, scene);
     }
@@ -943,6 +946,7 @@ fn pixel_tray(
         height: m.px_rows16(p.columns),
         color: inks.rule,
         radius: 0,
+        corners: 0,
     };
     pixel_rows::bar(&mut placer, &m, area, &split, buf, scene);
 
@@ -1114,6 +1118,7 @@ fn pixel_commits(
             height: m.px_rows16(height),
             color,
             radius: THUMB_RADIUS,
+            corners: 0,
         };
         for bar in [
             bar(top, window, inks.rule),
