@@ -217,6 +217,13 @@ pub struct PlacedRow {
 }
 
 impl TableBox {
+    /// The px a pixel grid's header and body rows lead with before their first
+    /// column, where the rows' numbers stand.
+    pub const LEAD_PX: u16 = 34;
+
+    /// The px a pixel grid's column pads its text with at each side.
+    pub const CELL_PAD_PX: u16 = 6;
+
     /// The box of a table drawn into `area` for a query of `query_lines` lines,
     /// under an Island whose sides stand `reach` physical px outside `area`,
     /// top, right, bottom, then left.
@@ -293,6 +300,14 @@ impl TableBox {
     /// The top of body row `shown`, counted from the first row the body shows.
     pub fn row_top(&self, shown: u16) -> u32 {
         self.body_top() + u32::from(shown) * self.metrics.px(ROW_PX)
+    }
+
+    /// The px a pixel grid's column takes for text `chars` chars wide at
+    /// `scale`, the glyph size in 256ths of a cell, with its pad at each side.
+    pub fn column_px(&self, chars: u16, scale: u16) -> u32 {
+        let m = &self.metrics;
+        let text = u32::from(chars) * u32::from(scale) * u32::from(m.cell[0]);
+        (text + 128) / 256 + 2 * m.px(Self::CELL_PAD_PX)
     }
 
     /// The whole cells across the frame's inner width, which a row's cell
@@ -406,6 +421,9 @@ pub struct TableResult {
     /// The width of each of [`Self::columns`] in cells, from
     /// [`column_widths`].
     pub widths: Vec<u16>,
+    /// The width of each of [`Self::columns`] in chars without its Type Tag,
+    /// from [`column_widths`], for a grid whose header leaves the tags out.
+    pub untagged_widths: Vec<u16>,
     /// What the last run that finished counted.
     pub summary: Option<Summary>,
     /// Why the last run could not read its document or run its query.
@@ -1209,16 +1227,17 @@ impl TableState {
     }
 
     /// Measure each of the result's columns as wide as its name with the marks
-    /// the chips put after it and its Type Tag, or its widest cell.
+    /// the chips put after it and its Type Tag, or its widest cell, and again
+    /// without the tag.
     fn fit_widths(&mut self) {
-        let tags: Vec<_> = self
-            .result
-            .columns
+        let (columns, rows) = (&self.result.columns, &self.result.rows);
+        let tags: Vec<_> = columns
             .iter()
             .map(|column| type_tag(self, column))
             .collect();
-        self.result.widths =
-            column_widths(&self.result.columns, &self.result.rows, &self.chips, &tags);
+        let untagged = vec![None; tags.len()];
+        self.result.widths = column_widths(columns, rows, &self.chips, &tags);
+        self.result.untagged_widths = column_widths(columns, rows, &self.chips, &untagged);
     }
 
     /// Empties what the run before sent, its query's diagnostics too, the first

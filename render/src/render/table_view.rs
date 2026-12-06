@@ -5,7 +5,7 @@ use crate::render::{
     self,
     chrome::{self, LabeledRing},
     cursor_popup, editor, paint, pane, picker,
-    pixel_rows::{self, PixelBar, Placer, RunsAt},
+    pixel_rows::{self, PixelBar, Placer, RowMetrics, RunsAt},
     popout, text,
     undercurl::UndercurlBatch,
     FrameCtx, TypeScale,
@@ -198,6 +198,9 @@ const CAPABILITY_GAP_PX: u16 = 4;
 /// that strikes an unlit word through, the box's middle.
 const CAPABILITY_STRIKE_PX: u16 = 7;
 
+/// The board px between a pixel grid header's name and each mark after it.
+const HEADER_MARK_GAP_PX: u16 = 4;
+
 /// What a table view's paint reads beside its own state.
 ///
 /// The editors hold the Query Editor's editor, the buffers hold the source and
@@ -221,6 +224,23 @@ impl Placed {
     /// The cells the column takes, its text and a cell on each side.
     fn slot(&self) -> Range<u16> {
         self.at - 1..self.end + 1
+    }
+}
+
+/// A column a pixel grid shows, its index in the result and the px it spans
+/// across the pane from the area's left, its pads included.
+struct PxColumn {
+    index: usize,
+    left: u32,
+    width: u32,
+}
+
+impl PxColumn {
+    /// The sixteenths from the pane's left that the column's text may take,
+    /// from its left pad to its right pad.
+    fn text_span(&self, m: &RowMetrics) -> Range<u16> {
+        let pad = m.px(TableBox::CELL_PAD_PX);
+        m.px_cols(self.left + pad)..m.px_cols(self.left + self.width - pad)
     }
 }
 
@@ -686,12 +706,12 @@ impl QueryGutter {
 ///
 /// The header row fills with `ui.table.header` and holds each column's name,
 /// bold, then its Type Tag in `ui.table.header.type` when both fit the column.
-/// Inside stoatty a hairline in `ui.divider` rules it off. Each body row starts
-/// with its number from 1, right-aligned in the gutter, then a record's cells.
-/// A column takes its width and two cells more, with its text one cell in, and
-/// a column whose values are numbers aligns its header and cells right. The
-/// first column that ends past the frame is left off, with every column after
-/// it, and text that does not fit its column ends in U+2026.
+/// Inside stoatty a hairline in `ui.table.strip.rule` rules it off. Each body
+/// row starts with its number from 1, right-aligned in the gutter, then a
+/// record's cells. A column takes its width and two cells more, with its text
+/// one cell in, and a column whose values are numbers aligns its header and
+/// cells right. The first column that ends past the frame is left off, with
+/// every column after it, and text that does not fit its column ends in U+2026.
 ///
 /// A result with no rows writes `no rows` on the first body row, muted, or the
 /// first diagnostic's message when its run could not read or run.
@@ -708,8 +728,10 @@ impl QueryGutter {
 ///
 /// A stoatty that reads pixel rows and inks draws the table as one pixel
 /// surface on the pane's Island, with its frame and regions at the boards'
-/// heights as [`TableBox`] stacks them and no cell under it written. Every
-/// other terminal lays the regions out in cells, as [`table::regions`] does.
+/// heights as [`TableBox`] stacks them and no cell under it written. Its grid
+/// columns are as wide as their text at the Ui size with 6 px pads, after a
+/// 34 px lead, and its header leaves the Type Tags out. Every other terminal
+/// lays the regions out in cells, as [`table::regions`] does.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
@@ -737,32 +759,37 @@ pub(crate) fn render_table(
             let regions = table::regions(pane.area, state.result.rows.len(), query_lines);
             state.fit_rows(regions.body.height);
             paint_query(state, focused, regions.query, false, ctx, frame, buf, scene);
-            paint_regions(pane.area, regions, focused, state, frame, buf, scene);
+            let columns = match state.layout {
+                TableLayout::Grid => fit_columns(state, regions),
+                TableLayout::Tree => Vec::new(),
+            };
+            paint_regions(
+                pane.area, regions, &columns, focused, state, frame, buf, scene,
+            );
         },
     }
 }
 
 /// Paint table `state`'s chip strip, header, and body into `regions`, which
-/// lay out in `area`, and answer where the strip's pieces landed.
+/// lay out in `area`, the grid's cells in `columns`, and answer where the
+/// strip's pieces landed.
 ///
 /// The cell form paints them into the pane's own cells, and the pixel form
 /// into the scratch grid of [`paint_surface`]. Each form paints the Query
-/// Editor into `regions.query` itself, by [`paint_query`].
+/// Editor into `regions.query` itself, by [`paint_query`]. The pixel form
+/// draws the grid's columns by [`paint_grid_px`] and passes none here, so its
+/// grid's body rows hold their gutters and nothing past them.
+#[allow(clippy::too_many_arguments)]
 fn paint_regions(
     area: Rect,
     regions: TableRegions,
+    columns: &[Placed],
     focused: bool,
-    state: &mut TableState,
+    state: &TableState,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> Option<StripCells> {
-    let columns = match state.layout {
-        TableLayout::Grid => fit_columns(state, regions),
-        TableLayout::Tree => Vec::new(),
-    };
-
-    let state = &*state;
     let result = &state.result;
     let strip = paint_chips(state, regions.chips, frame.theme, buf, scene);
     // The Column Menu takes the keys over the grid, which keeps its cursor
@@ -774,7 +801,7 @@ fn paint_regions(
     }
     paint_header(
         state,
-        &columns,
+        columns,
         grid_focused,
         regions,
         frame.theme,
@@ -805,7 +832,7 @@ fn paint_regions(
         let x = regions.body.x;
         paint::render_side_num(buf, &mut number, x, y, ordinal, numbers, number_width);
 
-        for placed in &columns {
+        for placed in columns {
             let column = &result.columns[placed.index];
             let (content, style) = cells.of(shape::cell(row, column).as_ref(), column);
             let content = fitted(&content, usize::from(placed.end - placed.at));
@@ -815,8 +842,8 @@ fn paint_regions(
     }
 
     if grid_focused {
-        paint_cursor(state, &columns, regions, frame.theme, buf);
-        paint_menu(state, &columns, regions, area, frame.theme, buf, scene);
+        paint_cursor(state, columns, regions, frame.theme, buf);
+        paint_menu(state, columns, regions, area, frame.theme, buf, scene);
     }
     strip
 }
@@ -829,8 +856,11 @@ fn paint_regions(
 /// `look` places it, the Query Editor's at the board's sizes by
 /// [`paint_query_px`], the chip strip's words, chips, and view switch by
 /// [`paint_strip_px`], and its hint, count, and Capability Strip against the
-/// frame's right by [`paint_strip_end_px`]. A rule in `ui.divider` closes off
-/// the Query Editor, the chip strip, and the header.
+/// frame's right by [`paint_strip_end_px`]. The Grid layout's header and body
+/// draw in the columns of [`fit_columns_px`] by [`paint_grid_px`], with only
+/// each body row's number drawn from the grid. A rule in `ui.divider` closes
+/// off the Query Editor and the chip strip, and one in `ui.table.strip.rule`
+/// the header.
 ///
 /// The frame goes out after the regions, its ring at the board's margins
 /// inside the Island, whose sides reach `reach` px past the pane. Its label
@@ -872,6 +902,10 @@ fn paint_surface(
     cells_only.set_live(false);
 
     state.fit_rows(look.body_rows);
+    let columns = match state.layout {
+        TableLayout::Grid => fit_columns_px(state, look, theme.type_scale(TypeRole::Ui)),
+        TableLayout::Tree => Vec::new(),
+    };
     let query = paint_query(
         state,
         focused,
@@ -885,6 +919,7 @@ fn paint_surface(
     let strip = paint_regions(
         grid.area,
         regions,
+        &[],
         focused,
         state,
         frame,
@@ -913,7 +948,17 @@ fn paint_surface(
         buf,
         scene,
     );
-    let row = 1..look.columns().saturating_add(1);
+    // The Grid layout draws its header, and each body row past the row's
+    // number, by `paint_grid_px`.
+    let layout = state.layout;
+    let bridged = |row: u16| match layout {
+        TableLayout::Grid if row == regions.header.y => None,
+        TableLayout::Grid => {
+            let number = regions.gutter.saturating_sub(1);
+            Some(regions.body.x..regions.body.x.saturating_add(number))
+        },
+        TableLayout::Tree => Some(1..look.columns().saturating_add(1)),
+    };
     let mut rings = Vec::new();
     for placed in rows {
         match strip {
@@ -940,26 +985,50 @@ fn paint_surface(
                     scene,
                 );
             },
-            _ => scratch.emit(placed, row.clone(), &mut placer, buf, scene),
+            _ => {
+                if let Some(cells) = bridged(placed.row) {
+                    scratch.emit(placed, cells, &mut placer, buf, scene);
+                }
+            },
         }
     }
 
-    if let Some(rgb) = paint::style_rgb(theme.get(scope::UI_DIVIDER).fg) {
-        let color = scratch.faded(rgb);
-        let m = &look.metrics;
-        let [left, _, width, _] = look.inner();
-        for y in look.rule_tops() {
-            let rule = PixelBar {
-                x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
-                y,
-                width: m.px_cols(width),
-                height: m.rows16(1),
-                color,
-                radius: 0,
-                corners: 0,
-            };
-            pixel_rows::bar(&mut placer, m, look.area, &rule, buf, scene);
-        }
+    if layout == TableLayout::Grid {
+        paint_grid_px(
+            &scratch,
+            state,
+            regions,
+            &columns,
+            theme,
+            &mut placer,
+            buf,
+            scene,
+        );
+    }
+
+    let m = &look.metrics;
+    let [left, _, width, _] = look.inner();
+    let [under_query, under_strip, under_header] = look.rule_tops();
+    let divider = theme.get(scope::UI_DIVIDER);
+    let rules = [
+        (under_query, divider),
+        (under_strip, divider),
+        (under_header, strip_rule_style(theme)),
+    ];
+    for (y, style) in rules {
+        let Some(rgb) = paint::style_rgb(style.fg) else {
+            continue;
+        };
+        let rule = PixelBar {
+            x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
+            y,
+            width: m.px_cols(width),
+            height: m.rows16(1),
+            color: scratch.faded(rgb),
+            radius: 0,
+            corners: 0,
+        };
+        pixel_rows::bar(&mut placer, m, look.area, &rule, buf, scene);
     }
 
     let pixels = FramePixels {
@@ -1588,6 +1657,205 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
     }
 }
 
+/// Draw the header and body rows of `state`'s grid in `columns`, where
+/// `scratch`'s [`TableBox`] places the rows of `regions`, as the TableRaw
+/// board sets them.
+///
+/// The header draws by [`paint_header_px`]. Each body row draws a run per
+/// column of its cell's text at the Ui size, in the style of what the cell
+/// holds, 6 px inside the column and flush right in a column of numbers. Each
+/// color fades as the pane's colors do.
+///
+/// A result with no rows draws the [`no_rows_message`] on the first body row
+/// instead, muted, from 34 px into the frame and cut at its inner right.
+#[allow(clippy::too_many_arguments)]
+fn paint_grid_px(
+    scratch: &Scratch<'_>,
+    state: &TableState,
+    regions: TableRegions,
+    columns: &[PxColumn],
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let header = look
+        .placed_rows(regions)
+        .find(|placed| placed.row == regions.header.y);
+    if let Some(header) = header {
+        paint_header_px(scratch, state, header, columns, theme, placer, buf, scene);
+    }
+
+    let result = &state.result;
+    let mut body = look
+        .placed_rows(regions)
+        .skip_while(|placed| placed.row < regions.body.y);
+    if result.rows.is_empty() {
+        if let Some(first) = body.next() {
+            paint_no_rows_px(scratch, result, first, theme, placer, buf, scene);
+        }
+        return;
+    }
+
+    let (m, area) = (&look.metrics, look.area);
+    let scale = theme.type_scale(TypeRole::Ui);
+    let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+    let cells = CellStyles::new(theme);
+    for (placed, row) in body.zip(result.rows.iter().skip(state.scroll.0)) {
+        let anchor = placer.line(m, area, placed.line, scene);
+        for px in columns {
+            let column = &result.columns[px.index];
+            let (content, style) = cells.of(shape::cell(row, column).as_ref(), column);
+            let advance = text_run::advance_sixteenths(content.chars().count(), scale);
+            let col = aligned_px(px.text_span(m), column, advance);
+            grid_run(col, &content, fg(style), style, scale).render(anchor, buf, scene);
+        }
+    }
+}
+
+/// Draw why `result` holds no rows on the pixel grid's first body row `first`,
+/// the [`no_rows_message`] at the Ui size in `ui.text.muted` faded as the
+/// pane's colors are, from 34 px into `scratch`'s frame and cut at its inner
+/// right.
+fn paint_no_rows_px(
+    scratch: &Scratch<'_>,
+    result: &TableResult,
+    first: PlacedRow,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let scale = theme.type_scale(TypeRole::Ui);
+    let [left, _, width, _] = look.inner();
+    let at = m.px_cols(left + m.px(TableBox::LEAD_PX));
+    let room = m.px_cols(left + width).saturating_sub(at);
+    let message = text::clip_to_width(
+        no_rows_message(result),
+        pixel_rows::chars_within(room, scale),
+    );
+
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    let color = scratch.faded(paint::style_rgb(muted.fg).unwrap_or(scratch.fallback));
+    let anchor = placer.line(m, area, first.line, scene);
+    grid_run(at, message, color, muted, scale).render(anchor, buf, scene);
+}
+
+/// Draw the header row `header` of `state`'s grid over `columns`, as the
+/// TableRaw board sets it.
+///
+/// A band in the [`header_style`]'s background fills the row across the frame.
+/// Each column's name draws on it at the Ui size, bold in the header's
+/// foreground, 6 px inside the column and flush right in a column of numbers,
+/// and ends in U+2026 where it does not fit. The marks of
+/// [`table::header_marks`] follow the name 4 px apart when the whole label
+/// fits, [`FILTER_MARK`] in `ui.table.chip.filter`'s foreground and the sort's
+/// triangle in `ui.table.chip.sort`'s. Each color fades as the pane's colors
+/// do, and a background with no RGB value draws no band.
+#[allow(clippy::too_many_arguments)]
+fn paint_header_px(
+    scratch: &Scratch<'_>,
+    state: &TableState,
+    header: PlacedRow,
+    columns: &[PxColumn],
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let scale = theme.type_scale(TypeRole::Ui);
+    let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+
+    let style = header_style(theme);
+    if let Some(rgb) = paint::style_rgb(style.bg) {
+        let [left, _, width, _] = look.inner();
+        let band = PixelBar {
+            x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
+            y: header.top,
+            width: m.px_cols(width),
+            height: m.px_rows16(header.height),
+            color: scratch.faded(rgb),
+            radius: 0,
+            corners: 0,
+        };
+        pixel_rows::bar(placer, m, area, &band, buf, scene);
+    }
+
+    let mark_style = |scope| Style {
+        fg: theme.get(scope).fg.or(style.fg),
+        ..style
+    };
+    let (gap, mark) = (
+        m.cols(HEADER_MARK_GAP_PX),
+        text_run::advance_sixteenths(1, scale),
+    );
+    let anchor = placer.line(m, area, header.line, scene);
+    for px in columns {
+        let column = &state.result.columns[px.index];
+        let span = px.text_span(m);
+        let room = span.end.saturating_sub(span.start);
+        let name = fitted(&column.name, pixel_rows::chars_within(room, scale));
+        let name_advance = text_run::advance_sixteenths(name.chars().count(), scale);
+
+        let marks = table::header_marks(&state.chips, &column.name);
+        let filter = marks
+            .filtered
+            .then_some((FILTER_MARK, scope::UI_TABLE_CHIP_FILTER));
+        let sort = marks.sorted.map(|arrow| (arrow, scope::UI_TABLE_CHIP_SORT));
+        let marks_advance =
+            (gap + mark) * (u16::from(filter.is_some()) + u16::from(sort.is_some()));
+        let marked = name_advance + marks_advance <= room;
+        let label = name_advance + if marked { marks_advance } else { 0 };
+
+        let col = aligned_px(span, column, label);
+        grid_run(col, &name, fg(style), style, scale).render(anchor, buf, scene);
+        if !marked {
+            continue;
+        }
+
+        let mut pen = col + name_advance;
+        for (glyph, scope) in filter.into_iter().chain(sort) {
+            let style = mark_style(scope);
+            let mut utf8 = [0; 4];
+            let glyph = glyph.encode_utf8(&mut utf8);
+            grid_run(pen + gap, glyph, fg(style), style, scale).render(anchor, buf, scene);
+            pen += gap + mark;
+        }
+    }
+}
+
+/// Where text `advance` sixteenths wide starts in a pixel grid column's text
+/// span `span`, flush right for a column whose values are numbers and flush
+/// left otherwise, as [`aligned`] places a cell's text.
+fn aligned_px(span: Range<u16>, column: &Column, advance: u16) -> u16 {
+    if !column.kinds.numeric() {
+        return span.start;
+    }
+    span.end.saturating_sub(advance).max(span.start)
+}
+
+/// A run of a pixel grid's `text` at `col` sixteenths in on its row's line, at
+/// `scale` in `color`, bold and italic where `style` sets them.
+fn grid_run(col: u16, text: &str, color: [u8; 3], style: Style, scale: u16) -> TextRun<'_> {
+    TextRun {
+        col: i16::try_from(col).unwrap_or(i16::MAX),
+        row: 0,
+        scale,
+        color,
+        bg: None,
+        text,
+        bold: style.add_modifier.contains(Modifier::BOLD),
+        italic: style.add_modifier.contains(Modifier::ITALIC),
+        follow: 0,
+        anchor: None,
+    }
+}
+
 /// Swap the colors of each reversed cell of `grid` and clear its reversal.
 ///
 /// A row of a pixel table draws its cells as bars and runs, which read each
@@ -1750,19 +2018,41 @@ fn fit_columns(state: &mut TableState, regions: TableRegions) -> Vec<Placed> {
     columns
 }
 
+/// The columns `state`'s pixel grid shows across `look` from its scroll, their
+/// text at `scale`, and how many it shows, which it writes back, as
+/// [`fit_columns`] fits the cell grid's.
+fn fit_columns_px(state: &mut TableState, look: &TableBox, scale: u16) -> Vec<PxColumn> {
+    let mut columns = placed_px(&state.result.untagged_widths, state.scroll.1, look, scale);
+    while state.scroll.1 < state.cursor.1
+        && columns
+            .last()
+            .is_none_or(|last| last.index < state.cursor.1)
+    {
+        state.scroll.1 += 1;
+        columns = placed_px(&state.result.untagged_widths, state.scroll.1, look, scale);
+    }
+    state.viewport.1 = u16::try_from(columns.len()).unwrap_or(u16::MAX);
+    columns
+}
+
 /// Write why `result` holds no rows on the first row of `body`, muted, the
-/// first diagnostic's message when its run could not read or run and `no
-/// rows` otherwise.
+/// message of [`no_rows_message`].
 fn paint_no_rows(result: &TableResult, body: Rect, theme: &Theme, buf: &mut Buffer) {
     if body.height == 0 {
         return;
     }
-    let message = result
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    let message = no_rows_message(result);
+    text::write_str_clipped(buf, body.x + 1, body.y, message, muted, body.right());
+}
+
+/// Why `result` holds no rows, the first diagnostic's message when its run
+/// could not read or run and `no rows` otherwise.
+fn no_rows_message(result: &TableResult) -> &str {
+    result
         .diagnostics
         .first()
-        .map_or("no rows", |diagnostic| diagnostic.message.as_str());
-    let muted = theme.get(scope::UI_TEXT_MUTED);
-    text::write_str_clipped(buf, body.x + 1, body.y, message, muted, body.right());
+        .map_or("no rows", |diagnostic| diagnostic.message.as_str())
 }
 
 /// Paint `state`'s tree over its header and body, a header of [`TREE_HEADERS`]
@@ -2704,6 +2994,28 @@ fn placed_columns(widths: &[u16], first: usize, regions: TableRegions) -> Vec<Pl
     columns
 }
 
+/// The columns of `widths`, in chars at `scale`, from column `first` that fit
+/// `look`'s pixel grid, from the rows' lead to the frame's inner right.
+fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<PxColumn> {
+    let [left, _, inner_width, _] = look.inner();
+    let right = left + inner_width;
+    let mut x = left + look.metrics.px(TableBox::LEAD_PX);
+    let mut columns = Vec::new();
+    for (index, &chars) in widths.iter().enumerate().skip(first) {
+        let width = look.column_px(chars, scale);
+        if x + width > right {
+            break;
+        }
+        columns.push(PxColumn {
+            index,
+            left: x,
+            width,
+        });
+        x += width;
+    }
+    columns
+}
+
 /// Fill the cursor's row with the row cursor's background, and the cursor's
 /// own cell with the column cursor's, where the grid shows them.
 fn paint_cursor(
@@ -2839,23 +3151,29 @@ fn paint_header(
     }
 }
 
-/// Fill the row `header` with the header style, ruled off by a hairline in
-/// `ui.divider` inside stoatty, and answer the style its names take, bold over
-/// `ui.table.header`.
+/// Fill the row `header` with the [`header_style`], ruled off by a hairline in
+/// the [`strip_rule_style`] inside stoatty, and answer the style its names
+/// take.
 fn header_row(header: Rect, theme: &Theme, buf: &mut Buffer, scene: &mut ApcScene) -> Style {
-    let style = theme
-        .get(scope::UI_TEXT)
-        .add_modifier(Modifier::BOLD)
-        .patch(theme.get(scope::UI_TABLE_HEADER));
+    let style = header_style(theme);
     for x in header.left()..header.right() {
         buf[(x, header.y)].set_style(style);
     }
 
-    let divider = theme.get(scope::UI_DIVIDER);
-    if scene.live() && paint::style_rgb(divider.fg).is_some() {
-        chrome::hline_edge(buf, header.x, header.y, header.width, divider, scene);
+    let rule = strip_rule_style(theme);
+    if scene.live() && paint::style_rgb(rule.fg).is_some() {
+        chrome::hline_edge(buf, header.x, header.y, header.width, rule, scene);
     }
     style
+}
+
+/// The style of a table header's names, bold over `ui.table.header`, whose
+/// background fills the header.
+fn header_style(theme: &Theme) -> Style {
+    theme
+        .get(scope::UI_TEXT)
+        .add_modifier(Modifier::BOLD)
+        .patch(theme.get(scope::UI_TABLE_HEADER))
 }
 
 /// Where text `chars` cells wide starts in `placed`, flush right for a column

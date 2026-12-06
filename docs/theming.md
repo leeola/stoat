@@ -309,6 +309,7 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   Tag after each name, the kind of value the column holds. A theme that leaves
   the header unset draws the names in `ui.text`, bold, on the pane's surface,
   and one that leaves the type unset draws the tags in the header's style.
+  Inside stoatty the header leaves the tags out.
 - `ui.table.row.number` -- the number of each row in a table view's gutter.
   A theme that leaves it unset draws the numbers in `ui.text`.
 - `ui.table.row.cursor`, `ui.table.column.cursor` -- the cursor of a focused
@@ -354,10 +355,10 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   A theme that leaves it unset draws the count in `ui.text.muted`, and
   default_dark draws it in its muted text.
 - `ui.table.strip.rule` -- the rules that part a table view's row count from
-  the rest of its chip strip, and the hairline ring around each Capability
-  Strip entry its source cannot do, as their foreground. A theme that leaves
-  it unset draws them in `ui.divider`, and default_dark draws them in its
-  subtle color.
+  the rest of its chip strip, the hairline ring around each Capability Strip
+  entry its source cannot do, and the hairline under its header, as their
+  foreground. A theme that leaves it unset draws them in `ui.divider`, and
+  default_dark draws them in its subtle color.
 - `ui.table.capability.on`, `ui.table.capability.off` -- the entries of a
   table view's Capability Strip, at the right end of its chip strip. What the
   table's source can do draws as a chip in the on scope, and what it cannot

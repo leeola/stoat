@@ -96,6 +96,27 @@ const CAPABILITY_OFF: [u8; 3] = [0x5b, 0x61, 0x6d];
 const VIEW_ON: [[u8; 3]; 2] = [[0x3e, 0x43, 0x4e], [0xdf, 0xe2, 0xe8]];
 const VIEW_OFF: [[u8; 3]; 2] = [[0x2c, 0x30, 0x39], [0x83, 0x8a, 0x98]];
 
+/// ermine_night's background of a grid's header, the board's `#1b1d22` band
+/// under the column names.
+const HEADER_BAND: [u8; 3] = [0x1b, 0x1d, 0x22];
+
+/// ermine_night's colors of a grid cell that holds an integer and of one that
+/// holds a date.
+const CELL_INT: [u8; 3] = [0xf2, 0xa8, 0x69];
+const CELL_DATE: [u8; 3] = [0x8f, 0xd1, 0x8a];
+
+/// The columns of [`SALES_CSV`], each name with the chars of the longer of it
+/// and its widest cell, and whether its values are numbers.
+const SALES_COLUMNS: [(&str, u16, bool); 7] = [
+    ("order_id", 8, true),
+    ("date", 10, false),
+    ("region", 6, false),
+    ("product", 11, false),
+    ("qty", 3, true),
+    ("revenue", 7, true),
+    ("rep", 3, false),
+];
+
 /// The note of a Structured Text file's strip.
 const STRUCTURED_NOTE: &str =
     "every byte as written: no parse notes, fold chips, guides or View Format";
@@ -136,6 +157,10 @@ type StripRun = (i16, u16, [u8; 3], String);
 /// A bar in a pixel chip strip's band in a scene, as its left, width, px top,
 /// height, color, and corner radius.
 type StripBar = (i16, u16, i32, u16, [u8; 3], u8);
+
+/// A run on a pixel grid's row in a scene, as its left, color, whether it is
+/// bold, and its text.
+type GridRun = (i16, [u8; 3], bool, String);
 
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
@@ -2464,19 +2489,23 @@ fn the_data_chip_keeps_the_tag_panel_without_cell_px() {
     assert_eq!(data_chip_panels(&h), [table_chip_panel(&h, edges)]);
 }
 
-/// A pixel table rules off its one-line Query Editor, its chip strip, and its
-/// header at the boards' heights, each rule in the board's divider color on the
-/// px over the region under it.
+/// A pixel table rules off its one-line Query Editor and its chip strip in the
+/// board's divider color and its header in the board's hairline color, at the
+/// boards' heights, each rule on the px over the region under it.
 #[test]
 fn a_pixel_table_stacks_its_regions_at_the_board_heights() {
     let h = shown_in_pixels("sales.csv", SALES_CSV);
     let area = focused_area(&h);
     let look = TableBox::of(M1, area, [0; 4], 1);
+    let rule = |top: u32, color| (u32::from(area.y) * 18 + top - 1, color);
 
     assert_eq!(
         rules(&h),
-        [look.strip_top(), look.header_top(), look.body_top()]
-            .map(|top| (u32::from(area.y) * 18 + top - 1, STRIP_LINE)),
+        [
+            rule(look.strip_top(), STRIP_LINE),
+            rule(look.header_top(), STRIP_LINE),
+            rule(look.body_top(), HAIRLINE),
+        ],
     );
 }
 
@@ -3585,6 +3614,254 @@ fn an_unfocused_pixel_capability_strip_fades_with_its_pane() {
     assert_eq!(drawn, [faded, whole].concat());
 }
 
+/// A pixel grid's columns are as wide as the longer of their names and their
+/// widest cells at the Ui size, with 6 px at each side, from 34 px into the
+/// frame. Each name draws bold in the header's color 6 px inside its column,
+/// flush right in a column of numbers.
+#[test]
+fn grid_columns_are_content_wide_plus_six_px_padding() {
+    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let names = SALES_COLUMNS.map(|(name, ..)| name);
+
+    assert_eq!(
+        grid_runs(&h, grid_line(&h, 1, None)),
+        grid_row(&h, names, [CARET; 7], true),
+    );
+}
+
+/// A pixel grid's body cell stands 6 px inside its column in the color of what
+/// it holds, and a number's run ends 6 px inside its column's right edge.
+#[test]
+fn a_numeric_column_ends_six_px_inside_its_right_edge() {
+    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let cells = [
+        "10241",
+        "2026-10-13",
+        "west",
+        "stoat tee",
+        "6",
+        "144.00",
+        "ada",
+    ];
+    let colors = [CELL_INT, CELL_DATE, GRAY, GRAY, CELL_INT, CARET, GRAY];
+
+    assert_eq!(
+        grid_runs(&h, grid_line(&h, 1, Some(0))),
+        grid_row(&h, cells, colors, false),
+    );
+}
+
+/// A pixel grid's header is a band 20 px tall across the frame in the header's
+/// background, with the hairline under it.
+#[test]
+fn the_header_band_is_twenty_px_over_a_hairline() {
+    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let area = focused_area(&h);
+    let look = TableBox::of(M1, area, [0; 4], 1);
+    let [_, right, _, left] = frame_inner(&h);
+    let width = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
+    let top =
+        i32::from(area.y) * 18 + i32::try_from(look.header_top()).expect("a header on screen");
+    let bands: Vec<_> = placed(&h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if bar.color == HEADER_BAND => {
+                Some((bar.x, px_top(bar.y, nudge), bar.width, bar.height))
+            },
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        (bands, rules(&h).pop()),
+        (
+            vec![(px_col(left), top, width, M1.rows16(20))],
+            Some((u32::try_from(top + 20).expect("a rule on screen"), HAIRLINE)),
+        ),
+    );
+}
+
+/// A pixel grid's column that the query filters and sorts by draws the filter
+/// mark in the filter chip's color and the sort's triangle in the sort chip's,
+/// each 4 px after the run before it. A column of numbers ends the last mark 6
+/// px inside its right edge.
+///
+/// The query keeps 7 rows, whose widest product is `ermine mug`, and the
+/// revenue column's width counts each of its two marks as a space and a glyph.
+#[test]
+fn a_filtered_sorted_column_draws_both_marks() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter revenue > 100\nsort {-revenue}");
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let advance = |chars| i16::try_from(text_run::advance_sixteenths(chars, ui)).expect("a run");
+    let gap = i16::try_from(M1.cols(4)).expect("a gap");
+    let look = TableBox::of(M1, focused_area(&h), [0; 4], 2);
+    let [.., left] = frame_inner(&h);
+    let through_revenue: i32 = [8, 10, 6, 10, 3, 7 + 2 + 2]
+        .map(|chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen"))
+        .iter()
+        .sum();
+    let sort = px_col(left + 34 + through_revenue - 6) - advance(1);
+    let filter = sort - gap - advance(1);
+    let name = filter - gap - advance(7);
+    let runs = grid_runs(&h, grid_line(&h, 2, None));
+
+    assert_eq!(
+        runs.into_iter()
+            .filter(|run| run.0 >= name)
+            .take(3)
+            .collect::<Vec<_>>(),
+        [
+            (name, CARET, true, "revenue".to_string()),
+            (filter, FILTER_CHIP[1], true, "\u{25bf}".to_string()),
+            (sort, SORT_CHIP[1], true, "\u{25bc}".to_string()),
+        ],
+    );
+}
+
+/// A pixel grid numbers each body row in its 34 px lead, left of its columns.
+#[test]
+fn a_pixel_grid_numbers_its_rows_in_its_lead() {
+    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let [.., left] = frame_inner(&h);
+    let lead = px_col(left + 34);
+    let number = |row| {
+        let line = grid_line(&h, 1, Some(row));
+        let text: String = placed(&h)
+            .into_iter()
+            .filter_map(|(nudge, command)| match command {
+                Command::TextRun(run) if px_top(run.row, nudge) == line && run.col < lead => {
+                    Some(run.text)
+                },
+                _ => None,
+            })
+            .collect();
+        text.trim().to_string()
+    };
+
+    assert_eq!([number(0), number(1)], ["1", "2"]);
+}
+
+/// A pixel grid whose query keeps no rows says so on its first body row, muted,
+/// from 34 px into the frame.
+#[test]
+fn a_pixel_grid_with_no_rows_says_so_past_its_lead() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 100");
+    let [.., left] = frame_inner(&h);
+
+    assert_eq!(
+        grid_runs(&h, grid_line(&h, 1, Some(0))),
+        [(px_col(left + 34), MUTED, false, "no rows".to_string())],
+    );
+}
+
+/// A pixel grid's column name too long for its column ends in U+2026 at the
+/// column's right pad and leaves its marks off.
+///
+/// The column is the widest a column draws, 40 chars, so its name keeps 39 of
+/// its 45 chars and the ellipsis, and its filter mark finds no room.
+#[test]
+fn a_long_pixel_column_name_ends_in_an_ellipsis_without_marks() {
+    let name = "x".repeat(45);
+    let mut h = shown_in_pixels("long.csv", &format!("{name},b\n1,2\n"));
+    ran_query(&mut h, &format!("filter {name} == 1"));
+    let look = TableBox::of(M1, focused_area(&h), [0; 4], 1);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let column = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
+    let [.., left] = frame_inner(&h);
+    let b_end = left + 34 + column(40) + column(3) - 6;
+    let b = px_col(b_end) - i16::try_from(text_run::advance_sixteenths(1, ui)).expect("a run");
+
+    assert_eq!(
+        grid_runs(&h, grid_line(&h, 1, None)),
+        [
+            (
+                px_col(left + 34 + 6),
+                CARET,
+                true,
+                format!("{}\u{2026}", "x".repeat(39)),
+            ),
+            (b, CARET, true, "b".to_string()),
+        ],
+    );
+}
+
+/// A pixel grid too narrow for every column scrolls its columns until the
+/// cursor's is drawn whole, and writes back how many it shows.
+///
+/// At 60 cells the frame fits the columns from `order_id` through `revenue`,
+/// and from `date` through `rep`.
+#[test]
+fn a_narrow_pixel_grid_scrolls_to_the_cursors_column() {
+    let mut h = shown_in_pixels_at(60, "sales.csv", SALES_CSV);
+    let ws = h.stoat.active_workspace_mut();
+    ws.focused_table_mut().expect("a table").cursor = (0, 6);
+    h.snapshot();
+    let names: Vec<String> = grid_runs(&h, grid_line(&h, 1, None))
+        .into_iter()
+        .map(|run| run.3)
+        .collect();
+    let ws = h.stoat.active_workspace();
+    let shown = ws.focused_table().expect("a table").viewport.1;
+
+    assert_eq!(
+        (names, shown),
+        (
+            ["date", "region", "product", "qty", "revenue", "rep"]
+                .map(String::from)
+                .to_vec(),
+            6,
+        ),
+    );
+}
+
+/// An unfocused pane's pixel grid fades its header band, its names, and its
+/// cells toward the surface as the pane's colors do, and the focused split
+/// beside it draws its own whole.
+#[test]
+fn an_unfocused_pixel_grid_fades_with_its_pane() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let drawn: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if bar.height == M1.rows16(20) => Some(bar.color),
+            Command::TextRun(run) if ["order_id", "10241"].contains(&run.text.as_str()) => {
+                Some(run.color)
+            },
+            _ => None,
+        })
+        .collect();
+
+    let whole = [HEADER_BAND, CARET, CELL_INT];
+    let faded = whole.map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    assert_eq!(drawn, [faded, whole].concat());
+}
+
+/// Inside stoatty the hairline under a cell grid's header takes the strip
+/// rule's color, as the TableRaw board rules its header off.
+#[test]
+fn a_cell_grid_rules_its_header_off_in_the_strip_rules_color() {
+    let h = shown_as_table(
+        themed(TestHarness::default(), DEFAULT_KEYMAP, "ermine_night"),
+        "sales.csv",
+        SALES_CSV,
+    );
+    let header = i16::try_from(focused_area(&h).y + 3).expect("a header row") * 16;
+    let hairlines: Vec<[u8; 3]> = decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.height == 1 && bar.y == header + 15 => Some(bar.color),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(hairlines, [HAIRLINE]);
+}
+
 /// The [`strip_parts`] that start left of the strip's hint, the pieces of its
 /// chips.
 fn strip_chips(h: &TestHarness, strip: i32) -> (Vec<StripRun>, Vec<StripBar>) {
@@ -3795,4 +4072,59 @@ fn px_top(row: i16, nudge: [i16; 2]) -> i32 {
 fn px_col(px: i32) -> i16 {
     let col = M1.px_cols(u32::try_from(px).expect("a px on screen"));
     i16::try_from(col).expect("a column on screen")
+}
+
+/// The runs on the line whose top stands at screen px `line` in `h`'s scene,
+/// from 34 px into its pixel table's frame on, in the order the scene draws
+/// them.
+fn grid_runs(h: &TestHarness, line: i32) -> Vec<GridRun> {
+    let [.., left] = frame_inner(h);
+    let lead = px_col(left + 34);
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if px_top(run.row, nudge) == line && run.col >= lead => {
+                Some((run.col, run.color, run.bold, run.text))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The screen px top of the line of the header of `h`'s pixel grid, centered in
+/// its 20 px band, or of its body row `row`, under a query of `query_lines`
+/// lines.
+fn grid_line(h: &TestHarness, query_lines: u32, row: Option<u16>) -> i32 {
+    let area = focused_area(h);
+    let look = TableBox::of(M1, area, [0; 4], query_lines);
+    let top = row.map_or(look.header_top() + 1, |row| look.row_top(row));
+    i32::from(area.y) * 18 + i32::try_from(top).expect("a line on screen")
+}
+
+/// The runs that `h`'s pixel grid draws `texts` in across the
+/// [`SALES_COLUMNS`] at the Ui size, in `colors` and bold where `bold`.
+///
+/// The columns stand from 34 px into the frame, each as wide as its chars with
+/// 6 px at each side. A text stands 6 px inside its column, and a number's ends
+/// 6 px inside the column's right edge.
+fn grid_row(h: &TestHarness, texts: [&str; 7], colors: [[u8; 3]; 7], bold: bool) -> Vec<GridRun> {
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let [.., left] = frame_inner(h);
+    let mut x = left + 34;
+    SALES_COLUMNS
+        .into_iter()
+        .zip(texts)
+        .zip(colors)
+        .map(|(((_, chars, numeric), text), color)| {
+            let width = i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
+            let advance = text_run::advance_sixteenths(text.chars().count(), ui);
+            let col = match numeric {
+                true => px_col(x + width - 6) - i16::try_from(advance).expect("a run on screen"),
+                false => px_col(x + 6),
+            };
+            x += width;
+            (col, color, bold, text.to_string())
+        })
+        .collect()
 }
