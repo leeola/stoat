@@ -130,6 +130,10 @@ const QUERY_RULE_PX: u16 = 34;
 /// that a Filter or Sort Chip's clause takes.
 const CLAUSE_ACCENT_PX: u16 = 2;
 
+/// The board px from where a pixel query's corner label ends to the frame's
+/// inner right edge.
+const CORNER_RIGHT_PX: u16 = 8;
+
 /// What a table view's paint reads beside its own state.
 ///
 /// The editors hold the Query Editor's editor, the buffers hold the source and
@@ -392,6 +396,11 @@ struct QueryText {
     /// Each row of the grid that a Filter or Sort Chip's clause takes, with the
     /// chip's style. A paint in pixels leaves the rows untinted in the grid.
     clauses: Vec<(u16, Style)>,
+    /// The words of the query's corner label, by [`table::query_label`].
+    corner: &'static str,
+    /// The column past the last char the editor painted on the query's last
+    /// row, the char under the cursor's block among them.
+    last_end: u16,
     /// The cell of the primary cursor whose block [`paint_query`] lifted off
     /// the grid, and the char the block covered.
     caret: Option<((u16, u16), String)>,
@@ -769,7 +778,8 @@ fn paint_surface(
 /// the row 34 px into the frame. A wrapped line numbers only its first row.
 ///
 /// A row that a Filter or Sort Chip's clause takes tints under its gutter and
-/// text, by [`tint_clause_px`].
+/// text, by [`tint_clause_px`]. The last line ends in the query's corner
+/// label, by [`paint_query_corner`].
 ///
 /// A focused query's caret is the board's block in `ui.table.query.cursor`'s
 /// background, one char wide and 15 px tall under 1 px of its line, with the
@@ -814,6 +824,7 @@ fn paint_query_px(
 
     let caret_row = query.caret.as_ref().map(|&((_, y), _)| y);
     let mut caret_line = None;
+    let mut last = None;
     let mut gutter = QueryGutter::new(scratch, theme);
     for placed in rows {
         if Some(placed.row) == caret_row {
@@ -830,6 +841,22 @@ fn paint_query_px(
             bare,
         };
         scratch.emit_span(placed, span, placer, buf, scene);
+        last = Some(placed);
+    }
+
+    if let Some(placed) = last {
+        let chars = usize::from(query.last_end.saturating_sub(text.x));
+        let after = col.saturating_add(text_run::advance_sixteenths(chars + 1, scale));
+        paint_query_corner(
+            scratch,
+            query.corner,
+            placed,
+            after,
+            theme,
+            placer,
+            buf,
+            scene,
+        );
     }
 
     let Some((((x, _), covered), line)) = query.caret.as_ref().zip(caret_line) else {
@@ -896,6 +923,55 @@ fn tint_clause_px(
         };
         pixel_rows::bar(placer, m, area, &mark, buf, scene);
     }
+}
+
+/// Draw `words`, the Query Editor's corner label, at the right end of
+/// `scratch`'s last query line `placed`, where the TableRaw board labels the
+/// query's language.
+///
+/// The words draw at the Small size in `ui.table.chip.close`'s foreground,
+/// faded as the pane's colors are, and end 8 px inside the frame's inner
+/// right. They draw only where they start at or past `after`, which stands one
+/// char at the Ui size past the line's text, so a frame too narrow to hold
+/// them draws none.
+#[allow(clippy::too_many_arguments)]
+fn paint_query_corner(
+    scratch: &Scratch<'_>,
+    words: &str,
+    placed: PlacedRow,
+    after: u16,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let [left, _, width, _] = look.inner();
+    let scale = theme.type_scale(TypeRole::Small);
+    let end = m.px_cols((left + width).saturating_sub(m.px(CORNER_RIGHT_PX)));
+    let Some(start) = end
+        .checked_sub(text_run::advance_sixteenths(words.chars().count(), scale))
+        .filter(|&start| start >= after)
+    else {
+        return;
+    };
+
+    let fg = paint::style_rgb(theme.get(scope::UI_TABLE_CHIP_CLOSE).fg);
+    let anchor = placer.line(m, area, placed.line, scene);
+    TextRun {
+        col: i16::try_from(start).unwrap_or(i16::MAX),
+        row: 0,
+        scale,
+        color: scratch.faded(fg.unwrap_or(scratch.fallback)),
+        bg: None,
+        text: words,
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+    }
+    .render(anchor, buf, scene);
 }
 
 /// Swap the colors of each reversed cell of `grid` and clear its reversal.
@@ -1199,15 +1275,17 @@ fn tree_starts(regions: TableRegions) -> [u16; 4] {
 /// focused one while the pane is `focused` and the query holds its focus. The
 /// query's diagnostics draw on its text as a file's do.
 ///
-/// With `pixels` the caller draws the query in pixels from `buf`, with a caret
-/// and clause tints of its own. The focused editor's primary cursor then
-/// leaves no block, and the rows a Filter or Sort Chip's clause takes keep the
-/// query's surface. Without it those rows are tinted after the editor paints,
-/// by [`tint_clauses`].
+/// With `pixels` the caller draws the query in pixels from `buf`, with a caret,
+/// clause tints, and a corner label of its own. The focused editor's primary
+/// cursor then leaves no block, and the rows a Filter or Sort Chip's clause
+/// takes keep the query's surface. Without it those rows are tinted after the
+/// editor paints, by [`tint_clauses`], and the last row takes the corner label
+/// by [`write_query_corner`].
 ///
 /// The answer says where the editor's text landed, which of its rows start a
-/// line, where the lifted block stood, and which rows the clauses take. It is
-/// `None` where the editor drew no text.
+/// line, where the lifted block stood, which rows the clauses take, and the
+/// corner label with how far the last row's text runs. It is `None` where the
+/// editor drew no text.
 #[allow(clippy::too_many_arguments)]
 fn paint_query(
     state: &TableState,
@@ -1287,12 +1365,15 @@ fn paint_query(
         false,
     );
     let rect = editor.text_rect;
+    let last_end = painted_end(buf, area.bottom() - 1, area.left()..area.right());
     let caret = rect
         .filter(|_| pixels && editor_focused)
         .and_then(|rect| lift_caret_block(editor, rect, body, buf));
     let clauses = clause_rows(state, editor, area, theme);
+    let corner = table::query_label(state.frame);
     if !pixels {
         tint_clauses(&clauses, area, body, buf, scene);
+        write_query_corner(corner, last_end, area, theme, buf);
     }
 
     let rect = rect?;
@@ -1304,8 +1385,19 @@ fn paint_query(
         numbered: numbered_rows(editor, rect),
         cursor_line,
         clauses,
+        corner,
+        last_end,
         caret,
     })
+}
+
+/// The column past the last char painted on row `y` of `buf` across `xs`, or
+/// `xs.start` where none of those cells holds one.
+fn painted_end(buf: &Buffer, y: u16, xs: Range<u16>) -> u16 {
+    let start = xs.start;
+    xs.rev()
+        .find(|&x| buf[(x, y)].symbol() != " ")
+        .map_or(start, |x| x + 1)
 }
 
 /// Take the block of `editor`'s primary cursor off `buf`, where the editor
@@ -1426,6 +1518,31 @@ fn clause_rows(
         }
     }
     rows
+}
+
+/// Write `words`, the Query Editor's corner label, at the right end of
+/// `area`'s last row, ending one cell inside its right edge, in
+/// `ui.table.chip.close`'s foreground over the row's own background.
+///
+/// The words go down only where they start past `painted`, the column after
+/// the last char the editor painted on the row, which leaves that column blank
+/// between them.
+fn write_query_corner(words: &str, painted: u16, area: Rect, theme: &Theme, buf: &mut Buffer) {
+    let width = u16::try_from(words.width()).unwrap_or(u16::MAX);
+    let Some(x) = area
+        .right()
+        .checked_sub(width.saturating_add(1))
+        .filter(|&x| x > painted)
+    else {
+        return;
+    };
+
+    let style = Style {
+        fg: theme.get(scope::UI_TABLE_CHIP_CLOSE).fg,
+        ..Style::default()
+    };
+    let y = area.bottom() - 1;
+    text::write_str_clipped(buf, x, y, words, style, area.right() - 1);
 }
 
 /// Each row of `text` that a line of `editor` starts on, with the line's

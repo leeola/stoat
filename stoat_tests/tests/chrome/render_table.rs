@@ -64,6 +64,15 @@ const QUERY_LABEL: [u8; 3] = [0xc5, 0x9a, 0xf0];
 /// divider color.
 const STRIP_LINE: [u8; 3] = [0x22, 0x25, 0x2b];
 
+/// The corner label of a query in a raw frame.
+const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
+
+/// The corner label of a query in a query frame.
+const QUERY_CORNER: &str = "query \u{b7} Kit \u{b7} query";
+
+/// `ui.table.chip.close` under ermine_night, the corner label's color.
+const CORNER_INK: [u8; 3] = [0x5b, 0x61, 0x6d];
+
 /// ermine_night's Filter and Sort Chip backgrounds then foregrounds, which
 /// tint a pixel query's clause rows and mark their left edges.
 const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
@@ -398,7 +407,7 @@ fn the_grid_shows_names_then_rows() {
         rows(&h, 6),
         [
             "",
-            "   1",
+            with_corner("   1", RAW_CORNER, 80).as_str(),
             "  chips and the column menu wri\u{2026} 10 rows \
              \u{2502}  sort   filter   SQL   join   edit",
             "      order_id int  date date   region string  product string  qty int",
@@ -447,13 +456,14 @@ fn the_grid_shows_names_then_rows() {
 #[test]
 fn an_empty_result_says_why_on_its_first_row() {
     let rows_of = |name, text| rows(&shown_as_table(TestHarness::default(), name, text), 5);
+    let query = with_corner("   1", RAW_CORNER, 80);
 
     assert_eq!(
         [rows_of("empty.csv", "a,b\n"), rows_of("bad.json", "[{]")],
         [
             [
                 "",
-                "   1",
+                query.as_str(),
                 "  chips and the column menu writ\u{2026} 0 rows \
                  \u{2502}  sort   filter   SQL   join   edit",
                 "      a string  b string",
@@ -461,7 +471,7 @@ fn an_empty_result_says_why_on_its_first_row() {
             ],
             [
                 "",
-                "   1",
+                query.as_str(),
                 "  view  tree   table  chips and the colum\u{2026}  \
                  sort   filter   SQL   join   edit",
                 "      path                          type              value",
@@ -873,7 +883,7 @@ fn the_grid_draws_from_its_scroll() {
         rows(&h, 11),
         [
             "",
-            "   1",
+            with_corner("   1", RAW_CORNER, 80).as_str(),
             "  chips and the column menu wri\u{2026} 10 rows \
              \u{2502}  sort   filter   SQL   join   edit",
             "      region string  product string  qty int  revenue decimal  rep string",
@@ -927,12 +937,13 @@ fn the_cursor_column_is_drawn_whole() {
     h.type_keys("End");
     h.snapshot();
     let body = format!("   1  {wide}");
+    let query = with_corner("   1", RAW_CORNER, 80);
 
     assert_eq!(
         rows(&h, 5),
         [
             "",
-            "   1",
+            query.as_str(),
             "  chips and the column menu write\u{2026} 1 row \
              \u{2502}  sort   filter   SQL   join   edit",
             "      g string",
@@ -1269,7 +1280,7 @@ fn the_query_rows_sit_between_the_label_and_the_strip() {
             [
                 "",
                 "   1  take 2",
-                "   2  select {qty}",
+                with_corner("   2  select {qty}", RAW_CORNER, 120).as_str(),
                 "   take 2 \u{d7}   select {qty} \u{d7}  chips and the column menu write into the \
                  \u{2026} 10 rows \u{2502}  sort   filter   SQL   join   edit",
                 "      order_id int  date date   region string  product string  qty int  \
@@ -1343,9 +1354,11 @@ fn the_focused_query_line_shows_its_message() {
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.snapshot();
 
+    let line = " E 1  filter region ==   expected an expression";
+
     assert_eq!(
         rows(&h, 2),
-        ["", " E 1  filter region ==   expected an expression"],
+        ["", with_corner(line, RAW_CORNER, 120).as_str()],
     );
 }
 
@@ -1379,7 +1392,82 @@ fn a_query_that_grows_a_line_shows_both() {
     h.stoat.update(Event::Key(keys::key(KeyCode::Enter)));
     let frame = h.render_composited();
 
-    assert_eq!(frame_rows(&frame, 3), ["", "   1  take 2", "   2"]);
+    assert_eq!(
+        frame_rows(&frame, 3),
+        [
+            "",
+            "   1  take 2",
+            with_corner("   2", RAW_CORNER, 120).as_str(),
+        ],
+    );
+}
+
+/// A query's last row ends in a label for its language and the frame's kind,
+/// `raw` while each row keeps its record and `query` once a group derives
+/// them. The label takes `ui.table.chip.close`'s color, and its last char
+/// stands at column 117.
+#[test]
+fn the_query_corner_label_names_kit() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "take 2\nselect {qty}");
+    let raw = rows(&h, 3);
+    let group = "group {region} (aggregate {n = count this})";
+    ran_query(&mut h, group);
+
+    assert_eq!(
+        (raw, rows(&h, 2), ink(&h, 117, 1)),
+        (
+            vec![
+                String::new(),
+                "   1  take 2".to_string(),
+                with_corner("   2  select {qty}", RAW_CORNER, 120),
+            ],
+            vec![
+                String::new(),
+                with_corner(&format!("   1  {group}"), QUERY_CORNER, 120),
+            ],
+            scope_fg(&h, "ui.table.chip.close"),
+        ),
+    );
+}
+
+/// The corner label draws only while a blank cell stands between it and the
+/// last row's text. The label starts at column 101, so a line of 94 x's,
+/// which ends at column 99, keeps it, and one of 95 hides it. A line of 95
+/// above a short last line keeps it. The x's are not a Kit step, so the gutter
+/// marks their line as an error.
+#[test]
+fn a_long_query_line_hides_the_corner_label() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    let line = |chars| format!(" E 1  {}", "x".repeat(chars));
+    ran_query(&mut h, &"x".repeat(94));
+    let kept = rows(&h, 2);
+    ran_query(&mut h, &"x".repeat(95));
+    let hidden = rows(&h, 2);
+    ran_query(&mut h, &format!("{}\ntake 2", "x".repeat(95)));
+
+    assert_eq!(
+        [kept, hidden, rows(&h, 3)],
+        [
+            vec![String::new(), with_corner(&line(94), RAW_CORNER, 120)],
+            vec![String::new(), line(95)],
+            vec![
+                String::new(),
+                line(95),
+                with_corner("   2  take 2", RAW_CORNER, 120),
+            ],
+        ],
+    );
+}
+
+/// Row `text` of a query in a pane `width` cells wide, ending in the corner
+/// label `words`.
+///
+/// Two cells stand between the label and the pane's right edge, the query's
+/// last, which stays blank, and the frame's.
+fn with_corner(text: &str, words: &str, width: u16) -> String {
+    let start = usize::from(width - 2) - words.chars().count();
+    format!("{text:<start$}{words}")
 }
 
 /// Replaces the focused table's query with `text` and waits out the run's
@@ -2480,12 +2568,12 @@ fn the_query_box_fills_its_padding_and_rows() {
 
 /// A pixel table's query text draws at the Ui size from 43 px into the frame,
 /// past the board's number column and the line's number in it, on its line
-/// 4 px under the frame's inner top.
+/// 4 px under the frame's inner top. The corner label ends the line.
 #[test]
 fn the_query_text_starts_past_the_number_column() {
     let mut h = shown_in_pixels("sales.csv", SALES_CSV);
     ran_query(&mut h, "take 2");
-    let [top, _, _, left] = frame_inner(&h);
+    let [top, right, _, left] = frame_inner(&h);
     let line: Vec<_> = placed(&h)
         .into_iter()
         .filter_map(|(nudge, command)| match command {
@@ -2500,12 +2588,15 @@ fn the_query_text_starts_past_the_number_column() {
     let small = h.stoat.theme.type_scale(TypeRole::Small);
     let col = |chars: usize| px_col(left + 43) + text_run::advance_sixteenths(chars, ui) as i16;
     let number = px_col(left + 26) - text_run::advance_sixteenths(1, small) as i16;
+    let corner =
+        px_col(right - 8) - text_run::advance_sixteenths(RAW_CORNER.chars().count(), small) as i16;
     assert_eq!(
         line,
         [
             (number, small, "1".to_string()),
             (col(0), ui, "take".to_string()),
             (col(5), ui, "2".to_string()),
+            (corner, small, RAW_CORNER.to_string()),
         ],
     );
 }
@@ -2612,6 +2703,91 @@ fn a_query_line_as_wide_as_the_frame_keeps_its_caret() {
 
     let tops: Vec<i32> = blocks.iter().map(|&(_, top, _, _)| top).collect();
     assert_eq!(tops, [top + 4 + 1]);
+}
+
+/// A pixel query's corner label draws on its last line alone, at the Small
+/// size in `ui.table.chip.close`, its advance ending 8 px inside the frame's
+/// inner right.
+#[test]
+fn a_pixel_query_corner_label_ends_inside_the_frame() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "take 2\nselect {qty}");
+    let [top, right, _, _] = frame_inner(&h);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let start =
+        px_col(right - 8) - text_run::advance_sixteenths(RAW_CORNER.chars().count(), small) as i16;
+
+    assert_eq!(
+        corner_runs(&h),
+        [(
+            start,
+            top + 4 + 18,
+            small,
+            RAW_CORNER.to_string(),
+            CORNER_INK
+        )],
+    );
+}
+
+/// A pixel query's corner label draws only while one char at the Ui size
+/// stands between it and the last line's text.
+///
+/// The harness draws a Ui char a cell, 16 sixteenths, wide. The text starts at
+/// sixteenth 103 and the label at 1607, 94 chars on, so a line of 93 chars
+/// leaves one char between them and keeps the label, and one of 94 hides it.
+/// The focused query's caret on the last char still counts the char it covers.
+///
+/// Each line filters on a string of x's, so no error message follows it.
+#[test]
+fn a_long_pixel_query_line_hides_the_corner_label() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    let [top, ..] = frame_inner(&h);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let line = |chars: usize| format!("filter region == \"{}\"", "x".repeat(chars - 19));
+    ran_query(&mut h, &line(93));
+    let kept = corner_runs(&h);
+    ran_query(&mut h, &line(94));
+    let hidden = corner_runs(&h);
+    h.type_keys("Tab End");
+    h.snapshot();
+
+    assert_eq!(
+        [kept, hidden, corner_runs(&h)],
+        [
+            vec![(1607, top + 4, small, RAW_CORNER.to_string(), CORNER_INK)],
+            vec![],
+            vec![],
+        ],
+    );
+}
+
+/// An unfocused pixel query's corner label fades toward the surface as the
+/// pane's colors do.
+#[test]
+fn an_unfocused_pixel_query_corner_label_fades_with_its_pane() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let inks: Vec<[u8; 3]> = corner_runs(&h).into_iter().map(|run| run.4).collect();
+
+    assert_eq!(inks, [dim_rgb(CORNER_INK, SURFACE, 0.5), CORNER_INK]);
+}
+
+/// Each text run of `h`'s scene whose text is a corner label, as its left, px
+/// top, scale, text, and color.
+fn corner_runs(h: &TestHarness) -> Vec<(i16, i32, u16, String, [u8; 3])> {
+    let corners = [RAW_CORNER, QUERY_CORNER];
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if corners.contains(&run.text.as_str()) => {
+                let top = px_top(run.row, nudge);
+                Some((run.col, top, run.scale, run.text, run.color))
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// A focused query in cells keeps the editor's cursor block on the char under

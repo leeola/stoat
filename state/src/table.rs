@@ -2103,6 +2103,15 @@ pub fn frame_label(table: &TableState, compressed: bool) -> String {
     }
 }
 
+/// The words in the bottom right corner of the Query Editor of a table whose
+/// frame is `frame`, which give the query's language and the frame's kind.
+pub fn query_label(frame: FrameKind) -> &'static str {
+    match frame {
+        FrameKind::Raw => "query \u{b7} Kit \u{b7} raw",
+        FrameKind::Query => "query \u{b7} Kit \u{b7} query",
+    }
+}
+
 /// What `table`'s pane status row says of its source and of the cursor's
 /// place.
 ///
