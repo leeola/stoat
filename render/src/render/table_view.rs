@@ -201,6 +201,10 @@ const CAPABILITY_STRIKE_PX: u16 = 7;
 /// The board px between a pixel grid header's name and each mark after it.
 const HEADER_MARK_GAP_PX: u16 = 4;
 
+/// The board px between a pixel grid row's number and the end of the lead
+/// before its first column.
+const ROW_NUMBER_PAD_PX: u16 = 8;
+
 /// What a table view's paint reads beside its own state.
 ///
 /// The editors hold the Query Editor's editor, the buffers hold the source and
@@ -730,8 +734,9 @@ impl QueryGutter {
 /// surface on the pane's Island, with its frame and regions at the boards'
 /// heights as [`TableBox`] stacks them and no cell under it written. Its grid
 /// columns are as wide as their text at the Ui size with 6 px pads, after a
-/// 34 px lead, and its header leaves the Type Tags out. Every other terminal
-/// lays the regions out in cells, as [`table::regions`] does.
+/// 34 px lead that holds each row's number at the Small size, and its header
+/// leaves the Type Tags out. Every other terminal lays the regions out in
+/// cells, as [`table::regions`] does.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
@@ -777,8 +782,8 @@ pub(crate) fn render_table(
 /// The cell form paints them into the pane's own cells, and the pixel form
 /// into the scratch grid of [`paint_surface`]. Each form paints the Query
 /// Editor into `regions.query` itself, by [`paint_query`]. The pixel form
-/// draws the grid's columns by [`paint_grid_px`] and passes none here, so its
-/// grid's body rows hold their gutters and nothing past them.
+/// passes no columns here, since [`paint_grid_px`] draws its grid's header and
+/// body rows.
 #[allow(clippy::too_many_arguments)]
 fn paint_regions(
     area: Rect,
@@ -814,10 +819,7 @@ fn paint_regions(
         return strip;
     }
 
-    let numbers = frame
-        .theme
-        .get(scope::UI_TEXT)
-        .patch(frame.theme.get(scope::UI_TABLE_ROW_NUMBER));
+    let numbers = row_number_style(frame.theme);
     let cells = CellStyles::new(frame.theme);
     let number_width = usize::from(regions.gutter.saturating_sub(1));
     let mut number = String::new();
@@ -857,10 +859,10 @@ fn paint_regions(
 /// [`paint_query_px`], the chip strip's words, chips, and view switch by
 /// [`paint_strip_px`], and its hint, count, and Capability Strip against the
 /// frame's right by [`paint_strip_end_px`]. The Grid layout's header and body
-/// draw in the columns of [`fit_columns_px`] by [`paint_grid_px`], with only
-/// each body row's number drawn from the grid. A rule in `ui.divider` closes
-/// off the Query Editor and the chip strip, and one in `ui.table.strip.rule`
-/// the header.
+/// rows draw by [`paint_grid_px`] in the columns of [`fit_columns_px`], and
+/// none of their cells from the grid. A rule in `ui.divider` closes off the
+/// Query Editor and the chip strip, and one in `ui.table.strip.rule` the
+/// header.
 ///
 /// The frame goes out after the regions, its ring at the board's margins
 /// inside the Island, whose sides reach `reach` px past the pane. Its label
@@ -948,17 +950,8 @@ fn paint_surface(
         buf,
         scene,
     );
-    // The Grid layout draws its header, and each body row past the row's
-    // number, by `paint_grid_px`.
     let layout = state.layout;
-    let bridged = |row: u16| match layout {
-        TableLayout::Grid if row == regions.header.y => None,
-        TableLayout::Grid => {
-            let number = regions.gutter.saturating_sub(1);
-            Some(regions.body.x..regions.body.x.saturating_add(number))
-        },
-        TableLayout::Tree => Some(1..look.columns().saturating_add(1)),
-    };
+    let cells = 1..look.columns().saturating_add(1);
     let mut rings = Vec::new();
     for placed in rows {
         match strip {
@@ -986,8 +979,10 @@ fn paint_surface(
                 );
             },
             _ => {
-                if let Some(cells) = bridged(placed.row) {
-                    scratch.emit(placed, cells, &mut placer, buf, scene);
+                // The Grid layout's header and body rows draw by
+                // `paint_grid_px`, after the loop.
+                if layout == TableLayout::Tree {
+                    scratch.emit(placed, cells.clone(), &mut placer, buf, scene);
                 }
             },
         }
@@ -1661,10 +1656,11 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// `scratch`'s [`TableBox`] places the rows of `regions`, as the TableRaw
 /// board sets them.
 ///
-/// The header draws by [`paint_header_px`]. Each body row draws a run per
-/// column of its cell's text at the Ui size, in the style of what the cell
-/// holds, 6 px inside the column and flush right in a column of numbers. Each
-/// color fades as the pane's colors do.
+/// The header draws by [`paint_header_px`]. Each body row draws its number
+/// from 1 at the Small size in the [`row_number_style`], ending 8 px short of
+/// the 34 px lead's end, then a run per column of its cell's text at the Ui
+/// size, in the style of what the cell holds, 6 px inside the column and flush
+/// right in a column of numbers. Each color fades as the pane's colors do.
 ///
 /// A result with no rows draws the [`no_rows_message`] on the first body row
 /// instead, muted, from 34 px into the frame and cut at its inner right.
@@ -1702,8 +1698,23 @@ fn paint_grid_px(
     let scale = theme.type_scale(TypeRole::Ui);
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
     let cells = CellStyles::new(theme);
-    for (placed, row) in body.zip(result.rows.iter().skip(state.scroll.0)) {
+
+    let number_style = row_number_style(theme);
+    let number_color = fg(number_style);
+    let number_scale = theme.type_scale(TypeRole::Small);
+    let lead_end = look.inner()[0] + m.px(TableBox::LEAD_PX);
+    let number_end = m.px_cols(lead_end - m.px(ROW_NUMBER_PAD_PX));
+    let mut digits = String::new();
+
+    let shown = result.rows.iter().enumerate().skip(state.scroll.0);
+    for (placed, (index, row)) in body.zip(shown) {
         let anchor = placer.line(m, area, placed.line, scene);
+        digits.clear();
+        write!(digits, "{}", index + 1).expect("writing to a String is infallible");
+        let advance = text_run::advance_sixteenths(digits.len(), number_scale);
+        let col = number_end.saturating_sub(advance);
+        grid_run(col, &digits, number_color, number_style, number_scale).render(anchor, buf, scene);
+
         for px in columns {
             let column = &result.columns[px.index];
             let (content, style) = cells.of(shape::cell(row, column).as_ref(), column);
@@ -3174,6 +3185,13 @@ fn header_style(theme: &Theme) -> Style {
         .get(scope::UI_TEXT)
         .add_modifier(Modifier::BOLD)
         .patch(theme.get(scope::UI_TABLE_HEADER))
+}
+
+/// The style of a table's row numbers, `ui.table.row.number` over `ui.text`.
+fn row_number_style(theme: &Theme) -> Style {
+    theme
+        .get(scope::UI_TEXT)
+        .patch(theme.get(scope::UI_TABLE_ROW_NUMBER))
 }
 
 /// Where text `chars` cells wide starts in `placed`, flush right for a column

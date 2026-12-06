@@ -105,6 +105,9 @@ const HEADER_BAND: [u8; 3] = [0x1b, 0x1d, 0x22];
 const CELL_INT: [u8; 3] = [0xf2, 0xa8, 0x69];
 const CELL_DATE: [u8; 3] = [0x8f, 0xd1, 0x8a];
 
+/// `ui.table.row.number` under ermine_night, the disabled gray.
+const ROW_NUMBER: [u8; 3] = [0x5b, 0x61, 0x6d];
+
 /// The columns of [`SALES_CSV`], each name with the chars of the longer of it
 /// and its widest cell, and whether its values are numbers.
 const SALES_COLUMNS: [(&str, u16, bool); 7] = [
@@ -161,6 +164,10 @@ type StripBar = (i16, u16, i32, u16, [u8; 3], u8);
 /// A run on a pixel grid's row in a scene, as its left, color, whether it is
 /// bold, and its text.
 type GridRun = (i16, [u8; 3], bool, String);
+
+/// A run in the lead of a pixel grid's row in a scene, as its left, color,
+/// scale, whether it is bold, and its text.
+type LeadRun = (i16, [u8; 3], u16, bool, String);
 
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
@@ -2990,6 +2997,9 @@ fn a_query_scrolled_into_a_wrapped_line_keeps_its_number() {
 
 /// An unfocused pixel query's rule and numbers fade toward the surface as the
 /// pane's colors do.
+///
+/// A number is told from the grid's row number in the same column by the rule
+/// on its line.
 #[test]
 fn an_unfocused_pixel_query_gutter_fades_with_its_pane() {
     let mut h = shown_in_pixels("sales.csv", SALES_CSV);
@@ -2997,15 +3007,25 @@ fn an_unfocused_pixel_query_gutter_fades_with_its_pane() {
     let (number, ..) = gutter_number(&h, 0, "1", MUTED);
     h.type_action("SplitDown()");
     h.snapshot();
-    let gutters: Vec<[u8; 3]> = placed(&h)
+    let commands = placed(&h);
+    let is_rule = |bar: &BarCommand| (bar.width, bar.height) == (M1.cols(1), M1.rows16(18));
+    let ruled: Vec<i32> = commands
+        .iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if is_rule(bar) => Some(px_top(bar.y, *nudge)),
+            _ => None,
+        })
+        .collect();
+    let gutters: Vec<[u8; 3]> = commands
         .into_iter()
-        .filter_map(|(_, command)| match command {
-            Command::TextRun(run) if (run.col, run.text.as_str()) == (number, "1") => {
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run)
+                if (run.col, run.text.as_str()) == (number, "1")
+                    && ruled.contains(&px_top(run.row, nudge)) =>
+            {
                 Some(run.color)
             },
-            Command::Bar(bar) if (bar.width, bar.height) == (M1.cols(1), M1.rows16(18)) => {
-                Some(bar.color)
-            },
+            Command::Bar(bar) if is_rule(&bar) => Some(bar.color),
             _ => None,
         })
         .collect();
@@ -3719,27 +3739,34 @@ fn a_filtered_sorted_column_draws_both_marks() {
     );
 }
 
-/// A pixel grid numbers each body row in its 34 px lead, left of its columns.
+/// A pixel grid's 34 px lead holds each body row's number alone, at the Small
+/// size in `ui.table.row.number`, its right end 8 px short of the lead's end.
+///
+/// Rows 0, 1, and 9 read `1`, `2`, and `10`, so a two-digit number ends where a
+/// one-digit one does.
 #[test]
-fn a_pixel_grid_numbers_its_rows_in_its_lead() {
+fn row_numbers_end_eight_px_inside_the_lead() {
     let h = shown_in_pixels("sales.csv", SALES_CSV);
-    let [.., left] = frame_inner(&h);
-    let lead = px_col(left + 34);
-    let number = |row| {
-        let line = grid_line(&h, 1, Some(row));
-        let text: String = placed(&h)
-            .into_iter()
-            .filter_map(|(nudge, command)| match command {
-                Command::TextRun(run) if px_top(run.row, nudge) == line && run.col < lead => {
-                    Some(run.text)
-                },
-                _ => None,
-            })
-            .collect();
-        text.trim().to_string()
-    };
 
-    assert_eq!([number(0), number(1)], ["1", "2"]);
+    assert_eq!(
+        [0, 1, 9].map(|row| lead_runs(&h, row)),
+        ["1", "2", "10"].map(|text| row_number(&h, text)),
+    );
+}
+
+/// A scrolled pixel grid numbers each row it shows by the row's place in the
+/// result, as the cell grid does, so its last row at the end of 40 reads `40`.
+#[test]
+fn a_scrolled_pixel_grid_numbers_rows_by_their_place_in_the_result() {
+    let csv = (1..=40).fold("n\n".to_string(), |csv, n| csv + &format!("{n}\n"));
+    let mut h = shown_in_pixels("count.csv", &csv);
+    let ws = h.stoat.active_workspace_mut();
+    ws.focused_table_mut().expect("a table").cursor = (39, 0);
+    h.snapshot();
+    let ws = h.stoat.active_workspace();
+    let last = ws.focused_table().expect("a table").viewport.0 - 1;
+
+    assert_eq!(lead_runs(&h, last), row_number(&h, "40"));
 }
 
 /// A pixel grid whose query keeps no rows says so on its first body row, muted,
@@ -3816,9 +3843,11 @@ fn a_narrow_pixel_grid_scrolls_to_the_cursors_column() {
     );
 }
 
-/// An unfocused pane's pixel grid fades its header band, its names, and its
-/// cells toward the surface as the pane's colors do, and the focused split
-/// beside it draws its own whole.
+/// An unfocused pane's pixel grid fades its header band, its names, its cells,
+/// and its row numbers toward the surface as the pane's colors do, and the
+/// focused split beside it draws its own whole.
+///
+/// Row 3's number is the one `3` either pane draws.
 #[test]
 fn an_unfocused_pixel_grid_fades_with_its_pane() {
     let mut h = shown_in_pixels("sales.csv", SALES_CSV);
@@ -3829,14 +3858,14 @@ fn an_unfocused_pixel_grid_fades_with_its_pane() {
         .into_iter()
         .filter_map(|(_, command)| match command {
             Command::Bar(bar) if bar.height == M1.rows16(20) => Some(bar.color),
-            Command::TextRun(run) if ["order_id", "10241"].contains(&run.text.as_str()) => {
+            Command::TextRun(run) if ["order_id", "10241", "3"].contains(&run.text.as_str()) => {
                 Some(run.color)
             },
             _ => None,
         })
         .collect();
 
-    let whole = [HEADER_BAND, CARET, CELL_INT];
+    let whole = [HEADER_BAND, CARET, CELL_INT, ROW_NUMBER];
     let faded = whole.map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
     assert_eq!(drawn, [faded, whole].concat());
 }
@@ -4127,4 +4156,30 @@ fn grid_row(h: &TestHarness, texts: [&str; 7], colors: [[u8; 3]; 7], bold: bool)
             (col, color, bold, text.to_string())
         })
         .collect()
+}
+
+/// The runs in the 34 px lead of body row `row` of `h`'s pixel grid, under a
+/// one-line query, in the order the scene draws them.
+fn lead_runs(h: &TestHarness, row: u16) -> Vec<LeadRun> {
+    let [.., left] = frame_inner(h);
+    let (lead, line) = (px_col(left + 34), grid_line(h, 1, Some(row)));
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if px_top(run.row, nudge) == line && run.col < lead => {
+                Some((run.col, run.color, run.scale, run.bold, run.text))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The lead of a pixel grid row whose number reads `text`, one run at the
+/// Small size in `ui.table.row.number`, its right end 26 px into the frame.
+fn row_number(h: &TestHarness, text: &str) -> Vec<LeadRun> {
+    let [.., left] = frame_inner(h);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let advance = text_run::advance_sixteenths(text.len(), small);
+    let col = px_col(left + 26) - i16::try_from(advance).expect("a run on screen");
+    vec![(col, ROW_NUMBER, small, false, text.to_string())]
 }
