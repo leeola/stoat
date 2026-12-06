@@ -721,6 +721,38 @@ impl TableState {
         self.clamp_cursor();
     }
 
+    /// Scroll the rows `lines` rows down, a negative count up, and keep the
+    /// cursor among the rows shown.
+    ///
+    /// The view stops at the first row, and where the last row ends the rows
+    /// shown. A cursor the view leaves behind moves to the first or the last
+    /// row shown, and one still shown stays. Under the tree layout the tree's
+    /// rows scroll under its root row.
+    pub fn scroll_rows(&mut self, lines: isize) {
+        let shown = usize::from(self.viewport.0);
+        let (cursor, scroll, count) = match self.layout {
+            TableLayout::Grid => (
+                &mut self.cursor.0,
+                &mut self.scroll.0,
+                self.result.rows.len(),
+            ),
+            TableLayout::Tree => (
+                &mut self.tree_cursor,
+                &mut self.tree_scroll,
+                self.tree.len(),
+            ),
+        };
+        *scroll = scroll
+            .saturating_add_signed(lines)
+            .min(count.saturating_sub(shown));
+        *cursor = (*cursor).clamp(*scroll, *scroll + shown.saturating_sub(1));
+
+        match self.layout {
+            TableLayout::Grid => self.clamp_cursor(),
+            TableLayout::Tree => self.clamp_tree(),
+        }
+    }
+
     /// Take a paint's body height of `rows` rows, and scroll the rows to keep
     /// the cursor's row in view in it.
     ///

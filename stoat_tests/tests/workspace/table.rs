@@ -1,3 +1,4 @@
+use crossterm::event::MouseEventKind;
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Position;
 use std::{
@@ -20,7 +21,10 @@ use stoat::{
     table::{
         self, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableState,
     },
-    test_fixture::table::{ORDERS_JSON, SALES_CSV},
+    test_fixture::{
+        mouse_event,
+        table::{ORDERS_JSON, SALES_CSV},
+    },
     test_harness::{self, TestHarness},
     EventLoop,
 };
@@ -180,6 +184,46 @@ fn cursor_after(height: u16, keys: &str) -> (usize, usize) {
     let mut h = sales_table(height);
     h.type_keys(keys);
     focused_table(&h).cursor
+}
+
+/// The rows `h`'s focused table shows, and what wheel notches over the middle
+/// of its pane leave after three down, fifty more down, and fifty up.
+///
+/// Each walk paints, as the redraw a notch asks for does, then reads the last
+/// notch's effect, the first shown row, and the cursor's row of the table's
+/// layout.
+fn wheel_walk(mut h: TestHarness) -> (u16, [(UpdateEffect, usize, usize); 3]) {
+    let area = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).area
+    };
+    let (column, row) = (area.x + area.width / 2, area.y + area.height / 2);
+    let shown = focused_table(&h).viewport.0;
+
+    let walks = [3_isize, 50, -50].map(|notches| {
+        let kind = match notches > 0 {
+            true => MouseEventKind::ScrollDown,
+            false => MouseEventKind::ScrollUp,
+        };
+        let mut effect = UpdateEffect::None;
+        for _ in 0..notches.unsigned_abs() {
+            effect = h.stoat.update(mouse_event(kind, column, row));
+        }
+        h.snapshot();
+
+        let table = focused_table(&h);
+        match table.layout {
+            TableLayout::Grid => (effect, table.scroll.0, table.cursor.0),
+            TableLayout::Tree => (effect, table.tree_scroll, table.tree_cursor),
+        }
+    });
+    (shown, walks)
+}
+
+/// A csv of one column `n` and forty rows.
+fn forty_rows() -> String {
+    let rows: String = (0..40).map(|n| format!("{n}\n")).collect();
+    format!("n\n{rows}")
 }
 
 #[test]
@@ -1041,6 +1085,53 @@ fn a_shorter_result_pulls_the_cursor_in() {
     let table = focused_table(&h);
 
     assert_eq!((table.cursor, table.scroll), ((4, 1), (0, 0)));
+}
+
+/// A wheel notch over a table scrolls its rows by a row and redraws, and the
+/// cursor stays among the six rows shown.
+///
+/// The first row shown carries the cursor down and the last carries it up.
+/// The rows stop at the first row, and where the last of the forty rows ends
+/// the rows shown.
+#[test]
+fn the_wheel_scrolls_table_rows_and_carries_the_cursor() {
+    let h = shown_table("rows.csv", &forty_rows(), 12);
+    let redraw = UpdateEffect::Redraw;
+
+    assert_eq!(
+        wheel_walk(h),
+        (6, [(redraw, 3, 3), (redraw, 34, 34), (redraw, 0, 5)]),
+    );
+}
+
+/// A table too short to show a row keeps its cursor on a row of the result
+/// when the wheel scrolls past the last row, in the grid and the tree alike.
+#[test]
+fn the_wheel_keeps_the_cursor_on_a_row_when_no_row_shows() {
+    let grid = wheel_walk(shown_table("rows.csv", &forty_rows(), 4));
+    let tree = wheel_walk(shown_table("orders.json", ORDERS_JSON, 4));
+    let redraw = UpdateEffect::Redraw;
+
+    assert_eq!(
+        [grid, tree],
+        [
+            (0, [(redraw, 3, 3), (redraw, 39, 39), (redraw, 0, 0)]),
+            (0, [(redraw, 3, 3), (redraw, 19, 19), (redraw, 0, 0)]),
+        ],
+    );
+}
+
+/// The wheel scrolls a tree's twenty rows as it scrolls a grid's, five of
+/// them shown under the root row.
+#[test]
+fn the_wheel_scrolls_a_trees_rows_under_its_root_row() {
+    let h = shown_table("orders.json", ORDERS_JSON, 12);
+    let redraw = UpdateEffect::Redraw;
+
+    assert_eq!(
+        wheel_walk(h),
+        (5, [(redraw, 3, 3), (redraw, 15, 15), (redraw, 0, 4)]),
+    );
 }
 
 #[test]

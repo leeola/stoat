@@ -2044,6 +2044,9 @@ pub fn handle_mouse_scroll(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> 
 /// renders, and a trackpad flick of ~100 events must not repaint per event. A
 /// run pane scrolls by whole notches, so its share accrues on the session.
 ///
+/// A table pane steps its rows a row per notch, and keeps its cursor among the
+/// rows it shows.
+///
 /// A terminal or agent pane also steps by whole notches. It walks its history,
 /// or on the alternate screen it sends the child arrow keys, the convention a
 /// pager or an editor scrolls by.
@@ -2073,6 +2076,17 @@ pub(crate) fn scroll_view_at(
             for _ in 0..steps.unsigned_abs() {
                 run_state.wheel_scroll(steps > 0, (area.height as usize).saturating_sub(1), cmds);
             }
+            UpdateEffect::Redraw
+        },
+        View::Table(id) => {
+            let steps = take_whole_notches(stoat, lines);
+            if steps == 0 {
+                return UpdateEffect::None;
+            }
+            let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) else {
+                return UpdateEffect::None;
+            };
+            table.scroll_rows(steps as isize);
             UpdateEffect::Redraw
         },
         View::Agent(id) | View::Terminal(id) => {
