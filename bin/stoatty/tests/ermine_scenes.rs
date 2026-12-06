@@ -78,6 +78,7 @@ const CURSOR_LINE: [u8; 3] = [0x1b, 0x1e, 0x24];
 const READONLY_FRAME: [u8; 3] = [0x8a, 0x76, 0x50];
 const TABLE_QUERY: [u8; 3] = [0x14, 0x16, 0x19];
 const TABLE_CURSOR_ROW: [u8; 3] = [0x1c, 0x1f, 0x25];
+const SELECT: [u8; 3] = [0x23, 0x32, 0x4a];
 const TINT_OURS: [u8; 3] = [0x18, 0x24, 0x1b];
 const TINT_THEIRS: [u8; 3] = [0x23, 0x1d, 0x2e];
 const TINT_CONFLICT: [u8; 3] = [0x2a, 0x1b, 0x1d];
@@ -4592,6 +4593,134 @@ fn the_raw_table_strip_draws_its_chips_and_capabilities() {
         ),
     ];
     expect_checks(&shot, &mut home, &checks, "raw_table_strip");
+}
+
+/// The JSON tree draws its four columns, its view switch, and the rows the
+/// cursor's key marks.
+///
+/// `:table` opens the records of `orders.json` as the tree. Its header reads
+/// the columns' names from x 57, 325, 493, and 701, past the 34 px lead and
+/// the 8 px gaps around the 260, 160, and 200 px `path`, `type`, and `value`
+/// columns. Each name's ink starts within 5 px of its column's left, and the
+/// 8 px before that hold none.
+///
+/// The strip's view switch fills its lit `tree` half on the strong surface
+/// and its unlit `table` half on the hover surface. The halves stand 16 px
+/// tall from y 72 and touch, with no column between them.
+///
+/// The cursor opens on the first record's row, y 132 to 149. Two `j` presses
+/// move it onto the record's `status` key, which marks the `status` row of
+/// every record on the select surface, y 168 to 185, 294 to 311, and 402 to
+/// 419. At least 90 percent of each band is that surface and its text is the
+/// rest. No other pixel row inside the frame holds it.
+#[test]
+fn the_json_tree_draws_its_columns_and_switch() {
+    let mut home = support::scratch_home();
+    let shot = {
+        let mut session = spawn_settled(home.path(), "data-view", "orders.json");
+        play(&mut session, ":table<Enter>");
+        wait_for_color(
+            &mut session,
+            (15, 132, 1410, 18),
+            TABLE_CURSOR_ROW,
+            "the tree's first record",
+        );
+        play(&mut session, "jj<Settle>");
+        session.snapshot().expect("a snapshot")
+    };
+
+    let headed = |x: u32| {
+        brightest(&shot, (x - 8, 93, 8, 20)) < 0x40 && brightest(&shot, (x, 93, 5, 20)) > 0x80
+    };
+    let run = |columns: &[u32]| {
+        !columns.is_empty() && columns.windows(2).all(|pair| pair[1] == pair[0] + 1)
+    };
+    let columns_of = |color| -> Vec<u32> {
+        (15..1425)
+            .filter(|&x| pixels_of(&shot, (x, 41, 1, 828), color) > 0)
+            .collect()
+    };
+    let rows_of = |color| -> Vec<u32> {
+        (41..869)
+            .filter(|&y| pixels_of(&shot, (15, y, 1410, 1), color) > 0)
+            .collect()
+    };
+
+    let (lit, unlit) = (columns_of(STRONG), columns_of(HOVER));
+    let switch_rows: Vec<u32> = (72..88).collect();
+    let status_rows = [168, 294, 402];
+    let marked: Vec<u32> = status_rows
+        .into_iter()
+        .flat_map(|top| top..top + 18)
+        .collect();
+    let checks = [
+        (
+            "the header's names from x 57, 325, 493, and 701",
+            [57, 325, 493, 701].into_iter().all(headed),
+        ),
+        ("the switch's lit half", run(&lit)),
+        (
+            "the unlit half from the column after the lit half",
+            run(&unlit) && lit.last().map(|x| x + 1) == unlit.first().copied(),
+        ),
+        (
+            "both halves 16 px tall from y 72",
+            [rows_of(STRONG), rows_of(HOVER)] == [switch_rows.clone(), switch_rows],
+        ),
+        (
+            "the status rows on the select surface",
+            status_rows
+                .into_iter()
+                .all(|y| pixels_of(&shot, (15, y, 1410, 18), SELECT) >= 1410 * 18 * 9 / 10),
+        ),
+        (
+            "the select surface on the status rows alone",
+            rows_of(SELECT) == marked,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "json_tree");
+}
+
+/// The table's status row reads its file's name, then its kind in the frame
+/// label's warm color, then its facts, muted.
+///
+/// Past the mode chip and the Data View chip, board TableRaw's row reads the
+/// stem `sales` of `sales.csv.gz` in the text color and its suffix in green,
+/// then `raw csv · gzip` in #c9b383 and the facts in the muted gray.
+///
+/// The scene reads the status band, y 876 to 899, over cells 23 to 99, past
+/// both chips and before the row's right segments. The row's small glyphs
+/// blend with the band, so each color reads by its hue. Text has each channel
+/// over 0xc0. Warm has red more than 40 over blue and green more than 20 over
+/// blue. Muted has blue at least 16 over red, green less than 20 over red, and
+/// a channel over 0x70. Each shows, and the columns of each end before those
+/// of the next start.
+#[test]
+fn the_table_status_row_names_the_file_and_its_kind() {
+    let mut home = support::scratch_home();
+    let shot = sales_table_frame(home.path(), "");
+
+    fn gap(a: u8, b: u8) -> i32 {
+        i32::from(a) - i32::from(b)
+    }
+    let hues: [fn([u8; 3]) -> bool; 3] = [
+        |[r, g, b]| r.min(g).min(b) > 0xc0,
+        |[r, g, b]| gap(r, b) > 40 && gap(g, b) > 20,
+        |[r, g, b]| gap(b, r) >= 16 && gap(g, r) < 20 && r.max(g).max(b) > 0x70,
+    ];
+    let [name, kind, facts] = hues.map(|hue| {
+        (207..900)
+            .filter(|&x| pixels_where(&shot, (x, 876, 1, 24), hue) > 0)
+            .collect::<Vec<u32>>()
+    });
+    let checks = [
+        ("the name in the text color", !name.is_empty()),
+        ("the kind in the warm color", !kind.is_empty()),
+        ("the facts muted", !facts.is_empty()),
+        ("the name before the kind", name.last() < kind.first()),
+        ("the kind before the facts", kind.last() < facts.first()),
+    ];
+    expect_checks(&shot, &mut home, &checks, "table_status_row");
 }
 
 /// A finder row of a data file ends in its `opens as` chip, on the chip's
