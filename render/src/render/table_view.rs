@@ -134,6 +134,35 @@ const CLAUSE_ACCENT_PX: u16 = 2;
 /// inner right edge.
 const CORNER_RIGHT_PX: u16 = 8;
 
+/// The board px from a pixel table's frame inner left to the chip strip's
+/// first piece, the strip's left padding.
+const STRIP_PAD_PX: u16 = 8;
+
+/// The board px between two pieces of a pixel chip strip.
+const STRIP_GAP_PX: u16 = 6;
+
+/// The board px the `sort` word of a pixel chip strip stands further off the
+/// piece before it, so the sort's pieces read apart from the filter's.
+const STRIP_SORT_MARGIN_PX: u16 = 8;
+
+/// The height of a pixel strip chip's box in board px, the line height the
+/// TableRaw board sets a chip's text in.
+const STRIP_CHIP_PX: u16 = 16;
+
+/// The board px from the top of a pixel chip strip to its chips' boxes, which
+/// centers a box in the 24 px strip.
+const STRIP_CHIP_DROP_PX: u16 = 4;
+
+/// The board px between each end of a pixel strip chip's box and its text.
+const STRIP_CHIP_PAD_PX: u16 = 6;
+
+/// The board px from a pixel strip chip's label to its close mark, the chip's
+/// 4 px gap and the mark's 4 px margin.
+const STRIP_CLOSE_PX: u16 = 8;
+
+/// The corner radius of a pixel strip chip's box, in logical px.
+const STRIP_CHIP_RADIUS: u8 = 4;
+
 /// What a table view's paint reads beside its own state.
 ///
 /// The editors hold the Query Editor's editor, the buffers hold the source and
@@ -285,16 +314,30 @@ struct Scratch<'a> {
 }
 
 impl Scratch<'_> {
-    /// Draw the grid's row `placed.row` across the frame, cell for cell, by
-    /// [`Self::emit_span`].
+    /// Draw the grid's row `placed.row` across the frame from its column
+    /// `first`, cell for cell, by [`Self::emit_span`].
     ///
     /// The grid's first and last columns hold the frame [`table::regions`]
-    /// leaves, so a row draws the cells between them from the frame's inner
-    /// left.
-    fn emit(&self, placed: PlacedRow, placer: &mut Placer, buf: &mut Buffer, scene: &mut ApcScene) {
+    /// leaves, so column 1 draws at the frame's inner left and each column
+    /// after it a cell further right, whichever column the row starts from.
+    fn emit(
+        &self,
+        placed: PlacedRow,
+        first: u16,
+        placer: &mut Placer,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        let end = self.look.columns().saturating_add(1);
+        let first = first.clamp(1, end);
+        let skipped = text_run::advance_sixteenths(usize::from(first - 1), FULL_CELL_SCALE);
         let span = Span {
-            cells: 1..self.look.columns().saturating_add(1),
-            col: self.look.metrics.px_cols(self.look.inner()[0]),
+            cells: first..end,
+            col: self
+                .look
+                .metrics
+                .px_cols(self.look.inner()[0])
+                .saturating_add(skipped),
             scale: FULL_CELL_SCALE,
             bare: self.surface,
         };
@@ -380,6 +423,21 @@ struct FramePixels<'a> {
     look: &'a TableBox,
     reach: [i32; 4],
     placer: &'a mut Placer,
+}
+
+/// Where a chip strip's chips landed in the grid [`paint_chips`] painted them
+/// into.
+#[derive(Clone, Copy)]
+struct StripChips {
+    /// The chips that fit before the strip's right part, the table's first
+    /// this many. A count of the rest follows them when any are left off.
+    shown: usize,
+    /// The column past the chips, their count, and the gap after them, where
+    /// the strip's view switch and hint start.
+    ///
+    /// A count cut short by the strip's right part ends at the column that
+    /// part starts at, so the cells from here on hold the rest of the strip.
+    end: u16,
 }
 
 /// Where a Query Editor's text landed in the grid [`paint_query`] painted it
@@ -567,7 +625,7 @@ pub(crate) fn render_table(
 }
 
 /// Paint table `state`'s chip strip, header, and body into `regions`, which
-/// lay out in `area`.
+/// lay out in `area`, and answer where the strip's chips landed.
 ///
 /// The cell form paints them into the pane's own cells, and the pixel form
 /// into the scratch grid of [`paint_surface`]. Each form paints the Query
@@ -580,7 +638,7 @@ fn paint_regions(
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) {
+) -> Option<StripChips> {
     let columns = match state.layout {
         TableLayout::Grid => fit_columns(state, regions),
         TableLayout::Tree => Vec::new(),
@@ -588,13 +646,13 @@ fn paint_regions(
 
     let state = &*state;
     let result = &state.result;
-    paint_chips(state, regions.chips, frame.theme, buf, scene);
+    let strip = paint_chips(state, regions.chips, frame.theme, buf, scene);
     // The Column Menu takes the keys over the grid, which keeps its cursor
     // under the menu.
     let grid_focused = focused && matches!(state.focus, TableFocus::Grid | TableFocus::Menu);
     if state.layout == TableLayout::Tree {
         paint_tree(state, grid_focused, regions, frame.theme, buf, scene);
-        return;
+        return strip;
     }
     paint_header(
         state,
@@ -608,7 +666,7 @@ fn paint_regions(
 
     if result.rows.is_empty() {
         paint_no_rows(result, regions.body, frame.theme, buf);
-        return;
+        return strip;
     }
 
     let numbers = frame
@@ -642,6 +700,7 @@ fn paint_regions(
         paint_cursor(state, &columns, regions, frame.theme, buf);
         paint_menu(state, &columns, regions, area, frame.theme, buf, scene);
     }
+    strip
 }
 
 /// Paint table `state` as one pixel surface in `look`, its regions at the
@@ -650,8 +709,10 @@ fn paint_regions(
 /// The regions' cell painters draw into a scratch grid, which fades as the
 /// pane's cells do, and each of its rows draws as bars and text runs where
 /// `look` places it, the Query Editor's at the board's sizes by
-/// [`paint_query_px`]. A rule in `ui.divider` closes off the Query Editor, the
-/// chip strip, and the header.
+/// [`paint_query_px`] and the chip strip's words and chips by
+/// [`paint_strip_px`]. The rest of the strip draws from the grid's cells past
+/// the chips. A rule in `ui.divider` closes off the Query Editor, the chip
+/// strip, and the header.
 ///
 /// The frame goes out last, its ring at the board's margins inside the Island,
 /// whose sides reach `reach` px past the pane. Its label then stays over the
@@ -701,7 +762,7 @@ fn paint_surface(
         &mut grid,
         &mut cells_only,
     );
-    paint_regions(
+    let strip = paint_regions(
         grid.area,
         regions,
         focused,
@@ -733,7 +794,23 @@ fn paint_surface(
         scene,
     );
     for placed in rows {
-        scratch.emit(placed, &mut placer, buf, scene);
+        let first = match strip {
+            Some(strip) if placed.row == regions.chips.y => {
+                paint_strip_px(
+                    &scratch,
+                    &state.chips,
+                    strip,
+                    placed,
+                    theme,
+                    &mut placer,
+                    buf,
+                    scene,
+                );
+                strip.end
+            },
+            _ => 1,
+        };
+        scratch.emit(placed, first, &mut placer, buf, scene);
     }
 
     if let Some(rgb) = paint::style_rgb(theme.get(scope::UI_DIVIDER).fg) {
@@ -972,6 +1049,115 @@ fn paint_query_corner(
         anchor: None,
     }
     .render(anchor, buf, scene);
+}
+
+/// Draw the words and chips that open `scratch`'s chip strip row `placed`, as
+/// the TableRaw board sets them.
+///
+/// The chips are the first of `chips` that the cell form fit, as `strip` says,
+/// and a count of the rest follows them. The pieces draw at the Caption size
+/// from 8 px into the frame, 6 px apart, and the word `sort` stands a further
+/// 8 px off the piece before it. A word and the count draw in
+/// `ui.text.muted`. The count keeps the chars that end 6 px short of the
+/// grid's cell `strip.end`, where the rest of the row draws from the grid.
+///
+/// A chip is a box 16 px tall with 4 px corners, 4 px under the strip's top, in
+/// its scope's background. Its label starts 6 px into the box in the scope's
+/// foreground, its close mark 8 px past the label in `ui.table.chip.close`'s,
+/// and the box ends 6 px past the mark. Each color fades as the pane's colors
+/// do, and a background with no RGB value draws no box.
+#[allow(clippy::too_many_arguments)]
+fn paint_strip_px(
+    scratch: &Scratch<'_>,
+    chips: &[Chip],
+    strip: StripChips,
+    placed: PlacedRow,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let scale = theme.type_scale(TypeRole::Caption);
+    let text_px = |text: &str| {
+        let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+        (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16)
+    };
+    let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+    let (pad, gap) = (m.px(STRIP_CHIP_PAD_PX), m.px(STRIP_GAP_PX));
+
+    let text_style = theme.get(scope::UI_TEXT);
+    let muted = fg(theme.get(scope::UI_TEXT_MUTED));
+    let close = theme.get(scope::UI_TABLE_CHIP_CLOSE);
+    let left = look.inner()[0];
+    let mut pen = left + m.px(STRIP_PAD_PX);
+    for (word, chip) in worded(chips).take(strip.shown) {
+        if let Some(word) = word {
+            if chip.kind == ChipKind::Sort {
+                pen += m.px(STRIP_SORT_MARGIN_PX);
+            }
+            let anchor = placer.line(m, area, placed.line, scene);
+            strip_run(m.px_cols(pen), word, muted, scale).render(anchor, buf, scene);
+            pen += text_px(word) + gap;
+        }
+
+        let style = text_style.patch(theme.get(chip_scope(chip.kind)));
+        let close_at = pen + pad + text_px(&chip.label) + m.px(STRIP_CLOSE_PX);
+        let end = close_at + text_px("\u{d7}") + pad;
+        if let Some(rgb) = paint::style_rgb(style.bg) {
+            let x = m.px_cols(pen);
+            let chip_box = PixelBar {
+                x: i16::try_from(x).unwrap_or(i16::MAX),
+                y: placed.top + m.px(STRIP_CHIP_DROP_PX),
+                width: m.px_cols(end) - x,
+                height: m.rows16(STRIP_CHIP_PX),
+                color: scratch.faded(rgb),
+                radius: STRIP_CHIP_RADIUS,
+            };
+            pixel_rows::bar(placer, m, area, &chip_box, buf, scene);
+        }
+
+        let anchor = placer.line(m, area, placed.line, scene);
+        let label = strip_run(m.px_cols(pen + pad), &chip.label, fg(style), scale);
+        label.render(anchor, buf, scene);
+        let mark = strip_run(m.px_cols(close_at), "\u{d7}", fg(style.patch(close)), scale);
+        mark.render(anchor, buf, scene);
+        pen = end + gap;
+    }
+
+    let more = chips.len().saturating_sub(strip.shown);
+    if more == 0 {
+        return;
+    }
+    let skipped = usize::from(strip.end.saturating_sub(1));
+    let bridged = m
+        .px_cols(left)
+        .saturating_add(text_run::advance_sixteenths(skipped, FULL_CELL_SCALE));
+    let room = bridged.saturating_sub(m.px_cols(pen + gap));
+    let fit = pixel_rows::chars_within(room, scale);
+    let count: String = format!("+{more}").chars().take(fit).collect();
+    if !count.is_empty() {
+        let anchor = placer.line(m, area, placed.line, scene);
+        strip_run(m.px_cols(pen), &count, muted, scale).render(anchor, buf, scene);
+    }
+}
+
+/// A run of `text` at `col` sixteenths in on a chip strip's line, at `scale`
+/// in `color`.
+fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
+    TextRun {
+        col: i16::try_from(col).unwrap_or(i16::MAX),
+        row: 0,
+        scale,
+        color,
+        bg: None,
+        text,
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+    }
 }
 
 /// Swap the colors of each reversed cell of `grid` and clear its reversal.
@@ -1580,23 +1766,25 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// follow them, by [`paint_view_chips`]. The hint fills the cells between the
 /// two sides when [`HINT_MIN`] or more stay free. Inside stoatty a hairline in
 /// `ui.divider` rules the strip off from the header.
+///
+/// Answers where the chips landed, or `None` for an `area` with no row.
 fn paint_chips(
     state: &TableState,
     area: Rect,
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) {
+) -> Option<StripChips> {
     if area.height == 0 {
-        return;
+        return None;
     }
     let start = paint_strip_end(state, area, theme, buf, scene);
     let limit = start.saturating_sub(1);
     let left = area.x.saturating_add(1);
-    let next = paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene);
+    let strip = paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene);
     let next = match state.format.structured() {
-        true => paint_view_chips(state.layout, next, area.y, limit, theme, buf, scene),
-        false => next,
+        true => paint_view_chips(state.layout, strip.end, area.y, limit, theme, buf, scene),
+        false => strip.end,
     };
 
     let free = limit.saturating_sub(next);
@@ -1610,6 +1798,7 @@ fn paint_chips(
     if scene.live() && paint::style_rgb(divider.fg).is_some() {
         chrome::hline_edge(buf, area.x, area.y, area.width, divider, scene);
     }
+    Some(strip)
 }
 
 /// Paint the chip strip's right side over row `area`, the count of `state`'s
@@ -1685,8 +1874,8 @@ fn paint_strip_end(
 }
 
 /// Paint `chips` left to right from column `x` of row `y`, each piece a cell
-/// past the one before it and short of column `limit`, and answer the column
-/// the next piece would take.
+/// past the one before it and short of column `limit`, and answer where they
+/// landed.
 ///
 /// The word `filter` stands before the first Filter Chip and `sort` before the
 /// first Sort Chip. Each chip reads its label and a close mark over a box in
@@ -1699,47 +1888,67 @@ fn paint_strip_chips(
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) -> u16 {
+) -> StripChips {
     let text_style = theme.get(scope::UI_TEXT);
     let muted = theme.get(scope::UI_TEXT_MUTED);
     let close = theme.get(scope::UI_TABLE_CHIP_CLOSE);
-    let (mut filtered, mut sorted) = (false, false);
 
-    for (index, chip) in chips.iter().enumerate() {
-        let word = match chip.kind {
-            ChipKind::Filter if !filtered => Some("filter"),
-            ChipKind::Sort if !sorted => Some("sort"),
-            _ => None,
-        };
+    for (index, (word, chip)) in worded(chips).enumerate() {
         let word_width = word.map_or(0, |word| cell_count(word) + 1);
         let label_width = cell_count(&chip.label);
         let chip_width = label_width + 4;
         if x.saturating_add(word_width).saturating_add(chip_width) > limit {
             let more = format!("+{}", chips.len() - index);
             text::write_str_clipped(buf, x, y, &more, muted, limit);
-            return x.saturating_add(cell_count(&more) + 1);
+            let end = x.saturating_add(cell_count(&more) + 1);
+            return StripChips {
+                shown: index,
+                end: end.min(limit.saturating_add(1)),
+            };
         }
 
         if let Some(word) = word {
             text::write_str(buf, x, y, word, muted);
             x += word_width;
         }
-        filtered |= chip.kind == ChipKind::Filter;
-        sorted |= chip.kind == ChipKind::Sort;
-
-        let scope = match chip.kind {
-            ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
-            ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
-            ChipKind::Scope => scope::UI_TABLE_CHIP_SCOPE,
-            ChipKind::Step | ChipKind::Mutation | ChipKind::Sink => scope::UI_TABLE_CHIP_STEP,
-        };
         let cells = Rect::new(x, y, chip_width, 1);
-        let style = chrome::chip_cells(cells, text_style.patch(theme.get(scope)), scene);
+        let style = text_style.patch(theme.get(chip_scope(chip.kind)));
+        let style = chrome::chip_cells(cells, style, scene);
         text::write_str(buf, x, y, &format!(" {} ", chip.label), style);
         text::write_str(buf, x + label_width + 2, y, "\u{d7} ", style.patch(close));
         x += chip_width + 1;
     }
-    x
+    StripChips {
+        shown: chips.len(),
+        end: x,
+    }
+}
+
+/// Each of `chips` with the word that stands before it on the strip, `filter`
+/// before the first Filter Chip and `sort` before the first Sort Chip.
+fn worded(chips: &[Chip]) -> impl Iterator<Item = (Option<&'static str>, &Chip)> {
+    let (mut filtered, mut sorted) = (false, false);
+    chips.iter().map(move |chip| {
+        let word = match chip.kind {
+            ChipKind::Filter if !filtered => Some("filter"),
+            ChipKind::Sort if !sorted => Some("sort"),
+            _ => None,
+        };
+        filtered |= chip.kind == ChipKind::Filter;
+        sorted |= chip.kind == ChipKind::Sort;
+        (word, chip)
+    })
+}
+
+/// The scope a chip of `kind` draws in, a mutation's and an `into`'s the step
+/// scope.
+fn chip_scope(kind: ChipKind) -> &'static str {
+    match kind {
+        ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
+        ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
+        ChipKind::Scope => scope::UI_TABLE_CHIP_SCOPE,
+        ChipKind::Step | ChipKind::Mutation | ChipKind::Sink => scope::UI_TABLE_CHIP_STEP,
+    }
 }
 
 /// Paint the muted word `view` and the layout chips ` tree ` and ` table `

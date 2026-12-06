@@ -111,6 +111,14 @@ type GutterRule = (i16, i32, u16, u16);
 /// height, and color.
 type QueryBar = (i16, i32, u16, u16, [u8; 3]);
 
+/// A run on a pixel chip strip's line in a scene, as its left, scale, color,
+/// and text.
+type StripRun = (i16, u16, [u8; 3], String);
+
+/// A bar in a pixel chip strip's band in a scene, as its left, width, px top,
+/// height, color, and corner radius.
+type StripBar = (i16, u16, i32, u16, [u8; 3], u8);
+
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
 fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
@@ -136,8 +144,13 @@ fn shown_in_cells(name: &str, text: &str) -> TestHarness {
 /// pixel rows and inks at a 9 by 18 px cell and the scale 1, where the table
 /// draws as one pixel surface.
 fn shown_in_pixels(name: &str, text: &str) -> TestHarness {
+    shown_in_pixels_at(120, name, text)
+}
+
+/// [`shown_in_pixels`] on a terminal `width` cells wide.
+fn shown_in_pixels_at(width: u16, name: &str, text: &str) -> TestHarness {
     let mut h = themed(
-        TestHarness::with_size(120, 24),
+        TestHarness::with_size(width, 24),
         DEFAULT_KEYMAP,
         "ermine_night",
     );
@@ -3004,6 +3017,191 @@ fn an_unfocused_pixel_clause_tint_fades_with_its_pane() {
         .collect();
 
     assert_eq!(drawn, faded);
+}
+
+/// A pixel chip strip sets its words and chips at the Caption size as the
+/// TableRaw board does, before the hint its cells draw.
+///
+/// The word `filter` starts 8 px into the frame and each piece stands 6 px past
+/// the one before it, the word `sort` 8 px further. A chip is a 16 px box with
+/// 4 px corners, 4 px under the strip's top in its kind's background. Its label
+/// starts 6 px in, its close mark 8 px past the label, and the box ends 6 px
+/// past the mark.
+#[test]
+fn the_strip_draws_sixteen_px_chips_at_the_caption_size() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+    let (west, revenue) = ("region == \"west\"", "\u{2193} revenue");
+    let [top, _, _, left] = frame_inner(&h);
+    let strip = top + 4 + 2 * 18 + 4 + 1;
+
+    let px = |text: &str| caption_px(&h, text);
+    let run = |at, color, text: &str| caption_run(&h, at, color, text);
+    let filter_chip = left + 8 + px("filter") + 6;
+    let filter_mark = filter_chip + 6 + px(west) + 8;
+    let filter_end = filter_mark + px("\u{d7}") + 6;
+    let sort_word = filter_end + 6 + 8;
+    let sort_chip = sort_word + px("sort") + 6;
+    let sort_mark = sort_chip + 6 + px(revenue) + 8;
+    let sort_end = sort_mark + px("\u{d7}") + 6;
+    assert_eq!(
+        strip_chips(&h, strip),
+        (
+            vec![
+                run(left + 8, MUTED, "filter"),
+                run(filter_chip + 6, FILTER_CHIP[1], west),
+                run(filter_mark, CORNER_INK, "\u{d7}"),
+                run(sort_word, MUTED, "sort"),
+                run(sort_chip + 6, SORT_CHIP[1], revenue),
+                run(sort_mark, CORNER_INK, "\u{d7}"),
+            ],
+            vec![
+                chip_box(strip, filter_chip..filter_end, FILTER_CHIP[0]),
+                chip_box(strip, sort_chip..sort_end, SORT_CHIP[0]),
+            ],
+        ),
+    );
+}
+
+/// A pixel chip strip draws the chips its cells fit, then a muted count of the
+/// rest 6 px past the last of them.
+#[test]
+fn a_pixel_strip_counts_the_chips_it_leaves_off() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    let either = "region == \"west\" || region == \"east\"";
+    ran_query(&mut h, &format!("filter {either}\nsort {{-revenue}}"));
+    let [top, _, _, left] = frame_inner(&h);
+    let strip = top + 4 + 2 * 18 + 4 + 1;
+
+    let px = |text: &str| caption_px(&h, text);
+    let run = |at, color, text: &str| caption_run(&h, at, color, text);
+    let chip = left + 8 + px("filter") + 6;
+    let mark = chip + 6 + px(either) + 8;
+    let end = mark + px("\u{d7}") + 6;
+    assert_eq!(
+        strip_chips(&h, strip),
+        (
+            vec![
+                run(left + 8, MUTED, "filter"),
+                run(chip + 6, FILTER_CHIP[1], either),
+                run(mark, CORNER_INK, "\u{d7}"),
+                run(end + 6, MUTED, "+1"),
+            ],
+            vec![chip_box(strip, chip..end, FILTER_CHIP[0])],
+        ),
+    );
+}
+
+/// A pixel chip strip too narrow for its count cuts the count short as its
+/// cells do, and the strip's right part draws whole from its first cell.
+#[test]
+fn a_narrow_pixel_strip_cuts_its_count_short() {
+    let mut h = shown_in_pixels_at(21, "sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 1 && qty > 2");
+    let [top, _, _, left] = frame_inner(&h);
+    let (runs, bars) = strip_parts(&h, top + 4 + 18 + 4 + 1);
+
+    let cell = |cells: i16| px_col(left) + 16 * cells;
+    assert_eq!(
+        (
+            runs.into_iter()
+                .map(|(col, .., text)| (col, text))
+                .collect::<Vec<_>>(),
+            bars.into_iter()
+                .map(|(x, width, ..)| (x, width))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            vec![
+                (px_col(left + 8), "+".to_string()),
+                (cell(4), "join".to_string()),
+                (cell(11), "edit".to_string()),
+            ],
+            vec![(cell(3), 6 * 16)],
+        ),
+    );
+}
+
+/// An unfocused pixel strip's chip box, label, and close mark fade toward the
+/// surface as the pane's colors do. The split beside it takes a table of its
+/// own, whose empty query draws no chip.
+#[test]
+fn an_unfocused_pixel_strip_fades_its_chips_with_its_pane() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    ran_query(&mut h, "filter region == \"west\"");
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let drawn: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if (bar.height, bar.radius) == (M1.rows16(16), 4) => Some(bar.color),
+            Command::TextRun(run) if ["region == \"west\"", "\u{d7}"].contains(&&*run.text) => {
+                Some(run.color)
+            },
+            _ => None,
+        })
+        .collect();
+
+    let faded = |rgb| dim_rgb(rgb, SURFACE, 0.5);
+    assert_eq!(
+        drawn,
+        [FILTER_CHIP[0], FILTER_CHIP[1], CORNER_INK].map(faded)
+    );
+}
+
+/// The [`strip_parts`] that start left of the strip's hint, the pieces of its
+/// chips.
+fn strip_chips(h: &TestHarness, strip: i32) -> (Vec<StripRun>, Vec<StripBar>) {
+    let (runs, bars) = strip_parts(h, strip);
+    let hint = runs
+        .iter()
+        .find_map(|run| run.3.starts_with("chips").then_some(run.0))
+        .expect("the strip's hint");
+    (
+        runs.into_iter().filter(|run| run.0 < hint).collect(),
+        bars.into_iter().filter(|bar| bar.0 < hint).collect(),
+    )
+}
+
+/// The runs on the line and the bars in the band of the chip strip whose top
+/// stands at px `strip` in `h`'s scene.
+fn strip_parts(h: &TestHarness, strip: i32) -> (Vec<StripRun>, Vec<StripBar>) {
+    let (mut runs, mut bars) = (vec![], vec![]);
+    for (nudge, command) in placed(h) {
+        match command {
+            Command::TextRun(run) if px_top(run.row, nudge) == strip + 3 => {
+                runs.push((run.col, run.scale, run.color, run.text));
+            },
+            Command::Bar(bar) if (strip..strip + 24).contains(&px_top(bar.y, nudge)) => {
+                let top = px_top(bar.y, nudge);
+                bars.push((bar.x, bar.width, top, bar.height, bar.color, bar.radius));
+            },
+            _ => {},
+        }
+    }
+    (runs, bars)
+}
+
+/// A pixel chip box from px `x.start` to `x.end`, 16 px tall and 4 px under the
+/// top of a strip at px `strip`, with 4 px corners in `color`.
+fn chip_box(strip: i32, x: Range<i32>, color: [u8; 3]) -> StripBar {
+    let width = u16::try_from(px_col(x.end) - px_col(x.start)).expect("a chip on screen");
+    (px_col(x.start), width, strip + 4, M1.rows16(16), color, 4)
+}
+
+/// A [`StripRun`] of `text` from px `at` at the Caption size of `h`'s theme.
+fn caption_run(h: &TestHarness, at: i32, color: [u8; 3], text: &str) -> StripRun {
+    let scale = h.stoat.theme.type_scale(TypeRole::Caption);
+    (px_col(at), scale, color, text.to_string())
+}
+
+/// The px `text` advances at the Caption size of `h`'s theme, up to a whole px
+/// at a 9 px cell.
+fn caption_px(h: &TestHarness, text: &str) -> i32 {
+    let scale = h.stoat.theme.type_scale(TypeRole::Caption);
+    let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+    (i32::from(advance) * 9 + 15) / 16
 }
 
 /// The runs that start left of the gutter's rule and the bars in the divider
