@@ -802,12 +802,14 @@ pub(crate) fn render_table(
                     (placed.index, u32::from(slot.start), u32::from(slot.end))
                 })
                 .collect();
+            let editable = state.editable(ctx.buffers);
             let mut strip_hits = Vec::new();
             paint_regions(
                 Some(pane.area),
                 regions,
                 &columns,
                 focused,
+                editable,
                 state,
                 frame,
                 buf,
@@ -838,12 +840,15 @@ pub(crate) fn render_table(
 /// no menu area here, since [`paint_grid_px`] draws its grid's header and body
 /// rows and [`paint_menu_px`] its menu. The strip's close marks and view
 /// switch go into `strip_hits` by the cells they take.
+///
+/// The strip's Capability Strip lights `edit` when `state` is `editable`.
 #[allow(clippy::too_many_arguments)]
 fn paint_regions(
     menu_area: Option<Rect>,
     regions: TableRegions,
     columns: &[Placed],
     focused: bool,
+    editable: bool,
     state: &TableState,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
@@ -851,7 +856,15 @@ fn paint_regions(
     strip_hits: &mut Vec<(StripHit, u32, u32)>,
 ) -> Option<StripCells> {
     let result = &state.result;
-    let strip = paint_chips(state, regions.chips, frame.theme, buf, scene, strip_hits);
+    let strip = paint_chips(
+        state,
+        editable,
+        regions.chips,
+        frame.theme,
+        buf,
+        scene,
+        strip_hits,
+    );
     let grid_focused = grid_has_focus(state, focused);
     if state.layout == TableLayout::Tree {
         paint_tree(state, grid_focused, regions, frame.theme, buf, scene);
@@ -980,6 +993,7 @@ fn paint_surface(
 ) {
     let theme = frame.theme;
     let buffers = ctx.buffers;
+    let editable = state.editable(buffers);
     let regions = look.scratch(state.result.rows.len());
     let mut grid = Buffer::filled(look.scratch_area(), render::surface_blank(theme));
     // The grid stands nowhere on screen. The terminal's own cursor stays off
@@ -1030,6 +1044,7 @@ fn paint_surface(
         regions,
         &[],
         focused,
+        editable,
         state,
         frame,
         &mut grid,
@@ -1076,6 +1091,7 @@ fn paint_surface(
             paint_strip_end_px(
                 &scratch,
                 state,
+                editable,
                 strip,
                 placed,
                 left_end,
@@ -1582,7 +1598,8 @@ fn paint_view_px(
 ///
 /// The pieces stand 6 px apart, and the last ends 8 px inside the frame. The
 /// Capability Strip comes first from the right, as many of its words as the
-/// cell form fit, by [`paint_capabilities_px`]. Left of it the count of
+/// cell form fit, by [`paint_capabilities_px`]. Its `edit` is lit when
+/// `state` is `editable`. Left of it the count of
 /// `state`'s rows draws at the Caption size in `ui.table.count`, with its notes
 /// in the `ui.table.cell.mixed` foreground, between two rules in
 /// `ui.table.strip.rule`. A rule is 1 px wide and 12 px tall, 6 px under the
@@ -1598,6 +1615,7 @@ fn paint_view_px(
 fn paint_strip_end_px(
     scratch: &Scratch<'_>,
     state: &TableState,
+    editable: bool,
     strip: StripCells,
     placed: PlacedRow,
     left_end: u32,
@@ -1632,6 +1650,7 @@ fn paint_strip_end_px(
     if strip.entries > 0 {
         let (start, unlit) = paint_capabilities_px(
             scratch,
+            editable,
             strip.entries,
             placed,
             pen,
@@ -1694,7 +1713,8 @@ fn paint_strip_end_px(
 ///
 /// Each word stands in a box 14 px tall with 4 px corners, 5 px under the
 /// strip's top, its text 4 px into the box at the Small size, and the boxes
-/// stand 4 px apart. A word the table can do fills its box with
+/// stand 4 px apart. The table can do every word but `edit`, and `edit` too
+/// when it is `editable`. A word the table can do fills its box with
 /// `ui.table.capability.on`'s background and reads in its foreground. One it
 /// cannot do reads in `ui.table.capability.off`'s foreground, struck through by
 /// a 1 px bar 7 px under the box's top in the word's color, and its box takes
@@ -1704,6 +1724,7 @@ fn paint_strip_end_px(
 #[allow(clippy::too_many_arguments)]
 fn paint_capabilities_px(
     scratch: &Scratch<'_>,
+    editable: bool,
     entries: usize,
     placed: PlacedRow,
     right: u32,
@@ -1724,7 +1745,11 @@ fn paint_capabilities_px(
 
     let (mut start, mut end) = (right, right);
     let mut rings = Vec::new();
-    for (name, lit) in table::capabilities().into_iter().rev().take(entries) {
+    for (name, lit) in table::capabilities(editable)
+        .into_iter()
+        .rev()
+        .take(entries)
+    {
         let style = text_style.patch(theme.get(capability_scope(lit)));
         let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
         let advance = text_run::advance_sixteenths(name.chars().count(), scale);
@@ -3204,8 +3229,9 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// header, with the query's chips from the left and its count and Capability
 /// Strip from the right.
 ///
-/// The chips stop short of the count, and the ones that do not fit give way to
-/// a `+<n>` of how many are left off. A JSON or NDJSON source's layout chips
+/// The Capability Strip lights `edit` when `state` is `editable`. The chips
+/// stop short of the count, and the ones that do not fit give way to a `+<n>`
+/// of how many are left off. A JSON or NDJSON source's layout chips
 /// follow them, by [`paint_view_chips`]. The hint fills the cells between the
 /// two sides when [`HINT_MIN`] or more stay free. Inside stoatty a hairline in
 /// `ui.divider` rules the strip off from the header.
@@ -3215,6 +3241,7 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// the cells they take.
 fn paint_chips(
     state: &TableState,
+    editable: bool,
     area: Rect,
     theme: &Theme,
     buf: &mut Buffer,
@@ -3224,7 +3251,8 @@ fn paint_chips(
     if area.height == 0 {
         return None;
     }
-    let (row_count, capabilities, entries) = paint_strip_end(state, area, theme, buf, scene);
+    let (row_count, capabilities, entries) =
+        paint_strip_end(state, editable, area, theme, buf, scene);
     let limit = row_count.saturating_sub(1);
     let left = area.x.saturating_add(1);
     let (shown, end) =
@@ -3272,8 +3300,11 @@ fn paint_chips(
 /// the `ui.table.cell.mixed` foreground. A piece that does not fit leaves off
 /// itself and every piece left of it, and a strip with no count answers the
 /// Capability Strip's column for both.
+///
+/// The Capability Strip's `edit` entry is lit when `state` is `editable`.
 fn paint_strip_end(
     state: &TableState,
+    editable: bool,
     area: Rect,
     theme: &Theme,
     buf: &mut Buffer,
@@ -3290,7 +3321,7 @@ fn paint_strip_end(
 
     let mut start = area.right();
     let mut entries = 0;
-    for (name, lit) in table::capabilities().into_iter().rev() {
+    for (name, lit) in table::capabilities(editable).into_iter().rev() {
         let width = cell_count(name) + 2;
         let Some(at) = fit(start, width) else {
             return (start, start, entries);
@@ -3551,7 +3582,7 @@ fn paint_frame(
     };
 
     let compressed = buffers.read_only(state.buffer) == Some(ReadOnly::Compressed);
-    let label = table::frame_label(state, compressed);
+    let label = table::frame_label(state, compressed, state.editable(buffers));
     let spec = LabeledRing {
         style,
         radius: FRAME_RADIUS,

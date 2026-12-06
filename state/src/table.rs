@@ -2466,18 +2466,20 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
 /// The Frame Label of `table`, which says what backs the grid and how the
 /// view holds it.
 ///
-/// A raw frame reads the source's name, its records read into memory, and the
-/// grid edits none of them. A `compressed` source adds `gzip`, the format its
-/// text was decompressed from. A query frame reads `query` and the rows the
-/// query derived, counted once its run ends.
-pub fn frame_label(table: &TableState, compressed: bool) -> String {
+/// A raw frame reads the source's name and its records read into memory. A
+/// `compressed` source adds `gzip`, the format its text was decompressed from.
+/// A query frame reads `query` and the rows the query derived, counted once
+/// its run ends.
+///
+/// The label ends `read only` unless `table` is `editable`, its cells writing
+/// back to its file as [`TableState::editable`] decides. A query frame's table
+/// never is, so its label always ends `read only`.
+pub fn frame_label(table: &TableState, compressed: bool, editable: bool) -> String {
+    let access = if editable { "" } else { " \u{b7} read only" };
     match table.frame {
         FrameKind::Raw => {
             let gzip = if compressed { " \u{b7} gzip" } else { "" };
-            format!(
-                "{} \u{b7} raw{gzip} \u{b7} in memory \u{b7} read only",
-                table.name
-            )
+            format!("{} \u{b7} raw{gzip} \u{b7} in memory{access}", table.name)
         },
         FrameKind::Query => {
             let count = table
@@ -2489,7 +2491,7 @@ pub fn frame_label(table: &TableState, compressed: bool) -> String {
                     let noun = if rows == 1 { "row" } else { "rows" };
                     format!(" \u{b7} {} {noun}", cell_text::grouped(rows))
                 });
-            format!("query{count} \u{b7} read only")
+            format!("query{count}{access}")
         },
     }
 }
@@ -2631,14 +2633,15 @@ pub fn count_text(table: &TableState) -> (String, String) {
 /// table can do it.
 ///
 /// The engine sorts, filters, groups, and joins a raw file's records, so
-/// those entries are lit. A raw file has no edits, so `edit` is not.
-pub fn capabilities() -> [(&'static str, bool); 5] {
+/// those entries are lit. `edit` is lit for an `editable` table, one whose
+/// cells write back to its file as [`TableState::editable`] decides.
+pub fn capabilities(editable: bool) -> [(&'static str, bool); 5] {
     [
         ("sort", true),
         ("filter", true),
         ("group", true),
         ("join", true),
-        ("edit", false),
+        ("edit", editable),
     ]
 }
 
@@ -3429,27 +3432,31 @@ mod tests {
     }
 
     /// The Capability Strip reads the boards' five words, `group` third, and
-    /// lights every one but `edit`.
+    /// lights every one but `edit`, which it lights for an editable table.
     #[test]
     fn the_capability_strip_reads_group() {
-        assert_eq!(
-            capabilities(),
+        let strip = |edit| {
             [
                 ("sort", true),
                 ("filter", true),
                 ("group", true),
                 ("join", true),
-                ("edit", false),
+                ("edit", edit),
             ]
+        };
+
+        assert_eq!(
+            [capabilities(false), capabilities(true)],
+            [strip(false), strip(true)],
         );
     }
 
     /// A query frame's label counts the rows once the run ends, in the singular
     /// for one and with its thousands grouped, and a raw frame's label reads
-    /// the source.
+    /// the source, ending `read only` unless the table is editable.
     #[test]
     fn a_query_frame_label_counts_its_rows_once_the_run_ends() {
-        let labelled = |frame, rows: Option<u64>| {
+        let labelled = |frame, rows: Option<u64>, editable| {
             let mut table = unloaded("sales.csv", SourceFormat::Csv);
             table.frame = frame;
             table.result.summary = rows.map(|rows| Summary {
@@ -3458,21 +3465,23 @@ mod tests {
                 total: None,
                 notes: Vec::new(),
             });
-            frame_label(&table, false)
+            frame_label(&table, false, editable)
         };
 
         assert_eq!(
             [
-                labelled(FrameKind::Query, None),
-                labelled(FrameKind::Query, Some(1)),
-                labelled(FrameKind::Query, Some(12_000)),
-                labelled(FrameKind::Raw, Some(2)),
+                labelled(FrameKind::Query, None, false),
+                labelled(FrameKind::Query, Some(1), false),
+                labelled(FrameKind::Query, Some(12_000), false),
+                labelled(FrameKind::Raw, Some(2), false),
+                labelled(FrameKind::Raw, Some(2), true),
             ],
             [
                 "query \u{b7} read only",
                 "query \u{b7} 1 row \u{b7} read only",
                 "query \u{b7} 12,000 rows \u{b7} read only",
                 "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only",
+                "sales.csv \u{b7} raw \u{b7} in memory",
             ],
         );
     }

@@ -249,12 +249,32 @@ fn shown_in_pixels_under(src: &str, theme: &str, name: &str, text: &str) -> Test
 
 /// [`shown_as_table`] in `h` on a stoatty that reads pixel rows and inks at a 9
 /// by 18 px cell and the scale 1.
-fn shown_as_pixel_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
+fn shown_as_pixel_table(h: TestHarness, name: &str, text: &str) -> TestHarness {
+    shown_as_table(pixel_stoatty(h), name, text)
+}
+
+/// [`shown_in_pixels`] over `sales.csv.gz`, [`SALES_CSV`] under gzip.
+///
+/// A compressed file's cells take no edit, so its Capability Strip keeps
+/// `edit` unlit where a plain csv lights every word.
+fn gzip_sales_in_pixels() -> TestHarness {
+    let h = themed(
+        TestHarness::with_size(120, 24),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    shown_bytes(pixel_stoatty(h), "sales.csv.gz", &bytes)
+}
+
+/// `h` on a stoatty that reads pixel rows and inks at a 9 by 18 px cell and
+/// the scale 1.
+fn pixel_stoatty(mut h: TestHarness) -> TestHarness {
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = INK_PROTOCOL;
     h.stoat.cell_pixels = Some((9, 18));
     h.stoat.display_scale = Some(1.0);
-    shown_as_table(h, name, text)
+    h
 }
 
 /// Each command of `h`'s scene but the nudges, with the nudge in force where it
@@ -1250,7 +1270,7 @@ fn a_grown_pane_shows_the_rows_above() {
 #[test]
 fn a_raw_table_declares_a_dashed_ring_and_its_label() {
     let h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
-    let label = "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only";
+    let label = "sales.csv \u{b7} raw \u{b7} in memory";
 
     assert_eq!(frame_marks(&h), ring_and_label(&h, RAW, label));
 }
@@ -1307,7 +1327,7 @@ fn a_filtered_result_keeps_the_raw_frame() {
     let mut h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
     ran_query(&mut h, "group {region} (aggregate {n = count this})");
     ran_query(&mut h, "filter qty > 1");
-    let label = "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only";
+    let label = "sales.csv \u{b7} raw \u{b7} in memory";
 
     assert_eq!(frame_marks(&h), ring_and_label(&h, RAW, label));
 }
@@ -1827,10 +1847,13 @@ fn a_skip_is_counted_beside_the_rows() {
 }
 
 /// An entry of the Capability Strip that the source cannot do is struck
-/// through, and one it can is not.
+/// through, and one it can is not. A compressed csv takes no edit, so its
+/// `edit` is struck.
 #[test]
 fn an_unlit_capability_is_struck() {
-    let h = shown_in_cells("sales.csv", SALES_CSV);
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    let h = shown_bytes(h, "sales.csv.gz", &test_harness::gzip(SALES_CSV.as_bytes()));
     let modifier = |x| h.rendered_buffer()[(x, 2)].modifier;
     let struck = Modifier::CROSSED_OUT;
 
@@ -1865,10 +1888,12 @@ fn chips_past_the_count_are_counted() {
 /// Inside stoatty each chip and each lit capability draws in a box of its
 /// color and each unlit capability in a ring of the hairline color, and a
 /// hairline under the strip rules it off, which the frame's text draws as a
-/// rule glyph in the strip's margin.
+/// rule glyph in the strip's margin. A compressed csv takes no edit, so its
+/// `edit` is the ring.
 #[test]
 fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
-    let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    let mut h = shown_bytes(TestHarness::default(), "sales.csv.gz", &bytes);
     ran_query(&mut h, "filter qty > 1");
     let panels: Vec<_> = decode_stream(&h.stoat.apc_scene.all_bytes())
         .into_iter()
@@ -1908,7 +1933,7 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
 }
 
 /// The Capability Strip lights `group` and `join` beside `sort` and `filter`,
-/// each on the lit fill, and leaves `edit` off it.
+/// each on the lit fill, and `edit` with them for a csv the table writes back.
 #[test]
 fn the_strip_lights_join_and_group() {
     let h = shown_in_cells("sales.csv", SALES_CSV);
@@ -1919,7 +1944,78 @@ fn the_strip_lights_join_and_group() {
         .map(|(y, cols)| field(&h, y, cols))
         .collect();
 
-    assert_eq!(lit, [" sort ", " filter ", " group ", " join "]);
+    assert_eq!(lit, [" sort ", " filter ", " group ", " join ", " edit "]);
+}
+
+/// The Frame Label of [`shown_framed`]'s focused table, then the cells of the
+/// word `edit` that end its Capability Strip as their text, their foreground,
+/// and whether they are struck through.
+fn label_and_edit(h: &TestHarness) -> (Option<String>, (String, Color, bool)) {
+    let label = frame_marks(h)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::TextRun(run) => Some(run.text),
+            _ => None,
+        });
+    let word = &h.rendered_buffer()[(72, 2)];
+    let struck = word.modifier.contains(Modifier::CROSSED_OUT);
+    (label, (field(h, 2, 72..76), word.fg, struck))
+}
+
+/// The `edit` word of [`label_and_edit`] in the foreground of scope `name`,
+/// struck through when `struck`.
+fn edit_entry(h: &TestHarness, name: &str, struck: bool) -> (String, Color, bool) {
+    ("edit".to_string(), scope_fg(h, name), struck)
+}
+
+/// A csv the table writes back lights `edit`, and its Frame Label leaves
+/// `read only` off.
+#[test]
+fn an_editable_csv_lights_edit_and_drops_read_only() {
+    let h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
+    let label = "sales.csv \u{b7} raw \u{b7} in memory";
+
+    assert_eq!(
+        label_and_edit(&h),
+        (
+            Some(label.to_string()),
+            edit_entry(&h, scope::UI_TABLE_CAPABILITY_ON, false),
+        ),
+    );
+}
+
+/// A compressed csv's cells take no edit, so `edit` stays unlit and struck,
+/// and its Frame Label keeps `read only`.
+#[test]
+fn a_gz_csv_keeps_edit_unlit_and_read_only() {
+    let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+    let h = shown_framed(TestHarness::default(), "sales.csv.gz", &bytes);
+    let label = "sales.csv.gz \u{b7} raw \u{b7} gzip \u{b7} in memory \u{b7} read only";
+
+    assert_eq!(
+        label_and_edit(&h),
+        (
+            Some(label.to_string()),
+            edit_entry(&h, scope::UI_TABLE_CAPABILITY_OFF, true),
+        ),
+    );
+}
+
+/// A query result's rows come from no one field of the file, so a result over
+/// a csv the table writes back keeps `edit` unlit and its label `read only`.
+#[test]
+fn a_query_result_keeps_edit_unlit() {
+    let mut h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
+    ran_query(&mut h, "group {region} (aggregate {n = count this})");
+    let label = "query \u{b7} 4 rows \u{b7} read only";
+
+    assert_eq!(
+        label_and_edit(&h),
+        (
+            Some(label.to_string()),
+            edit_entry(&h, scope::UI_TABLE_CAPABILITY_OFF, true),
+        ),
+    );
 }
 
 /// With no query the strip draws no chip, and the count reads the rows alone,
@@ -2775,7 +2871,7 @@ fn the_frame_label_stands_twelve_px_inside_the_frame_corner() {
     let mut h = shown_in_pixels("sales.csv", SALES_CSV);
     h.type_action("SplitDown()");
     h.snapshot();
-    let label = "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only";
+    let label = "sales.csv \u{b7} raw \u{b7} in memory";
     let small = h.stoat.theme.type_scale(TypeRole::Small);
     let top_of = |row: i16, nudge: [i16; 2]| i32::from(row) * 18 / 16 + i32::from(nudge[1]);
     let (mut frames, mut cuts, mut fills, mut runs) = (vec![], vec![], vec![], vec![]);
@@ -3382,14 +3478,7 @@ fn a_narrow_pixel_strip_cuts_its_count_short() {
             ],
             vec![
                 word_box(strip, join - 4..edit - 8, CAPABILITY_ON[0]),
-                (
-                    px_col(edit),
-                    4 * 16,
-                    strip + 5 + 7,
-                    M1.rows16(1),
-                    CAPABILITY_OFF,
-                    0
-                ),
+                word_box(strip, edit - 4..right - 8, CAPABILITY_ON[0]),
             ],
         ),
     );
@@ -3670,7 +3759,7 @@ fn an_unfocused_pixel_strip_fades_its_count_and_rules_with_its_pane() {
 /// inside it.
 #[test]
 fn an_unlit_capability_is_ringed_and_struck() {
-    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let h = gzip_sales_in_pixels();
     let [top, right, ..] = frame_inner(&h);
     let strip = top + 4 + 18 + 4 + 1;
     let (runs, bars) = strip_parts(&h, strip);
@@ -3726,7 +3815,7 @@ fn an_unlit_capability_is_ringed_and_struck() {
 /// stoatty hides a panel inside the box of any later panel.
 #[test]
 fn an_unlit_capability_ring_follows_the_frame() {
-    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let h = gzip_sales_in_pixels();
     let stroked: Vec<_> = placed(&h)
         .into_iter()
         .filter_map(|(_, command)| match command {
@@ -3748,7 +3837,7 @@ fn an_unlit_capability_ring_follows_the_frame() {
 
 /// Each lit Capability Strip word reads in the board's teal 4 px inside a box
 /// of its dark teal 14 px tall with 4 px corners, and the boxes stand 4 px
-/// apart.
+/// apart. A csv the table writes back lights all five.
 #[test]
 fn a_lit_capability_fills_its_chip() {
     let h = shown_in_pixels("sales.csv", SALES_CSV);
@@ -3762,7 +3851,7 @@ fn a_lit_capability_fills_its_chip() {
 
     let mut at = right - 8 - capabilities_px(&h);
     let (mut words, mut boxes) = (vec![], vec![]);
-    for word in ["sort", "filter", "group", "join"] {
+    for word in ["sort", "filter", "group", "join", "edit"] {
         let end = at + 4 + sized_px(&h, TypeRole::Small, word) + 4;
         words.push(sized_run(
             &h,
@@ -3782,7 +3871,7 @@ fn a_lit_capability_fills_its_chip() {
 /// draws its own whole.
 #[test]
 fn an_unfocused_pixel_capability_strip_fades_with_its_pane() {
-    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    let mut h = gzip_sales_in_pixels();
     h.stoat.settings.ui_inactive_dim = Some(0.5);
     h.type_action("SplitDown()");
     h.snapshot();
