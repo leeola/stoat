@@ -46,6 +46,45 @@ pub trait Database: Send + Sync {
     /// and is the error. One entry may hold several statements separated by
     /// semicolons.
     fn execute(&self, statements: &[&str]) -> Result<(), DuckError>;
+
+    /// List the database's tables and views.
+    ///
+    /// The list runs by schema name and then by creation, so a schema's
+    /// relations keep the order they were made in. Temporary and internal
+    /// relations are left out. The list and its row counts are read in one
+    /// transaction, so they describe one state of the database.
+    fn relations(&self) -> Result<Vec<RelationInfo>, DuckError>;
+}
+
+/// A table or view of a database, as [`Database::relations`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationInfo {
+    pub schema: String,
+    pub name: String,
+    pub kind: RelationKind,
+    /// The table's exact count of rows. A view has none, since counting it
+    /// would run its query.
+    pub rows: Option<u64>,
+    /// The relation's columns in their declared order.
+    pub columns: Vec<ColumnInfo>,
+    /// The text `COMMENT ON` gave the relation.
+    pub comment: Option<String>,
+}
+
+/// Whether a relation stores its rows or computes them from a query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RelationKind {
+    Table,
+    View,
+}
+
+/// A column of a relation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnInfo {
+    pub name: String,
+    /// The column's type as DuckDB's `DESCRIBE` spells it, such as
+    /// `DECIMAL(10,2)` or `STRUCT("name" VARCHAR, tier VARCHAR)`.
+    pub type_text: String,
 }
 
 /// A failure to open a database or to run a statement on it.
@@ -64,3 +103,6 @@ pub enum DuckError {
     #[snafu(display("{reason}"))]
     Sql { reason: String },
 }
+
+#[cfg(test)]
+mod tests;

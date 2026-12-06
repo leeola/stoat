@@ -1,10 +1,35 @@
-use crate::{Database, DuckError};
+use crate::{ColumnInfo, Database, DuckError, RelationInfo, RelationKind};
 use duckdb::{Connection, Error};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
+
+/// The columns of every relation the database itself holds, in each
+/// relation's declared order.
+const COLUMNS_SQL: &str = "SELECT schema_name, table_name, column_name, data_type \
+    FROM duckdb_columns() \
+    WHERE database_name = current_database() AND NOT internal \
+    ORDER BY schema_name, table_name, column_index";
+
+/// The tables and views the database itself holds, by schema and then by
+/// creation, which their catalog oids follow.
+///
+/// A temporary table lives in the database `temp`, so the database filter and
+/// the `temporary` flag each leave it out.
+const RELATIONS_SQL: &str = "SELECT schema_name, table_name AS name, false AS is_view, \
+    comment, table_oid AS oid \
+    FROM duckdb_tables() \
+    WHERE database_name = current_database() AND NOT internal AND NOT temporary \
+    UNION ALL \
+    SELECT schema_name, view_name, true, comment, view_oid \
+    FROM duckdb_views() \
+    WHERE database_name = current_database() AND NOT internal AND NOT temporary \
+    ORDER BY schema_name, oid";
+
+/// Each schema's relations by name, each with its columns in declared order.
+type ColumnsBySchema = HashMap<String, HashMap<String, Vec<ColumnInfo>>>;
 
 /// The open DuckDB instances behind a host, one for each database key.
 ///
@@ -127,6 +152,88 @@ impl Database for Session {
         }
         tx.commit().map_err(sql_error)
     }
+
+    fn relations(&self) -> Result<Vec<RelationInfo>, DuckError> {
+        let conn = self.conn.lock().expect("duckdb session lock");
+        let tx = conn.unchecked_transaction().map_err(sql_error)?;
+        let mut columns = relation_columns(&tx).map_err(sql_error)?;
+        let mut relations = listed_relations(&tx).map_err(sql_error)?;
+
+        for relation in &mut relations {
+            if relation.kind == RelationKind::Table {
+                relation.rows =
+                    row_count(&tx, &relation.schema, &relation.name).map_err(sql_error)?;
+            }
+            if let Some(found) = columns
+                .get_mut(relation.schema.as_str())
+                .and_then(|named| named.remove(relation.name.as_str()))
+            {
+                relation.columns = found;
+            }
+        }
+
+        tx.commit().map_err(sql_error)?;
+        Ok(relations)
+    }
+}
+
+/// The columns of the database's own relations, found by schema and then by
+/// relation name.
+fn relation_columns(conn: &Connection) -> Result<ColumnsBySchema, Error> {
+    let mut statement = conn.prepare(COLUMNS_SQL)?;
+    let mut rows = statement.query([])?;
+    let mut columns = ColumnsBySchema::new();
+    while let Some(row) = rows.next()? {
+        columns
+            .entry(row.get(0)?)
+            .or_default()
+            .entry(row.get(1)?)
+            .or_default()
+            .push(ColumnInfo {
+                name: row.get(2)?,
+                type_text: row.get(3)?,
+            });
+    }
+    Ok(columns)
+}
+
+/// The database's own tables and views in the order of [`RELATIONS_SQL`],
+/// with no rows counted and no columns.
+fn listed_relations(conn: &Connection) -> Result<Vec<RelationInfo>, Error> {
+    let mut statement = conn.prepare(RELATIONS_SQL)?;
+    let relations = statement.query_map([], |row| {
+        let kind = if row.get(2)? {
+            RelationKind::View
+        } else {
+            RelationKind::Table
+        };
+        Ok(RelationInfo {
+            schema: row.get(0)?,
+            name: row.get(1)?,
+            kind,
+            rows: None,
+            columns: Vec::new(),
+            comment: row.get(3)?,
+        })
+    })?;
+    relations.collect()
+}
+
+/// The exact number of rows of the table `schema.name`.
+fn row_count(conn: &Connection, schema: &str, name: &str) -> Result<Option<u64>, Error> {
+    let sql = format!(
+        "SELECT count(*) FROM {}.{}",
+        quote_ident(schema),
+        quote_ident(name)
+    );
+    let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
+    Ok(u64::try_from(count).ok())
+}
+
+/// `name` as a DuckDB identifier, in double quotes with each inner quote
+/// doubled, so any table name reads as itself.
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn sql_error(error: Error) -> DuckError {
