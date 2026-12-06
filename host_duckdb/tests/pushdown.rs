@@ -1,0 +1,646 @@
+//! Kit queries over DuckDB tables, read through [`DuckRelation`].
+//!
+//! A step that runs in DuckDB must give what the native engine gives. `agree`
+//! runs a query natively over the CSV fixtures, natively over the rows DuckDB
+//! returns, and with its leading steps in DuckDB, and holds the three runs to
+//! the same rows, each value of the same kind and the same text.
+
+use std::{
+    ops::ControlFlow,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use stoat_host_duckdb::{
+    Cancel, Database, DuckError, DuckHost, DuckRelation, MemoryDuckHost, ReadEvent, RelationInfo,
+    BATCH_ROWS,
+};
+use stoat_kit::{
+    diag::{Code, Diagnostic},
+    doc::{
+        csv::{self, CsvOptions},
+        Doc,
+    },
+    plan,
+    run::{self, Event, Pushed},
+    source::{
+        Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
+        SqlError, SqlRelation, SqlResult, SqlType,
+    },
+    span::Span,
+    sql,
+    syntax::parser,
+    value::{Kind, Value},
+};
+
+const DB: &str = "/w/stoat.duckdb";
+
+/// Sales with a null in every nullable column, a quoted empty string, ties in
+/// `qty`, `revenue`, `region`, and `day`, negatives, mixed case, and letters
+/// outside ASCII.
+const SALES_CSV: &str = "\
+    id,region,product,qty,units,revenue,paid,day\n\
+    1,west,banana,3,3,1.50,true,2026-01-02\n\
+    2,West,Apple,,,-3.50,false,\n\
+    3,west,apple,3,3,,,2026-01-01\n\
+    4,,zebra,-7,-7,10.00,true,2026-01-02\n\
+    5,east,Zebra,9,9,1.50,false,2026-03-01\n\
+    6,\u{e9}lan,\u{e9}lan,0,0,0.25,true,2025-12-31\n\
+    7,east,zebra,9,9,2.00,,\n\
+    8,\"\",\u{c9}lan,1,1,1.50,true,2026-01-02\n\
+    9,\u{c9}lan,banana,2,2,99.99,false,2026-03-01\n\
+    10,west,\"\",12,12,-0.75,true,2026-01-02\n";
+
+const SALES_DDL: &str = "CREATE TABLE sales (id INTEGER, region VARCHAR, product VARCHAR, \
+    qty BIGINT, units INTEGER, revenue DECIMAL(9,2), paid BOOLEAN, day DATE)";
+
+const REPS_CSV: &str =
+    "id,team,lead\n3,north,ada\n9,west,rue\n9,south,mo\n0,West,\n,none,kai\n12,west,sol\n";
+
+const REPS_DDL: &str = "CREATE TABLE reps (id INTEGER, team VARCHAR, lead VARCHAR)";
+
+const SALES_COLUMNS: [&str; 8] = [
+    "id", "region", "product", "qty", "units", "revenue", "paid", "day",
+];
+
+/// The statement that reads `sales` whole.
+const READ_SALES: &str = "SELECT t0.\"id\" AS c0, t0.\"region\" AS c1, t0.\"product\" AS c2, \
+    t0.\"qty\" AS c3, t0.\"units\" AS c4, t0.\"revenue\" AS c5, t0.\"paid\" AS c6, \
+    t0.\"day\" AS c7 FROM \"main\".\"sales\" AS t0";
+
+/// A catalog of relations by name, the first of which a query with no `from`
+/// reads.
+///
+/// A dotted name resolves by its last part, and a quoted file is unknown.
+struct Tables(Vec<(String, Arc<dyn Relation>)>);
+
+/// A relation read through the scan of the one it wraps, which hides that
+/// relation's SQL engine, so the native engine runs every step over the rows
+/// DuckDB returns.
+struct Unpushed(Arc<dyn Relation>);
+
+/// A database that runs `hook` as each read hands out its columns, before the
+/// reader sees them and before DuckDB runs the read's statement.
+struct Hooked {
+    database: Arc<dyn Database>,
+    hook: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Tables {
+    fn new<const N: usize>(entries: [(&str, Arc<dyn Relation>); N]) -> Tables {
+        Tables(
+            entries
+                .map(|(name, relation)| (name.to_string(), relation))
+                .into(),
+        )
+    }
+}
+
+impl Catalog for Tables {
+    fn implied(&self) -> Option<Arc<dyn Relation>> {
+        self.0.first().map(|(_, relation)| Arc::clone(relation))
+    }
+
+    fn resolve(
+        &self,
+        source: SourceName<'_>,
+        _options: &[SourceOption],
+    ) -> Result<Arc<dyn Relation>, SourceError> {
+        let SourceName::Name(parts) = source else {
+            return Err(SourceError::Unknown);
+        };
+        self.0
+            .iter()
+            .find(|(name, _)| Some(name) == parts.last())
+            .map(|(_, relation)| Arc::clone(relation))
+            .ok_or(SourceError::Unknown)
+    }
+}
+
+impl Relation for Unpushed {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn count(&self) -> Option<u64> {
+        self.0.count()
+    }
+
+    fn columns(&self) -> Vec<Arc<str>> {
+        self.0.columns()
+    }
+
+    fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send> {
+        Arc::clone(&self.0).scan()
+    }
+}
+
+impl Database for Hooked {
+    fn execute(&self, statements: &[&str]) -> Result<(), DuckError> {
+        self.database.execute(statements)
+    }
+
+    fn relations(&self) -> Result<Vec<RelationInfo>, DuckError> {
+        self.database.relations()
+    }
+
+    fn read(
+        &self,
+        sql: &str,
+        sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
+    ) -> Result<(), DuckError> {
+        self.database.read(sql, &mut |event| {
+            if matches!(event, ReadEvent::Columns(_)) {
+                (self.hook)();
+            }
+            sink(event)
+        })
+    }
+
+    fn interrupt(&self) {
+        self.database.interrupt();
+    }
+}
+
+/// The database at [`DB`] after `sql` runs on it.
+fn database(sql: &str) -> Arc<dyn Database> {
+    let host = MemoryDuckHost::new();
+    host.seed(DB, sql).expect("the seed runs");
+    host.open(Path::new(DB), false).expect("the database opens")
+}
+
+/// The statements that make `sales` and `reps` and fill them with the rows of
+/// their CSV fixtures.
+fn fixtures() -> String {
+    format!(
+        "{SALES_DDL}; {}; {REPS_DDL}; {}",
+        insert("sales", SALES_CSV),
+        insert("reps", REPS_CSV)
+    )
+}
+
+/// One `INSERT` of the records of the CSV `text` into `table`.
+///
+/// A null cell is `NULL`, and every other cell is its text in quotes, which
+/// DuckDB casts to the column's type.
+fn insert(table: &str, text: &str) -> String {
+    let doc = parsed(table, text);
+    let records: Vec<String> = (0..doc.record_count())
+        .map(|index| {
+            let record = Value::from(doc.record(index).expect("the record exists"));
+            let cells: Vec<String> = record
+                .children()
+                .iter()
+                .map(|cell| match cell.kind() {
+                    Kind::Null => "NULL".to_string(),
+                    _ => format!("'{}'", cell.to_string().replace('\'', "''")),
+                })
+                .collect();
+            format!("({})", cells.join(", "))
+        })
+        .collect();
+    format!("INSERT INTO {table} VALUES {}", records.join(", "))
+}
+
+/// The CSV `text` as a document named `name`.
+fn parsed(name: &str, text: &str) -> Arc<Doc> {
+    csv::parse(name, Arc::from(text), CsvOptions::default()).expect("the CSV parses")
+}
+
+/// The relation `name` of `database`, as [`Database::relations`] lists it.
+fn info(database: &Arc<dyn Database>, name: &str) -> RelationInfo {
+    database
+        .relations()
+        .expect("the relations list")
+        .into_iter()
+        .find(|info| info.name == name)
+        .expect("the relation exists")
+}
+
+/// The relation `name` of `database`, with a cancel of its own.
+fn relation(database: &Arc<dyn Database>, name: &str) -> Arc<dyn Relation> {
+    Arc::new(DuckRelation::new(
+        Arc::clone(database),
+        Path::new(DB),
+        &info(database, name),
+        Cancel::new(),
+    ))
+}
+
+/// The relation `name` of `database`, read through a [`Hooked`] that runs
+/// `hook`, and stopped by `cancel`.
+fn hooked(
+    database: &Arc<dyn Database>,
+    name: &str,
+    cancel: &Cancel,
+    hook: impl Fn() + Send + Sync + 'static,
+) -> DuckRelation {
+    let watched: Arc<dyn Database> = Arc::new(Hooked {
+        database: Arc::clone(database),
+        hook: Box::new(hook),
+    });
+    DuckRelation::new(
+        watched,
+        Path::new(DB),
+        &info(database, name),
+        cancel.clone(),
+    )
+}
+
+/// `value` as text that tells kinds apart, so `int:3`, `decimal:3`, and
+/// `float:3` differ where kit holds them equal.
+fn shown(value: &Value) -> String {
+    match value.kind() {
+        Kind::Record => {
+            let fields: Vec<String> = value
+                .entries()
+                .iter()
+                .map(|(name, field)| format!("{name}: {}", shown(field)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        },
+        Kind::List => {
+            let items: Vec<String> = value.children().iter().map(shown).collect();
+            format!("[{}]", items.join(", "))
+        },
+        kind => format!("{}:{value}", kind.name()),
+    }
+}
+
+/// The events of `query` run over `tables`.
+fn events(query: &str, tables: &Tables) -> Vec<Event> {
+    let plan = plan::plan(&parser::parse(query).node, tables).expect("the query plans");
+    run::run(&plan).collect()
+}
+
+/// The rows of `query` run over `tables`, each through [`shown`], and the
+/// statement the run handed DuckDB.
+fn ran(query: &str, tables: &Tables) -> (Vec<String>, Option<Pushed>) {
+    let mut rows = Vec::new();
+    let mut pushed = None;
+    for event in events(query, tables) {
+        match event {
+            Event::Pushed(statement) => pushed = Some(statement),
+            Event::Rows(batch) => rows.extend(batch.iter().map(|row| shown(&row.value))),
+            Event::Done(_) => {},
+            Event::Error(error) => panic!("{query:?} fails: {error:?}"),
+        }
+    }
+    (rows, pushed)
+}
+
+/// The diagnostic of `query` run over `tables`, which must be the run's only
+/// event.
+fn only_error(query: &str, tables: &Tables) -> Diagnostic {
+    let events = events(query, tables);
+    let [Event::Error(diagnostic)] = events.as_slice() else {
+        panic!("{query:?} sends {events:?}");
+    };
+    diagnostic.clone()
+}
+
+/// What the run of `query` with its leading steps in DuckDB handed DuckDB,
+/// once three runs of it agree.
+///
+/// With `sales` implied and `reps` named, `query` runs natively over the CSV
+/// fixtures, natively over the rows DuckDB returns, and with its leading steps
+/// in DuckDB, and the three runs must give the same rows.
+fn agree(query: &str) -> Pushed {
+    let duckdb = database(&fixtures());
+    let native =
+        |name: &str, text: &str| -> Arc<dyn Relation> { Arc::new(DocRelation(parsed(name, text))) };
+    let unpushed =
+        |name: &str| -> Arc<dyn Relation> { Arc::new(Unpushed(relation(&duckdb, name))) };
+    let pushed = |name: &str| relation(&duckdb, name);
+
+    let (expected, _) = ran(
+        query,
+        &Tables::new([
+            ("sales", native("sales", SALES_CSV)),
+            ("reps", native("reps", REPS_CSV)),
+        ]),
+    );
+    let (through, _) = ran(
+        query,
+        &Tables::new([("sales", unpushed("sales")), ("reps", unpushed("reps"))]),
+    );
+    let (rows, report) = ran(
+        query,
+        &Tables::new([("sales", pushed("sales")), ("reps", pushed("reps"))]),
+    );
+
+    assert_eq!([&through, &rows], [&expected; 2], "{query}");
+    report.expect("the run hands DuckDB a statement")
+}
+
+/// The read of a view that only an interrupt ends, while a second thread runs
+/// `stop` every millisecond once the read's statement is about to run, and
+/// whether the read ended within 60 s.
+///
+/// Waiting for the statement keeps a stop from landing before the read starts,
+/// which would refuse the read without interrupting anything. Past 60 s the
+/// second thread interrupts the database itself, so a `stop` that never ends
+/// the read fails the test instead of hanging it.
+fn stopped_read(stop: fn(&Cancel, &dyn Database)) -> (Result<SqlResult, SqlError>, bool) {
+    let db = database(
+        "CREATE VIEW slow AS SELECT count(*) AS n FROM range(100000000000) a, range(100000) b",
+    );
+    let cancel = Cancel::new();
+    let started = Arc::new(AtomicBool::new(false));
+    let slow = hooked(&db, "slow", &cancel, {
+        let started = Arc::clone(&started);
+        move || started.store(true, Ordering::SeqCst)
+    });
+
+    let done = Arc::new(AtomicBool::new(false));
+    let stopper = thread::spawn({
+        let done = Arc::clone(&done);
+        move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut in_time = true;
+            while !done.load(Ordering::SeqCst) {
+                in_time = in_time && Instant::now() < deadline;
+                if !in_time {
+                    db.interrupt();
+                } else if started.load(Ordering::SeqCst) {
+                    stop(&cancel, &*db);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            in_time
+        }
+    });
+
+    let read = slow.select(&sql::compile(slow.table(), &[]).sql);
+    done.store(true, Ordering::SeqCst);
+    (read, stopper.join().expect("the stopping thread"))
+}
+
+#[test]
+fn a_relation_reads_its_table_through_a_run() {
+    let types = [
+        "INTEGER",
+        "VARCHAR",
+        "VARCHAR",
+        "BIGINT",
+        "INTEGER",
+        "DECIMAL(9,2)",
+        "BOOLEAN",
+        "DATE",
+    ];
+    assert_eq!(
+        agree(""),
+        Pushed {
+            sql: READ_SALES.to_string(),
+            steps: 0,
+            whole: true,
+            types: SALES_COLUMNS
+                .iter()
+                .zip(types)
+                .map(|(name, ty)| (vec![Arc::from(*name)], ty.to_string()))
+                .collect(),
+        }
+    );
+}
+
+#[test]
+fn take_pushes_as_a_limit() {
+    let limit = |count: u64, skip: u64| format!("{READ_SALES} LIMIT {count} OFFSET {skip}");
+    let reports = [
+        "take 3",
+        "take 2..4",
+        "take 0",
+        "take 50",
+        "take 5 | take 2",
+    ]
+    .map(|query| {
+        let pushed = agree(query);
+        (pushed.sql, pushed.steps, pushed.whole)
+    });
+
+    assert_eq!(
+        reports,
+        [
+            (limit(3, 0), 1, true),
+            (limit(3, 1), 1, true),
+            (limit(0, 0), 1, true),
+            (limit(50, 0), 1, true),
+            (limit(5, 0), 1, false),
+        ]
+    );
+}
+
+#[test]
+fn a_relation_answers_its_name_count_and_columns() {
+    let db = database(&format!(
+        "{}; CREATE VIEW west AS SELECT * FROM sales",
+        fixtures()
+    ));
+    let (sales, west) = (relation(&db, "sales"), relation(&db, "west"));
+    let table = |relation: &Arc<dyn Relation>| {
+        let table = relation.sql().expect("a SQL relation").table();
+        format!(
+            "{} {}.{} row_ids={}",
+            table.database, table.schema, table.name, table.row_ids
+        )
+    };
+
+    assert_eq!(
+        (sales.name(), sales.count(), sales.columns(), table(&sales)),
+        (
+            "stoat.duckdb \u{203a} main.sales",
+            Some(10),
+            SALES_COLUMNS.map(Arc::<str>::from).to_vec(),
+            format!("{DB} main.sales row_ids=true")
+        ),
+    );
+    assert_eq!(
+        (west.name(), west.count(), table(&west)),
+        (
+            "stoat.duckdb \u{203a} main.west",
+            None,
+            format!("{DB} main.west row_ids=false")
+        ),
+    );
+}
+
+#[test]
+fn column_types_map_to_sql_types() {
+    const NARROW: SqlType = SqlType::Int { wide: false };
+    let fields = |pairs: &[(&str, SqlType)]| {
+        SqlType::Struct(
+            pairs
+                .iter()
+                .map(|(name, ty)| (Arc::from(*name), ty.clone()))
+                .collect(),
+        )
+    };
+    let columns = [
+        ("b", "BOOLEAN", SqlType::Bool),
+        ("ti", "TINYINT", NARROW),
+        ("si", "SMALLINT", NARROW),
+        ("i", "INTEGER", NARROW),
+        ("uti", "UTINYINT", NARROW),
+        ("usi", "USMALLINT", NARROW),
+        ("ui", "UINTEGER", NARROW),
+        ("bi", "BIGINT", SqlType::Int { wide: true }),
+        ("d", "DOUBLE", SqlType::Float),
+        (
+            "dm",
+            "DECIMAL(28,4)",
+            SqlType::Decimal {
+                width: 28,
+                scale: 4,
+            },
+        ),
+        ("v", "VARCHAR", SqlType::Text),
+        ("dt", "DATE", SqlType::Date),
+        ("tm", "TIME", SqlType::Time),
+        ("ts", "TIMESTAMP", SqlType::Timestamp),
+        ("tz", "TIMESTAMPTZ", SqlType::TimestampTz),
+        (
+            "s",
+            "STRUCT(name VARCHAR, n INTEGER)",
+            fields(&[("name", SqlType::Text), ("n", NARROW)]),
+        ),
+        ("f", "FLOAT", SqlType::Other),
+        ("hi", "HUGEINT", SqlType::Other),
+        ("ubi", "UBIGINT", SqlType::Other),
+        ("j", "JSON", SqlType::Other),
+        ("l", "VARCHAR[]", SqlType::Other),
+        ("dx", "DECIMAL(29,2)", SqlType::Other),
+        ("dw", "DECIMAL(30,2)", SqlType::Other),
+        ("ns", "TIMESTAMP_NS", SqlType::Other),
+        (
+            "sl",
+            "STRUCT(tags VARCHAR[], n INTEGER)",
+            fields(&[("tags", SqlType::Other), ("n", NARROW)]),
+        ),
+    ];
+    let ddl: Vec<String> = columns
+        .iter()
+        .map(|(name, ty, _)| format!("{name} {ty}"))
+        .collect();
+    let db = database(&format!("CREATE TABLE typed ({})", ddl.join(", ")));
+
+    let typed = relation(&db, "typed");
+    let table = typed.sql().expect("a SQL relation").table();
+    assert_eq!(
+        table.columns,
+        columns.map(|(name, _, ty)| SqlColumn {
+            name: Arc::from(name),
+            ty,
+        }),
+    );
+}
+
+#[test]
+fn a_column_named_rowid_takes_the_row_ids_away() {
+    let db = database(
+        "CREATE TABLE plain (id INTEGER); CREATE TABLE marked (id INTEGER, \"RowId\" INTEGER)",
+    );
+    let row_ids = |name: &str| {
+        relation(&db, name)
+            .sql()
+            .map(|engine| engine.table().row_ids)
+    };
+    assert_eq!(
+        [row_ids("plain"), row_ids("marked")],
+        [Some(true), Some(false)]
+    );
+}
+
+#[test]
+fn a_dropped_table_ends_the_run_with_a_source_error() {
+    let db = database(SALES_DDL);
+    let sales = relation(&db, "sales");
+    db.execute(&["DROP TABLE sales"]).expect("the drop runs");
+
+    let error = only_error("", &Tables::new([("sales", sales)]));
+    let prefix = "stoat.duckdb \u{203a} main.sales: Catalog Error";
+    assert_eq!(
+        (error.code, error.span, error.message.get(..prefix.len())),
+        (Code::Source, Span::new(0, 0), Some(prefix)),
+    );
+}
+
+#[test]
+fn a_cancelled_relation_reads_nothing() {
+    let db = database(&fixtures());
+    let cancel = Cancel::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let sales: Arc<dyn Relation> = Arc::new(hooked(&db, "sales", &cancel, {
+        let reads = Arc::clone(&reads);
+        move || {
+            reads.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    cancel.cancel();
+
+    assert_eq!(
+        (
+            only_error("", &Tables::new([("sales", sales)])),
+            reads.load(Ordering::SeqCst)
+        ),
+        (
+            Diagnostic::new(
+                Code::Source,
+                Span::new(0, 0),
+                "stoat.duckdb \u{203a} main.sales: interrupted"
+            ),
+            0
+        ),
+    );
+}
+
+/// The cancel lands as the read hands out its columns, so the read stops there
+/// and holds no row.
+#[test]
+fn a_cancel_during_a_read_ends_it_as_interrupted() {
+    let db = database(&fixtures());
+    let cancel = Cancel::new();
+    let sales = hooked(&db, "sales", &cancel, {
+        let cancel = cancel.clone();
+        move || cancel.cancel()
+    });
+    assert_eq!(sales.select(READ_SALES), Err(SqlError::Interrupted));
+}
+
+#[test]
+fn a_cancel_from_another_thread_ends_a_long_read() {
+    assert_eq!(
+        stopped_read(|cancel, _| cancel.cancel()),
+        (Err(SqlError::Interrupted), true),
+    );
+}
+
+/// An interrupt of the database that no cancel sent, such as one meant for
+/// another run's read of the same handle, still reads as an interrupt.
+#[test]
+fn an_interrupt_of_the_database_ends_a_read_as_interrupted() {
+    assert_eq!(
+        stopped_read(|_, database| database.interrupt()),
+        (Err(SqlError::Interrupted), true),
+    );
+}
+
+#[test]
+fn a_read_collects_every_batch() {
+    let count = 2 * BATCH_ROWS + 1;
+    let db = database(&format!(
+        "CREATE TABLE counts AS SELECT range AS n FROM range({count})"
+    ));
+    let counts = relation(&db, "counts");
+    let engine = counts.sql().expect("a SQL relation");
+
+    assert_eq!(
+        engine
+            .select(&sql::compile(engine.table(), &[]).sql)
+            .map(|result| result.rows),
+        Ok((0..).take(count).map(|n| vec![Value::Int(n)]).collect()),
+    );
+}

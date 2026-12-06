@@ -8,10 +8,15 @@
 //!
 //! [`types::DuckType`] reads the type text DuckDB gives a column into a tree
 //! that says which parts of it the host reads natively.
+//!
+//! [`DuckRelation`] is a table or view as a Kit relation, which runs the
+//! statements a Kit run compiles for it, and [`Cancel`] stops the reads of one
+//! run.
 
 pub use local::LocalDuck;
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::MemoryDuckHost;
+pub use relation::{Cancel, DuckRelation};
 use snafu::Snafu;
 use std::{
     ops::ControlFlow,
@@ -27,6 +32,7 @@ mod cell;
 pub mod local;
 #[cfg(any(test, feature = "test-support"))]
 pub mod memory;
+mod relation;
 mod session;
 pub mod types;
 

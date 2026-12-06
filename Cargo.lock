@@ -4761,6 +4761,7 @@ dependencies = [
  "duckdb",
  "rust_decimal",
  "snafu",
+ "stoat_host_duckdb",
  "stoat_kit",
  "time",
 ]

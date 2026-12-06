@@ -5,12 +5,15 @@
 //! `STRUCT("name" VARCHAR, tags VARCHAR[])`. The tree tells apart the parts of
 //! a value the host reads natively and the parts it reads as text, and
 //! [`DuckType::readable`] written back as text is the cast that makes a whole
-//! value readable.
+//! value readable. [`DuckType::sql_type`] says which steps of a Kit query may
+//! run in DuckDB over a column of the type.
 
 use std::{
     fmt::{self, Display, Formatter},
     str::FromStr,
+    sync::Arc,
 };
+use stoat_kit::source::SqlType;
 
 /// The spellings DuckDB writes for the natively read types that take no
 /// parameters.
@@ -38,6 +41,10 @@ const SCALARS: [(&str, DuckType); 22] = [
     ("TIMESTAMP_NS", DuckType::TimestampNs),
     ("TIMESTAMP WITH TIME ZONE", DuckType::TimestampTz),
 ];
+
+/// The widest DECIMAL every value of which the host reads as a kit decimal,
+/// since a kit decimal holds any 28 digits.
+const EXACT_DECIMAL_WIDTH: u8 = 28;
 
 /// A DuckDB column type, as far as the host reads it natively.
 ///
@@ -151,6 +158,59 @@ impl DuckType {
             Self::Map(key, value) => key.is_readable() && value.is_readable(),
             Self::Other(_) => false,
             _ => true,
+        }
+    }
+
+    /// The type a Kit statement sees in a column of this type.
+    ///
+    /// A type is [`SqlType::Other`], over which no step runs in DuckDB, unless
+    /// DuckDB holds every value of it as the one kit value the host reads. A
+    /// struct maps field by field, so a field of type `Other` leaves the other
+    /// fields their types.
+    pub fn sql_type(&self) -> SqlType {
+        match self {
+            Self::Boolean => SqlType::Bool,
+            Self::TinyInt
+            | Self::SmallInt
+            | Self::Integer
+            | Self::UTinyInt
+            | Self::USmallInt
+            | Self::UInteger => SqlType::Int { wide: false },
+            Self::BigInt => SqlType::Int { wide: true },
+            Self::Double => SqlType::Float,
+            Self::Decimal { width, scale } if *width <= EXACT_DECIMAL_WIDTH => SqlType::Decimal {
+                width: *width,
+                scale: *scale,
+            },
+            Self::Varchar => SqlType::Text,
+            Self::Date => SqlType::Date,
+            Self::Time => SqlType::Time,
+            Self::Timestamp => SqlType::Timestamp,
+            Self::TimestampTz => SqlType::TimestampTz,
+            Self::Struct(fields) => SqlType::Struct(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (Arc::from(name.as_str()), ty.sql_type()))
+                    .collect(),
+            ),
+            // A FLOAT reads as its shortest text and not as its stored value.
+            // A UBIGINT, a HUGEINT, a UHUGEINT, and a DECIMAL wider than kit's
+            // decimals each read as an int, a decimal, or a float by size. A
+            // comparison in DuckDB can disagree with kit's over any of them,
+            // and no step runs over the other types in DuckDB.
+            Self::Float
+            | Self::HugeInt
+            | Self::UBigInt
+            | Self::UHugeInt
+            | Self::Decimal { .. }
+            | Self::Json
+            | Self::TimestampS
+            | Self::TimestampMs
+            | Self::TimestampNs
+            | Self::List(_)
+            | Self::Array(..)
+            | Self::Map(..)
+            | Self::Other(_) => SqlType::Other,
         }
     }
 }
