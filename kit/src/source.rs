@@ -36,6 +36,94 @@ pub trait Relation: Send + Sync {
 
     /// The rows, in the relation's order.
     fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send>;
+
+    /// The relation as a table a SQL engine holds, when it is one.
+    ///
+    /// A run reads such a relation through one statement, which runs the
+    /// leading steps of its plan that the engine runs with Kit's meaning,
+    /// and never through [`Relation::scan`].
+    fn sql(&self) -> Option<&dyn SqlRelation> {
+        None
+    }
+}
+
+/// A relation that a SQL engine holds, which reads its rows by running a
+/// statement over its table.
+pub trait SqlRelation: Send + Sync {
+    /// The table as the engine holds it, which a statement names and reads.
+    fn table(&self) -> &SqlTable;
+
+    /// Run `sql`, one `SELECT`, and answer its rows whole, one value per
+    /// output column.
+    ///
+    /// It blocks until the statement ends.
+    fn select(&self, sql: &str) -> Result<SqlResult, SqlError>;
+}
+
+/// A table of a SQL engine, which a compiled statement reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqlTable {
+    /// The identity that two tables must share to join in one statement.
+    pub database: Arc<str>,
+    pub schema: Arc<str>,
+    pub name: Arc<str>,
+    /// The table's columns, in their declared order.
+    pub columns: Vec<SqlColumn>,
+    /// Whether the engine numbers the table's rows in their order under the
+    /// name `rowid`.
+    pub row_ids: bool,
+}
+
+/// A column of a [`SqlTable`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqlColumn {
+    pub name: Arc<str>,
+    pub ty: SqlType,
+}
+
+/// What a compiled step must know of a column's type to keep Kit's meaning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SqlType {
+    Bool,
+    /// An integer type, which is not `wide` when every value it holds is
+    /// below 2^32 in size.
+    Int {
+        wide: bool,
+    },
+    /// A 64-bit float.
+    Float,
+    Decimal {
+        width: u8,
+        scale: u8,
+    },
+    Text,
+    Date,
+    Time,
+    Timestamp,
+    TimestampTz,
+    /// A record of named fields, in their declared order.
+    Struct(Vec<(Arc<str>, SqlType)>),
+    /// A type that no step compares, sorts, or folds in the engine.
+    Other,
+}
+
+/// The rows a statement gave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlResult {
+    /// The engine's type text of each output column, such as `DECIMAL(10,2)`.
+    pub types: Vec<String>,
+    /// Each row's values, one per output column.
+    pub rows: Vec<Vec<Value>>,
+}
+
+/// Why a statement gave no rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SqlError {
+    /// The engine refused or failed the statement, for the reason its message
+    /// gives.
+    Failed(String),
+    /// A cancel stopped the statement before it ended.
+    Interrupted,
 }
 
 /// A parsed file as a relation, whose rows are its default records.

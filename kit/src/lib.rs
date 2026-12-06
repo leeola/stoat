@@ -17,7 +17,9 @@
 //! tree that keeps the span of every node, so the Query Editor can color
 //! and mark text that is still half typed. Plan resolves the names and
 //! checks the order of the steps before anything runs. Run pulls records
-//! from the source through the steps.
+//! from the source through the steps. A source that a SQL engine holds runs
+//! the leading steps the engine can run with Kit's meaning itself, as one
+//! statement.
 //!
 //! The crate depends on nothing in the editor, and it never reads the
 //! environment or the file system. Its callers hand it text.
@@ -36,6 +38,7 @@ pub mod run;
 pub mod shape;
 pub mod source;
 pub mod span;
+pub mod sql;
 pub mod syntax;
 pub mod temporal;
 pub mod value;

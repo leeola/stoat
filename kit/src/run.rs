@@ -12,8 +12,9 @@ use crate::{
         Bounds, Builtin, Expr, Field, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource, PlanStep,
         Seg, SegKind, SortKey,
     },
-    source::Row,
+    source::{Relation, Row, SqlError, SqlRelation, SqlResult},
     span::Span,
+    sql::{self, Compiled},
     value::{Kind, Record, Value},
 };
 use std::{
@@ -38,15 +39,27 @@ type GroupKey = Vec<Option<Value>>;
 /// steps before the steps they feed.
 type Ledger = Rc<RefCell<Vec<(Span, Notes)>>>;
 
+/// The failure of the first statement of a run that did not read, which ends
+/// the run.
+type Fault = Rc<RefCell<Option<Diagnostic>>>;
+
+/// What the run handed a SQL engine, which the statement of the plan's own
+/// source stores once it has run.
+type PushedSlot = Rc<RefCell<Option<Pushed>>>;
+
 /// What a run sends, in the order it sends it.
 #[derive(Debug)]
 pub enum Event {
+    /// What the run handed a SQL engine, sent once before the first rows when
+    /// the plan's own source is a relation that the engine holds.
+    Pushed(Pushed),
     /// Result rows in result order. A batch is final, and no later event
     /// revises it.
     Rows(Vec<Row>),
     /// The end of a run that read its rows, with what it counted.
     Done(Summary),
-    /// Why the plan cannot run, sent as the stream's only event.
+    /// Why the plan cannot run, sent as the stream's only event, or why a
+    /// statement did not read, which ends the stream.
     Error(Diagnostic),
 }
 
@@ -81,6 +94,19 @@ pub struct Note {
     pub count: u64,
 }
 
+/// The statement a run handed a SQL engine for the plan's own source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    pub sql: String,
+    /// The count of the plan's leading steps that the statement ran.
+    pub steps: usize,
+    /// Whether the statement ran every step of the plan.
+    pub whole: bool,
+    /// The engine's type text of each value of a result row, by the field
+    /// path the value stands at.
+    pub types: Vec<(Vec<Arc<str>>, String)>,
+}
+
 /// A running plan, as the [`Event`]s it sends in order.
 ///
 /// It reads its source only as the caller pulls, and dropping it cancels the
@@ -90,10 +116,27 @@ pub struct Run<'a> {
     stream: Stream<'a>,
     scanned: Rc<Cell<u64>>,
     notes: Ledger,
+    fault: Fault,
+    pushed: PushedSlot,
+    /// The first batch, which waits while [`Event::Pushed`] goes out ahead of
+    /// it.
+    held: Option<Vec<Row>>,
     sent: u64,
 }
 
 impl Run<'_> {
+    /// The event that sends `batch`, or the [`Event::Done`] that ends the run
+    /// when `batch` is empty.
+    fn deliver(&mut self, batch: Vec<Row>) -> Event {
+        if batch.is_empty() {
+            self.stream = Stream::Ended;
+            return Event::Done(self.summary());
+        }
+
+        self.sent += batch.len() as u64;
+        Event::Rows(batch)
+    }
+
     /// What the run counted, taking its notes out in step order.
     fn summary(&self) -> Summary {
         let notes = self
@@ -121,17 +164,28 @@ impl Iterator for Run<'_> {
     type Item = Event;
 
     fn next(&mut self) -> Option<Event> {
+        if let Some(batch) = self.held.take() {
+            return Some(self.deliver(batch));
+        }
+
         match mem::replace(&mut self.stream, Stream::Ended) {
             Stream::Refused(refusal) => Some(Event::Error(refusal)),
             Stream::Flowing(mut rows) => {
                 let batch: Vec<Row> = rows.by_ref().take(BATCH).collect();
-                if batch.is_empty() {
-                    return Some(Event::Done(self.summary()));
+                // A failed read ends the run in place of the batch it failed
+                // in, so a step that buffered the short input sends nothing.
+                if let Some(fault) = self.fault.take() {
+                    return Some(Event::Error(fault));
                 }
 
                 self.stream = Stream::Flowing(rows);
-                self.sent += batch.len() as u64;
-                Some(Event::Rows(batch))
+                match self.pushed.take() {
+                    Some(pushed) => {
+                        self.held = Some(batch);
+                        Some(Event::Pushed(pushed))
+                    },
+                    None => Some(self.deliver(batch)),
+                }
             },
             Stream::Ended => None,
         }
@@ -152,6 +206,9 @@ struct StepNotes {
     all: Ledger,
     step: usize,
     row: Notes,
+    /// The run's fault, which a statement that a join's right side reads
+    /// through stores its failure in.
+    fault: Fault,
 }
 
 impl StepNotes {
@@ -194,6 +251,7 @@ impl StepNotes {
             all: Rc::clone(&self.all),
             step: self.step,
             row: Notes::default(),
+            fault: Rc::clone(&self.fault),
         }
     }
 }
@@ -294,18 +352,30 @@ impl JoinState<'_> {
 /// [`Event::Done`]. A plan with a step the engine cannot run sends one
 /// [`Event::Error`] instead, and reads nothing. The source is read from the
 /// first pull on, and no faster than the caller pulls.
+///
+/// A relation that a SQL engine holds is read through one statement, which
+/// runs the leading steps the engine runs with Kit's meaning, and the steps
+/// after them run here. When the plan's own source is such a relation, an
+/// [`Event::Pushed`] comes before the first rows. A statement that fails ends
+/// the stream with an [`Event::Error`] of [`Code::Source`] in place of the
+/// batch it failed in.
 pub fn run(plan: &Plan) -> Run<'_> {
     let scanned = Rc::new(Cell::new(0));
     let notes = Rc::new(RefCell::new(Vec::new()));
+    let fault = Rc::new(RefCell::new(None));
+    let pushed = Rc::new(RefCell::new(None));
     let stream = match refusal(plan) {
         Some(refusal) => Stream::Refused(refusal),
-        None => Stream::Flowing(pipeline(plan, &scanned, &notes)),
+        None => Stream::Flowing(pipeline(plan, &scanned, &notes, &fault, Some(&pushed))),
     };
     Run {
         plan,
         stream,
         scanned,
         notes,
+        fault,
+        pushed,
+        held: None,
         sent: 0,
     }
 }
@@ -313,11 +383,37 @@ pub fn run(plan: &Plan) -> Run<'_> {
 /// The chain of stages that yields `plan`'s rows, a query nested as its
 /// source running first.
 ///
-/// The source is scanned on the first pull. Each step takes its slot of
+/// The source is read on the first pull. A relation that a SQL engine holds
+/// runs the leading steps the engine can run in its statement, and only the
+/// steps after them become stages. The statement stores what the run handed
+/// the engine in `pushed` when there is a slot. Each step takes its slot of
 /// `notes` as its stage is built, so a nested source's steps come first.
-fn pipeline<'a>(plan: &'a Plan, scanned: &Rc<Cell<u64>>, notes: &Ledger) -> Rows<'a> {
-    let source = source_rows(&plan.source, scanned, notes);
-    plan.steps.iter().fold(source, |rows, plan_step| {
+fn pipeline<'a>(
+    plan: &'a Plan,
+    scanned: &Rc<Cell<u64>>,
+    notes: &Ledger,
+    fault: &Fault,
+    pushed: Option<&PushedSlot>,
+) -> Rows<'a> {
+    let sql_source = match &plan.source {
+        PlanSource::Relation(relation) => relation.sql().map(|engine| (relation, engine)),
+        PlanSource::Plan(_) => None,
+    };
+    let (source, steps) = match sql_source {
+        Some((relation, engine)) => {
+            let compiled = sql::compile(engine.table(), &plan.steps);
+            let rest = &plan.steps[compiled.steps..];
+            let report = pushed.map(|slot| (slot, rest.is_empty()));
+            let rows = sql_rows(relation.as_ref(), engine, compiled, scanned, fault, report);
+            (rows, rest)
+        },
+        None => (
+            source_rows(&plan.source, scanned, notes, fault),
+            plan.steps.as_slice(),
+        ),
+    };
+
+    steps.iter().fold(source, |rows, plan_step| {
         let step = {
             let mut all = notes.borrow_mut();
             all.push((plan_step.span, Notes::default()));
@@ -327,25 +423,120 @@ fn pipeline<'a>(plan: &'a Plan, scanned: &Rc<Cell<u64>>, notes: &Ledger) -> Rows
             all: Rc::clone(notes),
             step,
             row: Notes::default(),
+            fault: Rc::clone(fault),
         };
         stage(rows, &plan_step.op, step_notes)
     })
 }
 
-/// The rows `source` gives, through its own pipeline when it is a query,
-/// counting each row read from a relation in `scanned`.
-fn source_rows<'a>(source: &'a PlanSource, scanned: &Rc<Cell<u64>>, notes: &Ledger) -> Rows<'a> {
+/// The rows `source` gives, through its own pipeline when it is a query and
+/// through a statement of no step when a SQL engine holds it, counting each
+/// row read from a relation in `scanned`.
+fn source_rows<'a>(
+    source: &'a PlanSource,
+    scanned: &Rc<Cell<u64>>,
+    notes: &Ledger,
+    fault: &Fault,
+) -> Rows<'a> {
     match source {
-        PlanSource::Relation(relation) => {
-            let scanned = Rc::clone(scanned);
-            Box::new(
-                iter::once(Arc::clone(relation))
-                    .flat_map(|relation| relation.scan())
-                    .inspect(move |_| scanned.set(scanned.get() + 1)),
-            )
+        PlanSource::Relation(relation) => match relation.sql() {
+            Some(engine) => {
+                let compiled = sql::compile(engine.table(), &[]);
+                sql_rows(relation.as_ref(), engine, compiled, scanned, fault, None)
+            },
+            None => {
+                let scanned = Rc::clone(scanned);
+                Box::new(
+                    iter::once(Arc::clone(relation))
+                        .flat_map(|relation| relation.scan())
+                        .inspect(move |_| scanned.set(scanned.get() + 1)),
+                )
+            },
         },
-        PlanSource::Plan(inner) => pipeline(inner, scanned, notes),
+        PlanSource::Plan(inner) => pipeline(inner, scanned, notes, fault, None),
     }
+}
+
+/// The rows of `relation` that `compiled`, a statement over the table
+/// `engine` holds, gives, each counted in `scanned` as it is read.
+///
+/// The statement runs on the first pull. One that fails stores its
+/// diagnostic in `fault` and gives no row. One that runs stores what the run
+/// handed the engine in the slot of `report`, when there is one, whose flag
+/// says whether the statement ran every step of the plan.
+fn sql_rows<'a>(
+    relation: &'a dyn Relation,
+    engine: &'a dyn SqlRelation,
+    compiled: Compiled,
+    scanned: &Rc<Cell<u64>>,
+    fault: &Fault,
+    report: Option<(&PushedSlot, bool)>,
+) -> Rows<'a> {
+    let scanned = Rc::clone(scanned);
+    let fault = Rc::clone(fault);
+    let report = report.map(|(slot, whole)| (Rc::clone(slot), whole));
+    Box::new(
+        iter::once_with(move || {
+            let rows = match engine.select(&compiled.sql) {
+                Ok(result) => {
+                    if let Some((slot, whole)) = report {
+                        *slot.borrow_mut() = Some(pushed(&compiled, &result, whole));
+                    }
+                    result.rows
+                },
+                Err(error) => {
+                    // The first failure of a run is the one it reports.
+                    fault
+                        .borrow_mut()
+                        .get_or_insert(read_failure(relation, error));
+                    Vec::new()
+                },
+            };
+
+            let shape = compiled.shape;
+            rows.into_iter().map(move |cells| {
+                scanned.set(scanned.get() + 1);
+                // The shape of a row is a record, which reads whatever
+                // fields it leaves out.
+                let value = shape.read(&cells).unwrap_or(Value::Null);
+                Row {
+                    value,
+                    origin: None,
+                    depth: None,
+                }
+            })
+        })
+        .flatten(),
+    )
+}
+
+/// What the run handed the engine when `compiled` gave `result`.
+fn pushed(compiled: &Compiled, result: &SqlResult, whole: bool) -> Pushed {
+    let types = compiled
+        .shape
+        .leaves()
+        .into_iter()
+        .filter_map(|(path, column)| Some((path, result.types.get(column)?.clone())))
+        .collect();
+    Pushed {
+        sql: compiled.sql.clone(),
+        steps: compiled.steps,
+        whole,
+        types,
+    }
+}
+
+/// The diagnostic of a statement of `relation` that failed with `error`.
+///
+/// It has the code and the span the editor gives a source that does not
+/// read, so the grid shows it and no query text is marked.
+fn read_failure(relation: &dyn Relation, error: SqlError) -> Diagnostic {
+    let reason = match error {
+        SqlError::Failed(reason) => reason,
+        SqlError::Interrupted => "interrupted".to_string(),
+    };
+    let message = format!("{}: {reason}", relation.name());
+    Diagnostic::new(Code::Source, Span::new(0, 0), message)
 }
 
 /// The refusal of the first step of `plan` the engine cannot run, a query
@@ -428,7 +619,7 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
             side,
             on,
         } => {
-            let right = source_rows(right, &Rc::new(Cell::new(0)), &notes.all);
+            let right = source_rows(right, &Rc::new(Cell::new(0)), &notes.all, &notes.fault);
             joined(rows, right, (left, right_name), *side, on, notes)
         },
         // `run` refuses a plan that holds such a step before it builds any
@@ -852,7 +1043,7 @@ fn whole(count: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{run, Event, Note, Summary};
+    use super::{run, Event, Note, Pushed, Summary};
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
@@ -861,11 +1052,21 @@ mod tests {
         },
         fixtures::{CI, ORDERS, REPS, SALES},
         plan::{self, Op, Plan, PlanSource, PlanStep},
-        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
+        source::{
+            Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
+            SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
+        },
         span::Span,
         syntax::parser,
+        value::Value,
     };
-    use std::sync::Arc;
+    use std::{
+        iter,
+        sync::{Arc, Mutex},
+    };
+
+    /// The statement of no step over [`canned`]'s table.
+    const READ_T: &str = "SELECT t0.\"id\" AS c0, t0.\"name\" AS c1 FROM \"main\".\"t\" AS t0";
 
     /// A catalog that answers every source, named, quoted, or implied, with
     /// one document.
@@ -953,6 +1154,73 @@ mod tests {
         }
     }
 
+    /// A table of a SQL engine that answers every statement with `result`
+    /// and keeps each statement it was asked.
+    struct Canned {
+        table: SqlTable,
+        result: Result<SqlResult, SqlError>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Relation for Canned {
+        fn name(&self) -> &str {
+            "db \u{203a} main.t"
+        }
+
+        fn count(&self) -> Option<u64> {
+            None
+        }
+
+        fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send> {
+            Box::new(iter::empty())
+        }
+
+        fn sql(&self) -> Option<&dyn SqlRelation> {
+            Some(self)
+        }
+    }
+
+    impl SqlRelation for Canned {
+        fn table(&self) -> &SqlTable {
+            &self.table
+        }
+
+        fn select(&self, sql: &str) -> Result<SqlResult, SqlError> {
+            self.asked
+                .lock()
+                .expect("the statements")
+                .push(sql.to_string());
+            self.result.clone()
+        }
+    }
+
+    /// A catalog of relations by the name a source writes, the first one
+    /// implied.
+    struct Named(Vec<(&'static str, Arc<dyn Relation>)>);
+
+    impl Catalog for Named {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            let (_, relation) = self.0.first()?;
+            Some(Arc::clone(relation))
+        }
+
+        fn resolve(
+            &self,
+            source: SourceName<'_>,
+            _: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            let SourceName::Name(parts) = source else {
+                return Err(SourceError::Unknown);
+            };
+            let (_, relation) = self
+                .0
+                .iter()
+                .find(|(known, _)| *known == parts.join("."))
+                .ok_or(SourceError::Unknown)?;
+            Ok(Arc::clone(relation))
+        }
+    }
+
     fn csv_doc(text: &str) -> Arc<Doc> {
         csv::parse("sales.csv", Arc::from(text), CsvOptions::default()).expect("the CSV parses")
     }
@@ -1007,6 +1275,8 @@ mod tests {
         events
             .iter()
             .map(|event| match event {
+                Event::Pushed(pushed) if pushed.whole => format!("pushed {} whole", pushed.steps),
+                Event::Pushed(pushed) => format!("pushed {}", pushed.steps),
                 Event::Rows(rows) => format!("rows {}", rows.len()),
                 Event::Done(summary) => format!("done {} of {}", summary.rows, summary.scanned),
                 Event::Error(error) => format!("error {}", error.message),
@@ -1046,6 +1316,85 @@ mod tests {
             text: note.to_string(),
             count,
         }
+    }
+
+    /// The table `t` of columns `id` and `name`, answering `result`.
+    fn canned(result: Result<SqlResult, SqlError>) -> Arc<Canned> {
+        let column = |name: &str, ty| SqlColumn {
+            name: Arc::from(name),
+            ty,
+        };
+        Arc::new(Canned {
+            table: SqlTable {
+                database: Arc::from("db"),
+                schema: Arc::from("main"),
+                name: Arc::from("t"),
+                columns: vec![
+                    column("id", SqlType::Int { wide: false }),
+                    column("name", SqlType::Text),
+                ],
+                row_ids: true,
+            },
+            result,
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Two rows of `t`, `a` with id 1 and `b` with id 2.
+    fn two_rows() -> Result<SqlResult, SqlError> {
+        Ok(SqlResult {
+            types: vec!["INTEGER".to_string(), "VARCHAR".to_string()],
+            rows: vec![
+                vec![Value::Int(1), Value::Str(Arc::from("a"))],
+                vec![Value::Int(2), Value::Str(Arc::from("b"))],
+            ],
+        })
+    }
+
+    /// The statements [`canned`] answering `result` was asked as `t`, and the
+    /// events of `text` run over it, with `others` beside it.
+    fn over_canned(
+        text: &str,
+        result: Result<SqlResult, SqlError>,
+        others: Vec<(&'static str, Arc<dyn Relation>)>,
+    ) -> (Vec<String>, Vec<Event>) {
+        let t = canned(result);
+        let relation: Arc<dyn Relation> = t.clone();
+        let events = events_in(text, &Named([vec![("t", relation)], others].concat()));
+        let asked = t.asked.lock().expect("the statements").clone();
+        (asked, events)
+    }
+
+    /// What [`over_canned`] gives, as the statements asked, the outline of
+    /// the events, and each row sent.
+    fn read_through(
+        text: &str,
+        result: Result<SqlResult, SqlError>,
+        others: Vec<(&'static str, Arc<dyn Relation>)>,
+    ) -> [Vec<String>; 3] {
+        let (asked, events) = over_canned(text, result, others);
+        let rows: Vec<Row> = events
+            .iter()
+            .flat_map(|event| match event {
+                Event::Rows(rows) => rows.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        [asked, outline(&events), shown(&rows)]
+    }
+
+    /// The diagnostic of `text` run over [`canned`] failing with `error`, with
+    /// `others` beside it, which must be the run's only event.
+    fn only_error(
+        text: &str,
+        error: SqlError,
+        others: Vec<(&'static str, Arc<dyn Relation>)>,
+    ) -> Diagnostic {
+        let (_, events) = over_canned(text, Err(error), others);
+        let [Event::Error(diagnostic)] = events.as_slice() else {
+            panic!("{text:?} sends {events:?}");
+        };
+        diagnostic.clone()
     }
 
     #[test]
@@ -2047,6 +2396,147 @@ mod tests {
             ]
             .map(|plan| outline(&run(&plan).collect::<Vec<_>>())),
             [["error the engine does not run `delete` steps"]; 3],
+        );
+    }
+
+    /// A statement that runs no step leaves every step to the engine here,
+    /// and its [`Event::Pushed`] goes out before the first batch, an empty
+    /// one too. A query nested as the source sends none.
+    #[test]
+    fn a_sql_relation_reads_through_its_statement() {
+        let limited = format!("{READ_T} LIMIT 2 OFFSET 0");
+        let found = [
+            "filter name == \"b\"",
+            "filter name == \"z\"",
+            "from (from t | take 2) | filter name == \"b\"",
+        ]
+        .map(|text| read_through(text, two_rows(), vec![]));
+
+        assert_eq!(
+            found,
+            [
+                [
+                    vec![READ_T],
+                    vec!["pushed 0", "rows 1", "done 1 of 2"],
+                    vec!["- {id = 2, name = b}"],
+                ],
+                [vec![READ_T], vec!["pushed 0", "done 0 of 2"], vec![]],
+                [
+                    vec![limited.as_str()],
+                    vec!["rows 1", "done 1 of 2"],
+                    vec!["- {id = 2, name = b}"],
+                ],
+            ],
+        );
+    }
+
+    /// `take 2..3` asks the engine for the second and third rows. A second
+    /// `take` runs here over the rows the first one's statement gave.
+    #[test]
+    fn take_compiles_to_limit_and_offset() {
+        let ranged = format!("{READ_T} LIMIT 2 OFFSET 1");
+        let twice = format!("{READ_T} LIMIT 2 OFFSET 0");
+        let found =
+            ["take 2..3", "take 2\ntake 1"].map(|text| read_through(text, two_rows(), vec![]));
+        let (_, events) = over_canned("take 2..3", two_rows(), vec![]);
+        let Some(Event::Pushed(pushed)) = events.first() else {
+            panic!("no statement is sent first: {events:?}");
+        };
+        let typed = |name: &str, ty: &str| (vec![Arc::from(name)], ty.to_string());
+
+        assert_eq!(
+            found,
+            [
+                [
+                    vec![ranged.as_str()],
+                    vec!["pushed 1 whole", "rows 2", "done 2 of 2"],
+                    vec!["- {id = 1, name = a}", "- {id = 2, name = b}"],
+                ],
+                [
+                    vec![twice.as_str()],
+                    vec!["pushed 1", "rows 1", "done 1 of 1"],
+                    vec!["- {id = 1, name = a}"],
+                ],
+            ],
+        );
+        assert_eq!(
+            pushed,
+            &Pushed {
+                sql: ranged,
+                steps: 1,
+                whole: true,
+                types: vec![typed("id", "INTEGER"), typed("name", "VARCHAR")],
+            },
+        );
+    }
+
+    /// A statement that fails is the run's only event. When the right side of
+    /// a join fails after it, the first failure is the one the run reports.
+    #[test]
+    fn a_failed_statement_is_the_runs_only_event() {
+        let failed = |reason: &str| SqlError::Failed(reason.to_string());
+        let right: Arc<dyn Relation> = canned(Err(failed("Binder Error: y")));
+        let expected = Diagnostic {
+            code: Code::Source,
+            span: Span::new(0, 0),
+            message: "db \u{203a} main.t: Binder Error: x".to_string(),
+            fix: None,
+        };
+
+        assert_eq!(
+            vec![
+                only_error("", failed("Binder Error: x"), vec![]),
+                only_error(
+                    "from t | join side:right u (==id)",
+                    failed("Binder Error: x"),
+                    vec![("u", right)],
+                ),
+            ],
+            vec![expected; 2],
+        );
+    }
+
+    #[test]
+    fn an_interrupted_statement_reads_as_interrupted() {
+        assert_eq!(
+            only_error("", SqlError::Interrupted, vec![]),
+            Diagnostic::new(
+                Code::Source,
+                Span::new(0, 0),
+                "db \u{203a} main.t: interrupted"
+            ),
+        );
+    }
+
+    /// An aggregate makes its row of no input at all, which the failed read
+    /// ends the run ahead of.
+    #[test]
+    fn an_aggregate_over_a_failed_read_sends_no_row() {
+        assert_eq!(
+            only_error("aggregate {n = count this}", SqlError::Interrupted, vec![]),
+            Diagnostic::new(
+                Code::Source,
+                Span::new(0, 0),
+                "db \u{203a} main.t: interrupted"
+            ),
+        );
+    }
+
+    /// The right side of a join reads through a statement of no step, and the
+    /// run sends no [`Event::Pushed`], since its own source is a file. The
+    /// right side's rows are no part of the scan.
+    #[test]
+    fn a_join_reads_a_sql_right_side_through_its_statement() {
+        let sales: Arc<dyn Relation> = Arc::new(DocRelation(csv_doc("id,qty\n2,5\n1,7\n3,9\n")));
+        let text = "from s = sales | join t (s.id == t.id) | select {s.qty, t.name}";
+
+        assert_eq!(
+            read_through(text, two_rows(), vec![("sales", sales)]),
+            [
+                vec![READ_T],
+                vec!["rows 2", "done 2 of 3"],
+                vec!["- {s.qty = 5, t.name = b}", "- {s.qty = 7, t.name = a}"],
+            ],
         );
     }
 }

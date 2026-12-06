@@ -1519,6 +1519,7 @@ impl TableState {
                 self.clear_once();
                 self.set_columns(columns);
             },
+            TableMsg::Event(Event::Pushed(_)) => {},
             TableMsg::Event(Event::Rows(rows)) => {
                 self.clear_once();
                 self.result.rows.extend(rows);
@@ -1817,7 +1818,7 @@ impl Job {
                         return;
                     }
                 },
-                Event::Done(_) | Event::Error(_) => {},
+                Event::Pushed(_) | Event::Done(_) | Event::Error(_) => {},
             }
             if !sink.send(TableMsg::Event(event)) {
                 return;
@@ -2997,6 +2998,7 @@ mod tests {
                         columns.iter().map(|column| column.name.as_str()).collect();
                     format!("header {}", names.join(" "))
                 },
+                TableMsg::Event(Event::Pushed(pushed)) => format!("pushed {}", pushed.steps),
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
                 TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
                 TableMsg::Event(Event::Error(error)) => format!("error {}", error.code.as_str()),
