@@ -349,12 +349,22 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   `ui.text` with no box, and one that leaves the close unset draws the mark in
   its chip's color. default_dark draws every kind in its dim text on its
   subtle surface.
+- `ui.table.count` -- the count of the rows a table view's last run kept, such
+  as `3 of 10 rows`, near the right end of its chip strip, as its foreground.
+  A theme that leaves it unset draws the count in `ui.text.muted`, and
+  default_dark draws it in its muted text.
+- `ui.table.strip.rule` -- the rules that part a table view's row count from
+  the rest of its chip strip, and the hairline ring around each Capability
+  Strip entry its source cannot do, as their foreground. A theme that leaves
+  it unset draws them in `ui.divider`, and default_dark draws them in its
+  subtle color.
 - `ui.table.capability.on`, `ui.table.capability.off` -- the entries of a
   table view's Capability Strip, at the right end of its chip strip. What the
   table's source can do draws as a chip in the on scope, and what it cannot
   draws in the off scope's foreground and modifiers, inside stoatty in a
-  hairline ring of `ui.divider`. default_dark draws the entries it can do as
-  its chips are drawn and the others struck through in its dim text.
+  hairline ring of `ui.table.strip.rule`. default_dark draws the entries it
+  can do as its chips are drawn and the others struck through in its dim
+  text.
 - `ui.table.tree.key`, `ui.table.tree.note` -- the foregrounds of a table
   view's tree, the keys of fields and lists' elements, and the schema notes
   that flag a key only some records hold or a value of another type than its

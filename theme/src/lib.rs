@@ -1018,6 +1018,19 @@ pub mod scope {
     ///
     /// A theme that leaves it unset draws the mark in its chip's foreground.
     pub const UI_TABLE_CHIP_CLOSE: &str = "ui.table.chip.close";
+    /// The rules that part a table view's row count from the rest of its chip
+    /// strip, and the ring of each Capability Strip entry that its source
+    /// cannot do, as their foreground.
+    ///
+    /// A theme that leaves it unset draws them in the [`UI_DIVIDER`]
+    /// foreground.
+    pub const UI_TABLE_STRIP_RULE: &str = "ui.table.strip.rule";
+    /// The count of the rows a table view's last run kept, such as `3 of 10
+    /// rows`, in its chip strip, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the count in the [`UI_TEXT_MUTED`]
+    /// foreground.
+    pub const UI_TABLE_COUNT: &str = "ui.table.count";
     /// An entry of a table view's Capability Strip that its source can do, with
     /// the foreground for its name and the background for its box.
     ///
@@ -1027,8 +1040,8 @@ pub mod scope {
     /// An entry of a table view's Capability Strip that its source cannot do,
     /// with the foreground and the modifiers for its name.
     ///
-    /// Inside stoatty a hairline ring in the [`UI_DIVIDER`] foreground stands
-    /// around it.
+    /// Inside stoatty a hairline ring in the [`UI_TABLE_STRIP_RULE`] foreground
+    /// stands around it.
     pub const UI_TABLE_CAPABILITY_OFF: &str = "ui.table.capability.off";
     /// A key in a table view's tree, the label of a field or of a list's
     /// element, as its foreground.
@@ -2683,8 +2696,10 @@ mod tests {
 
     /// The ermine theme draws a table's chips and Capability Strip in the Tables
     /// boards' colors: amber filters, blue sorts, cyan scopes and lit entries,
-    /// gray steps, and struck entries in the disabled gray. default_dark draws
-    /// every chip and lit entry in its dim text on its subtle surface.
+    /// gray steps, and struck entries in the disabled gray. Its row count reads
+    /// in its gray between rules in its hairline color. default_dark draws
+    /// every chip and lit entry in its dim text on its subtle surface, and its
+    /// count in its muted text between rules in its subtle color.
     #[test]
     fn the_ermine_theme_colors_the_chip_strip() {
         let [ermine, dark] = shipped_themes();
@@ -2697,6 +2712,8 @@ mod tests {
                 scope::UI_TABLE_CHIP_CLOSE,
                 scope::UI_TABLE_CAPABILITY_ON,
                 scope::UI_TABLE_CAPABILITY_OFF,
+                scope::UI_TABLE_STRIP_RULE,
+                scope::UI_TABLE_COUNT,
             ]
             .map(|name| {
                 theme
@@ -2718,6 +2735,8 @@ mod tests {
                     Some((Some(rgb(0x5b616d)), None, none)),
                     Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
                     Some((Some(rgb(0x5b616d)), None, Modifier::CROSSED_OUT)),
+                    Some((Some(rgb(0x2e323b)), None, none)),
+                    Some((Some(rgb(0xa3a9b5)), None, none)),
                 ],
                 [
                     Some((dim, subtle, none)),
@@ -2727,6 +2746,8 @@ mod tests {
                     Some((dim, None, none)),
                     Some((dim, subtle, none)),
                     Some((dim, None, Modifier::CROSSED_OUT)),
+                    Some((subtle, None, none)),
+                    Some((Some(rgb(0x636d83)), None, none)),
                 ],
             ],
         );

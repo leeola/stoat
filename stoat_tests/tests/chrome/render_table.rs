@@ -64,6 +64,13 @@ const QUERY_LABEL: [u8; 3] = [0xc5, 0x9a, 0xf0];
 /// divider color.
 const STRIP_LINE: [u8; 3] = [0x22, 0x25, 0x2b];
 
+/// ermine_night's gray, which a chip strip's row count reads in.
+const GRAY: [u8; 3] = [0xa3, 0xa9, 0xb5];
+
+/// ermine_night's hairline color, which draws the rules beside a chip strip's
+/// row count and the ring of an unlit capability.
+const HAIRLINE: [u8; 3] = [0x2e, 0x32, 0x3b];
+
 /// The corner label of a query in a raw frame.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
@@ -1666,9 +1673,9 @@ fn chips_past_the_count_are_counted() {
 }
 
 /// Inside stoatty each chip and each lit capability draws in a box of its
-/// color and each unlit capability in a hairline ring, and a hairline under the
-/// strip rules it off, which the frame's text draws as a rule glyph in the
-/// strip's margin.
+/// color and each unlit capability in a ring of the hairline color, and a
+/// hairline under the strip rules it off, which the frame's text draws as a
+/// rule glyph in the strip's margin.
 #[test]
 fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
     let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
@@ -1676,13 +1683,18 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
     let panels: Vec<_> = decode_stream(&h.stoat.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
-            Command::Panel(panel) if panel.top == 2 => {
-                Some((panel.left, panel.width, panel.style, panel.fill))
-            },
+            Command::Panel(panel) if panel.top == 2 => Some((
+                panel.left,
+                panel.width,
+                panel.style,
+                panel.border,
+                panel.fill,
+            )),
             _ => None,
         })
         .collect();
-    let lit = Some([0x1b, 0x2a, 0x2d]);
+    let lit = [0x1b, 0x2a, 0x2d];
+    let boxed = |left, width, fill| (left, width, BorderStyle::None_, fill, Some(fill));
     let margin = h
         .rendered_text()
         .lines()
@@ -1693,12 +1705,12 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
         (panels, margin),
         (
             vec![
-                (72, 6, BorderStyle::Light, None),
-                (65, 6, BorderStyle::None_, lit),
-                (59, 5, BorderStyle::None_, lit),
-                (50, 8, BorderStyle::None_, lit),
-                (43, 6, BorderStyle::None_, lit),
-                (9, 11, BorderStyle::None_, Some([0x29, 0x25, 0x1b])),
+                (72, 6, BorderStyle::Light, HAIRLINE, None),
+                boxed(65, 6, lit),
+                boxed(59, 5, lit),
+                boxed(50, 8, lit),
+                boxed(43, 6, lit),
+                boxed(9, 11, FILTER_CHIP[0]),
             ],
             Some(" \u{2500}".to_string()),
         ),
@@ -3035,8 +3047,8 @@ fn the_strip_draws_sixteen_px_chips_at_the_caption_size() {
     let [top, _, _, left] = frame_inner(&h);
     let strip = top + 4 + 2 * 18 + 4 + 1;
 
-    let px = |text: &str| caption_px(&h, text);
-    let run = |at, color, text: &str| caption_run(&h, at, color, text);
+    let px = |text: &str| sized_px(&h, TypeRole::Caption, text);
+    let run = |at, color, text: &str| sized_run(&h, TypeRole::Caption, at, color, text);
     let filter_chip = left + 8 + px("filter") + 6;
     let filter_mark = filter_chip + 6 + px(west) + 8;
     let filter_end = filter_mark + px("\u{d7}") + 6;
@@ -3073,8 +3085,8 @@ fn a_pixel_strip_counts_the_chips_it_leaves_off() {
     let [top, _, _, left] = frame_inner(&h);
     let strip = top + 4 + 2 * 18 + 4 + 1;
 
-    let px = |text: &str| caption_px(&h, text);
-    let run = |at, color, text: &str| caption_run(&h, at, color, text);
+    let px = |text: &str| sized_px(&h, TypeRole::Caption, text);
+    let run = |at, color, text: &str| sized_run(&h, TypeRole::Caption, at, color, text);
     let chip = left + 8 + px("filter") + 6;
     let mark = chip + 6 + px(either) + 8;
     let end = mark + px("\u{d7}") + 6;
@@ -3093,15 +3105,16 @@ fn a_pixel_strip_counts_the_chips_it_leaves_off() {
 }
 
 /// A pixel chip strip too narrow for its count cuts the count short as its
-/// cells do, and the strip's right part draws whole from its first cell.
+/// cells do, and the entries of its Capability Strip that fit draw whole, 8 px
+/// inside the frame's right.
 #[test]
 fn a_narrow_pixel_strip_cuts_its_count_short() {
     let mut h = shown_in_pixels_at(21, "sales.csv", SALES_CSV);
     ran_query(&mut h, "filter qty > 1 && qty > 2");
-    let [top, _, _, left] = frame_inner(&h);
+    let [top, right, _, left] = frame_inner(&h);
     let (runs, bars) = strip_parts(&h, top + 4 + 18 + 4 + 1);
 
-    let cell = |cells: i16| px_col(left) + 16 * cells;
+    let cell = |cells: i16| px_col(right - 8 - 13 * 9) + 16 * cells;
     assert_eq!(
         (
             runs.into_iter()
@@ -3114,10 +3127,10 @@ fn a_narrow_pixel_strip_cuts_its_count_short() {
         (
             vec![
                 (px_col(left + 8), "+".to_string()),
-                (cell(4), "join".to_string()),
-                (cell(11), "edit".to_string()),
+                (cell(1), "join".to_string()),
+                (cell(8), "edit".to_string()),
             ],
-            vec![(cell(3), 6 * 16)],
+            vec![(cell(0), 6 * 16)],
         ),
     );
 }
@@ -3150,18 +3163,187 @@ fn an_unfocused_pixel_strip_fades_its_chips_with_its_pane() {
     );
 }
 
+/// A pixel chip strip closes on its hint, its row count between two rules, and
+/// its Capability Strip, 6 px apart and 8 px inside the frame's right, as the
+/// TableRaw board sets them.
+///
+/// Each rule is 1 px wide and 12 px tall, 6 px under the strip's top, in the
+/// hairline color, and the count reads at the Caption size in the theme's
+/// gray. The hint ends 6 px left of the left rule at the Small size in the
+/// disabled gray, cut short 6 px past the chip before it.
+#[test]
+fn the_strip_count_reads_gray_between_hairline_dividers() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"");
+    let [top, right, _, _] = frame_inner(&h);
+    let strip = top + 4 + 18 + 4 + 1;
+
+    let block = right - 8 - 35 * 9;
+    let count = block - 6 - 1 - 6 - sized_px(&h, TypeRole::Caption, "3 of 10 rows");
+    let hint = "chips and the column menu write into \u{2026}";
+    let hint_at = count - 6 - 1 - 6 - sized_px(&h, TypeRole::Small, hint);
+    let rule = |x| (px_col(x), M1.cols(1), strip + 6, M1.rows16(12), HAIRLINE, 0);
+    let lit = [0x1b, 0x2a, 0x2d];
+    let (runs, bars) = strip_end(&h, strip);
+    assert_eq!(
+        (&runs[..2], &bars[..3]),
+        (
+            &[
+                sized_run(&h, TypeRole::Small, hint_at, CORNER_INK, hint),
+                sized_run(&h, TypeRole::Caption, count, GRAY, "3 of 10 rows"),
+            ][..],
+            &[
+                rule(count - 7),
+                rule(block - 7),
+                (px_col(block), 6 * 16, strip, M1.px_rows16(24), lit, 0),
+            ][..],
+        ),
+    );
+}
+
+/// A JSON file's pixel strip draws its view switch from the cells that hold it,
+/// and its hint keeps the chars that fit past the switch.
+#[test]
+fn a_pixel_strip_draws_its_view_switch_from_its_cells() {
+    let h = shown_in_pixels("orders.json", ORDERS_JSON);
+    let [top, _, _, left] = frame_inner(&h);
+    let (mut runs, _) = strip_parts(&h, top + 4 + 18 + 4 + 1);
+    runs.sort();
+
+    let column = |n: i16| px_col(left) + 16 * (n - 1);
+    let switch: Vec<_> = runs[..3]
+        .iter()
+        .map(|(col, .., text)| (*col, text.as_str()))
+        .collect();
+    assert_eq!(
+        (switch, runs[3].3.as_str()),
+        (
+            vec![
+                (column(2), "view"),
+                (column(8), "tree"),
+                (column(15), "table")
+            ],
+            "chips and the column menu write into the query\u{2026}",
+        ),
+    );
+}
+
+/// A cell strip's row count reads in the theme's gray, and the rule before its
+/// Capability Strip in the hairline color.
+#[test]
+fn a_cell_strip_count_reads_gray_by_a_hairline_rule() {
+    let h = shown_under(DEFAULT_KEYMAP, "ermine_night", "sales.csv", SALES_CSV);
+    let buf = h.rendered_buffer();
+    let inked = |color| -> String {
+        (0..buf.area.width)
+            .filter(|&x| style_rgb(Some(buf[(x, 2)].fg)) == Some(color))
+            .map(|x| buf[(x, 2)].symbol())
+            .collect()
+    };
+
+    assert_eq!([inked(GRAY), inked(HAIRLINE)], ["10 rows", "\u{2502}"]);
+}
+
+/// A pixel strip's notes on the rows a step skipped follow its count at the
+/// Caption size in the mixed color, and end 6 px left of the rule before the
+/// Capability Strip.
+#[test]
+fn a_pixel_strip_reads_its_skip_notes_after_its_count() {
+    let mut h = shown_in_pixels("sales.csv", &SALES_CSV.replacen(",6,", ",n/a,", 1));
+    ran_query(&mut h, "filter qty >= 3");
+    let [top, right, _, _] = frame_inner(&h);
+    let (runs, _) = strip_end(&h, top + 4 + 18 + 4 + 1);
+
+    let (count, notes) = ("8 of 10 rows", " \u{b7} 1 skipped: qty is a string");
+    let both = format!("{count}{notes}");
+    let at = right - 8 - 35 * 9 - 7 - 6 - sized_px(&h, TypeRole::Caption, &both);
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let offset = text_run::advance_sixteenths(count.chars().count(), caption);
+    let mixed = style_rgb(h.stoat.theme.get(scope::UI_TABLE_CELL_MIXED).fg);
+    assert_eq!(
+        &runs[1..3],
+        [
+            sized_run(&h, TypeRole::Caption, at, GRAY, count),
+            (
+                px_col(at) + i16::try_from(offset).expect("a short count"),
+                caption,
+                mixed.expect("a mixed color"),
+                notes.to_string(),
+            ),
+        ],
+    );
+}
+
+/// A pixel strip draws its hint only when four or more of its chars fit
+/// between its opening pieces and its count.
+#[test]
+fn a_pixel_strip_draws_its_hint_only_when_four_chars_fit() {
+    let hint = |width| {
+        let h = shown_in_pixels_at(width, "sales.csv", SALES_CSV);
+        let [top, ..] = frame_inner(&h);
+        let (runs, _) = strip_parts(&h, top + 4 + 18 + 4 + 1);
+        runs.into_iter()
+            .find(|run| run.3.starts_with('c'))
+            .map(|run| run.3)
+    };
+
+    assert_eq!(
+        [hint(53), hint(54)],
+        [None, Some("chi\u{2026}".to_string())]
+    );
+}
+
+/// An unfocused pixel strip's rules and row count fade toward the surface as
+/// the pane's colors do, and the focused split beside it draws its own whole.
+#[test]
+fn an_unfocused_pixel_strip_fades_its_count_and_rules_with_its_pane() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let rule = (M1.cols(1), M1.rows16(12));
+    let drawn: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if (bar.width, bar.height) == rule => Some(bar.color),
+            Command::TextRun(run) if run.text.ends_with(" rows") => Some(run.color),
+            _ => None,
+        })
+        .collect();
+
+    let whole = [HAIRLINE, HAIRLINE, GRAY];
+    let faded = whole.map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    assert_eq!(drawn, [faded, whole].concat());
+}
+
 /// The [`strip_parts`] that start left of the strip's hint, the pieces of its
 /// chips.
 fn strip_chips(h: &TestHarness, strip: i32) -> (Vec<StripRun>, Vec<StripBar>) {
     let (runs, bars) = strip_parts(h, strip);
-    let hint = runs
-        .iter()
-        .find_map(|run| run.3.starts_with("chips").then_some(run.0))
-        .expect("the strip's hint");
+    let hint = hint_col(&runs);
     (
         runs.into_iter().filter(|run| run.0 < hint).collect(),
         bars.into_iter().filter(|bar| bar.0 < hint).collect(),
     )
+}
+
+/// The [`strip_parts`] from the strip's hint on, the pieces against the
+/// frame's right, in order from the left.
+fn strip_end(h: &TestHarness, strip: i32) -> (Vec<StripRun>, Vec<StripBar>) {
+    let (mut runs, mut bars) = strip_parts(h, strip);
+    let hint = hint_col(&runs);
+    runs.retain(|run| run.0 >= hint);
+    bars.retain(|bar| bar.0 >= hint);
+    runs.sort();
+    bars.sort();
+    (runs, bars)
+}
+
+/// Where the run of a chip strip's hint starts among `runs`.
+fn hint_col(runs: &[StripRun]) -> i16 {
+    runs.iter()
+        .find_map(|run| run.3.starts_with("chips").then_some(run.0))
+        .expect("the strip's hint")
 }
 
 /// The runs on the line and the bars in the band of the chip strip whose top
@@ -3190,16 +3372,16 @@ fn chip_box(strip: i32, x: Range<i32>, color: [u8; 3]) -> StripBar {
     (px_col(x.start), width, strip + 4, M1.rows16(16), color, 4)
 }
 
-/// A [`StripRun`] of `text` from px `at` at the Caption size of `h`'s theme.
-fn caption_run(h: &TestHarness, at: i32, color: [u8; 3], text: &str) -> StripRun {
-    let scale = h.stoat.theme.type_scale(TypeRole::Caption);
+/// A [`StripRun`] of `text` from px `at` at the size `h`'s theme gives `role`.
+fn sized_run(h: &TestHarness, role: TypeRole, at: i32, color: [u8; 3], text: &str) -> StripRun {
+    let scale = h.stoat.theme.type_scale(role);
     (px_col(at), scale, color, text.to_string())
 }
 
-/// The px `text` advances at the Caption size of `h`'s theme, up to a whole px
-/// at a 9 px cell.
-fn caption_px(h: &TestHarness, text: &str) -> i32 {
-    let scale = h.stoat.theme.type_scale(TypeRole::Caption);
+/// The px `text` advances at the size `h`'s theme gives `role`, up to a whole
+/// px at a 9 px cell.
+fn sized_px(h: &TestHarness, role: TypeRole, text: &str) -> i32 {
+    let scale = h.stoat.theme.type_scale(role);
     let advance = text_run::advance_sixteenths(text.chars().count(), scale);
     (i32::from(advance) * 9 + 15) / 16
 }
