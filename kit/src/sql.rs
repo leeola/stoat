@@ -8,7 +8,7 @@
 //! after it over the statement's rows.
 
 use crate::{
-    plan::{Expr, Op, PathExpr, PlanStep, Root, Seg, SegKind, SortKey},
+    plan::{Expr, Field, Op, PathExpr, PlanStep, Root, Seg, SegKind, SortKey},
     source::{SqlTable, SqlType},
     syntax::ast::BinaryOp,
     temporal::Temporal,
@@ -43,6 +43,12 @@ pub struct Compiled {
 pub enum Shape {
     /// The value of one output column.
     Column(usize),
+    /// The value of output column `value` in a row whose output column
+    /// `present` is true, and a missing field in every other row.
+    ///
+    /// SQL has no missing value. A field that a row may miss, such as a field
+    /// of a STRUCT that may be NULL, carries a test of its own.
+    Guarded { value: usize, present: usize },
     /// A record of named parts, in order.
     Record(Vec<(Arc<str>, Shape)>),
 }
@@ -94,6 +100,10 @@ impl Shape {
     pub fn read(&self, row: &[Value]) -> Option<Value> {
         match self {
             Shape::Column(column) => row.get(*column).cloned(),
+            Shape::Guarded { value, present } => match row.get(*present) {
+                Some(Value::Bool(true)) => row.get(*value).cloned(),
+                _ => None,
+            },
             Shape::Record(fields) => {
                 let fields = fields
                     .iter()
@@ -105,7 +115,7 @@ impl Shape {
     }
 
     /// The field path and the output column of each value the shape reads,
-    /// in order.
+    /// in order, a guarded value's test left out.
     pub fn leaves(&self) -> Vec<(Vec<Arc<str>>, usize)> {
         let mut leaves = Vec::new();
         self.gather_leaves(&mut Vec::new(), &mut leaves);
@@ -115,7 +125,9 @@ impl Shape {
     /// Add the leaves of this shape, which stands at `path`, to `leaves`.
     fn gather_leaves(&self, path: &mut Vec<Arc<str>>, leaves: &mut Vec<(Vec<Arc<str>>, usize)>) {
         match self {
-            Shape::Column(column) => leaves.push((path.clone(), *column)),
+            Shape::Column(column) | Shape::Guarded { value: column, .. } => {
+                leaves.push((path.clone(), *column));
+            },
             Shape::Record(fields) => {
                 for (name, shape) in fields {
                     path.push(Arc::clone(name));
@@ -165,8 +177,26 @@ impl Select {
     /// filter or a sort joins the statement only while no `take` has. A sort
     /// also needs the table's row numbers, which break its ties in the order
     /// the native stable sort keeps.
+    ///
+    /// A `select` or a `derive` changes neither the rows nor their order, so
+    /// it joins at any point. Its fields become the cells that later steps
+    /// read.
     fn push(&mut self, op: &Op) -> bool {
         match op {
+            Op::Select(fields) => {
+                let Some(cells) = self.cells_of(fields) else {
+                    return false;
+                };
+                self.cells = cells;
+                true
+            },
+            Op::Derive(fields) => {
+                let Some(cells) = self.cells_of(fields) else {
+                    return false;
+                };
+                self.cells.extend(cells);
+                true
+            },
             Op::Filter(expr) if self.limit.is_none() => {
                 let Some(condition) = self.condition(expr) else {
                     return false;
@@ -195,12 +225,7 @@ impl Select {
 
     /// The statement's text and the shape of its rows.
     fn finish(self) -> (String, Shape) {
-        let items: Vec<String> = self
-            .cells
-            .iter()
-            .enumerate()
-            .map(|(column, (_, Cell::Value(leaf)))| format!("{} AS c{column}", leaf.sql))
-            .collect();
+        let (items, shape) = self.projection();
 
         let conditions: Vec<String> = self
             .wheres
@@ -227,15 +252,42 @@ impl Select {
             items.join(", "),
             self.from
         );
-
-        let shape = Shape::Record(
-            self.cells
-                .into_iter()
-                .enumerate()
-                .map(|(column, (name, _))| (name, Shape::Column(column)))
-                .collect(),
-        );
         (sql, shape)
+    }
+
+    /// The items of the `SELECT` and the shape that reads a row of them.
+    ///
+    /// The items read each cell's value in cell order, then the presence test
+    /// of each cell that has one. SQL selects at least one item, so a
+    /// statement of no cell selects `1`, which its shape never reads.
+    fn projection(&self) -> (Vec<String>, Shape) {
+        let mut items: Vec<String> = self
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(column, (_, Cell::Value(leaf)))| format!("{} AS c{column}", leaf.sql))
+            .collect();
+
+        let mut fields = Vec::with_capacity(self.cells.len());
+        for (column, (name, Cell::Value(leaf))) in self.cells.iter().enumerate() {
+            let shape = match &leaf.present {
+                Some(present) => {
+                    let tested = items.len();
+                    items.push(format!("({present}) AS c{tested}"));
+                    Shape::Guarded {
+                        value: column,
+                        present: tested,
+                    }
+                },
+                None => Shape::Column(column),
+            };
+            fields.push((Arc::clone(name), shape));
+        }
+
+        if items.is_empty() {
+            items.push("1 AS c0".to_string());
+        }
+        (items, Shape::Record(fields))
     }
 
     /// The SQL condition that holds for exactly the rows a `filter` of `expr`
@@ -371,11 +423,31 @@ impl Select {
         Some(format!("{term} {direction} NULLS LAST"))
     }
 
+    /// The cells of a `select` or a `derive` of `fields`, or `None` when a
+    /// field is no path the statement resolves.
+    ///
+    /// Every field reads the cells as they stand before the step, as each of
+    /// Kit's fields reads the step's input row.
+    fn cells_of(&self, fields: &[Field]) -> Option<Vec<(Arc<str>, Cell)>> {
+        fields
+            .iter()
+            .map(|field| {
+                let Expr::Path(path) = &field.expr else {
+                    return None;
+                };
+                Some((Arc::clone(&field.name), Cell::Value(self.resolve(path)?)))
+            })
+            .collect()
+    }
+
     /// The value `path` reads from a row of the statement, or `None` for a
     /// path that reads anything else.
     ///
     /// The path is a column, or fields of a STRUCT column by name. A row's
-    /// last field of a name is the one a path reads.
+    /// last field of a name is the one a path reads. A row that misses a
+    /// guarded field reads its name from an earlier field instead, a value no
+    /// one cell holds, so a name whose last cell is guarded and shared is
+    /// refused.
     fn resolve(&self, path: &PathExpr) -> Option<Leaf> {
         if path.root != Root::Row {
             return None;
@@ -388,7 +460,12 @@ impl Select {
             _ => None,
         });
         let first = names.next()??;
-        let (_, Cell::Value(column)) = self.cells.iter().rev().find(|(name, _)| name == first)?;
+
+        let mut named = self.cells.iter().rev().filter(|(name, _)| name == first);
+        let (_, Cell::Value(column)) = named.next()?;
+        if column.present.is_some() && named.next().is_some() {
+            return None;
+        }
         names.try_fold(column.clone(), |leaf, name| leaf.field(name?))
     }
 }
@@ -685,7 +762,7 @@ fn whole_micros(nanosecond: u32) -> bool {
 mod tests {
     use super::{compile, operand, quote_ident, Shape};
     use crate::{
-        plan,
+        plan::{self, PlanStep},
         source::{EmptyCatalog, SqlColumn, SqlTable, SqlType},
         syntax::parser,
         temporal::Temporal,
@@ -693,6 +770,9 @@ mod tests {
     };
     use std::sync::Arc;
     use time::UtcOffset;
+
+    /// The `FROM` clause of every statement over [`table`].
+    const FROM_T: &str = "FROM \"main\".\"t\" AS t0";
 
     /// The count of steps and the statement that compile from `query` over
     /// [`table`].
@@ -703,9 +783,31 @@ mod tests {
     /// The count of steps and the statement that compile from `query` over
     /// `table`.
     fn compiled_over(table: &SqlTable, query: &str) -> (usize, String) {
-        let plan = plan::plan(&parser::parse(query).node, &EmptyCatalog).expect("the query plans");
-        let compiled = compile(table, &plan.steps);
+        let compiled = compile(table, &steps(query));
         (compiled.steps, compiled.sql)
+    }
+
+    /// The shape of a row of the statement that compiles from `query` over
+    /// [`table`].
+    fn shape_of(query: &str) -> Shape {
+        compile(&table(), &steps(query)).shape
+    }
+
+    /// The steps of the plan of `query`.
+    fn steps(query: &str) -> Vec<PlanStep> {
+        plan::plan(&parser::parse(query).node, &EmptyCatalog)
+            .expect("the query plans")
+            .steps
+    }
+
+    /// A record shape of `fields`, by name.
+    fn record(fields: &[(&str, Shape)]) -> Shape {
+        Shape::Record(
+            fields
+                .iter()
+                .map(|(name, shape)| (Arc::from(*name), shape.clone()))
+                .collect(),
+        )
     }
 
     /// A table with a column of each [`SqlType`], two texts, two integers, and
@@ -1136,6 +1238,228 @@ mod tests {
         assert_eq!(
             compiled("take 5 | sort {qty}"),
             (1, format!("{read} LIMIT 5 OFFSET 0")),
+        );
+    }
+
+    /// The items follow the fields of the select, each under its own name.
+    /// SQL selects at least one item, which a select of no field reads past.
+    #[test]
+    fn a_select_renames_and_reorders_the_items() {
+        assert_eq!(
+            ["select {n = name, qty}", "select {qty, qty}", "select {}"]
+                .map(|query| (compiled(query), shape_of(query))),
+            [
+                (
+                    (
+                        1,
+                        format!("SELECT t0.\"name\" AS c0, t0.\"qty\" AS c1 {FROM_T}")
+                    ),
+                    record(&[("n", Shape::Column(0)), ("qty", Shape::Column(1))]),
+                ),
+                (
+                    (
+                        1,
+                        format!("SELECT t0.\"qty\" AS c0, t0.\"qty\" AS c1 {FROM_T}")
+                    ),
+                    record(&[("qty", Shape::Column(0)), ("qty", Shape::Column(1))]),
+                ),
+                ((1, format!("SELECT 1 AS c0 {FROM_T}")), record(&[])),
+            ],
+        );
+    }
+
+    /// Each guarded field's test follows every value item, in the order of
+    /// the fields.
+    #[test]
+    fn a_struct_field_carries_its_presence_column() {
+        let guarded = |value, present| Shape::Guarded { value, present };
+        assert_eq!(
+            [
+                "select {qty, tier = s.tier}",
+                "select {x = s.inner.x}",
+                "select {a = s.tier, qty, b = s.pts}",
+            ]
+            .map(|query| (compiled(query), shape_of(query))),
+            [
+                (
+                    (
+                        1,
+                        format!(
+                            "SELECT t0.\"qty\" AS c0, struct_extract(t0.\"s\", 'tier') AS c1, \
+                             (t0.\"s\" IS NOT NULL) AS c2 {FROM_T}"
+                        )
+                    ),
+                    record(&[("qty", Shape::Column(0)), ("tier", guarded(1, 2))]),
+                ),
+                (
+                    (
+                        1,
+                        format!(
+                            "SELECT struct_extract(struct_extract(t0.\"s\", 'inner'), 'x') AS c0, \
+                             (t0.\"s\" IS NOT NULL AND struct_extract(t0.\"s\", 'inner') IS NOT \
+                             NULL) AS c1 {FROM_T}"
+                        )
+                    ),
+                    record(&[("x", guarded(0, 1))]),
+                ),
+                (
+                    (
+                        1,
+                        format!(
+                            "SELECT struct_extract(t0.\"s\", 'tier') AS c0, t0.\"qty\" AS c1, \
+                             struct_extract(t0.\"s\", 'pts') AS c2, (t0.\"s\" IS NOT NULL) AS c3, \
+                             (t0.\"s\" IS NOT NULL) AS c4 {FROM_T}"
+                        )
+                    ),
+                    record(&[
+                        ("a", guarded(0, 3)),
+                        ("qty", Shape::Column(1)),
+                        ("b", guarded(2, 4)),
+                    ]),
+                ),
+            ],
+        );
+    }
+
+    /// A guarded value reads only where its test is true, and its test is no
+    /// leaf of the shape.
+    #[test]
+    fn a_guarded_field_is_left_out_of_its_record() {
+        let shape = record(&[
+            ("id", Shape::Column(0)),
+            (
+                "tier",
+                Shape::Guarded {
+                    value: 1,
+                    present: 2,
+                },
+            ),
+        ]);
+        let rows = [
+            [
+                Value::Int(1),
+                Value::Str(Arc::from("gold")),
+                Value::Bool(true),
+            ],
+            [Value::Int(2), Value::Null, Value::Bool(false)],
+            [Value::Int(3), Value::Null, Value::Bool(true)],
+        ];
+
+        assert_eq!(
+            (
+                rows.map(|row| shape.read(&row).map(|value| value.to_string())),
+                shape.leaves()
+            ),
+            (
+                [
+                    Some("{id = 1, tier = gold}".to_string()),
+                    Some("{id = 2}".to_string()),
+                    Some("{id = 3, tier = null}".to_string()),
+                ],
+                vec![(vec![Arc::from("id")], 0), (vec![Arc::from("tier")], 1)],
+            ),
+        );
+    }
+
+    /// A projection changes neither the rows nor their order, so it joins the
+    /// statement after a `take` too, and the steps after it read its fields.
+    /// A derive's fields follow the columns, and a repeated name reads last.
+    #[test]
+    fn a_projection_joins_the_statement_at_any_point() {
+        let read = compiled("").1;
+        let picked = format!("SELECT t0.\"name\" AS c0, t0.\"qty\" AS c1 {FROM_T}");
+        let derived = read.replace(" FROM", ", t0.\"units\" AS c15 FROM");
+        let tier = "struct_extract(t0.\"s\", 'tier')";
+
+        assert_eq!(
+            [
+                "select {n = name, qty} | filter n == \"a\" | sort {-qty} | take 2",
+                "take 2 | select {n = name, qty}",
+                "take 2 | select {n = name, qty} | filter qty > 1",
+                "derive {qty = units} | sort {qty}",
+                "derive {q = qty} | select {q}",
+                "take 2 | derive {qty = units}",
+                "select {t = s.tier} | filter t == \"a\"",
+            ]
+            .map(compiled),
+            [
+                (
+                    4,
+                    format!(
+                        "{picked} WHERE (t0.\"name\" COLLATE \"C\" IS NOT DISTINCT FROM 'a') \
+                         ORDER BY t0.\"qty\" DESC NULLS LAST, t0.rowid LIMIT 2 OFFSET 0"
+                    )
+                ),
+                (2, format!("{picked} LIMIT 2 OFFSET 0")),
+                (2, format!("{picked} LIMIT 2 OFFSET 0")),
+                (
+                    2,
+                    format!("{derived} ORDER BY t0.\"units\" ASC NULLS LAST, t0.rowid")
+                ),
+                (2, format!("SELECT t0.\"qty\" AS c0 {FROM_T}")),
+                (2, format!("{derived} LIMIT 2 OFFSET 0")),
+                (
+                    2,
+                    format!(
+                        "SELECT {tier} AS c0, (t0.\"s\" IS NOT NULL) AS c1 {FROM_T} WHERE ({tier} \
+                         COLLATE \"C\" IS NOT DISTINCT FROM 'a')"
+                    )
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_field_outside_the_set_stays_native() {
+        let read = compiled("").1;
+        for query in [
+            "select {total = qty * 2}",
+            "select {one = 1}",
+            "select {neg = -qty}",
+            "derive {big = qty > 3}",
+            "select {r = {qty}}",
+            "select {l = [qty]}",
+            "select {r = this}",
+            "select {n = s.nope}",
+            "select {x = s.tier.x}",
+            "select {x = qty[0]}",
+            "select {x = qty[*]}",
+            "select {x = s.*}",
+            "select {x = s.@key}",
+            "select {t = s..tier}",
+            "select {nope}",
+            "select {qty, day = nope}",
+        ] {
+            assert_eq!(compiled(query), (0, read.clone()), "{query}");
+        }
+    }
+
+    /// Where a row misses a guarded field, a name the field shares reads the
+    /// earlier field of the name, so a step after it that reads the name runs
+    /// natively.
+    #[test]
+    fn a_name_shared_with_a_guarded_field_stays_native() {
+        let derived = compiled("derive {qty = s.pts}").1;
+        let crossed = compiled("select {a = qty, a = s.pts}").1;
+        assert_eq!(
+            [
+                "derive {qty = s.pts} | filter qty > 1",
+                "derive {qty = s.pts} | select {qty}",
+                "select {a = qty, a = s.pts} | sort {a}",
+            ]
+            .map(compiled),
+            [(1, derived.clone()), (1, derived), (1, crossed)],
+        );
+
+        assert_eq!(
+            compiled("select {a = s.pts, a = qty} | sort {a}"),
+            (
+                2,
+                format!(
+                    "SELECT struct_extract(t0.\"s\", 'pts') AS c0, t0.\"qty\" AS c1, (t0.\"s\" IS \
+                     NOT NULL) AS c2 {FROM_T} ORDER BY t0.\"qty\" ASC NULLS LAST, t0.rowid"
+                )
+            ),
         );
     }
 }

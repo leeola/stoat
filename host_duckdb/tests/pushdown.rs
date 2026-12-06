@@ -109,6 +109,26 @@ const WORDS: &str = "CREATE TABLE words (id INTEGER, w VARCHAR COLLATE NOCASE, \
 const MARKS: &str = "CREATE TABLE marks (rowid INTEGER, qty INTEGER); \
     INSERT INTO marks VALUES (30, 2), (10, NULL), (20, 2), (40, 1)";
 
+/// A table whose STRUCT holds a field of each type the host reads with care,
+/// beside JSON, ENUM, and INTERVAL columns of its own.
+///
+/// Row 1 holds values at the edges the host reads specially, such as a
+/// negative zero, an infinite timestamp, and the time 24:00:00. Row 2 holds
+/// NULLs, and row 3 a STRUCT of NULL fields.
+const KINDS: &str = "CREATE TYPE mood AS ENUM ('sad', 'ok'); CREATE TABLE kinds (id INTEGER, \
+    k STRUCT(dec DECIMAL(9,2), wide DECIMAL(38,0), h HUGEINT, u UBIGINT, f FLOAT, d DOUBLE, \
+    day DATE, tod TIME, ts TIMESTAMP, tz TIMESTAMPTZ, secs TIMESTAMP_S, span INTERVAL, m mood, \
+    j JSON, l INTEGER[], mp MAP(VARCHAR, INTEGER)), j JSON, m mood, span INTERVAL); \
+    INSERT INTO kinds VALUES (1, {'dec': 1.50, 'wide': 12345678901234567890123456789, \
+    'h': 170141183460469231731687303715884105727, 'u': 18446744073709551615, 'f': 0.1, \
+    'd': '-0.0', 'day': DATE '2026-01-02', 'tod': TIME '24:00:00', 'ts': TIMESTAMP 'infinity', \
+    'tz': TIMESTAMPTZ '2026-01-02 10:00:00+02', 'secs': TIMESTAMP_S '2026-01-02 10:00:00', \
+    'span': INTERVAL 90 MINUTE, 'm': 'ok', 'j': '{\"a\": [1, 2]}', 'l': [1, NULL], \
+    'mp': MAP {'x': 1}}, '{\"b\": null}', 'sad', INTERVAL 1 DAY), (2, NULL, NULL, NULL, NULL), \
+    (3, {'dec': NULL, 'wide': NULL, 'h': NULL, 'u': NULL, 'f': NULL, 'd': NULL, 'day': NULL, \
+    'tod': NULL, 'ts': NULL, 'tz': NULL, 'secs': NULL, 'span': NULL, 'm': NULL, 'j': NULL, \
+    'l': NULL, 'mp': NULL}, '[]', 'ok', NULL)";
+
 /// A catalog of relations by name, the first of which a query with no `from`
 /// reads.
 ///
@@ -750,6 +770,109 @@ fn a_text_sort_ignores_the_column_collation() {
     for query in ["sort {w}", "sort {-w, v}"] {
         let pushed = agree_typed(WORDS, "words", query);
         assert_eq!((pushed.steps, pushed.whole), (1, true), "{query}");
+    }
+}
+
+/// The fixture's nulls and empty strings, and a name a derive repeats, are
+/// what the records are proved on.
+#[test]
+fn each_pushed_projection_agrees_with_the_native_engine() {
+    for query in [
+        "select {id, place = region, qty}",
+        "select {id, id}",
+        "select {}",
+        "derive {area = region}",
+        "derive {qty = units}",
+        "select {region} | filter region == \"west\"",
+        "derive {q = qty} | sort {-q} | take 2",
+        "take 3 | select {id}",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.steps, pushed.whole),
+            (query.split(" | ").count(), true),
+            "{query}"
+        );
+    }
+
+    let typed = |name: &str, ty: &str| (vec![Arc::from(name)], ty.to_string());
+    assert_eq!(
+        agree("select {id, place = region, qty}").types,
+        [
+            typed("id", "INTEGER"),
+            typed("place", "VARCHAR"),
+            typed("qty", "BIGINT")
+        ],
+    );
+}
+
+/// A field of a NULL STRUCT is missing from its record, while a NULL field
+/// of a STRUCT is a null. Where the field is missing, a name it shares with a
+/// column reads the column, so a step that reads the name stays native.
+#[test]
+fn struct_projections_agree() {
+    let pushed = |query: &str| {
+        let pushed = agree_typed(PEOPLE, "people", query);
+        (pushed.steps, pushed.whole)
+    };
+    for query in [
+        "select {id, tier = who.tier, who}",
+        "derive {name = who.name} | filter name != null",
+        "select {tags, id}",
+    ] {
+        assert_eq!(pushed(query), (query.split(" | ").count(), true), "{query}");
+    }
+    assert_eq!(pushed("derive {id = who.pts} | filter id == 2"), (1, false));
+
+    let people = Tables::new([("people", relation(&database(PEOPLE), "people"))]);
+    assert_eq!(
+        ran("select {id, tier = who.tier}", &people).0,
+        [
+            "{id: int:1, tier: string:gold}",
+            "{id: int:2}",
+            "{id: int:3, tier: null:null}",
+            "{id: int:4, tier: string:tin}",
+            "{id: int:5, tier: string:gold}",
+        ],
+    );
+}
+
+/// A column or a STRUCT field that a select reads on its own reads as the
+/// native engine reads it out of the whole row, whatever its type.
+#[test]
+fn a_projected_field_of_each_type_reads_alike() {
+    let fields = [
+        "dec", "wide", "h", "u", "f", "d", "day", "tod", "ts", "tz", "secs", "span", "m", "j", "l",
+        "mp",
+    ];
+    let query = format!(
+        "select {{id, {}, jj = j, mm = m, sp = span}}",
+        fields
+            .map(|field| format!("{field} = k.{field}"))
+            .join(", ")
+    );
+
+    let pushed = agree_typed(KINDS, "kinds", &query);
+    assert_eq!((pushed.steps, pushed.whole), (1, true));
+}
+
+#[test]
+fn a_computed_field_stays_native() {
+    for query in [
+        "select {total = qty * 2}",
+        "derive {big = qty > 3}",
+        "select {one = 1}",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.sql.as_str(), pushed.steps, pushed.whole),
+            (READ_SALES, 0, false),
+            "{query}"
+        );
+    }
+    for query in ["select {n = who.nope}", "select {t = tags[0]}"] {
+        let pushed = agree_typed(PEOPLE, "people", query);
+        assert_eq!((pushed.steps, pushed.whole), (0, false), "{query}");
     }
 }
 
