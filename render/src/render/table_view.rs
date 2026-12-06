@@ -31,8 +31,8 @@ use stoat_state::{
     },
     pane::Pane,
     table::{
-        self, FrameKind, MenuEntry, PlacedRow, TableBox, TableFocus, TableLayout, TableRegions,
-        TableResult, TableState,
+        self, FrameKind, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus, TableLayout,
+        TableRegions, TableResult, TableState,
     },
     theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
     theme_colors::ResolvedChrome,
@@ -181,6 +181,13 @@ const STRIP_CHIP_PAD_PX: u16 = 6;
 /// The board px from a pixel strip chip's label to its close mark, the chip's
 /// 4 px gap and the mark's 4 px margin.
 const STRIP_CLOSE_PX: u16 = 8;
+
+/// The board px at each side of a pixel strip chip's close mark that a press
+/// still takes as the mark.
+///
+/// The slack stays inside the mark's margin and the chip's end pad, so a press
+/// on the label never takes the mark.
+const STRIP_CLOSE_SLACK_PX: u16 = 4;
 
 /// The corner radius of a pixel strip chip's box and of a Capability Strip
 /// word's, in logical px.
@@ -745,8 +752,8 @@ impl QueryGutter {
 /// cells, as [`table::regions`] does.
 ///
 /// The paint keeps the [`TableBox`] it laid the table out in, or none in
-/// cells, and the edges of the grid columns it showed on `state`, which a
-/// press maps through.
+/// cells, the edges of the grid columns it showed, and the edges of the chip
+/// strip's close marks and view switch on `state`, which a press maps through.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
@@ -786,6 +793,7 @@ pub(crate) fn render_table(
                     (placed.index, u32::from(slot.start), u32::from(slot.end))
                 })
                 .collect();
+            let mut strip_hits = Vec::new();
             paint_regions(
                 Some(pane.area),
                 regions,
@@ -795,7 +803,9 @@ pub(crate) fn render_table(
                 frame,
                 buf,
                 scene,
+                &mut strip_hits,
             );
+            state.strip_hits = strip_hits;
         },
     }
 }
@@ -808,7 +818,8 @@ pub(crate) fn render_table(
 /// Editor into `regions.query` itself, by [`paint_query`]. The cell form's
 /// Column Menu hangs inside `menu_area`. The pixel form passes no columns and
 /// no menu area here, since [`paint_grid_px`] draws its grid's header and body
-/// rows and [`paint_menu_px`] its menu.
+/// rows and [`paint_menu_px`] its menu. The strip's close marks and view
+/// switch go into `strip_hits` by the cells they take.
 #[allow(clippy::too_many_arguments)]
 fn paint_regions(
     menu_area: Option<Rect>,
@@ -819,9 +830,10 @@ fn paint_regions(
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
+    strip_hits: &mut Vec<(StripHit, u32, u32)>,
 ) -> Option<StripCells> {
     let result = &state.result;
-    let strip = paint_chips(state, regions.chips, frame.theme, buf, scene);
+    let strip = paint_chips(state, regions.chips, frame.theme, buf, scene, strip_hits);
     let grid_focused = grid_has_focus(state, focused);
     if state.layout == TableLayout::Tree {
         paint_tree(state, grid_focused, regions, frame.theme, buf, scene);
@@ -952,6 +964,8 @@ fn paint_surface(
         &mut grid,
         &mut cells_only,
     );
+    // The scratch grid's cells stand nowhere on screen, so the strip's pieces
+    // a press takes come from the pixel strip below instead.
     let strip = paint_regions(
         None,
         regions,
@@ -961,6 +975,7 @@ fn paint_surface(
         frame,
         &mut grid,
         &mut cells_only,
+        &mut Vec::new(),
     );
     resolve_reversed(&mut grid);
     pane::dim_pane(grid.area, focused, frame, &mut grid);
@@ -985,6 +1000,7 @@ fn paint_surface(
         scene,
     );
     let chips = rows.find(|placed| placed.row == regions.chips.y);
+    let mut strip_hits = Vec::new();
     let rings = match (strip, chips) {
         (Some(strip), Some(placed)) => {
             let left_end = paint_strip_px(
@@ -996,6 +1012,7 @@ fn paint_surface(
                 &mut placer,
                 buf,
                 scene,
+                &mut strip_hits,
             );
             paint_strip_end_px(
                 &scratch,
@@ -1011,6 +1028,7 @@ fn paint_surface(
         },
         _ => Vec::new(),
     };
+    state.strip_hits = strip_hits;
 
     let grid_focused = grid_has_focus(state, focused);
     match state.layout {
@@ -1306,6 +1324,9 @@ fn paint_query_corner(
 /// foreground, its close mark 8 px past the label in `ui.table.chip.close`'s,
 /// and the box ends 6 px past the mark. Each color fades as the pane's colors
 /// do, and a background with no RGB value draws no box.
+///
+/// Each close mark goes into `hits` with [`STRIP_CLOSE_SLACK_PX`] at each
+/// side, and the view switch's halves by their boxes.
 #[allow(clippy::too_many_arguments)]
 fn paint_strip_px(
     scratch: &Scratch<'_>,
@@ -1316,6 +1337,7 @@ fn paint_strip_px(
     placer: &mut Placer,
     buf: &mut Buffer,
     scene: &mut ApcScene,
+    hits: &mut Vec<(StripHit, u32, u32)>,
 ) -> u32 {
     let chips = &state.chips;
     let look = scratch.look;
@@ -1333,7 +1355,7 @@ fn paint_strip_px(
     let close = theme.get(scope::UI_TABLE_CHIP_CLOSE);
     let left = look.inner()[0];
     let mut pen = left + m.px(STRIP_PAD_PX);
-    for (word, chip) in worded(chips).take(strip.shown) {
+    for (index, (word, chip)) in worded(chips).take(strip.shown).enumerate() {
         if let Some(word) = word {
             if chip.kind == ChipKind::Sort {
                 pen += m.px(STRIP_SORT_MARGIN_PX);
@@ -1365,6 +1387,9 @@ fn paint_strip_px(
         label.render(anchor, buf, scene);
         let mark = strip_run(m.px_cols(close_at), "\u{d7}", fg(style.patch(close)), scale);
         mark.render(anchor, buf, scene);
+        let slack = m.px(STRIP_CLOSE_SLACK_PX);
+        let mark_end = close_at + text_px("\u{d7}") + slack;
+        hits.push((StripHit::CloseChip(index), close_at - slack, mark_end));
         pen = end + gap;
     }
 
@@ -1396,6 +1421,7 @@ fn paint_strip_px(
         placer,
         buf,
         scene,
+        hits,
     )
 }
 
@@ -1408,7 +1434,8 @@ fn paint_strip_px(
 /// outer corners rounded at 4 px. Its halves read `tree` and `table` 6 px in
 /// from each end, the half of `layout` in `ui.table.view.on` and the other in
 /// `ui.table.view.off`. Each color fades as the pane's colors do, and a
-/// background with no RGB value draws no fill.
+/// background with no RGB value draws no fill. Each half goes into `hits` by
+/// its box.
 #[allow(clippy::too_many_arguments)]
 fn paint_view_px(
     scratch: &Scratch<'_>,
@@ -1419,6 +1446,7 @@ fn paint_view_px(
     placer: &mut Placer,
     buf: &mut Buffer,
     scene: &mut ApcScene,
+    hits: &mut Vec<(StripHit, u32, u32)>,
 ) -> u32 {
     let look = scratch.look;
     let (m, area) = (&look.metrics, look.area);
@@ -1468,6 +1496,7 @@ fn paint_view_px(
 
         let anchor = placer.line(m, area, placed.line, scene);
         strip_run(m.px_cols(pen + pad), word, fg(style), scale).render(anchor, buf, scene);
+        hits.push((StripHit::Layout(shown), pen, end));
         pen = end;
     }
     pen + gap
@@ -3014,13 +3043,15 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// `ui.divider` rules the strip off from the header.
 ///
 /// Answers where the strip's pieces landed, or `None` for an `area` with no
-/// row.
+/// row, and adds the close marks and the view switch's halves to `hits` by
+/// the cells they take.
 fn paint_chips(
     state: &TableState,
     area: Rect,
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
+    hits: &mut Vec<(StripHit, u32, u32)>,
 ) -> Option<StripCells> {
     if area.height == 0 {
         return None;
@@ -3028,9 +3059,10 @@ fn paint_chips(
     let (row_count, capabilities, entries) = paint_strip_end(state, area, theme, buf, scene);
     let limit = row_count.saturating_sub(1);
     let left = area.x.saturating_add(1);
-    let (shown, end) = paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene);
+    let (shown, end) =
+        paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene, hits);
     let view_end = match state.format.structured() {
-        true => paint_view_chips(state.layout, end, area.y, limit, theme, buf, scene),
+        true => paint_view_chips(state.layout, end, area.y, limit, theme, buf, scene, hits),
         false => end,
     };
 
@@ -3168,7 +3200,9 @@ fn capability_scope(lit: bool) -> &'static str {
 /// its kind's background, a mutation's and an `into`'s in the step style.
 ///
 /// A count of the chips that do not fit follows the ones that do. A count cut
-/// short by `limit` answers the column past `limit`.
+/// short by `limit` answers the column past `limit`. Each chip that fits adds
+/// its close mark's cell to `hits`.
+#[allow(clippy::too_many_arguments)]
 fn paint_strip_chips(
     chips: &[Chip],
     mut x: u16,
@@ -3177,6 +3211,7 @@ fn paint_strip_chips(
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
+    hits: &mut Vec<(StripHit, u32, u32)>,
 ) -> (usize, u16) {
     let text_style = theme.get(scope::UI_TEXT);
     let muted = theme.get(scope::UI_TEXT_MUTED);
@@ -3201,7 +3236,13 @@ fn paint_strip_chips(
         let style = text_style.patch(theme.get(chip_scope(chip.kind)));
         let style = chrome::chip_cells(cells, style, scene);
         text::write_str(buf, x, y, &format!(" {} ", chip.label), style);
-        text::write_str(buf, x + label_width + 2, y, "\u{d7} ", style.patch(close));
+        let mark = x + label_width + 2;
+        text::write_str(buf, mark, y, "\u{d7} ", style.patch(close));
+        hits.push((
+            StripHit::CloseChip(index),
+            u32::from(mark),
+            u32::from(mark) + 1,
+        ));
         x += chip_width + 1;
     }
     (chips.len(), x)
@@ -3239,7 +3280,9 @@ fn chip_scope(kind: ChipKind) -> &'static str {
 /// take.
 ///
 /// The chip of `layout` draws in `ui.table.view.on` and the other in
-/// `ui.table.view.off`. They draw only when all of them fit before `limit`.
+/// `ui.table.view.off`. They draw only when all of them fit before `limit`,
+/// and each adds its cells to `hits` by the layout it shows.
+#[allow(clippy::too_many_arguments)]
 fn paint_view_chips(
     layout: TableLayout,
     x: u16,
@@ -3248,6 +3291,7 @@ fn paint_view_chips(
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
+    hits: &mut Vec<(StripHit, u32, u32)>,
 ) -> u16 {
     let chips = [
         (" tree ", TableLayout::Tree),
@@ -3271,6 +3315,7 @@ fn paint_view_chips(
         let chip = text_style.patch(theme.get(view_scope(shown == layout)));
         let style = chrome::chip_cells(cells, chip, scene);
         text::write_str(buf, x, y, label, style);
+        hits.push((StripHit::Layout(shown), u32::from(x), u32::from(x + width)));
         x += width + 1;
     }
     x

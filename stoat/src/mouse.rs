@@ -50,7 +50,7 @@ use crate::{
         TypeScale,
     },
     run::{CmdId, GridSelection},
-    table::{self, TableFocus, TableHit, TablePoint},
+    table::{self, StripHit, TableFocus, TableHit, TablePoint},
     term_session::TermId,
     theme::TypeRole,
     workspace::Workspace,
@@ -2143,14 +2143,16 @@ pub(crate) fn scroll_view_at(
 /// Take a left press on the table of the focused split pane.
 ///
 /// A press on a body row moves the cursor there and gives the grid the keys,
-/// and a press on a column's header opens the column's Column Menu. Either
+/// and a press on a column's header opens the column's Column Menu. A press on
+/// a chip's close mark removes the chip's clause from the query, and a press
+/// on a half of the view switch shows the table in that half's layout. Each
 /// closes a Column Menu that is open first.
 ///
 /// A table at the boards' pixels maps the pixel that its pane's pool reports
 /// through the box its paint stored. With no report it maps the middle of the
 /// pressed cell, as a Run pane does. A table in cells maps the cell through
-/// its regions. Any other gesture, and a press that lands on no row or header,
-/// is not consumed.
+/// its regions. Any other gesture, and a press that lands on no row, header,
+/// or strip piece, is not consumed.
 fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, row: u16) -> bool {
     if kind != MouseEventKind::Down(MouseButton::Left) {
         return false;
@@ -2207,6 +2209,12 @@ fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, ro
         TableHit::Header(column) => {
             table.cursor_to(None, Some(column));
             table.open_menu();
+        },
+        TableHit::Strip(StripHit::CloseChip(index)) => {
+            action_handlers::table::remove_chip_at(stoat, index);
+        },
+        TableHit::Strip(StripHit::Layout(layout)) => {
+            action_handlers::table::set_layout(stoat, layout);
         },
     }
     true

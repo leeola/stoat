@@ -183,6 +183,15 @@ pub(super) fn toggle_layout(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
+/// Show the focused table in `layout`, by [`toggle_layout`] when it shows the
+/// other one.
+pub(crate) fn set_layout(stoat: &mut Stoat, layout: TableLayout) -> UpdateEffect {
+    match stoat.active_workspace().focused_table() {
+        Some(table) if table.layout != layout => toggle_layout(stoat),
+        _ => UpdateEffect::None,
+    }
+}
+
 /// Open the tree row under the focused table's cursor, or step into it when
 /// it is open.
 pub(super) fn expand(stoat: &mut Stoat) -> UpdateEffect {
@@ -224,6 +233,19 @@ pub(super) fn remove_chip(stoat: &mut Stoat) -> UpdateEffect {
             .find(|chip| chip.column.as_deref() == Some(column))
             .ok_or("no chip on this column")?;
         Ok(edit::remove_chip(text, query, last))
+    })
+}
+
+/// Remove the clause of the chip at `index` of the focused table's query, in
+/// the order its chip strip lists them.
+///
+/// The chips are listed from the query's text as it stands, so an index past
+/// them sets a status and writes nothing.
+pub(crate) fn remove_chip_at(stoat: &mut Stoat, index: usize) -> UpdateEffect {
+    write_query(stoat, |text, query| {
+        let chips = chip::chips(text, query);
+        let chip = chips.get(index).ok_or("no chip there")?;
+        Ok(edit::remove_chip(text, query, chip))
     })
 }
 

@@ -14,7 +14,7 @@ use stoat::{
     event_loop,
     pane::View,
     render::TypeScale,
-    table::{TableBox, TableFocus, TABLE_RUN_DEBOUNCE},
+    table::{TableBox, TableFocus, TableLayout, TABLE_RUN_DEBOUNCE},
     test_fixture::{
         mouse_event,
         render_job_list::M1,
@@ -1717,6 +1717,12 @@ fn ran_query(h: &mut TestHarness, text: &str) {
         let len = query.rope().len();
         query.edit(0..len, text);
     }
+    rerun(h);
+}
+
+/// Waits out the focused table's run debounce and paints a frame, as after an
+/// edit of its query.
+fn rerun(h: &mut TestHarness) {
     h.settle();
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.snapshot();
@@ -4594,6 +4600,126 @@ fn a_pixel_press_maps_through_the_box() {
     assert_eq!([reported, press_state(&h).0], [(2, 2), (3, 2)]);
 }
 
+/// A press on a chip's close mark removes the chip's clause from the query,
+/// and the strip lists the chips left.
+///
+/// The press on the last mark takes the sort, and the press on the filter's
+/// mark then leaves the query empty.
+#[test]
+fn a_press_on_a_chip_close_removes_its_clause() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+    let mut seen = vec![query_chips(&h)];
+    for strip in [3, 2] {
+        let mark = *text_cols(&h, strip, "\u{d7}").last().expect("a close mark");
+        press(&mut h, mark, strip);
+        rerun(&mut h);
+        seen.push(query_chips(&h));
+    }
+
+    let west = "region == \"west\"".to_string();
+    assert_eq!(
+        seen,
+        [
+            (
+                "filter region == \"west\"\nsort {-revenue}".to_string(),
+                vec![west.clone(), "\u{2193} revenue".to_string()],
+            ),
+            ("filter region == \"west\"".to_string(), vec![west]),
+            (String::new(), vec![]),
+        ],
+    );
+}
+
+/// A press within 4 px of a pixel chip's close mark removes the chip's clause,
+/// and a press 5 px off removes nothing.
+#[test]
+fn a_pixel_press_beside_a_close_mark_removes_its_clause() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
+
+    let [top, _, _, left] = frame_inner(&h);
+    let px = |text: &str| sized_px(&h, TypeRole::Caption, text);
+    let filter_mark = left + 8 + px("filter") + 6 + 6 + px("region == \"west\"") + 8;
+    let sort_chip = filter_mark + px("\u{d7}") + 6 + 6 + 8 + px("sort") + 6;
+    let sort_mark_end = sort_chip + 6 + px("\u{2193} revenue") + 8 + px("\u{d7}");
+    let (two_lines, one_line) = (top + 45 + 12, top + 27 + 12);
+
+    let mut texts = vec![];
+    for at in [
+        [filter_mark - 5, two_lines],
+        [sort_mark_end + 3, two_lines],
+        [filter_mark - 4, one_line],
+    ] {
+        pool_press(&mut h, at);
+        rerun(&mut h);
+        texts.push(query_chips(&h).0);
+    }
+
+    assert_eq!(
+        texts,
+        [
+            "filter region == \"west\"\nsort {-revenue}",
+            "filter region == \"west\"",
+            "",
+        ],
+    );
+}
+
+/// A press on a half of a JSON table's view switch shows the table in that
+/// half's layout, from the cell before the half's word to the cell after it.
+/// A press on the half shown keeps the layout.
+#[test]
+fn a_press_on_the_table_word_switches_the_layout() {
+    let mut h = shown_in_cells("orders.json", ORDERS_JSON);
+    let (tree, table) = (text_cols(&h, 2, "tree")[0], text_cols(&h, 2, "table")[0]);
+    let mut layouts = vec![layout(&h)];
+    for col in [tree + 4, table - 1, tree + 4] {
+        press(&mut h, col, 2);
+        h.snapshot();
+        layouts.push(layout(&h));
+    }
+
+    assert_eq!(
+        layouts,
+        [
+            TableLayout::Tree,
+            TableLayout::Tree,
+            TableLayout::Grid,
+            TableLayout::Tree,
+        ],
+    );
+}
+
+/// A press on a half of a pixel view switch shows the table in that half's
+/// layout, from the first px of the `table` half's box to the last px of the
+/// `tree` half's. A press on the half shown keeps the layout.
+#[test]
+fn a_pixel_press_on_a_view_word_switches_the_layout() {
+    let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
+    let [top, _, _, left] = frame_inner(&h);
+    let caption_px = |text| sized_px(&h, TypeRole::Caption, text);
+    let tree = left + 8 + 8 + caption_px("view") + 6;
+    let table = tree + 6 + caption_px("tree") + 6;
+
+    let mut layouts = vec![layout(&h)];
+    for x in [table - 1, table, table - 1] {
+        pool_press(&mut h, [x, top + 27 + 12]);
+        h.snapshot();
+        layouts.push(layout(&h));
+    }
+
+    assert_eq!(
+        layouts,
+        [
+            TableLayout::Tree,
+            TableLayout::Tree,
+            TableLayout::Grid,
+            TableLayout::Tree,
+        ],
+    );
+}
+
 /// The focused table's cursor, the column its Column Menu is open on, the part
 /// that takes its keys, and its query editor's mode.
 fn press_state(h: &TestHarness) -> ((usize, usize), Option<usize>, TableFocus, &str) {
@@ -4619,6 +4745,68 @@ fn run_px(h: &TestHarness, row: u16, text: &str) -> [u32; 2] {
     let x = i32::from(col) * 9 / 16 - i32::from(area.x) * 9;
     let y = line - i32::from(area.y) * 18;
     [x, y].map(|px| u32::try_from(px).expect("a px in the pane"))
+}
+
+/// Delivers a left press that the pool of `h`'s focused pane reports at screen
+/// px `[x, y]`.
+fn pool_press(h: &mut TestHarness, [x, y]: [i32; 2]) {
+    let (pool, area) = {
+        let panes = &h.stoat.active_workspace().panes;
+        let pane = panes.pane(panes.focus());
+        (pane.index, pane.area)
+    };
+    let inside = |px: i32, cells: u16, cell: i32| {
+        u16::try_from(px - i32::from(cells) * cell).expect("a px in the pane")
+    };
+
+    event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::PoolMouse {
+            pool,
+            kind: MouseKind::Press(IpcMouseButton::Left),
+            col: area.x,
+            row: area.y,
+            cell_col: inside(x, area.x, 9),
+            cell_row: inside(y, area.y, 18),
+            mods: 0,
+        },
+    );
+}
+
+/// The focused table's query text and the labels of the chips its strip
+/// lists.
+fn query_chips(h: &TestHarness) -> (String, Vec<String>) {
+    let ws = h.stoat.active_workspace();
+    let table = ws.focused_table().expect("a table");
+    let query = ws.buffers.get(table.query_buffer).expect("the query");
+    let text = query.read().expect("poisoned").rope().to_string();
+    let labels = table.chips.iter().map(|chip| chip.label.clone()).collect();
+    (text, labels)
+}
+
+/// The layout `h`'s focused table shows its rows in.
+fn layout(h: &TestHarness) -> TableLayout {
+    h.stoat
+        .active_workspace()
+        .focused_table()
+        .expect("a table")
+        .layout
+}
+
+/// The screen columns where `text` starts on screen row `y` of `h`'s frame,
+/// left to right.
+fn text_cols(h: &TestHarness, y: u16, text: &str) -> Vec<u16> {
+    let buf = h.rendered_buffer();
+    let text: Vec<String> = text.chars().map(String::from).collect();
+    let cells: Vec<&str> = (buf.area.left()..buf.area.right())
+        .map(|x| buf[(x, y)].symbol())
+        .collect();
+    cells
+        .windows(text.len())
+        .zip(buf.area.left()..)
+        .filter(|(window, _)| *window == text.as_slice())
+        .map(|(_, x)| x)
+        .collect()
 }
 
 /// The [`strip_parts`] that start left of the strip's hint, the pieces of its

@@ -181,6 +181,9 @@ impl TableRegions {
     /// The band of the grid that screen cell `x`, `y` stands on.
     fn band(&self, x: u16, y: u16) -> Option<Band> {
         let at = Position::new(x, y);
+        if self.chips.contains(at) {
+            return Some(Band::Strip);
+        }
         if self.header.contains(at) {
             return Some(Band::Header);
         }
@@ -413,6 +416,10 @@ impl TableBox {
         if !(left..left + width).contains(&x) {
             return None;
         }
+        let strip = self.strip_top();
+        if (strip..strip + self.metrics.px(STRIP_PX)).contains(&y) {
+            return Some(Band::Strip);
+        }
         let header = self.header_top();
         if (header..header + self.metrics.px(HEADER_PX)).contains(&y) {
             return Some(Band::Header);
@@ -578,6 +585,18 @@ pub enum TableHit {
     /// A body row outside every column, a row of the result under the grid
     /// and a row of the tree under the tree.
     Row(usize),
+    /// A piece of the chip strip that a press acts on.
+    Strip(StripHit),
+}
+
+/// A piece of a table's chip strip that a press acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripHit {
+    /// The close mark of the chip at this index of [`TableState::chips`],
+    /// which removes the chip's clause from the query.
+    CloseChip(usize),
+    /// The half of the view switch that shows the table in this layout.
+    Layout(TableLayout),
 }
 
 /// Where a press on a table view stands, in the units its last paint laid the
@@ -593,6 +612,7 @@ pub enum TablePoint {
 
 /// The part of a table's grid that a point stands on.
 enum Band {
+    Strip,
     Header,
     /// A body row, counted from the first row the body shows.
     Body(usize),
@@ -659,6 +679,13 @@ pub struct TableState {
     /// The edges are physical px from the left of the pane's area under
     /// [`Self::pixel_box`], and screen cells without it. The tree shows none.
     pub column_edges: Vec<(usize, u32, u32)>,
+    /// The close marks and the view switch's halves the last paint drew on
+    /// the chip strip, each with the left and right edges a press takes it
+    /// between, the right one past its last.
+    ///
+    /// The edges are in the units of [`Self::column_edges`], px under
+    /// [`Self::pixel_box`] and screen cells without it.
+    pub strip_hits: Vec<(StripHit, u32, u32)>,
     /// The document of the buffer's text, with the buffer version it was
     /// read at, so a run over that version reads no text.
     doc: Option<(u64, Arc<Doc>)>,
@@ -740,6 +767,7 @@ impl TableState {
             viewport: (0, 0),
             pixel_box: None,
             column_edges: Vec::new(),
+            strip_hits: Vec::new(),
             doc: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
@@ -838,23 +866,21 @@ impl TableState {
     /// in, or on the row outside every column, as on the row's number. A point
     /// on the header lands on the header of the column it stands in. Under the
     /// tree every row is a [`TableHit::Row`] of the tree, and the body's first
-    /// row is the root row, which takes no press. A point past the last row,
-    /// on the frame, or off the grid lands on nothing.
+    /// row is the root row, which takes no press. A point on the chip strip
+    /// lands on the close mark or the view switch's half it stands in. A point
+    /// past the last row, on the frame, or off every piece lands on nothing.
     pub fn hit(&self, at: TablePoint) -> Option<TableHit> {
         let (x, band) = match at {
             TablePoint::Px(x, y) => (x, self.pixel_box?.band(x, y)?),
             TablePoint::Cell(x, y, regions) => (u32::from(x), regions.band(x, y)?),
         };
         let column = match self.layout {
-            TableLayout::Grid => self
-                .column_edges
-                .iter()
-                .find(|&&(_, left, right)| (left..right).contains(&x))
-                .map(|&(index, ..)| index),
+            TableLayout::Grid => spanning(&self.column_edges, x),
             TableLayout::Tree => None,
         };
 
         match band {
+            Band::Strip => spanning(&self.strip_hits, x).map(TableHit::Strip),
             Band::Header => column.map(TableHit::Header),
             Band::Body(shown) => {
                 let row = self.shown_row(shown)?;
@@ -2228,6 +2254,15 @@ pub fn regions(area: Rect, rows: usize, query_lines: u32) -> TableRegions {
     }
 }
 
+/// The first of `spans` whose left and right edges hold `x`, the right one
+/// past its last, as [`TableState::hit`] reads a paint's edges.
+fn spanning<T: Copy>(spans: &[(T, u32, u32)], x: u32) -> Option<T> {
+    spans
+        .iter()
+        .find(|&&(_, left, right)| (left..right).contains(&x))
+        .map(|&(item, ..)| item)
+}
+
 /// The Type Tag of `column` in `table`'s header, the name of the kind of value
 /// it holds.
 ///
@@ -2691,8 +2726,8 @@ mod tests {
     use super::{
         capabilities, column_widths, count_text, frame_label, header_marks, publish, read_doc,
         regions, span_in, status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat,
-        Sources, TableBox, TableHit, TableLayout, TableMsg, TablePoint, TableState, TableStatus,
-        HEADER_PX, QUERY_DIAGNOSTICS_PATH, TREE_RECORD_LIMIT,
+        Sources, StripHit, TableBox, TableHit, TableLayout, TableMsg, TablePoint, TableState,
+        TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3693,6 +3728,43 @@ mod tests {
                 None,
                 Some(TableHit::Row(4)),
             ],
+        );
+    }
+
+    /// A point on the chip strip lands on the close mark or the view switch's
+    /// half it stands in, in cells and in pixels alike. A point between the
+    /// pieces, or on a rule over or under the pixel strip, lands on nothing.
+    #[test]
+    fn a_hit_on_the_strip_lands_on_its_pieces() {
+        let mut table = unloaded("sales.csv", SourceFormat::Csv);
+        let area = Rect::new(0, 0, 80, 12);
+        let (cells, look) = (regions(area, 2, 1), TableBox::of(M1, area, [0; 4], 1));
+        table.pixel_box = Some(look);
+        table.strip_hits = vec![
+            (StripHit::CloseChip(1), 20, 30),
+            (StripHit::Layout(TableLayout::Grid), 30, 40),
+        ];
+
+        let cell = |x| table.hit(TablePoint::Cell(x, cells.chips.y, cells));
+        let top = look.strip_top();
+        let px = |x, y| table.hit(TablePoint::Px(x, y));
+        let (close, grid) = (
+            Some(TableHit::Strip(StripHit::CloseChip(1))),
+            Some(TableHit::Strip(StripHit::Layout(TableLayout::Grid))),
+        );
+
+        assert_eq!(
+            [
+                cell(19),
+                cell(20),
+                cell(39),
+                cell(40),
+                px(25, top),
+                px(35, top + M1.px(STRIP_PX) - 1),
+                px(25, top - 1),
+                px(25, top + M1.px(STRIP_PX)),
+            ],
+            [None, close, grid, None, close, grid, None, None],
         );
     }
 }
