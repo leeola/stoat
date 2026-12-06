@@ -145,6 +145,22 @@ pub fn parse(name: &str, text: Arc<str>, options: CsvOptions) -> Result<Arc<Doc>
     Ok(builder.finish())
 }
 
+/// The content of `text`, one cell as a CSV text spells it, as [`parse`]
+/// reads the cell.
+///
+/// A quoted cell loses its quotes, each `""` inside them reads as one `"`,
+/// and the text after the closing quote joins the content. An unquoted cell
+/// reads as written, and so does a quoted one whose quote never closes.
+pub(crate) fn content(text: &str) -> Cow<'_, str> {
+    if !text.starts_with('"') {
+        return Cow::Borrowed(text);
+    }
+    match quoted(text, 0) {
+        Ok((content, after)) => joined(content, &text[after..]),
+        Err(_) => Cow::Borrowed(text),
+    }
+}
+
 /// Splits `text` into rows of cells, skipping each line that holds no bytes.
 fn scan(text: &str, delimiter: u8) -> Result<Vec<Row<'_>>, DocError> {
     let bytes = text.as_bytes();
@@ -210,10 +226,7 @@ fn cell(text: &str, at: usize, delimiter: u8) -> Result<(Cell<'_>, usize), DocEr
     let (content, after) = quoted(text, at)?;
     let end = cell_end(bytes, after, delimiter);
     let span_end = drop_return(bytes, after, end);
-    let content = match &text[after..span_end] {
-        "" => content,
-        rest => Cow::Owned(content.into_owned() + rest),
-    };
+    let content = joined(content, &text[after..span_end]);
     let cell = Cell {
         span: at..span_end,
         content,
@@ -270,6 +283,15 @@ fn quoted(text: &str, open: usize) -> Result<(Cow<'_, str>, usize), DocError> {
             .get_or_insert_with(String::new)
             .push_str(&text[piece..=quote]);
         piece = quote + 2;
+    }
+}
+
+/// A quoted cell's `content` with `rest`, the text between its closing quote
+/// and the delimiter or line break that ends it, joined to its end.
+fn joined<'a>(content: Cow<'a, str>, rest: &str) -> Cow<'a, str> {
+    match rest {
+        "" => content,
+        rest => Cow::Owned(content.into_owned() + rest),
     }
 }
 
@@ -380,7 +402,7 @@ fn is_digits(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, CsvOptions};
+    use super::{content, parse, CsvOptions};
     use crate::{
         doc::{Doc, DocError},
         fixtures::SALES,
@@ -639,6 +661,34 @@ mod tests {
                 .err()
                 .map(|error| error.message),
             Some("the delimiter must be one ASCII character".to_string()),
+        );
+    }
+
+    #[test]
+    fn a_quoted_number_cell_prints_bare() {
+        let doc = read("id,n\n1,\"12\"\n", CsvOptions::default());
+        let shown = |name| cell(&doc, 0, name).map(|value| value.to_string());
+
+        assert_eq!(
+            (shown("id"), shown("n"), cell(&doc, 0, "n")),
+            (
+                Some("1".to_string()),
+                Some("12".to_string()),
+                Some(Value::Int(12))
+            ),
+        );
+    }
+
+    #[test]
+    fn content_unescapes_doubled_quotes() {
+        assert_eq!(
+            [
+                content("\"a \"\"b\"\"\""),
+                content("\"q\"tail"),
+                content("12"),
+                content("\"open"),
+            ],
+            ["a \"b\"", "qtail", "12", "\"open"],
         );
     }
 }

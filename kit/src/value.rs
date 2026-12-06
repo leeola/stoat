@@ -4,7 +4,10 @@
 //! and a value can key a group, and an order between values of different
 //! kinds does not exist, so `<` across them is false rather than unknown.
 
-use crate::{doc::NodeRef, temporal::Temporal};
+use crate::{
+    doc::{csv, NodeRef},
+    temporal::Temporal,
+};
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use std::{
     cmp::Ordering,
@@ -361,14 +364,15 @@ impl Hash for Value {
 ///
 /// A string writes without quotes, a temporal in its ISO 8601 form, and a
 /// decimal with its scale, so `59.00d` shows `59.00`. A number read from a
-/// file writes as the file spells it. A tagged value writes its tag before
-/// its payload, as `Drop(14, 32)`.
+/// file writes as the file spells it, less the quotes of a quoted CSV cell,
+/// so the cell `"12"` shows `12`. A tagged value writes its tag before its
+/// payload, as `Drop(14, 32)`.
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Value::Node(node) = self
             && node.kind().is_number()
         {
-            return f.write_str(node.text());
+            return f.write_str(&csv::content(node.text()));
         }
         if let Some(scalar) = self.scalar() {
             return write_scalar(f, scalar);
