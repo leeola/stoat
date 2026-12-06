@@ -120,7 +120,7 @@ use stoat::{
     action_handlers, app, auto_reload, event_loop,
     test_fixture::{
         drain_apc, finder_layout, help_layout, open_with_minimap_strip, palette_arg_layout,
-        palette_sizing,
+        palette_sizing, table::SALES_CSV,
     },
     ui::FrameBatches,
 };
@@ -7981,8 +7981,6 @@ fn a_pixel_history_declares_a_pointer_region_with_no_page() {
 /// with no window socket to carry the report.
 #[test]
 fn a_pixel_run_pane_declares_its_pointer_region() {
-    use stoatty_protocol::command::{Command, PoolKind, PoolPointerCommand, PoolRegionCommand};
-
     let emits = |protocol: u32, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
@@ -7993,31 +7991,99 @@ fn a_pixel_run_pane_declares_its_pointer_region() {
         h.stoat.set_apc_tx(tx);
         h.open_run();
         h.snapshot();
-
-        let (pool, area) = {
-            let ws = h.stoat.active_workspace();
-            let pane = ws.panes.pane(ws.panes.focus());
-            (pane.index, pane.area)
-        };
-        let pane_commands = |bytes: &[u8]| {
-            command::decode_stream(bytes)
-                .into_iter()
-                .filter(|command| match command {
-                    Command::PoolRegion(region) => region.pool == pool,
-                    Command::PoolPointer(pointer) => pointer.pool == pool,
-                    Command::Fill(fill) | Command::FillDecorations(fill) => fill.pool == pool,
-                    _ => false,
-                })
-                .collect::<Vec<_>>()
-        };
-        let first = pane_commands(&emit_raw(&mut h, &mut rx));
-        let second = pane_commands(&emit_raw(&mut h, &mut rx));
-        (pool, area, [first, second])
+        focused_pool_frames(&mut h, &mut rx)
     };
 
     let (pool, area, pixels) = emits(stoatty_protocol::PROTOCOL_VERSION, true);
     let (.., cells) = emits(stoatty_protocol::INK_PROTOCOL - 1, true);
     let (.., socketless) = emits(stoatty_protocol::PROTOCOL_VERSION, false);
+    assert_eq!(
+        [pixels, cells, socketless],
+        [
+            declared_pointer(pool, area),
+            [Vec::new(), Vec::new()],
+            [Vec::new(), Vec::new()],
+        ],
+    );
+}
+
+/// A table at the boards' pixels declares a region with no page in its pane's
+/// pool over the rect of its paint, then asks for the pixel pointer, and the
+/// next frame sends nothing for the pool. A table in cells, under a terminal
+/// before the ink protocol, declares none, and so does a session with no
+/// window socket to carry the report.
+#[test]
+fn a_pixel_table_pane_declares_its_pointer_region() {
+    let (config, _) = stoat_config::parse(app::DEFAULT_KEYMAP);
+    let theme = Arc::new(
+        stoat::theme::Theme::from_config(&config.expect("the config parses"), "ermine_night")
+            .expect("the theme loads"),
+    );
+    let emits = |protocol: u32, socket: bool| {
+        let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
+        h.stoat.theme = theme.clone();
+        h.stoat.stoatty_protocol = protocol;
+        h.stoat.cell_pixels = Some((9, 18));
+        h.stoat.display_scale = Some(1.0);
+        h.stoat.window_ipc_connected = socket;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        h.stoat.set_apc_tx(tx);
+        let path = h.write_file("sales.csv", SALES_CSV);
+        h.open_file(&path);
+        h.settle();
+        h.snapshot();
+        focused_pool_frames(&mut h, &mut rx)
+    };
+
+    let (pool, area, pixels) = emits(stoatty_protocol::PROTOCOL_VERSION, true);
+    let (.., cells) = emits(stoatty_protocol::INK_PROTOCOL - 1, true);
+    let (.., socketless) = emits(stoatty_protocol::PROTOCOL_VERSION, false);
+    assert_eq!(
+        [pixels, cells, socketless],
+        [
+            declared_pointer(pool, area),
+            [Vec::new(), Vec::new()],
+            [Vec::new(), Vec::new()],
+        ],
+    );
+}
+
+/// The pool and the area of `h`'s focused pane, and the commands for the pool
+/// in each of the next two frames that `h` emits.
+fn focused_pool_frames(
+    h: &mut stoat::test_harness::TestHarness,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) -> (u32, Rect, [Vec<command::Command>; 2]) {
+    use stoatty_protocol::command::Command;
+
+    let (pool, area) = {
+        let ws = h.stoat.active_workspace();
+        let pane = ws.panes.pane(ws.panes.focus());
+        (pane.index, pane.area)
+    };
+    let pane_commands = |bytes: &[u8]| {
+        command::decode_stream(bytes)
+            .into_iter()
+            .filter(|command| match command {
+                Command::PoolRegion(region) => region.pool == pool,
+                Command::PoolPointer(pointer) => pointer.pool == pool,
+                Command::Fill(fill) | Command::FillDecorations(fill) => fill.pool == pool,
+                _ => false,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let first = pane_commands(&emit_raw(h, rx));
+    let second = pane_commands(&emit_raw(h, rx));
+    (pool, area, [first, second])
+}
+
+/// The two frames of a pane whose paint declares a region with no page in pool
+/// `pool` over `area` and asks for the pixel pointer, and then sends nothing
+/// for the pool.
+fn declared_pointer(pool: u32, area: Rect) -> [Vec<command::Command>; 2] {
+    use stoatty_protocol::command::{Command, PoolPointerCommand};
+
     let region = PoolRegionCommand {
         pool,
         top: area.y,
@@ -8030,20 +8096,13 @@ fn a_pixel_run_pane_declares_its_pointer_region() {
         resident: false,
         inset: [0, 0],
     };
-    assert_eq!(
-        [pixels, cells, socketless],
-        [
-            [
-                vec![
-                    Command::PoolRegion(region),
-                    Command::PoolPointer(PoolPointerCommand { pool, pixels: true }),
-                ],
-                Vec::new(),
-            ],
-            [Vec::new(), Vec::new()],
-            [Vec::new(), Vec::new()],
+    [
+        vec![
+            Command::PoolRegion(region),
+            Command::PoolPointer(PoolPointerCommand { pool, pixels: true }),
         ],
-    );
+        Vec::new(),
+    ]
 }
 
 /// A tray at the board's pixels declares a region with no page in the tray's

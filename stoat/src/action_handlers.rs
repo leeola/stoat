@@ -38,7 +38,7 @@ pub mod shell;
 pub mod split_selection;
 pub mod surround;
 pub(crate) mod tab;
-mod table;
+pub(crate) mod table;
 pub mod terminal;
 pub mod textobject;
 pub(crate) mod textobject_nav;

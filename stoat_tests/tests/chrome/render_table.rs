@@ -11,9 +11,10 @@ use stoat::{
     buffer_lifecycle,
     data_view::{DataFormat, DataKind},
     editor_state::EditorState,
+    event_loop,
     pane::View,
     render::TypeScale,
-    table::{TableBox, TABLE_RUN_DEBOUNCE},
+    table::{TableBox, TableFocus, TABLE_RUN_DEBOUNCE},
     test_fixture::{
         mouse_event,
         render_job_list::M1,
@@ -24,7 +25,7 @@ use stoat::{
     theme_colors::{dim_rgb, style_rgb},
     EventLoop,
 };
-use stoat_action::TableView;
+use stoat_action::{SplitRight, TableView};
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
@@ -33,6 +34,7 @@ use stoatty_protocol::{
         panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
         BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
     },
+    window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
     BACKDROP_PANEL_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
 };
 
@@ -4479,6 +4481,144 @@ fn a_scrolled_pixel_tree_draws_from_its_scroll() {
             ],
         ),
     );
+}
+
+/// A press on a body cell, `product` on the third row, moves the cursor there
+/// and gives the grid the keys, leaving the query in normal mode. Its release
+/// over another cell moves nothing.
+#[test]
+fn a_press_on_a_cell_moves_the_cursor() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    let down = mouse_event(MouseEventKind::Down(MouseButton::Left), 47, 6);
+    let effect = h.stoat.update(down);
+    h.stoat
+        .update(mouse_event(MouseEventKind::Up(MouseButton::Left), 20, 5));
+
+    assert_eq!(
+        (effect, press_state(&h)),
+        (
+            UpdateEffect::Redraw,
+            ((2, 3), None, TableFocus::Grid, "normal")
+        ),
+    );
+}
+
+/// A press on the `date` header of the table in a split's right pane moves
+/// the cursor to the column and opens the column's Column Menu, since a press
+/// maps through the regions of its own pane.
+#[test]
+fn a_press_on_a_header_opens_its_menu() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+    h.snapshot();
+    let area = focused_area(&h);
+    let effect = press(&mut h, area.x + 20, area.y + 3);
+
+    assert_eq!(
+        (effect, press_state(&h)),
+        (
+            UpdateEffect::Redraw,
+            ((0, 1), Some(1), TableFocus::Menu, "normal")
+        ),
+    );
+}
+
+/// A table that drew at the boards' pixels and then in cells, as under a
+/// theme with no plate colors, maps a press through its cells.
+#[test]
+fn a_press_after_a_cell_paint_maps_through_the_cells() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.stoat.stoatty = false;
+    h.snapshot();
+    press(&mut h, 47, 6);
+
+    assert_eq!(press_state(&h).0, (2, 3));
+}
+
+/// A press on the third row's number closes the open Column Menu and moves the
+/// cursor to the row, in the column the menu was open on.
+#[test]
+fn a_press_on_a_row_number_closes_the_menu() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    press(&mut h, 20, 3);
+    h.snapshot();
+    let effect = press(&mut h, 2, 6);
+
+    assert_eq!(
+        (effect, press_state(&h)),
+        (
+            UpdateEffect::Redraw,
+            ((2, 1), None, TableFocus::Grid, "normal")
+        ),
+    );
+}
+
+/// A press on a pixel table lands on the cell under the pixel its pane's pool
+/// reports, whichever grid cell the report carries.
+///
+/// With no report the middle of the pressed cell stands for the pixel. The
+/// first cell whose middle lies in the region column, 6 px left of its text,
+/// lands there although its left edge lies in the date column.
+#[test]
+fn a_pixel_press_maps_through_the_box() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    let (pool, area) = {
+        let panes = &h.stoat.active_workspace().panes;
+        let pane = panes.pane(panes.focus());
+        (pane.index, pane.area)
+    };
+    let ([x, y], [_, below]) = (run_px(&h, 2, "south"), run_px(&h, 3, "south"));
+
+    event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::PoolMouse {
+            pool,
+            kind: MouseKind::Press(IpcMouseButton::Left),
+            col: area.x,
+            row: area.y,
+            cell_col: u16::try_from(x + 4).expect("a px in the pane"),
+            cell_row: u16::try_from(y + 8).expect("a px in the pane"),
+            mods: 0,
+        },
+    );
+    let reported = press_state(&h).0;
+
+    let cell_row = (0..area.height)
+        .find(|row| (below..below + 18).contains(&(u32::from(*row) * 18 + 9)))
+        .expect("a cell whose middle lies on the fourth row");
+    let cell_col = u16::try_from((x - 2) / 9).expect("a cell in the pane");
+    press(&mut h, area.x + cell_col, area.y + cell_row);
+
+    assert_eq!([reported, press_state(&h).0], [(2, 2), (3, 2)]);
+}
+
+/// The focused table's cursor, the column its Column Menu is open on, the part
+/// that takes its keys, and its query editor's mode.
+fn press_state(h: &TestHarness) -> ((usize, usize), Option<usize>, TableFocus, &str) {
+    let ws = h.stoat.active_workspace();
+    let table = ws.focused_table().expect("a table");
+    (
+        table.cursor,
+        table.menu.as_ref().map(|menu| menu.column),
+        table.focus,
+        ws.editors[table.query_editor].mode.as_str(),
+    )
+}
+
+/// The px from the corner of `h`'s focused pane where the first run of `text`
+/// on body row `row` of its pixel grid starts, and the px top of the row.
+fn run_px(h: &TestHarness, row: u16, text: &str) -> [u32; 2] {
+    let area = focused_area(h);
+    let line = grid_line(h, 1, Some(row));
+    let (col, ..) = grid_runs(h, line)
+        .into_iter()
+        .find(|run| run.3 == text)
+        .expect("a run of the text on the row");
+    let x = i32::from(col) * 9 / 16 - i32::from(area.x) * 9;
+    let y = line - i32::from(area.y) * 18;
+    [x, y].map(|px| u32::try_from(px).expect("a px in the pane"))
 }
 
 /// The [`strip_parts`] that start left of the strip's hint, the pieces of its

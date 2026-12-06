@@ -743,6 +743,10 @@ impl QueryGutter {
 /// 34 px lead that holds each row's number at the Small size, and its header
 /// leaves the Type Tags out. Every other terminal lays the regions out in
 /// cells, as [`table::regions`] does.
+///
+/// The paint keeps the [`TableBox`] it laid the table out in, or none in
+/// cells, and the edges of the grid columns it showed on `state`, which a
+/// press maps through.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
@@ -774,6 +778,14 @@ pub(crate) fn render_table(
                 TableLayout::Grid => fit_columns(state, regions),
                 TableLayout::Tree => Vec::new(),
             };
+            state.pixel_box = None;
+            state.column_edges = columns
+                .iter()
+                .map(|placed| {
+                    let slot = placed.slot();
+                    (placed.index, u32::from(slot.start), u32::from(slot.end))
+                })
+                .collect();
             paint_regions(
                 Some(pane.area),
                 regions,
@@ -925,6 +937,11 @@ fn paint_surface(
         TableLayout::Grid => fit_columns_px(state, look, theme.type_scale(TypeRole::Ui)),
         TableLayout::Tree => Vec::new(),
     };
+    state.pixel_box = Some(*look);
+    state.column_edges = columns
+        .iter()
+        .map(|column| (column.index, column.left, column.left + column.width))
+        .collect();
     let query = paint_query(
         state,
         focused,

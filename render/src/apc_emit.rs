@@ -894,14 +894,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                     .and_then(|_| crate::render::modal_surfaces::boxed_modal_surfaces(stoat))
                     .map(|surfaces| surfaces.list),
             });
-    // A Run pane at the board's pixels draws on the live grid too, so the
-    // pane's own pool takes a region with no page over the rect of its paint,
-    // where a press reports its pixel over the same socket.
-    let run_pointers = match !overlay
+    // A Run pane or a table at the board's pixels draws on the live grid too,
+    // so the pane's own pool takes a region with no page over the rect of its
+    // paint, where a press reports its pixel over the same socket.
+    let pane_pointers = match !overlay
         && stoat.window_ipc_connected
         && stoat.stoatty_protocol >= POOL_POINTER_PROTOCOL
     {
-        true => run_pointer_regions(stoat),
+        true => [run_pointer_regions(stoat), table_pointer_regions(stoat)].concat(),
         false => Vec::new(),
     };
     // A Tray Chip at the board's pixels ends inside a cell, and two chips can
@@ -1121,7 +1121,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     active.extend(terminal_panes.iter().map(|pane| pane.region.pool));
     active.extend(stack_panes.iter().map(|(pool, _, _)| *pool));
     active.extend(
-        run_pointers
+        pane_pointers
             .iter()
             .chain(&tray_pointer)
             .chain(&job_list_pointer)
@@ -1196,7 +1196,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     stoat
         .terminal_pages
         .retain(|pool, _| terminal_panes.iter().any(|pane| pane.region.pool == *pool));
-    let pointers = run_pointers
+    let pointers = pane_pointers
         .into_iter()
         .chain(tray_pointer)
         .chain(job_list_pointer);
@@ -3348,6 +3348,36 @@ fn run_pointer_regions(stoat: &Stoat) -> Vec<PoolRegionCommand> {
                 return None;
             };
             let area = ws.runs.get(id)?.pixel_box?.area;
+            Some(PoolRegionCommand {
+                pool: pane.index,
+                top: area.y,
+                left: area.x,
+                width: area.width,
+                height: area.height,
+                window: 0,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident: false,
+                inset: [0, 0],
+            })
+        })
+        .collect()
+}
+
+/// The pointer region of each split or floating pane whose table last drew at
+/// the boards' pixels, in the pane's own pool over the rect of that paint.
+///
+/// The pane fills no page, so its pool holds none and gives a press the pixel
+/// from the corner of the box the paint stored.
+fn table_pointer_regions(stoat: &Stoat) -> Vec<PoolRegionCommand> {
+    let ws = stoat.active_workspace();
+    ws.panes
+        .shown_panes()
+        .filter_map(|(_, pane)| {
+            let View::Table(id) = pane.view else {
+                return None;
+            };
+            let area = ws.tables.get(id)?.pixel_box?.area;
             Some(PoolRegionCommand {
                 pool: pane.index,
                 top: area.y,

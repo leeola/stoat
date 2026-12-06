@@ -50,6 +50,7 @@ use crate::{
         TypeScale,
     },
     run::{CmdId, GridSelection},
+    table::{self, TableFocus, TableHit, TablePoint},
     term_session::TermId,
     theme::TypeRole,
     workspace::Workspace,
@@ -1159,6 +1160,9 @@ pub(crate) fn apply_focused_pane_mouse(
     col: u16,
     row: u16,
 ) -> UpdateEffect {
+    if handle_table_pane_mouse(stoat, kind, col, row) {
+        return UpdateEffect::Redraw;
+    }
     if handle_run_pane_mouse(stoat, kind, col, row) {
         return UpdateEffect::Redraw;
     }
@@ -2134,6 +2138,78 @@ pub(crate) fn scroll_view_at(
         },
         _ => UpdateEffect::None,
     }
+}
+
+/// Take a left press on the table of the focused split pane.
+///
+/// A press on a body row moves the cursor there and gives the grid the keys,
+/// and a press on a column's header opens the column's Column Menu. Either
+/// closes a Column Menu that is open first.
+///
+/// A table at the boards' pixels maps the pixel that its pane's pool reports
+/// through the box its paint stored. With no report it maps the middle of the
+/// pressed cell, as a Run pane does. A table in cells maps the cell through
+/// its regions. Any other gesture, and a press that lands on no row or header,
+/// is not consumed.
+fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, row: u16) -> bool {
+    if kind != MouseEventKind::Down(MouseButton::Left) {
+        return false;
+    }
+    let ws = stoat.active_workspace();
+    let Some(id) = ws.focused_table_id() else {
+        return false;
+    };
+    let pane = ws.panes.pane(ws.panes.focus());
+    let (area, pool) = (pane.area, pane.index);
+    let Some(table) = ws.tables.get(id) else {
+        return false;
+    };
+
+    let pixel = stoat
+        .pool_pointer
+        .filter(|&(at, ..)| at == pool)
+        .map(|(_, x, y)| (u32::from(x), u32::from(y)));
+    let point = match table.pixel_box {
+        Some(look) => {
+            let [width, height] = look.metrics.cell.map(u32::from);
+            let middle = (
+                u32::from(col) * width + width / 2,
+                u32::from(row) * height + height / 2,
+            );
+            let (x, y) = pixel.unwrap_or(middle);
+            TablePoint::Px(x, y)
+        },
+        None => {
+            let query_lines = ws.buffers.get(table.query_buffer).map_or(1, |query| {
+                let query = query.read().expect("buffer poisoned");
+                query.rope().max_point().row + 1
+            });
+            let regions = table::regions(area, table.result.rows.len(), query_lines);
+            TablePoint::Cell(area.x + col, area.y + row, regions)
+        },
+    };
+    let Some(hit) = table.hit(point) else {
+        return false;
+    };
+
+    // Leaving the query sets its editor's mode while the query still holds
+    // the focus, so the mode lands on the query's editor.
+    if table.focus == TableFocus::Query {
+        action_handlers::table::focus_grid(stoat);
+    }
+    let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) else {
+        return false;
+    };
+    table.close_menu();
+    match hit {
+        TableHit::Cell(row, column) => table.cursor_to(Some(row), Some(column)),
+        TableHit::Row(row) => table.cursor_to(Some(row), None),
+        TableHit::Header(column) => {
+            table.cursor_to(None, Some(column));
+            table.open_menu();
+        },
+    }
+    true
 }
 
 fn handle_run_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, row: u16) -> bool {

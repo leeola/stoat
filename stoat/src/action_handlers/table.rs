@@ -154,7 +154,7 @@ pub(super) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// The mode is set while the query still holds the focus, so it lands on the
 /// query's editor rather than on the grid.
-pub(super) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
+pub(crate) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
     if stoat.active_workspace().focused_table().is_none() {
         return UpdateEffect::None;
     }

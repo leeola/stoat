@@ -28,7 +28,7 @@ use crate::{
     workspace::Workspace,
 };
 use lsp_types::Range as LspRange;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use slotmap::{new_key_type, SlotMap};
 use std::{
     cell::RefCell,
@@ -175,6 +175,19 @@ pub struct TableRegions {
     /// The cells of the row numbers at the left of the header and the body,
     /// where the columns start after.
     pub gutter: u16,
+}
+
+impl TableRegions {
+    /// The band of the grid that screen cell `x`, `y` stands on.
+    fn band(&self, x: u16, y: u16) -> Option<Band> {
+        let at = Position::new(x, y);
+        if self.header.contains(at) {
+            return Some(Band::Header);
+        }
+        self.body
+            .contains(at)
+            .then(|| Band::Body(usize::from(y - self.body.y)))
+    }
 }
 
 /// Where a table view stands in its pane at the boards' pixel sizes, on a
@@ -389,6 +402,27 @@ impl TableBox {
         let room = (top + height).saturating_sub(self.body_top());
         u16::try_from(room / self.metrics.px(ROW_PX).max(1)).unwrap_or(u16::MAX)
     }
+
+    /// The band of the grid that px `x`, `y` from the area's top-left stands
+    /// on, inside the frame's border.
+    ///
+    /// A body row counts only while its whole height fits, as
+    /// [`Self::body_rows`] counts them.
+    fn band(&self, x: u32, y: u32) -> Option<Band> {
+        let [left, _, width, _] = self.inner();
+        if !(left..left + width).contains(&x) {
+            return None;
+        }
+        let header = self.header_top();
+        if (header..header + self.metrics.px(HEADER_PX)).contains(&y) {
+            return Some(Band::Header);
+        }
+        let shown = y.checked_sub(self.body_top())? / self.metrics.px(ROW_PX).max(1);
+        u16::try_from(shown)
+            .ok()
+            .filter(|&shown| shown < self.body_rows)
+            .map(|shown| Band::Body(usize::from(shown)))
+    }
 }
 
 /// The marks after a column's name in a table's header, which say that the
@@ -534,6 +568,36 @@ pub enum FrameKind {
     Query,
 }
 
+/// What a press on a table view lands on, in the layout its last paint left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableHit {
+    /// A grid cell, by its row and its column in the result.
+    Cell(usize, usize),
+    /// A column's header, by the column's index in the result.
+    Header(usize),
+    /// A body row outside every column, a row of the result under the grid
+    /// and a row of the tree under the tree.
+    Row(usize),
+}
+
+/// Where a press on a table view stands, in the units its last paint laid the
+/// table out in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TablePoint {
+    /// Physical px from the top-left corner of the pane's area, on a table
+    /// painted at the boards' pixel sizes.
+    Px(u32, u32),
+    /// A screen cell, on a table painted in the cells of the regions.
+    Cell(u16, u16, TableRegions),
+}
+
+/// The part of a table's grid that a point stands on.
+enum Band {
+    Header,
+    /// A body row, counted from the first row the body shows.
+    Body(usize),
+}
+
 /// A table view over one buffer, which reads the buffer's text as a document
 /// and shows a query's rows over it.
 pub struct TableState {
@@ -582,6 +646,19 @@ pub struct TableState {
     /// Under the tree layout the rows count only the tree's rows that scroll,
     /// and leave out its root row.
     pub viewport: (u16, u16),
+    /// The box the last paint laid the table out in at the boards' pixel
+    /// sizes, or `None` while it lays out in cells.
+    ///
+    /// A press reads the layout after the paint, so the paint keeps the box
+    /// here, as a Run pane keeps its measure.
+    pub pixel_box: Option<TableBox>,
+    /// The grid columns the last paint showed, each as its index in the
+    /// result's columns and the left and right edges it spans, the right one
+    /// past its last.
+    ///
+    /// The edges are physical px from the left of the pane's area under
+    /// [`Self::pixel_box`], and screen cells without it. The tree shows none.
+    pub column_edges: Vec<(usize, u32, u32)>,
     /// The document of the buffer's text, with the buffer version it was
     /// read at, so a run over that version reads no text.
     doc: Option<(u64, Arc<Doc>)>,
@@ -661,6 +738,8 @@ impl TableState {
             seek: None,
             scroll: (0, 0),
             viewport: (0, 0),
+            pixel_box: None,
+            column_edges: Vec::new(),
             doc: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
@@ -751,6 +830,48 @@ impl TableState {
             TableLayout::Grid => self.clamp_cursor(),
             TableLayout::Tree => self.clamp_tree(),
         }
+    }
+
+    /// What a press at `at` lands on, in the layout the last paint left.
+    ///
+    /// A point on a body row lands on the cell of the grid column it stands
+    /// in, or on the row outside every column, as on the row's number. A point
+    /// on the header lands on the header of the column it stands in. Under the
+    /// tree every row is a [`TableHit::Row`] of the tree, and the body's first
+    /// row is the root row, which takes no press. A point past the last row,
+    /// on the frame, or off the grid lands on nothing.
+    pub fn hit(&self, at: TablePoint) -> Option<TableHit> {
+        let (x, band) = match at {
+            TablePoint::Px(x, y) => (x, self.pixel_box?.band(x, y)?),
+            TablePoint::Cell(x, y, regions) => (u32::from(x), regions.band(x, y)?),
+        };
+        let column = match self.layout {
+            TableLayout::Grid => self
+                .column_edges
+                .iter()
+                .find(|&&(_, left, right)| (left..right).contains(&x))
+                .map(|&(index, ..)| index),
+            TableLayout::Tree => None,
+        };
+
+        match band {
+            Band::Header => column.map(TableHit::Header),
+            Band::Body(shown) => {
+                let row = self.shown_row(shown)?;
+                Some(column.map_or(TableHit::Row(row), |column| TableHit::Cell(row, column)))
+            },
+        }
+    }
+
+    /// The row of the layout that body row `shown` draws, counted from the
+    /// body's first row, or `None` on the tree's root row and past the last
+    /// row.
+    fn shown_row(&self, shown: usize) -> Option<usize> {
+        let (first, count, shown) = match self.layout {
+            TableLayout::Grid => (self.scroll.0, self.result.rows.len(), shown),
+            TableLayout::Tree => (self.tree_scroll, self.tree.len(), shown.checked_sub(1)?),
+        };
+        Some(first + shown).filter(|&row| row < count)
     }
 
     /// Take a paint's body height of `rows` rows, and scroll the rows to keep
@@ -2570,8 +2691,8 @@ mod tests {
     use super::{
         capabilities, column_widths, count_text, frame_label, header_marks, publish, read_doc,
         regions, span_in, status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat,
-        Sources, TableBox, TableLayout, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
-        TREE_RECORD_LIMIT,
+        Sources, TableBox, TableHit, TableLayout, TableMsg, TablePoint, TableState, TableStatus,
+        HEADER_PX, QUERY_DIAGNOSTICS_PATH, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3464,6 +3585,113 @@ mod tests {
             [
                 "array of 2 objects",
                 "array of 2 objects \u{b7} 1 key seen \u{b7} 1 schema warning",
+            ],
+        );
+    }
+
+    /// A point on a grid's body row lands on the cell of the column it stands
+    /// in, or on the row outside every column, from the grid's scroll. A point
+    /// on the header lands on its column's header, and one on the header
+    /// outside every column or past the last row lands on nothing.
+    #[test]
+    fn a_hit_maps_a_point_to_a_cell_a_header_or_a_row() {
+        let mut table = unloaded("sales.csv", SourceFormat::Csv);
+        table.result.rows = csv_rows(SALES);
+        table.scroll.0 = 1;
+        table.column_edges = vec![(0, 5, 12), (1, 12, 20)];
+        let cells = regions(Rect::new(0, 0, 80, 12), 2, 1);
+        let (header, body) = (cells.header.y, cells.body.y);
+        let hit = |x, y| table.hit(TablePoint::Cell(x, y, cells));
+
+        assert_eq!(
+            [
+                hit(12, header),
+                hit(2, header),
+                hit(5, body),
+                hit(19, body),
+                hit(2, body),
+                hit(20, body),
+                hit(5, body + 1),
+            ],
+            [
+                Some(TableHit::Header(1)),
+                None,
+                Some(TableHit::Cell(1, 0)),
+                Some(TableHit::Cell(1, 1)),
+                Some(TableHit::Row(1)),
+                Some(TableHit::Row(1)),
+                None,
+            ],
+        );
+    }
+
+    /// A point at the boards' pixels lands through the box. The header takes
+    /// its band from its first px to its last, a body row lands only while its
+    /// whole height fits, and the frame's left lands on nothing.
+    #[test]
+    fn a_pixel_hit_maps_through_the_box() {
+        let mut table = unloaded("n.csv", SourceFormat::Csv);
+        let text: String = iter::once("n\n".to_string())
+            .chain((0..40).map(|n| format!("{n}\n")))
+            .collect();
+        table.result.rows = csv_rows(&text);
+        let look = TableBox::of(M1, Rect::new(0, 0, 80, 12), [0; 4], 1);
+        let ([left, ..], fits, header) = (look.inner(), look.body_rows, look.header_top());
+        table.pixel_box = Some(look);
+        table.column_edges = vec![(0, left + 34, left + 60)];
+        let hit = |x, y| table.hit(TablePoint::Px(x, y));
+
+        assert_eq!(
+            [
+                hit(left + 40, header),
+                hit(left + 40, header + M1.px(HEADER_PX) - 1),
+                hit(left + 40, look.row_top(fits) - 1),
+                hit(left + 40, look.row_top(fits)),
+                hit(left - 1, look.row_top(0)),
+                hit(left, look.row_top(0)),
+            ],
+            [
+                Some(TableHit::Header(0)),
+                Some(TableHit::Header(0)),
+                Some(TableHit::Cell(usize::from(fits) - 1, 0)),
+                None,
+                None,
+                Some(TableHit::Row(0)),
+            ],
+        );
+    }
+
+    /// The first body row of a tree is its root row, which no point lands on,
+    /// and the rows under it land on the tree's rows from its scroll, in cells
+    /// and in pixels alike, whatever columns a grid paint left. The tree's
+    /// header lands on nothing.
+    #[test]
+    fn a_hit_under_the_tree_root_skips_it() {
+        let mut table = json_table(ORDERS_JSON);
+        let area = Rect::new(0, 0, 80, 12);
+        let cells = regions(area, table.result.rows.len(), 1);
+        let look = TableBox::of(M1, area, [0; 4], 1);
+        table.fit_rows(cells.body.height);
+        table.scroll_rows(3);
+        table.pixel_box = Some(look);
+        table.column_edges = vec![(0, 0, 900)];
+        let cell = |y| table.hit(TablePoint::Cell(10, y, cells));
+        let px = |shown| table.hit(TablePoint::Px(100, look.row_top(shown) + 1));
+
+        assert_eq!(
+            [
+                cell(cells.header.y),
+                cell(cells.body.y),
+                cell(cells.body.y + 1),
+                px(0),
+                px(2),
+            ],
+            [
+                None,
+                None,
+                Some(TableHit::Row(3)),
+                None,
+                Some(TableHit::Row(4)),
             ],
         );
     }
