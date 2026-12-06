@@ -160,7 +160,8 @@ const STRIP_CHIP_PAD_PX: u16 = 6;
 /// 4 px gap and the mark's 4 px margin.
 const STRIP_CLOSE_PX: u16 = 8;
 
-/// The corner radius of a pixel strip chip's box, in logical px.
+/// The corner radius of a pixel strip chip's box and of a Capability Strip
+/// word's, in logical px.
 const STRIP_CHIP_RADIUS: u8 = 4;
 
 /// The height in board px of a pixel chip strip's rules, which part its row
@@ -170,6 +171,25 @@ const STRIP_RULE_PX: u16 = 12;
 /// The board px from the top of a pixel chip strip to its rules, which centers
 /// a rule in the 24 px strip.
 const STRIP_RULE_DROP_PX: u16 = 6;
+
+/// The height of a pixel Capability Strip word's box in board px, the line
+/// height the TableRaw board sets the word's text in.
+const CAPABILITY_PX: u16 = 14;
+
+/// The board px from the top of a pixel chip strip to its Capability Strip's
+/// boxes, which centers a box in the 24 px strip.
+const CAPABILITY_DROP_PX: u16 = 5;
+
+/// The board px between each end of a pixel Capability Strip word's box and
+/// its text.
+const CAPABILITY_PAD_PX: u16 = 4;
+
+/// The board px between two words of a pixel Capability Strip.
+const CAPABILITY_GAP_PX: u16 = 4;
+
+/// The board px from the top of a pixel Capability Strip word's box to the bar
+/// that strikes an unlit word through, the box's middle.
+const CAPABILITY_STRIKE_PX: u16 = 7;
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -458,6 +478,75 @@ struct StripCells {
     /// Its entries end before the chip row's last column, the grid's column
     /// [`TableBox::columns`], which stays blank.
     capabilities: u16,
+    /// The entries of the Capability Strip that fit, the last this many of
+    /// [`table::capabilities`].
+    entries: usize,
+}
+
+/// The hairline ring around a pixel Capability Strip word the table cannot
+/// do, where [`paint_capabilities_px`] places it.
+///
+/// The ring is a backdrop panel, as the frame's ring is. stoatty hides a run or
+/// bar inside the box of a later panel unless that panel is a backdrop, so the
+/// word's text and strike, which go out first, show inside the ring. stoatty
+/// hides a panel inside the box of any later panel, a backdrop included, so the
+/// ring goes out after the frame's.
+struct WordRing {
+    /// The px the word's box spans across the surface.
+    x: Range<u32>,
+    /// The px row of the box's top.
+    top: u32,
+    /// The ring's color, faded as the pane's colors are.
+    color: [u8; 3],
+}
+
+impl WordRing {
+    /// Declare the ring with 4 px corners around its box on `look`'s pixel
+    /// surface, [`CAPABILITY_PX`] tall.
+    ///
+    /// The ring's panel covers the cells under the box, its edges inset to the
+    /// box's px, on the line that holds the box's top under the nudge that sets
+    /// the line's top there, since a nudge offsets a panel as it does a run.
+    fn draw(&self, look: &TableBox, placer: &mut Placer, scene: &mut ApcScene) {
+        let m = &look.metrics;
+        let (cell, row) = (u32::from(m.cell[0]), u32::from(m.cell[1]));
+        let (first, last) = (self.x.start / cell, self.x.end.div_ceil(cell));
+        let logical = |px: u32| (px as f32 / m.scale).round() as i32;
+        let edges = [
+            0,
+            logical(last * cell - self.x.end),
+            logical(row) - i32::from(CAPABILITY_PX),
+            logical(self.x.start - first * cell),
+        ]
+        .map(edge);
+        let cells = |px: u32| u16::try_from(px).unwrap_or(u16::MAX);
+
+        let line = placer.line(m, look.area, self.top, scene);
+        Panel {
+            style: BorderStyle::Light,
+            border: self.color,
+            corner_radius: STRIP_CHIP_RADIUS,
+            fill: None,
+            shadow: PanelShadow::None_,
+            edges,
+            corners: 0,
+            fillets: 0,
+            fillet_radius: 2,
+            hatch: None,
+            above_pools: false,
+            backdrop: true,
+            anchor: None,
+        }
+        .draw_components(
+            Rect::new(
+                line.x.saturating_add(cells(first)),
+                line.y,
+                cells(last - first),
+                1,
+            ),
+            scene,
+        );
+    }
 }
 
 /// Where a Query Editor's text landed in the grid [`paint_query`] painted it
@@ -734,9 +823,11 @@ fn paint_regions(
 /// frame's right by [`paint_strip_end_px`]. A rule in `ui.divider` closes off
 /// the Query Editor, the chip strip, and the header.
 ///
-/// The frame goes out last, its ring at the board's margins inside the Island,
-/// whose sides reach `reach` px past the pane. Its label then stays over the
-/// regions, as the boards stack it.
+/// The frame goes out after the regions, its ring at the board's margins
+/// inside the Island, whose sides reach `reach` px past the pane. Its label
+/// then stays over the regions, as the boards stack it. The rings of the
+/// Capability Strip's unlit words follow the frame, since stoatty hides a
+/// panel inside the box of any later panel, and the frame's ring is one.
 fn paint_surface(
     (look, reach): &(TableBox, [i32; 4]),
     focused: bool,
@@ -814,6 +905,7 @@ fn paint_surface(
         scene,
     );
     let row = 1..look.columns().saturating_add(1);
+    let mut rings = Vec::new();
     for placed in rows {
         match strip {
             Some(strip) if placed.row == regions.chips.y => {
@@ -827,7 +919,7 @@ fn paint_surface(
                     buf,
                     scene,
                 );
-                paint_strip_end_px(
+                rings = paint_strip_end_px(
                     &scratch,
                     state,
                     strip,
@@ -866,6 +958,9 @@ fn paint_surface(
         placer: &mut placer,
     };
     paint_frame(look.area, state, buffers, Some(pixels), frame, buf, scene);
+    for ring in &rings {
+        ring.draw(look, &mut placer, scene);
+    }
     placer.end(scene);
 }
 
@@ -1183,13 +1278,14 @@ fn paint_strip_px(
 
 /// Draw the hint, row count, and Capability Strip that close `scratch`'s chip
 /// strip row `placed` against the frame's right, as the TableRaw board sets
-/// them.
+/// them, and answer the rings of the Capability Strip's unlit words, which go
+/// out after the frame.
 ///
 /// The pieces stand 6 px apart, and the last ends 8 px inside the frame. The
-/// Capability Strip comes first from the right, as one block of the grid's
-/// cells at the full cell advance. Left of it the count of `state`'s rows draws
-/// at the Caption size in `ui.table.count`, with its notes in the
-/// `ui.table.cell.mixed` foreground, between two rules in
+/// Capability Strip comes first from the right, as many of its words as the
+/// cell form fit, by [`paint_capabilities_px`]. Left of it the count of
+/// `state`'s rows draws at the Caption size in `ui.table.count`, with its notes
+/// in the `ui.table.cell.mixed` foreground, between two rules in
 /// `ui.table.strip.rule`. A rule is 1 px wide and 12 px tall, 6 px under the
 /// strip's top. The count and its rules draw only when the cell form fit the
 /// count, as `strip` says.
@@ -1210,7 +1306,7 @@ fn paint_strip_end_px(
     placer: &mut Placer,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) {
+) -> Vec<WordRing> {
     let look = scratch.look;
     let (m, area) = (&look.metrics, look.area);
     let cell = u32::from(m.cell[0]);
@@ -1232,17 +1328,20 @@ fn paint_strip_end_px(
     // The pen stands where the next piece to the left ends.
     let mut pen = (left + width).saturating_sub(m.px(STRIP_PAD_PX));
 
-    let block = strip.capabilities..look.columns();
-    if !block.is_empty() {
-        let start = pen.saturating_sub(u32::from(block.end - block.start) * cell);
-        let span = Span {
-            cells: block,
-            col: m.px_cols(start),
-            scale: FULL_CELL_SCALE,
-            bare: scratch.surface,
-        };
-        scratch.emit_span(placed, span, placer, buf, scene);
+    let mut rings = Vec::new();
+    if strip.entries > 0 {
+        let (start, unlit) = paint_capabilities_px(
+            scratch,
+            strip.entries,
+            placed,
+            pen,
+            theme,
+            placer,
+            buf,
+            scene,
+        );
         pen = start.saturating_sub(gap);
+        rings = unlit;
     }
 
     if strip.row_count < strip.capabilities {
@@ -1276,7 +1375,7 @@ fn paint_strip_end_px(
     let room = m.px_cols(pen).saturating_sub(m.px_cols(left_end));
     let fit = pixel_rows::chars_within(room, scale);
     if fit < usize::from(HINT_MIN) {
-        return;
+        return rings;
     }
     let hint = fitted(STRIP_HINT, fit);
     let start = pen.saturating_sub(advance_px(hint.chars().count(), scale));
@@ -1285,6 +1384,91 @@ fn paint_strip_end_px(
         .patch(theme.get(scope::UI_TABLE_CHIP_CLOSE));
     let anchor = placer.line(m, area, placed.line, scene);
     strip_run(m.px_cols(start), &hint, fg(style), scale).render(anchor, buf, scene);
+    rings
+}
+
+/// Draw the last `entries` words of the Capability Strip on `scratch`'s chip
+/// strip row `placed`, right to left from px `right`, as the TableRaw board
+/// sets them, and answer the px the first of them starts at, with the rings of
+/// the words the table cannot do.
+///
+/// Each word stands in a box 14 px tall with 4 px corners, 5 px under the
+/// strip's top, its text 4 px into the box at the Small size, and the boxes
+/// stand 4 px apart. A word the table can do fills its box with
+/// `ui.table.capability.on`'s background and reads in its foreground. One it
+/// cannot do reads in `ui.table.capability.off`'s foreground, struck through by
+/// a 1 px bar 7 px under the box's top in the word's color, and its box takes
+/// a ring in `ui.table.strip.rule`, which the caller draws after the frame.
+/// Each color fades as the pane's colors do, and a fill or ring with no RGB
+/// value draws nothing.
+#[allow(clippy::too_many_arguments)]
+fn paint_capabilities_px(
+    scratch: &Scratch<'_>,
+    entries: usize,
+    placed: PlacedRow,
+    right: u32,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> (u32, Vec<WordRing>) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let scale = theme.type_scale(TypeRole::Small);
+    let text_style = theme.get(scope::UI_TEXT);
+    let ring = paint::style_rgb(strip_rule_style(theme).fg).map(|rgb| scratch.faded(rgb));
+    let (pad, top) = (
+        m.px(CAPABILITY_PAD_PX),
+        placed.top + m.px(CAPABILITY_DROP_PX),
+    );
+
+    let (mut start, mut end) = (right, right);
+    let mut rings = Vec::new();
+    for (name, lit) in table::capabilities().into_iter().rev().take(entries) {
+        let style = text_style.patch(theme.get(capability_scope(lit)));
+        let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+        let advance = text_run::advance_sixteenths(name.chars().count(), scale);
+        let text = (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16);
+        start = end.saturating_sub(text + 2 * pad);
+        let col = m.px_cols(start + pad);
+
+        if lit {
+            if let Some(fill) = paint::style_rgb(style.bg) {
+                let x = m.px_cols(start);
+                let word_box = PixelBar {
+                    x: i16::try_from(x).unwrap_or(i16::MAX),
+                    y: top,
+                    width: m.px_cols(end) - x,
+                    height: m.rows16(CAPABILITY_PX),
+                    color: scratch.faded(fill),
+                    radius: STRIP_CHIP_RADIUS,
+                };
+                pixel_rows::bar(placer, m, area, &word_box, buf, scene);
+            }
+        } else {
+            if let Some(color) = ring {
+                rings.push(WordRing {
+                    x: start..end,
+                    top,
+                    color,
+                });
+            }
+            let strike = PixelBar {
+                x: i16::try_from(col).unwrap_or(i16::MAX),
+                y: top + m.px(CAPABILITY_STRIKE_PX),
+                width: advance,
+                height: m.rows16(1),
+                color,
+                radius: 0,
+            };
+            pixel_rows::bar(placer, m, area, &strike, buf, scene);
+        }
+
+        let anchor = placer.line(m, area, placed.line, scene);
+        strip_run(col, name, color, scale).render(anchor, buf, scene);
+        end = start.saturating_sub(m.px(CAPABILITY_GAP_PX));
+    }
+    (start, rings)
 }
 
 /// A run of `text` at `col` sixteenths in on a chip strip's line, at `scale`
@@ -1923,7 +2107,7 @@ fn paint_chips(
     if area.height == 0 {
         return None;
     }
-    let (row_count, capabilities) = paint_strip_end(state, area, theme, buf, scene);
+    let (row_count, capabilities, entries) = paint_strip_end(state, area, theme, buf, scene);
     let limit = row_count.saturating_sub(1);
     let left = area.x.saturating_add(1);
     let (shown, end) = paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene);
@@ -1955,12 +2139,14 @@ fn paint_chips(
         view_end,
         row_count,
         capabilities,
+        entries,
     })
 }
 
 /// Paint the chip strip's right side over row `area`, the count of `state`'s
 /// rows and the Capability Strip, and answer the columns the count and the
-/// Capability Strip start at.
+/// Capability Strip start at, with how many of the Capability Strip's entries
+/// fit.
 ///
 /// The pieces stand one cell apart, and one cell in from the right end. Each
 /// entry of the Capability Strip comes first, then a rule in
@@ -1974,7 +2160,7 @@ fn paint_strip_end(
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) -> (u16, u16) {
+) -> (u16, u16, usize) {
     let (left, y) = (area.x.saturating_add(1), area.y);
     let text_style = theme.get(scope::UI_TEXT);
     let rule = strip_rule_style(theme);
@@ -1985,17 +2171,15 @@ fn paint_strip_end(
     };
 
     let mut start = area.right();
+    let mut entries = 0;
     for (name, lit) in table::capabilities().into_iter().rev() {
         let width = cell_count(name) + 2;
         let Some(at) = fit(start, width) else {
-            return (start, start);
-        };
-        let scope = match lit {
-            true => scope::UI_TABLE_CAPABILITY_ON,
-            false => scope::UI_TABLE_CAPABILITY_OFF,
+            return (start, start, entries);
         };
         let cells = Rect::new(at, y, width, 1);
-        let style = chrome::chip_cells(cells, text_style.patch(theme.get(scope)), scene);
+        let entry = text_style.patch(theme.get(capability_scope(lit)));
+        let style = chrome::chip_cells(cells, entry, scene);
         if let Some(ring) = paint::style_rgb(rule.fg).filter(|_| !lit && scene.live()) {
             Panel {
                 style: BorderStyle::Light,
@@ -2006,24 +2190,25 @@ fn paint_strip_end(
         }
         text::write_str(buf, at, y, &format!(" {name} "), style);
         start = at;
+        entries += 1;
     }
 
     let (count, notes) = table::count_text(state);
     if count.is_empty() {
-        return (start, start);
+        return (start, start, entries);
     }
     let Some(line) = fit(start, 1) else {
-        return (start, start);
+        return (start, start, entries);
     };
     let width = cell_count(&count) + cell_count(&notes);
     let Some(at) = fit(line, width) else {
-        return (start, start);
+        return (start, start, entries);
     };
     chrome::vline(buf, line, y, 1, rule, scene);
     let (count_style, notes_style) = count_styles(theme);
     text::write_str(buf, at, y, &count, count_style);
     text::write_str(buf, at + cell_count(&count), y, &notes, notes_style);
-    (at, start)
+    (at, start, entries)
 }
 
 /// The style of the rules that part a chip strip's row count from the pieces
@@ -2045,6 +2230,15 @@ fn count_styles(theme: &Theme) -> (Style, Style) {
         .patch(theme.get(scope::UI_TABLE_COUNT));
     let mixed = theme.get(scope::UI_TABLE_CELL_MIXED).fg.or(count.fg);
     (count, Style { fg: mixed, ..count })
+}
+
+/// The scope a Capability Strip entry draws in, `ui.table.capability.on` for
+/// one the table can do and `ui.table.capability.off` for one it cannot.
+fn capability_scope(lit: bool) -> &'static str {
+    match lit {
+        true => scope::UI_TABLE_CAPABILITY_ON,
+        false => scope::UI_TABLE_CAPABILITY_OFF,
+    }
 }
 
 /// Paint `chips` left to right from column `x` of row `y`, each piece a cell

@@ -362,8 +362,10 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   table view's Capability Strip, at the right end of its chip strip. What the
   table's source can do draws as a chip in the on scope, and what it cannot
   draws in the off scope's foreground and modifiers, inside stoatty in a
-  hairline ring of `ui.table.strip.rule`. default_dark draws the entries it
-  can do as its chips are drawn and the others struck through in its dim
+  hairline ring of `ui.table.strip.rule`. Inside stoatty each entry draws as
+  a small chip of its own, and an entry the source cannot do is struck
+  through whatever the off scope's modifiers. default_dark draws the entries
+  it can do as its chips are drawn and the others struck through in its dim
   text.
 - `ui.table.tree.key`, `ui.table.tree.note` -- the foregrounds of a table
   view's tree, the keys of fields and lists' elements, and the schema notes
