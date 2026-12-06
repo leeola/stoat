@@ -811,17 +811,20 @@ fn a_stray_string_keeps_its_quotes() {
     );
 }
 
-/// A list cell shows its count, as `[2]` for an order of two items, under
-/// the `items` header at column 79.
+/// A list cell shows its count, as `[2]` for an order of two items, and a
+/// column of lists stands its counts flush right, as a column of numbers does.
+///
+/// The `items` column runs from 79 to 88, as wide as its header `items list`,
+/// so the header and each count end at cell 88.
 #[test]
-fn a_list_cell_shows_its_count() {
+fn a_list_column_aligns_right() {
     let mut h = shown_in_cells("orders.json", ORDERS_JSON);
     h.type_keys("t");
     h.snapshot();
 
     assert_eq!(
-        (4..7).map(|y| field(&h, y, 79..82)).collect::<Vec<_>>(),
-        ["[2]", "[1]", "[3]"],
+        (3..7).map(|y| field(&h, y, 79..89)).collect::<Vec<_>>(),
+        ["items list", "       [2]", "       [1]", "       [3]"],
     );
 }
 
@@ -3844,6 +3847,34 @@ fn a_numeric_column_ends_six_px_inside_its_right_edge() {
         grid_runs(&h, grid_line(&h, 1, Some(0))),
         grid_row(&h, cells, colors, false),
     );
+}
+
+/// A pixel grid's column of lists stands its `[n]` cells flush right, as a
+/// column of numbers stands its digits, so each count ends where the `items`
+/// name ends, the name being the column's widest text.
+#[test]
+fn a_pixel_list_column_aligns_right() {
+    let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
+    h.type_keys("t");
+    h.snapshot();
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let end = |row, text: &str| {
+        let advance = text_run::advance_sixteenths(text.chars().count(), ui);
+        let run = grid_runs(&h, grid_line(&h, 1, row))
+            .into_iter()
+            .find(|run| run.3 == text)
+            .expect("the run");
+        run.0 + i16::try_from(advance).expect("a run on screen")
+    };
+    let ends = [
+        (None, "items"),
+        (Some(0), "[2]"),
+        (Some(1), "[1]"),
+        (Some(2), "[3]"),
+    ]
+    .map(|(row, text)| end(row, text));
+
+    assert_eq!(ends, [ends[0]; 4]);
 }
 
 /// A pixel grid's cell longer than its column, which holds at most 40 chars,

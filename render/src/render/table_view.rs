@@ -1964,10 +1964,10 @@ fn paint_header_band_px(
 }
 
 /// Where text `advance` sixteenths wide starts in a pixel grid column's text
-/// span `span`, flush right for a column whose values are numbers and flush
-/// left otherwise, as [`aligned`] places a cell's text.
+/// span `span`, flush right for a column [`flush_right`] picks and flush left
+/// otherwise, as [`aligned`] places a cell's text.
 fn aligned_px(span: Range<u16>, column: &Column, advance: u16) -> u16 {
-    if !column.kinds.numeric() {
+    if !flush_right(column) {
         return span.start;
     }
     span.end.saturating_sub(advance).max(span.start)
@@ -3710,13 +3710,22 @@ fn row_number_style(theme: &Theme) -> Style {
 }
 
 /// Where text `chars` cells wide starts in `placed`, flush right for a column
-/// whose values are numbers and flush left otherwise.
+/// [`flush_right`] picks and flush left otherwise.
 fn aligned(placed: &Placed, column: &Column, chars: usize) -> u16 {
-    if !column.kinds.numeric() {
+    if !flush_right(column) {
         return placed.at;
     }
     let chars = u16::try_from(chars).unwrap_or(u16::MAX);
     placed.end.saturating_sub(chars).max(placed.at)
+}
+
+/// Whether `column`'s name and cells stand flush right, as they do in a column
+/// whose values are numbers or lists.
+///
+/// A list cell reads its count as `[n]`, so a column of them lines its counts
+/// up as a column of numbers lines up its digits.
+fn flush_right(column: &Column) -> bool {
+    column.kinds.numeric() || column.kinds.dominant() == Some(Kind::List)
 }
 
 /// `text` as it fits `room` cells, ending in U+2026 when it is longer.
