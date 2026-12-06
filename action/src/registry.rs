@@ -156,12 +156,12 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableCollapse, TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
-            TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
-            TableFormatQuery, TableLastColumn, TableLastRow, TableLeft, TableMenuAccept,
-            TableMenuClose, TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp,
-            TableRedoQuery, TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout,
-            TableUndoQuery, TableUp, TableView,
+            TableCellCancel, TableCellEdit, TableCollapse, TableColumnMenu, TableDown,
+            TableEditQuery, TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn,
+            TableFirstRow, TableFocusGrid, TableFocusQuery, TableFormatQuery, TableLastColumn,
+            TableLastRow, TableLeft, TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev,
+            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRun,
+            TableSort, TableToggleLayout, TableUndoQuery, TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1130,6 +1130,8 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
     add(ShowDataView::DEF, |_| Ok(Box::new(ShowDataView)));
     add(ShowText::DEF, |_| Ok(Box::new(ShowText)));
+    add(TableCellEdit::DEF, |_| Ok(Box::new(TableCellEdit)));
+    add(TableCellCancel::DEF, |_| Ok(Box::new(TableCellCancel)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1887,6 +1889,8 @@ mod tests {
         "ToggleDataView",
         "ShowDataView",
         "ShowText",
+        "TableCellEdit",
+        "TableCellCancel",
     ];
 
     #[test]
@@ -2653,7 +2657,8 @@ mod tests {
         // + 5 table column menu.
         // + 1 TableFormatQuery.
         // + 3 data view presentation.
-        assert_eq!(all().count(), 583);
+        // + 2 table cell editor.
+        assert_eq!(all().count(), 585);
     }
 
     #[test]

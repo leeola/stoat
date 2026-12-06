@@ -5,6 +5,7 @@ use crate::{
     action_handlers::pane,
     app::{Stoat, UpdateEffect},
     data_view::{DataKind, Presentation},
+    input_view::{InputView, SubmitTarget},
     kit::{
         chip,
         edit::{self, TextEdit},
@@ -13,7 +14,7 @@ use crate::{
         value::Value,
     },
     pane::{FocusTarget, View},
-    table::{self, MenuEntry, TableFocus, TableLayout, TableState},
+    table::{self, CellEdit, MenuEntry, TableFocus, TableLayout, TableState},
     TextBuffer,
 };
 
@@ -352,6 +353,62 @@ pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
         (_, Some(step)) => write_query(stoat, |text, query| Ok(edit::add_step(text, query, &step))),
         (_, None) => UpdateEffect::Redraw,
     }
+}
+
+/// Open a one-line editor in insert mode over the cell under the focused
+/// table's cursor, holding the cell's value, or set a status that says why the
+/// cell takes no edit.
+///
+/// The editor records the source buffer's version it opened on. A table whose
+/// cell editor is open keeps it.
+pub(super) fn edit_cell(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let Some(table) = ws.focused_table().filter(|table| table.cell_edit.is_none()) else {
+        return UpdateEffect::None;
+    };
+    let Some(source) = ws.buffers.get(table.buffer) else {
+        return UpdateEffect::None;
+    };
+    let (span, seed) = match table.editable_cell(&ws.buffers) {
+        Ok(cell) => cell,
+        Err(refusal) => {
+            stoat.set_status(refusal.message());
+            return UpdateEffect::Redraw;
+        },
+    };
+    let (row, column) = table.cursor;
+    let version = source.read().expect("buffer poisoned").version();
+
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let input = InputView::create(ws, executor, SubmitTarget::TableCell, &seed, "insert");
+    if let Some(table) = ws.focused_table_mut() {
+        table.cell_edit = Some(CellEdit {
+            input,
+            row,
+            column,
+            span,
+            version,
+        });
+        table.focus = TableFocus::Cell;
+    }
+    UpdateEffect::Redraw
+}
+
+/// Close the focused table's cell editor without writing its value, and give
+/// the grid the keys in normal mode.
+pub(super) fn cancel_cell(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let Some(table) = ws.focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    let Some(edit) = table.cell_edit.take() else {
+        return UpdateEffect::None;
+    };
+    table.focus = TableFocus::Grid;
+    table.mode = "normal".to_string();
+    edit.input.dispose(ws);
+    UpdateEffect::Redraw
 }
 
 /// Take the focused table out of the workspace and show the view it covers in

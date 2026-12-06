@@ -60,6 +60,7 @@ pub enum SubmitTarget {
     SplitSelection,
     KeepRemoveSelections,
     Shell,
+    TableCell,
 }
 
 impl InputView {

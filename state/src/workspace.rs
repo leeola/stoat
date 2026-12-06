@@ -1158,8 +1158,8 @@ impl Workspace {
     ///
     /// A run pane counts through its input editor, a changes view through its
     /// focused excerpt, so an empty stack has none, and a table view through its
-    /// query while the query holds the focus. A modal or a paused
-    /// rebase takes input ahead of the pane but is not part of it, so
+    /// query or its cell editor while either holds the focus. A modal or a
+    /// paused rebase takes input ahead of the pane but is not part of it, so
     /// [`crate::app::Stoat::focused_editor_ids`] checks those first.
     pub fn focused_editor(&self) -> Option<(EditorId, BufferId)> {
         let view = match self.focus {
@@ -1177,8 +1177,8 @@ impl Workspace {
                 Some((excerpt.editor_id, excerpt.buffer_id))
             },
             View::Table(id) => {
-                let table = self.tables.get(*id)?;
-                Some((table.focused_query()?, table.query_buffer))
+                let editor = self.tables.get(*id)?.focused_editor()?;
+                Some((editor, self.editors.get(editor)?.buffer_id))
             },
             _ => None,
         }
@@ -1225,7 +1225,7 @@ impl Workspace {
 
     /// Whether any pane, in any tab, shows `editor_id`, a changes view holds
     /// it as an excerpt, the parked one included, or a table covers it or holds
-    /// it as its query's editor.
+    /// it as its query's editor or its cell editor.
     pub fn editor_referenced(&self, editor_id: EditorId) -> bool {
         let in_pane = self.pane_trees().any(|tree| {
             tree.shown_panes()
@@ -1243,7 +1243,12 @@ impl Workspace {
                         .any(|excerpt| excerpt.editor_id == editor_id)
                 })
             || self.tables.values().any(|table| {
-                table.covered == Some(View::Editor(editor_id)) || table.query_editor == editor_id
+                table.covered == Some(View::Editor(editor_id))
+                    || table.query_editor == editor_id
+                    || table
+                        .cell_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.input.editor_id == editor_id)
             })
     }
 

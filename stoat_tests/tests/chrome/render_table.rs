@@ -14,7 +14,7 @@ use stoat::{
     event_loop,
     pane::View,
     render::TypeScale,
-    table::{TableBox, TableFocus, TableLayout, TABLE_RUN_DEBOUNCE},
+    table::{CellEdit, TableBox, TableFocus, TableLayout, TABLE_RUN_DEBOUNCE},
     test_fixture::{
         mouse_event,
         render_job_list::M1,
@@ -4510,6 +4510,103 @@ fn a_press_on_a_cell_moves_the_cursor() {
     );
 }
 
+/// A press on a body cell while the cell editor holds the keys gives them to
+/// the grid, and the editor closes with nothing written, its editor and
+/// buffer gone.
+#[test]
+fn a_press_on_a_cell_closes_the_cell_editor() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("j l Enter");
+    let input = focused_cell_edit(&h).input.clone();
+    h.stoat
+        .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 47, 6));
+    h.settle();
+    let ws = h.stoat.active_workspace();
+    let table = ws.focused_table().expect("a table");
+
+    assert_eq!(
+        (
+            (table.cursor, table.focus, h.stoat.focused_mode()),
+            table.cell_edit.is_none(),
+            ws.editors.contains_key(input.editor_id),
+            ws.buffers.get(input.buffer_id).is_some(),
+        ),
+        (((2, 3), TableFocus::Grid, "normal"), true, false, false),
+    );
+}
+
+/// The cell editor paints the text typed into it across its cell's slot, from
+/// the cell before the cell's text, with its block cursor after it.
+#[test]
+fn the_cell_editor_paints_over_its_cell() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("j l Enter");
+    h.type_text("x");
+    h.snapshot();
+    let cursor = h.stoat.theme.cursor_style();
+    let cell = &h.rendered_buffer()[(30, 5)];
+    let block =
+        cursor.bg.is_none_or(|bg| cell.bg == bg) && cell.modifier.contains(cursor.add_modifier);
+
+    assert_eq!(
+        (rows(&h, 6).swap_remove(5), block),
+        (
+            "   2         10242 2026-10-12x  west           ermine mug            9           126.00  rue"
+                .to_string(),
+            true,
+        ),
+    );
+}
+
+/// The cell editor of a pixel grid fills its cell's box in the Query Editor's
+/// surface and draws the typed text in the text color 6 px into the box, cut to
+/// the chars of the column, with the caret over the char it stands on. The
+/// grid draws no run of its own for the cell.
+#[test]
+fn the_cell_editor_draws_over_its_pixel_cell() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    h.type_keys("j l l Enter");
+    h.type_text("xyz");
+    h.type_keys("Left Left");
+    h.snapshot();
+
+    let line = grid_line(&h, 1, Some(1));
+    let (_, x, top, width, height) = cursor_at(&h, 1, 2)[1];
+    let fills: Vec<CursorBar> = placed(&h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if bar.color == QUERY_SURFACE && px_top(bar.y, nudge) == line => {
+                Some((bar.color, bar.x, line, bar.width, bar.height))
+            },
+            _ => None,
+        })
+        .collect();
+    let regions: Vec<GridRun> = grid_runs(&h, line)
+        .into_iter()
+        .filter(|(.., text)| text.starts_with("west"))
+        .collect();
+    let mut texts = [""; 7];
+    texts[2] = "westxy";
+    let typed = grid_row(&h, texts, [CARET; 7], false).swap_remove(2);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let caret = typed.0 + i16::try_from(text_run::advance_sixteenths(5, ui)).expect("a col");
+    let block = (
+        caret,
+        line + 1,
+        text_run::advance_sixteenths(1, ui),
+        M1.rows16(15),
+    );
+
+    assert_eq!(
+        (fills, regions, caret_parts(&h)),
+        (
+            vec![(QUERY_SURFACE, x, top, width, height)],
+            vec![typed],
+            (vec![block], vec![(caret, line, "y".to_string())]),
+        ),
+    );
+}
+
 /// A press on the `date` header of the table in a split's right pane moves
 /// the cursor to the column and opens the column's Column Menu, since a press
 /// maps through the regions of its own pane.
@@ -5299,4 +5396,13 @@ fn root_runs(h: &TestHarness) -> Vec<TreeRun> {
         tree_run(h, 42, TypeRole::Ui, false, CARET, "\u{25be} $"),
         tree_run(h, 310, TypeRole::Small, false, TREE_TYPE, "array \u{b7} 3"),
     ]
+}
+
+/// The focused table's open cell editor.
+fn focused_cell_edit(h: &TestHarness) -> &CellEdit {
+    h.stoat
+        .active_workspace()
+        .focused_table()
+        .and_then(|table| table.cell_edit.as_ref())
+        .expect("an open cell editor")
 }

@@ -151,7 +151,7 @@ pub fn parse(name: &str, text: Arc<str>, options: CsvOptions) -> Result<Arc<Doc>
 /// A quoted cell loses its quotes, each `""` inside them reads as one `"`,
 /// and the text after the closing quote joins the content. An unquoted cell
 /// reads as written, and so does a quoted one whose quote never closes.
-pub(crate) fn content(text: &str) -> Cow<'_, str> {
+pub fn content(text: &str) -> Cow<'_, str> {
     if !text.starts_with('"') {
         return Cow::Borrowed(text);
     }

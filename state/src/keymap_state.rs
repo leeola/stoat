@@ -89,7 +89,8 @@ pub struct Flags {
     /// trail. See [`Workspace::trail`].
     pub(crate) trail: Option<&'static str>,
     /// Which part of the focused table view takes the keys, `grid`, `query`,
-    /// or `menu`, or `None` with no table focused. See [`TableState::focus`].
+    /// `menu`, or `cell`, or `None` with no table focused. See
+    /// [`TableState::focus`].
     pub(crate) table_focus: Option<&'static str>,
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
     /// table focused. See [`TableState::layout`].
@@ -163,6 +164,7 @@ impl Flags {
                 TableFocus::Grid => "grid",
                 TableFocus::Query => "query",
                 TableFocus::Menu => "menu",
+                TableFocus::Cell => "cell",
             }),
             table_layout: ws.focused_table().map(|table| match table.layout {
                 TableLayout::Grid => "grid",
@@ -240,8 +242,8 @@ pub struct StoatKeymapState<'a> {
     /// so a bare `trail` reads false.
     trail: Option<StateValue>,
     /// Which part of the focused table view takes the keys, `grid`, `query`,
-    /// or `menu`. Absent with no table focused, so a bare `table_focus` reads
-    /// false.
+    /// `menu`, or `cell`. Absent with no table focused, so a bare `table_focus`
+    /// reads false.
     table_focus: Option<StateValue>,
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
     /// focused, so a bare `table_layout` reads false.
@@ -582,13 +584,13 @@ pub fn focused_pane_pinned(ws: &Workspace) -> bool {
 ///
 /// A changes view resolves to its focused excerpt, so the editor's chords,
 /// staging keys included, bind there, and a table view to its query's editor
-/// while the query holds the focus. `None` when the focused pane shows no
-/// editor or its editor is gone.
+/// or its cell editor while either holds the focus. `None` when the focused
+/// pane shows no editor or its editor is gone.
 pub fn resolve_focus(ws: &Workspace) -> Option<(&EditorState, BufferId)> {
     let editor_id = match ws.panes.pane(ws.panes.focus()).view {
         View::Editor(editor_id) => editor_id,
         View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
-        View::Table(id) => ws.tables.get(id)?.focused_query()?,
+        View::Table(id) => ws.tables.get(id)?.focused_editor()?,
         _ => return None,
     };
     let editor = ws.editors.get(editor_id)?;
@@ -738,9 +740,9 @@ fn focused_view(ws: &Workspace) -> Option<&View> {
 ///
 /// A changes view with an excerpt answers `editor`, since its focused
 /// excerpt's editor takes the keys, so the editor's chords bind there. A table
-/// view whose query holds the focus answers `editor` too. The `view`
-/// predicate still reads the changes view or the table, so its own block
-/// applies.
+/// view whose query or cell editor holds the focus answers `editor` too. The
+/// `view` predicate still reads the changes view or the table, so its own
+/// block applies.
 pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
     let view = focused_view(ws)?;
     if let View::DiffChanges(id) = view
@@ -755,7 +757,7 @@ pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
         && ws
             .tables
             .get(*id)
-            .and_then(TableState::focused_query)
+            .and_then(TableState::focused_editor)
             .is_some()
     {
         return Some("editor");

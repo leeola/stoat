@@ -1772,6 +1772,7 @@ on key {
         u -> TableUndoQuery() "undo";
         U -> TableRedoQuery() "redo";
         m -> TableColumnMenu() "column menu";
+        Enter -> TableCellEdit() "edit cell";
     }
     view == table && table_focus == grid && table_layout == tree && mode == normal {
         l -> TableExpand() "open";
@@ -1792,6 +1793,9 @@ on key {
     view == table && table_focus == query && mode == normal {
         Escape -> TableFocusGrid() "grid";
         Tab -> TableFocusGrid() "grid";
+    }
+    view == table && table_focus == cell && mode == insert {
+        Escape -> TableCellCancel() "cancel";
     }
     view == rebase && mode == normal {
         Escape -> AbortRebase();

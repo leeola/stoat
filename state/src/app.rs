@@ -5367,10 +5367,10 @@ impl Stoat {
     /// Returns the position render's `render_editor_with_overlay`
     /// recorded while painting the current frame, so it is exactly where the
     /// cursor cell would otherwise be drawn. `None` for finder/palette/dock/run
-    /// focus, where the editor paints its own cursor cell and the terminal
-    /// cursor stays hidden. `None` too while the Commit Preview is open, since
-    /// its box covers the pane and has no input of its own. Must be called
-    /// after a render.
+    /// focus and a table's cell editor, where the editor paints its own cursor
+    /// cell and the terminal cursor stays hidden. `None` too while the Commit
+    /// Preview is open, since its box covers the pane and has no input of its
+    /// own. Must be called after a render.
     ///
     /// For a changes view, returns the cursor cell of the focused excerpt. While
     /// that excerpt is outside the window, returns `None`.
@@ -5392,7 +5392,7 @@ impl Stoat {
         let pane_editor = match focused_pane.view {
             View::Editor(id) => id,
             View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
-            View::Table(id) => ws.tables.get(id)?.focused_query()?,
+            View::Table(id) => ws.tables.get(id)?.focused_editor()?,
             _ => return None,
         };
         if focused_id != pane_editor {
@@ -5702,11 +5702,11 @@ impl Stoat {
     /// the chord mode, and the chord comes back with focus.
     ///
     /// An editor, a run pane, a changes view's focused excerpt, or a table's
-    /// query while it holds the focus keeps a primary mode, `insert` or
-    /// `select`, and a pinned chord, which the reader holds on purpose. A
-    /// commits, terminal, or agent view, or a table's grid, has no primary mode
-    /// but normal, so any other mode ends. A changes view with no excerpt holds
-    /// its chord on the fallback mode, which ends the same way.
+    /// query or cell editor while it holds the focus keeps a primary mode,
+    /// `insert` or `select`, and a pinned chord, which the reader holds on
+    /// purpose. A commits, terminal, or agent view, or a table's grid, has no
+    /// primary mode but normal, so any other mode ends. A changes view with no
+    /// excerpt holds its chord on the fallback mode, which ends the same way.
     ///
     /// `workspace`, `focus`, and `pane` are the active workspace, its focus
     /// target, and its focused split pane, all read before the event.
@@ -5737,14 +5737,14 @@ impl Stoat {
                 None
             },
             Some(View::Table(id)) => {
-                let query = ws.tables.get(*id).and_then(TableState::focused_query);
-                if query.is_none()
+                let editor = ws.tables.get(*id).and_then(TableState::focused_editor);
+                if editor.is_none()
                     && let Some(table) = ws.tables.get_mut(*id)
                     && table.mode != "normal"
                 {
                     table.mode = "normal".into();
                 }
-                query
+                editor
             },
             Some(View::DiffChanges(id)) => {
                 let editor = ws
@@ -7452,7 +7452,7 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
             ws.editors.get_mut(editor_id)
         },
         View::Table(id) => {
-            let editor_id = ws.tables.get(id)?.focused_query()?;
+            let editor_id = ws.tables.get(id)?.focused_editor()?;
             ws.editors.get_mut(editor_id)
         },
         _ => None,
@@ -7464,9 +7464,10 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
 ///
 /// A plain editor pane answers its editor. A changes view answers its focused
 /// excerpt's editor, folded or not, so an edit there changes the excerpt's
-/// file. A table view answers its query's editor while the query holds
-/// the focus. A run pane's input editor and a dock take no editing key from the
-/// handlers that read this, so they answer `None`, as every other view does.
+/// file. A table view answers its query's editor or its cell editor while
+/// either holds the focus. A run pane's input editor and a dock take no editing
+/// key from the handlers that read this, so they answer `None`, as every other
+/// view does.
 ///
 /// See also:
 /// - [`focused_editor_mut`] for the editor that motions move, which also answers for a paused
@@ -7479,8 +7480,8 @@ pub fn pane_editor_ids(ws: &Workspace) -> Option<(EditorId, BufferId)> {
             Some((excerpt.editor_id, excerpt.buffer_id))
         },
         View::Table(id) => {
-            let table = ws.tables.get(id)?;
-            Some((table.focused_query()?, table.query_buffer))
+            let editor = ws.tables.get(id)?.focused_editor()?;
+            Some((editor, ws.editors.get(editor)?.buffer_id))
         },
         _ => None,
     }

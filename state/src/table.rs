@@ -9,7 +9,7 @@
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
-    buffer_registry::BufferRegistry,
+    buffer_registry::{BufferRegistry, ReadOnly},
     cell_text,
     data_view::{self, DataKind, Presentation},
     diagnostics::{DiagnosticSet, PublishedSpan},
@@ -17,6 +17,7 @@ use crate::{
     editor_state::{EditorId, EditorState},
     file_content,
     host::FsHost,
+    input_view::InputView,
     kit_syntax,
     lsp::{
         kit::{self, KIT_SOURCE},
@@ -35,6 +36,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
     io,
+    ops::Range,
     path::{Path, PathBuf},
     slice,
     sync::{
@@ -501,8 +503,8 @@ pub struct TableStatus {
     pub frame: FrameKind,
 }
 
-/// Which part of a table view takes the keys, its grid, its query, or its
-/// Column Menu.
+/// Which part of a table view takes the keys, its grid, its query, its Column
+/// Menu, or the editor over one of its cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableFocus {
     Grid,
@@ -512,6 +514,64 @@ pub enum TableFocus {
     /// The Column Menu open under a column's header, while the grid keeps its
     /// mode.
     Menu,
+    /// The one-line editor of [`TableState::cell_edit`], whose keys and mode
+    /// are its own as the query's are.
+    Cell,
+}
+
+/// A one-line editor open over a grid cell of an editable CSV or TSV table,
+/// which holds the cell's value while the reader types a new one.
+#[derive(Clone, Debug)]
+pub struct CellEdit {
+    /// The editor and the scratch buffer the value is typed into, which the
+    /// table owns until the edit closes.
+    pub input: InputView,
+    /// The cell's row in [`TableState::result`].
+    pub row: usize,
+    /// The cell's column in [`TableState::result`].
+    pub column: usize,
+    /// The bytes of the source's text that the cell's field takes, its quotes
+    /// included, which a write replaces.
+    pub span: Range<usize>,
+    /// The source buffer's version the editor opened on.
+    ///
+    /// A write needs the text the span was read from, so a buffer that moved
+    /// past this version refuses it.
+    pub version: u64,
+}
+
+/// Why a grid cell takes no edit, which the status line says when Enter
+/// finds it so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellRefusal {
+    /// The source's buffer must not write back to its file.
+    ReadOnly(ReadOnly),
+    /// The source is JSON or NDJSON, whose values a cell edit does not write.
+    Structured,
+    /// The rows came from a `group`, an `aggregate`, or a `join`, so a cell
+    /// maps to no one field of the source.
+    QueryResult,
+    /// The rows were read from an older version of the source than its buffer
+    /// holds, so a cell's bytes may have moved.
+    Stale,
+    /// The cursor stands on no cell that a field of the source holds, as a
+    /// value a query computed, or a grid with no rows.
+    NoCell,
+}
+
+impl CellRefusal {
+    /// The status line's words for the refusal.
+    pub fn message(self) -> &'static str {
+        match self {
+            CellRefusal::ReadOnly(ReadOnly::Compressed) => "read only: compressed file",
+            CellRefusal::ReadOnly(ReadOnly::Permission) => "read only: no write access",
+            CellRefusal::ReadOnly(ReadOnly::Revision) => "read only: revision",
+            CellRefusal::Structured => "read only: json file",
+            CellRefusal::QueryResult => "read only: query result",
+            CellRefusal::Stale => "the file changed; run again",
+            CellRefusal::NoCell => "no cell here",
+        }
+    }
 }
 
 /// One entry of the Column Menu, a clause it writes into the query for its
@@ -718,6 +778,12 @@ pub struct TableState {
     pub tree_scroll: usize,
     /// The Column Menu while it is open.
     pub menu: Option<ColumnMenu>,
+    /// The editor over a grid cell while it is open, which
+    /// [`TableFocus::Cell`] gives the keys.
+    ///
+    /// The table owns the editor's slot and buffer, so an edit that closes
+    /// disposes them, and so does a close of the table.
+    pub cell_edit: Option<CellEdit>,
     /// The names of the columns the grid leaves out, which outlive a run.
     ///
     /// A name stays while a run's columns carry it, so a query that drops the
@@ -782,6 +848,7 @@ impl TableState {
             tree_cursor: 0,
             tree_scroll: 0,
             menu: None,
+            cell_edit: None,
             hidden: Vec::new(),
             ran: None,
             wanted: None,
@@ -1009,10 +1076,87 @@ impl TableState {
         self.ran = None;
     }
 
-    /// The query's editor while the query holds the focus, when the pane's
-    /// editor keys and its mode are the query editor's.
-    pub fn focused_query(&self) -> Option<EditorId> {
-        (self.focus == TableFocus::Query).then_some(self.query_editor)
+    /// The editor that takes the pane's editor keys and holds its mode, the
+    /// query's while the query holds the focus and the cell editor's while it
+    /// does.
+    ///
+    /// The grid and the Column Menu take no editor keys, so they answer
+    /// `None`.
+    pub fn focused_editor(&self) -> Option<EditorId> {
+        match self.focus {
+            TableFocus::Query => Some(self.query_editor),
+            TableFocus::Cell => self.cell_edit.as_ref().map(|edit| edit.input.editor_id),
+            TableFocus::Grid | TableFocus::Menu => None,
+        }
+    }
+
+    /// Whether the table's cells can take an edit, as far as the table as a
+    /// whole decides it.
+    ///
+    /// It holds for a raw CSV or TSV whose buffer writes back to its file.
+    /// Whether the rows are current and the cursor stands on a field is left
+    /// to [`Self::editable_cell`], which a paint that reads this would
+    /// otherwise see flip on every run.
+    pub fn editable(&self, buffers: &BufferRegistry) -> bool {
+        self.standing_refusal(buffers).is_none()
+    }
+
+    /// The bytes of the source's text that the field under the cursor takes,
+    /// and the value a cell editor over it starts from, or why the cell takes
+    /// no edit.
+    ///
+    /// The cell takes one only when [`Self::editable`] holds, the rows were
+    /// read from the text the buffer holds now, and the cursor's row and its
+    /// cell each come from a record and a field of that text. The value reads
+    /// a quoted field as its content, with no quotes.
+    pub fn editable_cell(
+        &self,
+        buffers: &BufferRegistry,
+    ) -> Result<(Range<usize>, String), CellRefusal> {
+        if let Some(refusal) = self.standing_refusal(buffers) {
+            return Err(refusal);
+        }
+        let version = buffers
+            .get(self.buffer)
+            .map(|buffer| buffer.read().expect("buffer poisoned").version());
+        let doc = self
+            .doc
+            .as_ref()
+            .filter(|(read, _)| Some(*read) == version)
+            .filter(|_| self.ran.map(|(source, _)| source) == version)
+            .map(|(_, doc)| doc)
+            .ok_or(CellRefusal::Stale)?;
+
+        let read_here = |node: &NodeRef| Arc::ptr_eq(node.doc(), doc);
+        let row = self
+            .result
+            .rows
+            .get(self.cursor.0)
+            .filter(|row| row.origin.as_ref().is_some_and(read_here))
+            .ok_or(CellRefusal::NoCell)?;
+        let cell = self
+            .result
+            .columns
+            .get(self.cursor.1)
+            .and_then(|column| shape::cell(row, column))
+            .ok_or(CellRefusal::NoCell)?;
+        let node = cell
+            .origin()
+            .filter(|&node| read_here(node))
+            .ok_or(CellRefusal::NoCell)?;
+        Ok((node.span(), csv::content(node.text()).into_owned()))
+    }
+
+    /// Why the table as a whole takes no cell edit, or `None` when it takes
+    /// one, as [`Self::editable`] reads it.
+    fn standing_refusal(&self, buffers: &BufferRegistry) -> Option<CellRefusal> {
+        if self.frame != FrameKind::Raw {
+            return Some(CellRefusal::QueryResult);
+        }
+        if self.format.structured() {
+            return Some(CellRefusal::Structured);
+        }
+        buffers.read_only(self.buffer).map(CellRefusal::ReadOnly)
     }
 
     /// Opens the Column Menu on the cursor's column and gives it the keys, or
@@ -2053,9 +2197,15 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// active tab whose buffer has left the registry closes back to the view it
 /// covered, and one elsewhere stays as it is. A table whose run over the
 /// current text has ended moves its cursor to its [`TableState::seek`].
-/// Answers whether a pane changed its view, a table closed, a query was read,
-/// a run started, a message came in, or a seek moved a cursor, so a caller
-/// that drives the pumps to rest stops once nothing moves.
+///
+/// A cell editor lives only while its table gives it the keys. A press on the
+/// table or a palette action can give them to another part, and the editor of
+/// such a table closes here without a write.
+///
+/// Answers whether a pane changed its view, a table closed, a cell editor
+/// closed, a query was read, a run started, a message came in, or a seek moved
+/// a cursor, so a caller that drives the pumps to rest stops once nothing
+/// moves.
 ///
 /// See also:
 /// - [`sync_data_views`], the first step, for how a pane follows its buffer's presentation.
@@ -2088,6 +2238,18 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let mut moved = synced || !orphaned.is_empty();
     for pane_id in orphaned {
         close_table_for_open(ws, executor, pane_id);
+    }
+
+    let left: Vec<InputView> = ws
+        .tables
+        .values_mut()
+        .filter(|table| table.focus != TableFocus::Cell)
+        .filter_map(|table| table.cell_edit.take())
+        .map(|edit| edit.input)
+        .collect();
+    moved |= !left.is_empty();
+    for input in &left {
+        input.dispose(ws);
     }
 
     let context = RunContext {
@@ -2503,12 +2665,16 @@ pub fn insert_table(
 /// Take table `id` out of `ws`, the one place a table leaves the workspace.
 ///
 /// Its pending run drops with it, which stops the run. Its query's editor
-/// and scratch buffer leave with it, so no close leaves the query's text
-/// behind as a buffer of its own.
+/// and scratch buffer leave with it, and so do an open cell editor's, so no
+/// close leaves the query's text or a typed value behind as a buffer of its
+/// own.
 pub fn take_table(ws: &mut Workspace, id: TableId) -> Option<TableState> {
-    let table = ws.tables.remove(id)?;
+    let mut table = ws.tables.remove(id)?;
     ws.editors.remove(table.query_editor);
     ws.buffers.remove(table.query_buffer);
+    if let Some(edit) = table.cell_edit.take() {
+        edit.input.dispose(ws);
+    }
     Some(table)
 }
 
@@ -2537,8 +2703,8 @@ pub fn close_table_for_open(ws: &mut Workspace, executor: &Executor, pane_id: Pa
 ///
 /// The table keeps its query, its sort, and its layout for its return. It
 /// comes back with the grid taking the keys in normal mode and its Column Menu
-/// closed. A pane that shows no table, or a table that covers no live editor,
-/// stays as it was.
+/// closed, and an open cell editor closes without a write. A pane that shows no
+/// table, or a table that covers no live editor, stays as it was.
 ///
 /// The editor's cursor moves to the first byte of the cell under the grid
 /// cursor, or to the start of its row's record for a cell a query computed.
@@ -2573,8 +2739,13 @@ pub fn park_table(ws: &mut Workspace, pane_id: PaneId) -> bool {
     table.focus = TableFocus::Grid;
     table.menu = None;
     table.mode = "normal".to_string();
+    let cell_edit = table.cell_edit.take();
     editor.mode = "normal".to_string();
     ws.panes.pane_mut(pane_id).view = View::Editor(editor_id);
+
+    if let Some(edit) = cell_edit {
+        edit.input.dispose(ws);
+    }
     true
 }
 

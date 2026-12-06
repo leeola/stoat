@@ -10,6 +10,7 @@ use std::{
 use stoat::{
     action_handlers::{self, pane},
     app::{self, UpdateEffect},
+    buffer::BufferId,
     buffer_lifecycle,
     buffer_registry::ReadOnly,
     data_view::{DataFormat, DataKind, Presentation},
@@ -19,7 +20,8 @@ use stoat::{
     keymap_state::{self, StoatKeymapState},
     pane::{PaneTree, View},
     table::{
-        self, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableState,
+        self, CellEdit, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult,
+        TableState,
     },
     test_fixture::{
         mouse_event,
@@ -437,8 +439,9 @@ fn a_csv_opens_as_a_table_and_the_table_key_shows_its_text() {
     );
 }
 
-#[test]
-fn a_gzip_csv_opens_as_a_table() {
+/// Opens `SALES_CSV` gzipped as `/test/sales.csv.gz`, which shows as a table
+/// over a read-only buffer.
+fn gzip_sales_table() -> TestHarness {
     let mut h = TestHarness::default();
     let path = Path::new("/test/sales.csv.gz");
     h.fake_fs()
@@ -448,6 +451,12 @@ fn a_gzip_csv_opens_as_a_table() {
     // A `.gz` name reads on the blocking pool, and the run loop installs it.
     buffer_lifecycle::install_pending_opens(&mut h.stoat);
     h.settle();
+    h
+}
+
+#[test]
+fn a_gzip_csv_opens_as_a_table() {
+    let h = gzip_sales_table();
     let table = focused_table(&h);
 
     assert_eq!(
@@ -2561,4 +2570,198 @@ fn rows_of_another_file_leave_both_cursors() {
     h.settle();
 
     assert_eq!((text, focused_table(&h).cursor), (Some(0), (1, 5)));
+}
+
+/// The focused table's open cell editor.
+fn cell_edit(h: &TestHarness) -> &CellEdit {
+    focused_table(h)
+        .cell_edit
+        .as_ref()
+        .expect("an open cell editor")
+}
+
+/// The text in buffer `buffer` of `h`'s active workspace.
+fn buffer_text(h: &TestHarness, buffer: BufferId) -> String {
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.buffers.get(buffer).expect("the buffer");
+    buffer.read().expect("poisoned").rope().to_string()
+}
+
+/// The status message, the focused table's focus, and whether the table takes
+/// a cell edit as a whole, after Enter on the grid of `h`.
+fn enter_on_grid(mut h: TestHarness) -> (Option<String>, TableFocus, bool) {
+    h.type_keys("Enter");
+    let table = focused_table(&h);
+    let editable = table.editable(&h.stoat.active_workspace().buffers);
+    (h.stoat.pending_message.clone(), table.focus, editable)
+}
+
+/// The second record's date is the cell at row 1 and column 1.
+#[test]
+fn enter_opens_an_editor_seeded_with_the_cell() {
+    let mut h = sales_table(24);
+    h.type_keys("j l Enter");
+    let (table, edit) = (focused_table(&h), cell_edit(&h));
+    let ws = h.stoat.active_workspace();
+    let source = ws.buffers.get(table.buffer).expect("the source buffer");
+    let version = source.read().expect("poisoned").version();
+    let date = sales_offset("2026-10-12");
+
+    assert_eq!(
+        (
+            (table.focus, edit.row, edit.column),
+            (edit.input.text(ws), edit.span.clone(), edit.version),
+            h.stoat.focused_mode(),
+        ),
+        (
+            (TableFocus::Cell, 1, 1),
+            ("2026-10-12".to_string(), date..date + 10, version),
+            "insert",
+        ),
+    );
+}
+
+/// Escape takes the editor and its buffer away with nothing written, and the
+/// grid takes the keys back in normal mode.
+#[test]
+fn escape_closes_the_cell_editor_unchanged() {
+    let mut h = sales_table(24);
+    h.type_keys("j l Enter");
+    let input = cell_edit(&h).input.clone();
+    h.type_text("x");
+    h.type_keys("Escape");
+    let table = focused_table(&h);
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (
+            (
+                table.focus,
+                table.cell_edit.is_none(),
+                h.stoat.focused_mode()
+            ),
+            ws.editors.contains_key(input.editor_id),
+            ws.buffers.get(input.buffer_id).is_some(),
+            buffer_text(&h, table.buffer),
+        ),
+        (
+            (TableFocus::Grid, true, "normal"),
+            false,
+            false,
+            SALES_CSV.to_string(),
+        ),
+    );
+}
+
+/// The cell editor belongs to its table, so it goes with nothing written when
+/// the file turns to its text, which parks the table, and when the table's
+/// pane closes, which drops the table.
+#[test]
+fn the_cell_editor_goes_with_its_table() {
+    let leaving = |leave: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(80, 24);
+        open(&mut h, "sales.csv", SALES_CSV);
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        show_table(&mut h);
+        h.snapshot();
+        h.type_keys("j l Enter");
+        h.type_text("x");
+        let (source, input) = (focused_table(&h).buffer, cell_edit(&h).input.clone());
+        let held = h
+            .stoat
+            .active_workspace()
+            .editor_referenced(input.editor_id);
+
+        leave(&mut h);
+        let ws = h.stoat.active_workspace();
+        (
+            held,
+            ws.editors.contains_key(input.editor_id),
+            ws.buffers.get(input.buffer_id).is_some(),
+            buffer_text(&h, source),
+        )
+    };
+    let gone = (true, false, false, SALES_CSV.to_string());
+
+    assert_eq!(
+        [
+            leaving(|h| {
+                action_handlers::dispatch(&mut h.stoat, &ToggleDataView);
+            }),
+            leaving(|h| {
+                let focus = h.stoat.active_workspace().panes.focus();
+                pane::close_pane_by_id(&mut h.stoat, focus);
+            }),
+        ],
+        [gone.clone(), gone],
+    );
+}
+
+/// A regrouped row maps to no one field of the file.
+#[test]
+fn enter_on_a_query_result_reports_read_only() {
+    let mut h = sales_table(24);
+    sales_query(&mut h, "group {region} (aggregate {n = count this})");
+
+    assert_eq!(
+        enter_on_grid(h),
+        (
+            Some("read only: query result".to_string()),
+            TableFocus::Grid,
+            false,
+        ),
+    );
+}
+
+#[test]
+fn enter_on_a_gz_table_reports_the_compressed_file() {
+    assert_eq!(
+        enter_on_grid(gzip_sales_table()),
+        (
+            Some("read only: compressed file".to_string()),
+            TableFocus::Grid,
+            false,
+        ),
+    );
+}
+
+/// Enter refuses a cell of rows read before the file's last edit, of a grid
+/// with no rows, of rows of another file, and of a JSON source shown as a
+/// grid. Only the JSON source refuses as a whole.
+///
+/// The rows stay stale from the edit until the run over it has read the file,
+/// both while the run waits out its debounce and once it has started on a
+/// pool that has not yet run it.
+#[test]
+fn enter_reports_why_a_cell_takes_no_edit() {
+    let edited = || {
+        let h = sales_table(24);
+        let id = h.stoat.active_workspace().focused_table_id();
+        set_text(&h, id.expect("a table"), &SALES_CSV.replace("ada", "ida"));
+        h
+    };
+    let waiting = edited();
+    let mut started = edited();
+    started.hold_blocking();
+    started.settle();
+    started.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let mut empty = sales_table(24);
+    sales_query(&mut empty, "filter qty > 100");
+    let mut other = sales_table(24);
+    other.write_file("copy.csv", SALES_CSV);
+    sales_query(&mut other, "from \"copy.csv\"");
+    let mut json = shown_table("orders.json", ORDERS_JSON, 24);
+    json.type_keys("t");
+    let refused = |message: &str, editable| (Some(message.to_string()), TableFocus::Grid, editable);
+
+    assert_eq!(
+        [waiting, started, empty, other, json].map(enter_on_grid),
+        [
+            refused("the file changed; run again", true),
+            refused("the file changed; run again", true),
+            refused("no cell here", true),
+            refused("no cell here", true),
+            refused("read only: json file", false),
+        ],
+    );
 }

@@ -340,6 +340,31 @@ define_action!(
 );
 
 define_action!(
+    TableCellEditDef,
+    TableCellEdit,
+    "TableCellEdit",
+    ActionKind::TableCellEdit,
+    "edit the cell",
+    "Open a one-line editor in insert mode over the cell under the focused \
+     table view's cursor, holding the cell's value. A cell of a query result, \
+     of a compressed or read-only file, of a JSON source, or of rows read \
+     before the file's last change takes no edit, and the status line says \
+     why.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableCellCancelDef,
+    TableCellCancel,
+    "TableCellCancel",
+    ActionKind::TableCellCancel,
+    "cancel the cell edit",
+    "Close the focused table view's cell editor without writing its value, \
+     and give the grid the keys.",
+    ActionPriority::Rare
+);
+
+define_action!(
     TableFormatQueryDef,
     TableFormatQuery,
     "TableFormatQuery",

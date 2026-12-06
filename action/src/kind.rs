@@ -602,4 +602,6 @@ action_kinds! {
     ToggleDataView,
     ShowDataView,
     ShowText,
+    TableCellEdit,
+    TableCellCancel,
 }
