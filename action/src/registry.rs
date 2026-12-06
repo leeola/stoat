@@ -156,12 +156,13 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableCellCancel, TableCellEdit, TableCollapse, TableColumnMenu, TableDown,
-            TableEditQuery, TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn,
-            TableFirstRow, TableFocusGrid, TableFocusQuery, TableFormatQuery, TableLastColumn,
-            TableLastRow, TableLeft, TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev,
-            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRun,
-            TableSort, TableToggleLayout, TableUndoQuery, TableUp, TableView,
+            TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse, TableColumnMenu,
+            TableDown, TableEditQuery, TableExpand, TableFilterOut, TableFilterValue,
+            TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery, TableFormatQuery,
+            TableLastColumn, TableLastRow, TableLeft, TableMenuAccept, TableMenuClose,
+            TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp, TableRedoQuery,
+            TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout, TableUndoQuery,
+            TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1132,6 +1133,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ShowText::DEF, |_| Ok(Box::new(ShowText)));
     add(TableCellEdit::DEF, |_| Ok(Box::new(TableCellEdit)));
     add(TableCellCancel::DEF, |_| Ok(Box::new(TableCellCancel)));
+    add(TableCellCommit::DEF, |_| Ok(Box::new(TableCellCommit)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1891,6 +1893,7 @@ mod tests {
         "ShowText",
         "TableCellEdit",
         "TableCellCancel",
+        "TableCellCommit",
     ];
 
     #[test]
@@ -2658,7 +2661,8 @@ mod tests {
         // + 1 TableFormatQuery.
         // + 3 data view presentation.
         // + 2 table cell editor.
-        assert_eq!(all().count(), 585);
+        // + 1 TableCellCommit.
+        assert_eq!(all().count(), 586);
     }
 
     #[test]

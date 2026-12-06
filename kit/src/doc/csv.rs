@@ -161,6 +161,20 @@ pub fn content(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// `value` spelled as one cell of a CSV text whose cells `delimiter` splits,
+/// so that the cell's [`content`] is `value` again.
+///
+/// The cell follows RFC 4180. A value that holds the delimiter, a double
+/// quote, a carriage return, or a line feed is wrapped in double quotes with
+/// each quote inside it doubled. Any other value stands bare, as written, and
+/// an empty value spells an empty cell.
+pub fn field(value: &str, delimiter: char) -> Cow<'_, str> {
+    if !value.contains([delimiter, '"', '\r', '\n']) {
+        return Cow::Borrowed(value);
+    }
+    Cow::Owned(format!("\"{}\"", value.replace('"', "\"\"")))
+}
+
 /// Splits `text` into rows of cells, skipping each line that holds no bytes.
 fn scan(text: &str, delimiter: u8) -> Result<Vec<Row<'_>>, DocError> {
     let bytes = text.as_bytes();
@@ -402,7 +416,7 @@ fn is_digits(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{content, parse, CsvOptions};
+    use super::{content, field, parse, CsvOptions};
     use crate::{
         doc::{Doc, DocError},
         fixtures::SALES,
@@ -689,6 +703,56 @@ mod tests {
                 content("\"open"),
             ],
             ["a \"b\"", "qtail", "12", "\"open"],
+        );
+    }
+
+    #[test]
+    fn field_quotes_only_when_needed() {
+        assert_eq!(
+            [
+                field("a", ','),
+                field("a,b", ','),
+                field("a\tb", '\t'),
+                field("a\tb", ','),
+                field("say \"hi\"", ','),
+                field("two\nlines", ','),
+                field("cr\r", ','),
+                field("", ','),
+            ],
+            [
+                "a",
+                "\"a,b\"",
+                "\"a\tb\"",
+                "a\tb",
+                "\"say \"\"hi\"\"\"",
+                "\"two\nlines\"",
+                "\"cr\r\"",
+                "",
+            ],
+        );
+    }
+
+    /// Each value reads back from its field, as the field's content and as
+    /// the one cell of a row.
+    #[test]
+    fn a_field_reads_back_as_its_value() {
+        let values = [
+            "a,b",
+            "say \"hi\"",
+            "\"open",
+            "two\nlines",
+            "plain",
+            " padded ",
+        ];
+        let read_back = values.map(|value| {
+            let field = field(value, ',');
+            let doc = read(&format!("v\n{field}\n"), CsvOptions::default());
+            (content(&field).into_owned(), cell(&doc, 0, "v"))
+        });
+
+        assert_eq!(
+            read_back,
+            values.map(|value| (value.to_string(), Some(text(value)))),
         );
     }
 }

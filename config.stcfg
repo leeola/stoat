@@ -1796,6 +1796,7 @@ on key {
     }
     view == table && table_focus == cell && mode == insert {
         Escape -> TableCellCancel() "cancel";
+        Enter -> TableCellCommit() "write";
     }
     view == rebase && mode == normal {
         Escape -> AbortRebase();

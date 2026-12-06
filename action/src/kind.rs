@@ -604,4 +604,5 @@ action_kinds! {
     ShowText,
     TableCellEdit,
     TableCellCancel,
+    TableCellCommit,
 }

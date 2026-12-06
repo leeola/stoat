@@ -16,6 +16,7 @@ use stoat::{
     data_view::{DataFormat, DataKind, Presentation},
     editor_state::EditorId,
     file_finder::FinderPathCache,
+    input_view::InputView,
     keymap::{KeymapState, StateValue},
     keymap_state::{self, StoatKeymapState},
     pane::{PaneTree, View},
@@ -2763,5 +2764,182 @@ fn enter_reports_why_a_cell_takes_no_edit() {
             refused("no cell here", true),
             refused("read only: json file", false),
         ],
+    );
+}
+
+/// Types `value` into the cell editor over the cell that `keys` take the grid
+/// cursor of `h` to, in place of the cell's value, and writes it with Enter,
+/// answering the editor it typed into.
+fn retype_cell(h: &mut TestHarness, keys: &str, value: &str) -> InputView {
+    h.type_keys(&format!("{keys} Enter"));
+    let input = cell_edit(h).input.clone();
+    let seed = input.text(h.stoat.active_workspace());
+    h.type_keys(&vec!["Backspace"; seed.chars().count()].join(" "));
+    h.type_text(value);
+    h.type_keys("Enter");
+    input
+}
+
+/// The text of `SALES_CSV` once the region of its third record, the cell at
+/// row 2 and column 2 of its grid, is retyped as `value`.
+fn region_written(value: &str) -> String {
+    let mut h = sales_table(24);
+    let source = focused_table(&h).buffer;
+    retype_cell(&mut h, "j j l l", value);
+    buffer_text(&h, source)
+}
+
+/// `SALES_CSV` with the third record's region spelled `field`.
+fn sales_with_region(field: &str) -> String {
+    SALES_CSV.replace(
+        "10243,2026-10-03,south",
+        &format!("10243,2026-10-03,{field}"),
+    )
+}
+
+/// The version of buffer `buffer` of `h`'s active workspace.
+fn buffer_version(h: &TestHarness, buffer: BufferId) -> u64 {
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.buffers.get(buffer).expect("the buffer");
+    buffer.read().expect("poisoned").version()
+}
+
+/// The write replaces the cell's bytes alone, the editor and its buffer go,
+/// and the grid takes the keys back in normal mode.
+#[test]
+fn enter_writes_the_cell_back_and_keeps_every_other_byte() {
+    let mut h = sales_table(24);
+    let source = focused_table(&h).buffer;
+    let input = retype_cell(&mut h, "j j l l", "north");
+    let table = focused_table(&h);
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (
+            buffer_text(&h, source),
+            (
+                ws.editors.contains_key(input.editor_id),
+                ws.buffers.get(input.buffer_id).is_some(),
+            ),
+            (
+                table.focus,
+                table.cell_edit.is_none(),
+                h.stoat.focused_mode()
+            ),
+        ),
+        (
+            sales_with_region("north"),
+            (false, false),
+            (TableFocus::Grid, true, "normal"),
+        ),
+    );
+}
+
+/// A tab splits a TSV's cells, so a comma in a value stands bare there.
+#[test]
+fn a_comma_in_a_tsv_value_stands_bare() {
+    let mut h = shown_table("regions.tsv", "id\tregion\n1\twest\n", 24);
+    let source = focused_table(&h).buffer;
+    retype_cell(&mut h, "l", "a,b");
+
+    assert_eq!(buffer_text(&h, source), "id\tregion\n1\ta,b\n");
+}
+
+#[test]
+fn a_value_with_a_comma_is_quoted() {
+    assert_eq!(region_written("a, b"), sales_with_region("\"a, b\""));
+}
+
+#[test]
+fn a_value_with_a_quote_doubles_it() {
+    assert_eq!(
+        region_written("say \"hi\""),
+        sales_with_region("\"say \"\"hi\"\"\""),
+    );
+}
+
+/// Enter on the value the editor opened with writes nothing, and a field
+/// quoted where it need not be keeps its quotes.
+#[test]
+fn an_unchanged_value_writes_nothing() {
+    let unchanged = |name: &str, text: &str| {
+        let mut h = shown_table(name, text, 24);
+        let source = focused_table(&h).buffer;
+        let version = buffer_version(&h, source);
+        h.type_keys("l Enter Enter");
+        (
+            buffer_version(&h, source) == version,
+            buffer_text(&h, source),
+            focused_table(&h).cell_edit.is_none(),
+        )
+    };
+    let quoted = "id,region\n1,\"west\"\n";
+
+    assert_eq!(
+        [
+            unchanged("sales.csv", SALES_CSV),
+            unchanged("quoted.csv", quoted),
+        ],
+        [
+            (true, SALES_CSV.to_string(), true),
+            (true, quoted.to_string(), true),
+        ],
+    );
+}
+
+/// The write is one undo step of the file's text.
+#[test]
+fn one_undo_restores_the_cell() {
+    let mut h = sales_table(24);
+    let source = focused_table(&h).buffer;
+    retype_cell(&mut h, "j j l l", "north");
+    let written = buffer_text(&h, source);
+    h.type_keys("q u");
+
+    assert_eq!(
+        (written, buffer_text(&h, source)),
+        (sales_with_region("north"), SALES_CSV.to_string()),
+    );
+}
+
+/// Under `sort region` the third row reads `north`, and `apex` sorts its
+/// record first, so the cursor follows the written cell to the first row once
+/// the run over the new text ends.
+#[test]
+fn the_cursor_returns_to_the_written_cell() {
+    let mut h = sales_table(24);
+    sales_query(&mut h, "sort region");
+    retype_cell(&mut h, "j j j l l", "apex");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let table = focused_table(&h);
+
+    assert_eq!((table.cursor, table.seek), ((0, 2), None));
+}
+
+/// A file edited while the cell editor is open takes no write, and the status
+/// line says the file changed.
+#[test]
+fn a_write_over_a_changed_file_is_refused() {
+    let mut h = sales_table(24);
+    let id = h.stoat.active_workspace().focused_table_id();
+    h.type_keys("j j l l Enter");
+    let changed = SALES_CSV.replace("ada", "ida");
+    set_text(&h, id.expect("a table"), &changed);
+    h.type_text("x");
+    h.type_keys("Enter");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            buffer_text(&h, table.buffer),
+            h.stoat.pending_message.clone(),
+            (table.focus, table.cell_edit.is_none()),
+        ),
+        (
+            changed,
+            Some("the file changed; run again".to_string()),
+            (TableFocus::Grid, true),
+        ),
     );
 }

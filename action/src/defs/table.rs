@@ -365,6 +365,19 @@ define_action!(
 );
 
 define_action!(
+    TableCellCommitDef,
+    TableCellCommit,
+    "TableCellCommit",
+    ActionKind::TableCellCommit,
+    "write the cell",
+    "Write the focused table view's cell editor's value over the cell's bytes \
+     of the file as one undo step, quoted only when the value needs it, and \
+     give the grid the keys. A file that changed since the editor opened takes \
+     no write, and the status line says so.",
+    ActionPriority::Rare
+);
+
+define_action!(
     TableFormatQueryDef,
     TableFormatQuery,
     "TableFormatQuery",
