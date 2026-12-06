@@ -8,7 +8,7 @@
 //! after it over the statement's rows.
 
 use crate::{
-    plan::{Expr, Op, PathExpr, PlanStep, Root, Seg, SegKind},
+    plan::{Expr, Op, PathExpr, PlanStep, Root, Seg, SegKind, SortKey},
     source::{SqlTable, SqlType},
     syntax::ast::BinaryOp,
     temporal::Temporal,
@@ -56,6 +56,12 @@ struct Select {
     /// The conditions of the `WHERE` clause, one for each filter in step
     /// order, which a row must meet all of.
     wheres: Vec<String>,
+    /// The terms of the `ORDER BY` clause ahead of its tie order, the keys of
+    /// the last sort first.
+    keys: Vec<String>,
+    /// Whether the table numbers its rows as `t0.rowid`, the order that
+    /// breaks a sort's ties as the native stable sort does.
+    row_ids: bool,
     /// The skip and the count of the `take` the statement ends with.
     limit: Option<(u64, u64)>,
 }
@@ -146,6 +152,8 @@ impl Select {
             from,
             cells,
             wheres: Vec::new(),
+            keys: Vec::new(),
+            row_ids: table.row_ids,
             limit: None,
         }
     }
@@ -153,8 +161,10 @@ impl Select {
     /// Take `op` into the statement, or answer `false` when the statement
     /// cannot run it after the steps it holds.
     ///
-    /// SQL filters a statement's rows before its `LIMIT`, so a filter joins
-    /// the statement only while no `take` has.
+    /// SQL filters and orders a statement's rows before its `LIMIT`, so a
+    /// filter or a sort joins the statement only while no `take` has. A sort
+    /// also needs the table's row numbers, which break its ties in the order
+    /// the native stable sort keeps.
     fn push(&mut self, op: &Op) -> bool {
         match op {
             Op::Filter(expr) if self.limit.is_none() => {
@@ -162,6 +172,17 @@ impl Select {
                     return false;
                 };
                 self.wheres.push(condition);
+                true
+            },
+            Op::Sort(keys) if self.limit.is_none() && self.row_ids => {
+                let Some(terms) = keys
+                    .iter()
+                    .map(|key| self.sort_key(key))
+                    .collect::<Option<Vec<String>>>()
+                else {
+                    return false;
+                };
+                self.keys.splice(0..0, terms);
                 true
             },
             Op::Take { skip, count } if self.limit.is_none() => {
@@ -180,6 +201,7 @@ impl Select {
             .enumerate()
             .map(|(column, (_, Cell::Value(leaf)))| format!("{} AS c{column}", leaf.sql))
             .collect();
+
         let conditions: Vec<String> = self
             .wheres
             .iter()
@@ -190,11 +212,18 @@ impl Select {
         } else {
             format!(" WHERE {}", conditions.join(" AND "))
         };
+
+        let order = if self.keys.is_empty() {
+            String::new()
+        } else {
+            format!(" ORDER BY {}, t0.rowid", self.keys.join(", "))
+        };
+
         let limit = self.limit.map_or_else(String::new, |(skip, count)| {
             format!(" LIMIT {count} OFFSET {skip}")
         });
         let sql = format!(
-            "SELECT {} FROM {}{filter}{limit}",
+            "SELECT {} FROM {}{filter}{order}{limit}",
             items.join(", "),
             self.from
         );
@@ -313,6 +342,33 @@ impl Select {
         };
         (alike && left.present.is_none() && right.present.is_none())
             .then(|| format!("{} {test} {}", left.compared(), right.compared()))
+    }
+
+    /// The `ORDER BY` term of `key`, or `None` for a key the engine would not
+    /// order as Kit does.
+    ///
+    /// The key must be a path to a value of a type the engine orders as Kit
+    /// orders it. A temporal is not one, since the host reads an infinite date
+    /// as a string and a far one as null. Kit sorts a null or a missing value
+    /// after every other in both directions, and the engine reads both as a
+    /// NULL, which `NULLS LAST` puts there too.
+    fn sort_key(&self, key: &SortKey) -> Option<String> {
+        let Expr::Path(path) = &key.expr else {
+            return None;
+        };
+        let leaf = self.resolve(path)?;
+        let term = match leaf.ty {
+            // DuckDB returns a column that is itself a sort key decoded from
+            // the key, which holds a negative zero as a positive one. A sum
+            // orders the same and keeps the column's stored values.
+            SqlType::Float => format!("{} + 0", leaf.sql),
+            SqlType::Bool | SqlType::Int { .. } | SqlType::Text => leaf.compared(),
+            SqlType::Decimal { width, .. } if exact_width(width) => leaf.compared(),
+            _ => return None,
+        };
+
+        let direction = if key.descending { "DESC" } else { "ASC" };
+        Some(format!("{term} {direction} NULLS LAST"))
     }
 
     /// The value `path` reads from a row of the statement, or `None` for a
@@ -641,8 +697,14 @@ mod tests {
     /// The count of steps and the statement that compile from `query` over
     /// [`table`].
     fn compiled(query: &str) -> (usize, String) {
+        compiled_over(&table(), query)
+    }
+
+    /// The count of steps and the statement that compile from `query` over
+    /// `table`.
+    fn compiled_over(table: &SqlTable, query: &str) -> (usize, String) {
         let plan = plan::plan(&parser::parse(query).node, &EmptyCatalog).expect("the query plans");
-        let compiled = compile(&table(), &plan.steps);
+        let compiled = compile(table, &plan.steps);
         (compiled.steps, compiled.sql)
     }
 
@@ -958,6 +1020,122 @@ mod tests {
                 Some("TIMESTAMPTZ '2026-10-31T10:30:00+02:00'".to_string()),
                 None
             ],
+        );
+    }
+
+    /// Each key puts its NULL last in both directions, a text orders by its
+    /// bytes, and the row numbers order the rows whose keys tie.
+    #[test]
+    fn a_sort_states_null_order_collation_and_the_tie_order() {
+        let read = compiled("").1;
+        for (query, order) in [
+            (
+                "sort {-qty, name}",
+                "t0.\"qty\" DESC NULLS LAST, t0.\"name\" COLLATE \"C\" ASC NULLS LAST",
+            ),
+            (
+                "sort {flag, -d}",
+                "t0.\"flag\" ASC NULLS LAST, t0.\"d\" + 0 DESC NULLS LAST",
+            ),
+            (
+                "sort {-price, cents, units}",
+                "t0.\"price\" DESC NULLS LAST, t0.\"cents\" ASC NULLS LAST, t0.\"units\" ASC \
+                 NULLS LAST",
+            ),
+            (
+                "sort {s.tier, -s.pts}",
+                "struct_extract(t0.\"s\", 'tier') COLLATE \"C\" ASC NULLS LAST, \
+                 struct_extract(t0.\"s\", 'pts') DESC NULLS LAST",
+            ),
+        ] {
+            assert_eq!(
+                compiled(query),
+                (1, format!("{read} ORDER BY {order}, t0.rowid")),
+                "{query}"
+            );
+        }
+    }
+
+    /// A stable sort of sorted rows orders by its own keys first, and the
+    /// earlier sort's keys break its ties.
+    #[test]
+    fn a_later_sort_leads_the_order_by() {
+        assert_eq!(
+            compiled("sort {qty} | sort {name}"),
+            (
+                2,
+                format!(
+                    "{} ORDER BY t0.\"name\" COLLATE \"C\" ASC NULLS LAST, t0.\"qty\" ASC NULLS \
+                     LAST, t0.rowid",
+                    compiled("").1
+                )
+            ),
+        );
+    }
+
+    /// SQL filters a statement's rows before it orders them, which keeps the
+    /// order of a filter after a sort, and it limits them last.
+    #[test]
+    fn a_sorted_statement_filters_first_and_limits_last() {
+        let read = compiled("").1;
+        let filter = "WHERE (COALESCE(t0.\"flag\", FALSE))";
+        let order = "ORDER BY t0.\"qty\" ASC NULLS LAST, t0.rowid";
+
+        assert_eq!(
+            [
+                "filter flag | sort {qty} | take 3",
+                "sort {qty} | filter flag"
+            ]
+            .map(compiled),
+            [
+                (3, format!("{read} {filter} {order} LIMIT 3 OFFSET 0")),
+                (2, format!("{read} {filter} {order}")),
+            ],
+        );
+    }
+
+    /// A view, or a table whose own column hides `rowid`, has no row numbers
+    /// to break a sort's ties, while its filters still compile.
+    #[test]
+    fn a_table_without_row_ids_sorts_natively() {
+        let unnumbered = SqlTable {
+            row_ids: false,
+            ..table()
+        };
+        let read = compiled_over(&unnumbered, "").1;
+
+        assert_eq!(
+            ["sort {qty}", "filter flag | sort {qty}"]
+                .map(|query| compiled_over(&unnumbered, query)),
+            [
+                (0, read.clone()),
+                (1, format!("{read} WHERE (COALESCE(t0.\"flag\", FALSE))")),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_key_outside_the_set_sorts_natively() {
+        let read = compiled("").1;
+        for query in [
+            "sort {day}",
+            "sort {at}",
+            "sort {ts}",
+            "sort {tz}",
+            "sort {big}",
+            "sort {blob}",
+            "sort {s}",
+            "sort {qty + 1}",
+            "sort {nope}",
+            "sort {qty[0]}",
+            "sort {qty, day}",
+        ] {
+            assert_eq!(compiled(query), (0, read.clone()), "{query}");
+        }
+
+        assert_eq!(
+            compiled("take 5 | sort {qty}"),
+            (1, format!("{read} LIMIT 5 OFFSET 0")),
         );
     }
 }

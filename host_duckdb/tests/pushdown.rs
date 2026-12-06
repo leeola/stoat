@@ -104,6 +104,11 @@ const WORDS: &str = "CREATE TABLE words (id INTEGER, w VARCHAR COLLATE NOCASE, \
     v VARCHAR COLLATE NOCASE); INSERT INTO words VALUES (1, 'west', 'West'), \
     (2, 'West', 'west'), (3, 'b', 'B'), (4, 'B', NULL), (5, NULL, 'b')";
 
+/// A table whose own column `rowid` hides DuckDB's row numbers, with values
+/// that run against the order its rows went in.
+const MARKS: &str = "CREATE TABLE marks (rowid INTEGER, qty INTEGER); \
+    INSERT INTO marks VALUES (30, 2), (10, NULL), (20, 2), (40, 1)";
+
 /// A catalog of relations by name, the first of which a query with no `from`
 /// reads.
 ///
@@ -656,6 +661,93 @@ fn a_text_filter_ignores_the_column_collation() {
         "filter w in [\"west\"]",
         "filter w == v",
     ] {
+        let pushed = agree_typed(WORDS, "words", query);
+        assert_eq!((pushed.steps, pushed.whole), (1, true), "{query}");
+    }
+}
+
+/// The fixture's ties in `qty`, `revenue`, and `region`, its nulls, and its
+/// mixed-case and non-ASCII strings are what the order is proved on.
+#[test]
+fn each_pushed_sort_agrees_with_the_native_engine() {
+    for query in [
+        "sort {qty}",
+        "sort {-qty}",
+        "sort {region}",
+        "sort {-region}",
+        "sort {product, -id}",
+        "sort {-revenue, region}",
+        "sort {paid, -units}",
+        "sort {qty} | sort {region}",
+        "sort {region} | filter qty > 0",
+        "filter qty != null | sort {-qty} | take 3",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.steps, pushed.whole),
+            (query.split(" | ").count(), true),
+            "{query}"
+        );
+    }
+}
+
+/// NaN, both infinities, and both zeros order in DuckDB as Kit orders them,
+/// and a field of a NULL STRUCT sorts last with the nulls.
+#[test]
+fn float_and_struct_sorts_agree() {
+    let pushed = |sql: &str, table: &str, query: &str| {
+        let pushed = agree_typed(sql, table, query);
+        (pushed.steps, pushed.whole)
+    };
+    for query in ["sort {d}", "sort {-d}"] {
+        assert_eq!(pushed(NUMBERS, "numbers", query), (1, true), "{query}");
+    }
+    for query in ["sort {f}", "sort {big}", "sort {h}", "sort {t}"] {
+        assert_eq!(pushed(NUMBERS, "numbers", query), (0, false), "{query}");
+    }
+    for query in ["sort {who.tier}", "sort {-who.pts}"] {
+        assert_eq!(pushed(PEOPLE, "people", query), (1, true), "{query}");
+    }
+    for query in ["sort {who}", "sort {tags}"] {
+        assert_eq!(pushed(PEOPLE, "people", query), (0, false), "{query}");
+    }
+}
+
+/// A sort the engine would not order as Kit does stays native, and so does a
+/// sort over a relation with no row numbers to break its ties.
+#[test]
+fn a_sort_outside_the_exact_set_stays_native() {
+    for query in ["sort {day}", "sort {qty + 1}"] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.sql.as_str(), pushed.steps, pushed.whole),
+            (READ_SALES, 0, false),
+            "{query}"
+        );
+    }
+
+    let after_take = agree("take 5 | sort {qty}");
+    assert_eq!(
+        (after_take.sql, after_take.steps, after_take.whole),
+        (format!("{READ_SALES} LIMIT 5 OFFSET 0"), 1, false),
+    );
+
+    let view = format!("{}; CREATE VIEW west AS SELECT * FROM sales", fixtures());
+    let unnumbered = [
+        agree_typed(&view, "west", "sort {qty}"),
+        agree_typed(MARKS, "marks", "sort {qty}"),
+    ];
+    assert_eq!(
+        unnumbered.map(|pushed| (pushed.steps, pushed.whole)),
+        [(0, false); 2]
+    );
+}
+
+/// A text column's own collation leaves a pushed sort ordering bytes, as Kit
+/// orders strings.
+#[test]
+fn a_text_sort_ignores_the_column_collation() {
+    for query in ["sort {w}", "sort {-w, v}"] {
         let pushed = agree_typed(WORDS, "words", query);
         assert_eq!((pushed.steps, pushed.whole), (1, true), "{query}");
     }
