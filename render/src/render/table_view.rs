@@ -2114,9 +2114,11 @@ fn paint_menu_px(
 /// grid row does. A text longer than its column ends in U+2026 at the column's
 /// right, and each color fades as the pane's colors do.
 ///
-/// A `grid_focused` tree fills its cursor's row across the frame in
-/// `ui.table.row.cursor`'s background. A tree with no rows draws the
-/// [`no_rows_message`] on its first body row instead, by [`paint_no_rows_px`].
+/// A `grid_focused` tree fills each row [`tree_fill`] picks across the frame,
+/// in `ui.table.row.cursor`'s background for the cursor's own row or
+/// `ui.table.column.cursor`'s for each row of the cursor's column. A tree with
+/// no rows draws the [`no_rows_message`] on its first body row instead, by
+/// [`paint_no_rows_px`].
 #[allow(clippy::too_many_arguments)]
 fn paint_tree_px(
     scratch: &Scratch<'_>,
@@ -2182,16 +2184,22 @@ fn paint_tree_px(
     ];
     draw_tree_texts(scratch, anchor, &texts, buf, scene);
 
-    let cursor = paint::style_rgb(theme.get(scope::UI_TABLE_ROW_CURSOR).bg)
-        .filter(|_| grid_focused)
-        .map(|rgb| scratch.faded(rgb));
+    let focused_rgb = |name| {
+        paint::style_rgb(theme.get(name).bg)
+            .filter(|_| grid_focused)
+            .map(|rgb| scratch.faded(rgb))
+    };
+    let (cursor_rgb, column_rgb) = (
+        focused_rgb(scope::UI_TABLE_ROW_CURSOR),
+        focused_rgb(scope::UI_TABLE_COLUMN_CURSOR),
+    );
     let number_style = row_number_style(theme);
     let number_end = m.px_cols(lead_end - m.px(ROW_NUMBER_PAD_PX));
     let mut digits = String::new();
 
     let shown = state.tree.iter().enumerate().skip(state.tree_scroll);
     for (placed, (index, row)) in body.zip(shown) {
-        if let Some(color) = cursor.filter(|_| index == state.tree_cursor) {
+        if let Some(color) = tree_fill(state, index, row, cursor_rgb, column_rgb) {
             let fill = PixelBar {
                 x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
                 y: placed.top,
@@ -2505,8 +2513,11 @@ fn no_rows_message(result: &TableResult) -> &str {
 /// `ui.table.tree.key`, or in `ui.text` for a record's own row. Its type reads
 /// in small type in `ui.table.header.type`, and its value in the style of its
 /// kind. A row that a Path Column reads ends in its schema note, in
-/// `ui.table.tree.note` behind a small up triangle. In a `focused` pane the
-/// cursor's row fills with `ui.table.row.cursor`.
+/// `ui.table.tree.note` behind a small up triangle.
+///
+/// In a `focused` pane each row [`tree_fill`] picks fills across the body, in
+/// `ui.table.row.cursor` for the cursor's own row or `ui.table.column.cursor`
+/// for each row of the cursor's column.
 fn paint_tree(
     state: &TableState,
     focused: bool,
@@ -2539,6 +2550,10 @@ fn paint_tree(
 
     let styles = TreeStyles::new(theme);
     let cursor_bg = theme.get(scope::UI_TABLE_ROW_CURSOR).bg.filter(|_| focused);
+    let column_bg = theme
+        .get(scope::UI_TABLE_COLUMN_CURSOR)
+        .bg
+        .filter(|_| focused);
     let surface = theme
         .try_get(scope::UI_BACKGROUND)
         .and_then(|style| style.bg);
@@ -2569,12 +2584,12 @@ fn paint_tree(
     {
         // The type's small run draws on a box of the bg it is given, so the
         // row's fill lands first and the run takes it.
-        let bg = match cursor_bg {
-            Some(bg) if index == state.tree_cursor => {
+        let bg = match tree_fill(state, index, row, cursor_bg, column_bg) {
+            Some(bg) => {
                 fill(buf, body.left()..body.right(), y, Some(bg));
                 Some(bg)
             },
-            _ => surface,
+            None => surface,
         };
 
         let indent = "  ".repeat(usize::from(row.depth) + 1);
@@ -2643,6 +2658,27 @@ fn tree_note(result: &TableResult, row: &TreeRow) -> Option<String> {
 /// thousands of their count grouped.
 fn tree_root_kind(result: &TableResult) -> String {
     format!("array \u{b7} {}", cell_text::grouped(result.rows.len()))
+}
+
+/// The fill of `row`, the tree row at `index` of `state`'s tree, out of a
+/// form's `cursor` fill and `column` fill, or [`None`] for a row with neither.
+///
+/// A cursor on a row a Path Column reads marks every row of that column with
+/// `column`, its own row among them, so a key reads across the records that
+/// hold it. A cursor on a row no Path Column reads fills that row alone with
+/// `cursor`.
+fn tree_fill<T>(
+    state: &TableState,
+    index: usize,
+    row: &TreeRow,
+    cursor: Option<T>,
+    column: Option<T>,
+) -> Option<T> {
+    match state.tree.get(state.tree_cursor).and_then(|at| at.column) {
+        Some(marked) if row.column == Some(marked) => column,
+        None if index == state.tree_cursor => cursor,
+        _ => None,
+    }
 }
 
 /// Paint the Query Editor over `area`, the query rows of `state`'s pane: their

@@ -194,6 +194,10 @@ type TreeRun = (i16, [u8; 3], u16, bool, String);
 /// top, width, and height.
 type CursorBar = ([u8; 3], i16, i32, u16, u16);
 
+/// The runs of cells of a frame in one background, as [`runs_of`] lists them,
+/// each as its row and its columns.
+type CellRuns = Vec<(u16, Range<u16>)>;
+
 /// A bar of a pixel Column Menu in a scene, as its color, whether it occludes,
 /// and its left, px top, width, and height.
 type MenuBar = ([u8; 3], bool, i16, i32, u16, u16);
@@ -353,6 +357,12 @@ fn runs_of(h: &TestHarness, bg: Color) -> Vec<(u16, Range<u16>)> {
         }
     }
     runs
+}
+
+/// The [`runs_of`] [`ROW_CURSOR`] and then of [`COLUMN_CURSOR`] in `h`'s frame,
+/// the fills a tree draws under [`cursor_theme`].
+fn tree_fills(h: &TestHarness) -> (CellRuns, CellRuns) {
+    (runs_of(h, ROW_CURSOR), runs_of(h, COLUMN_CURSOR))
 }
 
 /// [`shown_bytes`] at the backdrop panel protocol, where stoatty draws a raw
@@ -993,19 +1003,41 @@ fn the_cursor_row_and_column_header_are_filled() {
     );
 }
 
-/// The tree's cursor row fills from the gutter to the frame, and `j` moves the
-/// fill down a row.
+/// A tree cursor on a row no Path Column reads, as a record's own row or its
+/// `customer` record's, fills that row alone from the gutter to the frame, and
+/// `j j j` moves the fill from the first record down to its `customer`.
 #[test]
 fn the_tree_cursor_row_is_filled() {
     let mut h = shown_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
-    let top = runs_of(&h, ROW_CURSOR);
-    h.type_keys("j");
+    let top = tree_fills(&h);
+    h.type_keys("j j j");
     h.snapshot();
 
     assert_eq!(
-        (top, runs_of(&h, ROW_CURSOR)),
-        (vec![(5, 1..119)], vec![(6, 1..119)]),
+        (top, tree_fills(&h)),
+        ((vec![(5, 1..119)], vec![]), (vec![(8, 1..119)], vec![])),
     );
+}
+
+/// A tree cursor on a row a Path Column reads marks each shown row of that
+/// column from the gutter to the frame in the column cursor's fill, its own
+/// row among them, and fills no row in the row cursor's.
+///
+/// With the cursor on the first record's `status`, the `status` rows of all
+/// three records are marked, and the marks go while the Query Editor holds
+/// the keys.
+#[test]
+fn rows_of_the_cursors_key_are_marked_across_records() {
+    let mut h = shown_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
+    let mut fills = Vec::new();
+    for keys in ["j j", "Tab"] {
+        h.type_keys(keys);
+        h.snapshot();
+        fills.push(tree_fills(&h));
+    }
+
+    let status = vec![(7, 1..119), (14, 1..119), (20, 1..119)];
+    assert_eq!(fills, [(vec![], status), (vec![], vec![])]);
 }
 
 /// The tree's cursor opens on the first record's row under the root row, and
@@ -4311,14 +4343,15 @@ fn a_tree_schema_note_reads_small_in_yellow() {
 }
 
 /// A focused pixel tree fills its cursor's 18 px row across the frame in
-/// `ui.table.row.cursor`, from the first record's row under the root row, and
-/// `j` moves the fill a row down. The tree fills no row while its Query Editor
-/// holds the keys.
+/// `ui.table.row.cursor` while no Path Column reads the row, from the first
+/// record's row under the root row, and `j j j` moves the fill down to the
+/// record's `customer`. The tree fills no row while its Query Editor holds the
+/// keys.
 #[test]
 fn a_focused_pixel_tree_fills_its_cursor_row() {
     let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
     let mut fills = vec![cursor_bars(&h)];
-    for keys in ["j", "Tab"] {
+    for keys in ["j j j", "Tab"] {
         h.type_keys(keys);
         h.snapshot();
         fills.push(cursor_bars(&h));
@@ -4326,8 +4359,29 @@ fn a_focused_pixel_tree_fills_its_cursor_row() {
 
     assert_eq!(
         fills,
-        [vec![cursor_row(&h, 1)], vec![cursor_row(&h, 2)], vec![]]
+        [vec![cursor_row(&h, 1)], vec![cursor_row(&h, 4)], vec![]]
     );
+}
+
+/// A focused pixel tree with its cursor on a row a Path Column reads marks
+/// each shown row of that column with an 18 px bar across the frame in
+/// `ui.table.column.cursor`, its own row among them, and draws no row cursor.
+///
+/// With the cursor on the first record's `status`, the `status` rows of all
+/// three records are marked, and the marks go while the Query Editor holds
+/// the keys.
+#[test]
+fn a_pixel_tree_marks_the_rows_of_the_cursors_key() {
+    let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "orders.json", ORDERS_JSON);
+    let mut fills = Vec::new();
+    for keys in ["j j", "Tab"] {
+        h.type_keys(keys);
+        h.snapshot();
+        fills.push(cursor_bars(&h));
+    }
+
+    let status = [3, 10, 16].map(|row| column_mark(&h, row));
+    assert_eq!(fills, [status.to_vec(), vec![]]);
 }
 
 /// A pixel tree whose query keeps no rows says so on its first body row, muted,
@@ -4742,6 +4796,14 @@ fn cursor_row(h: &TestHarness, row: u16) -> CursorBar {
     let inner = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
     let top = grid_line(h, 1, Some(row));
     (ROW_CURSOR_RGB, px_col(left), top, inner, M1.rows16(18))
+}
+
+/// The bar a focused pixel tree in `h` marks its body row `row` with when the
+/// row reads the cursor's column, placed as [`cursor_row`] places the cursor's
+/// row but in [`COLUMN_CURSOR_RGB`].
+fn column_mark(h: &TestHarness, row: u16) -> CursorBar {
+    let (_, x, top, width, height) = cursor_row(h, row);
+    (COLUMN_CURSOR_RGB, x, top, width, height)
 }
 
 /// The left edge of the date column of `h`'s pixel grid, in sixteenths from
