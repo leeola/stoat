@@ -39,6 +39,10 @@ use stoatty_protocol::{
 const ROW_CURSOR: Color = Color::Rgb(1, 2, 3);
 const COLUMN_CURSOR: Color = Color::Rgb(4, 5, 6);
 
+/// [`ROW_CURSOR`] and [`COLUMN_CURSOR`] as a stoatty bar carries them.
+const ROW_CURSOR_RGB: [u8; 3] = [1, 2, 3];
+const COLUMN_CURSOR_RGB: [u8; 3] = [4, 5, 6];
+
 /// ermine_night's raw table ring and Frame Label colors.
 const RAW_RING: [u8; 3] = [0x8a, 0x76, 0x50];
 const RAW_LABEL: [u8; 3] = [0xc9, 0xb3, 0x83];
@@ -169,6 +173,10 @@ type GridRun = (i16, [u8; 3], bool, String);
 /// scale, whether it is bold, and its text.
 type LeadRun = (i16, [u8; 3], u16, bool, String);
 
+/// A bar a pixel grid fills its cursor with in a scene, as its color, left, px
+/// top, width, and height.
+type CursorBar = ([u8; 3], i16, i32, u16, u16);
+
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
 fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
@@ -199,11 +207,19 @@ fn shown_in_pixels(name: &str, text: &str) -> TestHarness {
 
 /// [`shown_in_pixels`] on a terminal `width` cells wide.
 fn shown_in_pixels_at(width: u16, name: &str, text: &str) -> TestHarness {
-    let mut h = themed(
-        TestHarness::with_size(width, 24),
-        DEFAULT_KEYMAP,
-        "ermine_night",
-    );
+    let h = TestHarness::with_size(width, 24);
+    shown_as_pixel_table(themed(h, DEFAULT_KEYMAP, "ermine_night"), name, text)
+}
+
+/// [`shown_in_pixels`] under theme `theme` of the config `src`.
+fn shown_in_pixels_under(src: &str, theme: &str, name: &str, text: &str) -> TestHarness {
+    let h = themed(TestHarness::with_size(120, 24), src, theme);
+    shown_as_pixel_table(h, name, text)
+}
+
+/// [`shown_as_table`] in `h` on a stoatty that reads pixel rows and inks at a 9
+/// by 18 px cell and the scale 1.
+fn shown_as_pixel_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = INK_PROTOCOL;
     h.stoat.cell_pixels = Some((9, 18));
@@ -3769,6 +3785,79 @@ fn a_scrolled_pixel_grid_numbers_rows_by_their_place_in_the_result() {
     assert_eq!(lead_runs(&h, last), row_number(&h, "40"));
 }
 
+/// A pixel grid fills its cursor's 18 px row across the frame in
+/// `ui.table.row.cursor`, then the cursor's cell across its column, pads
+/// included, in `ui.table.column.cursor`. `j l` moves both a row down and a
+/// column right.
+#[test]
+fn the_cursor_row_fills_eighteen_px_and_the_cell_its_padded_column() {
+    let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    let first = cursor_bars(&h);
+    h.type_keys("j l");
+    h.snapshot();
+
+    assert_eq!(
+        (first, cursor_bars(&h)),
+        (cursor_at(&h, 0, 0), cursor_at(&h, 1, 1)),
+    );
+}
+
+/// A split leaves the pixel grid in the pane above and moves the focus to a
+/// grid of its own below. Only the grid below fills its cursor's row and cell,
+/// though the pane above draws its colors unfaded.
+#[test]
+fn an_unfocused_pixel_grid_fills_no_cursor() {
+    let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.0);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let area = focused_area(&h);
+    let focused = i32::from(area.y) * 18..i32::from(area.bottom()) * 18;
+
+    assert_eq!(
+        cursor_bars(&h)
+            .into_iter()
+            .map(|(color, _, top, ..)| (color, focused.contains(&top)))
+            .collect::<Vec<_>>(),
+        [(ROW_CURSOR_RGB, true), (COLUMN_CURSOR_RGB, true)],
+    );
+}
+
+/// A pixel grid fills no cursor while its Query Editor holds the keys, though
+/// its pane holds the focus.
+#[test]
+fn a_pixel_grid_fills_no_cursor_while_its_query_holds_the_keys() {
+    let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    let grid = cursor_bars(&h);
+    h.type_keys("Tab");
+    h.snapshot();
+
+    assert_eq!((grid, cursor_bars(&h)), (cursor_at(&h, 0, 0), vec![]));
+}
+
+/// A boxed modal with no scrim fades the focused pane behind it, and the
+/// cursor's row and cell in its pixel grid fade with it.
+#[test]
+fn a_pixel_grid_cursor_fades_under_a_boxed_modal() {
+    let mut h = shown_in_pixels_under(&cursor_theme(), "marked", "sales.csv", SALES_CSV);
+    h.stoat.settings.ui_modal_scrim = Some(0.0);
+    h.stoat.settings.ui_modal_dim = Some(0.5);
+    h.type_action("SwitchWorkspace()");
+    h.snapshot();
+    let faded = [ROW_CURSOR_RGB, COLUMN_CURSOR_RGB].map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    let drawn: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if faded.contains(&bar.color) && bar.height == M1.rows16(18) => {
+                Some(bar.color)
+            },
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(drawn, faded);
+}
+
 /// A pixel grid whose query keeps no rows says so on its first body row, muted,
 /// from 34 px into the frame.
 #[test]
@@ -4182,4 +4271,51 @@ fn row_number(h: &TestHarness, text: &str) -> Vec<LeadRun> {
     let advance = text_run::advance_sixteenths(text.len(), small);
     let col = px_col(left + 26) - i16::try_from(advance).expect("a run on screen");
     vec![(col, ROW_NUMBER, small, false, text.to_string())]
+}
+
+/// The bars of `h`'s scene in [`ROW_CURSOR_RGB`] or [`COLUMN_CURSOR_RGB`], in
+/// the order the scene draws them.
+fn cursor_bars(h: &TestHarness) -> Vec<CursorBar> {
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if [ROW_CURSOR_RGB, COLUMN_CURSOR_RGB].contains(&bar.color) => {
+                Some((
+                    bar.color,
+                    bar.x,
+                    px_top(bar.y, nudge),
+                    bar.width,
+                    bar.height,
+                ))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The bars a focused pixel grid in `h` fills its cursor with on body row `row`
+/// in the [`SALES_COLUMNS`] column `column`, under a one-line query.
+///
+/// The row's bar spans the frame's inner width, and the cell's spans its column
+/// from edge to edge, 6 px pads included. Each is 18 px tall.
+fn cursor_at(h: &TestHarness, row: u16, column: usize) -> Vec<CursorBar> {
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
+    let [_, right, _, left] = frame_inner(h);
+    let x = left
+        + 34
+        + SALES_COLUMNS[..column]
+            .iter()
+            .map(|&(_, chars, _)| px(chars))
+            .sum::<i32>();
+    let end = x + px(SALES_COLUMNS[column].1);
+
+    let (top, height) = (grid_line(h, 1, Some(row)), M1.rows16(18));
+    let inner = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
+    let cell = u16::try_from(px_col(end) - px_col(x)).expect("a column on screen");
+    vec![
+        (ROW_CURSOR_RGB, px_col(left), top, inner, height),
+        (COLUMN_CURSOR_RGB, px_col(x), top, cell, height),
+    ]
 }

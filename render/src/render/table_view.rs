@@ -797,9 +797,7 @@ fn paint_regions(
 ) -> Option<StripCells> {
     let result = &state.result;
     let strip = paint_chips(state, regions.chips, frame.theme, buf, scene);
-    // The Column Menu takes the keys over the grid, which keeps its cursor
-    // under the menu.
-    let grid_focused = focused && matches!(state.focus, TableFocus::Grid | TableFocus::Menu);
+    let grid_focused = grid_has_focus(state, focused);
     if state.layout == TableLayout::Tree {
         paint_tree(state, grid_focused, regions, frame.theme, buf, scene);
         return strip;
@@ -994,6 +992,7 @@ fn paint_surface(
             state,
             regions,
             &columns,
+            grid_has_focus(state, focused),
             theme,
             &mut placer,
             buf,
@@ -1656,11 +1655,13 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// `scratch`'s [`TableBox`] places the rows of `regions`, as the TableRaw
 /// board sets them.
 ///
-/// The header draws by [`paint_header_px`]. Each body row draws its number
-/// from 1 at the Small size in the [`row_number_style`], ending 8 px short of
-/// the 34 px lead's end, then a run per column of its cell's text at the Ui
-/// size, in the style of what the cell holds, 6 px inside the column and flush
-/// right in a column of numbers. Each color fades as the pane's colors do.
+/// The header draws by [`paint_header_px`]. A `grid_focused` grid then fills
+/// its cursor's row and cell by [`paint_cursor_px`]. Each body row draws its
+/// number from 1 at the Small size in the [`row_number_style`], ending 8 px
+/// short of the 34 px lead's end, then a run per column of its cell's text at
+/// the Ui size, in the style of what the cell holds, 6 px inside the column and
+/// flush right in a column of numbers. Each color fades as the pane's colors
+/// do.
 ///
 /// A result with no rows draws the [`no_rows_message`] on the first body row
 /// instead, muted, from 34 px into the frame and cut at its inner right.
@@ -1670,6 +1671,7 @@ fn paint_grid_px(
     state: &TableState,
     regions: TableRegions,
     columns: &[PxColumn],
+    grid_focused: bool,
     theme: &Theme,
     placer: &mut Placer,
     buf: &mut Buffer,
@@ -1692,6 +1694,9 @@ fn paint_grid_px(
             paint_no_rows_px(scratch, result, first, theme, placer, buf, scene);
         }
         return;
+    }
+    if grid_focused {
+        paint_cursor_px(scratch, state, regions, columns, theme, placer, buf, scene);
     }
 
     let (m, area) = (&look.metrics, look.area);
@@ -1722,6 +1727,66 @@ fn paint_grid_px(
             let col = aligned_px(px.text_span(m), column, advance);
             grid_run(col, &content, fg(style), style, scale).render(anchor, buf, scene);
         }
+    }
+}
+
+/// Fill the cursor's body row of `state`'s pixel grid across `scratch`'s frame
+/// in `ui.table.row.cursor`'s background, then the cursor's cell across its
+/// column of `columns`, pads included, in `ui.table.column.cursor`'s, where
+/// the grid of `regions` shows them.
+///
+/// The cell's bar goes out after the row's, so the cell's color draws over the
+/// row's. Each color fades as the pane's colors do, and a background with no
+/// RGB value draws no bar.
+#[allow(clippy::too_many_arguments)]
+fn paint_cursor_px(
+    scratch: &Scratch<'_>,
+    state: &TableState,
+    regions: TableRegions,
+    columns: &[PxColumn],
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let cursor = cursor_shown_row(state, look.body_rows).and_then(|shown| {
+        let row = regions.body.y.saturating_add(shown);
+        look.placed_rows(regions).find(|placed| placed.row == row)
+    });
+    let Some(cursor) = cursor else {
+        return;
+    };
+
+    let (m, area) = (&look.metrics, look.area);
+    let [left, _, width, _] = look.inner();
+    let row = (
+        m.px_cols(left),
+        m.px_cols(width),
+        scope::UI_TABLE_ROW_CURSOR,
+    );
+    let cell = columns
+        .iter()
+        .find(|px| px.index == state.cursor.1)
+        .map(|px| {
+            let x = m.px_cols(px.left);
+            let end = m.px_cols(px.left + px.width);
+            (x, end.saturating_sub(x), scope::UI_TABLE_COLUMN_CURSOR)
+        });
+    for (x, width, scope) in [Some(row), cell].into_iter().flatten() {
+        let Some(rgb) = paint::style_rgb(theme.get(scope).bg) else {
+            continue;
+        };
+        let fill = PixelBar {
+            x: i16::try_from(x).unwrap_or(i16::MAX),
+            y: cursor.top,
+            width,
+            height: m.px_rows16(cursor.height),
+            color: scratch.faded(rgb),
+            radius: 0,
+            corners: 0,
+        };
+        pixel_rows::bar(placer, m, area, &fill, buf, scene);
     }
 }
 
@@ -3036,25 +3101,31 @@ fn paint_cursor(
     theme: &Theme,
     buf: &mut Buffer,
 ) {
-    let (row, column) = state.cursor;
-    // A run sends its rows in batches, and the cursor stays past the rows a
-    // shorter result has sent until the run ends.
-    let shown_row = row
-        .checked_sub(state.scroll.0)
-        .filter(|_| row < state.result.rows.len())
-        .and_then(|shown| u16::try_from(shown).ok())
-        .map(|shown| regions.body.y.saturating_add(shown))
-        .filter(|&y| y < regions.body.bottom());
-    let Some(y) = shown_row else {
+    let Some(shown) = cursor_shown_row(state, regions.body.height) else {
         return;
     };
+    let y = regions.body.y.saturating_add(shown);
 
     let row_bg = theme.get(scope::UI_TABLE_ROW_CURSOR).bg;
     fill(buf, regions.body.left()..regions.body.right(), y, row_bg);
-    if let Some(placed) = columns.iter().find(|placed| placed.index == column) {
+    if let Some(placed) = columns.iter().find(|placed| placed.index == state.cursor.1) {
         let column_bg = theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg;
         fill(buf, placed.slot(), y, column_bg);
     }
+}
+
+/// The body row that `state`'s cursor shows on, counted from the first row the
+/// body shows, or [`None`] when it is none of the body's `body_rows`.
+///
+/// A run sends its rows in batches, and the cursor stays past the rows a
+/// shorter result has sent until the run ends, so such a cursor shows on no
+/// row.
+fn cursor_shown_row(state: &TableState, body_rows: u16) -> Option<u16> {
+    let row = state.cursor.0;
+    row.checked_sub(state.scroll.0)
+        .filter(|_| row < state.result.rows.len())
+        .and_then(|shown| u16::try_from(shown).ok())
+        .filter(|&shown| shown < body_rows)
 }
 
 /// Set the background of the cells `xs` of row `y` to `bg`, or leave them
@@ -3185,6 +3256,14 @@ fn header_style(theme: &Theme) -> Style {
         .get(scope::UI_TEXT)
         .add_modifier(Modifier::BOLD)
         .patch(theme.get(scope::UI_TABLE_HEADER))
+}
+
+/// Whether `state`'s grid draws its cursor, in a pane that is `focused` or not.
+///
+/// The grid draws it while the pane holds the focus and the keys go to the
+/// grid or to its Column Menu, which keeps the cursor under the menu.
+fn grid_has_focus(state: &TableState, focused: bool) -> bool {
+    focused && matches!(state.focus, TableFocus::Grid | TableFocus::Menu)
 }
 
 /// The style of a table's row numbers, `ui.table.row.number` over `ui.text`.
