@@ -15,4 +15,7 @@ test-support = []
 
 [dependencies]
 duckdb.workspace = true
+rust_decimal.workspace = true
 snafu = { workspace = true }
+stoat_kit = { path = "../kit" }
+time.workspace = true

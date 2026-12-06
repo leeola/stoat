@@ -4759,7 +4759,10 @@ name = "stoat_host_duckdb"
 version = "0.1.0"
 dependencies = [
  "duckdb",
+ "rust_decimal",
  "snafu",
+ "stoat_kit",
+ "time",
 ]
 
 [[package]]

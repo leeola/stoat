@@ -2,9 +2,9 @@
 //! changes a database through.
 //!
 //! [`DuckHost`] opens the database file at a path, and [`Database`] runs
-//! statements on it. [`LocalDuck`] serves both over libduckdb. The `memory`
-//! module serves them from in-memory databases for tests, under the
-//! `test-support` feature.
+//! statements on it and reads queries out of it as kit values. [`LocalDuck`]
+//! serves both over libduckdb. The `memory` module serves them from
+//! in-memory databases for tests, under the `test-support` feature.
 //!
 //! [`types::DuckType`] reads the type text DuckDB gives a column into a tree
 //! that says which parts of it the host reads natively.
@@ -14,10 +14,13 @@ pub use local::LocalDuck;
 pub use memory::MemoryDuckHost;
 use snafu::Snafu;
 use std::{
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
 };
+use stoat_kit::value::Value;
 
+mod cell;
 // The local host layer is the syscall boundary itself, so its direct std::fs
 // calls are the intended implementation, not a bypass.
 #[allow(clippy::disallowed_methods)]
@@ -26,6 +29,10 @@ pub mod local;
 pub mod memory;
 mod session;
 pub mod types;
+
+/// The most rows one [`ReadEvent::Rows`] carries, the size of kit's own
+/// batches.
+pub const BATCH_ROWS: usize = 512;
 
 /// Opens DuckDB databases by path.
 ///
@@ -58,6 +65,27 @@ pub trait Database: Send + Sync {
     /// relations are left out. The list and its row counts are read in one
     /// transaction, so they describe one state of the database.
     fn relations(&self) -> Result<Vec<RelationInfo>, DuckError>;
+
+    /// Run the query `sql`, one `SELECT` with no terminating `;`, and hand its
+    /// columns and then its rows to `sink`.
+    ///
+    /// The sink gets one [`ReadEvent::Columns`] first, also for a result with
+    /// no row, and then [`ReadEvent::Rows`] batches of 1 to [`BATCH_ROWS`]
+    /// rows in the query's order. A sink that answers [`ControlFlow::Break`]
+    /// ends the read with `Ok(())`, and a break on the columns runs no query.
+    ///
+    /// A value of a type the host does not read natively, such as an
+    /// `INTERVAL` or a `UUID`, arrives as the text DuckDB casts it to, and a
+    /// JSON value arrives as a document node.
+    ///
+    /// The sink runs on the calling thread while the handle is locked, so it
+    /// must not call `read`, `execute`, or `relations` on the same handle.
+    /// DuckDB holds the whole result before the first batch arrives.
+    fn read(
+        &self,
+        sql: &str,
+        sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
+    ) -> Result<(), DuckError>;
 }
 
 /// A table or view of a database, as [`Database::relations`] lists it.
@@ -82,13 +110,23 @@ pub enum RelationKind {
     View,
 }
 
-/// A column of a relation.
+/// A column of a relation or of a query's result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColumnInfo {
     pub name: String,
     /// The column's type as DuckDB's `DESCRIBE` spells it, such as
     /// `DECIMAL(10,2)` or `STRUCT("name" VARCHAR, tier VARCHAR)`.
     pub type_text: String,
+}
+
+/// One step of a [`Database::read`], which hands out the columns once and
+/// then the rows in batches.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReadEvent {
+    /// The query's columns, the first event of every read.
+    Columns(Vec<ColumnInfo>),
+    /// Rows in the query's order, each with one value per column.
+    Rows(Vec<Vec<Value>>),
 }
 
 /// A failure to open a database or to run a statement on it.

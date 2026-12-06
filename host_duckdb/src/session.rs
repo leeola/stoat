@@ -1,7 +1,13 @@
-use crate::{ColumnInfo, Database, DuckError, RelationInfo, RelationKind};
+use crate::{
+    cell, types::DuckType, ColumnInfo, Database, DuckError, ReadEvent, RelationInfo, RelationKind,
+    BATCH_ROWS,
+};
 use duckdb::{Connection, Error};
 use std::{
+    borrow::Cow,
     collections::HashMap,
+    mem,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -175,6 +181,50 @@ impl Database for Session {
         tx.commit().map_err(sql_error)?;
         Ok(relations)
     }
+
+    fn read(
+        &self,
+        sql: &str,
+        sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
+    ) -> Result<(), DuckError> {
+        let conn = self.conn.lock().expect("duckdb session lock");
+        let columns = describe(&conn, sql)?;
+        let types: Vec<DuckType> = columns
+            .iter()
+            .map(|column| DuckType::parse(&column.type_text))
+            .collect();
+
+        if sink(ReadEvent::Columns(columns.clone())).is_break() {
+            return Ok(());
+        }
+
+        let readable: Vec<DuckType> = types.iter().map(DuckType::readable).collect();
+        let mut statement = conn
+            .prepare(&readable_select(sql, &columns, &types))
+            .map_err(sql_error)?;
+        let mut rows = statement.query([]).map_err(sql_error)?;
+        let mut batch = Vec::with_capacity(BATCH_ROWS);
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let mut cells = Vec::with_capacity(columns.len());
+            for (i, (column, ty)) in columns.iter().zip(&readable).enumerate() {
+                let value = row.get_ref(i).map_err(sql_error)?;
+                cells.push(cell::read(value, ty, &column.name));
+            }
+            batch.push(cells);
+
+            if batch.len() == BATCH_ROWS {
+                let full = mem::replace(&mut batch, Vec::with_capacity(BATCH_ROWS));
+                if sink(ReadEvent::Rows(full)).is_break() {
+                    return Ok(());
+                }
+            }
+        }
+
+        if !batch.is_empty() {
+            let _ = sink(ReadEvent::Rows(batch));
+        }
+        Ok(())
+    }
 }
 
 /// The columns of the database's own relations, found by schema and then by
@@ -228,6 +278,55 @@ fn row_count(conn: &Connection, schema: &str, name: &str) -> Result<Option<u64>,
     );
     let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
     Ok(u64::try_from(count).ok())
+}
+
+/// The columns `sql` answers, each with DuckDB's type text.
+///
+/// When the describe fails and `sql` fails on its own as well, the error is
+/// that of `sql`, so its message quotes the caller's text and not the
+/// `DESCRIBE` in front of it.
+fn describe(conn: &Connection, sql: &str) -> Result<Vec<ColumnInfo>, DuckError> {
+    described_columns(conn, sql)
+        .map_err(|error| sql_error(conn.prepare(sql).err().unwrap_or(error)))
+}
+
+fn described_columns(conn: &Connection, sql: &str) -> Result<Vec<ColumnInfo>, Error> {
+    let mut statement = conn.prepare(&format!("DESCRIBE {sql}"))?;
+    let columns = statement.query_map([], |row| {
+        Ok(ColumnInfo {
+            name: row.get(0)?,
+            type_text: row.get(1)?,
+        })
+    })?;
+    columns.collect()
+}
+
+/// `sql` with each column the host does not read natively cast to its
+/// readable type, or `sql` itself when every column reads natively.
+///
+/// The outer select reaches the columns by position, so it keeps columns that
+/// share a name, and it keeps the order of `sql`.
+fn readable_select<'a>(sql: &'a str, columns: &[ColumnInfo], types: &[DuckType]) -> Cow<'a, str> {
+    if types.iter().all(DuckType::is_readable) {
+        return Cow::Borrowed(sql);
+    }
+
+    let items: Vec<String> = columns
+        .iter()
+        .zip(types)
+        .enumerate()
+        .map(|(i, (column, ty))| {
+            let (position, name) = (i + 1, quote_ident(&column.name));
+            if ty.is_readable() {
+                format!("#{position} AS {name}")
+            } else {
+                format!("CAST(#{position} AS {}) AS {name}", ty.readable())
+            }
+        })
+        .collect();
+    // The line breaks keep a `--` comment at the end of `sql` from swallowing
+    // the closing parenthesis.
+    Cow::Owned(format!("SELECT {} FROM (\n{sql}\n)", items.join(", ")))
 }
 
 /// `name` as a DuckDB identifier, in double quotes with each inner quote

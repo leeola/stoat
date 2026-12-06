@@ -1,7 +1,14 @@
 use crate::{
-    types::DuckType, ColumnInfo, Database, DuckHost, MemoryDuckHost, RelationInfo, RelationKind,
+    types::DuckType, ColumnInfo, Database, DuckError, DuckHost, MemoryDuckHost, ReadEvent,
+    RelationInfo, RelationKind,
 };
-use std::{path::Path, sync::Arc};
+use rust_decimal::Decimal;
+use std::{ops::ControlFlow, path::Path, sync::Arc};
+use stoat_kit::{
+    doc::json,
+    temporal::Temporal,
+    value::{Record, Value},
+};
 
 const PATH: &str = "/w/stoat.duckdb";
 
@@ -9,6 +16,12 @@ fn seeded(sql: &str) -> Arc<dyn Database> {
     let host = MemoryDuckHost::new();
     host.seed(PATH, sql).expect("seed");
     host.open(Path::new(PATH), false).expect("open")
+}
+
+fn empty() -> Arc<dyn Database> {
+    MemoryDuckHost::new()
+        .open(Path::new(PATH), true)
+        .expect("open")
 }
 
 fn relation(
@@ -23,15 +36,79 @@ fn relation(
         name: name.into(),
         kind,
         rows,
-        columns: columns
-            .iter()
-            .map(|&(name, type_text)| ColumnInfo {
-                name: name.into(),
-                type_text: type_text.into(),
-            })
-            .collect(),
+        columns: column_infos(columns),
         comment: comment.map(str::to_string),
     }
+}
+
+fn column_infos(pairs: &[(&str, &str)]) -> Vec<ColumnInfo> {
+    pairs
+        .iter()
+        .map(|&(name, type_text)| ColumnInfo {
+            name: name.into(),
+            type_text: type_text.into(),
+        })
+        .collect()
+}
+
+fn columns(pairs: &[(&str, &str)]) -> ReadEvent {
+    ReadEvent::Columns(column_infos(pairs))
+}
+
+/// Read `sql`, keeping every event the sink gets, and break on the first
+/// event `stop` accepts.
+fn read_until(
+    db: &dyn Database,
+    sql: &str,
+    stop: impl Fn(&ReadEvent) -> bool,
+) -> (Result<(), DuckError>, Vec<ReadEvent>) {
+    let mut seen = Vec::new();
+    let result = db.read(sql, &mut |event| {
+        let flow = if stop(&event) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        };
+        seen.push(event);
+        flow
+    });
+    (result, seen)
+}
+
+fn events(db: &dyn Database, sql: &str) -> Result<Vec<ReadEvent>, DuckError> {
+    let (result, seen) = read_until(db, sql, |_| false);
+    result.map(|()| seen)
+}
+
+/// Assert that `actual` equals `expected` by `Debug` text and by `==`.
+///
+/// Kit's equality holds `Int(3)`, `Float(3.0)`, and a 3.00 decimal equal, so
+/// the text is what pins each kind and the nesting. A node's `Debug` writes
+/// only its document and path, so `==` is what pins a JSON cell's content.
+fn assert_same(actual: &[ReadEvent], expected: &[ReadEvent]) {
+    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+    assert_eq!(actual, expected);
+}
+
+fn string(text: &str) -> Value {
+    Value::Str(text.into())
+}
+
+fn temporal(text: &str) -> Value {
+    Value::Temporal(Temporal::parse(text).expect("temporal"))
+}
+
+fn list<const N: usize>(items: [Value; N]) -> Value {
+    Value::List(items.into())
+}
+
+fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    let fields = fields.map(|(name, value)| (Arc::from(name), value));
+    Value::Record(Arc::new(Record::new(fields.into())))
+}
+
+fn node(column: &str, text: &str) -> Value {
+    Value::Node(json::parse(column, text.into()).expect("json").root())
 }
 
 #[test]
@@ -178,4 +255,309 @@ fn parse_reads_the_type_texts_duckdb_writes() {
         })
         .collect();
     assert_eq!(read, native.map(|(text, ty)| (text.to_string(), ty)));
+}
+
+#[test]
+fn scalars_read_as_their_kit_kinds() {
+    let read = events(
+        &*empty(),
+        "SELECT true AS b, 7::TINYINT AS t, (-300)::SMALLINT AS s16, 200::UTINYINT AS u8, \
+         60000::USMALLINT AS u16, 4000000000::UINTEGER AS u32, 10275::BIGINT AS big, \
+         18446744073709551615::UBIGINT AS ub, 12::UHUGEINT AS uh, \
+         170141183460469231731687303715884105727::HUGEINT AS huge, 0.1::FLOAT AS f, \
+         2.5::DOUBLE AS d, 708.00::DECIMAL(10,2) AS dec, \
+         123456789012345678901234567890.12345678::DECIMAL(38,8) AS wide, 'west' AS s, \
+         DATE '2026-10-31' AS day, TIME '10:30:15.5' AS at, \
+         TIMESTAMP '2026-10-31 10:30:15' AS ts, '2026-10-31 10:30:15'::TIMESTAMP_S AS ts_s, \
+         '2026-10-31 10:30:15.25'::TIMESTAMP_MS AS ts_ms, \
+         '2026-10-31 10:30:15.123456789'::TIMESTAMP_NS AS ts_ns, \
+         TIMESTAMPTZ '2026-10-31 10:30:15+02:00' AS tz, NULL::INTEGER AS n",
+    );
+
+    let wide = 12345678901234567890123456789012345678_i128 as f64 / 10f64.powi(8);
+    assert_same(
+        &read.expect("read"),
+        &[
+            columns(&[
+                ("b", "BOOLEAN"),
+                ("t", "TINYINT"),
+                ("s16", "SMALLINT"),
+                ("u8", "UTINYINT"),
+                ("u16", "USMALLINT"),
+                ("u32", "UINTEGER"),
+                ("big", "BIGINT"),
+                ("ub", "UBIGINT"),
+                ("uh", "UHUGEINT"),
+                ("huge", "HUGEINT"),
+                ("f", "FLOAT"),
+                ("d", "DOUBLE"),
+                ("dec", "DECIMAL(10,2)"),
+                ("wide", "DECIMAL(38,8)"),
+                ("s", "VARCHAR"),
+                ("day", "DATE"),
+                ("at", "TIME"),
+                ("ts", "TIMESTAMP"),
+                ("ts_s", "TIMESTAMP_S"),
+                ("ts_ms", "TIMESTAMP_MS"),
+                ("ts_ns", "TIMESTAMP_NS"),
+                ("tz", "TIMESTAMP WITH TIME ZONE"),
+                ("n", "INTEGER"),
+            ]),
+            ReadEvent::Rows(vec![vec![
+                Value::Bool(true),
+                Value::Int(7),
+                Value::Int(-300),
+                Value::Int(200),
+                Value::Int(60000),
+                Value::Int(4_000_000_000),
+                Value::Int(10275),
+                Value::Decimal(Decimal::from(u64::MAX)),
+                Value::Int(12),
+                Value::Float(i128::MAX as f64),
+                Value::Float(0.1),
+                Value::Float(2.5),
+                Value::Decimal(Decimal::new(70800, 2)),
+                Value::Float(wide),
+                string("west"),
+                temporal("2026-10-31"),
+                temporal("10:30:15.5"),
+                temporal("2026-10-31T10:30:15"),
+                temporal("2026-10-31T10:30:15"),
+                temporal("2026-10-31T10:30:15.25"),
+                temporal("2026-10-31T10:30:15.123456789"),
+                temporal("2026-10-31T08:30:15Z"),
+                Value::Null,
+            ]]),
+        ],
+    );
+}
+
+#[test]
+fn containers_and_json_read_as_lists_records_and_nodes() {
+    let meta_text = r#"{"source":"web","coupon":null}"#;
+    let read = events(
+        &*empty(),
+        r#"SELECT {'name': 'Rue', 'tier': 'gold'} AS customer, ['gift', 'vip'] AS tags,
+               [1, 2]::INTEGER[2] AS pair, MAP {'k1': 1} AS m,
+               '{"source":"web","coupon":null}'::JSON AS meta,
+               {'j': '[1]'::JSON, 'big': 340282366920938463463374607431768211455::UHUGEINT} AS deep,
+               [NULL, 2] AS holes, [12::DECIMAL(38,0)] AS whole,
+               MAP {TIMESTAMPTZ '2026-10-31 10:30:15+02:00': '[2]'::JSON} AS log,
+               [TIMESTAMPTZ '2026-10-31 10:30:15+02:00']::TIMESTAMPTZ[1] AS stamps"#,
+    )
+    .expect("read");
+
+    assert_same(
+        &read,
+        &[
+            columns(&[
+                ("customer", r#"STRUCT("name" VARCHAR, tier VARCHAR)"#),
+                ("tags", "VARCHAR[]"),
+                ("pair", "INTEGER[2]"),
+                ("m", "MAP(VARCHAR, INTEGER)"),
+                ("meta", "JSON"),
+                ("deep", "STRUCT(j JSON, big UHUGEINT)"),
+                ("holes", "INTEGER[]"),
+                ("whole", "DECIMAL(38,0)[]"),
+                ("log", "MAP(TIMESTAMP WITH TIME ZONE, JSON)"),
+                ("stamps", "TIMESTAMP WITH TIME ZONE[1]"),
+            ]),
+            ReadEvent::Rows(vec![vec![
+                record([("name", string("Rue")), ("tier", string("gold"))]),
+                list([string("gift"), string("vip")]),
+                list([Value::Int(1), Value::Int(2)]),
+                list([record([("key", string("k1")), ("value", Value::Int(1))])]),
+                node("meta", meta_text),
+                record([
+                    ("j", node("deep", "[1]")),
+                    ("big", Value::Float(u128::MAX as f64)),
+                ]),
+                list([Value::Null, Value::Int(2)]),
+                list([Value::Decimal(Decimal::from(12))]),
+                list([record([
+                    ("key", temporal("2026-10-31T08:30:15Z")),
+                    ("value", node("log", "[2]")),
+                ])]),
+                list([temporal("2026-10-31T08:30:15Z")]),
+            ]]),
+        ],
+    );
+
+    let ReadEvent::Rows(rows) = &read[1] else {
+        panic!("the second event holds the rows");
+    };
+    let meta = &rows[0][4];
+    assert_eq!(
+        (
+            meta.field("source"),
+            meta.origin().map(|node| node.doc().text().to_string())
+        ),
+        (Some(string("web")), Some(meta_text.to_string()))
+    );
+}
+
+#[test]
+fn unmapped_types_read_as_duckdb_varchar_text() {
+    let read = events(
+        &*empty(),
+        r"SELECT uuid '4ac7a9e9-607c-4c8a-84f3-843f0191e3fd' AS u, '\xAA'::BLOB AS b,
+              INTERVAL '1 day' AS iv, 'a'::ENUM('a', 'b') AS e,
+              {'id': INTERVAL '2 days', 'n': 1} AS s, TIMETZ '10:30:15+02:00' AS ttz",
+    );
+
+    assert_same(
+        &read.expect("read"),
+        &[
+            columns(&[
+                ("u", "UUID"),
+                ("b", "BLOB"),
+                ("iv", "INTERVAL"),
+                ("e", "ENUM('a', 'b')"),
+                ("s", "STRUCT(id INTERVAL, n INTEGER)"),
+                ("ttz", "TIME WITH TIME ZONE"),
+            ]),
+            ReadEvent::Rows(vec![vec![
+                string("4ac7a9e9-607c-4c8a-84f3-843f0191e3fd"),
+                string(r"\xAA"),
+                string("1 day"),
+                string("a"),
+                record([("id", string("2 days")), ("n", Value::Int(1))]),
+                string("10:30:15+02"),
+            ]]),
+        ],
+    );
+}
+
+#[test]
+fn temporals_past_the_time_range_read_as_text_or_null() {
+    let read = events(
+        &*empty(),
+        "SELECT DATE 'infinity' AS d, TIMESTAMP '-infinity' AS t, DATE '12000-01-01' AS far, \
+         TIME '24:00:00' AS t24, TIMESTAMP '12000-01-01 00:00:00' AS far_ts",
+    );
+
+    assert_same(
+        &read.expect("read"),
+        &[
+            columns(&[
+                ("d", "DATE"),
+                ("t", "TIMESTAMP"),
+                ("far", "DATE"),
+                ("t24", "TIME"),
+                ("far_ts", "TIMESTAMP"),
+            ]),
+            ReadEvent::Rows(vec![vec![
+                string("infinity"),
+                string("-infinity"),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ]]),
+        ],
+    );
+}
+
+#[test]
+fn rows_arrive_in_query_order_in_batches_of_512() {
+    let read = events(
+        &*empty(),
+        "SELECT i, INTERVAL '1 day' AS iv FROM range(1300) t(i) ORDER BY i DESC",
+    )
+    .expect("read");
+
+    let batches: Vec<&Vec<Vec<Value>>> = read[1..]
+        .iter()
+        .map(|event| match event {
+            ReadEvent::Rows(rows) => rows,
+            ReadEvent::Columns(_) => panic!("columns after the first event"),
+        })
+        .collect();
+    let sizes: Vec<usize> = batches.iter().map(|rows| rows.len()).collect();
+    let (firsts, seconds): (Vec<Value>, Vec<Value>) = batches
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .map(|row| (row[0].clone(), row[1].clone()))
+        .unzip();
+
+    let descending: Vec<Value> = (0..1300).rev().map(Value::Int).collect();
+    assert_eq!(
+        format!("{:?}", (&read[0], sizes, firsts)),
+        format!(
+            "{:?}",
+            (
+                columns(&[("i", "BIGINT"), ("iv", "INTERVAL")]),
+                vec![512, 512, 276],
+                descending
+            )
+        )
+    );
+    assert_eq!(seconds, vec![string("1 day"); 1300]);
+}
+
+#[test]
+fn empty_result_reads_only_its_columns() {
+    assert_same(
+        &events(&*empty(), "SELECT 1 AS one WHERE false").expect("read"),
+        &[columns(&[("one", "INTEGER")])],
+    );
+}
+
+#[test]
+fn repeated_column_names_survive_the_cast_select() {
+    let db = seeded(
+        "CREATE TABLE a (id INTEGER, u INTERVAL); CREATE TABLE b (id INTEGER); \
+         INSERT INTO a VALUES (1, INTERVAL '1 day'); INSERT INTO b VALUES (2);",
+    );
+
+    assert_same(
+        &events(
+            &*db,
+            r#"SELECT a.id, b.id, a.u AS "time off" FROM a JOIN b ON a.id + 1 = b.id"#,
+        )
+        .expect("read"),
+        &[
+            columns(&[
+                ("id", "INTEGER"),
+                ("id", "INTEGER"),
+                ("time off", "INTERVAL"),
+            ]),
+            ReadEvent::Rows(vec![vec![Value::Int(1), Value::Int(2), string("1 day")]]),
+        ],
+    );
+}
+
+#[test]
+fn break_stops_the_read() {
+    let db = empty();
+    let sql = "SELECT * FROM range(2000) t(i)";
+
+    let (on_columns, seen) = read_until(&*db, sql, |_| true);
+    assert_eq!(on_columns, Ok(()));
+    assert_same(&seen, &[columns(&[("i", "BIGINT")])]);
+
+    let (on_rows, seen) = read_until(&*db, sql, |event| matches!(event, ReadEvent::Rows(_)));
+    assert_eq!(on_rows, Ok(()));
+    assert_same(
+        &seen,
+        &[
+            columns(&[("i", "BIGINT")]),
+            ReadEvent::Rows((0..512).map(|i| vec![Value::Int(i)]).collect()),
+        ],
+    );
+}
+
+#[test]
+fn sql_error_quotes_the_callers_text() {
+    let (result, seen) = read_until(&*empty(), "SELEC 1", |_| false);
+    assert_eq!(
+        (result, seen),
+        (
+            Err(DuckError::Sql {
+                reason:
+                    "Parser Error: syntax error at or near \"SELEC\"\n\nLINE 1: SELEC 1\n        ^"
+                        .into(),
+            }),
+            vec![]
+        )
+    );
 }
