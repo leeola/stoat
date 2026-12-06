@@ -87,8 +87,14 @@
         # builder's CPU, so a native build that reaches another machine through
         # a cache carries instructions that machine may lack.
         #
-        # pkg-config and zlib serve libgit2-sys and libz-sys, the workspace's
-        # only crates that link native code.
+        # pkg-config and zlib serve libgit2-sys and libz-sys. libduckdb-sys
+        # links nixpkgs' libduckdb, which ships no pkg-config file, so the two
+        # DUCKDB_* variables point its build script at the `lib` and `dev`
+        # outputs. The `duckdb` crate's version encodes the DuckDB release its
+        # checked-in bindings declare (1.10505.0 binds DuckDB 1.5.5), so a flake
+        # update that moves `pkgs.duckdb` to another release takes the matching
+        # `duckdb = "=..."` pin in Cargo.toml in the same commit, and the
+        # reverse.
         commonPackage = targetCpu: mkPackage: {
           version = "0.1.0";
           # A git flake's source holds only tracked and staged files, so
@@ -97,7 +103,10 @@
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [ pkgs.zlib ];
+          buildInputs = [
+            pkgs.zlib
+            pkgs.duckdb
+          ];
           # The verification commands in CLAUDE.md own testing, and the workspace
           # tests need the devshell's software-rasterizer setup.
           doCheck = false;
@@ -105,6 +114,9 @@
           # when Rust's `cc` crate canonicalizes Apple triples before
           # invoking clang (e.g. `aarch64-apple-darwin` -> `arm64-apple-macosx`).
           NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
+          # The libduckdb outputs the comment over commonPackage describes.
+          DUCKDB_LIB_DIR = "${pkgs.duckdb.lib}/lib";
+          DUCKDB_INCLUDE_DIR = "${pkgs.duckdb.dev}/include";
           RUSTFLAGS = pkgs.lib.optionalString (targetCpu != null) "-C target-cpu=${targetCpu}";
           # Both binaries' build scripts read these in place of git.
           STOAT_COMMIT = commit;
@@ -243,6 +255,9 @@
                 # libgit2-sys, libz-sys). Zig ships the darwin libc headers; the
                 # host gcc rejects Apple's flags.
                 zig
+                # The libduckdb every cargo build links. LD_LIBRARY_PATH below
+                # picks its `lib` output up from this list.
+                duckdb
                 # A color emoji face for the terminal to fall back to. The
                 # bundled faces cover text and symbols but carry no emoji, and
                 # the fallback only finds an installed one.
@@ -289,6 +304,10 @@
             # when Rust's `cc` crate canonicalizes Apple triples before
             # invoking clang (e.g. `aarch64-apple-darwin` -> `arm64-apple-macosx`).
             NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
+
+            # The version rule for this libduckdb is stated over commonPackage.
+            DUCKDB_LIB_DIR = "${pkgs.duckdb.lib}/lib";
+            DUCKDB_INCLUDE_DIR = "${pkgs.duckdb.dev}/include";
 
             # difftastic line-based diffing for TUI snapshots.
             DFT_OVERRIDE = "stoat/src/snapshots/*.snap:text";

@@ -35,3 +35,9 @@ type-check only under a darwin target. Darwin's `openpty` takes mutable
 declares `TIOCSCTTY` narrower than the ioctl request type.
 `scripts/check-darwin.sh` cross-checks that target from Linux. It needs the
 `aarch64-apple-darwin` std and zig, which the flake devshell provides.
+
+Every build of the workspace links nixpkgs' libduckdb. The `duckdb` crate
+finds it through `DUCKDB_LIB_DIR` and `DUCKDB_INCLUDE_DIR`, which the flake
+devshell sets, so a build in a shell without them fails at link.
+`scripts/check-darwin.sh` needs no darwin libduckdb because a check never
+links.

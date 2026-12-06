@@ -10,6 +10,7 @@ members = [
   "config",
   "host",
   "host_clipboard",
+  "host_duckdb",
   "host_git",
   "host_lsp",
   "host_terminal",
@@ -131,6 +132,7 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 flate2 = "1"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
+duckdb = { version = "=1.10505.0", default-features = false }
 
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]
