@@ -65,6 +65,8 @@ const TINT_INTERNAL: [u8; 3] = [0x1b, 0x2a, 0x2d];
 const KIND_TINT: [u8; 3] = TINT_INTERNAL;
 const TINT_SPECIAL: [u8; 3] = [0x2a, 0x22, 0x36];
 const TINT_SUCCESS: [u8; 3] = [0x1d, 0x2a, 0x1f];
+const TINT_FILTER: [u8; 3] = [0x29, 0x25, 0x1b];
+const TINT_SORT: [u8; 3] = [0x1d, 0x24, 0x33];
 const SPECIAL: [u8; 3] = [0xc5, 0x9a, 0xf0];
 const DANGER: [u8; 3] = [0xf2, 0x77, 0x7f];
 const SUCCESS: [u8; 3] = [0x8f, 0xd1, 0x8a];
@@ -74,6 +76,8 @@ const TAB_WASH: [u8; 3] = [0x24, 0x35, 0x52];
 const CURSOR_SECONDARY: [u8; 3] = [0x8a, 0x90, 0x9c];
 const CURSOR_LINE: [u8; 3] = [0x1b, 0x1e, 0x24];
 const READONLY_FRAME: [u8; 3] = [0x8a, 0x76, 0x50];
+const TABLE_QUERY: [u8; 3] = [0x14, 0x16, 0x19];
+const TABLE_CURSOR_ROW: [u8; 3] = [0x1c, 0x1f, 0x25];
 const TINT_OURS: [u8; 3] = [0x18, 0x24, 0x1b];
 const TINT_THEIRS: [u8; 3] = [0x23, 0x1d, 0x2e];
 const TINT_CONFLICT: [u8; 3] = [0x2a, 0x1b, 0x1d];
@@ -4476,6 +4480,120 @@ fn the_data_chord_returns_to_the_grid() {
     expect_data_view_chip(&shot, &mut home, "chord_returns_to_grid");
 }
 
+/// The raw csv table draws its Query Editor, strip, header, and body rows at
+/// the board heights, inside a dashed read-only frame.
+///
+/// The frame's border is the pixel box from (14, 40) to (1425, 869). Inside
+/// it, the Query Editor's one line takes y 41 to 66 on the query surface, with
+/// its rule at y 67. The strip takes y 68 to 91, with its rule at y 92, and
+/// the header takes y 93 to 112 on the hatch, with its hairline at y 113. The
+/// body rows start at y 114, the first under the cursor's fill. Each rule
+/// spans the frame's inside, x 15 to 1424.
+///
+/// The frame's top side draws 3 px dashes 2 px apart, a gap at x 32 and 33
+/// and a dash from x 34. Left of the Frame Label its longest run of the frame
+/// color is one dash.
+#[test]
+fn the_raw_table_draws_its_regions_at_the_board_heights() {
+    let mut home = support::scratch_home();
+    let shot = sales_table_frame(home.path(), "");
+
+    let checks = [
+        (
+            "the Query Editor's line on its surface",
+            pixels_of(&shot, (20, 45, 1400, 18), TABLE_QUERY) >= 1400 * 18 * 9 / 10,
+        ),
+        (
+            "the query's rule at y 67",
+            dominant_color(&shot, (15, 67, 1410, 1)) == DIVIDER,
+        ),
+        (
+            "the strip's rule at y 92",
+            dominant_color(&shot, (15, 92, 1410, 1)) == DIVIDER,
+        ),
+        (
+            "the header's hairline at y 113",
+            dominant_color(&shot, (15, 113, 1410, 1)) == HAIRLINE,
+        ),
+        (
+            "the header's hatch from y 93",
+            dominant_color(&shot, (20, 93, 1, 20)) == HATCH,
+        ),
+        (
+            "the cursor row from y 114",
+            dominant_color(&shot, (15, 114, 1410, 18)) == TABLE_CURSOR_ROW,
+        ),
+        (
+            "the frame's top side in 3 px dashes",
+            longest_run(&shot, (30, 40, 1000), READONLY_FRAME) == 3,
+        ),
+        (
+            "a gap at x 33 and a dash at x 34",
+            [pixel(&shot, 33, 40), pixel(&shot, 34, 40)] == [BASE, READONLY_FRAME],
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "raw_table_regions");
+}
+
+/// Two typed clauses tint their rows of the Query Editor, and the strip draws
+/// their chips beside the lit capabilities.
+///
+/// The keys type `filter region == "west"` and `sort -revenue` on the Query
+/// Editor's two lines and return to the grid. The filter's row takes y 45 to
+/// 62 and the sort's y 63 to 80. Each fills with its chip's tint from x 17,
+/// behind a 2 px bar of the chip's color at x 15 and 16.
+///
+/// Two lines make the Query Editor 44 px tall, so its rule moves to y 85 and
+/// the strip takes y 86 to 109, with its rule at y 110. Each chip's tint fills
+/// the 16 px from 4 px under the strip's top, y 90 to 105, and the lit
+/// capabilities' tint fills 14 px at the strip's right, y 91 to 104. No other
+/// row from the query's rule to the strip's holds a pixel of the three tints.
+#[test]
+fn the_raw_table_strip_draws_its_chips_and_capabilities() {
+    let mut home = support::scratch_home();
+    let shot = sales_table_frame(
+        home.path(),
+        "ifilter region == \"west\"<Enter>sort -revenue<Esc><Tab><Settle>",
+    );
+
+    let strip_rows = |color| -> Vec<u32> {
+        (85..=110)
+            .filter(|&y| pixels_of(&shot, (15, y, 1410, 1), color) > 0)
+            .collect()
+    };
+    let checks = [
+        (
+            "the filter clause's bar",
+            bar_columns(&shot, (45, 18), WARNING) == [15, 16],
+        ),
+        (
+            "the sort clause's bar",
+            bar_columns(&shot, (63, 18), ACCENT) == [15, 16],
+        ),
+        (
+            "the filter clause's row on its tint",
+            dominant_color(&shot, (17, 45, 1408, 18)) == TINT_FILTER,
+        ),
+        (
+            "the sort clause's row on its tint",
+            dominant_color(&shot, (17, 63, 1408, 18)) == TINT_SORT,
+        ),
+        (
+            "the filter chip's 16 px tint",
+            strip_rows(TINT_FILTER) == (90..106).collect::<Vec<u32>>(),
+        ),
+        (
+            "the sort chip's 16 px tint",
+            strip_rows(TINT_SORT) == (90..106).collect::<Vec<u32>>(),
+        ),
+        (
+            "the capabilities' 14 px tint",
+            strip_rows(TINT_INTERNAL) == (91..105).collect::<Vec<u32>>(),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "raw_table_strip");
+}
+
 /// A finder row of a data file ends in its `opens as` chip, on the chip's
 /// tint.
 ///
@@ -4874,6 +4992,24 @@ fn settled_frame(home: &Path, fixture: &str, file: &str, keys: &str) -> Snapshot
     session.snapshot().expect("a snapshot")
 }
 
+/// The frame the `data-view` scene settles on with `data/sales.csv.gz` open as
+/// its table grid, once the grid's rows land and `keys` play.
+///
+/// A table's rows land from a run that can end after the first frame settles,
+/// so the scene waits for the cursor's fill on the first body row, y 114 to
+/// 131. The session ends before this returns, as in [`settled_frame`].
+fn sales_table_frame(home: &Path, keys: &str) -> Snapshot {
+    let mut session = spawn_settled(home, "data-view", "data/sales.csv.gz");
+    wait_for_color(
+        &mut session,
+        (15, 114, 1410, 18),
+        TABLE_CURSOR_ROW,
+        "the table's cursor row",
+    );
+    play(&mut session, keys);
+    session.snapshot().expect("a snapshot")
+}
+
 /// The frame the blame scene settles on with its Blame Column on, once the
 /// blame lands and `keys` play.
 ///
@@ -5093,6 +5229,26 @@ fn expect_region(shot: &Snapshot, home: &mut TempDir, rect: PixelRect, want: [u8
         "{what}: most pixels of {rect:?} are {}, not {}; the frame is {}",
         hex(found),
         hex(want),
+        frame.display(),
+    );
+}
+
+/// Panics unless every check of `checks` holds, naming each one that fails.
+///
+/// A miss saves the frame as [`expect_region`] does.
+fn expect_checks(shot: &Snapshot, home: &mut TempDir, checks: &[(&str, bool)], what: &str) {
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|(_, held)| !held)
+        .map(|(check, _)| *check)
+        .collect();
+    if failed.is_empty() {
+        return;
+    }
+
+    let frame = keep_frame(shot, home, what);
+    panic!(
+        "{what}: these checks fail: {failed:?}; the frame is {}",
         frame.display(),
     );
 }
