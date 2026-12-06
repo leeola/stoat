@@ -428,8 +428,8 @@ fn the_grid_shows_names_then_rows() {
         [
             "",
             with_corner("   1", RAW_CORNER, 80).as_str(),
-            "  chips and the column menu wri\u{2026} 10 rows \
-             \u{2502}  sort   filter   SQL   join   edit",
+            "  chips and the column menu w\u{2026} 10 rows \
+             \u{2502}  sort   filter   group   join   edit",
             "      order_id int  date date   region string  product string  qty int",
             "   1         10241  2026-10-13  west           stoat tee             6",
             "   2         10242  2026-10-12  west           ermine mug            9",
@@ -484,16 +484,16 @@ fn an_empty_result_says_why_on_its_first_row() {
             [
                 "",
                 query.as_str(),
-                "  chips and the column menu writ\u{2026} 0 rows \
-                 \u{2502}  sort   filter   SQL   join   edit",
+                "  chips and the column menu wr\u{2026} 0 rows \
+                 \u{2502}  sort   filter   group   join   edit",
                 "      a string  b string",
                 "  no rows",
             ],
             [
                 "",
                 query.as_str(),
-                "  view  tree   table  chips and the colum\u{2026}  \
-                 sort   filter   SQL   join   edit",
+                "  view  tree   table  chips and the col\u{2026}  \
+                 sort   filter   group   join   edit",
                 "      path                          type              value",
                 "  bad.json: line 1, column 3: expected a member name or '}'",
             ],
@@ -904,8 +904,8 @@ fn the_grid_draws_from_its_scroll() {
         [
             "",
             with_corner("   1", RAW_CORNER, 80).as_str(),
-            "  chips and the column menu wri\u{2026} 10 rows \
-             \u{2502}  sort   filter   SQL   join   edit",
+            "  chips and the column menu w\u{2026} 10 rows \
+             \u{2502}  sort   filter   group   join   edit",
             "      region string  product string  qty int  revenue decimal  rep string",
             "   5  east           ermine mug           10           140.00  sol",
             "   6  west           den lamp             11           649.00  rue",
@@ -964,8 +964,8 @@ fn the_cursor_column_is_drawn_whole() {
         [
             "",
             query.as_str(),
-            "  chips and the column menu write\u{2026} 1 row \
-             \u{2502}  sort   filter   SQL   join   edit",
+            "  chips and the column menu wri\u{2026} 1 row \
+             \u{2502}  sort   filter   group   join   edit",
             "      g string",
             body.as_str(),
         ],
@@ -1301,8 +1301,8 @@ fn the_query_rows_sit_between_the_label_and_the_strip() {
                 "",
                 "   1  take 2",
                 with_corner("   2  select {qty}", RAW_CORNER, 120).as_str(),
-                "   take 2 \u{d7}   select {qty} \u{d7}  chips and the column menu write into the \
-                 \u{2026} 10 rows \u{2502}  sort   filter   SQL   join   edit",
+                "   take 2 \u{d7}   select {qty} \u{d7}  chips and the column menu write into \
+                 th\u{2026} 10 rows \u{2502}  sort   filter   group   join   edit",
                 "      order_id int  date date   region string  product string  qty int  \
                  revenue decimal  rep string",
             ]
@@ -1545,7 +1545,7 @@ fn the_strip_reads_chips_then_count_then_capabilities() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
     ran_query(&mut h, "filter region == \"west\"\nsort {-revenue}");
     let strip = "  filter  region == \"west\" \u{d7}  sort  \u{2193} revenue \u{d7}  chips and \
-                 the col\u{2026} 3 of 10 rows \u{2502}  sort   filter   SQL   join   edit";
+                 the c\u{2026} 3 of 10 rows \u{2502}  sort   filter   group   join   edit";
 
     assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
 }
@@ -1556,8 +1556,8 @@ fn each_kind_of_chip_has_one_word() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
     ran_query(&mut h, "filter qty > 5 && qty < 11\nsort {-qty, date}");
     let strip = "  filter  qty > 5 \u{d7}   qty < 11 \u{d7}  sort  \u{2193} qty \u{d7}   \
-                 \u{2191} date \u{d7}  chips \u{2026} 6 of 10 rows \u{2502}  sort   filter   \
-                 SQL   join   edit";
+                 \u{2191} date \u{d7}  chip\u{2026} 6 of 10 rows \u{2502}  sort   filter   \
+                 group   join   edit";
 
     assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
 }
@@ -1570,7 +1570,7 @@ fn chips_take_their_kind_colors() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
     ran_query(
         &mut h,
-        "filter qty > 1 | sort {date} | at x | take 2 | delete | into out",
+        "filter qty > 1 | sort {date} | at x | take 2 | delete | into o",
     );
     let cell = |x| {
         let cell = &h.rendered_buffer()[(x, 2)];
@@ -1598,7 +1598,7 @@ fn chips_take_their_kind_colors() {
         (
             Some(
                 "  filter  qty > 1 \u{d7}  sort  \u{2191} date \u{d7}   x \u{d7}   take 2 \u{d7}   \
-                 delete \u{d7}   out \u{d7}  10 rows \u{2502}  sort   filter   SQL   join   edit"
+                 delete \u{d7}   o \u{d7}  10 rows \u{2502}  sort   filter   group   join   edit"
                     .to_string()
             ),
             [
@@ -1627,8 +1627,8 @@ fn a_skip_is_counted_beside_the_rows() {
         (rows(&h, 3).pop(), ink(&h, 54, 2)),
         (
             Some(
-                "  filter  qty >= 3 \u{d7}  chips and the c\u{2026} 8 of 10 rows \u{b7} 1 \
-                 skipped: qty is a string \u{2502}  sort   filter   SQL   join   edit"
+                "  filter  qty >= 3 \u{d7}  chips and the\u{2026} 8 of 10 rows \u{b7} 1 \
+                 skipped: qty is a string \u{2502}  sort   filter   group   join   edit"
                     .to_string()
             ),
             scope_fg(&h, scope::UI_TABLE_CELL_MIXED)
@@ -1645,9 +1645,9 @@ fn an_unlit_capability_is_struck() {
     let struck = Modifier::CROSSED_OUT;
 
     assert_eq!(
-        (field(&h, 2, 83..118), [84, 91, 100, 106, 113].map(modifier)),
+        (field(&h, 2, 81..118), [82, 89, 98, 106, 113].map(modifier)),
         (
-            " sort   filter   SQL   join   edit ".to_string(),
+            " sort   filter   group   join   edit ".to_string(),
             [
                 Modifier::empty(),
                 Modifier::empty(),
@@ -1666,7 +1666,7 @@ fn chips_past_the_count_are_counted() {
     let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
     ran_query(&mut h, "filter qty > 1 && qty > 2 && qty > 3 && qty > 4");
 
-    let strip = "  filter  qty > 1 \u{d7}  +3     8 of 10 rows \u{2502}  sort   filter   SQL   \
+    let strip = "  filter  qty > 1 \u{d7}  +3   8 of 10 rows \u{2502}  sort   filter   group   \
                  join   edit";
 
     assert_eq!(rows(&h, 3).pop(), Some(strip.to_string()));
@@ -1707,9 +1707,9 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
             vec![
                 (72, 6, BorderStyle::Light, HAIRLINE, None),
                 boxed(65, 6, lit),
-                boxed(59, 5, lit),
-                boxed(50, 8, lit),
-                boxed(43, 6, lit),
+                boxed(57, 7, lit),
+                boxed(48, 8, lit),
+                boxed(41, 6, lit),
                 boxed(9, 11, FILTER_CHIP[0]),
             ],
             Some(" \u{2500}".to_string()),
@@ -1717,10 +1717,10 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
     );
 }
 
-/// The Capability Strip lights `SQL` and `join` beside `sort` and `filter`,
+/// The Capability Strip lights `group` and `join` beside `sort` and `filter`,
 /// each on the lit fill, and leaves `edit` off it.
 #[test]
-fn the_strip_lights_join_and_sql() {
+fn the_strip_lights_join_and_group() {
     let h = shown_in_cells("sales.csv", SALES_CSV);
     let on = h.stoat.theme.get(scope::UI_TABLE_CAPABILITY_ON).bg;
     let lit: Vec<String> = runs_of(&h, on.expect("a lit fill"))
@@ -1729,7 +1729,7 @@ fn the_strip_lights_join_and_sql() {
         .map(|(y, cols)| field(&h, y, cols))
         .collect();
 
-    assert_eq!(lit, [" sort ", " filter ", " SQL ", " join "]);
+    assert_eq!(lit, [" sort ", " filter ", " group ", " join "]);
 }
 
 /// With no query the strip draws no chip, and the count reads the rows alone,
@@ -1741,8 +1741,8 @@ fn an_empty_query_shows_the_count_alone() {
     assert_eq!(
         rows(&h, 3).pop(),
         Some(
-            "  chips and the column menu write into the query \u{b7} edits re-derive the \
-             \u{2026} 10 rows \u{2502}  sort   filter   SQL   join   edit"
+            "  chips and the column menu write into the query \u{b7} edits re-derive \
+             th\u{2026} 10 rows \u{2502}  sort   filter   group   join   edit"
                 .to_string()
         )
     );
@@ -3178,9 +3178,9 @@ fn the_strip_count_reads_gray_between_hairline_dividers() {
     let [top, right, _, _] = frame_inner(&h);
     let strip = top + 4 + 18 + 4 + 1;
 
-    let block = right - 8 - 35 * 9;
+    let block = right - 8 - 37 * 9;
     let count = block - 6 - 1 - 6 - sized_px(&h, TypeRole::Caption, "3 of 10 rows");
-    let hint = "chips and the column menu write into \u{2026}";
+    let hint = "chips and the column menu write int\u{2026}";
     let hint_at = count - 6 - 1 - 6 - sized_px(&h, TypeRole::Small, hint);
     let rule = |x| (px_col(x), M1.cols(1), strip + 6, M1.rows16(12), HAIRLINE, 0);
     let lit = [0x1b, 0x2a, 0x2d];
@@ -3223,7 +3223,7 @@ fn a_pixel_strip_draws_its_view_switch_from_its_cells() {
                 (column(8), "tree"),
                 (column(15), "table")
             ],
-            "chips and the column menu write into the query\u{2026}",
+            "chips and the column menu write into the que\u{2026}",
         ),
     );
 }
@@ -3256,7 +3256,7 @@ fn a_pixel_strip_reads_its_skip_notes_after_its_count() {
 
     let (count, notes) = ("8 of 10 rows", " \u{b7} 1 skipped: qty is a string");
     let both = format!("{count}{notes}");
-    let at = right - 8 - 35 * 9 - 7 - 6 - sized_px(&h, TypeRole::Caption, &both);
+    let at = right - 8 - 37 * 9 - 7 - 6 - sized_px(&h, TypeRole::Caption, &both);
     let caption = h.stoat.theme.type_scale(TypeRole::Caption);
     let offset = text_run::advance_sixteenths(count.chars().count(), caption);
     let mixed = style_rgb(h.stoat.theme.get(scope::UI_TABLE_CELL_MIXED).fg);
@@ -3288,7 +3288,7 @@ fn a_pixel_strip_draws_its_hint_only_when_four_chars_fit() {
     };
 
     assert_eq!(
-        [hint(53), hint(54)],
+        [hint(55), hint(56)],
         [None, Some("chi\u{2026}".to_string())]
     );
 }

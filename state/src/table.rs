@@ -2244,13 +2244,13 @@ pub fn count_text(table: &TableState) -> (String, String) {
 /// The Capability Strip of a raw file's table, each entry with whether the
 /// table can do it.
 ///
-/// The engine sorts, filters, groups, folds, and joins a raw file's records,
-/// and a raw file has no edits.
+/// The engine sorts, filters, groups, and joins a raw file's records, so
+/// those entries are lit. A raw file has no edits, so `edit` is not.
 pub fn capabilities() -> [(&'static str, bool); 5] {
     [
         ("sort", true),
         ("filter", true),
-        ("SQL", true),
+        ("group", true),
         ("join", true),
         ("edit", false),
     ]
@@ -2478,9 +2478,10 @@ pub fn column_widths(
 #[cfg(test)]
 mod tests {
     use super::{
-        column_widths, count_text, frame_label, header_marks, publish, read_doc, regions, span_in,
-        status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat, Sources, TableBox,
-        TableLayout, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH, TREE_RECORD_LIMIT,
+        capabilities, column_widths, count_text, frame_label, header_marks, publish, read_doc,
+        regions, span_in, status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat,
+        Sources, TableBox, TableLayout, TableMsg, TableState, TableStatus, QUERY_DIAGNOSTICS_PATH,
+        TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3007,6 +3008,22 @@ mod tests {
                     " \u{b7} 1 skipped: qty is a string".to_string()
                 ),
             ],
+        );
+    }
+
+    /// The Capability Strip reads the boards' five words, `group` third, and
+    /// lights every one but `edit`.
+    #[test]
+    fn the_capability_strip_reads_group() {
+        assert_eq!(
+            capabilities(),
+            [
+                ("sort", true),
+                ("filter", true),
+                ("group", true),
+                ("join", true),
+                ("edit", false),
+            ]
         );
     }
 
