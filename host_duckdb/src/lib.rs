@@ -86,6 +86,20 @@ pub trait Database: Send + Sync {
         sql: &str,
         sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
     ) -> Result<(), DuckError>;
+
+    /// Stop the read or execute this handle is running, which then answers
+    /// [`DuckError::Interrupted`].
+    ///
+    /// The interrupt touches only this handle, so another handle of the same
+    /// database keeps running. A read notices it at its next batch at the
+    /// latest, and any failure of a statement that was interrupted reads as
+    /// [`DuckError::Interrupted`]. An execute whose statements have all run
+    /// still commits. With nothing running it does nothing, and the handle
+    /// runs its next statement as usual.
+    ///
+    /// It never waits for the running statement, so another thread, or a
+    /// read's own sink, may call it while a statement holds the handle.
+    fn interrupt(&self);
 }
 
 /// A table or view of a database, as [`Database::relations`] lists it.
@@ -144,6 +158,9 @@ pub enum DuckError {
     /// DuckDB rejected a statement, and `reason` is its message unchanged.
     #[snafu(display("{reason}"))]
     Sql { reason: String },
+    /// [`Database::interrupt`] stopped the statement.
+    #[snafu(display("interrupted"))]
+    Interrupted,
 }
 
 #[cfg(test)]

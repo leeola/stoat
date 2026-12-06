@@ -2,14 +2,17 @@ use crate::{
     cell, types::DuckType, ColumnInfo, Database, DuckError, ReadEvent, RelationInfo, RelationKind,
     BATCH_ROWS,
 };
-use duckdb::{Connection, Error};
+use duckdb::{Connection, Error, InterruptHandle};
 use std::{
     borrow::Cow,
     collections::HashMap,
     mem,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
 };
 
 /// The columns of every relation the database itself holds, in each
@@ -74,7 +77,35 @@ struct Lease {
 /// the lock opens the file only after the instance has closed.
 pub(crate) struct Session {
     conn: Mutex<Connection>,
+    /// The engine's way to stop the statement `conn` is running.
+    ///
+    /// It takes no lock on `conn`, so another thread, or a read's own sink,
+    /// can use it while a statement holds the connection.
+    interrupt: Arc<InterruptHandle>,
+    /// Whether an interrupt arrived since `read` or `execute` last took the
+    /// connection.
+    ///
+    /// DuckDB fails an interrupted statement with a plain failure whose code
+    /// says nothing of the cause, so this flag is what tells an interrupt
+    /// apart from a statement that failed on its own.
+    interrupted: AtomicBool,
+    /// Whether [`Database::interrupt`] reaches the engine, which holds only
+    /// while a read or the statements of an execute run.
+    ///
+    /// An interrupt that landed on the rollback after a failed execute would
+    /// leave the connection in an aborted transaction that fails every later
+    /// statement, so the rollback runs disarmed.
+    armed: Mutex<bool>,
     _lease: Lease,
+}
+
+/// A read or the statements of an execute in flight, during which
+/// [`Database::interrupt`] reaches the engine.
+///
+/// Dropping it disarms the session, also when the statement fails or a sink
+/// panics.
+struct Armed<'a> {
+    armed: &'a Mutex<bool>,
 }
 
 impl Pool {
@@ -117,11 +148,15 @@ impl Pool {
                 },
             }
         };
+        let interrupt = conn.interrupt_handle();
 
         // A lease drops by taking the table lock, so it is built only once the
         // guard above is released.
         Ok(Session {
             conn: Mutex::new(conn),
+            interrupt,
+            interrupted: AtomicBool::new(false),
+            armed: Mutex::new(false),
             _lease: Lease {
                 pool: Arc::clone(self),
                 key: key.to_path_buf(),
@@ -149,14 +184,57 @@ impl Drop for Lease {
     }
 }
 
+impl Session {
+    /// Let [`Database::interrupt`] reach the engine until the guard drops.
+    fn arm(&self) -> Armed<'_> {
+        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        Armed { armed: &self.armed }
+    }
+
+    /// The error a failed statement of `read` or `execute` answers.
+    fn failure(&self, error: Error) -> DuckError {
+        if self.interrupted.load(Ordering::SeqCst) {
+            DuckError::Interrupted
+        } else {
+            sql_error(error)
+        }
+    }
+
+    /// Hand a batch of rows to `sink`, or answer [`DuckError::Interrupted`]
+    /// when an interrupt arrived since the read began.
+    ///
+    /// DuckDB holds the whole result once the statement has run, and it may
+    /// hand out more of it after an interrupt, so the read checks the flag
+    /// itself before every batch.
+    fn send(
+        &self,
+        sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
+        rows: ReadEvent,
+    ) -> Result<ControlFlow<()>, DuckError> {
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(DuckError::Interrupted);
+        }
+        Ok(sink(rows))
+    }
+}
+
 impl Database for Session {
     fn execute(&self, statements: &[&str]) -> Result<(), DuckError> {
         let conn = self.conn.lock().expect("duckdb session lock");
-        let tx = conn.unchecked_transaction().map_err(sql_error)?;
-        for statement in statements {
-            tx.execute_batch(statement).map_err(sql_error)?;
+        self.interrupted.store(false, Ordering::SeqCst);
+        let failed = |error: Error| self.failure(error);
+
+        // Only the caller's statements run armed. The guard drops before the
+        // transaction, so the rollback that dropping it runs after a failure
+        // cannot be interrupted, and neither can the commit.
+        let tx = conn.unchecked_transaction().map_err(failed)?;
+        {
+            let _armed = self.arm();
+            for statement in statements {
+                tx.execute_batch(statement).map_err(failed)?;
+            }
         }
-        tx.commit().map_err(sql_error)
+        tx.commit().map_err(failed)
     }
 
     fn relations(&self) -> Result<Vec<RelationInfo>, DuckError> {
@@ -188,7 +266,11 @@ impl Database for Session {
         sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
     ) -> Result<(), DuckError> {
         let conn = self.conn.lock().expect("duckdb session lock");
-        let columns = describe(&conn, sql)?;
+        self.interrupted.store(false, Ordering::SeqCst);
+        let _armed = self.arm();
+        let failed = |error: Error| self.failure(error);
+
+        let columns = describe(&conn, sql).map_err(failed)?;
         let types: Vec<DuckType> = columns
             .iter()
             .map(|column| DuckType::parse(&column.type_text))
@@ -201,29 +283,46 @@ impl Database for Session {
         let readable: Vec<DuckType> = types.iter().map(DuckType::readable).collect();
         let mut statement = conn
             .prepare(&readable_select(sql, &columns, &types))
-            .map_err(sql_error)?;
-        let mut rows = statement.query([]).map_err(sql_error)?;
+            .map_err(failed)?;
+        let mut rows = statement.query([]).map_err(failed)?;
         let mut batch = Vec::with_capacity(BATCH_ROWS);
-        while let Some(row) = rows.next().map_err(sql_error)? {
+        while let Some(row) = rows.next().map_err(failed)? {
             let mut cells = Vec::with_capacity(columns.len());
             for (i, (column, ty)) in columns.iter().zip(&readable).enumerate() {
-                let value = row.get_ref(i).map_err(sql_error)?;
+                let value = row.get_ref(i).map_err(failed)?;
                 cells.push(cell::read(value, ty, &column.name));
             }
             batch.push(cells);
 
             if batch.len() == BATCH_ROWS {
                 let full = mem::replace(&mut batch, Vec::with_capacity(BATCH_ROWS));
-                if sink(ReadEvent::Rows(full)).is_break() {
+                if self.send(sink, ReadEvent::Rows(full))?.is_break() {
                     return Ok(());
                 }
             }
         }
 
         if !batch.is_empty() {
-            let _ = sink(ReadEvent::Rows(batch));
+            let _ = self.send(sink, ReadEvent::Rows(batch))?;
         }
         Ok(())
+    }
+
+    fn interrupt(&self) {
+        // The flag is set first, so the failure the engine raises always
+        // finds it set. The engine is reached under the `armed` lock, so a
+        // disarm waits out an interrupt in flight.
+        self.interrupted.store(true, Ordering::SeqCst);
+        let armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *armed {
+            self.interrupt.interrupt();
+        }
+    }
+}
+
+impl Drop for Armed<'_> {
+    fn drop(&mut self) {
+        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = false;
     }
 }
 
@@ -285,9 +384,8 @@ fn row_count(conn: &Connection, schema: &str, name: &str) -> Result<Option<u64>,
 /// When the describe fails and `sql` fails on its own as well, the error is
 /// that of `sql`, so its message quotes the caller's text and not the
 /// `DESCRIBE` in front of it.
-fn describe(conn: &Connection, sql: &str) -> Result<Vec<ColumnInfo>, DuckError> {
-    described_columns(conn, sql)
-        .map_err(|error| sql_error(conn.prepare(sql).err().unwrap_or(error)))
+fn describe(conn: &Connection, sql: &str) -> Result<Vec<ColumnInfo>, Error> {
+    described_columns(conn, sql).map_err(|error| conn.prepare(sql).err().unwrap_or(error))
 }
 
 fn described_columns(conn: &Connection, sql: &str) -> Result<Vec<ColumnInfo>, Error> {

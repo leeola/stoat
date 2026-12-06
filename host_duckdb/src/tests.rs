@@ -3,7 +3,13 @@ use crate::{
     RelationInfo, RelationKind,
 };
 use rust_decimal::Decimal;
-use std::{ops::ControlFlow, path::Path, sync::Arc};
+use std::{
+    ops::ControlFlow,
+    path::Path,
+    sync::Arc,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
 use stoat_kit::{
     doc::json,
     temporal::Temporal,
@@ -109,6 +115,41 @@ fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
 
 fn node(column: &str, text: &str) -> Value {
     Value::Node(json::parse(column, text.into()).expect("json").root())
+}
+
+fn selec_rejected() -> Result<(), DuckError> {
+    Err(DuckError::Sql {
+        reason: "Parser Error: syntax error at or near \"SELEC\"\n\nLINE 1: SELEC 1\n        ^"
+            .into(),
+    })
+}
+
+/// Assert that `db` reads `SELECT 42 AS n` whole.
+fn assert_reads_42(db: &dyn Database) {
+    assert_same(
+        &events(db, "SELECT 42 AS n").expect("read"),
+        &[
+            columns(&[("n", "INTEGER")]),
+            ReadEvent::Rows(vec![vec![Value::Int(42)]]),
+        ],
+    );
+}
+
+/// Interrupt `db` every millisecond until `worker` finishes, and fail the
+/// test after 60 s.
+///
+/// One call is not enough, because an interrupt that lands before the
+/// worker's statement clears the flag is lost.
+fn interrupt_until_finished<T>(db: &dyn Database, worker: &JoinHandle<T>) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !worker.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "statement still running after 60 s of interrupts"
+        );
+        db.interrupt();
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -549,15 +590,83 @@ fn break_stops_the_read() {
 #[test]
 fn sql_error_quotes_the_callers_text() {
     let (result, seen) = read_until(&*empty(), "SELEC 1", |_| false);
+    assert_eq!((result, seen), (selec_rejected(), vec![]));
+}
+
+#[test]
+fn interrupt_from_the_sink_ends_the_read() {
+    let db = empty();
+    let (result, seen) = read_until(&*db, "SELECT * FROM range(2000)", |event| {
+        if matches!(event, ReadEvent::Rows(_)) {
+            db.interrupt();
+        }
+        false
+    });
+    let rows_events = seen
+        .iter()
+        .filter(|event| matches!(event, ReadEvent::Rows(_)))
+        .count();
+    assert_eq!((result, rows_events), (Err(DuckError::Interrupted), 1));
+    assert_reads_42(&*db);
+
+    let (result, seen) = read_until(&*db, "SELECT 42 AS n", |_| {
+        db.interrupt();
+        false
+    });
     assert_eq!(
         (result, seen),
         (
-            Err(DuckError::Sql {
-                reason:
-                    "Parser Error: syntax error at or near \"SELEC\"\n\nLINE 1: SELEC 1\n        ^"
-                        .into(),
-            }),
-            vec![]
+            Err(DuckError::Interrupted),
+            vec![columns(&[("n", "INTEGER")])]
         )
     );
+}
+
+#[test]
+fn interrupt_from_another_thread_ends_a_running_read() {
+    let db = empty();
+    let worker = thread::spawn({
+        let db = Arc::clone(&db);
+        move || {
+            db.read(
+                "SELECT count(*) FROM range(100000000000) a, range(1000) b",
+                &mut |_| ControlFlow::Continue(()),
+            )
+        }
+    });
+
+    interrupt_until_finished(&*db, &worker);
+    assert_eq!(
+        worker.join().expect("reader thread"),
+        Err(DuckError::Interrupted)
+    );
+}
+
+#[test]
+fn interrupt_from_another_thread_ends_a_running_execute() {
+    let db = empty();
+    let worker = thread::spawn({
+        let db = Arc::clone(&db);
+        move || {
+            db.execute(&[
+                "CREATE TABLE c AS SELECT count(*) AS n FROM range(100000000000) a, range(1000) b",
+            ])
+        }
+    });
+
+    interrupt_until_finished(&*db, &worker);
+    assert_eq!(
+        (
+            worker.join().expect("executing thread"),
+            db.execute(&["SELEC 1"])
+        ),
+        (Err(DuckError::Interrupted), selec_rejected())
+    );
+}
+
+#[test]
+fn interrupt_with_nothing_running_leaves_the_next_read_whole() {
+    let db = empty();
+    db.interrupt();
+    assert_reads_42(&*db);
 }
