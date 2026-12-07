@@ -76,6 +76,10 @@ const TAB_WASH: [u8; 3] = [0x24, 0x35, 0x52];
 const CURSOR_SECONDARY: [u8; 3] = [0x8a, 0x90, 0x9c];
 const CURSOR_LINE: [u8; 3] = [0x1b, 0x1e, 0x24];
 const READONLY_FRAME: [u8; 3] = [0x8a, 0x76, 0x50];
+/// The solid ring of a DuckDB relation's table, `ui.table.frame.duck`.
+const DUCK_FRAME: [u8; 3] = [0x2f, 0x5a, 0x61];
+/// A table header's DuckDB Type Tag, `ui.table.header.type`.
+const TYPE_TAG: [u8; 3] = [0x5b, 0x61, 0x6d];
 const TABLE_QUERY: [u8; 3] = [0x14, 0x16, 0x19];
 const TABLE_CURSOR_ROW: [u8; 3] = [0x1c, 0x1f, 0x25];
 const SELECT: [u8; 3] = [0x23, 0x32, 0x4a];
@@ -4395,6 +4399,67 @@ fn a_csv_opens_as_the_table_grid() {
     expect_data_view_chip(&shot, &mut home, "csv_opens_as_grid");
 }
 
+/// A DuckDB table draws a solid teal frame, a cyan Frame Label, a Type Tag
+/// after each column's name, and four lit capability words.
+///
+/// The csv whose rows the relation holds opens as a table with a dashed ring,
+/// a label of another color, no tag, and five lit words, so the scene reads
+/// that table beside the relation's. Both stand where the raw table scene
+/// measures its frame, the border from (14, 40) to (1425, 869).
+///
+/// The label and the tags are thin text, so they count by nearness to their
+/// colors. The tags count against the csv header's count over the same
+/// pixels, a band where no tag draws.
+///
+/// The strip's lit words fill 14 px pills from y 73. On y 74, above the words'
+/// glyphs, each pill's fill runs unbroken, and the csv's five pills end in
+/// `edit`. The relation lights the four before it and leaves `edit`, which a
+/// relation cannot do, without a fill.
+#[test]
+fn a_duckdb_table_draws_its_frame_tags_and_capabilities() {
+    let mut home = support::scratch_home();
+    let duck = table_frame(home.path(), "duck-table", "stoat.duckdb", "");
+    let csv = table_frame(home.path(), "data-view", "data/sales.csv", "");
+    let near_count = |shot: &Snapshot, rect: PixelRect, color: [u8; 3]| {
+        pixels_where(shot, rect, |pixel| near(pixel, color))
+    };
+    let (label, header) = ((1100, 33, 314, 13), (48, 94, 1370, 18));
+    let lit = |shot| fill_runs(shot, (700, 74, 720), TINT_INTERNAL);
+    let (duck_lit, csv_lit) = (lit(&duck), lit(&csv));
+
+    let checks = [
+        (
+            "the frame's bottom edge is solid",
+            longest_run(&duck, (14, 869, 1412), DUCK_FRAME) >= 1380,
+        ),
+        (
+            "the csv's bottom edge is dashed",
+            longest_run(&csv, (14, 869, 1412), READONLY_FRAME) < 40,
+        ),
+        (
+            "the frame's left edge",
+            near_count(&duck, (14, 60, 1, 700), DUCK_FRAME) == 700,
+        ),
+        (
+            "the label's ink on the top border",
+            near_count(&duck, label, INFO) > 30,
+        ),
+        (
+            "no cyan ink on the csv's top border",
+            near_count(&csv, label, INFO) == 0,
+        ),
+        (
+            "Type Tag ink in the header band",
+            near_count(&duck, header, TYPE_TAG) > near_count(&csv, header, TYPE_TAG) + 100,
+        ),
+        (
+            "four lit capability words, the csv's before edit",
+            duck_lit.len() == 4 && csv_lit.len() == 5 && csv_lit.starts_with(&duck_lit),
+        ),
+    ];
+    expect_checks(&duck, &mut home, &checks, "duck_table");
+}
+
 /// The data chord flips the csv to its Text, under a 22 px header strip.
 ///
 /// The tab bar's band takes rows 0 and 1, so the content top is pixel row 36.
@@ -5122,13 +5187,20 @@ fn settled_frame(home: &Path, fixture: &str, file: &str, keys: &str) -> Snapshot
 }
 
 /// The frame the `data-view` scene settles on with `data/sales.csv.gz` open as
-/// its table grid, once the grid's rows land and `keys` play.
+/// its table grid, once the grid's rows land and `keys` play, as
+/// [`table_frame`] gives it.
+fn sales_table_frame(home: &Path, keys: &str) -> Snapshot {
+    table_frame(home, "data-view", "data/sales.csv.gz", keys)
+}
+
+/// The frame the `fixture` scene settles on with `file` open as its table grid
+/// under a one-line query, once the grid's rows land and `keys` play.
 ///
 /// A table's rows land from a run that can end after the first frame settles,
 /// so the scene waits for the cursor's fill on the first body row, y 114 to
 /// 131. The session ends before this returns, as in [`settled_frame`].
-fn sales_table_frame(home: &Path, keys: &str) -> Snapshot {
-    let mut session = spawn_settled(home, "data-view", "data/sales.csv.gz");
+fn table_frame(home: &Path, fixture: &str, file: &str, keys: &str) -> Snapshot {
+    let mut session = spawn_settled(home, fixture, file);
     wait_for_color(
         &mut session,
         (15, 114, 1410, 18),
@@ -5752,14 +5824,49 @@ fn strip_text_pixels(shot: &Snapshot, (x, y, width, height): PixelRect) -> usize
 fn longest_run(shot: &Snapshot, (x, y, width): (u32, u32, u32), color: [u8; 3]) -> u32 {
     let (mut longest, mut run) = (0, 0);
     for col in x..x + width {
-        let near = pixel(shot, col, y)
-            .into_iter()
-            .zip(color)
-            .all(|(got, want)| got.abs_diff(want) <= 6);
-        run = if near { run + 1 } else { 0 };
+        run = if near(pixel(shot, col, y), color) {
+            run + 1
+        } else {
+            0
+        };
         longest = longest.max(run);
     }
     longest
+}
+
+/// Whether every channel of `got` is within 6 of `want`'s.
+///
+/// Antialiasing moves a thin glyph's pixels off its exact color, so a count of
+/// exact pixels can miss a glyph the frame shows.
+fn near(got: [u8; 3], want: [u8; 3]) -> bool {
+    got.into_iter()
+        .zip(want)
+        .all(|(got, want)| got.abs_diff(want) <= 6)
+}
+
+/// The start and the length of each run of 8 or more pixels within 6 of
+/// `color` on pixel row `y` of `shot`, in the `width` pixels from `x`, left to
+/// right.
+///
+/// On a pixel row clear of glyphs, a fill such as a lit capability's pill makes
+/// one run. A row that crosses glyphs splits the fill between their strokes.
+fn fill_runs(shot: &Snapshot, (x, y, width): (u32, u32, u32), color: [u8; 3]) -> Vec<(u32, u32)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for col in x..=x + width {
+        let inside = col < x + width && near(pixel(shot, col, y), color);
+        match (inside, start) {
+            (true, None) => start = Some(col),
+            (false, Some(from)) => {
+                if col - from >= 8 {
+                    runs.push((from, col - from));
+                }
+                start = None;
+            },
+            _ => {},
+        }
+    }
+    runs
 }
 
 /// The RGB color that the most pixels of `rect` in `shot` hold.
