@@ -202,9 +202,8 @@ pub(super) fn decode_bars(args: &[Vec<u8>]) -> Option<BarsCommand> {
 mod tests {
     use super::*;
     use crate::command::{
-        decode, decode_stream,
+        Command, decode, decode_stream,
         panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
-        Command,
     };
 
     /// A bar comes back whole, a plain one, an occluding one, a hatched one, and

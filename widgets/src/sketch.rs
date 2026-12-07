@@ -15,7 +15,7 @@
 //! read on their own. A caller wanting the annotation to survive that writes
 //! glyphs instead.
 
-use crate::{cells, ApcScene};
+use crate::{ApcScene, cells};
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 use stoatty_protocol::command::{
     self, SketchBounds, SketchCommand, SketchEnd, SketchFill, SketchShape, SketchStyle,
@@ -188,8 +188,8 @@ mod tests {
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
     use stoatty_protocol::command::{
-        self, encode_sketch, Command, SketchBounds, SketchCommand, SketchEnd, SketchFill,
-        SketchFillStyle, SketchShape, SketchSide, SketchStyle, SketchTiming,
+        self, Command, SketchBounds, SketchCommand, SketchEnd, SketchFill, SketchFillStyle,
+        SketchShape, SketchSide, SketchStyle, SketchTiming, encode_sketch,
     };
 
     fn scene_and_buf() -> (ApcScene, Buffer) {

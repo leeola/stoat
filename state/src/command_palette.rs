@@ -14,13 +14,13 @@ use crate::{
     rebase::RebasePause,
     run::CmdId,
     user_command::{
-        run, ArgKind, CommandArg, CommandSet, Output, PickSpec, RunSpec, TextDefault, UserCommand,
+        ArgKind, CommandArg, CommandSet, Output, PickSpec, RunSpec, TextDefault, UserCommand, run,
     },
     workspace::Workspace,
 };
 use ratatui::layout::Rect;
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::{HashMap, hash_map::DefaultHasher},
     fmt,
     hash::{Hash, Hasher},
     iter,
@@ -30,8 +30,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 use stoat_action::{
-    registry, ActionDef, ActionKind, ActionPriority, ParamDef, ParamError, ParamKind, ParamValue,
-    ValueSource,
+    ActionDef, ActionKind, ActionPriority, ParamDef, ParamError, ParamKind, ParamValue,
+    ValueSource, registry,
 };
 use stoat_language::LanguageRegistry;
 use stoat_scheduler::{Executor, Task};
@@ -2801,7 +2801,7 @@ mod tests {
     use super::*;
     use crate::{
         cli_spec::{self, CARGO_HELP, RG_HELP},
-        test_fixture::command_palette::{entries_for, names_for, GREET},
+        test_fixture::command_palette::{GREET, entries_for, names_for},
     };
     use stoat_action::ParamKind;
 

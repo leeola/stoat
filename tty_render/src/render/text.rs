@@ -11,14 +11,14 @@
 use crate::{
     atlas::{AtlasKind, GlyphAtlas, GlyphInfo},
     render::{
-        exposed_rows, globals_offset, globals_slot_index, overlay, rgb_f32, row_len, row_uploads,
-        CellMetrics, CompositeSlot, CompositeSlots, Cover, Frame, GridVersion, HostRide, Occluder,
-        OccluderBuffer, PoolOccluders, RowAnchor, SketchReveal, GLOBALS_SLOTS, GLOBALS_SLOT_STRIDE,
-        MAX_COMPOSITE_POOLS,
+        CellMetrics, CompositeSlot, CompositeSlots, Cover, Frame, GLOBALS_SLOT_STRIDE,
+        GLOBALS_SLOTS, GridVersion, HostRide, MAX_COMPOSITE_POOLS, Occluder, OccluderBuffer,
+        PoolOccluders, RowAnchor, SketchReveal, exposed_rows, globals_offset, globals_slot_index,
+        overlay, rgb_f32, row_len, row_uploads,
     },
 };
 use bytemuck::{Pod, Zeroable};
-use cosmic_text::{fontdb::Database, CacheKey, Family, Font, FontSystem, SwashCache};
+use cosmic_text::{CacheKey, Family, Font, FontSystem, SwashCache, fontdb::Database};
 use rustc_hash::FxHashMap;
 use std::{mem, ops::Range, sync::Arc};
 use stoatty_term::{
@@ -26,20 +26,20 @@ use stoatty_term::{
     term::Damage,
 };
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
-    Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages,
-    ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayout, PipelineLayoutDescriptor,
-    Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderModule, ShaderModuleDescriptor, ShaderSource, ShaderStages,
-    TextureFormat, TextureSampleType, TextureView, TextureViewDimension, VertexBufferLayout,
-    VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
+    BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
+    Device, FragmentState, PipelineLayout, PipelineLayoutDescriptor, Queue, RenderPass,
+    RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderModule, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
+    TextureSampleType, TextureView, TextureViewDimension, VertexBufferLayout, VertexState,
+    VertexStepMode, vertex_attr_array,
 };
 
 pub(crate) mod font;
 mod powerline;
 
-pub use font::{build_font_system, shape_words, shape_words_cached, RunShapeCache};
+pub use font::{RunShapeCache, build_font_system, shape_words, shape_words_cached};
 
 /// Instance buffer capacity, in glyphs, allocated up front. Grows by doubling
 /// when a frame exceeds it.

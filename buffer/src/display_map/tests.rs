@@ -1,8 +1,7 @@
 use super::{
-    display_width, highlights::HighlightEndpoints, sampler, BlockPlacement, BlockProperties,
-    BlockRowKind, BlockStyle, DisplayMap, DisplayPoint, DisplayRow, DisplaySnapshot,
-    HighlightStyle, HighlightStyleInterner, InlayKind, InlayPoint, SemanticTokenHighlight,
-    WrapSync,
+    BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, DisplayMap, DisplayPoint,
+    DisplayRow, DisplaySnapshot, HighlightStyle, HighlightStyleInterner, InlayKind, InlayPoint,
+    SemanticTokenHighlight, WrapSync, display_width, highlights::HighlightEndpoints, sampler,
 };
 use crate::{
     buffer::{BufferId, TextBuffer},
@@ -403,7 +402,9 @@ fn rewriting_a_paired_line_and_its_neighbor_moves_its_overflow() {
 
     assert_eq!(
         block_rows(&mut map),
-        ["buf0", "buf1", "buf2", "buf3", "buf3", "buf4", "buf5", "buf6"],
+        [
+            "buf0", "buf1", "buf2", "buf3", "buf3", "buf4", "buf5", "buf6"
+        ],
         "the live line takes two rows and its neighbor one, so nothing overflows",
     );
 }

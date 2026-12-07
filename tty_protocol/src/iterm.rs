@@ -138,7 +138,7 @@ fn decode_name(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_file, Dimension, ItermFile};
+    use super::{Dimension, ItermFile, parse_file};
     use base64::Engine;
 
     fn payload(args: &str, data: &str) -> Vec<u8> {

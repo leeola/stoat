@@ -6,13 +6,13 @@
 //! narrow row cannot hold every part, so each part carries a drop rank, and the
 //! parts of the lowest rank still shown leave until the rest fit.
 
-use super::{Painter, PAD};
+use super::{PAD, Painter};
 use crate::render::{paint::style_rgb, text::write_str};
 use ratatui::{layout::Rect, style::Style, widgets::StatefulWidget};
 use stoat_state::{
     git_status::{StatusDials, StatusView},
     keymap,
-    theme::{scope, Theme},
+    theme::{Theme, scope},
 };
 use stoat_widgets::{bar::Bar, text_run};
 
@@ -359,7 +359,7 @@ fn draw(
 
 #[cfg(test)]
 mod tests {
-    use super::{kept, Metrics, Part, DROP_CAPTION, DROP_DIAL, DROP_KEYS, DROP_SWITCH, KEEP};
+    use super::{DROP_CAPTION, DROP_DIAL, DROP_KEYS, DROP_SWITCH, KEEP, Metrics, Part, kept};
 
     /// A part of no text, ranked `drop`.
     fn part(drop: u8, tight: bool, right: bool) -> Part {

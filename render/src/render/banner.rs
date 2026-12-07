@@ -4,7 +4,7 @@
 //! pane then shows that commit's tree. The banner keeps the checkout in view
 //! under the tab bar until the return, and names the key that returns.
 
-use crate::render::{self, paint::style_rgb, text, TypeScale};
+use crate::render::{self, TypeScale, paint::style_rgb, text};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -14,12 +14,12 @@ use ratatui::{
 use stoat_state::{
     app::BANNER_PAD,
     review_walk::{ReturnRef, ReviewWalk},
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 

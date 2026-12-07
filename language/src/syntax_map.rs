@@ -26,11 +26,12 @@
 //! ```
 
 use crate::{
+    Language,
     highlight::{
-        apply_input_edits, input_edits, parse_rope_inner, QueryCursorHandle, RopeTextProvider,
+        QueryCursorHandle, RopeTextProvider, apply_input_edits, input_edits, parse_rope_inner,
     },
     language::{InjectionGrouping, InjectionInner},
-    language_for_fence_token, parse_rope_range, Language,
+    language_for_fence_token, parse_rope_range,
 };
 use std::{
     cmp::Reverse,
@@ -40,8 +41,8 @@ use std::{
     sync::Arc,
 };
 use stoat_text::{
-    patch::Edit as PatchEdit, Bias, ContextLessSummary, Dimension, Edit as TreeEdit, Item,
-    KeyedItem, Rope, SumTree,
+    Bias, ContextLessSummary, Dimension, Edit as TreeEdit, Item, KeyedItem, Rope, SumTree,
+    patch::Edit as PatchEdit,
 };
 use tree_sitter::{Node, Query, StreamingIterator, Tree};
 
@@ -832,11 +833,13 @@ impl SyntaxMap {
                 // makes the arms below read the same for all three.
                 let mut blocks = match grouping {
                     InjectionGrouping::CombinedBlocks => block_ranges(ranges),
-                    _ => vec![ranges
-                        .into_iter()
-                        .map(|host| host.range)
-                        .filter(|r| !r.is_empty())
-                        .collect()],
+                    _ => vec![
+                        ranges
+                            .into_iter()
+                            .map(|host| host.range)
+                            .filter(|r| !r.is_empty())
+                            .collect(),
+                    ],
                 };
                 blocks.retain(|block: &Vec<Range<usize>>| !block.is_empty());
 
@@ -1611,7 +1614,7 @@ fn stoat_to_ts(p: stoat_text::Point) -> tree_sitter::Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{edit_tree, parse_rope, test_util::rust_lang, LanguageRegistry};
+    use crate::{LanguageRegistry, edit_tree, parse_rope, test_util::rust_lang};
 
     fn markdown_lang() -> Arc<Language> {
         LanguageRegistry::standard()

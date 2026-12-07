@@ -6,6 +6,7 @@ use ratatui::{
 };
 use std::path::PathBuf;
 use stoat::{
+    EventLoop, Stoat,
     action_handlers::dispatch,
     auto_reload::ReloadFlash,
     buffer::BufferId,
@@ -17,12 +18,11 @@ use stoat::{
     },
     theme::scope as s,
     undercurl::UnderlineKind,
-    EventLoop, Stoat,
 };
 use stoat_action::{Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder};
 use stoat_config::{LineNumbers, WrapMode};
 use stoat_text::{Bias, Point, SelectionGoal};
-use stoatty_protocol::command::{decode_stream, Command};
+use stoatty_protocol::command::{Command, decode_stream};
 
 fn diag(line: u32, severity: DiagnosticSeverity) -> Diagnostic {
     Diagnostic {
@@ -2292,7 +2292,7 @@ fn gutter_marks_every_row_of_every_hunk() {
 /// has not.
 #[test]
 fn the_rich_gutter_draws_the_hunk_and_state_lanes() {
-    use stoatty_protocol::command::{encode_bar, BarCommand};
+    use stoatty_protocol::command::{BarCommand, encode_bar};
 
     let mut h = open_outside_a_repo("a\nB\nC\n");
     let reached = DiffHunk {
@@ -2363,7 +2363,7 @@ fn the_rich_gutter_draws_the_hunk_and_state_lanes() {
 /// theme sets it, apart from an unstaged edit's `diff.unstaged`.
 #[test]
 fn an_untracked_file_s_state_lane_paints_in_diff_untracked() {
-    use stoatty_protocol::command::{encode_bar, BarCommand};
+    use stoatty_protocol::command::{BarCommand, encode_bar};
 
     let mut h = open_outside_a_repo("a\nb\n");
     h.stoat.theme = {

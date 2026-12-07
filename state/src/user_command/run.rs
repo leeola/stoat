@@ -215,8 +215,8 @@ pub fn spawn_cli_load(stoat: &Stoat, name: String, tool: String, completions: Op
 fn spawn_job(
     stoat: &Stoat,
     job: impl FnOnce(&dyn ShellHost, &Path, &[(String, Option<String>)]) -> CommandEvent
-        + Send
-        + 'static,
+    + Send
+    + 'static,
 ) {
     let ws = stoat.active_workspace();
     let root = ws.git_root.clone();
@@ -364,7 +364,7 @@ pub fn first_line(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_cli, LoadedCli};
+    use super::{LoadedCli, load_cli};
     use crate::{
         cli_spec::{self, CliSpec, RG_HELP},
         test_fixture::user_command_run::{output, ran},

@@ -20,7 +20,7 @@
 
 use crate::{
     emoji_expand::{is_shortcode_char, opens_a_shortcode},
-    host::{lsp::LspHost, OffsetEncoding},
+    host::{OffsetEncoding, lsp::LspHost},
     lsp::util,
 };
 use async_trait::async_trait;

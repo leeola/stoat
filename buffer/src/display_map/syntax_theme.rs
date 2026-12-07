@@ -4,8 +4,8 @@ use crate::{
 };
 use ratatui::style::{Color, Modifier, Style};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use stoat_language::{HighlightId, HighlightMap, LanguageRegistry};
 use stoat_theme::Theme;
@@ -257,7 +257,7 @@ impl DiffTheme {
 
 #[cfg(test)]
 mod tests {
-    use super::{theme_scope_for_key, DiffTheme, SyntaxStyles, THEME_KEYS};
+    use super::{DiffTheme, SyntaxStyles, THEME_KEYS, theme_scope_for_key};
     use std::collections::HashSet;
     use stoat_config::parse;
     use stoat_language::{HighlightId, HighlightMap};

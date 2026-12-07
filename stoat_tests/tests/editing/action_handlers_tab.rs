@@ -1,7 +1,7 @@
 use crossterm::event::Event;
 use stoat::{
-    app::UpdateEffect, command_palette::PaletteCommand, pane::View, term_session::TermId,
-    test_harness::TestHarness, EventLoop,
+    EventLoop, app::UpdateEffect, command_palette::PaletteCommand, pane::View,
+    term_session::TermId, test_harness::TestHarness,
 };
 use stoat_action::registry;
 use stoat_config::{LineNumbers, TabBarMode};

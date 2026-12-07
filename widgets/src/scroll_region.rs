@@ -42,7 +42,7 @@ mod tests {
     use super::ScrollRegion;
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-    use stoatty_protocol::command::{encode_scroll_region, ScrollRegionCommand};
+    use stoatty_protocol::command::{ScrollRegionCommand, encode_scroll_region};
 
     #[test]
     fn emits_a_scroll_region_frame_over_the_area() {

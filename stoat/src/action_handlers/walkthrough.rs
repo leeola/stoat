@@ -16,7 +16,7 @@ use crate::{
     review_walk::{WalkOrigin, WalkSpan},
     walkthrough::{
         self, frame_lines,
-        run::{part, SlideParts, WalkthroughRun},
+        run::{SlideParts, WalkthroughRun, part},
         store,
     },
 };

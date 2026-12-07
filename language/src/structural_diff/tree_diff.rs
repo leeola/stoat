@@ -17,24 +17,24 @@
 //! prepared file, so the caller takes the line diff.
 
 use super::{
+    BufferRef, ChangeKind as DiffChangeKind, DiffChange, DiffResult, FileDiffInput, MatchedPair,
+    MatchedPairs, MoveMetadata, MoveSource, Side,
     arena::{Syntax, SyntaxArena, SyntaxId},
-    dijkstra::{populate_change_map, shortest_path, PathPairs, SearchOutcome, DEFAULT_GRAPH_LIMIT},
+    dijkstra::{DEFAULT_GRAPH_LIMIT, PathPairs, SearchOutcome, populate_change_map, shortest_path},
     fx::FxBuildHasher,
     graph::{is_comment_atom, is_string_atom},
     line_diff,
     lower::lower_tree,
-    moves::{find_moves_changeset, ChangesetMoveRecord, FileMoveInput},
+    moves::{ChangesetMoveRecord, FileMoveInput, find_moves_changeset},
     sliders::fix_all_sliders,
-    unchanged::{mark_unchanged, ChangeKind, ChangeMap},
-    BufferRef, ChangeKind as DiffChangeKind, DiffChange, DiffResult, FileDiffInput, MatchedPair,
-    MatchedPairs, MoveMetadata, MoveSource, Side,
+    unchanged::{ChangeKind, ChangeMap, mark_unchanged},
 };
-use crate::{parse, Language};
+use crate::{Language, parse};
 use std::{
     collections::{HashMap, VecDeque},
     marker::PhantomData,
     ops::Range,
-    sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
 };
 use tree_sitter::Tree;
 
@@ -1290,9 +1290,9 @@ fn line_head(text: &str, lines: &LineIndex, byte: usize) -> usize {
 mod tests {
     use super::*;
     use crate::{
+        LanguageRegistry,
         structural_diff::{self, lower::LOWERINGS},
         test_util::rust_lang,
-        LanguageRegistry,
     };
     use std::cell::Cell;
 
@@ -1776,8 +1776,7 @@ mod tests {
     fn a_repeated_call_between_other_edits_marks_the_whole_new_call() {
         let lhs =
             "fn f() {\n    a();\n    store.write(&geo);\n    store.flush(span);\n    c();\n}\n";
-        let rhs =
-            "fn f() {\n    b();\n    store.write(&geo);\n    store.flush(span.clone());\n    \
+        let rhs = "fn f() {\n    b();\n    store.write(&geo);\n    store.flush(span.clone());\n    \
                    store.write(&phi);\n    store.flush(span);\n    d();\n}\n";
         let result = diff_with_language(&rust_lang(), lhs, rhs).unwrap();
 

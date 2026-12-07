@@ -1,17 +1,17 @@
 use super::{
-    build_underline_row, cell_box, cell_box_rect, cell_glyph_scale, cell_rect_scissor, cursor_cell,
-    fill_cell_box, fit_glyph_box, follow_slot, font, glyph_origin, grid_build, inset_scissor,
-    is_cell_fill, overlay_center_px, overlay_content_cells, pack_dim, pack_fg, region_split,
-    row_len, row_slot, slots_of_rows, text_run_origin, underline_rows_to_build, visible_lines,
-    GlyphSource, GridBuild, OverlayContent, PendingGlyph, RectInstance, RowRotation, RowShaping,
-    TextGlobals, TextInstance, TextPass, UnderlineInstance, DIM_FRACTION_BITS, FOLLOW_SHIFT,
-    KIND_COLOR, KIND_MASK, OVERLAY_RING_PX, STYLE_DOTTED,
+    DIM_FRACTION_BITS, FOLLOW_SHIFT, GlyphSource, GridBuild, KIND_COLOR, KIND_MASK,
+    OVERLAY_RING_PX, OverlayContent, PendingGlyph, RectInstance, RowRotation, RowShaping,
+    STYLE_DOTTED, TextGlobals, TextInstance, TextPass, UnderlineInstance, build_underline_row,
+    cell_box, cell_box_rect, cell_glyph_scale, cell_rect_scissor, cursor_cell, fill_cell_box,
+    fit_glyph_box, follow_slot, font, glyph_origin, grid_build, inset_scissor, is_cell_fill,
+    overlay_center_px, overlay_content_cells, pack_dim, pack_fg, region_split, row_len, row_slot,
+    slots_of_rows, text_run_origin, underline_rows_to_build, visible_lines,
 };
 use crate::{
     atlas::{AtlasKind, GlyphInfo},
     render::{
-        row_uploads, CellMetrics, Frame, GridLayout, HostRide, PoolOccluders, RowAnchor, Scroll,
-        SketchReveal,
+        CellMetrics, Frame, GridLayout, HostRide, PoolOccluders, RowAnchor, Scroll, SketchReveal,
+        row_uploads,
     },
     test_support::{require_headless_device, still_frame},
 };
@@ -20,17 +20,17 @@ use stoatty_protocol::command::{
 };
 use stoatty_term::{
     grid::{
-        whole_row, Cell, Flags, Grid, MarkId, Overlay, OverlaySpan, PopoverChrome, Rgb, Scale,
-        ScrollRegion, Sketch, TextRun, UnderlineStyle,
+        Cell, Flags, Grid, MarkId, Overlay, OverlaySpan, PopoverChrome, Rgb, Scale, ScrollRegion,
+        Sketch, TextRun, UnderlineStyle, whole_row,
     },
     term::Damage,
 };
 use wgpu::{
+    Device, Queue, TextureFormat,
     naga::{
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     },
-    Device, Queue, TextureFormat,
 };
 
 /// A partial damage marking each flagged row over its whole width, for a
@@ -4995,9 +4995,9 @@ fn caching_skips_reshaping_clean_rows() {
 
     eprintln!("rasterize_visible {rows}x{cols}: full {full:?}, one dirty row {dirty:?}");
     assert!(
-            dirty * 2 < full,
-            "rebuilding one of {rows} rows ({dirty:?}) should beat a full rebuild ({full:?}) by over 2x"
-        );
+        dirty * 2 < full,
+        "rebuilding one of {rows} rows ({dirty:?}) should beat a full rebuild ({full:?}) by over 2x"
+    );
 }
 
 #[test]

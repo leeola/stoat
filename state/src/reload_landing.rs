@@ -10,7 +10,7 @@
 //!
 //! Every function here is pure, so the tests run without an editor.
 
-use stoat_language::{extract_symbols, parse, Language, SymbolDef, SymbolKind};
+use stoat_language::{Language, SymbolDef, SymbolKind, extract_symbols, parse};
 use stoat_text::{Point, Rope};
 
 /// Where a cursor sat relative to the innermost item that held it.

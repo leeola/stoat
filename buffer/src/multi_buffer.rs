@@ -3,7 +3,7 @@ use crate::{
     diff_map::DiffMap,
 };
 use std::sync::OnceLock;
-use stoat_text::{patch::Patch, Anchor, Bias, Point, Rope};
+use stoat_text::{Anchor, Bias, Point, Rope, patch::Patch};
 
 /// One text buffer behind the display pipeline's buffer-facing surface.
 ///

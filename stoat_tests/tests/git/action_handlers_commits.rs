@@ -1,10 +1,10 @@
 use slotmap::SlotMap;
 use stoat::{
+    EventLoop,
     commit_list::{CommitListId, CommitListSnap, Preview, SavedSelection},
     commit_picker,
     pane::{Axis, View},
     run::pty::PtyNotification,
-    EventLoop,
 };
 
 /// A reload measures the list's ages from the moment it reloads, as an

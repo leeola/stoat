@@ -1,5 +1,5 @@
 use crate::Rope;
-use unicode_general_category::{get_general_category, GeneralCategory};
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// Digit grouping mark a number literal carries, which
 /// [`integer_increment`] preserves rather than normalizes away.

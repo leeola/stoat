@@ -15,7 +15,7 @@
 use std::{cell::Cell, fmt::Write};
 use stoatty_protocol::command::Edge;
 use stoatty_render::gpu::{
-    build_font_system, headless_device, FontConfig, Frame, Renderer, Scroll,
+    FontConfig, Frame, Renderer, Scroll, build_font_system, headless_device,
 };
 use stoatty_term::{
     grid::{Bar, Border, BorderEdge, BorderStyle, Grid, Icon, IconKind, Panel, PanelShadow, Rgb},

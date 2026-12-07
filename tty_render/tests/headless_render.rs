@@ -9,7 +9,7 @@
 
 use stoatty_protocol::command::Edge;
 use stoatty_render::{
-    gpu::{build_font_system, FontConfig, Frame, Renderer, Scroll},
+    gpu::{FontConfig, Frame, Renderer, Scroll, build_font_system},
     test_support::{offscreen_target, read_back, require_headless_device, still_frame},
 };
 use stoatty_term::{

@@ -9,30 +9,30 @@
 //! 4 px under the last row.
 
 use crate::render::{
-    self,
+    self, TypeScale,
     chrome::{
-        self, IslandFit, ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP, PLATE_EDGES, SELECTED_ROW_RADIUS,
+        self, ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP, IslandFit, PLATE_EDGES, SELECTED_ROW_RADIUS,
     },
     command_palette,
     editor::ResolvedChrome,
     paint::style_rgb,
-    picker::{self, FilterHeader, Footer, FILTER_PROMPT},
-    pixel_rows::{self, row_metrics_of, PixelBar, Placer, RowMetrics, ROW_GAP, ROW_PAD},
+    picker::{self, FILTER_PROMPT, FilterHeader, Footer},
+    pixel_rows::{self, PixelBar, Placer, ROW_GAP, ROW_PAD, RowMetrics, row_metrics_of},
     text::{write_str, write_str_clipped},
-    workspace_picker, TypeScale,
+    workspace_picker,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use stoat_state::{
     fuzzy,
     job_list::{JobList, JobPlace, JobScope},
     jobs::{self, JobState},
-    theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
     workspace::Workspace,
 };
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     text_run::{self, TextRun},
-    ApcScene,
 };
 
 /// The key line's hints, each a bound key and the word for what it does.

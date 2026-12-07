@@ -1,7 +1,7 @@
 use crate::render::{
+    TypeScale,
     paint::{blend, style_rgb},
     text::{write_cell, write_str},
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -18,7 +18,7 @@ use stoat_state::{
     theme::TypeRole,
     walkthrough::run::WalkthroughRun,
 };
-use stoat_widgets::{panel::Panel, text_run::TextRun, ApcScene};
+use stoat_widgets::{ApcScene, panel::Panel, text_run::TextRun};
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
 /// The mark an active badge's text leads with.

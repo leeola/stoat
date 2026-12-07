@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     apc_emit,
     app::Stoat,
@@ -15,11 +16,12 @@ use stoat::{
     diff_changes::StackStamp,
     display_map::highlights::{BufferSemanticTokens, SemanticTokenHighlight},
     minimap::{
+        ClassTable, EdgeClass, LineRuns, MAX_COLUMNS, MinimapDrag, RowMark, Run,
+        SINGLE_MINIMAP_STRIP_ID, SYNC_SLICE,
         diff_changes::{header_bar, row_changes, summarize_rows},
         emit,
         emit::convert_minimap_runs,
-        grey_row, rail_strip_id, summarize_line, ClassTable, EdgeClass, LineRuns, MinimapDrag,
-        RowMark, Run, MAX_COLUMNS, SINGLE_MINIMAP_STRIP_ID, SYNC_SLICE,
+        grey_row, rail_strip_id, summarize_line,
     },
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     test_fixture::{
@@ -27,15 +29,14 @@ use stoat::{
     },
     test_harness::TestHarness,
     theme::Theme,
-    workspace::{diff::WorktreeBase, Workspace},
-    EventLoop,
+    workspace::{Workspace, diff::WorktreeBase},
 };
 use stoat_config::MinimapMode;
 use stoat_language::HighlightId;
 use stoat_text::Bias;
 use stoatty_protocol::{
-    command::{Command, LineSummary},
     PROTOCOL_VERSION,
+    command::{Command, LineSummary},
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 

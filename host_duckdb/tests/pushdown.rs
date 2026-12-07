@@ -9,21 +9,21 @@ use std::{
     ops::ControlFlow,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 use stoat_host_duckdb::{
-    Cancel, Database, DuckError, DuckHost, DuckRelation, MemoryDuckHost, ReadEvent, RelationInfo,
-    BATCH_ROWS,
+    BATCH_ROWS, Cancel, Database, DuckError, DuckHost, DuckRelation, MemoryDuckHost, ReadEvent,
+    RelationInfo,
 };
 use stoat_kit::{
     diag::{Code, Diagnostic},
     doc::{
-        csv::{self, CsvOptions},
         Doc,
+        csv::{self, CsvOptions},
     },
     plan,
     run::{self, Event, Pushed},

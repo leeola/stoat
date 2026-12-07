@@ -2,7 +2,7 @@ use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     file_finder::file_finder_layout,
     paint::{blend, style_rgb},
-    picker::{FilterHeader, Footer, FILTER_PROMPT},
+    picker::{FILTER_PROMPT, FilterHeader, Footer},
     table::{self, Column, Width},
     text::write_str_clipped,
 };
@@ -11,13 +11,13 @@ use std::{array, cmp::Ordering, collections::HashMap};
 use stoat_state::{
     commit_graph::GraphRow,
     commit_list::Preview,
-    commit_picker::{CommitColumn, CommitPicker, CommitPickerRole, COMMIT_COLUMNS},
+    commit_picker::{COMMIT_COLUMNS, CommitColumn, CommitPicker, CommitPickerRole},
     host::CommitInfo,
     review_session::DiffDocument,
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     workspace::Workspace,
 };
-use stoat_widgets::{polyline::Polyline, ApcScene};
+use stoat_widgets::{ApcScene, polyline::Polyline};
 
 /// Rows the list keeps however small the body gets, so a short modal still
 /// shows enough history to choose from, and dragging the separator all the way
@@ -921,7 +921,7 @@ pub(crate) fn render_patch_preview(
 mod tests {
     use crate::render::test_fixture::render_commit_picker::painted_graph;
     use stoat_state::test_fixture::commit_picker::{
-        graph_theme, merge_history, node_discs, picker, GRAPH_BG,
+        GRAPH_BG, graph_theme, merge_history, node_discs, picker,
     };
     use stoatty_protocol::command::{self, PolylineCommand};
 

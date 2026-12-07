@@ -23,16 +23,16 @@
 //! beside each other.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::event::{self, Event, KeyCode, KeyModifiers},
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::io;
 use stoat_widgets::{
+    ApcScene, ApcSession, SessionOptions,
     sketch::{SketchEllipse, SketchLine, SketchRect},
     text_run::TextRun,
-    ApcScene, ApcSession, SessionOptions,
 };
 use stoatty_protocol::command::{
     SketchBounds, SketchEasing, SketchEnd, SketchFill, SketchFillStyle, SketchPhase, SketchSide,
@@ -126,7 +126,7 @@ fn main() {
                 if key.code == KeyCode::Char('c')
                     && key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
-                break
+                break;
             },
             // Fresh ids, so every mark starts its draw over.
             Event::Key(key) if key.code == KeyCode::Char('r') => {

@@ -1,9 +1,9 @@
 use crate::render::{
+    TypeScale,
     chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
     paint::style_rgb,
-    picker::{FilterHeader, Footer, ListWindow, PathStyles, FILTER_PROMPT, FOOTER_ROWS},
+    picker::{FILTER_PROMPT, FOOTER_ROWS, FilterHeader, Footer, ListWindow, PathStyles},
     text::{write_str, write_str_clipped},
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -552,13 +552,13 @@ fn paint_marker(
 #[cfg(test)]
 mod tests {
     use super::{
-        path_column, render_workspace_picker, session_rows, workspace_picker_layout,
-        workspace_picker_list, HEADER_ROWS,
+        HEADER_ROWS, path_column, render_workspace_picker, session_rows, workspace_picker_layout,
+        workspace_picker_list,
     };
     use crate::render::{
-        paint::style_rgb,
-        picker::test_support::{match_theme, row_text, selection_theme, MATCH_FG, SELECTION_BG},
         TypeScale,
+        paint::style_rgb,
+        picker::test_support::{MATCH_FG, SELECTION_BG, match_theme, row_text, selection_theme},
     };
     use ratatui::{
         buffer::Buffer,
@@ -577,8 +577,8 @@ mod tests {
         ssh::{RemoteTarget, Transport},
         theme::{Theme, TypeRole},
         workspace::{
-            registry::{RegistryEntry, WorkspaceMeta},
             Workspace, WorkspaceId, WorkspaceUid,
+            registry::{RegistryEntry, WorkspaceMeta},
         },
         workspace_picker::WorkspacePicker,
     };

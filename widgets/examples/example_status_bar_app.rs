@@ -16,19 +16,19 @@
 //! Run as the PTY shell by the `status_bar` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::event::{self, Event, KeyCode, KeyModifiers},
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{
     io,
     time::{Duration, Instant},
 };
 use stoat_widgets::{
-    status_bar::{StatusBar, StatusSegment},
     ApcScene, ApcSession, SessionOptions,
+    status_bar::{StatusBar, StatusSegment},
 };
 
 /// The window the `status_bar` example opens, in cells. The rows come from the

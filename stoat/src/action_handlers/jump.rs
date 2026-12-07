@@ -12,7 +12,7 @@ pub(crate) use crate::jumplist::push_jump;
 use crate::{
     app::{Stoat, UpdateEffect},
     editor_view,
-    jumplist::{live_jump, JumpEntry, JumpView},
+    jumplist::{JumpEntry, JumpView, live_jump},
     pane::{FocusTarget, View},
 };
 

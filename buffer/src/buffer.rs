@@ -9,10 +9,10 @@ use std::{
 };
 pub use stoat_text::BufferId;
 use stoat_text::{
-    patch::{Edit, Patch},
     Anchor, Bias, Cursor, Dimensions, Edit as TreeEdit, Fragment, IndentStyle, InsertionFragment,
     InsertionFragmentKey, KeyedItem, LineEnding, Locator, Point, Rope, RopeCursor, Selection,
     SumTree, UndoMap, UndoOperation,
+    patch::{Edit, Patch},
 };
 
 /// Op-log length past which [`TextBuffer::history`] persists a compacted seed
@@ -533,16 +533,14 @@ impl TextBuffer {
         let ascending: Vec<(usize, &(Range<usize>, &str))> =
             edits.iter().enumerate().rev().collect();
         debug_assert!(
-            ascending
-                .windows(2)
-                .all(|w| w[0].1 .0.end <= w[1].1 .0.start),
+            ascending.windows(2).all(|w| w[0].1.0.end <= w[1].1.0.start),
             "edit_batch takes disjoint ranges sorted descending by start",
         );
         debug_assert!(
             ascending
                 .windows(2)
-                .all(|w| w[0].1 .0.start != w[1].1 .0.start
-                    || w[0].1 .0.is_empty() == w[1].1 .0.is_empty()),
+                .all(|w| w[0].1.0.start != w[1].1.0.start
+                    || w[0].1.0.is_empty() == w[1].1.0.is_empty()),
             "an empty range sharing a start with a deleting one is out of contract",
         );
 
@@ -571,7 +569,7 @@ impl TextBuffer {
         let mut deleted_rope = DeletedRebuild::new(
             &self.snapshot.visible_text,
             &self.snapshot.deleted_text,
-            ascending[0].1 .0.start,
+            ascending[0].1.0.start,
         );
 
         for (k, (range, _)) in &ascending {
@@ -2526,12 +2524,12 @@ pub type SharedBuffer = Arc<std::sync::RwLock<TextBuffer>>;
 #[cfg(test)]
 mod tests {
     use super::{
-        insertion_edits, BufferHistory, BufferOp, TextBuffer, TreeEdit, OPS_COMPACT_THRESHOLD,
+        BufferHistory, BufferOp, OPS_COMPACT_THRESHOLD, TextBuffer, TreeEdit, insertion_edits,
     };
     use std::{cmp::Ordering, mem, ops::Range, sync::Arc};
     use stoat_text::{
-        patch::Edit, Anchor, Bias, BufferId, IndentStyle, InsertionFragment, Locator, Point,
-        Selection, SelectionGoal,
+        Anchor, Bias, BufferId, IndentStyle, InsertionFragment, Locator, Point, Selection,
+        SelectionGoal, patch::Edit,
     };
 
     fn buf(content: &str) -> TextBuffer {

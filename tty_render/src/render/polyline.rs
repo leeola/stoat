@@ -7,19 +7,19 @@
 //! size of the grid they sit on, so a path tracks font zoom.
 
 use crate::render::{
-    globals_offset, rgb_f32, CellMetrics, CompositeSlot, CompositeSlots, GridVersion, Occluder,
-    OccluderBuffer, PoolOccluders, RowAnchor, GLOBALS_SLOTS, GLOBALS_SLOT_STRIDE,
+    CellMetrics, CompositeSlot, CompositeSlots, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS, GridVersion,
+    Occluder, OccluderBuffer, PoolOccluders, RowAnchor, globals_offset, rgb_f32,
 };
 use bytemuck::{Pod, Zeroable};
 use std::mem;
 use stoatty_term::grid::{Grid, Polyline};
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
-    Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages,
-    ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor, Queue,
-    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
-    ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
+    BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
+    Device, FragmentState, PipelineLayoutDescriptor, Queue, RenderPass, RenderPipeline,
+    RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
+    VertexBufferLayout, VertexState, VertexStepMode, vertex_attr_array,
 };
 
 /// Instance buffer capacity, in segments, allocated up front. Grows by doubling
@@ -761,20 +761,20 @@ fn joint_normal(points: &[[f32; 2]], joint: usize, cell: [f32; 2]) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_polyline_instances_into, PolylineInstance, PolylinePass};
+    use super::{PolylineInstance, PolylinePass, build_polyline_instances_into};
     use crate::{
         render::{CellMetrics, PoolOccluders, RowAnchor},
         test_support::{read_back, require_headless_device},
     };
     use stoatty_term::grid::{Grid, Polyline, Rgb};
     use wgpu::{
+        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue,
+        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
         naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         },
-        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue,
-        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     };
 
     /// The square cell the fixtures lay paths out on.

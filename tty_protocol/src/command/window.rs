@@ -111,7 +111,7 @@ pub(super) fn decode_window_focus(args: &[Vec<u8>]) -> Option<WindowFocusCommand
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     #[test]
     fn window_open_round_trips() {

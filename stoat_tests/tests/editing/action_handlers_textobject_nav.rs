@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 use stoat::{
-    app::{focused_editor_mut, UpdateEffect},
+    EventLoop,
+    app::{UpdateEffect, focused_editor_mut},
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoat_action::{
-    registry, GotoNextClass, GotoNextComment, GotoNextEntry, GotoNextFunction, GotoNextParameter,
-    GotoNextTest, GotoNextXmlElement, GotoPrevClass, GotoPrevFunction,
+    GotoNextClass, GotoNextComment, GotoNextEntry, GotoNextFunction, GotoNextParameter,
+    GotoNextTest, GotoNextXmlElement, GotoPrevClass, GotoPrevFunction, registry,
 };
 
 fn seed(h: &mut TestHarness, name: &str, contents: &str) -> PathBuf {

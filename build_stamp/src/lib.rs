@@ -201,11 +201,7 @@ fn commit() -> String {
         &[],
     )
     .is_some();
-    if dirty {
-        format!("{sha}-dirty")
-    } else {
-        sha
-    }
+    if dirty { format!("{sha}-dirty") } else { sha }
 }
 
 /// When the commit the package builds from was made, as
@@ -291,7 +287,7 @@ fn capture(cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{path_dependency_dirs, short_commit, utc_timestamp, workspace_root, Stamp};
+    use super::{Stamp, path_dependency_dirs, short_commit, utc_timestamp, workspace_root};
     use std::{
         collections::BTreeSet,
         fs,

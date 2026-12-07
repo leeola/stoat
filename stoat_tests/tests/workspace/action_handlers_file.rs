@@ -1,10 +1,11 @@
-use futures::{channel::oneshot, FutureExt};
+use futures::{FutureExt, channel::oneshot};
 use lsp_types::{
     OneOf, SaveOptions, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
     TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
 };
 use std::path::{Path, PathBuf};
 use stoat::{
+    EventLoop, Stoat,
     action_handlers::dispatch,
     app::UpdateEffect,
     buffer::BufferId,
@@ -12,8 +13,7 @@ use stoat::{
     host::{FakeFsOp, FsHost},
     lsp::sync,
     test_harness,
-    test_harness::{editor, TestHarness},
-    EventLoop, Stoat,
+    test_harness::{TestHarness, editor},
 };
 use stoat_action::{
     ForceSaveBuffer, ForceWriteQuit, GotoLastAccessed, NewWorkspace, OpenFile, SaveBuffer,

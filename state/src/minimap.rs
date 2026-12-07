@@ -14,14 +14,14 @@ use crate::{
     diff_changes::DiffChangesId,
     display_map::{highlights::HighlightStyleId, syntax_theme::SyntaxStyles},
     editor_state::EditorId,
-    theme::{scope, Theme},
+    theme::{Theme, scope},
 };
 use band::LineStat;
 use density::{Density, Tier};
 use ratatui::style::Color;
 use rows::{RailStore, RailUpdate, RowStore};
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     ops::Range,
     time::{Duration, Instant},
@@ -29,8 +29,8 @@ use std::{
 use stoat_language::HighlightId;
 use stoat_scheduler::Executor;
 use stoat_text::{
-    patch::{Edit, Patch},
     Rope,
+    patch::{Edit, Patch},
 };
 
 mod band;
@@ -2420,19 +2420,19 @@ pub fn rail_strip_id(strip_id: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        band::{shape_row, LineKind, LineStat},
+        BuildWindow, CONTENT_COL, CONTENT_RUNS, ClassTable, EDIT_SUMMARIZE_MAX, EdgeClass,
+        EdgeSource, LineRuns, LineToken, MAX_LINES, MAX_RUNS, MinimapContent, RowMark, RowSet, Run,
+        SYNC_BUDGET, SYNC_SLICE, Splice, SyncVersions, TINT_WEIGHT, TOKEN_BYTE_CAP,
+        band::{LineKind, LineStat, shape_row},
         density::{Density, Tier},
-        frame_row, grey_row, resolve_overlaps, summarize_line, BuildWindow, ClassTable, EdgeClass,
-        EdgeSource, LineRuns, LineToken, MinimapContent, RowMark, RowSet, Run, Splice,
-        SyncVersions, CONTENT_COL, CONTENT_RUNS, EDIT_SUMMARIZE_MAX, MAX_LINES, MAX_RUNS,
-        SYNC_BUDGET, SYNC_SLICE, TINT_WEIGHT, TOKEN_BYTE_CAP,
+        frame_row, grey_row, resolve_overlaps, summarize_line,
     };
     use crate::theme::Theme;
     use std::{cell::RefCell, collections::HashMap, iter, ops::Range, sync::Arc, time::Duration};
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_text::{
-        patch::{Edit, Patch},
         Rope,
+        patch::{Edit, Patch},
     };
 
     /// Every row of the file, built from row 0 down, the order a strip whose

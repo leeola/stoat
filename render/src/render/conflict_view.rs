@@ -1,10 +1,10 @@
 use crate::render::{
+    TypeScale,
     editor::wrap_mark_style,
     paint::{
         dim_rgb, fill_line_tint, render_empty_num, render_side_num, render_side_text, style_rgb,
     },
-    review::{paint_highlighted_row, DiffDials},
-    TypeScale,
+    review::{DiffDials, paint_highlighted_row},
 };
 use ratatui::{
     buffer::Buffer,

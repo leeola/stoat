@@ -32,12 +32,12 @@ use crossterm::{
     },
     execute, queue,
     terminal::{
-        enable_raw_mode, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
+        BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, enable_raw_mode,
     },
 };
 use flush::{FrameBackend, ShownFrame};
 use futures::FutureExt;
-use ratatui::{buffer::Buffer, layout::Rect, Terminal};
+use ratatui::{Terminal, buffer::Buffer, layout::Rect};
 #[cfg(feature = "perf")]
 use std::time::Instant;
 use std::{
@@ -46,8 +46,8 @@ use std::{
     os::{fd::AsRawFd, unix::net::UnixStream},
     panic,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Once,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,

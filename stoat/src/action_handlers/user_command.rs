@@ -16,12 +16,11 @@ use crate::{
     pane::{FocusTarget, View},
     picker::{self, PREVIEW_BYTE_LIMIT},
     user_command::{
-        context, pick,
+        ArgKind, CommandSet, Output, RunSpec, TextDefault, UserCommand, context, pick,
         run::{
-            cli_line, first_line, planned_step, spawn_shell_job, CliSpecState, CommandEvent,
-            CommandRun, LoadedCli, PlannedStep,
+            CliSpecState, CommandEvent, CommandRun, LoadedCli, PlannedStep, cli_line, first_line,
+            planned_step, spawn_shell_job,
         },
-        ArgKind, CommandSet, Output, RunSpec, TextDefault, UserCommand,
     },
 };
 use std::{
@@ -29,8 +28,8 @@ use std::{
     io, mem,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -550,11 +549,11 @@ fn failure(name: &str, result: &io::Result<ShellOutput>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_failure, plan, Plan};
+    use super::{Plan, pick_failure, plan};
     use crate::{
         test_fixture::user_command_run::output,
         user_command::{
-            run::PlannedStep, ArgKind, CommandArg, CommandSet, Output, RunSpec, Step, UserCommand,
+            ArgKind, CommandArg, CommandSet, Output, RunSpec, Step, UserCommand, run::PlannedStep,
         },
     };
     use stoat_config::Template;

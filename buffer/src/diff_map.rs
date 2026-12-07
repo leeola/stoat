@@ -1,7 +1,7 @@
 use crate::{
     buffer::TextBufferSnapshot,
     display_map::{
-        highlights::HighlightStyle, BlockPlacement, BlockProperties, BlockStyle, WrapGeometry,
+        BlockPlacement, BlockProperties, BlockStyle, WrapGeometry, highlights::HighlightStyle,
     },
     multi_buffer::MultiBufferSnapshot,
 };
@@ -11,13 +11,13 @@ use std::{
     ops::Range,
     str::Lines,
     sync::{
-        atomic::{AtomicUsize, Ordering as AtomicOrdering},
         Arc, Mutex,
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
     },
 };
 use stoat_text::{
-    patch::Patch, Anchor, Bias, ContextLessSummary, Dimension, Item, Point, Rope, SeekTarget,
-    SumTree,
+    Anchor, Bias, ContextLessSummary, Dimension, Item, Point, Rope, SeekTarget, SumTree,
+    patch::Patch,
 };
 
 static DIFF_MAP_VERSION_COUNTER: AtomicUsize = AtomicUsize::new(1);

@@ -7,11 +7,11 @@ use stoat::{
     render::{
         chrome::{ISLAND_SIDE, ISLAND_TOP, PLATE_EDGES},
         editor::resolve_chrome,
-        job_list::{job_list_layout, job_list_rows, render_job_list, Columns, STATE_COLS},
+        job_list::{Columns, STATE_COLS, job_list_layout, job_list_rows, render_job_list},
     },
     test_fixture::render_job_list::{M1, M2},
     test_harness::TestHarness,
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     theme_colors::style_rgb,
 };
 use stoat_widgets::ApcScene;

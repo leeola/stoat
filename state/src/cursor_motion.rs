@@ -5,11 +5,11 @@
 //! in one batch, and the reads here answer what a line holds at an offset.
 
 use crate::{
-    app::{with_focused_editor, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, with_focused_editor},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::EditorState,
     multi_buffer::MultiBufferSnapshot,
-    selection::{land_block_cursor, ResolvedRead, SelectionsCollection, SpanLanding},
+    selection::{ResolvedRead, SelectionsCollection, SpanLanding, land_block_cursor},
 };
 use stoat_text::{Bias, Rope, Selection, SelectionGoal};
 

@@ -8,7 +8,7 @@ use std::{
     ops::{Deref, Range},
     sync::Arc,
 };
-use stoat_text::{patch::Patch, Bias, MeasuredChunk, Rope};
+use stoat_text::{Bias, MeasuredChunk, Rope, patch::Patch};
 
 const MAX_EXPANSION_COLUMN: u32 = 256;
 
@@ -973,7 +973,7 @@ fn collapse_column_detailed(
 
 #[cfg(test)]
 mod tests {
-    use super::{collapse_column_runs, expand_column_runs, TabMap, TabPoint};
+    use super::{TabMap, TabPoint, collapse_column_runs, expand_column_runs};
     use crate::{
         buffer::{BufferId, TextBuffer},
         display_map::{
@@ -988,7 +988,7 @@ mod tests {
         num::NonZeroU32,
         sync::{Arc, RwLock},
     };
-    use stoat_text::{patch::Patch, Bias, Point, Rope};
+    use stoat_text::{Bias, Point, Rope, patch::Patch};
 
     /// Measuring a run by its byte length is only sound where every byte is one
     /// cell, and getting that wrong misplaces a cursor rather than failing, so

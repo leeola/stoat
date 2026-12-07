@@ -4,21 +4,21 @@ use ratatui::{
 };
 use std::path::{Path, PathBuf};
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     render::{
-        chrome,
+        OVERLAY_LANE, chrome,
         chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
-        OVERLAY_LANE,
     },
     test_harness::{CommitSpec, TestHarness},
-    theme::{scope, PanelRole},
-    theme_colors, EventLoop,
+    theme::{PanelRole, scope},
+    theme_colors,
 };
 use stoat_action::BlamePreview;
 use stoat_config::TabBarMode;
 use stoatty_protocol::{
-    command::{decode_stream, BorderStyle, Command, Edge, PanelShadow},
     PROTOCOL_VERSION,
+    command::{BorderStyle, Command, Edge, PanelShadow, decode_stream},
 };
 
 /// A panel of the overlay lane as its cells, its border style, its fill,

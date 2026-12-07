@@ -92,8 +92,8 @@ fn ident<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, String, E
         })
 }
 
-fn spanned_ident<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<String>, E> + Clone {
+fn spanned_ident<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<String>, E> + Clone {
     ident().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
@@ -103,8 +103,8 @@ fn spanned_ident<'src, E: ConfigExtra<'src>>(
 /// A theme scope carries an index this way, such as the `1` of `vcs.lane.1`.
 /// Only a segment after a dot takes a leading digit, so a statement still
 /// opens on an identifier and no other statement form reads the same text.
-fn path_segment<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<String>, E> + Clone {
+fn path_segment<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<String>, E> + Clone {
     any()
         .filter(|c: &char| c.is_ascii_alphanumeric() || *c == '_')
         .repeated()
@@ -125,8 +125,8 @@ fn string_literal<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, 
         .then_ignore(just('"'))
 }
 
-fn spanned_string_literal<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<String>, E> + Clone {
+fn spanned_string_literal<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<String>, E> + Clone {
     string_literal().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
@@ -227,8 +227,8 @@ fn value<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, Value, E>
     })
 }
 
-fn spanned_value<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<Value>, E> + Clone {
+fn spanned_value<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<Value>, E> + Clone {
     value().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
@@ -296,8 +296,8 @@ fn expr<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, Expr, E> +
     })
 }
 
-fn spanned_expr<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<Expr>, E> + Clone {
+fn spanned_expr<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<Expr>, E> + Clone {
     expr().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
@@ -334,8 +334,8 @@ fn key_part<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, KeyPar
         .map(|keys| KeyPart { keys })
 }
 
-fn spanned_key_part<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<KeyPart>, E> + Clone {
+fn spanned_key_part<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<KeyPart>, E> + Clone {
     key_part().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
@@ -370,8 +370,8 @@ fn action<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, Action, 
         .map(|(name, args)| Action { name, args })
 }
 
-fn spanned_action<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<Action>, E> + Clone {
+fn spanned_action<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<Action>, E> + Clone {
     action().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
@@ -392,13 +392,13 @@ fn action_expr<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, Act
     sequence.or(action().map(ActionExpr::Single))
 }
 
-fn spanned_action_expr<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<ActionExpr>, E> + Clone {
+fn spanned_action_expr<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<ActionExpr>, E> + Clone {
     action_expr().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
-fn predicate_inner<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Predicate, E> + Clone {
+fn predicate_inner<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Predicate, E> + Clone {
     recursive(|pred| {
         let spanned_pred = pred
             .clone()
@@ -486,8 +486,8 @@ fn predicate_inner<'src, E: ConfigExtra<'src>>(
     })
 }
 
-fn predicate<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<Predicate>, E> + Clone {
+fn predicate<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<Predicate>, E> + Clone {
     predicate_inner().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
@@ -576,8 +576,8 @@ fn semicolon<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, (), E
     ws().ignore_then(just(';')).ignored()
 }
 
-fn statement<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<Statement>, E> + Clone {
+fn statement<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<Statement>, E> + Clone {
     recursive(|stmt| {
         let fn_decl_stmt = fn_decl(stmt.clone()).map(Statement::FnDecl);
         let fn_call_stmt = fn_call().map(Statement::FnCall).then_ignore(semicolon());
@@ -607,8 +607,8 @@ fn event_type<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, Even
     ))
 }
 
-fn event_block<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<EventBlock>, E> + Clone {
+fn event_block<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<EventBlock>, E> + Clone {
     just("on")
         .ignore_then(required_ws())
         .ignore_then(event_type())
@@ -622,8 +622,8 @@ fn event_block<'src, E: ConfigExtra<'src>>(
         .map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
-fn theme_block<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<ThemeBlock>, E> + Clone {
+fn theme_block<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<ThemeBlock>, E> + Clone {
     just("theme")
         .ignore_then(required_ws())
         .ignore_then(spanned_ident())
@@ -672,8 +672,8 @@ fn call_value<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, Call
 }
 
 /// One argument of a call, as [`arg`] reads one of an action.
-fn call_arg<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<CallArg>, E> + Clone {
+fn call_arg<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<CallArg>, E> + Clone {
     let spanned_call_value =
         call_value().map_with(|node, e| Spanned::new(node, span_to_range(e.span())));
 
@@ -736,8 +736,8 @@ fn run_expr<'src, E: ConfigExtra<'src>>() -> impl Parser<'src, &'src str, RunExp
 ///
 /// `doc`, `arg`, `run`, and `output` open a statement only here, so each
 /// stays an identifier in every other place.
-fn command_statement<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<CommandStatement>, E> + Clone {
+fn command_statement<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<CommandStatement>, E> + Clone {
     let doc = just("doc")
         .ignore_then(ws())
         .ignore_then(just('='))
@@ -779,8 +779,8 @@ fn command_statement<'src, E: ConfigExtra<'src>>(
 ///
 /// `command` opens an item only at the top level, so it stays an identifier
 /// inside a block.
-fn command_item<'src, E: ConfigExtra<'src>>(
-) -> impl Parser<'src, &'src str, Spanned<CommandDecl>, E> + Clone {
+fn command_item<'src, E: ConfigExtra<'src>>()
+-> impl Parser<'src, &'src str, Spanned<CommandDecl>, E> + Clone {
     let block = just('{')
         .ignore_then(ws())
         .ignore_then(command_statement().repeated().collect::<Vec<_>>())

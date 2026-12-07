@@ -13,20 +13,20 @@
 //! [`TermScreen::rows`], [`TermScreen::row`], and [`TermScreen::cursor`].
 
 use crate::{
-    osc_cap::{OscCap, MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_PLAIN_BYTES},
+    osc_cap::{MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_PLAIN_BYTES, OscCap},
     run::vterm::MAX_SCROLLBACK_ROWS,
 };
 use alacritty_terminal::{
+    Term,
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
     term::{
-        cell::{Cell as TermCell, Flags as TermFlags},
         Config, TermDamage, TermMode,
+        cell::{Cell as TermCell, Flags as TermFlags},
     },
     vte::ansi::{Color as AnsiColor, CursorShape as TermCursorShape, NamedColor, Processor},
-    Term,
 };
 use ratatui::style::{Color, Modifier};
 use smallvec::SmallVec;
@@ -738,11 +738,7 @@ fn convert_cell(cell: &TermCell) -> StyledCell {
 /// moved past. A control character in a ratatui cell fails a debug assertion
 /// at the draw, and a release build writes it raw to the host terminal.
 fn painted_char(c: char) -> char {
-    if c.is_control() {
-        ' '
-    } else {
-        c
-    }
+    if c.is_control() { ' ' } else { c }
 }
 
 /// Map a terminal color to a ratatui color, or `None` for the terminal default.

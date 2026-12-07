@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 use stoat::{
+    EventLoop,
     action_handlers::{
         dispatch,
         movement::{
@@ -11,18 +12,17 @@ use stoat::{
             set_cursor_row,
         },
     },
-    app::{focused_editor_mut, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, focused_editor_mut},
     cursor_motion::jump_to_offset,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     keymap::{ResolvedAction, ResolvedArg},
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     test_harness::{
-        editor,
+        TestHarness, editor,
         editor::{focused_buffer_path, focused_cursor_point, focused_head_row, place_cursor},
-        stoat, TestHarness,
+        stoat,
     },
     workspace::diff::{ChangeDir, ChangeUnit, DiffBase, WorktreeBase},
-    EventLoop,
 };
 use stoat_action::{
     Action, AddSelectionBelow, CollapseSelection, ExtendDown, ExtendGotoLineNumber, ExtendLeft,

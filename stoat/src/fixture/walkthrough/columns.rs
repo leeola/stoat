@@ -223,7 +223,7 @@ mod tests {
     use super::I18N;
     use crate::{
         host::LocalFs,
-        walkthrough::{self, store, Stop},
+        walkthrough::{self, Stop, store},
     };
 
     /// The lowest code point counted as a two-cell glyph here.

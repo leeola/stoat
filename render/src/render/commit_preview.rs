@@ -10,12 +10,13 @@
 //! cells inside a bordered frame.
 
 use crate::render::{
+    TypeScale,
     chrome::{self, ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
     commit_patch,
     commits::PreviewDials,
     paint,
     picker::{self, Footer, PlateHeader},
-    text, TypeScale,
+    text,
 };
 use ratatui::{
     buffer::Buffer,
@@ -27,12 +28,12 @@ use std::mem;
 use stoat_state::{
     blame,
     commit_preview::{self, CommitPreview},
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 

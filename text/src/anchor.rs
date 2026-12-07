@@ -71,7 +71,7 @@ pub trait AnchorRangeExt {
     fn is_empty<R: Fn(&Anchor) -> usize>(&self, resolve: &R) -> bool;
     fn len<R: Fn(&Anchor) -> usize>(&self, resolve: &R) -> usize;
     fn intersect<R: Fn(&Anchor) -> usize>(&self, other: &Self, resolve: &R)
-        -> Option<Range<usize>>;
+    -> Option<Range<usize>>;
     fn canonicalize<R: Fn(&Anchor) -> usize>(&self, resolve: &R) -> Range<Anchor>;
 }
 
@@ -111,11 +111,7 @@ impl AnchorRangeExt for Range<Anchor> {
     ) -> Option<Range<usize>> {
         let s = resolve(&self.start).max(resolve(&other.start));
         let e = resolve(&self.end).min(resolve(&other.end));
-        if s < e {
-            Some(s..e)
-        } else {
-            None
-        }
+        if s < e { Some(s..e) } else { None }
     }
 
     fn canonicalize<R: Fn(&Anchor) -> usize>(&self, resolve: &R) -> Range<Anchor> {

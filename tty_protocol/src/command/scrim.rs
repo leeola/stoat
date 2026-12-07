@@ -72,8 +72,8 @@ pub(super) fn decode_scrim(args: &[Vec<u8>]) -> Option<ScrimCommand> {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_scrim, ScrimCommand};
-    use crate::command::{decode, Command};
+    use super::{ScrimCommand, encode_scrim};
+    use crate::command::{Command, decode};
 
     #[test]
     fn scrim_round_trips() {

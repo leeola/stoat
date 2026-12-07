@@ -10,7 +10,7 @@ use crate::{
 };
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::{
-    collections::{hash_map::DefaultHasher, BTreeMap},
+    collections::{BTreeMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,

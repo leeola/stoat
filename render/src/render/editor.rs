@@ -1,13 +1,13 @@
 use crate::render::{
-    blame::{self, resolve_blame_colors, BlamePaint},
+    TypeScale,
+    blame::{self, BlamePaint, resolve_blame_colors},
     conflict_view::render_conflict_view,
     paint::{dim_rgb, floor_style, style_rgb},
     review::{
-        self, render_diff_view, BufferNumbering, DiffColumns, DiffDials, DiffLayout,
-        DIFF_TWO_COLUMN_MIN,
+        self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
+        render_diff_view,
     },
     undercurl::{UndercurlBatch, UnderlineKind},
-    TypeScale,
 };
 use lsp_types::DiagnosticSeverity;
 use ratatui::{
@@ -18,7 +18,7 @@ use ratatui::{
 };
 use std::{
     cmp::Reverse,
-    collections::{hash_map::DefaultHasher, BTreeMap},
+    collections::{BTreeMap, hash_map::DefaultHasher},
     fmt::Write,
     hash::{Hash, Hasher},
     ops::Range,
@@ -31,28 +31,28 @@ use stoat_state::{
     auto_reload::ReloadFlash,
     buffer::BufferId,
     diagnostic_spans::{
+        DiagnosticPaintScratch, DiagnosticRowsCache, EolCursor, GutterSeverityCache, ResolvedDiag,
         build_diagnostic_span_cache, diagnostic_at_offset, line_start_diagnostics,
-        row_severity_from_spans, severity_rank, DiagnosticPaintScratch, DiagnosticRowsCache,
-        EolCursor, GutterSeverityCache, ResolvedDiag,
+        row_severity_from_spans, severity_rank,
     },
     diff_map::{DiffHunkStatus, GutterMark},
     display_map::{
-        display_width, tab_map, BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot,
-        PaintVersion, TabPoint, WRAP_MARK,
+        BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot, PaintVersion, TabPoint,
+        WRAP_MARK, display_width, tab_map,
     },
-    editor_state::{display_cell_to_offset, EditorState, GutterGeometryCache},
+    editor_state::{EditorState, GutterGeometryCache, display_cell_to_offset},
     editor_view,
     theme::{Theme, TypeRole},
     theme_colors::{DiffMarkColors, RichGutterColors, SeverityColors},
 };
 pub(crate) use stoat_state::{diagnostic_spans::RowSeverity, theme_colors::ResolvedChrome};
-use stoat_text::{cursor_offset, Anchor, Point, Rope};
+use stoat_text::{Anchor, Point, Rope, cursor_offset};
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     gutter::{Diagnostic, GitMark, Gutter, GutterLine},
     icon::Icon,
     popover::Popover,
-    ApcScene,
 };
 use stoatty_protocol::command::{IconKind, PopoverChrome, PopoverSpan};
 

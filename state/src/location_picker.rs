@@ -198,7 +198,7 @@ pub fn location_target(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_location_line, resolve_locations, LocationEntry, ParsedLocation};
+    use super::{LocationEntry, ParsedLocation, parse_location_line, resolve_locations};
     use crate::host::FakeFs;
     use std::{
         collections::HashMap,

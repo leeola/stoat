@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
     host::{FakeShell, ShellOutput},
-    project_env::{ensure_loaded, install_pending, EnvLoadState, PendingEnvLoad},
+    project_env::{EnvLoadState, PendingEnvLoad, ensure_loaded, install_pending},
     test_harness::TestHarness,
 };
 

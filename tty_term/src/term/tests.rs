@@ -1,9 +1,9 @@
 use super::{
-    insert_room, journal_past_bounds, mark_selection_change, uncovered_rows, whole_row, Arc,
-    Cursor, CursorShape, Damage, MinimapJournal, SelectionRange, TermEvent, Terminal, ESC,
-    MAX_CAPTURE_BYTES, MAX_DECORATIONS, MAX_LANES, MAX_MINIMAP_JOURNAL, MAX_MINIMAP_JOURNAL_LINES,
-    MAX_MINIMAP_LINES, MAX_MINIMAP_STORES, MAX_MINIMAP_VIEWS, MAX_POOLS, PAGE_POOL_CAPACITY,
-    XTVERSION_REPLY,
+    Arc, Cursor, CursorShape, Damage, ESC, MAX_CAPTURE_BYTES, MAX_DECORATIONS, MAX_LANES,
+    MAX_MINIMAP_JOURNAL, MAX_MINIMAP_JOURNAL_LINES, MAX_MINIMAP_LINES, MAX_MINIMAP_STORES,
+    MAX_MINIMAP_VIEWS, MAX_POOLS, MinimapJournal, PAGE_POOL_CAPACITY, SelectionRange, TermEvent,
+    Terminal, XTVERSION_REPLY, insert_room, journal_past_bounds, mark_selection_change,
+    uncovered_rows, whole_row,
 };
 use crate::{
     grid::{
@@ -19,6 +19,15 @@ use alacritty_terminal::{
     term::TermMode,
 };
 use stoatty_protocol::command::{
+    BarCommand, BarsCommand, BorderCommand, BorderStyle as ProtoBorderStyle, Edge, FillCommand,
+    FillRowsCommand, HelloCommand, IconCommand, IconKind as ProtoIconKind, IdentReply,
+    LineLayoutCommand, LineSummary, MinimapCommand, MinimapDropCommand, MinimapLenCommand,
+    MinimapLinesCommand, MinimapRun, MinimapViewCommand, PanelCommand,
+    PanelShadow as ProtoPanelShadow, PolylineCommand, PoolAnchorCommand, PoolCursorCommand,
+    PoolCursorReleaseCommand, PoolDropCommand, PoolKind, PoolPointerCommand, PoolRegionCommand,
+    PopoverChrome, PopoverCommand, PopoverSpan, RepositionCommand, ScaleCommand, ScrimCommand,
+    ScrollCommand, ScrollRegionCommand, SketchBounds, SketchCommand, SketchEasing, SketchPhase,
+    SketchShape, SketchStyle, SketchTiming, TextRunCommand, TextRunsCommand, WindowOpenCommand,
     encode_bar, encode_bars, encode_border, encode_config_reload, encode_fill,
     encode_fill_decorations_scope, encode_fill_end, encode_fill_rows_scope, encode_font_step,
     encode_hello, encode_icon, encode_ident_reply, encode_ink, encode_lane_begin, encode_lane_end,
@@ -28,15 +37,7 @@ use stoatty_protocol::command::{
     encode_pool_pointer, encode_pool_region, encode_popover, encode_reposition, encode_reset,
     encode_scale, encode_scrim, encode_scroll, encode_scroll_region, encode_sketch,
     encode_text_run, encode_text_run_end, encode_text_runs, encode_window_open,
-    encode_zoom_capture, BarCommand, BarsCommand, BorderCommand, BorderStyle as ProtoBorderStyle,
-    Edge, FillCommand, FillRowsCommand, HelloCommand, IconCommand, IconKind as ProtoIconKind,
-    IdentReply, LineLayoutCommand, LineSummary, MinimapCommand, MinimapDropCommand,
-    MinimapLenCommand, MinimapLinesCommand, MinimapRun, MinimapViewCommand, PanelCommand,
-    PanelShadow as ProtoPanelShadow, PolylineCommand, PoolAnchorCommand, PoolCursorCommand,
-    PoolCursorReleaseCommand, PoolDropCommand, PoolKind, PoolPointerCommand, PoolRegionCommand,
-    PopoverChrome, PopoverCommand, PopoverSpan, RepositionCommand, ScaleCommand, ScrimCommand,
-    ScrollCommand, ScrollRegionCommand, SketchBounds, SketchCommand, SketchEasing, SketchPhase,
-    SketchShape, SketchStyle, SketchTiming, TextRunCommand, TextRunsCommand, WindowOpenCommand,
+    encode_zoom_capture,
 };
 
 /// Base64, for a test feeding a graphics payload.
@@ -6654,15 +6655,15 @@ fn a_rebuild_naming_no_change_still_reads_the_window() {
 #[test]
 fn a_slide_uncovers_the_edge_it_vacated() {
     assert_eq!(
-            (
-                uncovered_rows(2, 8),
-                uncovered_rows(-2, 8),
-                uncovered_rows(9, 8),
-                uncovered_rows(-9, 8),
-            ),
-            (6..8, 0..2, 0..8, 0..8),
-            "content moving up uncovers the bottom, down uncovers the top, past the height uncovers all",
-        );
+        (
+            uncovered_rows(2, 8),
+            uncovered_rows(-2, 8),
+            uncovered_rows(9, 8),
+            uncovered_rows(-9, 8),
+        ),
+        (6..8, 0..2, 0..8, 0..8),
+        "content moving up uncovers the bottom, down uncovers the top, past the height uncovers all",
+    );
 }
 
 /// Drawing from the pool only saves an allocation while something puts one

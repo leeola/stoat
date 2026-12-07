@@ -224,8 +224,8 @@ fn walk_workspace_files_parallel_stops_on_break() {
     use std::{
         ops::ControlFlow,
         sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         },
     };
 

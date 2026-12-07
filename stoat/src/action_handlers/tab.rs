@@ -1,7 +1,7 @@
 use crate::{
     app::{Stoat, UpdateEffect},
     pane::View,
-    view_lifecycle::{dispose_view, EditorDisposal},
+    view_lifecycle::{EditorDisposal, dispose_view},
 };
 use stoat_config::{LineNumbers, TabBarMode};
 

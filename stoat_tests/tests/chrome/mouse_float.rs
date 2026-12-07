@@ -3,15 +3,15 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 use ratatui::layout::Rect;
 use std::path::{Path, PathBuf};
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     buffer_lifecycle::open_file_in_pane_now,
     buffer_registry::OpenOrigin,
     diff_changes,
-    pane::{float_rects, FloatRects, FloatSize, PaneId, View},
+    pane::{FloatRects, FloatSize, PaneId, View, float_rects},
     render::commits::commits_separator,
     test_fixture::mouse_event,
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoat_action::{OpenFile, SplitRight};
 use stoat_config::MinimapMode;

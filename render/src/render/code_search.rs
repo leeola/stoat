@@ -1,5 +1,5 @@
 use crate::render::{
-    picker::{FilterHeader, Footer, FILTER_PROMPT},
+    picker::{FILTER_PROMPT, FilterHeader, Footer},
     text::{write_str, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, layout::Rect};
@@ -7,7 +7,7 @@ use std::path::Path;
 use stoat_state::{
     code_search::{CodeSearchFinder, SearchMode},
     paths,
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     workspace::Workspace,
 };
 

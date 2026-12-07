@@ -3,7 +3,7 @@
 //! Compiled for the crate's own unit tests, and for its integration tests
 //! through the `test-support` feature.
 
-use crate::gpu::{self, build_font_system, FontConfig, Frame, Renderer, Scroll, SharedGpu};
+use crate::gpu::{self, FontConfig, Frame, Renderer, Scroll, SharedGpu, build_font_system};
 use stoatty_term::{grid::Rgb, term::Damage};
 use wgpu::{Device, Queue, Texture, TextureFormat, TextureView};
 

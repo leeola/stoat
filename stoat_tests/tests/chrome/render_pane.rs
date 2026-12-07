@@ -6,26 +6,25 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     agent_ipc::AgentControl,
-    app::{focused_editor_mut, MessageKind},
+    app::{MessageKind, focused_editor_mut},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     blame, buffer_lifecycle, commit_picker,
     conflict_session::ConflictLayout,
     diff_map::{DiffMap, MarkKind},
     editor_state::EditorState,
-    host::{git::FileKind, LspNotification},
+    host::{LspNotification, git::FileKind},
     lsp::drain,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     rebase::RebaseState,
     render::{
-        diff_changes,
+        TypeScale, diff_changes,
         pane::{focused_staged_label, muted_tint, name_segments, repo_segments},
-        TypeScale,
     },
     term_session::TermId,
-    workspace::diff::{RepoStatus, WorktreeBase, DIFF_SETTLE},
-    EventLoop,
+    workspace::diff::{DIFF_SETTLE, RepoStatus, WorktreeBase},
 };
 use stoat_action::{
     AddSelectionAbove, AddSelectionBelow, Conflict, KeepPrimarySelection, MoveDown, OpenFile,
@@ -930,7 +929,7 @@ fn each_diff_s_status_row_names_its_own_base() {
 #[test]
 fn a_diff_s_status_row_tags_its_file_s_kind() {
     use stoat::{test_harness::TestHarness, theme_colors::style_rgb};
-    use stoatty_protocol::command::{decode_stream, Command, Edge};
+    use stoatty_protocol::command::{Command, Edge, decode_stream};
 
     // The row from the lead on, as long as the metrics, and the row's text
     // under each panel in the tag's fill, with the panel's edges.
@@ -1096,8 +1095,8 @@ fn diff_view_status_halves() {
 #[test]
 fn a_status_row_is_a_band_from_the_nudge_protocol_on() {
     use stoatty_protocol::{
-        command::{decode_stream, Command, Edge},
         NUDGE_PROTOCOL,
+        command::{Command, Edge, decode_stream},
     };
 
     let layout = |protocol: u32| {
@@ -1181,8 +1180,8 @@ fn a_status_row_is_a_band_from_the_nudge_protocol_on() {
 fn the_tab_bar_is_a_band_from_the_nudge_protocol_on() {
     use stoat_config::TabBarMode;
     use stoatty_protocol::{
-        command::{decode_stream, Command, Edge},
         NUDGE_PROTOCOL,
+        command::{Command, Edge, decode_stream},
     };
 
     let layout = |protocol: u32, bar: TabBarMode| {
@@ -1631,8 +1630,7 @@ fn a_changes_view_s_status_row_names_the_merge() {
 /// its place.
 #[test]
 fn the_changes_view_bar_names_the_scope_under_the_cursor() {
-    let base =
-        "mod outer {\n    impl Theme {\n        fn panel() -> u32 {\n            1\n        \
+    let base = "mod outer {\n    impl Theme {\n        fn panel() -> u32 {\n            1\n        \
                 }\n    }\n}\n";
     let open = |width: u16| {
         let mut h = stoat::test_harness::TestHarness::with_size(width, 12);
@@ -1726,8 +1724,8 @@ fn the_changes_view_bar_spans_the_minimap_band() {
 fn the_band_island_spans_the_pane_rows_and_no_status_row_reaches_it() {
     use stoat_config::MinimapMode;
     use stoatty_protocol::{
-        command::{Edge, PanelCommand},
         PROTOCOL_VERSION,
+        command::{Edge, PanelCommand},
     };
 
     let mut h = stoat::test_harness::TestHarness::with_size(200, 24);
@@ -3037,7 +3035,7 @@ fn the_live_tab_bar_divides_the_name_boxes_the_active_tab_and_colors_each_suffix
 /// The tab bar gives every tab one box, the active tab's a panel.
 #[test]
 fn the_tab_segments_box_each_tab() {
-    use stoat::render::pane::{tab_segments, BoxShape};
+    use stoat::render::pane::{BoxShape, tab_segments};
 
     let h = tagged_tabs_harness();
     let theme = &h.stoat.theme;

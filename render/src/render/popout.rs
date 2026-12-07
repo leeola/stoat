@@ -4,7 +4,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
 };
-use stoat_state::theme::{scope, Theme, FULL_CELL_SCALE};
+use stoat_state::theme::{FULL_CELL_SCALE, Theme, scope};
 use stoat_widgets::ApcScene;
 
 /// Place a popout card of `height` rows above `status_area`.

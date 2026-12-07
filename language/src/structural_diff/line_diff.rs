@@ -15,7 +15,7 @@
 //! cheap even on the large or unparseable files this fallback exists for.
 
 use super::{ChangeKind, DiffChange, DiffResult, Side};
-use imara_diff::{sources, Algorithm, Diff, InternedInput, TokenSource};
+use imara_diff::{Algorithm, Diff, InternedInput, TokenSource, sources};
 use std::{iter::Map, ops::Range, slice::Iter};
 
 /// Compute a line-level diff between `lhs` and `rhs`. The returned

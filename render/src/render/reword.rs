@@ -1,7 +1,7 @@
 use crate::render::{
+    FrameCtx,
     editor::render_editor,
     text::{truncate_to_cols, write_str},
-    FrameCtx,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
 use stoat_state::{editor_state::EditorState, pane::Pane};

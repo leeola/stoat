@@ -6,6 +6,7 @@ use ratatui::{
 };
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use stoat::{
+    EventLoop,
     app::UpdateEffect,
     commit_picker,
     host::FakeTerminalSession,
@@ -14,17 +15,16 @@ use stoat::{
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
     render::run_pane::RECALL_NOTE,
     run::{
+        Cmd, CmdId, GridSelection, PtyNotification, RunId,
         cargo::{ERROR_AND_WARNING, ONE_FAILURE, THREE_BINARIES},
         kind::RunKind,
         vterm::BodyRow,
-        Cmd, CmdId, GridSelection, PtyNotification, RunId,
     },
     term_session::TermId,
-    test_harness::{editor, CmdHandle, TestHarness},
+    test_harness::{CmdHandle, TestHarness, editor},
     theme::scope,
     theme_colors::style_rgb,
     workspace::Workspace,
-    EventLoop,
 };
 use stoatty_protocol::{command, command::Command};
 

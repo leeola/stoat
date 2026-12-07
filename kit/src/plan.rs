@@ -1225,7 +1225,7 @@ impl Lowerer {
                 };
             },
             (Place::Aggregate, _) => {
-                return self.refuse(span, format!("`{name}` takes 1 argument"))
+                return self.refuse(span, format!("`{name}` takes 1 argument"));
             },
             (Place::Fold, _) => format!("`{name}` folds rows, so it cannot stand in another fold"),
             (Place::Record, _) => format!("`{name}` folds rows, so it stands only in `aggregate`"),
@@ -1651,11 +1651,13 @@ fn bare_word(expr: &ast::Expr) -> Option<&str> {
         return None;
     };
     match path.segments.as_slice() {
-        [ast::Segment {
-            kind: SegmentKind::Field(ident),
-            descent: false,
-            ..
-        }] => Some(&ident.name),
+        [
+            ast::Segment {
+                kind: SegmentKind::Field(ident),
+                descent: false,
+                ..
+            },
+        ] => Some(&ident.name),
         _ => None,
     }
 }
@@ -1730,7 +1732,7 @@ fn unparen(expr: &ast::Expr) -> &ast::Expr {
 
 #[cfg(test)]
 mod tests {
-    use super::{plan, Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind, TableName};
+    use super::{Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind, TableName, plan};
     use crate::{
         diag::{Code, Diagnostic},
         doc::csv::{self, CsvOptions},
@@ -2180,8 +2182,7 @@ mod tests {
                 .map(|diagnostic| diagnostic.message)
                 .collect()
         };
-        let source =
-            "from (from sales | join r = sales (r.id == id) | aggregate {n = count this})\n\
+        let source = "from (from sales | join r = sales (r.id == id) | aggregate {n = count this})\n\
                       set {n = 0}";
         let own = "`set` follows `aggregate`, which leaves rows with no single origin to write \
                    to";

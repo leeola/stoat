@@ -10,14 +10,14 @@ use crate::{
     app::{Stoat, UpdateEffect},
     commit_list::PreviewLoad,
     diff_changes::ExcerptStats,
-    display_map::{syntax_theme::SyntaxStyles, FoldEnd, FoldScope, ScopeMark},
+    display_map::{FoldEnd, FoldScope, ScopeMark, syntax_theme::SyntaxStyles},
     host::{BlameCommit, CommitInfo, GitRepo},
     keymap::Keymap,
     keymap_state::{Flags, StoatKeymapState},
     lsp::pending::Pending,
     review::{ReviewFileInput, ReviewRow},
     review_session::{DiffDocument, ReviewChunkId},
-    workspace::diff::{compute_base_highlights, BaseHighlightCache},
+    workspace::diff::{BaseHighlightCache, compute_base_highlights},
 };
 use std::{
     path::{Path, PathBuf},
@@ -761,8 +761,8 @@ pub fn file_stats(doc: &DiffDocument, file: usize) -> ExcerptStats {
 #[cfg(test)]
 mod tests {
     use super::{
-        attach_preview_highlights, build_document_from_changes, origin_row, origin_scroll,
-        patch_rows, LineKind, PatchLine, PatchRow,
+        LineKind, PatchLine, PatchRow, attach_preview_highlights, build_document_from_changes,
+        origin_row, origin_scroll, patch_rows,
     };
     use crate::{
         display_map::syntax_theme::SyntaxStyles,
@@ -776,7 +776,7 @@ mod tests {
         path::{Path, PathBuf},
         sync::{Arc, Mutex},
     };
-    use stoat_language::{structural_diff::TreeCache, LanguageRegistry};
+    use stoat_language::{LanguageRegistry, structural_diff::TreeCache};
 
     /// A preview parses each file's base twice, once for the changeset diff
     /// and once for the left column's colors, which is 4 ms twice on a large

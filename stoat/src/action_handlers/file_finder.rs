@@ -1,7 +1,7 @@
 use crate::{
-    app::{modal_zoom_steps, ModalKind, Stoat, UpdateEffect},
+    app::{ModalKind, Stoat, UpdateEffect, modal_zoom_steps},
     diff_changes,
-    file_finder::{Browse, FileFinder, FinderPathCache, FinderScope, OpenIntent, BROWSE_PATH_CAP},
+    file_finder::{BROWSE_PATH_CAP, Browse, FileFinder, FinderPathCache, FinderScope, OpenIntent},
     pane::{FocusTarget, View},
     picker::{PathPicker, PendingScan},
     render,

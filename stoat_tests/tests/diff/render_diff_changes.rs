@@ -12,38 +12,38 @@ use std::{
     sync::LazyLock,
 };
 use stoat::{
-    action_handlers, apc_emit,
+    EventLoop, action_handlers, apc_emit,
     app::{MessageKind, Stoat},
     buffer_registry::BufferRegistry,
     diff_changes,
     diff_changes::{DiffChangesState, ExcerptStats},
     editor_state::{EditorId, EditorState},
-    host::{git::FileKind, FakeRepoBuilder, GitHost},
+    host::{FakeRepoBuilder, GitHost, git::FileKind},
     minimap::SINGLE_MINIMAP_STRIP_ID,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{
+        FrameCtx, TypeScale,
         commits::PreviewDials,
         content_lane,
         diff_changes::{
-            header_counts, header_left, header_path, paint_header, paint_stack_page,
-            paint_stack_rows, PagePaint,
+            PagePaint, header_counts, header_left, header_path, paint_header, paint_stack_page,
+            paint_stack_rows,
         },
         review,
         review::{DiffColumns, DiffDials, DiffLayout},
-        surface_blank, FrameCtx, TypeScale,
+        surface_blank,
     },
     test_fixture::drain_apc,
     test_harness::TestHarness,
-    theme::{scope, TypeRole},
+    theme::{TypeRole, scope},
     theme_colors,
     undercurl::UndercurlBatch,
-    workspace::{diff::WorktreeBase, Workspace},
-    EventLoop,
+    workspace::{Workspace, diff::WorktreeBase},
 };
 use stoat_config::{LineNumbers, MinimapMode, WrapMode};
 use stoat_text::Point;
-use stoat_widgets::{text_run, ApcScene};
-use stoatty_protocol::command::{decode_stream, Command};
+use stoat_widgets::{ApcScene, text_run};
+use stoatty_protocol::command::{Command, decode_stream};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// The inactive border color of the shipped theme, which the header

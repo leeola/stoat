@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 use stoatty_render::{
-    gpu::{build_font_system, FontConfig, Frame, Renderer, Scroll},
+    gpu::{FontConfig, Frame, Renderer, Scroll, build_font_system},
     test_support::{require_headless_device, still_frame},
 };
 use stoatty_term::{

@@ -15,11 +15,12 @@ use super::{
     arena::{Syntax, SyntaxArena, SyntaxId},
     fx::FxBuildHasher,
     graph::{
-        is_comment_atom, is_string_atom, pop_all_parents, probably_punctuation, push_lhs_delimiter,
-        push_rhs_delimiter, similarity_pct, similarity_possible, Edge, EnteredDelimiter,
+        Edge, EnteredDelimiter, is_comment_atom, is_string_atom, pop_all_parents,
+        probably_punctuation, push_lhs_delimiter, push_rhs_delimiter, similarity_pct,
+        similarity_possible,
     },
     stack::Stack,
-    unchanged::{mark_subtree, ChangeKind, ChangeMap},
+    unchanged::{ChangeKind, ChangeMap, mark_subtree},
 };
 use smallvec::SmallVec;
 use std::{
@@ -567,7 +568,7 @@ pub fn populate_change_map(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structural_diff::{lower_rust, ChangeMap};
+    use crate::structural_diff::{ChangeMap, lower_rust};
 
     /// Expand a fresh single-vertex arena and return the kinds of edge it
     /// generates, exercising [`expand`] the way the search loop does.
@@ -591,9 +592,11 @@ mod tests {
         let lhs = arena.alloc_atom("ident", "x");
         let rhs = arena.alloc_atom("ident", "x");
         let edges = expanded_edges(&arena, &arena, Some(lhs), Some(rhs));
-        assert!(edges
-            .iter()
-            .any(|e| matches!(e, Edge::UnchangedNode { .. })));
+        assert!(
+            edges
+                .iter()
+                .any(|e| matches!(e, Edge::UnchangedNode { .. }))
+        );
     }
 
     #[test]
@@ -603,9 +606,11 @@ mod tests {
         let rhs = arena.alloc_atom("ident", "beta");
         let edges = expanded_edges(&arena, &arena, Some(lhs), Some(rhs));
         assert!(!edges.is_empty());
-        assert!(edges
-            .iter()
-            .all(|e| matches!(e, Edge::NovelAtomLHS | Edge::NovelAtomRHS)));
+        assert!(
+            edges
+                .iter()
+                .all(|e| matches!(e, Edge::NovelAtomLHS | Edge::NovelAtomRHS))
+        );
     }
 
     #[test]
@@ -614,9 +619,11 @@ mod tests {
         let lhs = arena.alloc_atom("line_comment", "// alpha beta gamma");
         let rhs = arena.alloc_atom("line_comment", "// alpha beta delta");
         let edges = expanded_edges(&arena, &arena, Some(lhs), Some(rhs));
-        assert!(edges
-            .iter()
-            .any(|e| matches!(e, Edge::ReplacedComment { .. })));
+        assert!(
+            edges
+                .iter()
+                .any(|e| matches!(e, Edge::ReplacedComment { .. }))
+        );
     }
 
     #[test]
@@ -687,9 +694,10 @@ mod tests {
             SearchOutcome::ExceededGraphLimit => panic!("graph limit hit on trivial input"),
         };
         assert!(!path.is_empty());
-        assert!(path
-            .iter()
-            .all(|s| matches!(s.edge, Edge::UnchangedNode { .. })));
+        assert!(
+            path.iter()
+                .all(|s| matches!(s.edge, Edge::UnchangedNode { .. }))
+        );
     }
 
     #[test]

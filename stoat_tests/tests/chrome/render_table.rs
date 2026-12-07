@@ -9,36 +9,35 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
-    action_handlers,
-    app::{UpdateEffect, DEFAULT_KEYMAP},
+    EventLoop, action_handlers,
+    app::{DEFAULT_KEYMAP, UpdateEffect},
     buffer_lifecycle,
     data_view::{DataFormat, DataKind},
     editor_state::EditorState,
     event_loop,
     pane::View,
     render::TypeScale,
-    table::{write, CellEdit, TableBox, TableFocus, TableLayout, TABLE_RUN_DEBOUNCE},
+    table::{CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout, write},
     test_fixture::{
         mouse_event,
         render_job_list::M1,
         table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL},
     },
-    test_harness::{self, keys, TestHarness},
-    theme::{scope, Theme, TypeRole},
+    test_harness::{self, TestHarness, keys},
+    theme::{Theme, TypeRole, scope},
     theme_colors::{dim_rgb, style_rgb},
-    EventLoop,
 };
 use stoat_action::{SplitRight, TableView};
 use stoat_config::{DataOpen, LineNumbers, TabBarMode};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
+    BACKDROP_PANEL_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
     command::{
+        BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
         decode_stream,
         panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
-        BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
     },
     window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
-    BACKDROP_PANEL_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
 };
 
 const ROW_CURSOR: Color = Color::Rgb(1, 2, 3);
@@ -2312,7 +2311,9 @@ fn a_natively_finished_relation_result_carries_no_tags() {
 
     assert_eq!(
         header.split_whitespace().collect::<Vec<_>>(),
-        ["order_id", "date", "region", "product", "qty", "revenue", "rep", "double"],
+        [
+            "order_id", "date", "region", "product", "qty", "revenue", "rep", "double"
+        ],
     );
 }
 
@@ -2738,8 +2739,7 @@ fn a_mark_widens_its_column_before_the_run() {
     h.settle();
     h.snapshot();
 
-    let header =
-        "      order_id int  date date   region \u{25bf} string  product string  qty int  \
+    let header = "      order_id int  date date   region \u{25bf} string  product string  qty int  \
                   revenue decimal  rep string";
 
     assert_eq!(rows(&h, 4).pop(), Some(header.to_string()));

@@ -1,4 +1,4 @@
-use crate::{action::define_action, ActionKind, ActionPriority};
+use crate::{ActionKind, ActionPriority, action::define_action};
 
 define_action!(
     AddSelectionBelowDef,
@@ -2459,10 +2459,12 @@ mod tests {
     #[test]
     fn downcast() {
         let action: Box<dyn Action> = Box::new(AddSelectionBelow);
-        assert!(action
-            .as_any()
-            .downcast_ref::<AddSelectionBelow>()
-            .is_some());
+        assert!(
+            action
+                .as_any()
+                .downcast_ref::<AddSelectionBelow>()
+                .is_some()
+        );
         let action: Box<dyn Action> = Box::new(MoveLeft);
         assert!(action.as_any().downcast_ref::<MoveLeft>().is_some());
         let action: Box<dyn Action> = Box::new(ExtendLeft);

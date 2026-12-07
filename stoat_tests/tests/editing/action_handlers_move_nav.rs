@@ -8,8 +8,8 @@ use stoat::{
     },
     pane::View,
     test_harness::{
-        editor::{focused_buffer_path, focused_head_row},
         TestHarness,
+        editor::{focused_buffer_path, focused_head_row},
     },
 };
 use stoat_language::structural_diff::{BufferRef, MoveMetadata, MoveSource, Side};

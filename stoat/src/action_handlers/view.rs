@@ -19,12 +19,12 @@ use crate::{
     cursor_motion,
     display_map::DisplayPoint,
     editor_state::{EditorState, ScrollGlide},
-    editor_view::{max_scroll_row, scroll_editor, DEFAULT_VIEWPORT_ROWS},
+    editor_view::{DEFAULT_VIEWPORT_ROWS, max_scroll_row, scroll_editor},
     mouse,
     run::vterm::MAX_SCROLLBACK_ROWS,
     term_session::TermId,
 };
-use stoat_text::{cursor_offset, Bias, SelectionGoal};
+use stoat_text::{Bias, SelectionGoal, cursor_offset};
 
 #[derive(Copy, Clone, Debug)]
 pub enum PageDir {

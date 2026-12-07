@@ -6,7 +6,7 @@ use crate::{
     pending_chord::MarkRequest,
 };
 use std::path::PathBuf;
-use stoat_text::{cursor_offset, Bias, Point};
+use stoat_text::{Bias, Point, cursor_offset};
 
 pub(super) fn set_mark(stoat: &mut Stoat) -> UpdateEffect {
     stoat.pending_mark = Some(MarkRequest::Set);

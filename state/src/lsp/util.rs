@@ -17,7 +17,7 @@
 
 use crate::{buffer_registry::BufferRegistry, host::OffsetEncoding};
 use lsp_types::{Position, Range, Uri};
-use percent_encoding::{percent_decode_str, percent_encode, AsciiSet, CONTROLS};
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, percent_encode};
 use std::{
     ops::Range as ByteRange,
     path::{Path, PathBuf},

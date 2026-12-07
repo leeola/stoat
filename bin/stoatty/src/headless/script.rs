@@ -182,7 +182,7 @@ fn key_token(token: &str) -> Result<Step, ScriptError> {
             return Ok(Step::Key {
                 key: character('<'),
                 mods,
-            })
+            });
         },
         other => match (
             function_key(other),
@@ -193,7 +193,7 @@ fn key_token(token: &str) -> Result<Step, ScriptError> {
                 return Ok(Step::Key {
                     key: modified_character(ch, mods),
                     mods,
-                })
+                });
             },
             (None, None) => return UnknownTokenSnafu { token }.fail(),
         },
@@ -279,7 +279,7 @@ fn single_char(token: &str) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, press, ScriptError, Step};
+    use super::{ScriptError, Step, parse, press};
     use std::time::Duration;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 

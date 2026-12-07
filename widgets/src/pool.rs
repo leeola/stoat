@@ -23,9 +23,9 @@ use std::{
     ops::Range,
 };
 use stoatty_protocol::command::{
-    encode_fill_scope, encode_minimap_view_into, encode_pool_drop_into, encode_pool_pointer_into,
+    MinimapViewCommand, PoolKind, PoolRegionCommand, ScrollCommand, encode_fill_scope,
+    encode_minimap_view_into, encode_pool_drop_into, encode_pool_pointer_into,
     encode_pool_region_into, encode_reposition_into, encode_scroll_into, scaled_cell_side,
-    MinimapViewCommand, PoolKind, PoolRegionCommand, ScrollCommand,
 };
 
 /// Pages kept buffered around each pool's visible page, the pool's working
@@ -876,12 +876,12 @@ fn scroll_target(pool: u32, scroll_offset: f32, page_rows: u16) -> ScrollCommand
 #[cfg(test)]
 mod tests {
     use super::{
-        emit_into, emit_pages_into, scaled_grid, scroll_target, window_range, MinimapWindowInputs,
-        PageVersions, Refill, SmoothScrollState, WINDOW_PAGES,
+        MinimapWindowInputs, PageVersions, Refill, SmoothScrollState, WINDOW_PAGES, emit_into,
+        emit_pages_into, scaled_grid, scroll_target, window_range,
     };
     use stoatty_protocol::command::{
-        decode, Command, MinimapViewCommand, PoolDropCommand, PoolKind, PoolPointerCommand,
-        PoolRegionCommand, RepositionCommand, ScrollCommand,
+        Command, MinimapViewCommand, PoolDropCommand, PoolKind, PoolPointerCommand,
+        PoolRegionCommand, RepositionCommand, ScrollCommand, decode,
     };
 
     fn region(pool: u32, height: u16) -> PoolRegionCommand {

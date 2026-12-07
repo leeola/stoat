@@ -4,19 +4,19 @@ use ratatui::{
 };
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 use stoat::{
+    EventLoop,
     file_finder::FileFinder,
     render::{
         chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
         editor::resolve_chrome,
-        file_finder::{finder_layout, paint_preview_header, render_file_finder, FinderLayout},
+        file_finder::{FinderLayout, finder_layout, paint_preview_header, render_file_finder},
     },
     test_fixture::{column_rules, plate_islands},
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     workspace::Workspace,
-    EventLoop,
 };
 use stoat_widgets::ApcScene;
-use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};
+use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode_stream};
 
 /// A query that matches no file keeps the full box. The list's first row
 /// reads `no file matches ` in the muted color and then the query in the

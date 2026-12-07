@@ -5,7 +5,7 @@ use crate::{
     theme::scope,
 };
 use std::{mem, slice, sync::Arc};
-use stoat_action::{registry, ParamDef};
+use stoat_action::{ParamDef, registry};
 use stoat_config::{
     Call, CallArg, CallValue, CommandBody, CommandDecl, CommandStatement, Config, ParseError,
     RunExpr, Span, Spanned, Template, Value,
@@ -695,14 +695,16 @@ fn arg_kind(kind: &Spanned<Call>, source: &str) -> Result<(ArgKind, Option<Strin
         "pick" => pick_kind(kind).map(|kind| (kind, None)),
         "same_as" => match kind.node.args.as_deref() {
             Some(
-                [Spanned {
-                    node:
-                        CallArg::Positional(Spanned {
-                            node: CallValue::Value(Value::Ident(target)),
-                            ..
-                        }),
-                    ..
-                }],
+                [
+                    Spanned {
+                        node:
+                            CallArg::Positional(Spanned {
+                                node: CallValue::Value(Value::Ident(target)),
+                                ..
+                            }),
+                        ..
+                    },
+                ],
             ) => Ok((ArgKind::Text { default: None }, Some(target.clone()))),
             _ => Err(error(&kind.span, "`same_as` takes one command name")),
         },
@@ -849,14 +851,16 @@ fn lower_step(
 
     if name == "shell" {
         let template = match call_args {
-            [Spanned {
-                node:
-                    CallArg::Positional(Spanned {
-                        node: CallValue::Value(Value::String(line)),
-                        ..
-                    }),
-                ..
-            }] => Template::parse(line),
+            [
+                Spanned {
+                    node:
+                        CallArg::Positional(Spanned {
+                            node: CallValue::Value(Value::String(line)),
+                            ..
+                        }),
+                    ..
+                },
+            ] => Template::parse(line),
             _ => {
                 errors.push(error(&call.span, "`shell` takes one string"));
                 return None;

@@ -13,7 +13,7 @@ use crate::{
     app,
     app::Stoat,
     buffer::BufferId,
-    display_map::{syntax_theme, HighlightKey, HighlightLayer, HighlightStyle},
+    display_map::{HighlightKey, HighlightLayer, HighlightStyle, syntax_theme},
     editor_state::EditorState,
     host::{LanguageServerFeature, OffsetEncoding},
     lsp::util,

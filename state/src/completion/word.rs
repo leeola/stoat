@@ -6,10 +6,10 @@
 
 use crate::{
     buffer::TextBufferSnapshot,
-    completion::{anchor_range, CompletionContext, CompletionItem, CompletionSource},
+    completion::{CompletionContext, CompletionItem, CompletionSource, anchor_range},
 };
 use std::collections::BTreeSet;
-use stoat_text::{char_is_word, Point};
+use stoat_text::{Point, char_is_word};
 
 /// Unique matches one fetch keeps before it stops walking the buffer.
 ///

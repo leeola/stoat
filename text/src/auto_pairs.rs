@@ -225,7 +225,7 @@ fn prev_char(rope: &Rope, offset: usize) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_delete, hook_insert, AutoPairs, Pair, PairAction};
+    use super::{AutoPairs, Pair, PairAction, hook_delete, hook_insert};
     use crate::Rope;
 
     fn insert(text: &str, cursor: usize, ch: char) -> Option<PairAction> {

@@ -17,7 +17,7 @@ use std::{
     iter,
     ops::{Range, RangeInclusive},
 };
-use stoat_text::{cursor_offset, Point, Rope};
+use stoat_text::{Point, Rope, cursor_offset};
 
 /// One row of a line comment block, read from just past its comment token.
 struct CommentRow {

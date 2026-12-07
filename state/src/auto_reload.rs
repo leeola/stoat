@@ -17,7 +17,7 @@
 //! are the handlers' dispatch arms and the run loop's auto-reload tick.
 
 use crate::{
-    app::{focused_editor_mut, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, focused_editor_mut},
     buffer::{BufferId, SharedBuffer},
     buffer_lifecycle::{self, open_file},
     buffer_registry::{AutoReloadMode, OpenOrigin},
@@ -1693,7 +1693,7 @@ fn editor_cursor_offset(editor: &mut EditorState) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{target_log_path, ReloadFlash};
+    use super::{ReloadFlash, target_log_path};
     use crate::buffer::BufferId;
     use std::path::{Path, PathBuf};
 

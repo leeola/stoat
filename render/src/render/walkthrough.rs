@@ -16,7 +16,7 @@
 //! re-emitted every frame has to come out with the same ids or every frame
 //! restarts every stroke.
 
-use crate::render::{screen, TypeScale};
+use crate::render::{TypeScale, screen};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{
     collections::HashMap,
@@ -28,14 +28,14 @@ use stoat_state::{
     buffer_lifecycle,
     editor_state::EditorId,
     pane::View,
-    theme::{scope, TypeRole},
+    theme::{TypeRole, scope},
     walkthrough::{
-        run::{part, SlideParts, WalkthroughRun},
-        slide::{
-            self, AnnotationCells, CellRange, Emphasis, Link, Mark, Route, SixteenthRect, Slide,
-            SlideInput, LINK_CORNER,
-        },
         Range,
+        run::{SlideParts, WalkthroughRun, part},
+        slide::{
+            self, AnnotationCells, CellRange, Emphasis, LINK_CORNER, Link, Mark, Route,
+            SixteenthRect, Slide, SlideInput,
+        },
     },
 };
 use stoat_text::{Point, Rope};

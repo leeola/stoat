@@ -12,9 +12,9 @@
 //! screen-anchored tooltip keeps tracking the word. Run as the PTY shell by the
 //! `doc_tooltip` example.
 
-use ratatui::{backend::CrosstermBackend, layout::Rect, style::Style, Frame, Terminal};
+use ratatui::{Frame, Terminal, backend::CrosstermBackend, layout::Rect, style::Style};
 use std::{io, thread};
-use stoat_widgets::{popover::Popover, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, popover::Popover};
 use stoatty_protocol::command::PopoverChrome;
 
 /// The static code buffer, drawn from the top-left.

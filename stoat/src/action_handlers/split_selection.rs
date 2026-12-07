@@ -8,7 +8,7 @@ use crate::{
     search_state::{self, CursorRegex, RegexSelectKind, ShownPreview, SplitSelectionInputState},
 };
 use std::{collections::VecDeque, sync::Arc};
-use stoat_text::{next_char_boundary, Anchor, Bias, Rope, Selection};
+use stoat_text::{Anchor, Bias, Rope, Selection, next_char_boundary};
 
 /// The most previews a prompt keeps for a return to their pattern.
 ///

@@ -16,22 +16,22 @@
 //! Run as the PTY shell by the `minimap` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind},
     layout::Rect,
     style::Style,
-    Frame, Terminal,
 };
 use std::{
     io::{self, Write},
     sync::Arc,
 };
 use stoat_widgets::{
-    border::Border, minimap, minimap::Minimap, ApcScene, ApcSession, SessionOptions,
+    ApcScene, ApcSession, SessionOptions, border::Border, minimap, minimap::Minimap,
 };
 use stoatty_protocol::command::{
-    encode_minimap_lines_into, encode_minimap_view_into, BorderStyle, LineSummary,
-    MinimapLinesCommand, MinimapRun, MinimapViewCommand,
+    BorderStyle, LineSummary, MinimapLinesCommand, MinimapRun, MinimapViewCommand,
+    encode_minimap_lines_into, encode_minimap_view_into,
 };
 
 /// The window the `minimap` example opens, in cells.

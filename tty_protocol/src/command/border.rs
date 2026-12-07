@@ -109,7 +109,7 @@ pub(super) fn style_code(style: BorderStyle) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     #[test]
     fn border_round_trips() {

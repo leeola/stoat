@@ -7,8 +7,8 @@ use std::{
 use stoat::{
     action_handlers,
     action_handlers::walkthrough::{
-        backward, done, forward, next, next_annotation, open, prev, prev_annotation,
-        show_description, show_narration_again, CARD_MAX_WIDTH, CARD_MIN_WIDTH,
+        CARD_MAX_WIDTH, CARD_MIN_WIDTH, backward, done, forward, next, next_annotation, open, prev,
+        prev_annotation, show_description, show_narration_again,
     },
     app,
     app::Stoat,
@@ -20,7 +20,7 @@ use stoat::{
     keymap_state::StoatKeymapState,
     lsp::hover::HoverFrame,
     review_walk::ReturnRef,
-    test_harness::{draw_type_at_full_cell, TestHarness},
+    test_harness::{TestHarness, draw_type_at_full_cell},
     walkthrough::{Location, Point, Range, Walkthrough},
     workspace::diff::DiffBase,
 };

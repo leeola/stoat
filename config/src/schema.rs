@@ -392,7 +392,7 @@ pub fn settings_schema() -> &'static [SettingDef] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{parse, Settings};
+    use crate::{Settings, parse};
 
     /// A concrete dotted path for a def, filling wildcards with a placeholder.
     fn fill_path(path: &[PathSeg]) -> String {

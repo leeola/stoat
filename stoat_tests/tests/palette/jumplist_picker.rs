@@ -1,5 +1,5 @@
 use stoat::{
-    jumplist_picker::{jumplist_target, JumplistPicker},
+    jumplist_picker::{JumplistPicker, jumplist_target},
     picker::PreviewSource,
 };
 

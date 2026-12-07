@@ -3,13 +3,13 @@ use std::{
     cell::Cell,
     ops::{ControlFlow, Deref, DerefMut, Range},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{channel, Sender},
         LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Sender, channel},
     },
     thread,
 };
-use stoat_text::{patch::Edit as PatchEdit, ChunksInRange, Point, Rope};
+use stoat_text::{ChunksInRange, Point, Rope, patch::Edit as PatchEdit};
 use tree_sitter::{
     InputEdit, Node, ParseOptions, ParseState, Parser, Point as TsPoint, QueryCursor,
     StreamingIterator, TextProvider, Tree,
@@ -473,7 +473,7 @@ pub fn extract_highlights(language: &Language, tree: &Tree, text: &str) -> Vec<H
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_highlights, parse, parse_rope_cancellable, HighlightSpan};
+    use super::{HighlightSpan, extract_highlights, parse, parse_rope_cancellable};
     use crate::language::LanguageRegistry;
     use std::sync::atomic::AtomicBool;
     use stoat_text::Rope;
@@ -793,7 +793,7 @@ mod tests {
 
     #[test]
     fn edit_tree_then_parse_rope_reuses_old_tree() {
-        use stoat_text::{patch::Edit as PatchEdit, Rope};
+        use stoat_text::{Rope, patch::Edit as PatchEdit};
         let lang = rust();
         let original = "fn main() { let x = 1; }";
         let old_rope = Rope::from(original);
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn a_two_edit_patch_leaves_the_tree_a_fresh_parse_would_build() {
-        use stoat_text::{patch::Edit as PatchEdit, Rope};
+        use stoat_text::{Rope, patch::Edit as PatchEdit};
         let lang = rust();
         let original = "fn main() {\n    let aaa = 1;\n    let b = 2;\n}\n";
         let old_rope = Rope::from(original);

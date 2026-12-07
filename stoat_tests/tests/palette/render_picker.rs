@@ -10,21 +10,21 @@ use stoat::{
     render::{
         editor::resolve_chrome,
         picker::{
-            filter_header, paint_preview_numbers, render_picker_preview, test_support,
-            FilterHeader, FILTER_PROMPT,
+            FILTER_PROMPT, FilterHeader, filter_header, paint_preview_numbers,
+            render_picker_preview, test_support,
         },
     },
     test_fixture,
     test_fixture::render_picker::{
-        painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands, plate_header_theme,
-        plate_run, title_meta, FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND,
-        PLATE_LABEL, PLATE_MUTED, PLATE_TEXT,
+        FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL, PLATE_MUTED,
+        PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
+        plate_header_theme, plate_run, title_meta,
     },
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     theme_colors::style_rgb,
 };
 use stoat_widgets::text_run;
-use stoatty_protocol::command::{decode_stream, Command};
+use stoatty_protocol::command::{Command, decode_stream};
 
 /// A bar a paint draws, as `(x, y, width, height, color)` in sixteenths of
 /// a cell from the paint's area.

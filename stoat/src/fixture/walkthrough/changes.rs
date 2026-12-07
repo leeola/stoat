@@ -10,7 +10,7 @@
 //! working tree, since that is the side of a change a diff stop names.
 
 use crate::{
-    fixture::{walkthrough::tour, FixtureError, FixtureRepo},
+    fixture::{FixtureError, FixtureRepo, walkthrough::tour},
     walkthrough::{StopEdit, Walkthrough},
 };
 use std::path::Path;

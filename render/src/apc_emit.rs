@@ -12,7 +12,7 @@
 //! the pages that moved.
 
 use crate::render::{
-    diff_changes::{merge_note, PagePaint},
+    diff_changes::{PagePaint, merge_note},
     pixel_rows::RowMetrics,
     review::DiffDials,
     undercurl::UndercurlBatch,
@@ -32,34 +32,34 @@ use std::{
 };
 use stoat_config::{LineNumbers, WrapMode};
 use stoat_state::{
-    app::{modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat},
+    app::{MessageKind, ModalKind, Stoat, modal_split_share, modal_zoom_steps},
     buffer_registry::BufferRegistry,
     commit_list::Preview,
     diagnostic_spans::{self, EolCursor, ResolvedDiag},
     diff_changes::{self, DiffChangesId, DiffChangesState},
-    display_map::{highlights::HighlightEndpoints, DisplayPoint, DisplaySnapshot, PaintVersion},
+    display_map::{DisplayPoint, DisplaySnapshot, PaintVersion, highlights::HighlightEndpoints},
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
     git_status::{ShownRows, StatusDials},
     input_view::InputView,
     lsp::hover::HoverFrame,
     minimap::{
-        density, diff_view::diff_view_window, emit::minimap_view_window, rail_strip_id,
-        LINES_PER_CELL,
+        LINES_PER_CELL, density, diff_view::diff_view_window, emit::minimap_view_window,
+        rail_strip_id,
     },
     pane::{FocusTarget, PaneId, Placement, View},
     pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage, WindowPage},
     review_session::DiffDocument,
     term_session::{TermId, TermSession},
-    workspace::{diff, Workspace},
+    workspace::{Workspace, diff},
 };
 use stoat_widgets::{
-    pool::{self, MinimapWindowInputs, PageVersions, Refill, SmoothScrollState},
     ApcScene,
+    pool::{self, MinimapWindowInputs, PageVersions, Refill, SmoothScrollState},
 };
 use stoatty_protocol::{
-    command::{FillRowsCommand, PoolAnchorCommand, PoolKind, PoolRegionCommand},
     BATCHED_DECORATIONS_PROTOCOL, PAGE_ICONS_PROTOCOL, POOL_POINTER_PROTOCOL,
+    command::{FillRowsCommand, PoolAnchorCommand, PoolKind, PoolRegionCommand},
 };
 
 /// The protocol version that reads a decorations-only page fill. An older
@@ -646,11 +646,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
                     content_version,
                     false,
                     |page| {
-                        if page == 0 {
-                            bytes.clone()
-                        } else {
-                            Vec::new()
-                        }
+                        if page == 0 { bytes.clone() } else { Vec::new() }
                     },
                 );
                 held.view = view.clone();

@@ -9,8 +9,8 @@
 
 pub(crate) use nucleo::pattern::Pattern;
 use nucleo::{
-    pattern::{CaseMatching, Normalization},
     Matcher, Utf32Str,
+    pattern::{CaseMatching, Normalization},
 };
 use std::{
     cell::RefCell,

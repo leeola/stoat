@@ -1,4 +1,4 @@
-use crate::render::{editor::render_editor, FrameCtx, PaneCtx};
+use crate::render::{FrameCtx, PaneCtx, editor::render_editor};
 use ratatui::buffer::Buffer;
 use stoat_state::pane::{DockPanel, View};
 

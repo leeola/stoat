@@ -14,19 +14,18 @@ use crate::{
     pane::{FocusTarget, PaneId, View},
     render,
     run::{
-        append_to_run_pane,
+        Cmd, CmdId, PromptInfo, RunId, RunState, VtermGrid, append_to_run_pane,
         cargo::CmdReport,
         cmd_width,
         kind::{self, CargoKind, RunKind},
         pty::{self, CmdEnv, CmdSink},
         run_pane_width,
         vterm::Handoff,
-        Cmd, CmdId, PromptInfo, RunId, RunState, VtermGrid,
     },
     term_session::{TermId, ViewLocation},
     theme::scope,
     theme_colors::style_rgb,
-    user_command::{run::PlannedStep, CommandSet},
+    user_command::{CommandSet, run::PlannedStep},
     workspace::{Workspace, WorkspaceId},
 };
 use std::{
@@ -34,7 +33,7 @@ use std::{
     sync::Arc,
     time::Instant,
 };
-use stoat_action::{registry, ActionKind};
+use stoat_action::{ActionKind, registry};
 
 pub(super) fn open_run(stoat: &mut Stoat) -> UpdateEffect {
     let executor = stoat.executor.clone();

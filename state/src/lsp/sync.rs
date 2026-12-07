@@ -29,7 +29,7 @@ use std::{
     time::Duration,
 };
 use stoat_scheduler::Task;
-use stoat_text::{patch::Patch, Rope};
+use stoat_text::{Rope, patch::Patch};
 
 /// Quiet window after the last edit before a buffer's `did_change` fires,
 /// keeping a typing run from becoming a storm of LSP traffic.

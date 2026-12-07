@@ -10,20 +10,20 @@ use stoat::{
     conflict_session::ConflictHover,
     merge_view::Side,
     render::conflict_view::{
-        grid::{number_scale, GridColumns, HEADER_ROWS},
+        grid::{GridColumns, HEADER_ROWS, number_scale},
         render_conflict_view,
     },
     test_fixture::render_conflict_view_grid::{
-        rgb, AREA, CHIP_CONFLICT, CHIP_OURS, CHIP_THEIRS, DANGER, DIVIDER, MUTED, SPECIAL, SUCCESS,
-        TEXT,
+        AREA, CHIP_CONFLICT, CHIP_OURS, CHIP_THEIRS, DANGER, DIVIDER, MUTED, SPECIAL, SUCCESS,
+        TEXT, rgb,
     },
     test_harness::TestHarness,
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     theme_colors::{dim_rgb, style_rgb},
 };
 use stoat_action::{Action, Conflict, ConflictPickOurs};
 use stoat_widgets::ApcScene;
-use stoatty_protocol::command::{decode_stream, Command};
+use stoatty_protocol::command::{Command, decode_stream};
 
 const BASE: [u8; 3] = [0x17, 0x19, 0x1e];
 const HAIRLINE: [u8; 3] = [0x2e, 0x32, 0x3b];

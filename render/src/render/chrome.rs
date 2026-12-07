@@ -1,16 +1,16 @@
-use crate::render::{self, paint::style_rgb, pixel_rows::RowMetrics, TypeScale};
+use crate::render::{self, TypeScale, paint::style_rgb, pixel_rows::RowMetrics};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, StatefulWidget, Widget},
 };
-use stoat_state::theme::{scope, PanelRole, Theme, TypeRole};
+use stoat_state::theme::{PanelRole, Theme, TypeRole, scope};
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
@@ -1214,11 +1214,11 @@ pub(crate) fn ring(area: Rect, spec: &LabeledRing<'_>, scene: &mut ApcScene) {
 #[cfg(test)]
 mod tests {
     use super::{
-        edge_reach, fitted_width, hline, hline_edge, island_fit, island_pad, island_side_pad,
-        list_modal_width, list_plate, modal_box, modal_frame, modal_frame_above_pools,
-        modal_frame_anchored, modal_island, modal_plate, plate_colors, popout_frame, selected_row,
-        text, toggle_mark, vline, IslandFit, CONFIRM_EDGES, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE,
-        ISLAND_TOP,
+        CONFIRM_EDGES, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP, IslandFit, edge_reach,
+        fitted_width, hline, hline_edge, island_fit, island_pad, island_side_pad, list_modal_width,
+        list_plate, modal_box, modal_frame, modal_frame_above_pools, modal_frame_anchored,
+        modal_island, modal_plate, plate_colors, popout_frame, selected_row, text, toggle_mark,
+        vline,
     };
     use crate::render::{self, pixel_rows::RowMetrics};
     use ratatui::{
@@ -1229,13 +1229,13 @@ mod tests {
     use std::path::Path;
     use stoat_config::parse;
     use stoat_state::{
-        file_tag::{tagged_name, type_tag, TypeTag},
-        theme::{scope, PanelRole, Theme},
+        file_tag::{TypeTag, tagged_name, type_tag},
+        theme::{PanelRole, Theme, scope},
     };
     use stoat_widgets::ApcScene;
     use stoatty_protocol::command::{
-        encode_bar, encode_panel, encode_text_run, BarCommand, BorderStyle, Edge, PanelCommand,
-        PanelShadow, TextRunCommand,
+        BarCommand, BorderStyle, Edge, PanelCommand, PanelShadow, TextRunCommand, encode_bar,
+        encode_panel, encode_text_run,
     };
 
     fn rgb_style() -> Style {

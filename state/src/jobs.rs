@@ -10,8 +10,8 @@
 use crate::{
     app::{Stoat, UpdateEffect},
     pane::View,
-    run::{self, kind::RunKind, Cmd, CmdId, RunId},
-    theme::{scope, Theme},
+    run::{self, Cmd, CmdId, RunId, kind::RunKind},
+    theme::{Theme, scope},
     workspace::Workspace,
 };
 use ratatui::style::Style;

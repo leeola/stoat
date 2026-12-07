@@ -1,18 +1,18 @@
 use crate::render::{
+    TypeScale,
     chrome::{
-        IslandFit, PlateColors, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP, PLATE_EDGES,
+        ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP, IslandFit, PLATE_EDGES, PlateColors,
         SELECTED_ROW_RADIUS,
     },
     cmd_line::{self, CmdLine, CmdStatus},
     paint::style_rgb,
     picker::{
-        Footer, ListWindow, PathRows, RowMarks, DEFAULT_DATA_OPEN, FOOTER_ROWS,
-        PREVIEW_TEXT_COLUMNS,
+        DEFAULT_DATA_OPEN, FOOTER_ROWS, Footer, ListWindow, PREVIEW_TEXT_COLUMNS, PathRows,
+        RowMarks,
     },
-    pixel_rows::{self, row_metrics_of, PixelBar, Placer, RowMetrics, ROW_PAD},
+    pixel_rows::{self, PixelBar, Placer, ROW_PAD, RowMetrics, row_metrics_of},
     run_pane,
     text::{clip_to_width, grouped, pre_wrap_rows, wrap_text, write_str, write_str_clipped},
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -30,9 +30,9 @@ use stoat_action::ValueSource;
 use stoat_config::DataOpen;
 use stoat_state::{
     command_palette::{
-        doc_rows, is_action_row, split_head, typed_head, ArgList, ArgPicker, Availability,
-        CliListKind, CommandPalette, HistorySpans, Namespace, PaletteCommand, PaletteScope,
-        PickLoad, PickState, ResolvedCommand, ACTION_TOKEN, DOC_ROWS,
+        ACTION_TOKEN, ArgList, ArgPicker, Availability, CliListKind, CommandPalette, DOC_ROWS,
+        HistorySpans, Namespace, PaletteCommand, PaletteScope, PickLoad, PickState,
+        ResolvedCommand, doc_rows, is_action_row, split_head, typed_head,
     },
     file_finder::FinderScope,
     host::FsHost,
@@ -41,12 +41,11 @@ use stoat_state::{
     keymap::ActionKeys,
     markdown::StyledLine,
     picker::RowStart,
-    run::{cargo::CmdReport, vterm::BodyRow, Cmd},
-    theme::{TypeRole, FULL_CELL_SCALE},
+    run::{Cmd, cargo::CmdReport, vterm::BodyRow},
+    theme::{FULL_CELL_SCALE, TypeRole},
     user_command::{
-        pick,
+        CommandSet, RunSpec, UserCommand, pick,
         run::{self, CliSpecState, LoadedCli},
-        CommandSet, RunSpec, UserCommand,
     },
     workspace::Workspace,
 };
@@ -4324,15 +4323,15 @@ pub(super) fn paint_source_tag(
 #[cfg(test)]
 mod tests {
     use super::{
-        command_box, command_page_start, command_window, count_status, doc_lines, grouped,
-        history_age, history_window, input_spans, paint_arg_rows, paint_doc_lines,
-        paint_doc_pixels, paint_history_rows, paint_palette_rows, palette_filter_layout,
-        pascal_matches, pick_status, pixel_doc_last_top, source_tag, usage_line, wrap_text,
-        DocLines, HistoryEntry, LIST_ROWS,
+        DocLines, HistoryEntry, LIST_ROWS, command_box, command_page_start, command_window,
+        count_status, doc_lines, grouped, history_age, history_window, input_spans, paint_arg_rows,
+        paint_doc_lines, paint_doc_pixels, paint_history_rows, paint_palette_rows,
+        palette_filter_layout, pascal_matches, pick_status, pixel_doc_last_top, source_tag,
+        usage_line, wrap_text,
     };
     use crate::render::{
         pixel_rows::RowMetrics,
-        test_fixture::render_command_palette::{layout, M1},
+        test_fixture::render_command_palette::{M1, layout},
     };
     use ratatui::{
         buffer::Buffer,
@@ -4345,19 +4344,19 @@ mod tests {
     use stoat_state::{
         cli_spec::{self, RG_HELP},
         command_palette::{
-            action_row, ArgList, ArgRow, Availability, CliListKind, HistorySpans, Namespace,
-            PaletteCommand, PickLoad, PickState, ResolvedCommand, DOC_ROWS, PIXEL_DOC_ROWS,
+            ArgList, ArgRow, Availability, CliListKind, DOC_ROWS, HistorySpans, Namespace,
+            PIXEL_DOC_ROWS, PaletteCommand, PickLoad, PickState, ResolvedCommand, action_row,
         },
         input_history,
         keymap::ActionKeys,
         picker::{Preview, RowStart},
         theme::Theme,
         user_command::{
-            run::{CliSpecState, LoadedCli},
             CommandSet, PickSpec,
+            run::{CliSpecState, LoadedCli},
         },
     };
-    use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};
+    use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode_stream};
 
     /// Each of `entries` as a palette row.
     fn rows(entries: &[&'static registry::RegistryEntry]) -> Vec<PaletteCommand> {

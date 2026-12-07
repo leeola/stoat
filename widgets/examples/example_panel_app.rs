@@ -17,13 +17,13 @@
 //! grid still reads. Run as the PTY shell by the `panel` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{io, thread};
-use stoat_widgets::{panel::Panel, text_run::TextRun, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, panel::Panel, text_run::TextRun};
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
 /// Editor background (`#282c34`) and foreground (`#abb2bf`), the One Dark colors

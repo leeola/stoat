@@ -287,7 +287,7 @@ pub(crate) fn lsp_diagnostic(diagnostic: &KitDiagnostic, range: Range) -> Diagno
 
 #[cfg(test)]
 mod tests {
-    use super::{completion_items, KitLsp};
+    use super::{KitLsp, completion_items};
     use crate::host::lsp::LspHost;
     use lsp_types::{
         CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse,

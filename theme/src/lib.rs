@@ -2111,8 +2111,10 @@ mod tests {
                 scope::UI_STATUSLINE_RUN,
             ]
             .map(|name| theme.get(name).fg),
-            [0xdfe2e8, 0xa3a9b5, 0x838a98, 0x8fd18a, 0xf2777f, 0xe8bd6a, 0xc59af0]
-                .map(|hex| Some(rgb(hex))),
+            [
+                0xdfe2e8, 0xa3a9b5, 0x838a98, 0x8fd18a, 0xf2777f, 0xe8bd6a, 0xc59af0
+            ]
+            .map(|hex| Some(rgb(hex))),
             "text, dim, muted, success, danger, warning, and special"
         );
     }

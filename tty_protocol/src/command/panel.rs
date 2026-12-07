@@ -4,8 +4,9 @@
 //! surrounds keep drawing their own content.
 
 use super::{
-    border::{decode_style, style_code, BorderStyle},
-    decode, Command,
+    Command,
+    border::{BorderStyle, decode_style, style_code},
+    decode,
 };
 use crate::frame;
 use memchr::memmem;

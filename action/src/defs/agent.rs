@@ -1,4 +1,4 @@
-use crate::{action::define_action, ActionKind, ActionPriority};
+use crate::{ActionKind, ActionPriority, action::define_action};
 
 define_action!(
     SpawnClaudeDef,

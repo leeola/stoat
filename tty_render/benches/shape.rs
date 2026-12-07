@@ -16,7 +16,7 @@
 //! to be worth that.
 
 use std::cell::Cell;
-use stoatty_render::gpu::{build_font_system, shape_words, shape_words_cached, RunShapeCache};
+use stoatty_render::gpu::{RunShapeCache, build_font_system, shape_words, shape_words_cached};
 
 /// Rows in a screenful, matching what the compose benches lay out at font size
 /// 15 in a 1200 by 720 window.

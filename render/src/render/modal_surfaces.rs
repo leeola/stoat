@@ -8,9 +8,9 @@
 use crossterm::event::MouseEvent;
 use ratatui::layout::{Position, Rect};
 use stoat_state::{
-    app::{modal_split_share, modal_zoom_steps, ModalKind, Stoat},
+    app::{ModalKind, Stoat, modal_split_share, modal_zoom_steps},
     editor_state::EditorId,
-    keymap_state::{active_modal, ActiveModal},
+    keymap_state::{ActiveModal, active_modal},
     picker::{Preview, RowMetrics},
 };
 

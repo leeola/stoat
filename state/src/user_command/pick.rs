@@ -93,7 +93,7 @@ fn field_text(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_head, parse_rows, PickRow};
+    use super::{PickRow, list_head, parse_rows};
 
     /// The text of the field `name` of each row of `rows`.
     fn fields<'a>(rows: &'a [PickRow], name: &str) -> Vec<Option<&'a str>> {

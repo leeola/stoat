@@ -8,9 +8,10 @@ use crate::{
     MergeState, RebaseError, RebaseTodo, RewriteResult, StagedKind,
 };
 use git2::{
-    build::CheckoutBuilder, ApplyLocation, BlameOptions, Branch, BranchType, Commit, Delta, Diff,
-    DiffDelta, DiffFindOptions, DiffFormat, DiffLineType, DiffOptions, ErrorCode, Repository,
-    RepositoryState, Sort, StashApplyOptions, StashFlags, Status, StatusEntry, StatusOptions,
+    ApplyLocation, BlameOptions, Branch, BranchType, Commit, Delta, Diff, DiffDelta,
+    DiffFindOptions, DiffFormat, DiffLineType, DiffOptions, ErrorCode, Repository, RepositoryState,
+    Sort, StashApplyOptions, StashFlags, Status, StatusEntry, StatusOptions,
+    build::CheckoutBuilder,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -2288,14 +2289,14 @@ fn delta_path(delta: &DiffDelta<'_>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_mismatch_detail, patch_target_path, LocalGit, QUOTED_LINE_MAX};
+    use super::{LocalGit, QUOTED_LINE_MAX, apply_mismatch_detail, patch_target_path};
     use crate::{
         CherryPickOutcome, CommitFileChangeKind, FileBlame, GitApplyError, GitHost, GitRepo,
         MergeOutcome, MergeState, RebaseTodo, RebaseTodoOp, StagedKind,
     };
     use git2::{
-        build::CheckoutBuilder, Commit, Oid, Repository, RepositoryInitOptions, RepositoryState,
-        Signature, Time,
+        Commit, Oid, Repository, RepositoryInitOptions, RepositoryState, Signature, Time,
+        build::CheckoutBuilder,
     };
     use std::{
         collections::BTreeMap,

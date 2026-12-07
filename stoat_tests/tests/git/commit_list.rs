@@ -4,7 +4,7 @@ use stoat::{
     host::GitHost,
     pane::{Axis, View},
     term_session::TermId,
-    test_harness::{CommitSpec, TestHarness, COMMITS_NOW_EPOCH},
+    test_harness::{COMMITS_NOW_EPOCH, CommitSpec, TestHarness},
     theme::scope,
     theme_colors::style_rgb,
 };

@@ -18,11 +18,10 @@ use stoat::{
     input_view::{InputView, SubmitTarget},
     test_harness::TestHarness,
     workspace::{
-        persist,
-        persist::{state_path_for, SaveGate},
+        Workspace, WorkspaceId, WorkspaceUid, persist,
+        persist::{SaveGate, state_path_for},
         registry,
         registry::{RegistryEntry, WorkspaceMeta},
-        Workspace, WorkspaceId, WorkspaceUid,
     },
     workspace_picker::{WorkspacePicker, WorkspaceStatus},
 };

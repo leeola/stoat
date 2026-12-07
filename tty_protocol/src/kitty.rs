@@ -615,9 +615,9 @@ fn separate(out: &mut Vec<u8>, wrote: &mut bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        encode_chunked_into, encode_into, encode_response_into, parse, parse_response, Action,
-        Compression, ControlData, DeleteKind, DeleteTarget, Format, Medium, ResponseResult,
-        MAX_CHUNK,
+        Action, Compression, ControlData, DeleteKind, DeleteTarget, Format, MAX_CHUNK, Medium,
+        ResponseResult, encode_chunked_into, encode_into, encode_response_into, parse,
+        parse_response,
     };
 
     fn frame(control: &str, payload: &str) -> Vec<u8> {
@@ -847,7 +847,7 @@ mod tests {
     /// emitter cannot write is one the terminal will never be asked for.
     #[test]
     fn every_delete_selector_round_trips_in_both_cases() {
-        use super::{encode_into, DeleteKind};
+        use super::{DeleteKind, encode_into};
 
         let kinds = [
             DeleteKind::All,

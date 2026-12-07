@@ -8,19 +8,19 @@
 //! scales it by the cell size of the grid it sits on, so bars track font zoom.
 
 use crate::render::{
-    globals_offset, panel, rgb_f32, CellMetrics, CompositeSlot, CompositeSlots, Occluder,
-    OccluderBuffer, PoolOccluders, RowAnchor, GLOBALS_SLOTS, GLOBALS_SLOT_STRIDE,
+    CellMetrics, CompositeSlot, CompositeSlots, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS, Occluder,
+    OccluderBuffer, PoolOccluders, RowAnchor, globals_offset, panel, rgb_f32,
 };
 use bytemuck::{Pod, Zeroable};
 use std::mem;
 use stoatty_term::grid::Bar;
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
-    Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages,
-    ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor, Queue,
-    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
-    ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
+    BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
+    Device, FragmentState, PipelineLayoutDescriptor, Queue, RenderPass, RenderPipeline,
+    RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
+    VertexBufferLayout, VertexState, VertexStepMode, vertex_attr_array,
 };
 
 /// Instance buffer capacity, in bars, allocated up front. Grows by doubling when
@@ -576,22 +576,22 @@ fn build_bar_instances_into(bars: &[Bar], out: &mut Vec<BarInstance>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_bar_instances_into, BarInstance, BarPass};
+    use super::{BarInstance, BarPass, build_bar_instances_into};
     use crate::{
-        render::{background::BackgroundPass, CellMetrics, PoolOccluders, RowAnchor},
+        render::{CellMetrics, PoolOccluders, RowAnchor, background::BackgroundPass},
         test_support::{read_back, require_headless_device},
     };
     use std::ops::Range;
     use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
     use stoatty_term::grid::{Bar, Grid, Rgb};
     use wgpu::{
+        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue, RenderPass,
+        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
         naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         },
-        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue, RenderPass,
-        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     };
 
     /// The square readback target's edge, in pixels. Four bytes a texel makes a

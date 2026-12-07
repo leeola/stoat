@@ -14,7 +14,7 @@ use std::{
     cmp::Ordering,
     hash::{DefaultHasher, Hash, Hasher},
 };
-use stoat_text::{patch::Patch, Point};
+use stoat_text::{Point, patch::Patch};
 
 /// What one display row is, without borrowing the snapshot it came from.
 ///

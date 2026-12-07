@@ -32,7 +32,7 @@ use crate::{
         LocalGit, LspHost, NoopFsWatcher,
     },
     keymap::{Keymap, ResolvedAction, StateValue},
-    keymap_state::{self, active_modal, ActiveModal, StoatKeymapState, PRIMARY_MODES},
+    keymap_state::{self, ActiveModal, PRIMARY_MODES, StoatKeymapState, active_modal},
     lsp::{
         pending::{LabeledPending, Pending, StampedPending},
         requests::{
@@ -42,8 +42,8 @@ use crate::{
         watched_files::FileWatchers,
     },
     minimap::{
-        emit::{self},
         MinimapDrag,
+        emit::{self},
     },
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
     pane_cache::PaneCacheEntry,
@@ -61,7 +61,7 @@ use crate::{
         FilterSelectionsInputState, SearchInputState, SearchText, ShellInputState,
         SplitSelectionInputState,
     },
-    selection::{merge_overlapping_spans, SpanLanding},
+    selection::{SpanLanding, merge_overlapping_spans},
     session_log::SessionLog,
     ssh,
     symbol_finder::SymbolFinder,
@@ -72,13 +72,13 @@ use crate::{
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatchesHold, StoattyPeer},
     undercurl::UndercurlBatch,
-    workspace::{diff::PendingChangedFileJump, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid},
+    workspace::{ParseRestyle, Workspace, WorkspaceId, WorkspaceUid, diff::PendingChangedFileJump},
     workspace_picker::WorkspacePicker,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use futures::FutureExt;
 use ratatui::layout::Rect;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use slotmap::SlotMap;
 use std::{
     borrow::Cow,
@@ -92,15 +92,15 @@ use stoat_config::{LineNumbers, MinimapMode, Settings, TabBarMode, WrapMode};
 use stoat_language::{self as language, LanguageRegistry};
 use stoat_scheduler::Executor;
 use stoat_text::{
-    auto_pairs::{self, AutoPairs, PairAction},
     Anchor, Bias, IndentStyle, Rope, Selection, SelectionGoal,
+    auto_pairs::{self, AutoPairs, PairAction},
 };
-use stoat_widgets::{pool::SmoothScrollState, ApcScene};
+use stoat_widgets::{ApcScene, pool::SmoothScrollState};
 use stoatty_protocol::{
-    command::{self, PanelShadow},
-    window_ipc::{MouseKind, WindowIpcEvent},
     BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
     POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL,
+    command::{self, PanelShadow},
+    window_ipc::{MouseKind, WindowIpcEvent},
 };
 use tokio::{
     io::AsyncBufReadExt,

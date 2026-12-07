@@ -2,8 +2,8 @@ use std::{ops::Range, path::PathBuf};
 use stoat::{
     action_handlers::dispatch,
     completion::{
-        anchor_range_in_focused, preview::is_live, request::COMPLETION_DEBOUNCE, CompletionItem,
-        CompletionPopup, CompletionSource,
+        CompletionItem, CompletionPopup, CompletionSource, anchor_range_in_focused,
+        preview::is_live, request::COMPLETION_DEBOUNCE,
     },
     test_fixture::open_scratch_file,
     test_harness::TestHarness,

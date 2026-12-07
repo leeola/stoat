@@ -23,9 +23,9 @@
 use crate::{host::FsHost, lsp::util};
 use globset::{Glob, GlobMatcher};
 use lsp_types::{
-    notification::{DidChangeWatchedFiles, Notification},
     DidChangeWatchedFilesRegistrationOptions, FileChangeType, FileSystemWatcher, GlobPattern,
     OneOf, Registration, WatchKind,
+    notification::{DidChangeWatchedFiles, Notification},
 };
 use serde::Deserialize;
 use std::{

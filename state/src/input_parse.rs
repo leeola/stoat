@@ -132,7 +132,7 @@ fn parse_angle_token(token: &str) -> Result<KeyEvent, InputParseError> {
                     return UnknownTokenSnafu {
                         token: token.to_string(),
                     }
-                    .fail()
+                    .fail();
                 },
             }
         },

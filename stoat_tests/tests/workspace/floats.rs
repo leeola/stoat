@@ -1,6 +1,7 @@
 use ratatui::layout::Rect;
 use std::path::PathBuf;
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     buffer::BufferId,
     buffer_lifecycle::{close_buffer_by_id, open_file_in_pane_now},
@@ -10,7 +11,6 @@ use stoat::{
     term_session::ViewLocation,
     test_fixture::fake_term_session,
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoat_action::OpenFile;
 

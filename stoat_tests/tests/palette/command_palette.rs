@@ -10,24 +10,24 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     app::UpdateEffect,
     badge::BadgeSource,
     buffer_registry::AutoReloadMode,
     cli_spec::{CARGO_HELP, RG_HELP},
     command_palette::{
-        history_head, split_head, ArgPicker, Availability, CommandPalette, Namespace,
-        PaletteCommand, PaletteOutcome, PaletteScope, PickLoad, PickState, ACTION_TOKEN,
+        ACTION_TOKEN, ArgPicker, Availability, CommandPalette, Namespace, PaletteCommand,
+        PaletteOutcome, PaletteScope, PickLoad, PickState, history_head, split_head,
     },
     file_finder::FinderScope,
     host::{FakeFsOp, ShellOutput},
     input_history::InputHistory,
-    picker::{PreviewSource, ScanTarget, PREVIEW_BYTE_LIMIT, PREVIEW_DIR_LIMIT},
-    test_fixture::command_palette::{entry_of, names_for, GREET},
-    test_harness::{editor, TestHarness},
-    user_command::{run::CliSpecState, CommandSet},
-    EventLoop,
+    picker::{PREVIEW_BYTE_LIMIT, PREVIEW_DIR_LIMIT, PreviewSource, ScanTarget},
+    test_fixture::command_palette::{GREET, entry_of, names_for},
+    test_harness::{TestHarness, editor},
+    user_command::{CommandSet, run::CliSpecState},
 };
-use stoat_action::{registry, Action, ParamValue, ValueSource};
+use stoat_action::{Action, ParamValue, ValueSource, registry};
 
 /// Seed `files` into the harness' fake fs under a fixed virtual root and
 /// point the active workspace at it, so the palette's inline file picker
@@ -5483,12 +5483,13 @@ fn arg_picker_preview_buffer_evicted_on_close() {
         h.stoat.active_workspace().buffers.get(preview_id).is_none(),
         "preview buffer should be evicted on close",
     );
-    assert!(h
-        .stoat
-        .active_workspace()
-        .buffers
-        .preview_buffer_ids()
-        .is_empty(),);
+    assert!(
+        h.stoat
+            .active_workspace()
+            .buffers
+            .preview_buffer_ids()
+            .is_empty(),
+    );
 }
 
 #[test]

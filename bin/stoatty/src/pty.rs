@@ -11,16 +11,16 @@
 use libc::passwd;
 use portable_pty::{self, Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use std::{
-    ffi::{c_char, CStr, OsString},
+    ffi::{CStr, OsString, c_char},
     io::{self, Read, Write},
     mem::MaybeUninit,
     os::fd::{AsRawFd, BorrowedFd, OwnedFd},
     path::Path,
     ptr,
     sync::{
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Sender},
-        Arc, Mutex, PoisonError,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -817,10 +817,10 @@ fn passwd_shell() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        accumulate_loop, configure_child_env, dup_fd, dup_for_polling, fd_readable_now,
-        prepend_path, push_tail, read_loop, shell_command, shell_or_default, spawn_waiter,
-        spawn_writer, strip_escapes, wait_exit_status, AsRawFd, Child, CommandBuilder, ExitStatus,
-        PtyOutput, PtySize, PtyWriter, HANDOFF_SLICE, MULTIPLEXER_ENV_VARS, READ_BUF_SIZE,
+        AsRawFd, Child, CommandBuilder, ExitStatus, HANDOFF_SLICE, MULTIPLEXER_ENV_VARS, PtyOutput,
+        PtySize, PtyWriter, READ_BUF_SIZE, accumulate_loop, configure_child_env, dup_fd,
+        dup_for_polling, fd_readable_now, prepend_path, push_tail, read_loop, shell_command,
+        shell_or_default, spawn_waiter, spawn_writer, strip_escapes, wait_exit_status,
     };
     use portable_pty::ChildKiller;
     use std::{
@@ -828,8 +828,9 @@ mod tests {
         io::{self, Cursor, Write},
         path::Path,
         sync::{
+            Arc, Condvar, Mutex,
             atomic::{AtomicUsize, Ordering},
-            mpsc, Arc, Condvar, Mutex,
+            mpsc,
         },
         thread,
         time::{Duration, Instant},

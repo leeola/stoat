@@ -44,10 +44,10 @@ use lsp_types::{
     WorkspaceSymbolClientCapabilities, WorkspaceSymbolParams, WorkspaceSymbolResponse,
 };
 use serde::{
-    de::{self, DeserializeOwned},
     Deserialize, Deserializer, Serialize,
+    de::{self, DeserializeOwned},
 };
-use serde_json::{json, value::RawValue, Value};
+use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::{HashMap, HashSet},
     io::{self, BufRead, BufReader, Read, Write},
@@ -55,16 +55,17 @@ use std::{
     path::Path,
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
+        Arc, Mutex,
         atomic::{AtomicI64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
-        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 use stoat_log::TextProtoLog;
 use tokio::sync::{
-    mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-    oneshot, Mutex as TokioMutex, Notify,
+    Mutex as TokioMutex, Notify,
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    oneshot,
 };
 
 /// How long a server has to answer `shutdown` on quit before the editor sends
@@ -1241,7 +1242,13 @@ where
         tokens
             .iter()
             .map(
-                |&[delta_line, delta_start, length, token_type, token_modifiers_bitset]| {
+                |&[
+                    delta_line,
+                    delta_start,
+                    length,
+                    token_type,
+                    token_modifiers_bitset,
+                ]| {
                     SemanticToken {
                         delta_line,
                         delta_start,
@@ -1542,16 +1549,16 @@ fn client_capabilities() -> ClientCapabilities {
 #[cfg(test)]
 mod tests {
     use super::{
+        Arc, AtomicI64, AtomicUsize, Command, DeltaTokensReply, DeserializeOwned, DiagnosticTag,
+        Duration, Envelope, FrameDecoder, FullTokensReply, HashSet, Instant, LocalLsp, Mutex,
+        Notify, Ordering, Path, PendingMap, REAP_TIMEOUT, Receiver, Routed,
+        SHUTDOWN_REQUEST_TIMEOUT, SemanticTokensFullDeltaResult, SemanticTokensResult,
+        ServerCapabilities, Stdio, TextProtoLog, TokioMutex, WRITE_STALL_THRESHOLD,
         client_capabilities, io, mpsc, oneshot, reader_loop, reap_child, transcript_slug,
-        transcript_stem, unbounded_channel, wakes_for, write_framed, writer_loop, Arc, AtomicI64,
-        AtomicUsize, Command, DeltaTokensReply, DeserializeOwned, DiagnosticTag, Duration,
-        Envelope, FrameDecoder, FullTokensReply, HashSet, Instant, LocalLsp, Mutex, Notify,
-        Ordering, Path, PendingMap, Receiver, Routed, SemanticTokensFullDeltaResult,
-        SemanticTokensResult, ServerCapabilities, Stdio, TextProtoLog, TokioMutex, REAP_TIMEOUT,
-        SHUTDOWN_REQUEST_TIMEOUT, WRITE_STALL_THRESHOLD,
+        transcript_stem, unbounded_channel, wakes_for, write_framed, writer_loop,
     };
     use crate::{IncomingRequest, LspHost, LspNotification};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::{
         pin::Pin,
         task::{Wake, Waker},

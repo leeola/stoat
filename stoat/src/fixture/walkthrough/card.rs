@@ -432,7 +432,7 @@ mod tests {
     use super::REPORT;
     use crate::{
         host::LocalFs,
-        walkthrough::{self, store, Stop},
+        walkthrough::{self, Stop, store},
     };
 
     /// Every marker the markdown stop has to carry, one per construct

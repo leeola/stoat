@@ -833,8 +833,8 @@ fn resolve_rows(spans: &[BlameSpan], snapshot: &TextBufferSnapshot) -> BlameRows
 #[cfg(test)]
 mod tests {
     use super::{
-        age_buckets, date_time, message_body, parent_line, short_date, BlameState, CommitDetails,
-        DETAILS_CAPACITY,
+        BlameState, CommitDetails, DETAILS_CAPACITY, age_buckets, date_time, message_body,
+        parent_line, short_date,
     };
     use crate::host::{BlameCommit, CommitInfo};
     use std::sync::Arc;

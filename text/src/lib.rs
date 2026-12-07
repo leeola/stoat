@@ -24,24 +24,24 @@ pub use date_time::date_time_increment;
 pub use fragment::{
     Fragment, FragmentSummary, FragmentTextSummary, InsertionFragment, InsertionFragmentKey,
 };
-pub use indent::{detect_indent_style, IndentStyle};
+pub use indent::{IndentStyle, detect_indent_style};
 pub use line_ending::LineEnding;
 pub use locator::Locator;
 pub use movement::{
-    categorize_char, char_is_word, integer_increment, next_long_word_end_range,
+    CharCategory, categorize_char, char_is_word, integer_increment, next_long_word_end_range,
     next_long_word_start_range, next_word_end, next_word_end_range, next_word_start_range,
     prev_long_word_end_range, prev_long_word_start_range, prev_word_end_range, prev_word_start,
-    prev_word_start_range, CharCategory,
+    prev_word_start_range,
 };
 pub use offset_utf16::OffsetUtf16;
 pub use point::{Point, PointUtf16};
 pub use rope::{
-    display_width, BytesInRange, CharsAt, ChunksInLine, ChunksInRange, Cursor as RopeCursor,
-    FindIter, Lines, MeasuredChunk, MeasuredChunksInRange, ReversedCharsAt, Rope, TextSummary,
+    BytesInRange, CharsAt, ChunksInLine, ChunksInRange, Cursor as RopeCursor, FindIter, Lines,
+    MeasuredChunk, MeasuredChunksInRange, ReversedCharsAt, Rope, TextSummary, display_width,
 };
 pub use selection::{
-    cursor_offset, cursor_offsets, map_offset_through_inserts, next_char_boundaries_batch,
-    next_char_boundary, prev_char_boundary, Selection, SelectionGoal,
+    Selection, SelectionGoal, cursor_offset, cursor_offsets, map_offset_through_inserts,
+    next_char_boundaries_batch, next_char_boundary, prev_char_boundary,
 };
 pub use sum_tree::{
     Bias, ContextLessSummary, Cursor, Dimension, Dimensions, Edit, FilterCursor, Item, Iter,

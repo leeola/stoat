@@ -6,11 +6,11 @@
 //! and the files view's stack of the selected row to that read and that row.
 
 use super::{
-    stack::{
-        SideText, StackEntry, StackRows, StackWindow, StatusStack, FILE_CONTEXT, STACK_CONTEXT,
-        STACK_SIDE_MAX_BYTES,
-    },
     FileRow, GitStatusPanel, Note, RowKind, SectionKind, StatusView,
+    stack::{
+        FILE_CONTEXT, STACK_CONTEXT, STACK_SIDE_MAX_BYTES, SideText, StackEntry, StackRows,
+        StackWindow, StatusStack,
+    },
 };
 use crate::{
     app::Stoat,
@@ -672,9 +672,9 @@ fn pause_file<'a>(stoat: &'a Stoat, root: &Path, path: &Path) -> Option<&'a Conf
 mod tests {
     use super::{PatchSide, RowSource};
     use crate::git_status::{
-        stack::{SideText, StackEntry, StackRows, StackWindow, StatusStack, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, RowKind, Section,
         SectionKind, StatusView,
+        stack::{STACK_CONTEXT, SideText, StackEntry, StackRows, StackWindow, StatusStack},
     };
     use std::path::{Path, PathBuf};
     use stoat_language::LanguageRegistry;

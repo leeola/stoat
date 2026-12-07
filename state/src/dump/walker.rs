@@ -1,8 +1,8 @@
 use super::{DumpError, ListDumpsDirSnafu, ReadDumpSnafu, WalkSnafu};
 use crate::host::FsHost;
 use ignore::{
-    gitignore::{Gitignore, GitignoreBuilder},
     Match,
+    gitignore::{Gitignore, GitignoreBuilder},
 };
 use snafu::ResultExt;
 use std::path::{Path, PathBuf};

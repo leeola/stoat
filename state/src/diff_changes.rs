@@ -32,10 +32,10 @@ use crate::{
     pane::{PaneId, View},
     theme::scope,
     view_lifecycle,
-    workspace::{diff::DiffBase, Workspace},
+    workspace::{Workspace, diff::DiffBase},
 };
 use ratatui::layout::Rect;
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{SlotMap, new_key_type};
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
@@ -45,9 +45,8 @@ use std::{
     sync::Arc,
 };
 use stoat_language::{
-    scope_chain,
-    structural_diff::{parse_memoized, TreeCache},
-    Language, Query, ScopeSegment, SyntaxState, Tree,
+    Language, Query, ScopeSegment, SyntaxState, Tree, scope_chain,
+    structural_diff::{TreeCache, parse_memoized},
 };
 use stoat_scheduler::Executor;
 use stoat_text::{Anchor, Bias, Point, Rope};
@@ -3911,9 +3910,9 @@ pub fn fold_row_placeholder(lines: u32) -> FoldPlaceholder {
 #[cfg(test)]
 mod tests {
     use super::{
-        conflict_starts, fold_edge, fold_excerpt, gap_fold, gaps, kept_runs, landing_row,
-        reveal_rows, scope_parts, DiffChangesState, ExcerptStats, ExpandDir, FoldEdge, Landing,
-        ScopeParse, ScopePart, ScopeRole,
+        DiffChangesState, ExcerptStats, ExpandDir, FoldEdge, Landing, ScopeParse, ScopePart,
+        ScopeRole, conflict_starts, fold_edge, fold_excerpt, gap_fold, gaps, kept_runs,
+        landing_row, reveal_rows, scope_parts,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3931,7 +3930,7 @@ mod tests {
         sync::{Arc, RwLock},
     };
     use stoat_language::{
-        parse_rope, structural_diff::TreeCache, LanguageRegistry, ScopeSegment, SyntaxState,
+        LanguageRegistry, ScopeSegment, SyntaxState, parse_rope, structural_diff::TreeCache,
     };
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_text::{Point, Rope};
@@ -4298,7 +4297,9 @@ fn hint_width() -> u32 {
     #[test]
     fn a_whole_added_removed_or_renamed_item_takes_its_mark() {
         let around = |middle: &str| {
-            format!("fn first() -> u32 {{\n    1\n}}\n// a\n// b\n// c\n// d\n{middle}// e\n// f\n// g\n// h\n")
+            format!(
+                "fn first() -> u32 {{\n    1\n}}\n// a\n// b\n// c\n// d\n{middle}// e\n// f\n// g\n// h\n"
+            )
         };
         let first_fold = |base: &str, text: &str| {
             rust_fold_scopes(text, map_of(base, text))

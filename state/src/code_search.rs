@@ -13,16 +13,16 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 use stoat_host::fs::WALK_BATCH_SIZE;
 use stoat_language::Language;
 use stoat_scheduler::{Executor, Task};
 use tokio::sync::{
-    mpsc::{UnboundedReceiver, UnboundedSender},
     Notify,
+    mpsc::{UnboundedReceiver, UnboundedSender},
 };
 
 pub mod ast;
@@ -538,19 +538,21 @@ pub(crate) fn scan_paths_parallel(
 
     std::thread::scope(|scope| {
         for _ in 0..threads.min(batches) {
-            scope.spawn(|| loop {
-                let start = next.fetch_add(WALK_BATCH_SIZE, Ordering::Relaxed);
-                if start >= paths.len() {
-                    return;
-                }
-                let end = (start + WALK_BATCH_SIZE).min(paths.len());
+            scope.spawn(|| {
+                loop {
+                    let start = next.fetch_add(WALK_BATCH_SIZE, Ordering::Relaxed);
+                    if start >= paths.len() {
+                        return;
+                    }
+                    let end = (start + WALK_BATCH_SIZE).min(paths.len());
 
-                if on_batch(&paths[start..end]).is_break() {
-                    // Parking the cursor past the end is what stops the other
-                    // threads. A caller that has stopped reading wants the rest
-                    // of the list abandoned, not just this thread's share.
-                    next.store(paths.len(), Ordering::Relaxed);
-                    return;
+                    if on_batch(&paths[start..end]).is_break() {
+                        // Parking the cursor past the end is what stops the other
+                        // threads. A caller that has stopped reading wants the rest
+                        // of the list abandoned, not just this thread's share.
+                        next.store(paths.len(), Ordering::Relaxed);
+                        return;
+                    }
                 }
             });
         }
@@ -691,8 +693,8 @@ fn line_snippet(text: &str, line_start: usize, offset: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        line_snippet, line_start_at, offset_to_line_column, scan_file, scan_paths_parallel,
-        SearchMatch, MATCH_CAP, WALK_BATCH_SIZE,
+        MATCH_CAP, SearchMatch, WALK_BATCH_SIZE, line_snippet, line_start_at,
+        offset_to_line_column, scan_file, scan_paths_parallel,
     };
     use crate::host::{FakeFs, FsHost};
     use regex::Regex;
@@ -701,8 +703,8 @@ mod tests {
         ops::ControlFlow,
         path::{Path, PathBuf},
         sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc, Condvar, Mutex,
+            atomic::{AtomicUsize, Ordering},
         },
     };
 

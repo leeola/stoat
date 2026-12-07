@@ -19,16 +19,16 @@ use crate::{
     pane::{FocusTarget, View},
     render::commits,
     review_apply::{
-        base_line_ranges, hunk_rows, hunk_to_patch, line_restricted_rows, rows_to_unified_diff,
-        HUNK_CONTEXT,
+        HUNK_CONTEXT, base_line_ranges, hunk_rows, hunk_to_patch, line_restricted_rows,
+        rows_to_unified_diff,
     },
     workspace::{
-        diff::{
-            self, drop_other_diff_views, editor_shows_changes, enter_diff_view, land_latched_view,
-            log_dropped_landing, request_diff_map, DiffBase, DiffLanding, PairBase, RevOrigin,
-            WorktreeBase,
-        },
         Workspace,
+        diff::{
+            self, DiffBase, DiffLanding, PairBase, RevOrigin, WorktreeBase, drop_other_diff_views,
+            editor_shows_changes, enter_diff_view, land_latched_view, log_dropped_landing,
+            request_diff_map,
+        },
     },
 };
 use std::{ops::Range, path::Path, sync::Arc};
@@ -1670,7 +1670,7 @@ fn index_row_through(
 
 #[cfg(test)]
 mod tests {
-    use super::{hunks_around, stage_rows_patch, unstage_rows_patch, StagingTexts};
+    use super::{StagingTexts, hunks_around, stage_rows_patch, unstage_rows_patch};
 
     /// Rows that meet two hunks move as one patch per hunk, last hunk first, so
     /// a patch applied in order never shifts the lines a later one names.

@@ -1,25 +1,25 @@
 use ratatui::layout::Rect;
 use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use stoat::{
-    action_handlers, apc_emit, app,
+    EventLoop, action_handlers, apc_emit, app,
     app::Stoat,
     buffer::BufferId,
     display_map::{
-        highlights::{HighlightStyleId, HighlightStyleInterner},
         DisplayPoint,
+        highlights::{HighlightStyleId, HighlightStyleInterner},
     },
     editor_state::EditorId,
     minimap::{
+        BuildWindow, RowMark, SINGLE_MINIMAP_STRIP_ID, SYNC_SLICE,
         density::Density,
         emit::{
             convert_minimap_runs, emit_minimap, minimap_build_window, minimap_line_tokens,
             minimap_view_window, strip_density,
         },
-        BuildWindow, RowMark, SINGLE_MINIMAP_STRIP_ID, SYNC_SLICE,
     },
     pane::View,
     test_fixture::{drain_apc, focused_editor_pane_area, mouse_event},
-    theme_colors, EventLoop,
+    theme_colors,
 };
 use stoat_action::OpenFile;
 use stoat_config::MinimapMode;
@@ -541,7 +541,7 @@ fn declared_strips(
 /// thumb covers the 138 rows of 11 lines the strip shows.
 #[test]
 fn a_file_past_the_cap_declares_a_rail_with_its_hunks() {
-    use stoat::minimap::{rail_strip_id, EdgeClass};
+    use stoat::minimap::{EdgeClass, rail_strip_id};
     use stoatty_protocol::command::{Command, MinimapRun};
 
     let (mut h, mut rx) = open_changed_in_band(6_000, 5_000);

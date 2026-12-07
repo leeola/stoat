@@ -1,6 +1,6 @@
 use crate::{
-    sum_tree::{self, ContextLessSummary, Dimension},
     Bias, Dimensions, Item, OffsetUtf16, Point, PointUtf16, SumTree,
+    sum_tree::{self, ContextLessSummary, Dimension},
 };
 use arrayvec::ArrayString;
 use regex_cursor::{Cursor as RegexCursor, Input};

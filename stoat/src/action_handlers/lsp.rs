@@ -19,7 +19,7 @@ use crate::{
     editor_view,
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},
     input_view::{InputView, SubmitTarget},
-    location_picker::{line_text, location_haystack, LocationEntry, LocationPicker},
+    location_picker::{LocationEntry, LocationPicker, line_text, location_haystack},
     lsp::{
         requests::{
             CodeActionEntry, CodeActionPicker, FormatResponse, InlayHintItem, RenameInputState,

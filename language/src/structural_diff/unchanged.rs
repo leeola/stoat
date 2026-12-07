@@ -41,12 +41,12 @@
 //! `references/omnidiff/src/diff/solve_bottom_up_propagation.rs`, applied to one sibling run.
 
 use super::{
+    Side,
     arena::{Syntax, SyntaxArena, SyntaxId},
     content_id::ContentId,
     fx::FxBuildHasher,
     graph,
     moves::MAX_AMBIGUITY,
-    Side,
 };
 use imara_diff::{Algorithm, Diff, InternedInput, Interner};
 use smallvec::SmallVec;
@@ -1888,8 +1888,8 @@ mod tests {
         // [A, X, B] should produce [(0,0), (1,2)].
         let mut arena = SyntaxArena::default();
         use crate::structural_diff::{
-            arena::{Atom, AtomClass, Syntax},
             ContentId,
+            arena::{Atom, AtomClass, Syntax},
         };
         let mk = |arena: &mut SyntaxArena, name: &str| {
             let id = ContentId::for_atom("ident", name);
@@ -1922,8 +1922,8 @@ mod tests {
         // table this replaced would allocate a 25M-cell matrix. Histogram
         // stays linear in memory and pairs everything but the changed node.
         use crate::structural_diff::{
-            arena::{Atom, AtomClass, Syntax},
             ContentId,
+            arena::{Atom, AtomClass, Syntax},
         };
         let mut arena = SyntaxArena::default();
         let mk = |arena: &mut SyntaxArena, name: &str| {

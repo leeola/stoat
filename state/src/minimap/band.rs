@@ -8,9 +8,10 @@
 //! row a row draws its band's outline from the same statistics.
 
 use super::{
-    density::{Tier, CODE_SHARE_MIN},
-    grey_row, ClassTable, EdgeClass, LineRuns, RowMark, Run, CONTENT_COL, LANE_COLS, MAX_COLUMNS,
-    TAB_WIDTH, TICK_COLS,
+    CONTENT_COL, ClassTable, EdgeClass, LANE_COLS, LineRuns, MAX_COLUMNS, RowMark, Run, TAB_WIDTH,
+    TICK_COLS,
+    density::{CODE_SHARE_MIN, Tier},
+    grey_row,
 };
 use std::ops::Range;
 
@@ -345,11 +346,11 @@ pub(crate) fn with_rule(row: LineRuns, table: &ClassTable) -> LineRuns {
 #[cfg(test)]
 mod tests {
     use super::{
-        band_mark, change_band_row, line_stat, representative, shape, shape_row, with_rule,
-        BandSource, LineKind, LineStat,
+        BandSource, LineKind, LineStat, band_mark, change_band_row, line_stat, representative,
+        shape, shape_row, with_rule,
     };
     use crate::{
-        minimap::{density::Tier, ClassTable, EdgeClass, LineRuns, RowMark, Run, CONTENT_COL},
+        minimap::{CONTENT_COL, ClassTable, EdgeClass, LineRuns, RowMark, Run, density::Tier},
         theme::Theme,
     };
 

@@ -24,16 +24,16 @@
 //! `gutter` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{io, thread};
 use stoat_widgets::{
+    ApcScene, ApcSession, SessionOptions,
     border::Border,
     gutter::{Diagnostic, GitMark, Gutter, GutterLine},
-    ApcScene, ApcSession, SessionOptions,
 };
 use stoatty_protocol::command::{BorderStyle, IconKind};
 

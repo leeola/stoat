@@ -1,7 +1,7 @@
 use crate::{
     action_handlers::review::{self, emit_review_error_badge},
     agent_ipc::{self, BridgeOutcome},
-    app::{Stoat, UpdateEffect, PREVIEW_WHEEL_ROWS},
+    app::{PREVIEW_WHEEL_ROWS, Stoat, UpdateEffect},
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
     commit_context::{self, FileSide, KindTag},
@@ -662,11 +662,7 @@ fn turn_draft(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
 
 /// The label a held message buffer shows for the command that waits on it.
 fn held_label(amend: bool) -> &'static str {
-    if amend {
-        "git amend"
-    } else {
-        "git commit"
-    }
+    if amend { "git amend" } else { "git commit" }
 }
 
 /// Write the message template for a commit, or with `amend` for an amend, on

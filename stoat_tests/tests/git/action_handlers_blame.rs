@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     action_handlers::{blame::BLAME_CARD_REST, dispatch},
     app,
     badge::BadgeSource,
@@ -23,8 +24,7 @@ use stoat::{
     test_harness::{CommitSpec, TestHarness},
     theme::scope,
     theme_colors,
-    workspace::{diff::DiffBase, Workspace},
-    EventLoop,
+    workspace::{Workspace, diff::DiffBase},
 };
 use stoat_action::{
     BlameCard, BlameCheckout, BlamePreview, CheckoutConfirmAccept, CommitPreviewParent,
@@ -32,8 +32,8 @@ use stoat_action::{
 };
 use stoat_config::TabBarMode;
 use stoatty_protocol::{
-    command::{decode_stream, BorderStyle, Command},
     PROTOCOL_VERSION,
+    command::{BorderStyle, Command, decode_stream},
 };
 
 /// `space h a` sets the flag of the focused pane, and a second press

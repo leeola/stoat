@@ -1,13 +1,13 @@
 use crate::{
     input_view::{InputView, SubmitTarget},
-    keymap::{evaluate, Keymap, KeymapState, ResolvedAction, ResolvedArg, StateValue},
+    keymap::{Keymap, KeymapState, ResolvedAction, ResolvedArg, StateValue, evaluate},
     workspace::Workspace,
 };
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
-use stoat_action::{registry, ActionDef, ActionKind, ParamDef, ParamValue};
+use stoat_action::{ActionDef, ActionKind, ParamDef, ParamValue, registry};
 use stoat_config::{Predicate, Value};
 use stoat_scheduler::Executor;
 

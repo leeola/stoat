@@ -2,8 +2,8 @@ use std::{path::PathBuf, sync::Arc};
 use stoat::{
     alloc_trim,
     picker::{
-        BaseId, PathPicker, Preview, PreviewPolicy, PreviewSource, Scan, ScanOutcome,
-        PREVIEW_BYTE_LIMIT,
+        BaseId, PREVIEW_BYTE_LIMIT, PathPicker, Preview, PreviewPolicy, PreviewSource, Scan,
+        ScanOutcome,
     },
     test_fixture::picker::{narrowing_base, p},
 };

@@ -11,8 +11,8 @@ use std::{
     sync::Arc,
 };
 use stoat_text::{
-    patch::Patch, Anchor, Bias, ContextLessSummary, Cursor, Dimension, Dimensions, Item, Point,
-    Rope, SeekTarget, SumTree, TextSummary,
+    Anchor, Bias, ContextLessSummary, Cursor, Dimension, Dimensions, Item, Point, Rope, SeekTarget,
+    SumTree, TextSummary, patch::Patch,
 };
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -855,7 +855,7 @@ impl InlaySnapshot {
         match item {
             Some(Transform::Isomorphic(_)) | None => {
                 let overshoot = point_overshoot(start.0, buffer_point);
-                InlayPoint(start.1 .0 + overshoot)
+                InlayPoint(start.1.0 + overshoot)
             },
             Some(Transform::Inlay(_)) => start.1,
         }
@@ -867,7 +867,7 @@ impl InlaySnapshot {
                 .find::<Dimensions<Point, InlayPoint>, _>((), &inlay_point, Bias::Right);
         match item {
             Some(Transform::Isomorphic(_)) | None => {
-                let overshoot = point_overshoot(start.1 .0, inlay_point.0);
+                let overshoot = point_overshoot(start.1.0, inlay_point.0);
                 start.0 + overshoot
             },
             Some(Transform::Inlay(_)) => start.0,
@@ -896,7 +896,7 @@ impl InlaySnapshot {
         }
 
         let buf = {
-            let overshoot = point_overshoot(start.1 .0, point.0);
+            let overshoot = point_overshoot(start.1.0, point.0);
             start.0 + overshoot
         };
         let max_row = self.buffer.line_count().saturating_sub(1);
@@ -968,12 +968,12 @@ impl InlaySnapshot {
 
         match item {
             Some(Transform::Inlay(inlay)) => {
-                start.0 .0 + line_start_byte(&inlay.text, row - start.2.row())
+                start.0.0 + line_start_byte(&inlay.text, row - start.2.row())
             },
             _ => {
-                let overshoot = point_overshoot(start.2 .0, target.0);
+                let overshoot = point_overshoot(start.2.0, target.0);
                 let rope = self.buffer.rope();
-                start.0 .0
+                start.0.0
                     + (rope.point_to_offset(start.1 + overshoot) - rope.point_to_offset(start.1))
             },
         }
@@ -1018,11 +1018,11 @@ impl InlaySnapshot {
             .find::<Dimensions<OutputOffset, Point, InlayPoint>, _>((), &point, Bias::Right);
         match item {
             Some(Transform::Isomorphic(_)) | None => {
-                let overshoot = point_overshoot(start.2 .0, point.0);
+                let overshoot = point_overshoot(start.2.0, point.0);
                 let buffer_point = start.1 + overshoot;
                 let buffer_offset = self.buffer.rope().point_to_offset(buffer_point);
                 let start_buffer_offset = self.buffer.rope().point_to_offset(start.1);
-                InlayOffset(start.0 .0 + (buffer_offset - start_buffer_offset))
+                InlayOffset(start.0.0 + (buffer_offset - start_buffer_offset))
             },
             Some(Transform::Inlay(_)) => start.0,
         }
@@ -1155,7 +1155,7 @@ impl<'a> InlayChunksInner<'a> {
             let cursor_end = self.cursor.end();
             let trans_start_inlay = cursor_start.0;
             let trans_end_inlay = cursor_end.0;
-            let trans_start_buf = cursor_start.1 .0;
+            let trans_start_buf = cursor_start.1.0;
 
             if trans_start_inlay.0 >= self.end.0 {
                 return None;
@@ -1220,7 +1220,7 @@ impl InlayPointCursor<'_> {
         match self.cursor.item() {
             Some(Transform::Isomorphic(_)) | None => {
                 let overshoot = point_overshoot(start.0, buffer_point);
-                InlayPoint(start.1 .0 + overshoot)
+                InlayPoint(start.1.0 + overshoot)
             },
             Some(Transform::Inlay(_)) => start.1,
         }
@@ -1236,7 +1236,7 @@ mod tests {
         multi_buffer::MultiBuffer,
     };
     use std::sync::{Arc, RwLock};
-    use stoat_text::{patch::Patch, Bias, Point, Rope};
+    use stoat_text::{Bias, Point, Rope, patch::Patch};
 
     fn make_snapshot(content: &str) -> Arc<super::InlaySnapshot> {
         let buffer = TextBuffer::with_text(BufferId::new(0), content);

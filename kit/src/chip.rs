@@ -252,7 +252,7 @@ fn is_named(path: &Path, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::{
-        chip::{chips, Chip, ChipKind},
+        chip::{Chip, ChipKind, chips},
         syntax::parser,
     };
 

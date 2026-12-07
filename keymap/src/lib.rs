@@ -12,8 +12,8 @@ use std::{
     sync::Arc,
 };
 use stoat_action::{
-    registry::{self, RegistryEntry},
     Action, ParamValue,
+    registry::{self, RegistryEntry},
 };
 use stoat_config::{
     ActionExpr, Binding, Config, EventType, Key, KeyPart, Predicate, Statement, Value,
@@ -5077,9 +5077,11 @@ mod tests {
             .expect("should match");
         assert_eq!(actions[0].name, "SplitRight");
 
-        assert!(keymap
-            .lookup(&state, &key_event(KeyCode::Char('q'), KeyModifiers::NONE))
-            .is_none());
+        assert!(
+            keymap
+                .lookup(&state, &key_event(KeyCode::Char('q'), KeyModifiers::NONE))
+                .is_none()
+        );
     }
 
     #[test]
@@ -5393,16 +5395,20 @@ mod tests {
         let other_modal = TestState::new()
             .set("mode", StateValue::String("normal".into()))
             .set("modal", StateValue::String("palette".into()));
-        assert!(keymap
-            .scoped_bindings(&other_modal, "modal", "help")
-            .is_empty());
+        assert!(
+            keymap
+                .scoped_bindings(&other_modal, "modal", "help")
+                .is_empty()
+        );
 
         let wrong_mode = TestState::new()
             .set("mode", StateValue::String("insert".into()))
             .set("modal", StateValue::String("help".into()));
-        assert!(keymap
-            .scoped_bindings(&wrong_mode, "modal", "help")
-            .is_empty());
+        assert!(
+            keymap
+                .scoped_bindings(&wrong_mode, "modal", "help")
+                .is_empty()
+        );
     }
 
     #[test]

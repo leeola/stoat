@@ -19,14 +19,14 @@
 //! Run as the PTY shell by the `text_run` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::event::{self, Event, KeyCode, KeyModifiers},
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::io;
-use stoat_widgets::{text_run::TextRun, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, text_run::TextRun};
 
 /// The window the `text_run` example opens, in cells.
 const COLS: u16 = 80;

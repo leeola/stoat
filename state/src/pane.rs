@@ -4,12 +4,12 @@ use crate::{
     editor_state::{EditorId, EditorState},
     jumplist::{ChangeLanding, JumpList},
     run::RunId,
-    table::{relation::RelationRef, TableId},
+    table::{TableId, relation::RelationRef},
     term_session::TermId,
 };
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{SlotMap, new_key_type};
 use std::{collections::HashMap, path::PathBuf};
 use stoat_text::BufferId;
 

@@ -11,12 +11,11 @@
 //! scene components, and the layout paints only under a live scene. Without one
 //! the view keeps the cell layout of [`super::render_conflict_view`].
 
-use super::{GridPaint, BAND_TINT};
+use super::{BAND_TINT, GridPaint};
 use crate::render::{
-    diff_changes, editor,
+    TypeScale, diff_changes, editor,
     paint::{dim_rgb, fill_line_tint, render_side_text, style_rgb},
-    review::{paint_highlighted_row, DiffDials},
-    TypeScale,
+    review::{DiffDials, paint_highlighted_row},
 };
 use ratatui::{
     buffer::Buffer,
@@ -32,13 +31,13 @@ use stoat_state::{
     display_map::{CachedHighlightEndpoints, DisplaySnapshot},
     merge_view::{AlignRow, ChunkState, MergeDoc, MergeRow, Side},
     review::ReviewSide,
-    theme::{scope as s, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope as s},
 };
 use stoat_widgets::{
+    ApcScene,
     bar::{Bar, BarBatch},
     panel::Panel,
     text_run::{self, TextRun, TextRunBatch},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
@@ -1510,8 +1509,8 @@ fn buttons_width(scale: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        paint_file_header, paint_header, row_kind, FileFacts, Grid, GridColors, GridColumns,
-        MergeRowKind, RowLook, Tone,
+        FileFacts, Grid, GridColors, GridColumns, MergeRowKind, RowLook, Tone, paint_file_header,
+        paint_header, row_kind,
     };
     use crate::render::paint::style_rgb;
     use ratatui::{
@@ -1525,13 +1524,13 @@ mod tests {
         host::git::MergeState,
         merge_view::{ChunkState, MergeDoc},
         test_fixture::render_conflict_view_grid::{
-            rgb, AREA, CHIP_CONFLICT, CHIP_OURS, CHIP_THEIRS, DANGER, DIVIDER, MUTED, SPECIAL,
-            SUCCESS, TEXT,
+            AREA, CHIP_CONFLICT, CHIP_OURS, CHIP_THEIRS, DANGER, DIVIDER, MUTED, SPECIAL, SUCCESS,
+            TEXT, rgb,
         },
         theme::Theme,
     };
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     const MERGED_HEAD: [u8; 3] = [0x1b, 0x1d, 0x22];
     const CONFLICT: [u8; 3] = [0xf5, 0x9a, 0xa0];
@@ -1580,7 +1579,9 @@ mod tests {
         use MergeRowKind::{Conflict, Context, Ours, Settled, Theirs, TookOurs, TookTheirs};
         assert_eq!(
             kinds(ChunkState::Unresolved),
-            [Context, Ours, Theirs, Conflict, Conflict, Conflict, Conflict, Conflict, Context],
+            [
+                Context, Ours, Theirs, Conflict, Conflict, Conflict, Conflict, Conflict, Context
+            ],
             "a one-sided edit takes its side, and the marker block is the conflict",
         );
         assert_eq!(

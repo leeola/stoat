@@ -16,11 +16,11 @@ use crossterm::{
     queue,
 };
 use ratatui::{
+    Terminal,
     backend::{Backend, ClearType, CrosstermBackend, WindowSize},
     buffer::{Buffer, Cell, CellDiffOption, CellWidth},
     layout::{Position, Rect, Size},
     style::{Color, Modifier},
-    Terminal,
 };
 use std::{
     io::{self, BufWriter, Write},

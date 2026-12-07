@@ -10,11 +10,12 @@ use crate::perf::{FrameSample, FrameStats};
 use bytemuck::{Pod, Zeroable};
 use std::time::Duration;
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingType, BlendState, Buffer, BufferBindingType, BufferDescriptor,
     BufferUsages, ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor,
     Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
     ShaderSource, ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    vertex_attr_array,
 };
 
 /// Instance buffer capacity, in rectangles, allocated up front. Grows by
@@ -302,7 +303,7 @@ pub(crate) fn readout_anchor(resolution: [f32; 2]) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{bar_color, build_hud_instances, readout_lines, BUDGET_120, BUDGET_60};
+    use super::{BUDGET_60, BUDGET_120, bar_color, build_hud_instances, readout_lines};
     use crate::perf::{FrameSample, FrameStats, Percentiles};
     use std::time::Duration;
     use wgpu::naga::{

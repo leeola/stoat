@@ -10,7 +10,7 @@
 //! query's own statement instead, so no row leaves DuckDB and each column
 //! keeps DuckDB's type.
 
-use crate::{types::DuckType, Database, DuckError, RelationInfo, BATCH_ROWS};
+use crate::{BATCH_ROWS, Database, DuckError, RelationInfo, types::DuckType};
 use std::borrow::Borrow;
 use stoat_kit::{
     diag::{Code, Diagnostic},

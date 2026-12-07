@@ -706,8 +706,8 @@ fn after_digits(bytes: &[u8]) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        comment, create_as, create_table, insert, insert_select, literal, ColumnType, Schema,
-        TableColumn,
+        ColumnType, Schema, TableColumn, comment, create_as, create_table, insert, insert_select,
+        literal,
     };
     use crate::{
         diag::{Code, Diagnostic},

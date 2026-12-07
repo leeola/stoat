@@ -112,7 +112,7 @@ pub(crate) fn render_quit_all_confirm(
 
 #[cfg(test)]
 mod tests {
-    use super::{quit_all_confirm_layout, render_quit_all_confirm, MAX_ENTRY_ROWS, PROMPT_ROWS};
+    use super::{MAX_ENTRY_ROWS, PROMPT_ROWS, quit_all_confirm_layout, render_quit_all_confirm};
     use crate::render::chrome::CONFIRM_EDGES;
     use ratatui::{
         buffer::Buffer,
@@ -125,7 +125,7 @@ mod tests {
         theme::Theme,
     };
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     #[test]
     fn layout_holds_the_prompt_above_one_row_per_buffer() {

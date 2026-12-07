@@ -3,7 +3,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     git_jobs::{self, GitJob, GitLanding, GitWork},
     host::{GitApplyError, GitRepo},
-    rebase::{fill_slot, ConflictResolution, RebasePause},
+    rebase::{ConflictResolution, RebasePause, fill_slot},
 };
 use std::path::PathBuf;
 

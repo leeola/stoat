@@ -4,7 +4,7 @@ use crate::{
     job_list::{JobList, JobPlace},
     jobs,
     pane::View,
-    run::{kind::RunKind, CmdId},
+    run::{CmdId, kind::RunKind},
     workspace::Workspace,
 };
 

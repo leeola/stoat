@@ -31,11 +31,12 @@ mod themed_blank_tests {
 mod pane_badge_tests {
     use ratatui::{layout::Rect, style::Color};
     use stoat::{
+        EventLoop,
         action_handlers::dispatch,
         pane::{FloatSize, PaneId},
-        render::{pane_badge_colors, pane_badges, BADGE_CHROME},
+        render::{BADGE_CHROME, pane_badge_colors, pane_badges},
         test_harness::TestHarness,
-        theme_colors, EventLoop,
+        theme_colors,
     };
     use stoat_action::FocusPane;
     use stoatty_protocol::{
@@ -336,7 +337,7 @@ mod pane_badge_tests {
 }
 
 mod minimap_chrome_tests {
-    use stoat::{test_harness::TestHarness, theme::scope, theme_colors::style_rgb, EventLoop};
+    use stoat::{EventLoop, test_harness::TestHarness, theme::scope, theme_colors::style_rgb};
     use stoatty_protocol::{command, command::Command};
 
     /// A pane's minimap strip is seven cells wide at six lines a cell, and its
@@ -372,11 +373,11 @@ mod minimap_chrome_tests {
 mod modal_dim_tests {
     use ratatui::style::Color;
     use stoat::{
+        EventLoop,
         test_fixture::open_scratch_file,
         test_harness::TestHarness,
         theme::scope,
         theme_colors::{dim_rgb, style_rgb},
-        EventLoop,
     };
     use stoat_config::MinimapMode;
     use stoatty_protocol::{command, command::Command};
@@ -474,7 +475,7 @@ mod dispatch_tests {
     use stoat::{
         action_handlers::dispatch,
         key_hints::FooterKeys,
-        keymap_state::{modal_predicate, Flags, FocusFlags},
+        keymap_state::{Flags, FocusFlags, modal_predicate},
         location_picker::LocationEntry,
         render::hints_cache_key,
     };
@@ -625,12 +626,12 @@ mod lsp_filter_tests {
     use crossterm::event::{Event, KeyCode};
     use std::{path::Path, sync::Arc};
     use stoat::{
+        EventLoop,
         app::UpdateEffect,
         key_hints::FooterKeys,
         lsp::LspSymbolKind,
-        pending_chord::{TextobjectMode, REGISTER_HINTS},
-        test_harness::{keys, TestHarness},
-        EventLoop,
+        pending_chord::{REGISTER_HINTS, TextobjectMode},
+        test_harness::{TestHarness, keys},
     };
     use stoat_action::registry;
 

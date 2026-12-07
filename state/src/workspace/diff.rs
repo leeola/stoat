@@ -20,15 +20,14 @@ use crate::{
     diff::{self, ReviewFileInput},
     diff_cache::ContentHash,
     diff_map::{
-        changes_to_hunks, clear_prose, line_starts, mark_approved, mark_staged,
-        merge_structural_detail, staged_marks, BaseHighlights, DiffHunk, DiffHunkStatus, DiffMap,
-        MarkKind,
+        BaseHighlights, DiffHunk, DiffHunkStatus, DiffMap, MarkKind, changes_to_hunks, clear_prose,
+        line_starts, mark_approved, mark_staged, merge_structural_detail, staged_marks,
     },
     display_map::{highlights::HighlightStyle, syntax_theme::SyntaxStyles},
     editor_state::EditorId,
     host::{
-        git::{HunkTallies, MergeState},
         FsHost, GitHost, GitRepo,
+        git::{HunkTallies, MergeState},
     },
     jumplist::JumpEntry,
     multi_buffer::MultiBuffer,
@@ -45,13 +44,13 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{mpsc, Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
 use stoat_language::{
-    structural_diff::{self, BufferRef, DiffChange, MatchedPairs, MoveResidue, TreeCache},
     HighlightId, Language, LanguageRegistry, SyntaxMap, Tree,
+    structural_diff::{self, BufferRef, DiffChange, MatchedPairs, MoveResidue, TreeCache},
 };
 use stoat_scheduler::{Executor, Task};
 use stoat_text::{LineEnding, Rope};
@@ -2815,8 +2814,8 @@ fn changed_byte_ranges(input: &ReviewFileInput) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        changed_byte_ranges, compute_base_highlights, compute_diff_map, diff_sides,
-        BaseHighlightCache, BaseHighlightMemo, DiffBase, DiffBaseText,
+        BaseHighlightCache, BaseHighlightMemo, DiffBase, DiffBaseText, changed_byte_ranges,
+        compute_base_highlights, compute_diff_map, diff_sides,
     };
     use crate::{
         diff_map::{BaseHighlights, DiffHunkStatus, DiffMap, MarkKind, ProseChange, StagedMark},
@@ -2833,7 +2832,7 @@ mod tests {
         path::{Path, PathBuf},
         sync::{Arc, Mutex},
     };
-    use stoat_language::{parse, structural_diff::TreeCache, Language, LanguageRegistry};
+    use stoat_language::{Language, LanguageRegistry, parse, structural_diff::TreeCache};
 
     /// A base outlives its use the moment HEAD moves past it, and a key of
     /// content hash and language cannot tell the two apart. The bound is what

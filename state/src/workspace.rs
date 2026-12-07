@@ -16,7 +16,7 @@ use crate::{
     buffer_registry::BufferRegistry,
     cell_text,
     code_index::{
-        build::{indexable, reindex_buffer, Extraction, IndexUpdate, ReindexTarget},
+        build::{Extraction, IndexUpdate, ReindexTarget, indexable, reindex_buffer},
         files::IndexedFiles,
         nav::TrailState,
     },
@@ -25,12 +25,12 @@ use crate::{
     conflict_session::ConflictSession,
     debounce::INDEX_EDIT_DEBOUNCE,
     diff_changes::{self, DiffChangesId, DiffChangesState},
-    display_map::{syntax_theme::SyntaxStyles, CachedHighlightEndpoints, DisplayPoint},
+    display_map::{CachedHighlightEndpoints, DisplayPoint, syntax_theme::SyntaxStyles},
     editor_state::{EditorId, EditorState},
     git_status::Note,
     host::{
-        git::{FileChange, HunkTallies, MergeState},
         GitHost,
+        git::{FileChange, HunkTallies, MergeState},
     },
     input_history::InputHistory,
     kit_syntax,
@@ -41,8 +41,8 @@ use crate::{
     run::{Cmd, CmdId, RunId, RunState},
     search_state::LastSearch,
     ssh::RemoteTarget,
-    syntax_parse::{parse_buffer_step, ParseJobOutput},
-    table::{relation::RelationRef, TableId, TableState},
+    syntax_parse::{ParseJobOutput, parse_buffer_step},
+    table::{TableId, TableState, relation::RelationRef},
     term_session::{TermId, TermSession, ViewLocation},
     walkthrough::run::SlideParts,
     workspace::diff::{
@@ -51,11 +51,11 @@ use crate::{
     },
 };
 use codegraph::{CodeGraph, FileId};
-pub(crate) use persist::{anchor_state_dir, list_workspace_files, write_state_gated, SaveGate};
+pub(crate) use persist::{SaveGate, anchor_state_dir, list_workspace_files, write_state_gated};
 pub use persist::{find_resume_anchor, state_path_for};
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{SlotMap, new_key_type};
 use std::{
     collections::{BTreeSet, HashMap},
     future::Future,
@@ -63,17 +63,17 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
-use stoat_language::{structural_diff::TreeCache, LanguageRegistry, Tree};
+use stoat_language::{LanguageRegistry, Tree, structural_diff::TreeCache};
 use stoat_scheduler::{Executor, Task};
 use tokio::sync::{
-    mpsc::{self, UnboundedReceiver, UnboundedSender},
     Notify,
+    mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 
 new_key_type! {
@@ -2824,8 +2824,8 @@ mod tests {
     use std::{
         path::{Path, PathBuf},
         sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         },
     };
     use stoat_language::LanguageRegistry;

@@ -17,8 +17,8 @@ use stoat_state::{
 };
 use stoat_widgets::panel::Panel;
 use stoatty_protocol::command::{
-    panel::{CORNER_TOP_LEFT, FILLET_BOTTOM_LEFT},
     BorderStyle, Edge, PanelShadow,
+    panel::{CORNER_TOP_LEFT, FILLET_BOTTOM_LEFT},
 };
 
 /// Columns between a row's key and its action.
@@ -585,8 +585,8 @@ pub(crate) fn chord_rows(hints: &ChordHints) -> Vec<HintRow> {
 #[cfg(test)]
 mod tests {
     use super::{
-        action_caps, group_by_action, lay_out, render_hints_grouped, FooterKeys, HintRow,
-        HintsCache, HintsFooter, LaidCell, LayoutKey,
+        FooterKeys, HintRow, HintsCache, HintsFooter, LaidCell, LayoutKey, action_caps,
+        group_by_action, lay_out, render_hints_grouped,
     };
     use ratatui::{
         buffer::Buffer,

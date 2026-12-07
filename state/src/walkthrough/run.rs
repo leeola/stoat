@@ -1,8 +1,8 @@
 use crate::{
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     walkthrough::{
-        slide::{self, Slide, SlideInput},
         Annotation, Stop, Walkthrough,
+        slide::{self, Slide, SlideInput},
     },
 };
 use std::{collections::HashMap, time::Instant};

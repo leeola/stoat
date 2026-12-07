@@ -59,7 +59,7 @@ pub(super) fn decode_lane_begin(args: &[Vec<u8>]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, decode_stream, encode_bar, BarCommand, Command};
+    use crate::command::{BarCommand, Command, decode, decode_stream, encode_bar};
 
     #[test]
     fn lane_markers_round_trip() {

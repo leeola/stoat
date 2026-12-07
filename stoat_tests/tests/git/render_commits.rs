@@ -6,8 +6,8 @@ use stoat::{
     render::{
         commit_picker::tip_colors,
         commits::{
-            commits_detail_rect, commits_header_rect, legend_tips, RING_PERCENT, RULE_STROKE,
-            STAT_BAR_CELLS, STAT_BAR_HEIGHT, SWATCH_HEIGHT, SWATCH_WIDTH, TEXT_INSET,
+            RING_PERCENT, RULE_STROKE, STAT_BAR_CELLS, STAT_BAR_HEIGHT, SWATCH_HEIGHT,
+            SWATCH_WIDTH, TEXT_INSET, commits_detail_rect, commits_header_rect, legend_tips,
         },
     },
     test_harness::TestHarness,
@@ -17,8 +17,8 @@ use stoat::{
 use stoatty_protocol::{
     command,
     command::{
-        panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
         Command, Edge,
+        panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
     },
 };
 

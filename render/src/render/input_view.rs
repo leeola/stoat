@@ -2,7 +2,7 @@
 //! surface, with the modeline it shows outside prompt mode.
 
 use crate::render::{
-    editor::{render_editor, ResolvedChrome},
+    editor::{ResolvedChrome, render_editor},
     pane::mode_segment,
     text::write_str,
 };
@@ -11,7 +11,7 @@ use slotmap::SlotMap;
 use stoat_state::{
     editor_state::{EditorId, EditorState},
     input_view::InputView,
-    theme::{scope, Theme},
+    theme::{Theme, scope},
 };
 
 /// Draw the editor into `area`. Splits off a single modeline row when the

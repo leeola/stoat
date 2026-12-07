@@ -7,7 +7,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     io,
     ops::Range,
@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     agent_ipc::{AgentControl, AgentEvent, BridgeOutcome},
     agent_status::{AgentHookEvent, AgentStatus},
     alloc_trim,
@@ -24,9 +24,9 @@ use stoat::{
     },
     app,
     app::{
-        modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat, UpdateEffect,
-        WindowIpc, DEFAULT_KEYMAP, INDEX_DRAIN_CAP, MODAL_ZOOM_MAX, MODAL_ZOOM_MIN,
-        PTY_TURN_BUDGET_BYTES, REPO_RETRY, SCROLL_FRAME, STATUS_MESSAGE_TTL,
+        DEFAULT_KEYMAP, INDEX_DRAIN_CAP, MODAL_ZOOM_MAX, MODAL_ZOOM_MIN, MessageKind, ModalKind,
+        PTY_TURN_BUDGET_BYTES, REPO_RETRY, SCROLL_FRAME, STATUS_MESSAGE_TTL, Stoat, UpdateEffect,
+        WindowIpc, modal_split_share, modal_zoom_steps,
     },
     auto_reload::ReloadFlash,
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
@@ -49,11 +49,11 @@ use stoat::{
     input_view::{InputView, SubmitTarget},
     key_hints::HintRow,
     keymap::{Keymap, KeymapState, StateValue},
-    keymap_state::{active_modal, ActiveModal, StoatKeymapState},
+    keymap_state::{ActiveModal, StoatKeymapState, active_modal},
     lsp::requests::RenameInputState,
     minimap::{
-        density::{Density, Tier},
         MinimapDrag,
+        density::{Density, Tier},
     },
     mouse,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, PaneTree, Placement, View},
@@ -61,13 +61,12 @@ use stoat::{
     picker::RowMetrics,
     quit_all_confirm::QuitAllConfirm,
     render::{
-        content_lane, modal_surfaces,
-        picker::test_support::{rounded_row_boxes, row_boxes, RowBox},
+        BlankedBuffer, STATUS_LANE, TypeScale, content_lane, modal_surfaces,
+        picker::test_support::{RowBox, rounded_row_boxes, row_boxes},
         review::{DiffColumns, DiffDials, DiffLayout},
-        BlankedBuffer, TypeScale, STATUS_LANE,
     },
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin},
-    run::{vterm::Handoff, CmdId, GridSelection, PtyNotification, RunId},
+    run::{CmdId, GridSelection, PtyNotification, RunId, vterm::Handoff},
     ssh, ssh_session,
     symbol_finder::SymbolFinder,
     term_session::TermId,
@@ -83,19 +82,18 @@ use stoat::{
     },
     ui::StoattyPeer,
     undercurl::UnderlineKind,
-    workspace::{diff::DiffBase, Workspace, WorkspaceId, WorkspaceUid},
-    EventLoop,
+    workspace::{Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
 use stoat_action::OpenFile;
 use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
 use stoat_text::{Bias, Point, SelectionGoal};
 use stoatty_protocol::{
+    BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
     command::{self, PoolKind, PoolRegionCommand, ScrimCommand},
     window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
-    BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
 };
 use tokio::sync::{
-    mpsc::{error::TryRecvError, UnboundedReceiver},
+    mpsc::{UnboundedReceiver, error::TryRecvError},
     oneshot, watch,
 };
 
@@ -4991,7 +4989,7 @@ fn hints_cache_reuses_rows_across_unchanged_frames() {
 #[test]
 fn the_git_chord_marks_its_toggles() {
     use stoat::{theme::scope, theme_colors::style_rgb};
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     // The harness paints a stoatty frame, where the mark is a text run the
     // text snapshot does not show, so the glyph checks run on the fallback
@@ -6420,9 +6418,11 @@ fn a_keystroke_clears_the_terminal_selection() {
         .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 0, 0));
     h.stoat
         .update(mouse_event(MouseEventKind::Drag(MouseButton::Left), 4, 0));
-    assert!(h.stoat.active_workspace().terms[term_id]
-        .painted_selection()
-        .is_some());
+    assert!(
+        h.stoat.active_workspace().terms[term_id]
+            .painted_selection()
+            .is_some()
+    );
 
     h.stoat.update(Event::Key(key(KeyCode::Char('x'))));
     assert!(
@@ -8196,7 +8196,7 @@ fn a_cursor_under_the_pinned_header_leaves_no_capture_under_the_scroll() {
     h.stoat.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(
-        (paints, uncovered, &replayed.0 .0, replayed.1),
+        (paints, uncovered, &replayed.0.0, replayed.1),
         (1, 0, &repainted.0, stack_cursor(&mut h)),
         "the move painted and scrolled to the file's header, and the frame back at the old \
          scroll matches a repaint, cursor included",
@@ -8223,7 +8223,7 @@ fn a_held_stack_row_leaves_no_capture_under_the_scroll_it_moved() {
     h.stoat.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(
-        (held != before, &replayed.0 .0, replayed.1),
+        (held != before, &replayed.0.0, replayed.1),
         (true, &repainted.0, stack_cursor(&mut h)),
         "the hold scrolled, and the frame back at the old scroll matches a repaint, cursor \
          included",
@@ -13061,7 +13061,7 @@ fn the_finder_vline_ends_above_the_footer() {
 /// pointer path. The share it writes holds for the session.
 #[test]
 fn dragging_the_commits_vline_widens_the_list() {
-    use stoat::render::commits::{commits_list_rect, MIN_LIST_COLUMNS};
+    use stoat::render::commits::{MIN_LIST_COLUMNS, commits_list_rect};
 
     let mut h = stoat::test_harness::TestHarness::with_size(140, 40);
     h.seed_linear_history("/repo", &[("c1", "first", &[("a.rs", "fn a() {}\n")])]);
@@ -15909,7 +15909,7 @@ fn popup_selections(
 #[test]
 fn ctrl_c_closes_the_completion_popup_rather_than_quitting() {
     use stoat::completion::{
-        request::COMPLETION_DEBOUNCE, CompletionItem, CompletionPopup, CompletionSource,
+        CompletionItem, CompletionPopup, CompletionSource, request::COMPLETION_DEBOUNCE,
     };
     let mut h = stoat::test_harness::TestHarness::default();
     let path = open_scratch_file(&mut h, "foobar\n");
@@ -18508,7 +18508,7 @@ fn an_image_pane_transmits_its_file_and_places_it() {
     use std::io::Cursor;
     use stoat_action::OpenFile;
     use stoatty_protocol::{
-        command::{decode_stream, Command},
+        command::{Command, decode_stream},
         kitty::Action,
     };
 
@@ -18618,7 +18618,7 @@ fn a_grown_image_pane_transmits_again_and_frees_the_old_pixels() {
     use std::io::Cursor;
     use stoat_action::OpenFile;
     use stoatty_protocol::{
-        command::{decode_stream, Command},
+        command::{Command, decode_stream},
         kitty::Action,
     };
 
@@ -18705,7 +18705,7 @@ fn an_image_reopened_after_its_pane_moved_on_transmits_again() {
     use std::io::Cursor;
     use stoat_action::OpenFile;
     use stoatty_protocol::{
-        command::{decode_stream, Command},
+        command::{Command, decode_stream},
         kitty::Action,
     };
 
@@ -18783,7 +18783,7 @@ fn image_pane_content(h: &stoat::test_harness::TestHarness) -> Rect {
 fn transmitted_size(batch: &[u8]) -> Option<(u32, u32)> {
     use base64::Engine;
     use std::io::Cursor;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     let payload: Vec<u8> = decode_stream(batch)
         .into_iter()

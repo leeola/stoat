@@ -9,7 +9,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     auto_reload,
     git_jobs::{self, GitJob, GitLanding, GitWork},
-    host::{git::MergeOutcome, GitApplyError},
+    host::{GitApplyError, git::MergeOutcome},
 };
 
 /// Merge the local branch `branch` into HEAD.

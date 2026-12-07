@@ -16,7 +16,7 @@ use std::{
 use stoat::{
     buffer_registry::ReadOnly,
     host::{FsHost, OffsetEncoding},
-    lsp::edit_apply::{apply_workspace_edit, WorkspaceEditError},
+    lsp::edit_apply::{WorkspaceEditError, apply_workspace_edit},
     test_harness,
     test_harness::TestHarness,
 };
@@ -443,12 +443,13 @@ fn loads_unopened_file_via_fs_host() {
     let mut h = TestHarness::with_size(80, 24);
     let path = PathBuf::from("/ws/closed.rs");
     h.fake_fs().insert_file(&path, b"hello\n");
-    assert!(h
-        .stoat
-        .active_workspace()
-        .buffers
-        .id_for_path(&path)
-        .is_none());
+    assert!(
+        h.stoat
+            .active_workspace()
+            .buffers
+            .id_for_path(&path)
+            .is_none()
+    );
     let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
     changes.insert(file_uri(&path), vec![text_edit(0, 5, 5, "!")]);
     let edit = WorkspaceEdit {
@@ -457,12 +458,13 @@ fn loads_unopened_file_via_fs_host() {
         change_annotations: None,
     };
     apply_workspace_edit(&mut h.stoat, edit, OffsetEncoding::Utf16).expect("apply");
-    assert!(h
-        .stoat
-        .active_workspace()
-        .buffers
-        .id_for_path(&path)
-        .is_some());
+    assert!(
+        h.stoat
+            .active_workspace()
+            .buffers
+            .id_for_path(&path)
+            .is_some()
+    );
     assert_eq!(h.buffer_text_at(&path), "hello!\n");
 }
 
@@ -608,18 +610,20 @@ fn applies_rename_file_resource_op() {
     assert_eq!(outcome.files_renamed, vec![(from.clone(), to.clone())]);
     assert!(!h.fake_fs().exists(&from));
     assert!(h.fake_fs().exists(&to));
-    assert!(h
-        .stoat
-        .active_workspace()
-        .buffers
-        .id_for_path(&to)
-        .is_some());
-    assert!(h
-        .stoat
-        .active_workspace()
-        .buffers
-        .id_for_path(&from)
-        .is_none());
+    assert!(
+        h.stoat
+            .active_workspace()
+            .buffers
+            .id_for_path(&to)
+            .is_some()
+    );
+    assert!(
+        h.stoat
+            .active_workspace()
+            .buffers
+            .id_for_path(&from)
+            .is_none()
+    );
 }
 
 #[test]

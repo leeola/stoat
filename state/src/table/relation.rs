@@ -10,7 +10,7 @@ use crate::{
     host::{DuckError, RelationInfo},
     pane::{PaneId, View},
     paths,
-    table::{self, TableId, TableSource, TableState, TABLE_CLOSED},
+    table::{self, TABLE_CLOSED, TableId, TableSource, TableState},
 };
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};

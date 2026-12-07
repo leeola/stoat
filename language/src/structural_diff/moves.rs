@@ -709,7 +709,7 @@ fn atom_leaf_count(arena: &SyntaxArena, id: SyntaxId) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structural_diff::{lower_rust, mark_unchanged, PreprocessResult};
+    use crate::structural_diff::{PreprocessResult, lower_rust, mark_unchanged};
     use std::ops::Range;
 
     fn full_byte_range(arena: &SyntaxArena, id: SyntaxId) -> Range<usize> {

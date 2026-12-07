@@ -7,12 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use stoat_buffer::multi_buffer::MultiBufferSnapshot;
 use stoat_text::{
-    next_char_boundaries_batch, next_char_boundary, Anchor, Bias, Rope, Selection, SelectionGoal,
+    Anchor, Bias, Rope, Selection, SelectionGoal, next_char_boundaries_batch, next_char_boundary,
 };
 
 /// The generation the next installed selection set takes.
@@ -1450,7 +1450,7 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         multi_buffer::MultiBuffer,
     };
-    use stoat_text::{next_char_boundary, Bias};
+    use stoat_text::{Bias, next_char_boundary};
 
     /// The recorded primary is only right while every path that changes the set
     /// goes through the one place that records it. A mutator that assigned the

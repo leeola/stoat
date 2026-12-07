@@ -16,8 +16,8 @@ use crate::{
     nav_list::NavList,
     symbol_finder::{SymbolEntry, SymbolPicker},
     workspace::{
-        diff::{scan_changed_ranges, ChangedRangesScan},
         Workspace,
+        diff::{ChangedRangesScan, scan_changed_ranges},
     },
 };
 use codegraph::{Dir, EdgeKind, SymbolKey};

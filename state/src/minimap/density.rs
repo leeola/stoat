@@ -157,7 +157,7 @@ pub fn rail_window(
 
 #[cfg(test)]
 mod tests {
-    use super::{density, thumb_rows_256, Density, Tier};
+    use super::{Density, Tier, density, thumb_rows_256};
 
     /// The lines per row, the tier, whether the file fits, and the fold the
     /// whole file needs, under a 44-line viewport.

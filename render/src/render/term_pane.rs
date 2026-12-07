@@ -1,4 +1,4 @@
-use crate::render::{self, pane, FrameCtx};
+use crate::render::{self, FrameCtx, pane};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,

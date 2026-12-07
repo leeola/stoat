@@ -302,7 +302,7 @@ fn kind_class(kind: TokenKind) -> Option<TokenClass> {
 
 #[cfg(test)]
 mod tests {
-    use crate::syntax::highlight::{classify, TokenClass};
+    use crate::syntax::highlight::{TokenClass, classify};
 
     /// Each classed token of `text`, as its text and its class.
     fn classes(text: &str) -> Vec<(&str, TokenClass)> {
@@ -454,8 +454,7 @@ mod tests {
 
     #[test]
     fn placed_words_class_inside_every_kind_of_node() {
-        let text =
-            "derive {k = has a true, l = [true], r = {v = null}, f = (i -> i == false), n = !true}\n\
+        let text = "derive {k = has a true, l = [true], r = {v = null}, f = (i -> i == false), n = !true}\n\
              group g (take 1)\n\
              join s = (from x o:true) (s.a in b)\n\
              insert {w = true}\n\

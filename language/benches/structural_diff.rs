@@ -7,7 +7,7 @@
 //! paths the perf items target in turn.
 
 use std::{path::Path, sync::Arc};
-use stoat_language::{structural_diff, Language, LanguageRegistry};
+use stoat_language::{Language, LanguageRegistry, structural_diff};
 
 fn main() {
     divan::main();

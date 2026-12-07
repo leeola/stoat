@@ -3,7 +3,7 @@ use crate::{
     file_finder::OpenIntent,
     host::terminal::TerminalSession,
     pane::{PaneId, View},
-    run::{agent_socket_path_in, spawn_term_reader, spawn_terminal, TermSpawnEnv},
+    run::{TermSpawnEnv, agent_socket_path_in, spawn_term_reader, spawn_terminal},
     term_screen::TermScreen,
     term_session::{TermId, TermSession},
     view_lifecycle::covered_terminal,

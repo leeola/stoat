@@ -53,7 +53,7 @@ pub(crate) use crate::app::{
 };
 use crate::{
     apc_emit,
-    app::{focused_selection_snapshot, MessageKind, Stoat, UpdateEffect},
+    app::{MessageKind, Stoat, UpdateEffect, focused_selection_snapshot},
     auto_reload,
     buffer_registry::OpenOrigin,
     checkout_confirm,

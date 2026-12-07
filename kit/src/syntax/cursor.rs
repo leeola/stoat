@@ -368,7 +368,7 @@ fn source_step_at(source: &Source, at: u32) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cursor, Expect};
+    use super::{Expect, cursor};
 
     /// What `cursor` answers at the one `^` of `marked`, which the text does
     /// not keep, and the text of its word.

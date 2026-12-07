@@ -2,7 +2,7 @@ use std::{ops::Range, path::PathBuf, time::Duration};
 use stoat::{
     action_handlers::dispatch,
     app::UpdateEffect,
-    completion::{anchor_range_in_focused, CompletionItem, CompletionPopup, CompletionSource},
+    completion::{CompletionItem, CompletionPopup, CompletionSource, anchor_range_in_focused},
     pane::{FocusTarget, View},
     test_fixture::open_scratch_at,
     test_harness::TestHarness,

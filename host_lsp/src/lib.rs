@@ -8,8 +8,8 @@
 use async_trait::async_trait;
 #[cfg(any(test, feature = "test-support"))]
 pub use fake::{
-    change_params, completion_params, definition_params, document_highlight_params, hover_params,
-    inlay_hint_params, open_params, reference_params, workspace_symbol_params, FakeLsp,
+    FakeLsp, change_params, completion_params, definition_params, document_highlight_params,
+    hover_params, inlay_hint_params, open_params, reference_params, workspace_symbol_params,
 };
 pub use local::{LocalLsp, LspTranscript};
 use lsp_types::{

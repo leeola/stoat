@@ -1,10 +1,9 @@
 use crate::render::{
-    chrome,
+    TypeScale, chrome,
     cmd_line::{self, CmdLine, CmdStatus},
     paint::{palette_index, style_rgb},
-    pixel_rows::{self, RowMetrics, ROW_PAD},
+    pixel_rows::{self, ROW_PAD, RowMetrics},
     text::{write_str, write_str_clipped},
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -16,9 +15,9 @@ use std::{ops::Range, path::Path};
 use stoat_state::{
     jobs,
     run::{
+        BlockShape, Cmd, CmdId, GridSelection, RunBox, RunState, StyledCell, VtermGrid,
         cargo::CmdReport,
         vterm::{self, BodyRow},
-        BlockShape, Cmd, CmdId, GridSelection, RunBox, RunState, StyledCell, VtermGrid,
     },
     term_session::{TermId, TermSession},
     theme::TypeRole,
@@ -1223,8 +1222,8 @@ impl Body<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        block_line, paint_grid_row, status_parts, window_offsets, Body, Buffer, GridSelection,
-        Modifier, OutputLine, Rect, StatusPart, Style,
+        Body, Buffer, GridSelection, Modifier, OutputLine, Rect, StatusPart, Style, block_line,
+        paint_grid_row, status_parts, window_offsets,
     };
     use crate::render::test_fixture::render_run_pane::{
         block_with, finished, status, status_theme,
@@ -1233,7 +1232,7 @@ mod tests {
     use std::time::Duration;
     use stoat_state::{
         run::kind,
-        theme::{scope, Theme},
+        theme::{Theme, scope},
     };
 
     /// The `(block, offset)` pairs the pane draws, built the obvious way: lay

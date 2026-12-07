@@ -2,11 +2,11 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use std::collections::HashMap;
 use stoat::{
-    app::UpdateEffect,
-    help::{help_input_mode, Help, HelpInput, HelpScope, SnapshotState},
-    keymap::{CompiledKey, ResolvedAction, ResolvedArg},
-    test_harness::{keys, TestHarness},
     EventLoop,
+    app::UpdateEffect,
+    help::{Help, HelpInput, HelpScope, SnapshotState, help_input_mode},
+    keymap::{CompiledKey, ResolvedAction, ResolvedArg},
+    test_harness::{TestHarness, keys},
 };
 use stoat_config::Value;
 

@@ -19,19 +19,11 @@ pub struct Fragment {
 
 impl Fragment {
     pub fn visible_len(&self) -> usize {
-        if self.visible {
-            self.len as usize
-        } else {
-            0
-        }
+        if self.visible { self.len as usize } else { 0 }
     }
 
     pub fn deleted_len(&self) -> usize {
-        if self.visible {
-            0
-        } else {
-            self.len as usize
-        }
+        if self.visible { 0 } else { self.len as usize }
     }
 
     /// Whether the fragment is visible given the current undo state.

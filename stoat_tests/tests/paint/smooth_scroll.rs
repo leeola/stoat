@@ -2,6 +2,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity};
 use ratatui::style::Style;
 use std::sync::Arc;
 use stoat::{
+    EventLoop, LineNumbers,
     display_map::DisplaySnapshot,
     render::review::DiffDials,
     smooth_scroll::{PageBlame, PageGutter},
@@ -9,9 +10,8 @@ use stoat::{
     test_harness::TestHarness,
     theme::Theme,
     theme_colors::BlameColors,
-    EventLoop, LineNumbers,
 };
-use stoatty_protocol::command::{decode, Command};
+use stoatty_protocol::command::{Command, decode};
 
 /// A decoded bar as its place, its size, and its color.
 type BarDraw = (i16, i16, u16, u16, [u8; 3]);
@@ -39,13 +39,13 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
+        LineNumbers,
         action_handlers::dispatch,
         app,
         diagnostic_spans::RowSeverity,
         render::{editor::render_editor_with_overlay, serialize_buffer},
-        smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
-        theme::{scope, Theme},
-        LineNumbers,
+        smooth_scroll::{PageGutter, page_buffer, render_page_from_snapshot},
+        theme::{Theme, scope},
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;
@@ -191,12 +191,12 @@ fn a_numberless_page_bars_its_diagnostic_rows() {
     use stoat::{
         diagnostic_spans::RowSeverity,
         render::editor::resolve_chrome,
-        smooth_scroll::{render_page_from_snapshot, PageDiagnostics},
+        smooth_scroll::{PageDiagnostics, render_page_from_snapshot},
         term_screen::TermScreen,
         theme::scope,
         theme_colors::style_rgb,
     };
-    use stoatty_protocol::command::{decode_stream, BarCommand};
+    use stoatty_protocol::command::{BarCommand, decode_stream};
 
     let (snapshot, numbered, fallback) = rich_gutter_page();
     let theme = numbered.theme.clone();
@@ -266,7 +266,7 @@ fn a_numberless_page_bars_its_diagnostic_rows() {
 #[test]
 fn a_blamed_page_moves_its_text_past_the_blame_column() {
     use stoat::{smooth_scroll::render_page_from_snapshot, term_screen::TermScreen};
-    use stoatty_protocol::command::{decode_stream, BarCommand};
+    use stoatty_protocol::command::{BarCommand, decode_stream};
 
     let (snapshot, gutter, fallback) = rich_gutter_page();
     let blamed = gutter.clone().blamed(Some(surface_only_blame()));
@@ -596,7 +596,7 @@ fn live_and_page_bytes(
             editor::{render_editor_with_overlay, resolve_chrome},
             serialize_buffer,
         },
-        smooth_scroll::{page_buffer, render_page_from_snapshot, PageDiagnostics},
+        smooth_scroll::{PageDiagnostics, page_buffer, render_page_from_snapshot},
         theme::scope,
         undercurl,
         undercurl::UndercurlBatch,
@@ -713,13 +713,13 @@ fn pooled_page_places_wide_chars_like_the_live_grid() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
+        LineNumbers,
         action_handlers::dispatch,
         app,
         diagnostic_spans::RowSeverity,
         render::{editor::render_editor_with_overlay, serialize_buffer},
-        smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
-        theme::{scope, Theme},
-        LineNumbers,
+        smooth_scroll::{PageGutter, page_buffer, render_page_from_snapshot},
+        theme::{Theme, scope},
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;
@@ -807,13 +807,13 @@ fn a_pooled_page_clips_an_over_wide_line_like_the_live_grid() {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
     use stoat::{
+        LineNumbers,
         action_handlers::dispatch,
         app,
         diagnostic_spans::RowSeverity,
         render::{editor::render_editor_with_overlay, serialize_buffer},
-        smooth_scroll::{page_buffer, render_page_from_snapshot, PageGutter},
-        theme::{scope, Theme},
-        LineNumbers,
+        smooth_scroll::{PageGutter, page_buffer, render_page_from_snapshot},
+        theme::{Theme, scope},
     };
     use stoat_action::OpenFile;
     use stoat_config::WrapMode;
@@ -915,7 +915,7 @@ fn a_dimmed_page_is_the_undimmed_page_with_the_cell_blend() {
         app,
         diagnostic_spans::RowSeverity,
         render::pane::dim_pane_content,
-        smooth_scroll::{dim_page, render_page_from_snapshot, PageGutter},
+        smooth_scroll::{PageGutter, dim_page, render_page_from_snapshot},
         theme::scope,
         theme_colors::style_rgb,
     };
@@ -1000,7 +1000,7 @@ fn a_lit_page_is_the_dimmed_page_with_the_annotation_recolored() {
         app,
         diagnostic_spans::RowSeverity,
         render::walkthrough::Spotlight,
-        smooth_scroll::{light_page_range, render_page_from_snapshot, PageGutter},
+        smooth_scroll::{PageGutter, light_page_range, render_page_from_snapshot},
         theme::scope,
     };
     use stoat_action::OpenFile;
@@ -1078,7 +1078,7 @@ fn conflict_view_page_paints_the_three_column_body() {
     use std::path::PathBuf;
     use stoat::{
         render::{
-            conflict_view::{render_conflict_rows, GridPaint},
+            conflict_view::{GridPaint, render_conflict_rows},
             serialize_buffer,
         },
         smooth_scroll::{page_buffer, render_conflict_page_from_parts},
@@ -1161,7 +1161,7 @@ fn pooled_page_paints_relative_numbers() {
         action_handlers::dispatch,
         app,
         diagnostic_spans::RowSeverity,
-        smooth_scroll::{paint_page_gutter, PageGutter},
+        smooth_scroll::{PageGutter, paint_page_gutter},
         theme::Theme,
     };
     use stoat_action::OpenFile;
@@ -1252,8 +1252,8 @@ fn a_shared_endpoint_set_paints_each_page_as_its_own_would() {
         buffer::BufferId,
         diagnostic_spans::RowSeverity,
         display_map::highlights::{HighlightStyle, HighlightStyleInterner, SemanticTokenHighlight},
-        smooth_scroll::{page_top_row, render_page_fill, PageGutter},
-        theme::{scope, Theme},
+        smooth_scroll::{PageGutter, page_top_row, render_page_fill},
+        theme::{Theme, scope},
     };
     use stoat_action::OpenFile;
 
@@ -1350,8 +1350,8 @@ fn render_page_fill_wraps_the_page_in_fill_frames() {
         action_handlers::dispatch,
         app,
         diagnostic_spans::RowSeverity,
-        smooth_scroll::{render_page_fill, render_page_from_snapshot, PageGutter},
-        theme::{scope, Theme},
+        smooth_scroll::{PageGutter, render_page_fill, render_page_from_snapshot},
+        theme::{Theme, scope},
     };
     use stoat_action::OpenFile;
     use stoatty_protocol::command::FillCommand;
@@ -1521,7 +1521,7 @@ fn a_decorations_batch_carries_the_components_a_whole_fill_lays_over_its_cells()
         app,
         diagnostic_spans::RowSeverity,
         render::editor::resolve_rich_gutter,
-        smooth_scroll::{render_page_decorations, render_page_fill, PageGutter},
+        smooth_scroll::{PageGutter, render_page_decorations, render_page_fill},
         theme::scope,
     };
     use stoat_action::OpenFile;
@@ -1606,11 +1606,11 @@ fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
         diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
         minimap::color_to_rgb,
         render::editor::resolve_rich_gutter,
-        smooth_scroll::{render_page_decorations, PageGutter},
+        smooth_scroll::{PageGutter, render_page_decorations},
         theme::scope,
     };
     use stoat_action::OpenFile;
-    use stoatty_protocol::command::{encode_bar, BarCommand};
+    use stoatty_protocol::command::{BarCommand, encode_bar};
 
     let mut h = TestHarness::default();
     let root = PathBuf::from("/pooled-bar");
@@ -1727,11 +1727,11 @@ fn a_page_draws_its_cursor_line_as_one_bar() {
         app,
         diagnostic_spans::RowSeverity,
         render::editor::resolve_rich_gutter,
-        smooth_scroll::{render_page_decorations, PageGutter},
+        smooth_scroll::{PageGutter, render_page_decorations},
         theme::scope,
     };
     use stoat_action::OpenFile;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     let mut h = TestHarness::default();
     let root = PathBuf::from("/page-cursor-line");
@@ -1874,7 +1874,7 @@ fn a_preview_page_numbers_its_lines_as_the_live_preview_does() {
         diagnostic_spans::RowSeverity,
         render::{
             editor::resolve_chrome,
-            picker::{paint_preview_numbers, render_picker_preview, NumberColumn},
+            picker::{NumberColumn, paint_preview_numbers, render_picker_preview},
             serialize_buffer,
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot},
@@ -2034,7 +2034,7 @@ fn a_page_marks_the_target_row_as_the_live_paint_does() {
         picker::PreviewSource,
         render::{
             editor::resolve_chrome,
-            picker::{render_picker_preview, NumberColumn},
+            picker::{NumberColumn, render_picker_preview},
             serialize_buffer,
         },
         smooth_scroll::{page_buffer, render_page_from_snapshot},

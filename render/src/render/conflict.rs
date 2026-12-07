@@ -1,8 +1,8 @@
 use crate::render::{
+    FrameCtx,
     paint::{render_empty_num, render_side_num, render_side_text},
     picker::{PathStyles, WRAP_INDENT},
     text::{truncate_to_cols, write_str},
-    FrameCtx,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use std::path::Path;
@@ -397,7 +397,7 @@ mod tests {
         display_map::WRAP_MARK, host::ConflictedFile, rebase::RebasePause, theme::Theme,
     };
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     /// A pane whose conflict list is 20 columns wide, so a path's first line
     /// holds 18 chars.

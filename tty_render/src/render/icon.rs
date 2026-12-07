@@ -6,19 +6,19 @@
 //! grid, so this pass runs after the overlays and alpha-blends its shapes on top.
 
 use crate::render::{
-    globals_offset, rgb_f32, CellMetrics, CompositeSlot, CompositeSlots, Occluder, OccluderBuffer,
-    PoolOccluders, RowAnchor, GLOBALS_SLOTS, GLOBALS_SLOT_STRIDE,
+    CellMetrics, CompositeSlot, CompositeSlots, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS, Occluder,
+    OccluderBuffer, PoolOccluders, RowAnchor, globals_offset, rgb_f32,
 };
 use bytemuck::{Pod, Zeroable};
 use std::mem;
 use stoatty_term::grid::{Icon, IconKind};
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
-    Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages,
-    ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor, Queue,
-    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
-    ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
+    BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
+    Device, FragmentState, PipelineLayoutDescriptor, Queue, RenderPass, RenderPipeline,
+    RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
+    VertexBufferLayout, VertexState, VertexStepMode, vertex_attr_array,
 };
 
 /// Instance buffer capacity, in icons, allocated up front. Grows by doubling
@@ -566,22 +566,22 @@ fn kind_code(kind: IconKind) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_icon_instances, build_icon_instances_into, IconInstance, IconPass, KIND_WARNING,
+        IconInstance, IconPass, KIND_WARNING, build_icon_instances, build_icon_instances_into,
     };
     use crate::{
-        render::{pool_occluders_into, CellMetrics, PoolOccluders, RowAnchor},
+        render::{CellMetrics, PoolOccluders, RowAnchor, pool_occluders_into},
         test_support::{read_back, require_headless_device},
     };
     use stoatty_protocol::command::Edge;
     use stoatty_term::grid::{BorderStyle, Icon, IconKind, Panel, PanelShadow, Rgb};
     use wgpu::{
+        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue, RenderPass,
+        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
         naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         },
-        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue, RenderPass,
-        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     };
 
     /// The square readback target's edge, in pixels. Four bytes a texel makes a

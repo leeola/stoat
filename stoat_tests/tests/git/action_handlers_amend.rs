@@ -720,7 +720,9 @@ fn stage_hunk_amends_the_stop_under_the_cursor() {
 
     assert_eq!(
         committed(&h).as_deref(),
-        Some("fn f() {\n    if x {\n        let a = 1;\n        let b = 2;\n    let c = 3;\n}\nfn g() { 1 }\n"),
+        Some(
+            "fn f() {\n    if x {\n        let a = 1;\n        let b = 2;\n    let c = 3;\n}\nfn g() { 1 }\n"
+        ),
     );
 }
 
@@ -807,8 +809,7 @@ fn an_unstage_below_a_typed_line_reads_the_commit_row() {
 /// amends out the stop under the cursor, read in the commit's rows.
 #[test]
 fn unstage_hunk_below_a_typed_line_amends_out_the_stop_under_the_cursor() {
-    const TIP: &str =
-        "fn f() {\n    if x {\n        let a = 1;\n        let b = 2;\n        let c = 4;\n    }\n}\n";
+    const TIP: &str = "fn f() {\n    if x {\n        let a = 1;\n        let b = 2;\n        let c = 4;\n    }\n}\n";
     let mut h = walking_the_tip_of(
         "fn f() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n}\n",
         TIP,

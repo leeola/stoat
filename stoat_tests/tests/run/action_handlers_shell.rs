@@ -1,11 +1,11 @@
 use crossterm::event::{Event, KeyCode};
 use std::sync::Arc;
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     host::{FakeShell, ShellOutput},
     search_state::ShellAction,
-    test_harness::{editor, keys, TestHarness},
-    EventLoop,
+    test_harness::{TestHarness, editor, keys},
 };
 use stoat_action as action;
 

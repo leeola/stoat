@@ -4,15 +4,15 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
+    EventLoop,
     action_handlers::review::pressed_row,
     badge::BadgeSource,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState},
     test_harness::TestHarness,
     workspace::{
         diff,
-        diff::{editor_shows_changes, DiffBase, WorktreeBase},
+        diff::{DiffBase, WorktreeBase, editor_shows_changes},
     },
-    EventLoop,
 };
 use stoat_action::Action;
 use stoat_text::Point;
@@ -1766,7 +1766,9 @@ fn a_stale_staged_mark_leaves_a_press_the_stop_under_it() {
 
     assert_eq!(
         h.fake_git().applied_patches(&workdir),
-        ["diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -2,5 +2,6 @@\n fn g() {\n+    if x {\n-    let a = 1;\n+        let a = 1;\n-    let b = 2;\n+        let b = 2;\n     let c = 3;\n }\n"],
+        [
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -2,5 +2,6 @@\n fn g() {\n+    if x {\n-    let a = 1;\n+        let a = 1;\n-    let b = 2;\n+        let b = 2;\n     let c = 3;\n }\n"
+        ],
     );
 }
 
@@ -1782,7 +1784,9 @@ fn an_unnarrowed_hunk_still_stages_whole() {
 
     assert_eq!(
         h.fake_git().applied_patches(&workdir),
-        ["diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,3 @@\n a\n-b\n+X\n-c\n d\n"],
+        [
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,3 @@\n a\n-b\n+X\n-c\n d\n"
+        ],
     );
 }
 
@@ -2210,7 +2214,9 @@ fn stage_hunk_takes_the_blank_row_its_stop_covers() {
 
     assert_eq!(
         h.fake_git().applied_patches(&workdir),
-        ["diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,4 @@\n fn a() {\n-    x();\n+    y();\n+\n }\n"],
+        [
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,4 @@\n fn a() {\n-    x();\n+    y();\n+\n }\n"
+        ],
     );
 }
 
@@ -2373,7 +2379,9 @@ fn a_file_removed_from_disk_stages_its_deletion() {
 
     assert_eq!(
         press_in(&mut h, "gone.rs", 0, &stoat_action::ToggleStageHunk),
-        ["diff --git a/gone.rs b/gone.rs\ndeleted file mode 100644\n--- a/gone.rs\n+++ /dev/null\n@@ -1,2 +1,0 @@\n-a\n-b\n"],
+        [
+            "diff --git a/gone.rs b/gone.rs\ndeleted file mode 100644\n--- a/gone.rs\n+++ /dev/null\n@@ -1,2 +1,0 @@\n-a\n-b\n"
+        ],
     );
 }
 

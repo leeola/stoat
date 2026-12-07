@@ -754,8 +754,8 @@ pub fn frame_lines(editor: &mut EditorState, range: Range, scrolloff: u32, glide
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_point, parse_range, snippet_for, validate, Annotation, AnnotationEdit, Finding,
-        FindingKind, Location, MoveTarget, Point, Range, RangeSpec, StopEdit, Walkthrough,
+        Annotation, AnnotationEdit, Finding, FindingKind, Location, MoveTarget, Point, Range,
+        RangeSpec, StopEdit, Walkthrough, parse_point, parse_range, snippet_for, validate,
     };
     use std::path::{Path, PathBuf};
 

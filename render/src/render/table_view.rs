@@ -2,13 +2,12 @@
 //! of row numbers, and each record's cells colored by what they hold.
 
 use crate::render::{
-    self,
+    self, FrameCtx, TypeScale,
     chrome::{self, LabeledRing},
     cursor_popup, editor, paint, pane, picker,
     pixel_rows::{self, PixelBar, Placer, RowMetrics, RunsAt},
     popout, text,
     undercurl::UndercurlBatch,
-    FrameCtx, TypeScale,
 };
 use ratatui::{
     buffer::{Buffer, Cell},
@@ -31,22 +30,22 @@ use stoat_state::{
     },
     pane::Pane,
     table::{
-        self, relation, FrameKind, GridSpot, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus,
-        TableLayout, TableRegions, TableResult, TableState,
+        self, FrameKind, GridSpot, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus,
+        TableLayout, TableRegions, TableResult, TableState, relation,
     },
-    theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
     theme_colors::ResolvedChrome,
 };
 use stoat_text::Point;
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{
-    panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
     BorderStyle, Edge, PanelShadow,
+    panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -4497,7 +4496,7 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_edges, placed_px, write_lead_number, ROW_NUMBER_PAD_PX, TREE_CLOSED};
+    use super::{ROW_NUMBER_PAD_PX, TREE_CLOSED, frame_edges, placed_px, write_lead_number};
     use ratatui::layout::Rect;
     use std::borrow::Cow;
     use stoat_state::{

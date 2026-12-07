@@ -703,8 +703,8 @@ complete -c jj -n "__fish_jj_using_subcommand abandon" -l at-operation -l at-op 
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_fish_completions, parse_help, usage_signature, CliFlag, CliSpec, CliSubcommand,
-        CARGO_HELP, JJ_FISH, JJ_HELP, RG_HELP,
+        CARGO_HELP, CliFlag, CliSpec, CliSubcommand, JJ_FISH, JJ_HELP, RG_HELP,
+        parse_fish_completions, parse_help, usage_signature,
     };
 
     /// The flag with the short form `short`, the long form `long`, the value

@@ -5,11 +5,11 @@ use std::{
     sync::Arc,
 };
 use stoat_language::{
+    Language,
     structural_diff::{
         self, BufferRef, ChangeKind as LangChangeKind, DiffChange, DiffResult, FileDiffInput,
         MatchedPair, MatchedPairs, Side, TreeCache,
     },
-    Language,
 };
 
 mod token_align;
@@ -971,10 +971,14 @@ mod tests {
                 context("    if page.last_keys != Some(keys) {"),
                 added("        let row = page.households.len() as u32;"),
                 added("        if let Some(last_keys) = page.last_keys {"),
-                added("            D::insert_range(&mut page.indexes, last_keys, page.run_start..row);"),
+                added(
+                    "            D::insert_range(&mut page.indexes, last_keys, page.run_start..row);"
+                ),
                 added("        }"),
                 added("        page.run_start = row;"),
-                context("        D::insert(&mut self.page_indexes, keys, self.pages.len() as u32);"),
+                context(
+                    "        D::insert(&mut self.page_indexes, keys, self.pages.len() as u32);"
+                ),
             ],
             "the removal sits above the unchanged if line, and the new block below it",
         );

@@ -80,7 +80,7 @@ use slotmap::SlotMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     borrow::Cow,
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     io,
     ops::Range,
@@ -89,8 +89,8 @@ use std::{
 use stoat_config::{DataOpen, LineNumbers, MinimapMode, WrapMode};
 use stoat_state::{
     app::{
-        self, modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat, STATUS_ROW_PAD,
-        TAB_BAR_PAD,
+        self, MessageKind, ModalKind, STATUS_ROW_PAD, Stoat, TAB_BAR_PAD, modal_split_share,
+        modal_zoom_steps,
     },
     auto_reload::ReloadFlash,
     blame::BlameState,
@@ -104,13 +104,13 @@ use stoat_state::{
     key_hints,
     keymap::KeymapState,
     keymap_state::{
-        active_modal, binding_display_desc, cursor_token, focus_flags, focused_pane_pinned,
-        only_enters_primary_mode, pane_predicate, ActiveModal, AppFlags, Flags, FocusFlags,
-        StoatKeymapState, PRIMARY_MODES,
+        ActiveModal, AppFlags, Flags, FocusFlags, PRIMARY_MODES, StoatKeymapState, active_modal,
+        binding_display_desc, cursor_token, focus_flags, focused_pane_pinned,
+        only_enters_primary_mode, pane_predicate,
     },
     lsp::status_servers::StatusServer,
-    minimap::{diff_view::DiffViewStrip, emit, EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID},
-    pane::{float_rects, Divider, DockVisibility, FocusTarget, Pane, PaneId, View},
+    minimap::{EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID, diff_view::DiffViewStrip, emit},
+    pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View, float_rects},
     pane_cache::PaintMark,
     pending_chord::{
         ChordHints, FIND_HINTS, MARK_HINTS, REGISTER_HINTS, REPLACE_HINTS, SURROUND_ADD_HINTS,
@@ -123,18 +123,17 @@ use stoat_state::{
     term_session::{TermId, TermSession},
     toggle::{self, Toggle, ToggleStates},
     workspace::{
-        self,
+        self, Workspace, WorkspaceId,
         diff::{self, HunkPosition, RepoStatus},
-        Workspace, WorkspaceId,
     },
 };
 pub(crate) use stoat_state::{
     cell_text as text, pane_cache::Hold, theme_colors::ground_surface, undercurl,
 };
-use stoat_widgets::{minimap::Minimap, popover::Popover, ApcScene};
+use stoat_widgets::{ApcScene, minimap::Minimap, popover::Popover};
 use stoatty_protocol::{
-    command::{Edge, PopoverChrome, ScrimCommand},
     BACKDROP_PANEL_PROTOCOL, BATCHED_DECORATIONS_PROTOCOL,
+    command::{Edge, PopoverChrome, ScrimCommand},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -3625,7 +3624,7 @@ mod type_scale_tests {
 
 #[cfg(all(test, feature = "perf"))]
 mod perf_tests {
-    use super::{perf_label, PerfSegment};
+    use super::{PerfSegment, perf_label};
     use std::time::Duration;
     use stoat_state::perf::PerfStats;
 
@@ -3657,8 +3656,8 @@ mod perf_tests {
 #[cfg(test)]
 mod themed_blank_tests {
     use super::{
-        blank_buffer, clear_modal, clear_surface, clear_themed, modal_blank, modal_fill,
-        themed_blank, Hold,
+        Hold, blank_buffer, clear_modal, clear_surface, clear_themed, modal_blank, modal_fill,
+        themed_blank,
     };
     use ratatui::{
         buffer::{Buffer, Cell},

@@ -283,8 +283,8 @@ fn feature_set(features: &[LanguageServerFeature]) -> HashSet<LanguageServerFeat
 #[cfg(test)]
 mod tests {
     use super::{
-        lsp_language_for_extension, resolve_global_servers, resolve_servers, LanguageServerFeature,
-        ServerSource,
+        LanguageServerFeature, ServerSource, lsp_language_for_extension, resolve_global_servers,
+        resolve_servers,
     };
     use std::collections::{BTreeMap, HashSet};
     use stoat_config::Settings;

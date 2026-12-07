@@ -11,7 +11,7 @@
 //! so the output is asserted directly rather than through a captured stdout.
 
 use clap::{Args, Subcommand};
-use snafu::{whatever, OptionExt, ResultExt, Whatever};
+use snafu::{OptionExt, ResultExt, Whatever, whatever};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -19,10 +19,9 @@ use std::{
 use stoat::{
     host::{FsHost, LocalFs},
     walkthrough::{
-        self,
-        store::{self, StoreError},
-        Annotation, AnnotationEdit, Finding, FindingKind, Location, MoveTarget, Point, Range,
+        self, Annotation, AnnotationEdit, Finding, FindingKind, Location, MoveTarget, Point, Range,
         RangeSpec, StopEdit, Walkthrough,
+        store::{self, StoreError},
     },
 };
 
@@ -1218,12 +1217,12 @@ fn relative_path(root: &Path, slug: &str) -> String {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::{
-        add_annotation, add_stop, check, delete, edit, edit_annotation, edit_stop, list, move_stop,
-        new, remove_annotation, remove_stop, show, Annotation, Location, MoveArgs, Point, Range,
-        Walkthrough,
+        Annotation, Location, MoveArgs, Point, Range, Walkthrough, add_annotation, add_stop, check,
+        delete, edit, edit_annotation, edit_stop, list, move_stop, new, remove_annotation,
+        remove_stop, show,
     };
     use crate::commands::default::Args;
-    use clap::{error::ErrorKind, Parser};
+    use clap::{Parser, error::ErrorKind};
     use git2::{Commit, Repository, Signature};
     use std::path::{Path, PathBuf};
     use stoat::{host::LocalFs, walkthrough::store};
@@ -1990,19 +1989,21 @@ mod tests {
         std::fs::write(outside.path().join("other.rs"), SOURCE).expect("write");
         new(&LocalFs, dir.path(), "tour", None, None).expect("new");
 
-        assert!(add_stop(
-            &LocalFs,
-            dir.path(),
-            "tour",
-            &outside.path().join("other.rs"),
-            "1",
-            None,
-            false,
-            None,
-            String::new(),
-            None,
-        )
-        .is_err());
+        assert!(
+            add_stop(
+                &LocalFs,
+                dir.path(),
+                "tour",
+                &outside.path().join("other.rs"),
+                "1",
+                None,
+                false,
+                None,
+                String::new(),
+                None,
+            )
+            .is_err()
+        );
     }
 
     #[test]

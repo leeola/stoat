@@ -6,20 +6,20 @@ mod harness_tests {
     };
     use std::{path::PathBuf, sync::Arc, time::Duration};
     use stoat::{
+        EventLoop,
         action_handlers::dispatch,
         completion::{
-            request::{
-                install_refill, pump, rank_by_prefix, Refill, COMPLETION_DEBOUNCE,
-                NARROW_INLINE_MAX,
-            },
             CompletionItem, CompletionPopup, CompletionSource,
+            request::{
+                COMPLETION_DEBOUNCE, NARROW_INLINE_MAX, Refill, install_refill, pump,
+                rank_by_prefix,
+            },
         },
         test_fixture::{
             completion_request::{popup_over, served, word},
             open_scratch_at,
         },
         test_harness::TestHarness,
-        EventLoop,
     };
     use stoat_action::OpenFile;
 

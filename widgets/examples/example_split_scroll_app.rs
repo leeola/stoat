@@ -14,10 +14,10 @@
 //! dynamic lane, which flushes with no reset in front of it and leaves the eased
 //! position standing. Run as the PTY shell by the `split_scroll` example.
 
-use ratatui::{backend::CrosstermBackend, layout::Rect, style::Style, Frame, Terminal};
+use ratatui::{Frame, Terminal, backend::CrosstermBackend, layout::Rect, style::Style};
 use std::{io, thread, time::Duration};
 use stoat_widgets::{
-    border::Border, scroll_region::ScrollRegion, ApcScene, ApcSession, SessionOptions,
+    ApcScene, ApcSession, SessionOptions, border::Border, scroll_region::ScrollRegion,
 };
 use stoatty_protocol::command::BorderStyle;
 

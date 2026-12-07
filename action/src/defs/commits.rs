@@ -1,6 +1,6 @@
 use crate::{
-    action::{define_action, define_action_def},
     Action, ActionDef, ActionKind, ActionPriority, ParamDef, ParamKind, ValueSource,
+    action::{define_action, define_action_def},
 };
 use std::{any::Any, path::PathBuf};
 
@@ -338,8 +338,7 @@ const GIT_ADD_PARAMS: &[ParamDef] = &[ParamDef {
     kind: ParamKind::String,
     value_source: ValueSource::Files,
     required: false,
-    description:
-        "File to stage as the working tree holds it. Omit it to stage every tracked change.",
+    description: "File to stage as the working tree holds it. Omit it to stage every tracked change.",
 }];
 
 define_action_def!(
@@ -469,8 +468,7 @@ const GIT_RESET_PARAMS: &[ParamDef] = &[ParamDef {
     kind: ParamKind::String,
     value_source: ValueSource::Files,
     required: false,
-    description:
-        "File whose staged change leaves the index. Omit it to unstage every staged change.",
+    description: "File whose staged change leaves the index. Omit it to unstage every staged change.",
 }];
 
 define_action_def!(

@@ -4,7 +4,7 @@
 //! workspace-open flags parse identically. stoatty reconstructs them with
 //! [`CommonArgs::to_argv`] to forward to the stoat child it launches.
 
-use clap::{builder::PossibleValuesParser, Args, Subcommand, ValueHint};
+use clap::{Args, Subcommand, ValueHint, builder::PossibleValuesParser};
 use std::path::PathBuf;
 
 /// Smallest `--input-speed` factor accepted.
@@ -270,7 +270,7 @@ impl CommonArgs {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_speed, parse_timeout, CommonArgs, FIXTURES};
+    use super::{CommonArgs, FIXTURES, parse_speed, parse_timeout};
     use clap::Parser;
     use std::path::PathBuf;
 

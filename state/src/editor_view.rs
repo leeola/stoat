@@ -11,7 +11,7 @@ use crate::{
     editor_state::{EditorState, ScrollGlide, ViewHold},
 };
 use std::ops::Range;
-use stoat_text::{cursor_offset, Anchor, Bias, SelectionGoal};
+use stoat_text::{Anchor, Bias, SelectionGoal, cursor_offset};
 
 /// Fallback viewport height when the focused editor has not been
 /// rendered yet (e.g. a unit test that dispatches a page action

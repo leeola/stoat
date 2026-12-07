@@ -1,4 +1,4 @@
-use crate::render::{paint::style_rgb, TypeScale};
+use crate::render::{TypeScale, paint::style_rgb};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -6,13 +6,13 @@ use ratatui::{
 };
 use stoat_state::{
     blame::{self, BlameBase, BlameRows},
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
     theme_colors::BlameColors,
 };
 use stoat_widgets::{
+    ApcScene,
     bar::{Bar, BarBatch},
     text_run::{self, TextRun, TextRunBatch},
-    ApcScene,
 };
 
 /// The cells the Blame Column takes at the left of a blamed pane.
@@ -422,8 +422,8 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        blame_cells, paint_blame_column, resolve_blame_colors, BlameLines, BLAME_COLUMN_CELLS,
-        BLAME_MIN_TEXT_CELLS,
+        BLAME_COLUMN_CELLS, BLAME_MIN_TEXT_CELLS, BlameLines, blame_cells, paint_blame_column,
+        resolve_blame_colors,
     };
     use ratatui::{
         buffer::Buffer,
@@ -438,7 +438,7 @@ mod tests {
         theme_colors::BlameColors,
     };
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     /// 2026-11-11T14:02:00Z, in unix epoch seconds.
     const NOV_11: i64 = 1_794_405_720;

@@ -1,6 +1,6 @@
 use crate::{
     app::{Stoat, UpdateEffect},
-    keymap_state::{active_modal, ActiveModal},
+    keymap_state::{ActiveModal, active_modal},
 };
 
 /// Submit the currently focused prompt input. Dispatches based on which

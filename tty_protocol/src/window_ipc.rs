@@ -303,7 +303,7 @@ pub fn parse_line(line: &str) -> Option<WindowIpcEvent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_line, MouseButton, MouseKind, WindowIpcEvent};
+    use super::{MouseButton, MouseKind, WindowIpcEvent, parse_line};
 
     #[test]
     fn encode_line_renders_each_event() {

@@ -1,4 +1,4 @@
-use super::{persist::WorkspaceStateV1, WorkspaceUid};
+use super::{WorkspaceUid, persist::WorkspaceStateV1};
 use crate::host::FsHost;
 use serde::{Deserialize, Serialize};
 use std::{

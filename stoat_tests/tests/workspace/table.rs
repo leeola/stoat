@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     action_handlers::{self, pane},
     app::{self, Stoat, UpdateEffect},
     buffer::BufferId,
@@ -23,17 +24,16 @@ use stoat::{
     keymap_state::{self, StoatKeymapState},
     pane::{PaneTree, View},
     table::{
-        self,
-        relation::{self, RelationRef},
-        write, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
+        self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
         TableResult, TableSource, TableState,
+        relation::{self, RelationRef},
+        write,
     },
     test_fixture::{
         mouse_event,
         table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL},
     },
     test_harness::{self, TestHarness},
-    EventLoop,
 };
 use stoat_action::{
     GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableDown, TableRedoQuery,
@@ -259,7 +259,9 @@ fn a_table_loads_every_record_of_its_buffer() {
         ),
         (
             10,
-            vec!["order_id", "date", "region", "product", "qty", "revenue", "rep"],
+            vec![
+                "order_id", "date", "region", "product", "qty", "revenue", "rep"
+            ],
             vec![12, 10, 13, 14, 7, 15, 10],
             Some(10),
             false,
@@ -2120,7 +2122,9 @@ fn a_natively_finished_result_keeps_the_relations_columns_whole() {
     assert_eq!(
         (names(result), result.types.is_empty()),
         (
-            vec!["order_id", "customer", "items", "tags", "meta", "total", "double"],
+            vec![
+                "order_id", "customer", "items", "tags", "meta", "total", "double"
+            ],
             true,
         ),
     );

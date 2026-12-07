@@ -1,7 +1,7 @@
 use ast_grep_core::Pattern;
 use std::path::{Path, PathBuf};
 use stoat::{
-    code_search::{ast, ast::AstLang, SearchMatch, SearchMode},
+    code_search::{SearchMatch, SearchMode, ast, ast::AstLang},
     debounce::{CODE_SEARCH_AST_DEBOUNCE, CODE_SEARCH_DEBOUNCE},
     test_harness::TestHarness,
 };

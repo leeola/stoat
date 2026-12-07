@@ -23,16 +23,16 @@
 
 use self::{stack::StackPaint, strip::Part};
 use crate::render::{
-    self,
+    self, MinimapChrome, TypeScale,
     chrome::{self, ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     commit_tray,
     commits::PreviewDials,
     editor, file_finder,
     paint::{dim_rgb, style_rgb},
     pane::{MINIMAP_LINES_PER_CELL, MINIMAP_MAX_COLUMNS, MINIMAP_THUMB_RADIUS},
-    picker::{self, Footer, PathStyles, PlateHeader, FOOTER_ROWS},
+    picker::{self, FOOTER_ROWS, Footer, PathStyles, PlateHeader},
     text::{write_str, write_str_clipped},
-    workspace_picker, MinimapChrome, TypeScale,
+    workspace_picker,
 };
 use ratatui::{
     buffer::Buffer,
@@ -49,14 +49,14 @@ use stoat_state::{
     },
     minimap::git_status::GIT_STATUS_STRIP_ID,
     picker::{DEFAULT_LIST_SHARE, PREVIEW_SCALE},
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     minimap::Minimap,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 

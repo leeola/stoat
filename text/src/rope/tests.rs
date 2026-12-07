@@ -2848,7 +2848,7 @@ mod summary_identity_tests {
 /// two runs is the chunking.
 mod regex_cursor_tests {
     use super::super::Rope;
-    use regex_cursor::{engines::meta::Regex, Input};
+    use regex_cursor::{Input, engines::meta::Regex};
     use std::ops::Range;
 
     /// Long enough that its matches land either side of a chunk boundary, and

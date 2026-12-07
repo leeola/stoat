@@ -8,12 +8,12 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     pane::View,
     test_harness::TestHarness,
-    theme::{scope, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, scope},
     theme_colors::{dim_rgb, style_rgb},
-    EventLoop,
 };
 use stoat_action::{SetTheme, SplitNewRight};
 use stoat_config::{TabBarMode, WrapMode};

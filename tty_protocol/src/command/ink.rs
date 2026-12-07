@@ -57,7 +57,7 @@ pub(super) fn decode_ink(args: &[Vec<u8>]) -> Option<Option<u8>> {
 #[cfg(test)]
 mod tests {
     use super::encode_ink;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     #[test]
     fn ink_round_trips() {

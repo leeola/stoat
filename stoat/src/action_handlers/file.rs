@@ -1,7 +1,7 @@
 use crate::{
     apc_emit,
     app::{Stoat, UpdateEffect},
-    auto_reload::{follow_target, land_in_changes, stat_and_read_buffer, FollowTarget},
+    auto_reload::{FollowTarget, follow_target, land_in_changes, stat_and_read_buffer},
     buffer::BufferId,
     buffer_lifecycle::{self, open_file},
     buffer_registry::{
@@ -9,7 +9,7 @@ use crate::{
     },
     host::LanguageServerFeature,
     lsp::{sync, util},
-    workspace::{diff, WorkspaceId},
+    workspace::{WorkspaceId, diff},
 };
 use lsp_types::{
     DidSaveTextDocumentParams, DocumentFormattingParams, TextDocumentIdentifier,
@@ -21,7 +21,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
     task::{Context, Poll},
     time::Duration,
 };

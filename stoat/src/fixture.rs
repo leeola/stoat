@@ -15,8 +15,8 @@
 //! test-scaffolding code.
 
 use crate::host::{DuckError, DuckHost, LocalDuck};
-use flate2::{write::GzEncoder, Compression};
-use git2::{build::CheckoutBuilder, Commit, Repository, RepositoryInitOptions, Signature, Time};
+use flate2::{Compression, write::GzEncoder};
+use git2::{Commit, Repository, RepositoryInitOptions, Signature, Time, build::CheckoutBuilder};
 use snafu::{ResultExt, Snafu};
 use std::{
     io::{self, Write},
@@ -1461,9 +1461,9 @@ impl FixtureRepo {
 mod tests {
     use super::*;
     use crate::host::{
-        duckdb::{ColumnInfo, RelationKind},
         CherryPickOutcome, CommitFileChangeKind, GitHost, LocalGit, RebaseTodo, RebaseTodoOp,
         RelationInfo,
+        duckdb::{ColumnInfo, RelationKind},
     };
     use git2::{ObjectType, Sort, TreeWalkMode, TreeWalkResult};
 

@@ -16,8 +16,9 @@ use std::{
     io,
     path::PathBuf,
     sync::{
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
-        mpsc as sync_mpsc, Arc, Mutex,
+        mpsc as sync_mpsc,
     },
 };
 use tokio::sync::mpsc;

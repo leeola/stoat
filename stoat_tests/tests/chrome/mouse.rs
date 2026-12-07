@@ -8,8 +8,8 @@ use std::{
     time::Duration,
 };
 use stoat::{
-    action_handlers,
-    app::{UpdateEffect, PREVIEW_WHEEL_ROWS, WHEEL_BINDING_COOLDOWN},
+    EventLoop, action_handlers,
+    app::{PREVIEW_WHEEL_ROWS, UpdateEffect, WHEEL_BINDING_COOLDOWN},
     conflict_session::{ConflictHover, ConflictLayout},
     diff_changes,
     diff_changes::DiffChangesState,
@@ -30,7 +30,6 @@ use stoat::{
     run::CmdId,
     test_fixture::{mouse_event, open_scratch_file},
     workspace::Workspace,
-    EventLoop,
 };
 use stoat_action::{
     Action, ActionKind, Conflict, ConflictNextFile, ConflictPickOurs, ConflictPickTheirs, MoveDown,
@@ -39,10 +38,9 @@ use stoat_action::{
 use stoat_config::MinimapMode;
 use stoat_text::Point;
 use stoatty_protocol::{
-    command,
+    NUDGE_PROTOCOL, command,
     command::Command,
     window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
-    NUDGE_PROTOCOL,
 };
 
 /// A buffer with `count` single-line diagnostics on consecutive rows,

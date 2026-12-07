@@ -10,11 +10,11 @@ use stoat::{
     badge::BadgeSource,
     buffer::BufferId,
     commit_context::{self, CommitContext, ContextFile, FileSide, KindTag, TraySelection},
-    commit_message::{template, StagedChange},
+    commit_message::{StagedChange, template},
     host::{FsHost, StagedKind},
     pane::{PaneId, View},
     rebase::{ActiveRebase, RebaseState},
-    test_harness::{editor, TestHarness},
+    test_harness::{TestHarness, editor},
 };
 use stoat_action::{
     CommitTrayNext, CommitTrayOpen, CommitTrayScrollDown, CommitTrayStage, CommitTrayToggle,

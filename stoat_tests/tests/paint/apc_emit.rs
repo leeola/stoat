@@ -1,13 +1,14 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::sync::Arc;
 use stoat::{
+    EventLoop,
     apc_emit::{
-        composited_pages, composited_stacks, diff_changes_pool_panes, editor_pool_panes,
-        emit_apc_scene, emit_reset_default_colors, emit_smooth_scroll, emit_windows,
-        render_terminal_page, resident_pool_rects, subtract_rect, terminal_pool_panes,
-        FILL_DECORATIONS_PROTOCOL, LANE_PROTOCOL, RESIDENT_POOL_PROTOCOL,
+        FILL_DECORATIONS_PROTOCOL, LANE_PROTOCOL, RESIDENT_POOL_PROTOCOL, composited_pages,
+        composited_stacks, diff_changes_pool_panes, editor_pool_panes, emit_apc_scene,
+        emit_reset_default_colors, emit_smooth_scroll, emit_windows, render_terminal_page,
+        resident_pool_rects, subtract_rect, terminal_pool_panes,
     },
-    app::{modal_split_share, modal_zoom_steps, MessageKind, ModalKind, Stoat},
+    app::{MessageKind, ModalKind, Stoat, modal_split_share, modal_zoom_steps},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
     editor_state::{EditorId, ScrollGlide},
@@ -17,15 +18,14 @@ use stoat::{
     render::TypeScale,
     term_session::TermId,
     test_fixture::fake_term_session,
-    workspace::{diff, Workspace},
-    EventLoop,
+    workspace::{Workspace, diff},
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_text::Point;
-use stoat_widgets::{pool, ApcScene};
+use stoat_widgets::{ApcScene, pool};
 use stoatty_protocol::{
-    command::{PoolKind, PoolRegionCommand},
     BATCHED_DECORATIONS_PROTOCOL, PAGE_ICONS_PROTOCOL, POOL_POINTER_PROTOCOL,
+    command::{PoolKind, PoolRegionCommand},
 };
 
 /// The rich review gutter engages only when every color resolves to RGB, so
@@ -2179,8 +2179,8 @@ fn an_open_dock_clears_to_the_surface_over_a_chrome_ground() {
 #[test]
 fn split_panes_declare_island_halos_in_place_of_the_gap_hairline() {
     use stoatty_protocol::{
-        command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow},
         BACKDROP_PANEL_PROTOCOL,
+        command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow},
     };
 
     let paint = |chrome: &str, split: &str| {
@@ -6179,7 +6179,7 @@ fn a_wheel_over_the_preview_moves_the_pool_scroll_target() {
 /// column's five cells.
 #[test]
 fn a_preview_page_numbers_a_file_s_lines_with_the_pane_numbers_off() {
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     let mut h = stoat::test_harness::TestHarness::with_size(160, 40);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -7512,9 +7512,9 @@ fn finder_pool_region_spans_the_full_window_over_the_band() {
         inset: [0, 0],
     };
     assert!(
-            drain_apc(&mut rx).contains(&Command::PoolRegion(expected)),
-            "the finder pool spans the full window even with the band reserved, so the modal takes precedence over the strip"
-        );
+        drain_apc(&mut rx).contains(&Command::PoolRegion(expected)),
+        "the finder pool spans the full window even with the band reserved, so the modal takes precedence over the strip"
+    );
 }
 
 #[test]
@@ -8707,7 +8707,7 @@ fn a_commit_picker_step_refills_one_page() {
 #[test]
 fn a_conflict_pane_fills_with_the_three_column_body() {
     use ratatui::layout::Rect;
-    use stoat::render::conflict_view::{render_conflict_rows, GridPaint};
+    use stoat::render::conflict_view::{GridPaint, render_conflict_rows};
 
     let (mut h, mut rx) = conflict_pane();
     emit_smooth_scroll(&mut h.stoat);
@@ -8775,7 +8775,7 @@ fn a_conflict_pane_fills_with_the_three_column_body() {
 #[test]
 fn a_move_after_a_chip_menu_opens_refills_its_page() {
     use ratatui::layout::Rect;
-    use stoat::render::conflict_view::{render_conflict_rows, GridPaint};
+    use stoat::render::conflict_view::{GridPaint, render_conflict_rows};
 
     let stage = |middle: &str| -> String {
         (0..60)
@@ -10027,7 +10027,7 @@ fn a_relative_line_scroll_in_the_conflict_view_refills_no_page() {
 /// on, so the jump's new relative-number line reaches the held pages as
 /// decorations-only fills.
 fn page_glide_redecorations(start: usize, landing: usize) -> (u64, Vec<u64>, Vec<u64>) {
-    use stoatty_protocol::command::{Command, FillCommand, PoolRegionCommand, NON_PANE_POOL_BASE};
+    use stoatty_protocol::command::{Command, FillCommand, NON_PANE_POOL_BASE, PoolRegionCommand};
 
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.theme = Arc::new(rgb_diagnostic_theme());
@@ -10157,7 +10157,7 @@ fn an_older_terminal_refills_the_composited_pages_whole() {
 /// ahead of its scroll and with no reposition.
 #[test]
 fn a_margin_follow_refills_the_pages_its_move_composites() {
-    use stoatty_protocol::command::{Command, FillCommand, PoolRegionCommand, NON_PANE_POOL_BASE};
+    use stoatty_protocol::command::{Command, FillCommand, NON_PANE_POOL_BASE, PoolRegionCommand};
 
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;

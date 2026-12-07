@@ -2,7 +2,7 @@ use crate::{
     fuzzy,
     input_view::InputView,
     picker,
-    workspace::{registry::RegistryEntry, Workspace, WorkspaceId, WorkspaceUid},
+    workspace::{Workspace, WorkspaceId, WorkspaceUid, registry::RegistryEntry},
 };
 use slotmap::SlotMap;
 use std::{

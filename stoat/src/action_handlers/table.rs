@@ -2,6 +2,7 @@
 //! back to the text.
 
 use crate::{
+    TextBuffer,
     action_handlers::pane,
     app::{Stoat, UpdateEffect},
     data_view::{DataKind, Presentation},
@@ -16,10 +17,9 @@ use crate::{
     },
     pane::{FocusTarget, View},
     table::{
-        self, write, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout,
-        TableSource, TableState,
+        self, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout, TableSource,
+        TableState, write,
     },
-    TextBuffer,
 };
 
 /// The status a key that works on a grid cell sets under the tree layout,

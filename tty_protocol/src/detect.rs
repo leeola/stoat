@@ -241,8 +241,8 @@ fn read_ident_reply(_fallback: Duration) -> (Option<IdentReply>, Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cpr_span, says_stoatty, scan_handshake, Handshake};
-    use crate::command::{encode_ident_reply, IdentReply};
+    use super::{Handshake, cpr_span, says_stoatty, scan_handshake};
+    use crate::command::{IdentReply, encode_ident_reply};
 
     fn ident() -> IdentReply {
         IdentReply {

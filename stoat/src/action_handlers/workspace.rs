@@ -6,9 +6,9 @@ use crate::{
     pane::View,
     view_lifecycle::EditorDisposal,
     workspace::{
-        persist,
+        Workspace, WorkspaceId, WorkspaceUid, persist,
         registry::{self, RegistryEntry},
-        state_path_for, Workspace, WorkspaceId, WorkspaceUid,
+        state_path_for,
     },
     workspace_picker::WorkspacePicker,
 };

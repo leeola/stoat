@@ -10,12 +10,13 @@
 //! well as the window surface that [`GpuContext`] wraps.
 
 pub use crate::render::{
-    text::{build_font_system, shape_words, shape_words_cached, RunShapeCache},
     Frame, HostRide, Scroll, SketchReveal,
+    text::{RunShapeCache, build_font_system, shape_words, shape_words_cached},
 };
 use crate::{
     perf::FrameProfiler,
     render::{
+        CellMetrics, GridLayout, MAX_COVERED, Occluder, PoolOccluders, RowAnchor,
         background::{BackgroundPass, CursorFill, CursorState},
         bar::BarPass,
         decoration::DecorationPass,
@@ -28,11 +29,10 @@ use crate::{
         polyline::PolylinePass,
         sketch::SketchPass,
         text::{self, TextPass},
-        CellMetrics, GridLayout, Occluder, PoolOccluders, RowAnchor, MAX_COVERED,
     },
 };
-pub use cosmic_text::fontdb;
 use cosmic_text::FontSystem;
+pub use cosmic_text::fontdb;
 use futures::executor;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::{
@@ -48,16 +48,17 @@ use stoatty_term::{
 use wgpu::{
     Adapter, Backends, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType,
-    BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites, CommandEncoder,
-    CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device, DeviceDescriptor,
-    Extent3d, FragmentState, Instance, InstanceDescriptor, LoadOp, MapMode, Operations, Origin3d,
-    PipelineLayoutDescriptor, PollType, PowerPreference, PresentMode, Queue, RenderPass,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
-    RequestAdapterOptions, ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, Surface,
-    SurfaceColorSpace, SurfaceConfiguration, SurfaceTexture, TexelCopyBufferInfo,
-    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexState, COPY_BYTES_PER_ROW_ALIGNMENT,
+    BufferDescriptor, BufferUsages, COPY_BYTES_PER_ROW_ALIGNMENT, Color, ColorTargetState,
+    ColorWrites, CommandEncoder, CommandEncoderDescriptor, CompositeAlphaMode,
+    CurrentSurfaceTexture, Device, DeviceDescriptor, Extent3d, FragmentState, Instance,
+    InstanceDescriptor, LoadOp, MapMode, Operations, Origin3d, PipelineLayoutDescriptor, PollType,
+    PowerPreference, PresentMode, Queue, RenderPass, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, RequestAdapterOptions,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, Surface, SurfaceColorSpace,
+    SurfaceConfiguration, SurfaceTexture, TexelCopyBufferInfo, TexelCopyBufferLayout,
+    TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension, VertexState,
 };
 #[cfg(feature = "perf")]
 use {
@@ -3204,11 +3205,10 @@ pub(crate) fn offscreen_texture(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_font_system, clamp_scissor, covered_rects, needs_configure, pool_cursor_cell,
-        surface_formats, CommandEncoderDescriptor, CursorLayer, DisplayTransfer, FontConfig,
-        FontSystem, Frame, FrameOutcome, GpuContext, PoolCell, PoolComposite, Renderer,
-        SharedFonts, SharedGpu, SurfaceColorSpace, SurfaceConfiguration, TextureFormat,
-        MAX_COVERED,
+        CommandEncoderDescriptor, CursorLayer, DisplayTransfer, FontConfig, FontSystem, Frame,
+        FrameOutcome, GpuContext, MAX_COVERED, PoolCell, PoolComposite, Renderer, SharedFonts,
+        SharedGpu, SurfaceColorSpace, SurfaceConfiguration, TextureFormat, build_font_system,
+        clamp_scissor, covered_rects, needs_configure, pool_cursor_cell, surface_formats,
     };
     use crate::test_support::{
         self, pixel, read_back, require_headless_device, require_headless_gpu, still_frame,

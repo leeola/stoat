@@ -1,6 +1,6 @@
 use clap::Args;
 use futures::stream::{FuturesUnordered, StreamExt};
-use snafu::{whatever, FromString, ResultExt, Whatever};
+use snafu::{FromString, ResultExt, Whatever, whatever};
 use std::{
     io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -9,17 +9,17 @@ use std::{
     time::Duration,
 };
 use stoat::{
-    diff::{extract_review_hunks_changeset, scan_working_tree, ReviewFileInput, ReviewHunk},
+    diff::{ReviewFileInput, ReviewHunk, extract_review_hunks_changeset, scan_working_tree},
     diff_cache::deserialize_hunks,
     diff_render_cli::{
-        detect_color_enabled, detect_width, render_diff, CliLayout, CliRenderOptions,
+        CliLayout, CliRenderOptions, detect_color_enabled, detect_width, render_diff,
     },
     host::{FsHost, GitHost, LocalFs, LocalGit},
 };
 use stoat_language::LanguageRegistry;
 use viewport::{
-    protocol::{ToMain, ToViewport},
     ViewportClient,
+    protocol::{ToMain, ToViewport},
 };
 
 #[derive(Args, Debug)]
@@ -263,10 +263,17 @@ fn read_git_external_inputs(
             git_args.len()
         );
     }
-    let [path, old_file, _old_hex, _old_mode, new_file, _new_hex, _new_mode]: &[String; 7] =
-        git_args
-            .try_into()
-            .expect("len checked to be 7 immediately above");
+    let [
+        path,
+        old_file,
+        _old_hex,
+        _old_mode,
+        new_file,
+        _new_hex,
+        _new_mode,
+    ]: &[String; 7] = git_args
+        .try_into()
+        .expect("len checked to be 7 immediately above");
 
     let logical = PathBuf::from(path);
     let base_text = read_blob_text(fs, old_file)?;

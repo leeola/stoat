@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     app::UpdateEffect,
     host::FakeTerminalSession,
     jobs::JobState,
@@ -13,8 +13,7 @@ use stoat::{
     pane::View,
     run::{Cmd, CmdId, RunId},
     test_harness::{CmdHandle, TestHarness},
-    view_lifecycle::{dispose_view, EditorDisposal},
-    EventLoop,
+    view_lifecycle::{EditorDisposal, dispose_view},
 };
 use stoat_action::{
     ClosePane, CloseWorkspace, JobRerunLast, NewTab, RunSubmitJob, SplitRight, Terminal,

@@ -6,9 +6,9 @@
 //! `--- a/<rel>` / `+++ b/<rel>` headers so callers can apply a subset
 //! of a file's chunks independently.
 
-use crate::review::{line_count, ReviewRow, ReviewSide};
+use crate::review::{ReviewRow, ReviewSide, line_count};
 use std::{ops::Range, path::Path};
-use stoat_buffer::diff_map::{hunk_base_lines, line_starts, DiffHunk};
+use stoat_buffer::diff_map::{DiffHunk, hunk_base_lines, line_starts};
 
 /// Unchanged rows a staged patch carries on each side of its hunk.
 ///

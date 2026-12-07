@@ -10,23 +10,23 @@
 //! drive it live in the file handlers.
 
 use crate::{
-    app::{self, focused_editor_mut, Stoat, UpdateEffect},
+    app::{self, Stoat, UpdateEffect, focused_editor_mut},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
     buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
     diff_changes::{self, DiffChangesId},
     editor_state::{EditorId, EditorState},
-    file_content::{read_open_content, OpenContent},
+    file_content::{OpenContent, read_open_content},
     host::FsMetadata,
     jumplist,
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
     search_state::SearchText,
-    table::{self, relation, SourceFormat},
+    table::{self, SourceFormat, relation},
     view_lifecycle::{
-        dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, EditorDisposal,
+        EditorDisposal, dispose_view, gc_editor_if_unreferenced, restore_covered_terminal,
     },
-    workspace::{diff::DiffLanding, BridgeWaiter, Workspace, WorkspaceId},
+    workspace::{BridgeWaiter, Workspace, WorkspaceId, diff::DiffLanding},
 };
 use lsp_types::{DidCloseTextDocumentParams, TextDocumentIdentifier};
 use std::{

@@ -16,7 +16,7 @@ use crate::{
     walkthrough::{Point, Range, RangeSpec},
     workspace::Workspace,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{ops, path::Path};
 use stoat_scheduler::Executor;
 use stoat_text::{Bias, Rope, SelectionGoal};
@@ -242,7 +242,10 @@ mod tests {
         let span = |range: &str| span_in(&rope, walkthrough::parse_range(range).expect("a range"));
 
         assert_eq!(
-            ["1:3-1:3", "1:4-1:4", "1-3", "4", "1:5-1:5", "2", "2:1-3:1", "3:1-1:1"].map(span),
+            [
+                "1:3-1:3", "1:4-1:4", "1-3", "4", "1:5-1:5", "2", "2:1-3:1", "3:1-1:1"
+            ]
+            .map(span),
             [
                 Ok(2..4),
                 Ok(2..4),

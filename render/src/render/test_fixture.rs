@@ -33,7 +33,7 @@ pub fn plate_islands(theme: &Theme, scene: &ApcScene) -> Vec<(Rect, [command::Ed
 /// `stoat_tests` share.
 pub mod render_review {
     use crate::render::review::{
-        render_diff_view, BufferNumbering, DiffColumns, DiffDials, DiffLayout,
+        BufferNumbering, DiffColumns, DiffDials, DiffLayout, render_diff_view,
     };
     use ratatui::{buffer::Buffer, layout::Rect, style::Style};
     use std::sync::Arc;
@@ -215,14 +215,14 @@ pub mod render_review {
 /// The plate palette, runs, and row readers that the tests of `render::picker` and of
 /// `stoat_tests` share.
 pub mod render_picker {
-    use crate::render::picker::{plate_header, FilterHeader, PlateHeader, FILTER_PROMPT};
+    use crate::render::picker::{FILTER_PROMPT, FilterHeader, PlateHeader, plate_header};
     use ratatui::{
         buffer::Buffer,
         layout::Rect,
         style::{Color, Modifier, Style},
     };
-    use stoat_state::theme::{scope, Theme};
-    use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};
+    use stoat_state::theme::{Theme, scope};
+    use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode_stream};
 
     /// The header a finder-like modal paints, its chip at the row's end.
     pub const FINDER_HEADER: FilterHeader<'static> = FilterHeader {

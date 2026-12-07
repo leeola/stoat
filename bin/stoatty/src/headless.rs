@@ -15,9 +15,9 @@ pub mod script;
 
 use crate::{
     app::{
-        apply_font_step, earliest, flush_due_sync_update, grid_pixels, net_font_step, pty_sink,
-        redraw, set_window_title, sync_row_anchor, type_press, update_cell_pixels, Host, PtyEvent,
-        State, DEFAULT_TITLE,
+        DEFAULT_TITLE, Host, PtyEvent, State, apply_font_step, earliest, flush_due_sync_update,
+        grid_pixels, net_font_step, pty_sink, redraw, set_window_title, sync_row_anchor,
+        type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -31,15 +31,15 @@ use std::{
     io,
     path::PathBuf,
     sync::{
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
-        Arc, Mutex, PoisonError,
     },
     time::{Duration, Instant},
 };
 use stoat_log::ident;
-use stoatty_protocol::{command::IdentReply, PROTOCOL_VERSION};
-use stoatty_render::gpu::{headless_gpu, FontConfig, GpuContext};
+use stoatty_protocol::{PROTOCOL_VERSION, command::IdentReply};
+use stoatty_render::gpu::{FontConfig, GpuContext, headless_gpu};
 use stoatty_term::{
     grid::{Grid, Rgb},
     term::{TermEvent, Terminal},
@@ -630,9 +630,9 @@ fn shows_content(grid: &Grid, background: Rgb) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{shows_content, HeadlessError, HeadlessHost, HeadlessSession, Scene};
+    use super::{HeadlessError, HeadlessHost, HeadlessSession, Scene, shows_content};
     use crate::{
-        app::{grid_pixels, Host},
+        app::{Host, grid_pixels},
         config::CursorAnimation,
     };
     use libc::{c_int, pid_t};

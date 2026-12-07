@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     action_handlers::user_command::pump,
     app::{MessageKind, UpdateEffect},
     cli_spec,
@@ -13,14 +13,13 @@ use stoat::{
     location_picker::LocationEntry,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
     run::{
-        kind::{CargoKind, RunKind},
         CmdId, PtyNotification, RunId,
+        kind::{CargoKind, RunKind},
     },
     test_fixture::user_command_run::{output, ran},
     test_harness::TestHarness,
     theme::scope,
-    user_command::run::{load_cli, CommandEvent, LoadedCli},
-    EventLoop,
+    user_command::run::{CommandEvent, LoadedCli, load_cli},
 };
 use stoat_host::{FakeShell, FakeShellInvocation};
 

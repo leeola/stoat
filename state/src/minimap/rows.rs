@@ -1,9 +1,9 @@
 //! The rows a strip holds when each of its rows stands for a band of lines.
 
 use super::{
-    band,
+    ClassTable, LineRuns, RowMark, band,
     density::{self, Density, Tier},
-    rail_row, ClassTable, LineRuns, RowMark,
+    rail_row,
 };
 use std::ops::Range;
 
@@ -224,8 +224,9 @@ mod tests {
     use super::{PassRail, RailUpdate};
     use crate::{
         minimap::{
+            ClassTable, EdgeClass, RowMark,
             density::{Density, Tier},
-            rail_row, ClassTable, EdgeClass, RowMark,
+            rail_row,
         },
         theme::Theme,
     };

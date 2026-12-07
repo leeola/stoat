@@ -454,8 +454,8 @@ fn text_of(node: Node<'_>, rope: &Rope) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        enclosing_symbol_item, extract_references, extract_symbols, grammar_yields_symbols,
-        scope_chain, RefKind, ScopeSegment, SymbolDef, SymbolKind,
+        RefKind, ScopeSegment, SymbolDef, SymbolKind, enclosing_symbol_item, extract_references,
+        extract_symbols, grammar_yields_symbols, scope_chain,
     };
     use crate::{
         language::{Language, LanguageRegistry},

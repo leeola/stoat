@@ -36,7 +36,7 @@ use crate::{
 use futures::stream::{FuturesUnordered, StreamExt};
 use lsp_types::{HoverParams, TextDocumentIdentifier, TextDocumentPositionParams};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     fs,
     os::unix::fs::MetadataExt,

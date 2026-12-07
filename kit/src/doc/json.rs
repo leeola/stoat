@@ -7,7 +7,7 @@
 //! before `]` or `}`.
 
 use crate::{
-    doc::{check_size, Doc, DocBuilder, DocError, NodeId},
+    doc::{Doc, DocBuilder, DocError, NodeId, check_size},
     value::Scalar,
 };
 use rust_decimal::Decimal;

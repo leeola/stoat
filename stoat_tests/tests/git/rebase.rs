@@ -1,7 +1,8 @@
 use std::path::Path;
 use stoat::{
+    EventLoop,
     action_handlers::{dispatch, movement},
-    app::{focused_editor_mut, Stoat},
+    app::{Stoat, focused_editor_mut},
     badge::BadgeSource,
     git_jobs,
     git_jobs::GitJobKey,
@@ -9,7 +10,6 @@ use stoat::{
     rebase::{ActiveRebase, RebasePause, RebaseState},
     test_harness::{CommitSpec, TestHarness},
     workspace::diff::DiffBase,
-    EventLoop,
 };
 use stoat_action::{EnterRebase, ExecuteRebase, GitRebase, RebaseContinue, ToggleStageHunk};
 

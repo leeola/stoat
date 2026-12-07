@@ -10,21 +10,21 @@
 //! the cell size, and neither moves while a mark draws itself.
 
 use crate::render::{
+    CellMetrics, GLOBALS_SLOT_STRIDE, GridVersion, HostRide, Occluder, OccluderBuffer, RowAnchor,
+    SketchReveal,
     sketch::rough::{self, ComponentBox, Rounding},
-    CellMetrics, GridVersion, HostRide, Occluder, OccluderBuffer, RowAnchor, SketchReveal,
-    GLOBALS_SLOT_STRIDE,
 };
 use bytemuck::{Pod, Zeroable};
 use std::{mem, ops::Range};
 use stoatty_protocol::command::{SketchFillStyle, SketchShape};
 use stoatty_term::grid::{Grid, Sketch};
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
-    Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages,
-    ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor, Queue,
-    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
-    ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
+    BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
+    Device, FragmentState, PipelineLayoutDescriptor, Queue, RenderPass, RenderPipeline,
+    RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
+    VertexBufferLayout, VertexState, VertexStepMode, vertex_attr_array,
 };
 
 /// Instance buffer capacity, in instances, allocated up front. Grows by

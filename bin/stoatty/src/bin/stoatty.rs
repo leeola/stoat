@@ -12,8 +12,8 @@ use clap::{CommandFactory, Parser};
 use std::{backtrace::Backtrace, error::Error, panic, path::Path, slice, sync::Once};
 use stoat_cli::FixtureSub;
 use stoat_log::{
-    ident::{self, LogId, ProcessIdent},
     LogTarget,
+    ident::{self, LogId, ProcessIdent},
 };
 #[cfg(unix)]
 use stoatty_bin::signals;
@@ -21,8 +21,8 @@ use stoatty_bin::{
     cli::{Adapter, Cli, ShotArgs, TtyCommand},
     config,
     headless::{
-        script::{self, Step},
         HeadlessSession, Scene,
+        script::{self, Step},
     },
     stoat_bin,
 };

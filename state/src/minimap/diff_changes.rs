@@ -22,14 +22,15 @@
 //! hunk.
 
 use super::{
+    CONTENT_COL, ClassTable, EdgeClass, LINES_PER_CELL, LineRuns, MAX_COLUMNS, RowMark, Run,
+    SYNC_BUDGET, SYNC_SLICE, SweepRows,
     band::{self, BandSource, LineStat},
     density::{self, Density, Tier},
     diff_view::hold_rows,
-    emit::{convert_minimap_runs, encode_rail_update, strip_density, WEIGHTED_RUN_PROTOCOL},
+    emit::{WEIGHTED_RUN_PROTOCOL, convert_minimap_runs, encode_rail_update, strip_density},
     grey_row,
     rows::PassRail,
-    summarize_line, ClassTable, EdgeClass, LineRuns, RowMark, Run, SweepRows, CONTENT_COL,
-    LINES_PER_CELL, MAX_COLUMNS, SYNC_BUDGET, SYNC_SLICE,
+    summarize_line,
 };
 use crate::{
     app::Stoat,
@@ -47,7 +48,7 @@ use crate::{
 };
 use slotmap::SlotMap;
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     ops::Range,
     sync::Arc,

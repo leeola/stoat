@@ -1,6 +1,6 @@
-use clap::{builder::FalseyValueParser, ArgAction, CommandFactory, Parser, Subcommand, ValueHint};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand, ValueHint, builder::FalseyValueParser};
 use crossterm::event::Event;
-use snafu::{whatever, ResultExt, Whatever};
+use snafu::{ResultExt, Whatever, whatever};
 use std::{
     future::Future,
     io, mem,
@@ -10,10 +10,10 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    Axis, EventLoop, Settings, Stoat,
     host::{EnvHost, FsHost, LocalClipboard, LocalEnv, LocalFs, LocalFsWatcher},
     input_parse::{self, InputStep},
     lsp::hosts,
-    Axis, EventLoop, Settings, Stoat,
 };
 use stoat_cli::{CommonArgs, FixtureArgs, FixtureSub};
 use stoat_scheduler::{Executor, TokioScheduler};

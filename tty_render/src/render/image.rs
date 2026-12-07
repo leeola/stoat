@@ -23,9 +23,9 @@ use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use stoatty_term::grid::{Grid, PlacedImage};
 use wgpu::{
-    vertex_attr_array, AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry,
-    BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType,
-    BlendState, Buffer, BufferBindingType, BufferDescriptor, BufferUsages, Color, ColorTargetState,
+    AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
+    Buffer, BufferBindingType, BufferDescriptor, BufferUsages, Color, ColorTargetState,
     ColorWrites, CommandEncoder, CommandEncoderDescriptor, Device, Extent3d, FilterMode,
     FragmentState, LoadOp, MipmapFilterMode, Operations, PipelineLayoutDescriptor, Queue,
     RenderPass, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
@@ -33,6 +33,7 @@ use wgpu::{
     ShaderSource, ShaderStages, StoreOp, TexelCopyBufferLayout, Texture, TextureDescriptor,
     TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
     TextureViewDescriptor, TextureViewDimension, VertexBufferLayout, VertexState, VertexStepMode,
+    vertex_attr_array,
 };
 
 /// Instance buffer capacity, in quads, allocated up front. Grows by doubling.
@@ -646,22 +647,22 @@ fn alloc_instances(device: &Device, capacity: usize) -> Buffer {
 
 #[cfg(test)]
 mod tests {
-    use super::{crop_uv, ImagePass, TextureKey};
+    use super::{ImagePass, TextureKey, crop_uv};
     use crate::{
-        render::{grid_dims, CellMetrics},
+        render::{CellMetrics, grid_dims},
         test_support::require_headless_device,
     };
     use futures::executor;
     use std::sync::Arc;
     use stoatty_term::grid::{Grid, ImageCrop, PlacedImage};
     use wgpu::{
+        BufferDescriptor, BufferUsages, COPY_BYTES_PER_ROW_ALIGNMENT, CommandEncoderDescriptor,
+        Device, ErrorFilter, Extent3d, MapMode, Origin3d, PollType, Queue, TexelCopyBufferInfo,
+        TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureFormat,
         naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         },
-        BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Device, ErrorFilter, Extent3d,
-        MapMode, Origin3d, PollType, Queue, TexelCopyBufferInfo, TexelCopyBufferLayout,
-        TexelCopyTextureInfo, Texture, TextureAspect, TextureFormat, COPY_BYTES_PER_ROW_ALIGNMENT,
     };
 
     fn placed(width: u32, height: u32, crop: ImageCrop) -> PlacedImage {

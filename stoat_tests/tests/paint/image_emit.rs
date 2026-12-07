@@ -8,7 +8,7 @@ use stoat::{
     host::FakeFsOp,
     image_emit::emit_images,
     pane::View,
-    test_fixture::image_emit::{actions, CELL},
+    test_fixture::image_emit::{CELL, actions},
     test_harness::TestHarness,
 };
 use stoat_action::OpenFile;

@@ -9,8 +9,8 @@ use std::{
 };
 use stoat::{
     host::{
-        git::{DeletedBy, FileChange, FileKind, HunkTallies},
         CommitFileChangeKind, GitApplyError, GitHost, GitRepo, LocalGit, RebaseTodo, RebaseTodoOp,
+        git::{DeletedBy, FileChange, FileKind, HunkTallies},
     },
     workspace::diff,
 };
@@ -264,9 +264,10 @@ fn changed_files_from_an_unknown_base_is_empty() {
 
     let repo = LocalGit::new().discover(tr.path()).unwrap();
     assert!(!repo.changed_files().is_empty(), "the tree is dirty");
-    assert!(repo
-        .changed_files_from("0000000000000000000000000000000000000000")
-        .is_empty());
+    assert!(
+        repo.changed_files_from("0000000000000000000000000000000000000000")
+            .is_empty()
+    );
 }
 
 /// A change staged and then reverted on disk has still happened since the base,
@@ -1344,17 +1345,23 @@ fn commit_file_changes_reports_added_modified_deleted() {
 
     let repo = LocalGit::new().discover(tr.path()).unwrap();
     let changes_add = repo.commit_file_changes(&add_sha);
-    assert!(changes_add
-        .iter()
-        .any(|c| c.rel_path == Path::new("b.rs") && c.kind == CommitFileChangeKind::Added));
+    assert!(
+        changes_add
+            .iter()
+            .any(|c| c.rel_path == Path::new("b.rs") && c.kind == CommitFileChangeKind::Added)
+    );
 
     let changes_rewrite = repo.commit_file_changes(&rewrite_sha);
-    assert!(changes_rewrite
-        .iter()
-        .any(|c| c.rel_path == Path::new("a.rs") && c.kind == CommitFileChangeKind::Modified));
-    assert!(changes_rewrite
-        .iter()
-        .any(|c| c.rel_path == Path::new("b.rs") && c.kind == CommitFileChangeKind::Deleted));
+    assert!(
+        changes_rewrite
+            .iter()
+            .any(|c| c.rel_path == Path::new("a.rs") && c.kind == CommitFileChangeKind::Modified)
+    );
+    assert!(
+        changes_rewrite
+            .iter()
+            .any(|c| c.rel_path == Path::new("b.rs") && c.kind == CommitFileChangeKind::Deleted)
+    );
 }
 
 /// A move is one file at a new address. Listing it as a deletion beside an

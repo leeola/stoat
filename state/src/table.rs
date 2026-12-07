@@ -18,8 +18,8 @@ use crate::{
     editor_state::{EditorId, EditorState},
     file_content,
     host::{
-        duckdb::{types::DuckType, RelationKind},
         Cancel, Database, DuckError, DuckHost, DuckRelation, FsHost, RelationInfo,
+        duckdb::{RelationKind, types::DuckType},
     },
     input_view::InputView,
     kit_syntax,
@@ -36,7 +36,7 @@ use crate::{
 };
 use lsp_types::Range as LspRange;
 use ratatui::layout::{Position, Rect};
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{SlotMap, new_key_type};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -47,8 +47,8 @@ use std::{
     rc::Rc,
     slice,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -57,8 +57,9 @@ use stoat_kit::{
     chip::{self, Chip, ChipKind},
     diag::{Code, Diagnostic, Severity},
     doc::{
+        Doc, DocError, NodeRef,
         csv::{self, CsvOptions},
-        json, Doc, DocError, NodeRef,
+        json,
     },
     edit,
     plan::{self, IntoMode},
@@ -72,8 +73,8 @@ use stoat_kit::{
 use stoat_scheduler::{Executor, Task};
 use stoat_text::{Bias, Point, Rope};
 use tokio::sync::{
-    mpsc::{self, error::TryRecvError, UnboundedReceiver, UnboundedSender},
     Notify,
+    mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError},
 };
 
 pub mod relation;
@@ -3763,18 +3764,19 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        capabilities, column_widths, count_text, frame_label, header_marks, publish, query_label,
-        read_doc, regions, relation::RelationRef, sink_hint, span_in, status, type_tag, EngineType,
-        FrameKind, HeaderMarks, Job, JobInput, PendingRun, Sink, SourceFormat, Sources, StripHit,
+        EngineType, FrameKind, HEADER_PX, HeaderMarks, Job, JobInput, PendingRun,
+        QUERY_DIAGNOSTICS_PATH, STRIP_PX, Sink, SourceFormat, Sources, StripHit, TREE_RECORD_LIMIT,
         TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource,
-        TableState, TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
+        TableState, TableStatus, capabilities, column_widths, count_text, frame_label,
+        header_marks, publish, query_label, read_doc, regions, relation::RelationRef, sink_hint,
+        span_in, status, type_tag,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
         editor_state::EditorId,
         host::{
-            duckdb::{types::DuckType, ColumnInfo, RelationKind},
             Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost, RelationInfo,
+            duckdb::{ColumnInfo, RelationKind, types::DuckType},
         },
         test_fixture::{render_job_list::M1, table::ORDERS_JSON},
     };
@@ -3786,8 +3788,8 @@ mod tests {
         iter,
         path::{Path, PathBuf},
         sync::{
-            atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::{Duration, Instant, UNIX_EPOCH},
     };
@@ -3806,8 +3808,8 @@ mod tests {
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
     use tokio::sync::{
-        mpsc::{self, UnboundedSender},
         Notify,
+        mpsc::{self, UnboundedSender},
     };
 
     const SALES: &str = "order_id,qty\n10241,6\n10242,9\n";

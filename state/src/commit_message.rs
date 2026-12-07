@@ -280,8 +280,8 @@ pub fn subject_label(cells: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cleanup, subject_cells, subject_label, template, CommitDraft, CommitWait, StagedChange,
-        SubjectBand, LANGUAGE,
+        CommitDraft, CommitWait, LANGUAGE, StagedChange, SubjectBand, cleanup, subject_cells,
+        subject_label, template,
     };
     use crate::{
         commit_context::{CommitContext, ContextFile, FileSide, KindTag, TraySelection},

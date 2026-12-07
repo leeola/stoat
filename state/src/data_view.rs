@@ -148,7 +148,7 @@ pub fn extension(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{presented, DataFormat, DataKind, Presentation};
+    use super::{DataFormat, DataKind, Presentation, presented};
     use crate::buffer_registry::BufferRegistry;
     use std::{collections::BTreeMap, path::Path};
     use stoat_config::DataOpen;
@@ -213,7 +213,9 @@ mod tests {
 
         assert_eq!(
             formats.map(DataFormat::opens_as),
-            ["table", "table", "json", "json", "json", "json", "ron", "yaml"],
+            [
+                "table", "table", "json", "json", "json", "json", "ron", "yaml"
+            ],
         );
     }
 

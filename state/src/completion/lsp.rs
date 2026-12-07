@@ -8,7 +8,7 @@
 use crate::{
     buffer::TextBufferSnapshot,
     completion::{
-        anchor_range, CompletionContext, CompletionItem, CompletionItemKind, CompletionSource,
+        CompletionContext, CompletionItem, CompletionItemKind, CompletionSource, anchor_range,
     },
     host::{LspHost, OffsetEncoding},
     lsp::util,
@@ -159,7 +159,7 @@ mod tests {
     use crate::{
         buffer::{BufferId, TextBuffer},
         completion::replace_offsets,
-        host::{completion_params, FakeLsp},
+        host::{FakeLsp, completion_params},
     };
     use lsp_types::{Position, Range, TextEdit};
     use stoat_scheduler::TestScheduler;

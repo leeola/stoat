@@ -6,8 +6,8 @@
 //! text goes back out through the description it came in on.
 
 use time::{
-    format_description::BorrowedFormatItem, macros::format_description, Date, Duration,
-    PrimitiveDateTime, Time,
+    Date, Duration, PrimitiveDateTime, Time, format_description::BorrowedFormatItem,
+    macros::format_description,
 };
 
 /// Which fields a written form carries, and so what the arithmetic moves.

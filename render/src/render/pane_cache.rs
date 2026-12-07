@@ -48,11 +48,10 @@
 //! [`PaneCacheEntry::generation`](stoat_state::pane_cache::PaneCacheEntry::generation).
 
 use crate::render::{
-    commit_message, data_strip,
+    FrameCtx, commit_message, data_strip,
     diff_changes::{merge_note, stack_composited},
     pixel_rows::RowMetrics,
     review::DiffDials,
-    FrameCtx,
 };
 use lsp_types::MessageType;
 use slotmap::SlotMap;

@@ -15,7 +15,7 @@
 //! the third grows it into the `walkthrough` crate's own.
 
 use crate::{
-    fixture::{walkthrough::tour, FixtureError, FixtureRepo},
+    fixture::{FixtureError, FixtureRepo, walkthrough::tour},
     walkthrough::Walkthrough,
 };
 use std::path::Path;

@@ -8,8 +8,8 @@
 use rust_decimal::Decimal;
 use std::{ops::ControlFlow, path::Path, sync::Arc};
 use stoat_host_duckdb::{
-    write_rows, write_select, Cancel, Database, DuckError, DuckHost, DuckRelation, MemoryDuckHost,
-    ReadEvent, RelationInfo, TableWrite, WriteError,
+    Cancel, Database, DuckError, DuckHost, DuckRelation, MemoryDuckHost, ReadEvent, RelationInfo,
+    TableWrite, WriteError, write_rows, write_select,
 };
 use stoat_kit::{
     diag::{Code, Diagnostic},

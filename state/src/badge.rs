@@ -1,5 +1,5 @@
 use crate::run::RunId;
-use slotmap::{new_key_type, SecondaryMap, SlotMap};
+use slotmap::{SecondaryMap, SlotMap, new_key_type};
 use std::time::Instant;
 
 new_key_type! {

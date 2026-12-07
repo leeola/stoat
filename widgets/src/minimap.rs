@@ -113,10 +113,10 @@ pub fn click_target_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{click_target_line, minimap_top, Minimap};
+    use super::{Minimap, click_target_line, minimap_top};
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-    use stoatty_protocol::command::{encode_minimap, MinimapCommand};
+    use stoatty_protocol::command::{MinimapCommand, encode_minimap};
 
     const PALETTE: [[u8; 3]; 2] = [[224, 108, 117], [152, 195, 121]];
 

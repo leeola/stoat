@@ -34,7 +34,7 @@ mod tests {
     use super::Scale;
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-    use stoatty_protocol::command::{encode_scale, ScaleCommand};
+    use stoatty_protocol::command::{ScaleCommand, encode_scale};
 
     #[test]
     fn emits_a_scale_frame_at_the_area_origin() {

@@ -16,7 +16,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use stoat_state::{
     app::Stoat,
     pane::{FocusTarget, View},
-    theme::{scope, Theme},
+    theme::{Theme, scope},
 };
 use stoat_widgets::ApcScene;
 
@@ -183,7 +183,7 @@ mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
     use stoat_state::theme::Theme;
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, BarCommand, Command};
+    use stoatty_protocol::command::{BarCommand, Command, decode_stream};
 
     /// A numbered popup marks its selected row, and that row alone, with the
     /// accent bar at the row's first cell.

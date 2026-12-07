@@ -1,5 +1,5 @@
 use crate::{ClipboardHost, ClipboardKind};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     io::{self, Write},
     sync::mpsc::{self, Receiver, Sender},
@@ -288,11 +288,11 @@ impl ClipboardHost for LocalClipboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{osc52_sequence, serve, ClipboardBackend, Command, LocalClipboard};
+    use super::{ClipboardBackend, Command, LocalClipboard, osc52_sequence, serve};
     use crate::{ClipboardHost, ClipboardKind};
     use std::{
         io,
-        sync::{mpsc, Arc, Mutex, MutexGuard},
+        sync::{Arc, Mutex, MutexGuard, mpsc},
     };
     use tokio::sync::mpsc::unbounded_channel;
 
@@ -510,8 +510,10 @@ mod tests {
         let clipboard = LocalClipboard::new(Some(tx));
         drop(rx);
 
-        assert!(clipboard
-            .osc52_emit(ClipboardKind::System, "hello")
-            .is_err());
+        assert!(
+            clipboard
+                .osc52_emit(ClipboardKind::System, "hello")
+                .is_err()
+        );
     }
 }

@@ -21,27 +21,27 @@ use crate::{
     pane::FocusTarget,
     pending_chord::{FindKind, LastMotion, NodeBound, ParaDir, SiblingDir},
     selection::{
-        anchor_selection, forward_block_cursor, land_block_cursor, merge_overlapping_spans,
-        ResolvedRead, SpanLanding,
+        ResolvedRead, SpanLanding, anchor_selection, forward_block_cursor, land_block_cursor,
+        merge_overlapping_spans,
     },
     workspace::{
-        diff::{self, ChangedFileJump, DiffBase, DiffLanding, PendingChangedFileJump},
         Workspace,
+        diff::{self, ChangedFileJump, DiffBase, DiffLanding, PendingChangedFileJump},
     },
 };
 use std::{
     cmp::Ordering,
     ops::Range,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
 };
 use stoat_language::structural_diff;
 use stoat_text::{
-    cursor_offset, date_time_increment, integer_increment, next_char_boundary,
-    next_long_word_end_range, next_long_word_start_range, next_word_end_range,
-    next_word_start_range, prev_long_word_end_range, prev_long_word_start_range,
-    prev_word_end_range, prev_word_start_range, Anchor, Bias, IndentStyle, Point, Rope, Selection,
-    SelectionGoal,
+    Anchor, Bias, IndentStyle, Point, Rope, Selection, SelectionGoal, cursor_offset,
+    date_time_increment, integer_increment, next_char_boundary, next_long_word_end_range,
+    next_long_word_start_range, next_word_end_range, next_word_start_range,
+    prev_long_word_end_range, prev_long_word_start_range, prev_word_end_range,
+    prev_word_start_range,
 };
 
 pub fn set_cursor_row(editor: &mut EditorState, row: u32) {

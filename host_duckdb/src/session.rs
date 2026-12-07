@@ -1,6 +1,6 @@
 use crate::{
-    cell, types::DuckType, ColumnInfo, Database, DuckError, ReadEvent, RelationInfo, RelationKind,
-    BATCH_ROWS,
+    BATCH_ROWS, ColumnInfo, Database, DuckError, ReadEvent, RelationInfo, RelationKind, cell,
+    types::DuckType,
 };
 use duckdb::{Connection, Error, InterruptHandle};
 use std::{
@@ -10,8 +10,8 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
     },
 };
 

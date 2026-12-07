@@ -2,7 +2,7 @@ use crate::commands::term_open::{self, Sent};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use snafu::{whatever, ResultExt, Whatever};
+use snafu::{ResultExt, Whatever, whatever};
 use std::{
     cmp::Reverse,
     io::{self, BufRead, BufReader, ErrorKind, Write},

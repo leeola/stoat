@@ -1,4 +1,4 @@
-use crate::{cells, ApcScene};
+use crate::{ApcScene, cells};
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 use stoatty_protocol::command::{self, BarCommand, BarsCommand};
 
@@ -161,7 +161,7 @@ mod tests {
     use super::{Bar, BarBatch};
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-    use stoatty_protocol::command::{decode_stream, encode_bar, BarCommand, BarsCommand, Command};
+    use stoatty_protocol::command::{BarCommand, BarsCommand, Command, decode_stream, encode_bar};
 
     /// A bar sits at absolute sixteenths with its corner radius and mask. An
     /// occluding render writes the same bar with its flag set, and a hatched

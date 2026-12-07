@@ -1,17 +1,16 @@
 use crate::{
-    app,
+    View, app,
     app::Stoat,
     buffer::BufferId,
     editor_state::{EditorId, EditorState},
     pane::PaneId,
     selection::SelectionsCollection,
-    View,
 };
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use stoat_text::{cursor_offset, Point};
+use stoat_text::{Point, cursor_offset};
 
 /// Append `text` at offset 0 in the focused editor's buffer, then re-seed the
 /// cursor as a fresh 1-wide block over the first character. Panics if the

@@ -1,4 +1,4 @@
-use crate::{cells, ApcScene};
+use crate::{ApcScene, cells};
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 use std::ops::Range;
 use stoatty_protocol::command::{self, TextRunCommand, TextRunsCommand};
@@ -216,11 +216,11 @@ impl TextRunBatch {
 
 #[cfg(test)]
 mod tests {
-    use super::{advance_sixteenths, TextRun, TextRunBatch};
+    use super::{TextRun, TextRunBatch, advance_sixteenths};
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
     use stoatty_protocol::command::{
-        decode_stream, encode_text_run, Command, TextRunCommand, TextRunsCommand,
+        Command, TextRunCommand, TextRunsCommand, decode_stream, encode_text_run,
     };
 
     #[test]

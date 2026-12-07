@@ -6,7 +6,7 @@ use crate::{
     jumplist::JumpEntry,
     merge_view::{AlignRow, ChunkState, MergeDoc, RowPick, Side},
     multi_buffer::{MultiBuffer, MultiBufferSnapshot},
-    workspace::{diff, Workspace, WorkspaceId},
+    workspace::{Workspace, WorkspaceId, diff},
 };
 use ratatui::layout::Rect;
 use std::{
@@ -14,7 +14,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
 };
 use stoat_action::ActionKind;
 use stoat_scheduler::Task;

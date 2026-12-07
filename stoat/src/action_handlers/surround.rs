@@ -1,6 +1,6 @@
 use crate::{
     action_handlers::{
-        movement::{window_around, PairScan, BRACKET_PAIRS},
+        movement::{BRACKET_PAIRS, PairScan, window_around},
         pane_editor_ids,
     },
     app::{Stoat, UpdateEffect},

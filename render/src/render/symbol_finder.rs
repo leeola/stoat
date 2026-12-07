@@ -1,5 +1,5 @@
 use crate::render::{
-    picker::{FilterHeader, Footer, FILTER_PROMPT, PICKER_HINTS},
+    picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
     text::write_str_clipped,
 };
 use lsp_types::SymbolKind;
@@ -15,7 +15,7 @@ use stoat_state::{
     markdown::StyledLine,
     paths,
     symbol_finder::{SymbolFinder, SymbolFinderScope, SymbolTarget},
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     workspace::Workspace,
 };
 
@@ -364,7 +364,7 @@ fn symbol_kind_label(kind: Option<SymbolKind>) -> &'static str {
 mod tests {
     use super::{paint_symbol_rows, render_doc_pane, symbol_finder_layout};
     use crate::render::picker::test_support::{
-        rounded_row_boxes, rounded_row_theme, row_boxes, ROW_SELECT,
+        ROW_SELECT, rounded_row_boxes, rounded_row_theme, row_boxes,
     };
     use ratatui::{buffer::Buffer, layout::Rect, style::Style};
     use std::path::Path;

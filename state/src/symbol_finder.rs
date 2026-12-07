@@ -729,9 +729,8 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::{
-        rank_entries,
+        StyledLine, rank_entries,
         test_support::{entry, finder},
-        StyledLine,
     };
     use crate::{fuzzy, picker};
 

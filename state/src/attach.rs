@@ -233,8 +233,8 @@ fn socket_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        encode, encode_bytes, socket_path_in, valid_name, DecodeError, Frame, FrameDecoder,
-        MAX_NAME,
+        DecodeError, Frame, FrameDecoder, MAX_NAME, encode, encode_bytes, socket_path_in,
+        valid_name,
     };
     use std::path::{Path, PathBuf};
 

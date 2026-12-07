@@ -14,13 +14,13 @@
 //! Run as the PTY shell by the `icon` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{io, thread};
-use stoat_widgets::{icon::Icon, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, icon::Icon};
 use stoatty_protocol::command::IconKind;
 
 /// The window the `icon` example opens, in cells.

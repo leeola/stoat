@@ -6,7 +6,7 @@ use ratatui::{
 use std::{path::PathBuf, sync::Arc};
 use stoat::{render::conflict_view::ConflictColumns, test_harness::TestHarness};
 use stoat_widgets::ApcScene;
-use stoatty_protocol::command::{decode_stream, Command};
+use stoatty_protocol::command::{Command, decode_stream};
 
 /// Open the conflict view on one three-stage file in a `width`-wide harness.
 ///

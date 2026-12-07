@@ -11,8 +11,8 @@
 //! [`Cell`]: stoatty_term::grid::Cell
 
 use crate::render::{
-    exposed_rows, globals_offset, CellMetrics, CompositeSlot, CompositeSlots, Cover, Occluder,
-    OccluderBuffer, PoolOccluders, RowAnchor, GLOBALS_SLOTS, GLOBALS_SLOT_STRIDE,
+    CellMetrics, CompositeSlot, CompositeSlots, Cover, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS,
+    Occluder, OccluderBuffer, PoolOccluders, RowAnchor, exposed_rows, globals_offset,
 };
 use bytemuck::{Pod, Zeroable};
 use std::{
@@ -24,12 +24,12 @@ use stoatty_term::{
     term::Damage,
 };
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
-    Buffer, BufferBinding, BufferBindingType, BufferDescriptor, BufferSize, BufferUsages,
-    ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor, Queue,
-    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule, ShaderModuleDescriptor,
-    ShaderSource, ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
+    BufferBindingType, BufferDescriptor, BufferSize, BufferUsages, ColorTargetState, ColorWrites,
+    Device, FragmentState, PipelineLayoutDescriptor, Queue, RenderPass, RenderPipeline,
+    RenderPipelineDescriptor, ShaderModule, ShaderModuleDescriptor, ShaderSource, ShaderStages,
+    TextureFormat, VertexBufferLayout, VertexState, VertexStepMode, vertex_attr_array,
 };
 
 /// Instance buffer capacity, in cells, allocated up front. Grows by doubling
@@ -1025,8 +1025,8 @@ fn packed_color(rgb: Rgb) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_instances, build_row_instances, damaged_row_runs, row_slot, BackgroundPass,
-        BgInstance, CursorFill, CursorState,
+        BackgroundPass, BgInstance, CursorFill, CursorState, build_instances, build_row_instances,
+        damaged_row_runs, row_slot,
     };
     use crate::{
         render::{self, CellMetrics, Occluder, PoolOccluders, RowAnchor},
@@ -1039,14 +1039,14 @@ mod tests {
         term::Damage,
     };
     use wgpu::{
-        naga::{
-            front::wgsl,
-            valid::{Capabilities, ValidationFlags, Validator},
-        },
         BufferDescriptor, BufferUsages, Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp,
         MapMode, Operations, PollType, Queue, RenderPass, RenderPassColorAttachment,
         RenderPassDescriptor, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
         TextureUsages, TextureViewDescriptor,
+        naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        },
     };
 
     /// What `vs_main` computes from a slot, transcribed. A rotation is only

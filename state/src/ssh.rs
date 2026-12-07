@@ -25,7 +25,7 @@ use std::{
     io::{PipeReader, PipeWriter, Write},
     sync::{Arc, Mutex},
 };
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// Remote output kept for the exit report.
 ///
@@ -372,8 +372,8 @@ fn last_line_of(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        keep_tail, last_line_of, mosh_argv, shell_quote, ssh_argv, PassthroughSlot, SlotState,
-        TAIL_BYTES,
+        PassthroughSlot, SlotState, TAIL_BYTES, keep_tail, last_line_of, mosh_argv, shell_quote,
+        ssh_argv,
     };
     use std::collections::VecDeque;
 

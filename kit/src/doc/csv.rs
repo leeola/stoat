@@ -5,7 +5,7 @@
 //! string, which a numeric comparison then skips and counts.
 
 use crate::{
-    doc::{check_size, Doc, DocBuilder, DocColumn, DocError},
+    doc::{Doc, DocBuilder, DocColumn, DocError, check_size},
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -416,7 +416,7 @@ fn is_digits(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{content, field, parse, CsvOptions};
+    use super::{CsvOptions, content, field, parse};
     use crate::{
         doc::{Doc, DocError},
         fixtures::SALES,

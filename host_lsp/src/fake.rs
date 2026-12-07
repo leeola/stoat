@@ -43,8 +43,9 @@ use std::{
 };
 use stoat_scheduler::Executor;
 use tokio::sync::{
-    mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-    oneshot, Mutex as TokioMutex,
+    Mutex as TokioMutex,
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    oneshot,
 };
 
 fn file_uri(path: &str) -> Uri {
@@ -4482,7 +4483,7 @@ mod tests {
 
     #[test]
     fn pending_mode_holds_request_until_test_drives_response() {
-        use lsp_types::{request::HoverRequest, MarkedString};
+        use lsp_types::{MarkedString, request::HoverRequest};
 
         let scheduler = Arc::new(TestScheduler::new());
         let executor = scheduler.executor();

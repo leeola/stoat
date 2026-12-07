@@ -16,24 +16,24 @@
 
 use crate::render::{
     blame,
-    blame::{BlameLines, BLAME_COLUMN_CELLS},
+    blame::{BLAME_COLUMN_CELLS, BlameLines},
     code_search::paint_match_rows,
     command_palette::{arg_rows, command_page_start, paint_palette_rows},
     commits::paint_commit_rows,
     completion::paint_completion_rows,
-    conflict_view::{render_conflict_rows, GridPaint},
+    conflict_view::{GridPaint, render_conflict_rows},
     editor::{
-        draw_fallback_line_numbers, gutter_background, gutter_component_lines, gutter_diff_marks,
-        gutter_digits, gutter_geometry, line_display_rows, measure_gutter_width, paint_chunk_rows,
-        paint_diagnostic_spans, paint_line_diagnostics, paint_severity_column, rich_gutter,
-        severity_rows, visible_byte_range, wrap_mark_style, RowSeverity,
+        RowSeverity, draw_fallback_line_numbers, gutter_background, gutter_component_lines,
+        gutter_diff_marks, gutter_digits, gutter_geometry, line_display_rows, measure_gutter_width,
+        paint_chunk_rows, paint_diagnostic_spans, paint_line_diagnostics, paint_severity_column,
+        rich_gutter, severity_rows, visible_byte_range, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
     paint::dim_rgb,
-    picker::{page_start, paint_preview_numbers, paint_target_row, NumberColumn, RowMarks},
+    picker::{NumberColumn, RowMarks, page_start, paint_preview_numbers, paint_target_row},
     pixel_rows::RowMetrics,
-    review::{diff_gutter_digits, paint_diff_rows, BufferNumbering, DiffDials},
+    review::{BufferNumbering, DiffDials, diff_gutter_digits, paint_diff_rows},
     serialize_buffer,
     symbol_finder::paint_symbol_rows,
     undercurl,
@@ -62,7 +62,7 @@ use stoat_state::{
     completion::CompletionPopup,
     conflict_session::ConflictViewState,
     diagnostic_spans::{DiagnosticPaintScratch, EolCursor, ResolvedDiag},
-    display_map::{highlights::HighlightEndpoints, DisplayPoint, DisplaySnapshot},
+    display_map::{DisplayPoint, DisplaySnapshot, highlights::HighlightEndpoints},
     file_finder::FileFinder,
     help::Help,
     keymap::ActionKeys,
@@ -71,7 +71,7 @@ use stoat_state::{
     theme_colors::{BlameColors, RichGutterColors, SeverityColors},
     user_command::run::CliSpecState,
 };
-use stoat_widgets::{bar::Bar, ApcScene};
+use stoat_widgets::{ApcScene, bar::Bar};
 use stoatty_protocol::command::{encode_fill_decorations_scope, encode_fill_scope};
 
 /// Display row page `index` starts at, for a pool whose regions are
@@ -1545,8 +1545,8 @@ mod tests {
     #[test]
     fn diff_view_page_paints_the_two_column_body() {
         use super::{
-            diff_gutter_digits, page_buffer, paint_diff_rows, render_page_from_snapshot,
-            serialize_buffer, BufferNumbering, PageGutter, Rect,
+            BufferNumbering, PageGutter, Rect, diff_gutter_digits, page_buffer, paint_diff_rows,
+            render_page_from_snapshot, serialize_buffer,
         };
         use crate::render::editor::RowSeverity;
         use std::sync::RwLock;
@@ -1557,7 +1557,7 @@ mod tests {
             diff_map::DiffMap,
             display_map::DisplayMap,
             multi_buffer::MultiBuffer,
-            theme::{scope, Theme},
+            theme::{Theme, scope},
         };
 
         let base = "keep\nold\ntail\n";
@@ -1639,7 +1639,7 @@ mod tests {
     /// the wrong reason, both reading rows that never moved.
     #[test]
     fn shared_hunks_paint_the_page_that_resolving_per_page_does() {
-        use super::{page_top_row, render_page_fill, PageGutter};
+        use super::{PageGutter, page_top_row, render_page_fill};
         use crate::render::editor::RowSeverity;
         use std::sync::RwLock;
         use stoat_language::structural_diff;
@@ -1649,7 +1649,7 @@ mod tests {
             diff_map::DiffMap,
             display_map::DisplayMap,
             multi_buffer::MultiBuffer,
-            theme::{scope, Theme},
+            theme::{Theme, scope},
         };
 
         let base: String = (0..40).map(|i| format!("line {i}\n")).collect();

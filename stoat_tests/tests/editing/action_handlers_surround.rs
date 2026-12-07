@@ -1,17 +1,17 @@
 use std::path::PathBuf;
 use stoat::{
+    EventLoop,
     action_handlers::{
-        movement::{PairScan, PAIR_SCAN_WINDOW_BYTES},
+        movement::{PAIR_SCAN_WINDOW_BYTES, PairScan},
         surround::{
-            closest_surround_pair, deepest_tree_at, find_surround_pair, shared_pair_scans,
-            SURROUND_PAIRS,
+            SURROUND_PAIRS, closest_surround_pair, deepest_tree_at, find_surround_pair,
+            shared_pair_scans,
         },
     },
     app::focused_editor_mut,
     pending_chord::SurroundReplaceStage,
     test_fixture::open_scratch_at,
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoat_action as action;
 use stoat_text::Rope;

@@ -1,20 +1,20 @@
 use lsp_types::SemanticTokensFullDeltaResult;
 use std::{path::Path, time::Duration};
 use stoat::{
-    action_handlers, app, cursor_motion,
+    EventLoop, action_handlers, app, cursor_motion,
     display_map::highlights::BufferSemanticTokens,
     keymap::{KeymapState, StateValue},
     keymap_state::StoatKeymapState,
     lsp::{
+        LspSymbolKind,
         semantic_tokens::{anchor_tokens, apply_semantic_tokens, semantic_tokens_trigger},
-        sync, LspSymbolKind,
+        sync,
     },
     test_fixture::{
         lsp_semantic_tokens::{edit, tok},
         open_buffer, open_stcfg_with_server, seed,
     },
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoat_action::OpenFile;
 

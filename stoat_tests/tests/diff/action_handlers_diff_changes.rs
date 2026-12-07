@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 use stoat::{
+    EventLoop,
     action_handlers::{
         commits,
         diff_changes::{
@@ -14,7 +15,7 @@ use stoat::{
         dispatch, lsp, pane,
     },
     apc_emit,
-    app::{focused_editor_mut, UpdateEffect},
+    app::{UpdateEffect, focused_editor_mut},
     buffer::BufferId,
     buffer_lifecycle, diff_changes,
     diff_changes::{DiffChangesId, DiffChangesState, RevealFlash, StackStamp},
@@ -28,14 +29,13 @@ use stoat::{
     run::pty::PtyNotification,
     term_session::TermId,
     test_fixture::mouse_event,
-    test_harness::{editor, keys, TestHarness},
+    test_harness::{TestHarness, editor, keys},
     view_lifecycle,
     workspace::Workspace,
-    EventLoop,
 };
 use stoat_action::Action;
 use stoat_config::MinimapMode;
-use stoat_text::{cursor_offset, Point};
+use stoat_text::{Point, cursor_offset};
 use tokio::sync::mpsc;
 
 /// Two changed files, with `a.txt` open in the focused pane.

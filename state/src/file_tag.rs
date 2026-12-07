@@ -80,7 +80,7 @@ pub fn tagged_name(path: &Path) -> Option<TaggedName> {
 
 #[cfg(test)]
 mod tests {
-    use super::{type_tag, TypeTag};
+    use super::{TypeTag, type_tag};
     use crate::theme::scope;
     use std::path::Path;
 

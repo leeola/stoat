@@ -1,4 +1,4 @@
-use crate::{open_local_pty, SpawnArgs, TerminalHost, TerminalSession};
+use crate::{SpawnArgs, TerminalHost, TerminalSession, open_local_pty};
 use async_trait::async_trait;
 use std::io;
 

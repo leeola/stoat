@@ -40,10 +40,10 @@
 //! pass corrects their neighbors.
 
 use super::{
+    Side,
     arena::{Syntax, SyntaxArena, SyntaxId},
     fx::FxBuildHasher,
-    unchanged::{mark_subtree, ChangeKind, ChangeMap},
-    Side,
+    unchanged::{ChangeKind, ChangeMap, mark_subtree},
 };
 #[cfg(test)]
 use std::cell::RefCell;
@@ -264,8 +264,8 @@ fn side_node(pair: &mut (SyntaxId, SyntaxId), side: Side) -> &mut SyntaxId {
 mod tests {
     use super::*;
     use crate::structural_diff::{
-        arena::{Atom, AtomClass, List, Syntax, SyntaxArena, SyntaxId},
         ContentId,
+        arena::{Atom, AtomClass, List, Syntax, SyntaxArena, SyntaxId},
     };
 
     const U: ChangeKind = ChangeKind::Unchanged;

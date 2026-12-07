@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     diff_changes::DiffChangesState,
     symbol_finder::{SymbolFinderScope, SymbolTarget},
     test_fixture::{
@@ -12,7 +13,6 @@ use stoat::{
         flat_symbol, install_two_servers, open_buffer, seed,
     },
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoat_action::OpenFile;
 use stoat_text::Point;
@@ -2076,7 +2076,7 @@ fn code_action_resolve_path_applies_resolved_edit() {
 #[test]
 fn code_action_resolve_routes_back_to_the_producing_server() {
     use lsp_types::{
-        request::CodeActionResolveRequest, CodeActionProviderCapability, ServerCapabilities,
+        CodeActionProviderCapability, ServerCapabilities, request::CodeActionResolveRequest,
     };
     use stoat::lsp::registry::ServerSelector;
 

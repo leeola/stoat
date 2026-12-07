@@ -1231,11 +1231,11 @@ const PARTIAL_ROW_MIN: f32 = 1.0 / 3.0;
 #[cfg(test)]
 mod tests {
     use super::{
-        build_occluders_into, exposed_rows, globals_offset, globals_upload_needed, grid_dims,
-        grid_layout, grid_size, place_occluder_rows, pool_occluders_into, push_bar_occluders,
-        rotate_row_cache, row_runs, row_uploads, upload_needed, CellMetrics, CompositeSlots,
-        GridLayout, Occluder, PoolOccluders, RowAnchor, ALL_CORNERS, GLOBALS_SLOTS,
-        GLOBALS_SLOT_STRIDE, MAX_COMPOSITE_POOLS,
+        ALL_CORNERS, CellMetrics, CompositeSlots, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS, GridLayout,
+        MAX_COMPOSITE_POOLS, Occluder, PoolOccluders, RowAnchor, build_occluders_into,
+        exposed_rows, globals_offset, globals_upload_needed, grid_dims, grid_layout, grid_size,
+        place_occluder_rows, pool_occluders_into, push_bar_occluders, rotate_row_cache, row_runs,
+        row_uploads, upload_needed,
     };
 
     /// A bigger font means bigger cells, so the same surface holds fewer of

@@ -19,12 +19,12 @@ use crate::{
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
     minimap::{
+        BuildWindow, EdgeSource, LINES_PER_CELL, RowMark, SINGLE_MINIMAP_STRIP_ID,
         density::{self, Density, Tier},
         diff_changes::{self, DiffChangesStrip},
         diff_view::{self, DiffViewStrip},
         git_status::{self, GitStatusStrip},
         rows::RailUpdate,
-        BuildWindow, EdgeSource, RowMark, LINES_PER_CELL, SINGLE_MINIMAP_STRIP_ID,
     },
     pane::View,
     theme::Theme,
@@ -41,7 +41,7 @@ use std::{
     sync::Arc,
 };
 use stoat_config::MinimapMode;
-use stoat_language::{extract_symbols, SymbolDef};
+use stoat_language::{SymbolDef, extract_symbols};
 use stoat_text::{Bias, Rope};
 
 /// Assign a `content_id` to each visible split-editor buffer that a minimap

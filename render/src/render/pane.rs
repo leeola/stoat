@@ -1,4 +1,5 @@
 use crate::render::{
+    FrameCtx, MinimapChrome, PaneCtx, TypeScale,
     blame::{BlameLines, BlamePaint},
     chrome::{self, LabeledRing},
     commit_message,
@@ -7,8 +8,8 @@ use crate::render::{
     diff_changes::{self, MergeNote},
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
     job_tray,
-    paint::{dim_rgb, floor_rgb, luma, style_rgb, FAINT_CONTRAST_FLOOR},
-    pixel_rows::{row_metrics_of, RowMetrics},
+    paint::{FAINT_CONTRAST_FLOOR, dim_rgb, floor_rgb, luma, style_rgb},
+    pixel_rows::{RowMetrics, row_metrics_of},
     popout::{
         paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
         wrap_popout_lines,
@@ -19,7 +20,6 @@ use crate::render::{
     term_pane::render_term_pane,
     text,
     undercurl::UndercurlBatch,
-    FrameCtx, MinimapChrome, PaneCtx, TypeScale,
 };
 use lsp_types::DiagnosticSeverity;
 use ratatui::{
@@ -51,26 +51,26 @@ use stoat_state::{
     host::git::FileKind,
     jobs::{self, TraySpan},
     lsp::status_servers::lsp_short_name,
-    minimap::{rail_strip_id, RAIL_MAX_COLUMNS},
+    minimap::{RAIL_MAX_COLUMNS, rail_strip_id},
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
     table::{self, FrameKind, TableId, TableState, TableStatus},
     term_session::{TermId, TermSession},
-    theme::{PanelRole, TypeRole, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors,
     workspace::{
-        diff::{self, DiffBase, HunkPosition, RepoStatus},
         TabConflictMark, Workspace,
+        diff::{self, DiffBase, HunkPosition, RepoStatus},
     },
 };
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     minimap::Minimap,
     panel::Panel,
     status_bar::{self, SegmentBox, StatusBar, StatusSegment},
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
@@ -3037,8 +3037,11 @@ fn status_segments(
             ]
         },
         (None, Some((cells, position, merge))) => {
-            let [(ours, ours_segments), (merged, merged_segments), (theirs, theirs_segments)] =
-                cells;
+            let [
+                (ours, ours_segments),
+                (merged, merged_segments),
+                (theirs, theirs_segments),
+            ] = cells;
             let (facts, open) =
                 merge_facts(&position, &merge.labels, ours_segments, bar_style, theme);
             let theirs_label = format!(" {} ", merge.labels.theirs_label());
@@ -4492,10 +4495,10 @@ fn render_image_pane(
 #[cfg(test)]
 mod tests {
     use super::{
-        byte_size, conflict_chip_text, data_chip_panel, diff_base_lead, focused_staged_label,
-        head_reserve, kind_tag_panel, merge_facts, metrics_half, muted_tint, paint_status_fallback,
-        read_only_note, repo_segments, resolve_rich_segments, split_halves, split_thirds,
-        status_filename, status_message_style, tab_mark, DiffMetrics,
+        DiffMetrics, byte_size, conflict_chip_text, data_chip_panel, diff_base_lead,
+        focused_staged_label, head_reserve, kind_tag_panel, merge_facts, metrics_half, muted_tint,
+        paint_status_fallback, read_only_note, repo_segments, resolve_rich_segments, split_halves,
+        split_thirds, status_filename, status_message_style, tab_mark,
     };
     use crate::render::pixel_rows::RowMetrics;
     use ratatui::{buffer::Buffer, layout::Rect};
@@ -4513,8 +4516,8 @@ mod tests {
         editor_state::EditorState,
         host::git::MergeState,
         workspace::{
-            diff::{DiffBase, HunkPosition, RepoStatus},
             TabConflictMark,
+            diff::{DiffBase, HunkPosition, RepoStatus},
         },
     };
     use stoatty_protocol::command::Edge;
@@ -4967,7 +4970,9 @@ mod tests {
                 Some(&at_second_file)
             )
             .as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk 2/7 "),
+            Some(
+                " \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk 2/7 "
+            ),
             "the file's place leads its counts, and the hunk position closes the label"
         );
         assert_eq!(
@@ -4991,7 +4996,9 @@ mod tests {
                 Some(&hunk_position(2, 4, None, 7))
             )
             .as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk -/7 "),
+            Some(
+                " \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk -/7 "
+            ),
             "a cursor above the first hunk stands at no position"
         );
         assert_eq!(

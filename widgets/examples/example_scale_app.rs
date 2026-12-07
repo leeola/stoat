@@ -13,13 +13,13 @@
 //! the PTY shell by the `scale` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{io, thread};
-use stoat_widgets::{scale::Scale, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, scale::Scale};
 
 /// Editor background (`#282c34`) and foreground (`#abb2bf`), the One Dark colors
 /// the default theme uses, set explicitly so the scene looks the same under any

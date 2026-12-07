@@ -1,10 +1,10 @@
 use stoat::{
+    Stoat,
     action_handlers::dispatch,
     app::focused_editor_mut,
     test_fixture::action,
     test_harness::TestHarness,
-    toggle::{binding_toggle, Toggle, ToggleStates},
-    Stoat,
+    toggle::{Toggle, ToggleStates, binding_toggle},
 };
 use stoat_action::{Conflict, ToggleMinimap, TogglePaneWiden, ToggleTabBar, ToggleWrap};
 

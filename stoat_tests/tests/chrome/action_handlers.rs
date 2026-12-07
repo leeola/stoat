@@ -1,10 +1,11 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::{path::Path, sync::Arc, time::Duration};
 use stoat::{
+    EventLoop,
     action_handlers::{dispatch, workspace},
-    app::{focused_editor_mut, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, focused_editor_mut},
     buffer::OPS_COMPACT_THRESHOLD,
-    file_content::{read_open_content, read_text_via_host, OpenContent},
+    file_content::{OpenContent, read_open_content, read_text_via_host},
     host::FsHost,
     multi_buffer::MultiBuffer,
     pane::{DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, Placement, View},
@@ -12,7 +13,6 @@ use stoat::{
     selection::SelectionsCollection,
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
-    EventLoop,
 };
 use stoat_action::{
     Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,

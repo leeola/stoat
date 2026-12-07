@@ -6,8 +6,8 @@
 //! TUI rendering path.
 
 pub use crate::review::{
-    extract_review_hunks_changeset, MoveProvenance, ReviewFileInput, ReviewHunk, ReviewRow,
-    ReviewSide,
+    MoveProvenance, ReviewFileInput, ReviewHunk, ReviewRow, ReviewSide,
+    extract_review_hunks_changeset,
 };
 use std::{
     path::{Path, PathBuf},

@@ -1,9 +1,9 @@
 use std::{ops::Range, path::Path, time::Duration};
 use stoat::{
+    EventLoop,
     blame::LineBlame,
     test_harness::{CommitSpec, TestHarness},
     workspace::diff::DIFF_SETTLE,
-    EventLoop,
 };
 
 /// The history every blamed file below sits over: c1 writes `one` to `a.rs`,

@@ -1,4 +1,4 @@
-use crate::{cells, ApcScene};
+use crate::{ApcScene, cells};
 use ratatui::{
     buffer::Buffer, layout::Rect, style::Style, symbols::border, widgets::StatefulWidget,
 };
@@ -149,7 +149,7 @@ mod tests {
     use super::Panel;
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-    use stoatty_protocol::command::{encode_panel, BorderStyle, Edge, PanelCommand, PanelShadow};
+    use stoatty_protocol::command::{BorderStyle, Edge, PanelCommand, PanelShadow, encode_panel};
 
     fn symbol(buf: &Buffer, x: u16, y: u16) -> &str {
         buf.cell((x, y)).expect("cell in bounds").symbol()

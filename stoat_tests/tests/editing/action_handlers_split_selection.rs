@@ -1,12 +1,12 @@
 use crossterm::event::{Event, KeyCode};
 use std::sync::Arc;
 use stoat::{
+    EventLoop,
     action_handlers::{dispatch, search},
     app::UpdateEffect,
     editor_state::ScrollGlide,
     search_state,
-    test_harness::{editor, keys, TestHarness},
-    EventLoop,
+    test_harness::{TestHarness, editor, keys},
 };
 use stoat_action as action;
 use stoat_action::Action;

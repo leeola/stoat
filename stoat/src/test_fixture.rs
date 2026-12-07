@@ -11,7 +11,7 @@ pub use crate::render::test_fixture::{
 };
 use crate::{
     action_handlers,
-    app::{modal_split_share, modal_zoom_steps, ModalKind},
+    app::{ModalKind, modal_split_share, modal_zoom_steps},
     editor_state::EditorId,
     event_loop::EventLoop,
     host::lsp::IncomingRequest,

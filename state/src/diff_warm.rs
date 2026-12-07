@@ -23,8 +23,8 @@ use crate::{
 use std::{
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
 };
 use stoat_language::{Language, LanguageRegistry};

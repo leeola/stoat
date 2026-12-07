@@ -1,10 +1,10 @@
 use crate::{
-    session::{Pool, Session},
     Database, DuckError, DuckHost,
+    session::{Pool, Session},
 };
 use duckdb::Connection;
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };

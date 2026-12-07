@@ -15,12 +15,12 @@
 
 use std::ops::Range;
 use stoatty_render::{
-    gpu::{build_font_system, FontConfig, Frame, PoolCell, Renderer, Scroll},
+    gpu::{FontConfig, Frame, PoolCell, Renderer, Scroll, build_font_system},
     render::cell_size,
     test_support::{offscreen_target, pixel, read_back, require_headless_device},
 };
 use stoatty_term::{
-    grid::{whole_row, Grid, Overlay, PopoverChrome, Rgb, TextRun, UnderlineStyle},
+    grid::{Grid, Overlay, PopoverChrome, Rgb, TextRun, UnderlineStyle, whole_row},
     term::Damage,
 };
 use wgpu::{Device, Queue, Texture, TextureFormat};

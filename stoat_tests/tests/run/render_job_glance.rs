@@ -6,9 +6,8 @@ use stoat::{
 use stoat_config::TabBarMode;
 use stoat_widgets::ApcScene;
 use stoatty_protocol::{
-    command,
+    PROTOCOL_VERSION, command,
     command::{Command, Edge},
-    PROTOCOL_VERSION,
 };
 
 const RAISED: [u8; 3] = [0x1e, 0x21, 0x27];

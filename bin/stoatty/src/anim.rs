@@ -1702,8 +1702,8 @@ fn earliest_instant(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
 mod tests {
     use super::*;
     use stoatty_protocol::command::{
-        encode_fill, encode_fill_end, encode_pool_region, encode_scroll, FillCommand, PoolKind,
-        PoolRegionCommand, ScrollCommand, SketchBounds, SketchCommand, SketchShape, SketchStyle,
+        FillCommand, PoolKind, PoolRegionCommand, ScrollCommand, SketchBounds, SketchCommand,
+        SketchShape, SketchStyle, encode_fill, encode_fill_end, encode_pool_region, encode_scroll,
     };
     use stoatty_term::{
         grid::{DocumentOffset, PopoverChrome, Rgb},

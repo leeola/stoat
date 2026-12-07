@@ -1,6 +1,6 @@
 use lsp_types::{
-    notification::{DidChangeWatchedFiles, Notification},
     GlobPattern, MessageType, NumberOrString, Unregistration, UnregistrationParams,
+    notification::{DidChangeWatchedFiles, Notification},
 };
 use std::{
     path::{Path, PathBuf},
@@ -9,13 +9,13 @@ use std::{
 use stoat::{
     app::{PendingSpawn, SpawnScope, Stoat},
     buffer_registry::ReadOnly,
-    host::{lsp::IncomingRequest, FakeLsp, LspHost, LspNotification},
+    host::{FakeLsp, LspHost, LspNotification, lsp::IncomingRequest},
     lsp::drain::{
         drain_host_notifications, drain_lsp_incoming_requests, install_pending_lsp_host,
         reopen_buffers,
     },
     test_fixture,
-    test_harness::{draw_type_at_full_cell, TestHarness},
+    test_harness::{TestHarness, draw_type_at_full_cell},
 };
 use stoat_config::Settings;
 

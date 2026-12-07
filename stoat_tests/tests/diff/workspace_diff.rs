@@ -1,4 +1,4 @@
-use futures::{future, FutureExt};
+use futures::{FutureExt, future};
 use std::{
     collections::HashMap,
     ops::Range,
@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     action_handlers::movement,
     app,
     buffer::BufferId,
@@ -18,14 +18,13 @@ use stoat::{
     test_fixture::workspace_diff::span_prose,
     test_harness::TestHarness,
     workspace::{
-        diff::{
-            diff_sides, repo_hunk_position, request_diff_map, resolve_base, scan_changed_ranges,
-            ChangeDir, ChangeUnit, DiffBase, DiffJob, DiffLanding, DiffState, HunkPosition,
-            WorktreeBase, DIFF_SETTLE,
-        },
         Workspace,
+        diff::{
+            ChangeDir, ChangeUnit, DIFF_SETTLE, DiffBase, DiffJob, DiffLanding, DiffState,
+            HunkPosition, WorktreeBase, diff_sides, repo_hunk_position, request_diff_map,
+            resolve_base, scan_changed_ranges,
+        },
     },
-    EventLoop,
 };
 use stoat_action::{DiffAgainstIndex, ToggleStageHunk};
 
@@ -1616,8 +1615,7 @@ fn settled_plain_diff(base: &str, buffer: &str) -> (TestHarness, BufferId) {
 #[test]
 fn a_reindent_under_a_new_block_washes_only_the_braces() {
     const BASE: &str = "fn f() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n}\n";
-    const BUFFER: &str =
-        "fn f() {\n    if x {\n        let a = 1;\n        let b = 2;\n        let c = 3;\n    }\n}\n";
+    const BUFFER: &str = "fn f() {\n    if x {\n        let a = 1;\n        let b = 2;\n        let c = 3;\n    }\n}\n";
 
     let (h, buffer_id) = settled_rust_diff(BASE, BUFFER);
     let spans = detail_spans_of(&h, buffer_id);
@@ -1652,8 +1650,7 @@ const THREE_FNS: &str =
 /// the separator between two functions decides that neither of them moved.
 #[test]
 fn a_move_carrying_a_blank_line_is_still_a_move() {
-    const MOVED: &str =
-        "fn c() {\n    let z = 3;\n}\n\nfn a() {\n    let x = 1;\n}\n\nfn b() {\n    let y = 2;\n}\n";
+    const MOVED: &str = "fn c() {\n    let z = 3;\n}\n\nfn a() {\n    let x = 1;\n}\n\nfn b() {\n    let y = 2;\n}\n";
 
     assert_eq!(
         MOVED.lines().nth(3),

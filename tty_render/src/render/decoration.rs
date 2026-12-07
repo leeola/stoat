@@ -9,7 +9,7 @@
 //! after the grid text. Glyph ink that reaches a cell edge would otherwise break
 //! the APC line it sits inside.
 
-use crate::render::{rgb_f32, row_len, row_uploads, CellMetrics, RowAnchor};
+use crate::render::{CellMetrics, RowAnchor, rgb_f32, row_len, row_uploads};
 use bytemuck::{Pod, Zeroable};
 use std::{mem, ops::Range};
 use stoatty_term::{
@@ -17,11 +17,12 @@ use stoatty_term::{
     term::Damage,
 };
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingType, BlendState, Buffer, BufferBindingType, BufferDescriptor,
     BufferUsages, ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor,
     Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
     ShaderSource, ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    vertex_attr_array,
 };
 
 /// Instance buffer capacity, in cells, allocated up front. Grows by doubling
@@ -456,8 +457,8 @@ fn style_flag(style: BorderStyle) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_border_instances, build_border_row, build_border_row_into, BorderInstance,
-        EDGE_BOTTOM_BIT, EDGE_LEFT_BIT, EDGE_TOP_BIT, STYLE_HEAVY, STYLE_LIGHT, STYLE_ROUNDED,
+        BorderInstance, EDGE_BOTTOM_BIT, EDGE_LEFT_BIT, EDGE_TOP_BIT, STYLE_HEAVY, STYLE_LIGHT,
+        STYLE_ROUNDED, build_border_instances, build_border_row, build_border_row_into,
     };
     use stoatty_term::grid::{Border, BorderEdge, BorderId, BorderStyle, Grid, Rgb};
     use wgpu::naga::{

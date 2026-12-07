@@ -11,9 +11,9 @@
 //! [`HEAD_PX`]. Otherwise the strip takes one cell row.
 
 use crate::render::{
-    paint::{dim_rgb, style_rgb},
-    pixel_rows::{self, row_metrics_of, PixelBar, Placer, RowMetrics},
     TypeScale,
+    paint::{dim_rgb, style_rgb},
+    pixel_rows::{self, PixelBar, Placer, RowMetrics, row_metrics_of},
 };
 use ratatui::{
     buffer::Buffer,
@@ -29,9 +29,9 @@ use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     data_view::{self, DataFormat, DataKind, Presentation},
     editor_state::EditorState,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
-use stoat_widgets::{text_run, ApcScene};
+use stoat_widgets::{ApcScene, text_run};
 
 /// The logical px the strip keeps at the head of its pane, which are the
 /// board's 22 px strip, its 1 px rule, and the 4 px pad above the text.

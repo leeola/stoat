@@ -428,8 +428,7 @@ mod tests {
     /// between its steps.
     #[test]
     fn pipes_at_the_top_level_become_lines_and_stay_inside_parentheses() {
-        let nested =
-            "from o = orders\njoin s = (from crm.shipments | filter state == \"delivered\" \
+        let nested = "from o = orders\njoin s = (from crm.shipments | filter state == \"delivered\" \
                       | select {order, shipped_at}) (s.order == o.order_id)";
 
         assert_eq!(

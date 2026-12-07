@@ -11,11 +11,11 @@ use crate::{
     app::{Stoat, UpdateEffect},
     host::terminal::{SpawnArgs, TerminalSession},
     run,
-    ssh::{mosh_argv, ssh_argv, Passthrough, PassthroughLink, RemoteTarget, Transport, UiControl},
+    ssh::{Passthrough, PassthroughLink, RemoteTarget, Transport, UiControl, mosh_argv, ssh_argv},
 };
 use futures::FutureExt;
 use std::{collections::VecDeque, sync::Arc};
-use stoatty_protocol::command::{encode_minimap_drop_into, encode_reset_into, MinimapDropCommand};
+use stoatty_protocol::command::{MinimapDropCommand, encode_minimap_drop_into, encode_reset_into};
 
 /// Drop everything this session declared to the terminal and forget it was
 /// declared.

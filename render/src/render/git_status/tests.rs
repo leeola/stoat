@@ -1,13 +1,14 @@
 use super::{
-    caption_parts, divergence_text, file_caption, git_status_layout, git_status_row_at,
-    header_measure, header_title, header_total, render_git_status, row_lines, row_tag, row_tail,
-    status_minimap, GitStatusLayout, Painter, RowTail,
+    GitStatusLayout, Painter, RowTail, caption_parts, divergence_text, file_caption,
+    git_status_layout, git_status_row_at, header_measure, header_title, header_total,
+    render_git_status, row_lines, row_tag, row_tail, status_minimap,
 };
 use crate::render::{
+    TypeScale,
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     commits::PreviewDials,
     review::DiffDials,
-    test_fixture, TypeScale,
+    test_fixture,
 };
 use ratatui::{
     buffer::Buffer,
@@ -23,16 +24,16 @@ use stoat_state::{
     app::DEFAULT_KEYMAP,
     display_map::highlights::HighlightStyle,
     git_status::{
-        stack::{SideText, StackEntry, StatusStack, FILE_CONTEXT, STACK_CONTEXT},
         Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner, OpKind,
         RowKind, Section, SectionKind, StatusDials, StatusView,
+        stack::{FILE_CONTEXT, STACK_CONTEXT, SideText, StackEntry, StatusStack},
     },
     keymap,
-    theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
     theme_colors::dim_rgb,
 };
-use stoat_widgets::{text_run, ApcScene};
-use stoatty_protocol::command::{decode_stream, Command, Edge};
+use stoat_widgets::{ApcScene, text_run};
+use stoatty_protocol::command::{Command, Edge, decode_stream};
 
 /// A model with one section of `rows` files and no banner.
 fn model(rows: usize) -> GitStatusModel {

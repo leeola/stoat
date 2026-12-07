@@ -82,7 +82,7 @@ pub(super) fn decode_line_layout(args: &[Vec<u8>]) -> Option<LineLayoutCommand> 
 mod tests {
     use super::*;
     use crate::{
-        command::{decode, Command},
+        command::{Command, decode},
         frame::MAX_APC_PAYLOAD,
     };
 

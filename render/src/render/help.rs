@@ -1,5 +1,5 @@
 use crate::render::{
-    picker::{FilterHeader, Footer, FILTER_PROMPT},
+    picker::{FILTER_PROMPT, FilterHeader, Footer},
     text::{wrap_text, write_str_clipped},
 };
 use ratatui::{
@@ -11,7 +11,7 @@ use ratatui::{
 use std::ops::Range;
 use stoat_action::registry;
 use stoat_state::{
-    help::{format_arg, Help, HelpEntry, SnapshotState},
+    help::{Help, HelpEntry, SnapshotState, format_arg},
     keymap::{KeymapState, ResolvedAction, StateValue},
 };
 use unicode_width::UnicodeWidthStr;
@@ -121,7 +121,7 @@ pub fn render_help(
     buf: &mut Buffer,
     scene: &mut stoat_widgets::ApcScene,
 ) {
-    use stoat_state::help::{help_input_mode, HelpInput, HelpScope};
+    use stoat_state::help::{HelpInput, HelpScope, help_input_mode};
 
     let Some(layout) = help_layout(area, help_content_rows(help), zoom) else {
         return;

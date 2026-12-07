@@ -469,7 +469,7 @@ pub(super) fn decode_minimap_drop(args: &[Vec<u8>]) -> Option<MinimapDropCommand
 mod tests {
     use super::*;
     use crate::{
-        command::{decode, Command},
+        command::{Command, decode},
         frame::MAX_APC_PAYLOAD,
     };
 

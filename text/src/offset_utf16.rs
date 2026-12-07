@@ -1,4 +1,4 @@
-use crate::{rope::TextSummary, Dimension};
+use crate::{Dimension, rope::TextSummary};
 use std::ops::{Add, AddAssign};
 
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]

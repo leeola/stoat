@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 use stoat::{
     action_handlers::{commits, dispatch},
-    app::{focused_editor_mut, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, focused_editor_mut},
     buffer::BufferId,
     buffer_lifecycle::{
-        defer_excerpt_open, install_pending_opens, open_buffer_unshown, open_file_in_pane,
-        show_revision, OPEN_SYNC_MAX_BYTES,
+        OPEN_SYNC_MAX_BYTES, defer_excerpt_open, install_pending_opens, open_buffer_unshown,
+        open_file_in_pane, show_revision,
     },
     buffer_registry::{OpenOrigin, ReadOnly},
     diff_changes::DiffChangesState,
@@ -13,7 +13,7 @@ use stoat::{
     host::FsHost,
     pane::View,
     test_harness,
-    test_harness::{editor, TestHarness},
+    test_harness::{TestHarness, editor},
 };
 use stoat_action::{
     CloseAllBuffers, CloseBuffer, CloseOtherBuffers, DiffFiles, FocusLeft, ForceCloseAllBuffers,

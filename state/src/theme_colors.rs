@@ -413,7 +413,7 @@ pub fn mark_state_scope(theme: &Theme, state: MarkState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{brighten_style, dim_rgb, floor_rgb, luma, FAINT_CONTRAST_FLOOR};
+    use super::{FAINT_CONTRAST_FLOOR, brighten_style, dim_rgb, floor_rgb, luma};
     use ratatui::style::{Color, Style};
 
     #[test]

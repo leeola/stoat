@@ -5,27 +5,27 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     auto_reload,
     buffer::BufferId,
     buffer_registry::AutoReloadMode,
     diff_changes::{
-        cursor_point, cursor_stack_row, excerpt_rows, expand_from_cursor, follow_cursor,
-        header_rows, hidden_lines, kept_rows, layout_stack, listed_files, place_cursor, press_cell,
-        pump_diff_changes_stack, reveal_cursor, select_row, toggle_file, DiffChangesState, Excerpt,
-        ExpandDir, Landing, StackStamp,
+        DiffChangesState, Excerpt, ExpandDir, Landing, StackStamp, cursor_point, cursor_stack_row,
+        excerpt_rows, expand_from_cursor, follow_cursor, header_rows, hidden_lines, kept_rows,
+        layout_stack, listed_files, place_cursor, press_cell, pump_diff_changes_stack,
+        reveal_cursor, select_row, toggle_file,
     },
     diff_map::{DiffHunkStatus, DiffMap, DiffStatus},
     display_map::{DisplayPoint, InlayPoint},
     editor_state::{EditorId, EditorState},
-    host::{git::FileKind, FakeRepoBuilder},
+    host::{FakeRepoBuilder, git::FileKind},
     test_fixture::diff_changes::{map_of, numbered, scope_text},
     test_harness::TestHarness,
     workspace::{
-        diff::{DiffBase, WorktreeBase},
         Workspace,
+        diff::{DiffBase, WorktreeBase},
     },
-    EventLoop,
 };
 use stoat_action::{CloseDiffChanges, DeleteSelection, DiffChanges, Undo};
 use stoat_config::MinimapMode;
@@ -133,8 +133,7 @@ fn a_top_level_first_line_hunk_takes_no_scope_row() {
 /// lags an edit, and reads again once a parse of the edited text lands.
 #[test]
 fn the_cursor_scope_holds_until_a_parse_of_the_edit_lands() {
-    let base =
-        "mod outer {\n    impl Theme {\n        fn panel() -> u32 {\n            1\n        \
+    let base = "mod outer {\n    impl Theme {\n        fn panel() -> u32 {\n            1\n        \
                 }\n    }\n}\n";
     let mut h = TestHarness::with_size(100, 24);
     h.stage_review_scenario("/repo", &[("a.rs", base, &base.replacen('1', "2", 1))]);

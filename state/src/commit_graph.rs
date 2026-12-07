@@ -131,7 +131,7 @@ fn free_lane(active: &mut Vec<Option<String>>, from: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{assign_lanes, GraphEdge, GraphRow};
+    use super::{GraphEdge, GraphRow, assign_lanes};
     use crate::host::CommitInfo;
 
     fn commit(sha: &str, parents: &[&str]) -> CommitInfo {

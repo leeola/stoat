@@ -7,9 +7,10 @@
 //! ruler the subject runs.
 
 use crate::render::{
+    TypeScale,
     editor::line_display_rows,
     paint::{dim_rgb, style_rgb},
-    text, TypeScale,
+    text,
 };
 use ratatui::{
     buffer::Buffer,
@@ -21,15 +22,15 @@ use stoat_state::{
     buffer::BufferId,
     buffer_registry::BufferRegistry,
     commit_message::{
-        subject_cells, subject_label, SubjectBand, BODY_LIMIT, LANGUAGE, SUBJECT_LIMIT,
+        BODY_LIMIT, LANGUAGE, SUBJECT_LIMIT, SubjectBand, subject_cells, subject_label,
     },
     editor_state::EditorState,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     text_run::{self, TextRun},
-    ApcScene,
 };
 
 /// Whether `buffer` is a commit message, a buffer of git's message language.

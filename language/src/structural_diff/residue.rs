@@ -7,14 +7,14 @@
 //! residues of several files on a thread of its own.
 
 use super::{
+    BufferRef, ChangeKind, DiffChange, DiffResult, MatchedPairs, PreparedDiff, Side,
     arena::{Atom, List, Syntax, SyntaxArena, SyntaxId},
-    moves::{find_moves_changeset, precompute_has_pending, FileMoveInput},
+    moves::{FileMoveInput, find_moves_changeset, precompute_has_pending},
     tree_diff::{
-        build_move_metadata_changeset, collect_changes, finalize_single_parts, LineIndex,
-        PreparedFileView,
+        LineIndex, PreparedFileView, build_move_metadata_changeset, collect_changes,
+        finalize_single_parts,
     },
     unchanged::ChangeMap,
-    BufferRef, ChangeKind, DiffChange, DiffResult, MatchedPairs, PreparedDiff, Side,
 };
 
 /// The subtrees of one file's diff that paired with nothing, kept to pair with
@@ -187,8 +187,8 @@ mod tests {
     use super::{finalize_single_with_residue, pair_residues};
     use crate::{
         structural_diff::{
-            prepare_diff, BufferRef, ChangeKind, DiffChange, DiffResult, MatchedPairs, MoveSource,
-            Side,
+            BufferRef, ChangeKind, DiffChange, DiffResult, MatchedPairs, MoveSource, Side,
+            prepare_diff,
         },
         test_util::rust_lang,
     };

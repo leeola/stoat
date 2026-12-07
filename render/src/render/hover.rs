@@ -8,14 +8,14 @@ use ratatui::{
 };
 use stoat_state::{
     app::Stoat,
-    lsp::hover::{line_width, HoverFrame, HoverPopup, HoverSelection},
+    lsp::hover::{HoverFrame, HoverPopup, HoverSelection, line_width},
     pane::View,
     theme::TypeRole,
 };
 use stoat_widgets::{
+    ApcScene,
     sketch::SketchRect,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{
     self, SketchBounds, SketchFill, SketchFillStyle, SketchTiming, TextRunCommand,
@@ -853,7 +853,7 @@ fn truncate_line(line: &[(String, Style)], width: usize) -> Vec<(String, Style)>
 
 #[cfg(test)]
 mod tests {
-    use super::{clip_line, render_hover_page, HoverFrame, HoverPopup};
+    use super::{HoverFrame, HoverPopup, clip_line, render_hover_page};
     use ratatui::{
         layout::Rect,
         style::{Color, Style},

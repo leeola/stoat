@@ -1,4 +1,4 @@
-use etcetera::{base_strategy::Xdg, BaseStrategy};
+use etcetera::{BaseStrategy, base_strategy::Xdg};
 use std::{io, path::PathBuf};
 
 /// Returns the base data directory for user-generated Stoat artifacts:

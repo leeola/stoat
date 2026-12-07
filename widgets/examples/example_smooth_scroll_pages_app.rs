@@ -43,13 +43,13 @@
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseEventKind};
 use std::io::{self, Write};
 use stoat_widgets::{
-    pool::{self, SmoothScrollState},
     ApcSession, SessionOptions,
+    pool::{self, SmoothScrollState},
 };
 use stoatty_protocol::command::{
-    encode_panel_into, encode_pool_anchor_into, encode_pool_cursor_into, encode_reset_into,
-    encode_text_run_into, BorderStyle, Edge, PanelCommand, PanelShadow, PoolAnchorCommand,
-    PoolCursorCommand, PoolKind, PoolRegionCommand, TextRunCommand,
+    BorderStyle, Edge, PanelCommand, PanelShadow, PoolAnchorCommand, PoolCursorCommand, PoolKind,
+    PoolRegionCommand, TextRunCommand, encode_panel_into, encode_pool_anchor_into,
+    encode_pool_cursor_into, encode_reset_into, encode_text_run_into,
 };
 
 /// Viewport size in cells, matching the window the `smooth_scroll_pages` example

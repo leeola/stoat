@@ -4,13 +4,13 @@ use super::{
     pty::CmdProcess,
 };
 use crate::{
-    location_picker::{self, ParsedLocation, MAX_LOCATIONS},
-    osc_cap::{OscCap, MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_PLAIN_BYTES},
+    location_picker::{self, MAX_LOCATIONS, ParsedLocation},
+    osc_cap::{MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_PLAIN_BYTES, OscCap},
     term_session::TermId,
     theme::scope,
     user_command::run::PlannedStep,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ratatui::style::{Color, Modifier};
 use smallvec::SmallVec;
 use std::{

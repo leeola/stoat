@@ -8,23 +8,23 @@
 //! editor, no buffer, and no pool.
 
 use crate::render::{
-    chrome,
+    TypeScale, chrome,
     commits::{self, LineKind, PreviewDials},
-    diff_changes, paint, review, text, TypeScale,
+    diff_changes, paint, review, text,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use std::fmt::Write;
 pub(crate) use stoat_state::commit_preview::PatchRow;
 use stoat_state::{
     commit_preview::{self, PatchLine},
-    display_map::{FoldEnd, FoldScope, ScopeMark, DEFAULT_TAB_SIZE},
+    display_map::{DEFAULT_TAB_SIZE, FoldEnd, FoldScope, ScopeMark},
     review::{ReviewRow, ReviewSide},
     review_session::DiffDocument,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
-    text_run::{self, TextRun, TextRunBatch},
     ApcScene,
+    text_run::{self, TextRun, TextRunBatch},
 };
 
 /// The cells each line number takes, which hold three digits and a gap.

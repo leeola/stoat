@@ -1,8 +1,8 @@
 use super::{
-    bundle,
+    CreateDirSnafu, DumpError, DumpId, RonSnafu, WriteDumpSnafu, bundle,
     meta::DumpMeta,
     snapshot::{ActiveRebaseSnap, WorkspaceSnapshot},
-    walker, CreateDirSnafu, DumpError, DumpId, RonSnafu, WriteDumpSnafu,
+    walker,
 };
 use crate::{host::FsHost, workspace::Workspace};
 use snafu::ResultExt;

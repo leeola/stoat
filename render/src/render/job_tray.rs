@@ -13,21 +13,22 @@
 //! pill covers the cells that hold its pixels and stands in from their edges.
 
 use crate::render::{
+    FrameCtx, TypeScale,
     paint::style_rgb,
-    pane::{tab_pill_panel, CHIP_PAD},
+    pane::{CHIP_PAD, tab_pill_panel},
     pixel_rows::RowMetrics,
-    text, FrameCtx, TypeScale,
+    text,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::StatefulWidget};
 use std::ops::Range;
 use stoat_state::{
     jobs::{self, JobState, JobView},
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::Edge;
 

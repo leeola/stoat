@@ -19,12 +19,12 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    diff::{extract_review_hunks_changeset, ReviewFileInput},
+    diff::{ReviewFileInput, extract_review_hunks_changeset},
     diff_cache::serialize_hunks,
     diff_render_cli::{CliLayout, CliRenderOptions},
     host::{LocalFs, LocalGit},
 };
-use stoat_bin::commands::diff::{run_with_io, DiffArgs, WriteError};
+use stoat_bin::commands::diff::{DiffArgs, WriteError, run_with_io};
 use tokio::net::UnixListener;
 use tokio_util::codec::{FramedRead, FramedWrite};
 use viewport::protocol::{ToMain, ToMainCodec, ToViewport, ToViewportCodec};

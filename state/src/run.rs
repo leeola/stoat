@@ -7,17 +7,17 @@ use crate::{
     app::Stoat,
     input_view::{InputView, SubmitTarget},
     pane::{Axis, FocusTarget, PaneId, View},
-    picker::{RowMetrics, ROW_PAD},
+    picker::{ROW_PAD, RowMetrics},
     term_session::{TermId, TermSession},
     workspace::Workspace,
 };
 use cargo::CmdReport;
 pub use pty::{
-    agent_socket_bind_dir, agent_socket_dir, agent_socket_path, agent_socket_path_in, spawn_claude,
-    spawn_ssh_reader, spawn_term_reader, spawn_terminal, PtyNotification, TermSpawnEnv,
+    PtyNotification, TermSpawnEnv, agent_socket_bind_dir, agent_socket_dir, agent_socket_path,
+    agent_socket_path_in, spawn_claude, spawn_ssh_reader, spawn_term_reader, spawn_terminal,
 };
 use ratatui::layout::Rect;
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{SlotMap, new_key_type};
 use std::{
     path::{Component, Path},
     time::Duration,

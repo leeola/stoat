@@ -29,8 +29,8 @@ mod reference;
 
 pub use build::build_shard;
 pub use codec::{
-    decode_manifest, decode_shard, encode_manifest, encode_shard, FileEntry, Manifest,
-    SCHEMA_VERSION,
+    FileEntry, Manifest, SCHEMA_VERSION, decode_manifest, decode_shard, encode_manifest,
+    encode_shard,
 };
 
 /// A workspace-relative file, interned to a small integer id.
@@ -1303,12 +1303,12 @@ fn stitch_path(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_shard, CodeGraph, Confidence, Dir, Edge, EdgeKind, FileId, FileShard, GraphStats,
-        Symbol, SymbolKey, Target,
+        CodeGraph, Confidence, Dir, Edge, EdgeKind, FileId, FileShard, GraphStats, Symbol,
+        SymbolKey, Target, build_shard,
     };
     use std::collections::HashSet;
     use stoat_language::{
-        extract_references, extract_symbols, parse_rope, LanguageRegistry, RefKind, SymbolKind,
+        LanguageRegistry, RefKind, SymbolKind, extract_references, extract_symbols, parse_rope,
     };
     use stoat_text::Rope;
 

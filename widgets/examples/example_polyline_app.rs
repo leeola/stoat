@@ -15,14 +15,14 @@
 //! Run as the PTY shell by the `polyline` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind},
     layout::Rect,
     style::Style,
-    Frame, Terminal,
 };
 use std::{f32::consts::TAU, io, time::Duration};
-use stoat_widgets::{polyline::Polyline, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, polyline::Polyline};
 
 /// The window the `polyline` example opens, in cells.
 const COLS: u16 = 90;

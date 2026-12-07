@@ -13,11 +13,11 @@ use crate::{
     commit_context::KindTag,
     diff_map::MarkState,
     host::{
-        git::MergeState, ChangedFile, ConflictedFile, FsHost, GitRepo, RebaseTodoOp, StagedKind,
+        ChangedFile, ConflictedFile, FsHost, GitRepo, RebaseTodoOp, StagedKind, git::MergeState,
     },
     merge_view::MergeDoc,
     rebase::{ActiveRebase, ConflictResolution, RebasePause},
-    theme::{scope, Theme},
+    theme::{Theme, scope},
     theme_colors,
     workspace::diff,
 };
@@ -33,8 +33,8 @@ mod preview;
 pub mod stack;
 
 pub use preview::{
-    pump_preview, row_sides, spawn_stack, FileStack, PatchSide, RowPick, RowSource, ShownRows,
-    ShownStack, StackState,
+    FileStack, PatchSide, RowPick, RowSource, ShownRows, ShownStack, StackState, pump_preview,
+    row_sides, spawn_stack,
 };
 
 /// The branch a branch with no upstream measures against.

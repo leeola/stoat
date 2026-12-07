@@ -2,9 +2,10 @@ use futures::channel::oneshot;
 use ratatui::layout::Rect;
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    sync::{Arc, atomic::AtomicBool},
 };
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     alloc_trim,
     buffer::BufferId,
@@ -19,7 +20,6 @@ use stoat::{
     test_harness::TestHarness,
     theme::scope,
     workspace::{BridgeWaiter, ParseJob, TabConflictMark, Workspace},
-    EventLoop,
 };
 use stoat_action::{Conflict, NewTab, OpenRun};
 use tokio::sync::mpsc;

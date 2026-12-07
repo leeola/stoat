@@ -1,18 +1,17 @@
 use crossterm::event::{MouseButton, MouseEventKind};
 use std::{collections::HashMap, path::PathBuf};
 use stoat::{
-    apc_emit,
-    app::{ModalKind, MIN_PREVIEW_ROWS},
+    EventLoop, apc_emit,
+    app::{MIN_PREVIEW_ROWS, ModalKind},
     commit_list::Preview,
     commit_picker::{CommitColumn, CommitPicker, CommitPickerRole},
     render::commit_picker::MIN_LIST_ROWS,
     test_fixture::{
         commit_picker::{
-            graph_theme, graph_theme_with, merge_history, node_discs, picker, GRAPH_BG,
+            GRAPH_BG, graph_theme, graph_theme_with, merge_history, node_discs, picker,
         },
         render_commit_picker::{painted, painted_graph},
     },
-    EventLoop,
 };
 use stoatty_protocol::command;
 
@@ -256,8 +255,7 @@ fn long_diff_harness() -> stoat::test_harness::TestHarness {
     let mut h = stoat::test_harness::TestHarness::default();
     h.resize(100, 24);
     let text: String = (1..=60).map(|n| format!("line {n}\n")).collect();
-    let path =
-        "stoat_tests/tests/preview/a_chunk_label_long_enough_to_wrap_in_the_preview_but_not_at_preview_scale.txt";
+    let path = "stoat_tests/tests/preview/a_chunk_label_long_enough_to_wrap_in_the_preview_but_not_at_preview_scale.txt";
     h.seed_linear_history(
         "/repo",
         &[("a1b2c3d4", "feat: add a file", &[(path, text.as_str())])],

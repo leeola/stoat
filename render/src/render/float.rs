@@ -12,12 +12,11 @@
 //! stand to keep the boards' px.
 
 use crate::render::{
-    self,
+    self, FrameCtx, PaneCtx, TypeScale,
     chrome::{self, PlateColors},
     paint::style_rgb,
     pane, picker,
     text::{clip_to_width, write_str, write_str_clipped},
-    FrameCtx, PaneCtx, TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -26,11 +25,11 @@ use ratatui::{
     widgets::StatefulWidget,
 };
 use stoat_state::{
-    pane::{float_rects, FloatSize, Pane},
-    theme::{scope, PanelRole, Theme, TypeRole},
+    pane::{FloatSize, Pane, float_rects},
+    theme::{PanelRole, Theme, TypeRole, scope},
     undercurl::{self, UndercurlBatch},
 };
-use stoat_widgets::{bar::Bar, text_run, ApcScene};
+use stoat_widgets::{ApcScene, bar::Bar, text_run};
 use stoatty_protocol::command::{Edge, PanelShadow};
 
 /// The pane keys a float's header lists at its right, each a key chord and
@@ -400,7 +399,7 @@ mod tests {
     use super::float_fit;
     use crate::render::chrome::edge_reach;
     use ratatui::layout::Rect;
-    use stoat_state::pane::{float_rects, FloatSize};
+    use stoat_state::pane::{FloatSize, float_rects};
     use stoatty_protocol::command::Edge;
 
     /// The logical px that a float of `size` gives its plate and its Island at

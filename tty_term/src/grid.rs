@@ -6,7 +6,7 @@
 //! are stored fully resolved, so the renderer needs no palette of its own.
 
 use from_command::{
-    bar_from_command, fill_polyline, icon_from_command, text_run_from_command, StoredTextRun,
+    StoredTextRun, bar_from_command, fill_polyline, icon_from_command, text_run_from_command,
 };
 use std::{
     collections::HashMap,
@@ -14,8 +14,8 @@ use std::{
     mem,
     ops::{BitOr, BitOrAssign, Range},
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
     },
 };
 use stoatty_protocol::command::{
@@ -2447,9 +2447,9 @@ impl BitOrAssign for Flags {
 #[cfg(test)]
 mod tests {
     use super::{
-        intern_into, Bar, Border, BorderEdge, BorderId, BorderStyle, Borders, Cell, Flags, Grid,
-        HashMap, Icon, IconKind, LineSummary, MarkId, Minimap, MinimapRun, MinimapStrip, Overlay,
-        PagePool, Polyline, PopoverChrome, Rgb, Rgba, Scale, ScrollRegion, TextRun,
+        Bar, Border, BorderEdge, BorderId, BorderStyle, Borders, Cell, Flags, Grid, HashMap, Icon,
+        IconKind, LineSummary, MarkId, Minimap, MinimapRun, MinimapStrip, Overlay, PagePool,
+        Polyline, PopoverChrome, Rgb, Rgba, Scale, ScrollRegion, TextRun, intern_into,
     };
 
     /// The rows the slide vacates have to come back blank rather than holding
@@ -3580,7 +3580,7 @@ mod tests {
 
 #[cfg(test)]
 mod region_blit_tests {
-    use super::{whole_row, Bar, Damage, Grid, Icon, IconKind, Polyline, Rgb, RowDamage, TextRun};
+    use super::{Bar, Damage, Grid, Icon, IconKind, Polyline, Rgb, RowDamage, TextRun, whole_row};
 
     /// A 2x2 source with a sentinel in every cell and one of each decoration
     /// kind at the region's own origin.

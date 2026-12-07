@@ -4,7 +4,7 @@
 //! and to the working tree's changes, lists the changed files, and ends in its
 //! keys.
 
-use crate::render::{self, chrome, paint::style_rgb, text, TypeScale};
+use crate::render::{self, TypeScale, chrome, paint::style_rgb, text};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -13,11 +13,11 @@ use ratatui::{
 };
 use stoat_state::{
     checkout_confirm::CheckoutConfirm,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
-    text_run::{self, TextRun},
     ApcScene,
+    text_run::{self, TextRun},
 };
 
 /// The files the file line names before it counts the rest.
@@ -206,7 +206,7 @@ mod tests {
         theme::Theme,
     };
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     /// Without a live scene the box is cells, 56 wide and centered at 100 by
     /// 40. It reads the title, the message wrapped onto two rows, the file

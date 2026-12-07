@@ -11,14 +11,14 @@ use crate::{
     jumplist,
     multi_buffer::MultiBufferSnapshot,
     search_state::{
-        compile_cursor_regex, smart_case, CursorRegex, Displaced, LastSearch, SearchInputState,
-        SearchText,
+        CursorRegex, Displaced, LastSearch, SearchInputState, SearchText, compile_cursor_regex,
+        smart_case,
     },
     workspace::Workspace,
 };
 use regex_cursor::Input;
 use std::{collections::HashSet, ops::Range, sync::Arc};
-use stoat_text::{char_is_word, Anchor, Rope, Selection};
+use stoat_text::{Anchor, Rope, Selection, char_is_word};
 
 pub(super) fn open_search_input(stoat: &mut Stoat) -> UpdateEffect {
     open_input(stoat, SearchDirection::Forward)

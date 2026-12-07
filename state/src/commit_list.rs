@@ -500,7 +500,7 @@ fn message_body(message: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{message_body, Preview, PreviewCache, PREVIEW_CACHE_CAP};
+    use super::{PREVIEW_CACHE_CAP, Preview, PreviewCache, message_body};
     use crate::review_session::DiffDocument;
     use std::sync::Arc;
 

@@ -22,13 +22,13 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    Settings,
     fixture::{
         self,
         harness::{Handle, LiveHarness, Query},
     },
     host::LocalFs,
     walkthrough::store,
-    Settings,
 };
 use tempfile::TempDir;
 use tokio::time::{self, Instant};

@@ -1,11 +1,12 @@
 use crossterm::event::Event;
 use std::sync::Arc;
 use stoat::{
+    EventLoop,
     action_handlers::{
         dispatch, movement,
-        view::{align_view, goto_window, page_motion, PageDir, ViewAlign, WindowAlign},
+        view::{PageDir, ViewAlign, WindowAlign, align_view, goto_window, page_motion},
     },
-    app::{focused_editor_mut, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, focused_editor_mut},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap},
     display_map::DisplayPoint,
     editor_state::{EditorState, ScrollGlide},
@@ -16,14 +17,13 @@ use stoat::{
     },
     pane::View,
     test_harness::{
-        editor,
+        TestHarness, editor,
         editor::{focused_cursor_point, focused_head_row, place_cursor},
-        stoat, TestHarness,
+        stoat,
     },
-    EventLoop,
 };
 use stoat_action::{Action, AddSelectionBelow, HalfPageDown, PageDown, PageUp};
-use stoat_text::{cursor_offset, Point};
+use stoat_text::{Point, cursor_offset};
 
 #[test]
 fn ensure_cursor_in_view_follows_cursor_and_noops_when_visible() {

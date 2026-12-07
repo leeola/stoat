@@ -16,7 +16,7 @@ use stoatty_render::{
     test_support::{self, offscreen_target, read_back, require_headless_device, still_frame},
 };
 use stoatty_term::{
-    grid::{whole_row, Border, BorderEdge, BorderStyle, Grid, Rgb, UnderlineStyle},
+    grid::{Border, BorderEdge, BorderStyle, Grid, Rgb, UnderlineStyle, whole_row},
     term::Damage,
 };
 

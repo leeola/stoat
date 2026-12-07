@@ -20,10 +20,10 @@ use crate::{
     buffer::{BufferId, TextBufferSnapshot},
     buffer_registry::{LspSymbolKindIndex, RetainedLspTokens},
     display_map::{
-        highlights::BufferSemanticTokens, syntax_theme, HighlightStyleId, SemanticTokenHighlight,
+        HighlightStyleId, SemanticTokenHighlight, highlights::BufferSemanticTokens, syntax_theme,
     },
     host::{LspHost, OffsetEncoding},
-    lsp::{self, hosts, util, LspSymbolKind},
+    lsp::{self, LspSymbolKind, hosts, util},
 };
 use lsp_types::{
     Position, SemanticToken, SemanticTokenType, SemanticTokensDeltaParams, SemanticTokensEdit,

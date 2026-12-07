@@ -1,13 +1,13 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     agent_ipc::AgentControl,
     pane::{PaneId, View},
     session_report,
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
-    walkthrough, EventLoop,
+    walkthrough,
 };
 use tokio::sync::oneshot;
 

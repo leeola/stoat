@@ -11,7 +11,7 @@ use std::{
 };
 use stoatty_bin::{
     config,
-    headless::{script, HeadlessSession, Scene, Snapshot},
+    headless::{HeadlessSession, Scene, Snapshot, script},
 };
 use stoatty_render::render;
 

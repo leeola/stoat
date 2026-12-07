@@ -214,7 +214,7 @@ fn is_session_file(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{sweep, SweepReport};
+    use super::{SweepReport, sweep};
     use crate::host::{FakeFs, FsHost};
     use std::{
         cell::RefCell,

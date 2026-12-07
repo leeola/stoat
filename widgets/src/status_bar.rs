@@ -1,9 +1,9 @@
 use crate::{
+    ApcScene,
     bar::Bar,
     cells,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 use std::ops::Range;
@@ -433,12 +433,12 @@ fn clip_to_room(text: &str, room: u16, scale: u16) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{box_spans, SegmentBox, StatusBar, StatusSegment};
-    use crate::{panel::Panel, ApcScene};
+    use super::{SegmentBox, StatusBar, StatusSegment, box_spans};
+    use crate::{ApcScene, panel::Panel};
     use ratatui::{buffer::Buffer, layout::Rect};
     use stoatty_protocol::command::{
-        encode_bar, encode_panel, encode_text_run, BarCommand, BorderStyle, Edge, PanelCommand,
-        PanelShadow, TextRunCommand,
+        BarCommand, BorderStyle, Edge, PanelCommand, PanelShadow, TextRunCommand, encode_bar,
+        encode_panel, encode_text_run,
     };
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {

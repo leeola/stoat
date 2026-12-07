@@ -7,20 +7,20 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     apc_emit,
-    app::{Stoat, UpdateEffect, PREVIEW_WHEEL_ROWS},
+    app::{PREVIEW_WHEEL_ROWS, Stoat, UpdateEffect},
     badge::BadgeSource,
     git_status::{
-        stack::{StackNote, StackRow, StackRows, StatusStack},
         GitStatusModel, Note, SectionKind, StatusDials, StatusView,
+        stack::{StackNote, StackRow, StackRows, StatusStack},
     },
     host::{FakeRepoBuilder, FsHost},
-    keymap_state::{active_modal, ActiveModal},
+    keymap_state::{ActiveModal, active_modal},
     minimap::{
-        emit,
-        git_status::{GitStatusStrip, GIT_STATUS_STRIP_ID},
-        ClassTable,
+        ClassTable, emit,
+        git_status::{GIT_STATUS_STRIP_ID, GitStatusStrip},
     },
     picker::PREVIEW_SCALE,
     pool_state::non_pane_pool::GIT_STATUS_PREVIEW,
@@ -31,13 +31,13 @@ use stoat::{
     },
     test_harness::TestHarness,
     theme::Theme,
-    EventLoop,
 };
 use stoat_config::MinimapMode;
 use stoat_widgets::pool;
 use stoatty_protocol::{
+    POOL_SCALE_PROTOCOL,
     command::{self, Command, PoolDropCommand, PoolKind, PoolRegionCommand},
-    frame, POOL_SCALE_PROTOCOL,
+    frame,
 };
 use tokio::sync::mpsc;
 

@@ -1,7 +1,7 @@
 use lsp_types::{FileChangeType, GlobPattern, OneOf, RelativePattern, Uri, WatchKind};
 use std::{path::Path, str::FromStr};
 use stoat::{
-    lsp::watched_files::{compile, WatchedFilesRegistration},
+    lsp::watched_files::{WatchedFilesRegistration, compile},
     test_fixture,
 };
 

@@ -974,7 +974,7 @@ fn respond_as(control: &ControlData, id: u32, result: ResponseResult) -> Option<
 #[cfg(test)]
 mod tests {
     use super::{
-        ImageStore, Screen, MAX_DECODED_BYTES, MAX_DIMENSION, MAX_IMAGES, MAX_PLACEMENTS, RGBA,
+        ImageStore, MAX_DECODED_BYTES, MAX_DIMENSION, MAX_IMAGES, MAX_PLACEMENTS, RGBA, Screen,
     };
     use base64::Engine;
     use stoatty_protocol::kitty::{

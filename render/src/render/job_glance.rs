@@ -7,18 +7,18 @@
 //! A host that lays rows out by pixels draws the box at the board's px, which
 //! end on the last pixel of the chip, and sets its lines 16 px apart.
 
-use crate::render::{job_tray, paint::style_rgb, pixel_rows::RowMetrics, text, TypeScale};
+use crate::render::{TypeScale, job_tray, paint::style_rgb, pixel_rows::RowMetrics, text};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use std::ops::Range;
 use stoat_state::{
     jobs::{self, TraySpan},
     run::Cmd,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 

@@ -28,7 +28,7 @@ use std::{
     sync::Arc,
 };
 use stoat_kit::value::Value;
-pub use write::{write_rows, write_select, TableWrite, WriteError};
+pub use write::{TableWrite, WriteError, write_rows, write_select};
 
 mod cell;
 // The local host layer is the syscall boundary itself, so its direct std::fs

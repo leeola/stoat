@@ -1,6 +1,7 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::path::Path;
 use stoat::{
+    EventLoop,
     action_handlers::{dispatch, picker::picker_step},
     app::UpdateEffect,
     diagnostics_picker::PickerScope,
@@ -8,8 +9,7 @@ use stoat::{
     pane::View,
     run::Cmd,
     test_fixture::{diag, drain_apc, open_scratch_file, store_two_tours},
-    test_harness::{editor, keys, stoat, TestHarness},
-    EventLoop,
+    test_harness::{TestHarness, editor, keys, stoat},
 };
 use stoat_action::{Action, MoveDown, SaveSelection};
 use stoat_text::Point;

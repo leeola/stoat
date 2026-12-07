@@ -10,8 +10,8 @@ pub use ast::{
     CommandStatement, Config, EventBlock, EventType, Expr, FnDecl, Key, KeyPart, LetBinding,
     Predicate, PredicateBlock, RunExpr, Setting, Span, Spanned, Statement, ThemeBlock, Value,
 };
-pub use error::{format_errors, ParseError};
-pub use schema::{settings_schema, PathSeg, SettingDef, ValueShape};
+pub use error::{ParseError, format_errors};
+pub use schema::{PathSeg, SettingDef, ValueShape, settings_schema};
 pub use settings::{
     DataOpen, LineNumbers, MinimapMode, MouseCapturePolicy, RepeatButton, Settings, TabBarMode,
     WrapMode,

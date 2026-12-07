@@ -5,7 +5,7 @@
 //! and a rename so a crash mid-write cannot leave a half-written index.
 
 use crate::{host::FsHost, workspace::anchor_state_dir};
-use codegraph::{decode_manifest, encode_manifest, FileEntry, Manifest, SCHEMA_VERSION};
+use codegraph::{FileEntry, Manifest, SCHEMA_VERSION, decode_manifest, encode_manifest};
 use std::{
     collections::HashSet,
     hash::{Hash, Hasher},
@@ -301,8 +301,8 @@ fn read_bytes(path: &Path, fs: &dyn FsHost) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        prune_shards, read_manifest, read_shard, remove_manifest_entry, update_manifest_entries,
-        update_manifest_entry, write_manifest, write_shard, ManifestEdit,
+        ManifestEdit, prune_shards, read_manifest, read_shard, remove_manifest_entry,
+        update_manifest_entries, update_manifest_entry, write_manifest, write_shard,
     };
     use crate::host::FakeFs;
     use codegraph::{FileEntry, Manifest, SCHEMA_VERSION};

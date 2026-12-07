@@ -32,7 +32,7 @@ use std::{
 };
 use stoat_log::data_dir;
 use stoat_scheduler::Executor;
-use time::{format_description::FormatItem, macros::format_description, OffsetDateTime, UtcOffset};
+use time::{OffsetDateTime, UtcOffset, format_description::FormatItem, macros::format_description};
 
 const TIMESTAMP_FORMAT: &[FormatItem<'_>] =
     format_description!("[year]-[month]-[day]_[hour]-[minute]-[second]");

@@ -432,9 +432,9 @@ fn compile(grammar: &TsLanguage, src: &str) -> Option<Query> {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_indent_ranges, indent_on_outer_node, newline_indent, newline_indent_from,
-        suggested_indent, suggested_indent_from, suggested_indent_scanning, suggested_window,
-        IndentQueries,
+        IndentQueries, collect_indent_ranges, indent_on_outer_node, newline_indent,
+        newline_indent_from, suggested_indent, suggested_indent_from, suggested_indent_scanning,
+        suggested_window,
     };
     use crate::test_util::{lang, parse};
     use stoat_text::Rope;

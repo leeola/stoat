@@ -33,14 +33,14 @@ use snafu::{ResultExt, Snafu};
 #[cfg(unix)]
 pub use sockets::{socket_bind_dir, socket_dir};
 use std::{fs, io, path::PathBuf, sync::OnceLock};
-pub use text_proto::{log_dir, TextProtoLog};
+pub use text_proto::{TextProtoLog, log_dir};
 use tracing_subscriber::{
+    EnvFilter, Registry,
     filter::ParseError,
     fmt,
     layer::SubscriberExt,
     reload,
     util::{SubscriberInitExt, TryInitError},
-    EnvFilter, Registry,
 };
 
 #[derive(Debug, Snafu)]
@@ -228,7 +228,7 @@ fn expand_stoat_log(stoat_log: &str) -> Result<EnvFilter, LogInitError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_filter, default_directives, set_level, LogInitError};
+    use super::{LogInitError, create_filter, default_directives, set_level};
     use tracing::Level;
     use tracing_subscriber::fmt;
 

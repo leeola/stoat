@@ -23,7 +23,7 @@
 //! It only writes `refined_spans`. It never alters byte ranges, kinds, pairing,
 //! or hunk extents.
 
-use super::{line_diff, ChangeKind, DiffChange, MatchedPair, Side};
+use super::{ChangeKind, DiffChange, MatchedPair, Side, line_diff};
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use std::{collections::HashMap, ops::Range, str::Chars};
 
@@ -335,7 +335,7 @@ impl<'a> TokenSource for CharTokens<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{refine_pair, MatchedPair, PairSpans, MAX_CHAR_DIFFED_LINES};
+    use super::{MAX_CHAR_DIFFED_LINES, MatchedPair, PairSpans, refine_pair};
     use std::ops::Range;
 
     /// Refine one pair at offset zero, returning its spans and its unchanged

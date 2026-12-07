@@ -1,6 +1,6 @@
 use crate::{
     fake::fs::FakeFs,
-    watch::{merge_event_kind, FsEventKind, FsWatchEvent, FsWatchHost, WakeFn, WatchToken},
+    watch::{FsEventKind, FsWatchEvent, FsWatchHost, WakeFn, WatchToken, merge_event_kind},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},

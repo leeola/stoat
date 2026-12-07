@@ -1,7 +1,7 @@
 use compact_str::CompactString;
 use ignore::{
-    gitignore::{Gitignore, GitignoreBuilder},
     Match, Walk, WalkBuilder,
+    gitignore::{Gitignore, GitignoreBuilder},
 };
 use std::{
     io,
@@ -959,7 +959,7 @@ fn writable(path: &Path) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{process_umask, FsHost, LocalFs};
+    use super::{FsHost, LocalFs, process_umask};
     use std::{
         fs,
         ops::ControlFlow,

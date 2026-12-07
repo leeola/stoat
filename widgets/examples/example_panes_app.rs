@@ -13,13 +13,13 @@
 //! as the PTY shell by the `panes` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{io, thread, time::Duration};
-use stoat_widgets::{border::Border, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, border::Border};
 use stoatty_protocol::command::BorderStyle;
 
 /// Editor background (`#282c34`) and foreground (`#abb2bf`), the One Dark colors

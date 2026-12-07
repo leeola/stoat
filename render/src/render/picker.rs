@@ -6,13 +6,13 @@
 //! a `PathPicker`, so both render through these functions and cannot drift.
 
 use crate::render::{
+    TypeScale,
     chrome::{PlateColors, SELECTED_ROW_RADIUS},
-    editor::{self, render_editor, ResolvedChrome},
+    editor::{self, ResolvedChrome, render_editor},
     input_view,
     paint::style_rgb,
-    pixel_rows::{self, PixelBar, Placer, RowMetrics, RunsAt, ROW_PAD},
+    pixel_rows::{self, PixelBar, Placer, ROW_PAD, RowMetrics, RunsAt},
     text::{clip_to_width, write_str, write_str_clipped},
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -35,10 +35,10 @@ use stoat_state::{
     host::FsHost,
     input_view::InputView,
     picker::{
-        write_row_display, PickList, PlateFit, Preview, RowStart, RowTops, ScaledPreview,
-        PREVIEW_NUMBER_DIGITS, PREVIEW_RULE_CELLS, PREVIEW_SCALE, SHARE_SCALE,
+        PREVIEW_NUMBER_DIGITS, PREVIEW_RULE_CELLS, PREVIEW_SCALE, PickList, PlateFit, Preview,
+        RowStart, RowTops, SHARE_SCALE, ScaledPreview, write_row_display,
     },
-    theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
     workspace::Workspace,
 };
 use stoat_text::Point;
@@ -3108,13 +3108,13 @@ pub(crate) fn fitted_split(
 #[cfg(test)]
 mod tests {
     use super::{
-        test_support::{match_theme, rounded_row_boxes, rounded_row_theme, row_boxes, ROW_SELECT},
+        test_support::{ROW_SELECT, match_theme, rounded_row_boxes, rounded_row_theme, row_boxes},
         *,
     };
     use crate::render::test_fixture::render_picker::{
-        painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands, plate_header_theme,
-        plate_run, title_meta, FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND,
-        PLATE_LABEL, PLATE_MUTED, PLATE_TEXT,
+        FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL, PLATE_MUTED,
+        PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
+        plate_header_theme, plate_run, title_meta,
     };
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{buffer::Cell, style::Color};
@@ -3122,11 +3122,11 @@ mod tests {
     use stoat_state::{
         app::{SeparatorAxis, SplitSeparator},
         host::FakeFs,
-        picker::{preview_columns, RowStart, DEFAULT_LIST_SHARE, INDEXED_ROWS},
+        picker::{DEFAULT_LIST_SHARE, INDEXED_ROWS, RowStart, preview_columns},
     };
     use stoatty_protocol::command::{
-        decode_stream, encode_bar, BarCommand, BorderStyle, Command, Edge, PanelCommand,
-        PanelShadow, TextRunCommand,
+        BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
+        decode_stream, encode_bar,
     };
 
     /// A path whose 42-char label wraps at its slashes onto four lines of a

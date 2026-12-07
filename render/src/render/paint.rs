@@ -15,8 +15,8 @@ use ratatui::{
 use std::fmt::Write;
 use stoat_state::display_map::display_width;
 pub(crate) use stoat_state::theme_colors::{
-    blend, brighten_style, dim_rgb, floor_rgb, floor_style, luma, palette_index, style_rgb,
-    FAINT_CONTRAST_FLOOR,
+    FAINT_CONTRAST_FLOOR, blend, brighten_style, dim_rgb, floor_rgb, floor_style, luma,
+    palette_index, style_rgb,
 };
 
 /// Fill `cols` content cells from `start_x` with a background wash, leaving each

@@ -672,8 +672,8 @@ fn offset(at: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        csv::{self, CsvOptions},
         Doc, DocBuilder, DocError, NodeId, NodeRef,
+        csv::{self, CsvOptions},
     };
     use crate::value::{Kind, Record, Scalar, Tagged, Value};
     use std::{

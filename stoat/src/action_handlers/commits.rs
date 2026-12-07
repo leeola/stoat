@@ -5,7 +5,7 @@ use crate::{
         SelectionSearch,
     },
     commit_picker,
-    commit_preview::{spawn_commit_preview_load, PreviewHighlights},
+    commit_preview::{PreviewHighlights, spawn_commit_preview_load},
     pane::{PaneId, View},
     view_lifecycle::EditorDisposal,
     workspace::Workspace,

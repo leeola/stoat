@@ -5,22 +5,22 @@
 //! flags, and viewport rows. This module is the conversion between them, and it
 //! owns the palette the color half resolves against.
 
-use super::{Cursor, CursorShape, ResponseSink, PALETTE_LEN};
+use super::{Cursor, CursorShape, PALETTE_LEN, ResponseSink};
 use crate::{
-    grid::{whole_row, BorderId, Cell, Flags, Grid, MarkId, Rgb, RowDamage, Scale, UnderlineStyle},
+    grid::{BorderId, Cell, Flags, Grid, MarkId, Rgb, RowDamage, Scale, UnderlineStyle, whole_row},
     theme::Theme,
 };
 use alacritty_terminal::{
+    Term,
     grid::Dimensions,
     index::{Column, Line},
     selection::SelectionRange,
     term::{
+        RenderableCursor,
         cell::{Cell as TermCell, Flags as TermFlags},
         color::Colors,
-        RenderableCursor,
     },
     vte::ansi::{Color, CursorShape as TermCursorShape, NamedColor},
-    Term,
 };
 use std::ops::Range;
 
@@ -426,9 +426,5 @@ pub(super) fn default_palette(theme: &Theme) -> [Rgb; PALETTE_LEN] {
 
 /// Map a 0..6 cube coordinate to its channel value (0, then 95..255 by 40).
 fn cube_channel(level: u8) -> u8 {
-    if level == 0 {
-        0
-    } else {
-        55 + level * 40
-    }
+    if level == 0 { 0 } else { 55 + level * 40 }
 }

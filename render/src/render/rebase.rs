@@ -1,6 +1,6 @@
 use crate::render::{
-    text::{truncate_to_cols, write_str},
     FrameCtx,
+    text::{truncate_to_cols, write_str},
 };
 use ratatui::{buffer::Buffer, layout::Rect};
 use stoat_state::{host::RebaseTodoOp, pane::Pane, rebase::RebaseState};

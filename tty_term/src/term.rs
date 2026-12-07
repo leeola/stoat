@@ -11,19 +11,19 @@
 pub use crate::grid::Damage;
 use crate::{
     grid::{
-        self, from_command::StoredTextRun, whole_row, Cell, DocumentOffset, Flags, Grid,
-        MinimapView, PagePool, PoolRegion, Rgb, RowDamage,
+        self, Cell, DocumentOffset, Flags, Grid, MinimapView, PagePool, PoolRegion, Rgb, RowDamage,
+        from_command::StoredTextRun, whole_row,
     },
     theme::Theme,
 };
 use alacritty_terminal::{
+    Term,
     event::{Event, EventListener, WindowSize},
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
-    term::{viewport_to_point, Config, TermDamage, TermMode},
+    term::{Config, TermDamage, TermMode, viewport_to_point},
     vte::ansi::{Handler, NamedColor, Processor, Rgb as VteRgb},
-    Term,
 };
 use decorate::{
     apply_bars, apply_borders, apply_icons, apply_line_layout, apply_minimaps, apply_panels,
@@ -35,7 +35,7 @@ use project::{
     default_palette, detect_shift, indexed, mark_selection_change, named_color, project_cell,
     project_cursor, project_term_cells, project_term_rows, row_bounds,
 };
-use scan::{notification_from_osc, EscEvent, EscScanner, ESC, XTVERSION_REPLY};
+use scan::{ESC, EscEvent, EscScanner, XTVERSION_REPLY, notification_from_osc};
 use std::{
     collections::{BTreeMap, HashMap},
     mem,

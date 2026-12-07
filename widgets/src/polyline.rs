@@ -1,4 +1,4 @@
-use crate::{cells, ApcScene};
+use crate::{ApcScene, cells};
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 use stoatty_protocol::command::{self, PolylineCommand};
 
@@ -50,7 +50,7 @@ mod tests {
     use super::Polyline;
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-    use stoatty_protocol::command::{encode_polyline, PolylineCommand};
+    use stoatty_protocol::command::{PolylineCommand, encode_polyline};
 
     #[test]
     fn emits_a_path_at_absolute_sixteenths() {

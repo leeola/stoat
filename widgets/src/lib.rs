@@ -807,11 +807,11 @@ fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
-    use super::{restore_bytes, ApcScene};
+    use super::{ApcScene, restore_bytes};
     use stoatty_protocol::command::{
-        self, encode_border, encode_ink, encode_lane_begin, encode_lane_end, encode_line_layout,
-        encode_reset, encode_scroll_region, BorderCommand, BorderStyle, Edge, LineLayoutCommand,
-        PanelCommand, PanelShadow, ScrollRegionCommand,
+        self, BorderCommand, BorderStyle, Edge, LineLayoutCommand, PanelCommand, PanelShadow,
+        ScrollRegionCommand, encode_border, encode_ink, encode_lane_begin, encode_lane_end,
+        encode_line_layout, encode_reset, encode_scroll_region,
     };
 
     fn border() -> BorderCommand {

@@ -10,22 +10,22 @@ use stoat::{
     render::{
         chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
         command_palette::{
-            block_pixels, palette_arg_layout, render_command_palette, run_block_origin,
-            PIXEL_DOC_EDGE, PIXEL_LIST_EDGE,
+            PIXEL_DOC_EDGE, PIXEL_LIST_EDGE, block_pixels, palette_arg_layout,
+            render_command_palette, run_block_origin,
         },
         editor::resolve_chrome,
     },
     run::Cmd,
     test_fixture::{
         plate_islands,
-        render_command_palette::{layout, M1},
+        render_command_palette::{M1, layout},
         row_rules,
     },
     test_harness::TestHarness,
     theme::Theme,
     theme_colors::style_rgb,
 };
-use stoatty_protocol::command::{decode_stream, Command, Edge};
+use stoatty_protocol::command::{Command, Edge, decode_stream};
 
 /// The list of a file argument names its open, completion, scope, and
 /// history keys.

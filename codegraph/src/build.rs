@@ -241,7 +241,7 @@ mod tests {
     use crate::{CodeGraph, Confidence, EdgeKind, FileId, FileShard, SymbolKey, Target};
     use std::{collections::HashMap, ops::Range};
     use stoat_language::{
-        extract_references, extract_symbols, parse_rope, LanguageRegistry, SymbolKind,
+        LanguageRegistry, SymbolKind, extract_references, extract_symbols, parse_rope,
     };
     use stoat_text::Rope;
 

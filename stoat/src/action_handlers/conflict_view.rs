@@ -10,7 +10,7 @@ use crate::{
     editor_view,
     git_jobs::{self, GitJob, GitLanding, GitWork},
     git_status::Note,
-    host::{git::GitHost, ConflictedFile},
+    host::{ConflictedFile, git::GitHost},
     jumplist,
     jumplist::JumpEntry,
     merge_view::{ChunkState, ConflictChunk, MergeDoc, MergeRow, RowPick, Side},
@@ -22,7 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
 };
 use stoat_action::ActionKind;
 use stoat_language::LanguageRegistry;

@@ -13,13 +13,13 @@
 //! speaks.
 
 use crate::{
+    Settings, Stoat,
     event_loop::EventLoop,
     host::LocalFsWatcher,
     input_parse::{self, InputParseError, InputStep},
     lsp::hosts,
     run,
     ui::RenderFrame,
-    Settings, Stoat,
 };
 use crossterm::event::Event;
 use ratatui::buffer::Buffer;
@@ -39,7 +39,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     runtime::{Builder, Runtime},
-    sync::{mpsc, watch, Notify},
+    sync::{Notify, mpsc, watch},
     time::{self, Instant},
 };
 

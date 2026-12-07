@@ -19,7 +19,7 @@ use crate::{
     workspace::WorkspaceId,
 };
 use codegraph::{
-    build_shard, decode_shard, FileEntry, FileId, FileShard, Manifest, SCHEMA_VERSION,
+    FileEntry, FileId, FileShard, Manifest, SCHEMA_VERSION, build_shard, decode_shard,
 };
 use std::{
     cmp::Reverse,
@@ -27,17 +27,17 @@ use std::{
     ops::{ControlFlow, Range},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
 };
 use stoat_language::{
-    edit_tree, enclosing_symbol_item, extract_references, extract_symbols, grammar_yields_symbols,
-    parse_rope, structural_diff, Language, LanguageRegistry, Node, RefSite, SymbolDef, Tree,
+    Language, LanguageRegistry, Node, RefSite, SymbolDef, Tree, edit_tree, enclosing_symbol_item,
+    extract_references, extract_symbols, grammar_yields_symbols, parse_rope, structural_diff,
 };
 use stoat_scheduler::{Executor, Task};
-use stoat_text::{patch::Patch, LineEnding, Rope};
-use tokio::sync::{mpsc::UnboundedSender, Notify};
+use stoat_text::{LineEnding, Rope, patch::Patch};
+use tokio::sync::{Notify, mpsc::UnboundedSender};
 
 /// A unit of index progress delivered from the build job to the event loop.
 pub enum IndexUpdate {
@@ -940,8 +940,8 @@ fn meets_any<T>(items: &[T], range: &Range<usize>, span: impl Fn(&T) -> &Range<u
 #[cfg(test)]
 mod tests {
     use super::{
-        build_index, carry, edit_window, extract_buffer, extract_shard, index_file, indexable,
-        load_or_extract, Extraction, IndexBuild, IndexUpdate, ShardSource,
+        Extraction, IndexBuild, IndexUpdate, ShardSource, build_index, carry, edit_window,
+        extract_buffer, extract_shard, index_file, indexable, load_or_extract,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -957,11 +957,11 @@ mod tests {
         path::{Path, PathBuf},
         sync::Arc,
     };
-    use stoat_language::{edit_tree, parse_rope, structural_diff, Language, LanguageRegistry};
+    use stoat_language::{Language, LanguageRegistry, edit_tree, parse_rope, structural_diff};
     use stoat_scheduler::TestScheduler;
     use stoat_text::{
-        patch::{Edit, Patch},
         Rope,
+        patch::{Edit, Patch},
     };
     use tokio::sync::Notify;
 
@@ -1535,13 +1535,15 @@ mod b {
         let fs = FakeFs::new();
         fs.write(Path::new("/repo/notes.xyz"), b"not code").unwrap();
         let registry = LanguageRegistry::standard();
-        assert!(index_file(
-            &fs,
-            &registry,
-            Path::new("/repo"),
-            Path::new("/repo/notes.xyz")
-        )
-        .is_none());
+        assert!(
+            index_file(
+                &fs,
+                &registry,
+                Path::new("/repo"),
+                Path::new("/repo/notes.xyz")
+            )
+            .is_none()
+        );
     }
 
     /// Every path a read reached, so a test can assert a path was never read

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    render::{self, sketch::rough::COMPONENT_GAP, GridLayout, HostRide},
+    render::{self, GridLayout, HostRide, sketch::rough::COMPONENT_GAP},
     test_support::{read_back, require_headless_device},
 };
 use stoatty_protocol::command::{
@@ -11,13 +11,13 @@ use stoatty_protocol::command::{
 };
 use stoatty_term::grid::{BorderStyle, Panel, PanelShadow, Rgb};
 use wgpu::{
+    Color, CommandEncoderDescriptor, Extent3d, LoadOp, Operations, RenderPassColorAttachment,
+    RenderPassDescriptor, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureUsages, TextureViewDescriptor,
     naga::{
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     },
-    Color, CommandEncoderDescriptor, Extent3d, LoadOp, Operations, RenderPassColorAttachment,
-    RenderPassDescriptor, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureUsages, TextureViewDescriptor,
 };
 
 /// A reserved WGSL keyword, a type mismatch, or a stale binding fails at

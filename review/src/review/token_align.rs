@@ -10,7 +10,7 @@
 //! prose refine found equal inside one pin rows as tokens do, so a line
 //! inserted in the middle of a long string shifts no row after it.
 
-use super::{line_byte_offsets, RowPlan, WalkSide};
+use super::{RowPlan, WalkSide, line_byte_offsets};
 use std::{cmp::Ordering, collections::VecDeque, iter, ops::Range};
 use stoat_language::structural_diff::MatchedPair;
 

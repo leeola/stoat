@@ -1,15 +1,14 @@
 use ratatui::layout::Rect;
 use std::path::{Path, PathBuf};
 use stoat::{
-    app, commit_picker,
-    render::{blame_card::CARD_EDGES, OVERLAY_LANE},
+    EventLoop, app, commit_picker,
+    render::{OVERLAY_LANE, blame_card::CARD_EDGES},
     test_harness::{CommitSpec, TestHarness},
     theme::PanelRole,
-    EventLoop,
 };
 use stoatty_protocol::{
-    command::{decode_stream, BorderStyle, Command, Edge},
     PROTOCOL_VERSION,
+    command::{BorderStyle, Command, Edge, decode_stream},
 };
 
 /// A nudge of the overlay lane as its offset, or a panel of it as its

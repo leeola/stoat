@@ -268,7 +268,7 @@ impl Display for SgrBg {
 #[cfg(test)]
 mod tests {
     use super::{
-        build, snapshot_cells, UndercurlBatch, UndercurlSpan, UndercurlStamp, UnderlineKind,
+        UndercurlBatch, UndercurlSpan, UndercurlStamp, UnderlineKind, build, snapshot_cells,
     };
     use ratatui::{
         buffer::Buffer,

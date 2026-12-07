@@ -13,9 +13,9 @@ use std::{
 };
 use stoat_language::ScopeSegment;
 use stoat_text::{
-    patch::Patch, tree_map::TreeMap, Anchor, AnchorRangeExt, Bias, CharsAt, ContextLessSummary,
-    Cursor, Dimension, Dimensions, Edit, Item, KeyedItem, MeasuredChunksInRange, Point,
-    ReversedCharsAt, Rope, SeekTarget, SumTree, TextSummary,
+    Anchor, AnchorRangeExt, Bias, CharsAt, ContextLessSummary, Cursor, Dimension, Dimensions, Edit,
+    Item, KeyedItem, MeasuredChunksInRange, Point, ReversedCharsAt, Rope, SeekTarget, SumTree,
+    TextSummary, patch::Patch, tree_map::TreeMap,
 };
 
 /// Shared empty highlight endpoints, for the row walkers that read the chunk
@@ -1534,17 +1534,17 @@ impl FoldSnapshot {
             .find::<Dimensions<InlayPoint, FoldPoint>, _>((), &inlay_point, Bias::Right);
         match item {
             Some(t) if t.placeholder_text.is_some() => {
-                if bias == Bias::Left || inlay_point.0 == start.0 .0 {
+                if bias == Bias::Left || inlay_point.0 == start.0.0 {
                     start.1
                 } else {
                     end.1
                 }
             },
             Some(_) | None => {
-                let overshoot = point_overshoot(start.0 .0, inlay_point.0);
+                let overshoot = point_overshoot(start.0.0, inlay_point.0);
                 // A column past the end of the line the transform covers would
                 // otherwise carry straight through into the next one.
-                FoldPoint((start.1 .0 + overshoot).min(end.1 .0))
+                FoldPoint((start.1.0 + overshoot).min(end.1.0))
             },
         }
     }
@@ -1556,8 +1556,8 @@ impl FoldSnapshot {
         match item {
             Some(t) if t.placeholder_text.is_some() => start.0,
             Some(_) | None => {
-                let overshoot = point_overshoot(start.1 .0, fold_point.0);
-                InlayPoint(start.0 .0 + overshoot)
+                let overshoot = point_overshoot(start.1.0, fold_point.0);
+                InlayPoint(start.0.0 + overshoot)
             },
         }
     }
@@ -1579,16 +1579,16 @@ impl FoldSnapshot {
 
         if transform.placeholder_text.is_some() {
             // A fold is one indivisible position, so a caret lands on an edge.
-            if bias == Bias::Left || point.0 == start.1 .0 {
+            if bias == Bias::Left || point.0 == start.1.0 {
                 start.1
             } else {
                 end.1
             }
         } else {
-            let overshoot = point_overshoot(start.1 .0, point.0);
-            let inlay_point = InlayPoint(start.0 .0 + overshoot);
+            let overshoot = point_overshoot(start.1.0, point.0);
+            let inlay_point = InlayPoint(start.0.0 + overshoot);
             let clipped = self.inlay_snapshot.clip_point(inlay_point, bias);
-            FoldPoint(start.1 .0 + point_overshoot(start.0 .0, clipped.0))
+            FoldPoint(start.1.0 + point_overshoot(start.0.0, clipped.0))
         }
     }
 
@@ -1666,7 +1666,7 @@ impl FoldSnapshot {
         let (start, _, item) = self
             .transforms
             .find::<Dimensions<FoldPoint, TransformSummary>, _>((), &target, Bias::Right);
-        let overshoot = point_overshoot(start.0 .0, target.0);
+        let overshoot = point_overshoot(start.0.0, target.0);
         let mut offset = start.1.output.len;
         if overshoot != Point::zero() {
             let transform = item.expect("a fold row within range sits in a transform");
@@ -2022,7 +2022,7 @@ impl<'a> FoldChunksInner<'a> {
             let cursor_end = self.cursor.end();
             let trans_start_fold = cursor_start.0;
             let trans_end_fold = cursor_end.0;
-            let trans_start_inlay = cursor_start.1 .0;
+            let trans_start_inlay = cursor_start.1.0;
 
             if trans_start_fold.0 >= self.end.0 {
                 return None;
@@ -2083,15 +2083,15 @@ impl FoldPointCursor<'_> {
         let end = self.cursor.end();
         match self.cursor.item() {
             Some(t) if t.placeholder_text.is_some() => {
-                if bias == Bias::Left || inlay_point.0 == start.0 .0 {
+                if bias == Bias::Left || inlay_point.0 == start.0.0 {
                     start.1
                 } else {
                     end.1
                 }
             },
             Some(_) | None => {
-                let overshoot = point_overshoot(start.0 .0, inlay_point.0);
-                FoldPoint((start.1 .0 + overshoot).min(end.1 .0))
+                let overshoot = point_overshoot(start.0.0, inlay_point.0);
+                FoldPoint((start.1.0 + overshoot).min(end.1.0))
             },
         }
     }
@@ -2285,7 +2285,7 @@ mod tests {
         ptr,
         sync::{Arc, RwLock},
     };
-    use stoat_text::{patch::Patch, Anchor, Bias};
+    use stoat_text::{Anchor, Bias, patch::Patch};
 
     /// Rows with a tab, with three-byte characters, and with ASCII alone.
     const PLAIN_ROWS: &str = "a\tb\n\u{65e5}\u{672c}x\nfold\nlast";

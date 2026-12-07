@@ -168,7 +168,7 @@ fn word(word: &str) -> Item {
 
 #[cfg(test)]
 mod tests {
-    use super::{complete, Completions, Item, ItemKind};
+    use super::{Completions, Item, ItemKind, complete};
     use crate::{
         reference::{CAST_TYPES, FUNCTIONS, META_FIELDS, STEPS, WORDS},
         span::Span,

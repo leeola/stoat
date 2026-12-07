@@ -146,7 +146,7 @@ pub fn detect_indent_style(rope: &Rope) -> Option<IndentStyle> {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_indent_style, IndentStyle};
+    use super::{IndentStyle, detect_indent_style};
     use crate::Rope;
 
     fn detect(text: &str) -> Option<IndentStyle> {

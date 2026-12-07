@@ -3,6 +3,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range as LspRange};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{ops::Range, time::Duration};
 use stoat::{
+    EventLoop,
     apc_emit::editor_pool_panes,
     commit_context::{self, ContextFile, TraySelection},
     commit_picker::{age_label, now_epoch},
@@ -11,14 +12,13 @@ use stoat::{
     render::FLOAT_LANE,
     test_fixture::mouse_event,
     test_harness::TestHarness,
-    theme::{scope, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, scope},
     theme_colors::{dim_rgb, style_rgb},
-    EventLoop,
 };
 use stoat_widgets::text_run;
 use stoatty_protocol::{
-    command::{decode_stream, BarCommand, Command, TextRunCommand},
     PROTOCOL_VERSION,
+    command::{BarCommand, Command, TextRunCommand, decode_stream},
 };
 
 /// The tray's surface in ermine, `#141619`.
@@ -66,8 +66,7 @@ const LONG_PATH: &str = "stoat_tests/tests/paint/minimap_diff_status_row.rs";
 
 /// The key line of a commit draft whose tray does not have the keys, from its
 /// pad cell.
-const COMMIT_KEY_LINE: &str =
-    " :w :q commit  :q! abort  Tab files  s stage file  Enter open diff  C-d C-u scroll commits  :git amend amend instead";
+const COMMIT_KEY_LINE: &str = " :w :q commit  :q! abort  Tab files  s stage file  Enter open diff  C-d C-u scroll commits  :git amend amend instead";
 
 /// The live tray's right column's left edge, s16(-1 + 1136 / 2) = 1008
 /// sixteenths from the body's left.

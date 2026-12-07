@@ -1,4 +1,4 @@
-use crate::{cells, ApcScene};
+use crate::{ApcScene, cells};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use stoatty_protocol::command::{self, IconCommand, IconKind};
 
@@ -79,7 +79,7 @@ mod tests {
     use super::Icon;
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
-    use stoatty_protocol::command::{encode_icon, IconCommand, IconKind};
+    use stoatty_protocol::command::{IconCommand, IconKind, encode_icon};
 
     #[test]
     fn emits_an_icon_frame_at_the_area() {

@@ -10,16 +10,16 @@
 //! ([`minimap_top`], [`thumb_geometry`], [`build_strip`]) is unit-tested without a
 //! GPU.
 
-use crate::render::{rgb_f32, CellMetrics, GridLayout, GridVersion, Occluder};
+use crate::render::{CellMetrics, GridLayout, GridVersion, Occluder, rgb_f32};
 use bytemuck::{Pod, Zeroable};
 use stoatty_term::grid::{Grid, LineSummary, Minimap, MinimapStrip, MinimapView, Rgb, Rgba};
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState, Buffer,
-    BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState, ColorWrites, Device,
-    FragmentState, PipelineLayoutDescriptor, Queue, RenderPass, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
-    VertexBufferLayout, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingType, BlendState, Buffer, BufferBindingType, BufferDescriptor,
+    BufferUsages, ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor,
+    Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
+    ShaderSource, ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    vertex_attr_array,
 };
 
 /// Instance buffer capacity, in quads, allocated up front. Grows by doubling.
@@ -758,9 +758,9 @@ fn rgb_opaque_f32(color: Rgb) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_strip, minimap_top, strip_layout, thumb_geometry, MinimapPass};
+    use super::{MinimapPass, build_strip, minimap_top, strip_layout, thumb_geometry};
     use crate::{
-        render::{panel_occluder, CellMetrics, GridLayout, Occluder},
+        render::{CellMetrics, GridLayout, Occluder, panel_occluder},
         test_support::{read_back, require_headless_device},
     };
     use std::collections::HashMap;
@@ -770,13 +770,13 @@ mod tests {
         PanelShadow, Rgb, Rgba,
     };
     use wgpu::{
+        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue,
+        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
         naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         },
-        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue,
-        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     };
 
     /// The square readback target's edge, in pixels. Four bytes a texel makes a

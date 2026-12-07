@@ -15,16 +15,16 @@
 //! shell by the `diagnostics` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{
     io::{self, Write},
     thread,
 };
-use stoat_widgets::{icon::Icon, popover::Popover, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, icon::Icon, popover::Popover};
 use stoatty_protocol::command::{IconKind, PopoverChrome};
 
 /// Editor background (`#282c34`) and foreground (`#abb2bf`), the One Dark colors

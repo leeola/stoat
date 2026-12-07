@@ -29,7 +29,7 @@ use crate::{
     app::Stoat,
     buffer::{BufferId, TextBufferSnapshot},
     completion::{
-        applicable_sources, CompletionContext, CompletionItem, CompletionPopup, CompletionSource,
+        CompletionContext, CompletionItem, CompletionPopup, CompletionSource, applicable_sources,
     },
     fuzzy,
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},

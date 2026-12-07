@@ -12,21 +12,20 @@
 use crate::signals;
 use crate::{
     anim::{
-        advance_pool_glide, advance_sketches, anchored_shift, cell_in_region, cursor_in_region,
-        cursor_position, forced_damage, intersect_scissor, project_frame,
-        refresh_popover_overflows, region_scissor, seed_settle_flight, shift_scissor,
-        step_anchored_cursor, step_cursor, step_grid_scroll, step_popover_scroll,
-        step_region_scroll, step_scrollback_scroll, ActivePool, AnchorRide, FrameProjection,
-        PoolAnim, PoolFrame, PoolStep, PopoverScroll, SketchClocks, EASE_BASELINE_FRAME,
-        MAX_EASE_DT,
+        ActivePool, AnchorRide, EASE_BASELINE_FRAME, FrameProjection, MAX_EASE_DT, PoolAnim,
+        PoolFrame, PoolStep, PopoverScroll, SketchClocks, advance_pool_glide, advance_sketches,
+        anchored_shift, cell_in_region, cursor_in_region, cursor_position, forced_damage,
+        intersect_scissor, project_frame, refresh_popover_overflows, region_scissor,
+        seed_settle_flight, shift_scissor, step_anchored_cursor, step_cursor, step_grid_scroll,
+        step_popover_scroll, step_region_scroll, step_scrollback_scroll,
     },
     config::{self, Config, CursorAnimation},
     input::{
-        alternate_scroll_bytes, cell_at, chord_char, chord_csi_u, encode_key, font_step,
-        font_step_target, ipc_button, ipc_button_for_code, is_modifier_key, modifier_bits,
-        paste_bytes, sgr_button_bytes, sgr_modifier_bits, sgr_motion_bytes, sgr_wheel_bytes,
-        stepped_font_size, swallow_super_combo, wheel_lines, wheel_travel, zoom_csi_u,
-        KeyEventKind, KeyPress,
+        KeyEventKind, KeyPress, alternate_scroll_bytes, cell_at, chord_char, chord_csi_u,
+        encode_key, font_step, font_step_target, ipc_button, ipc_button_for_code, is_modifier_key,
+        modifier_bits, paste_bytes, sgr_button_bytes, sgr_modifier_bits, sgr_motion_bytes,
+        sgr_wheel_bytes, stepped_font_size, swallow_super_combo, wheel_lines, wheel_travel,
+        zoom_csi_u,
     },
     pty::{self, Pty, PtyOutput, PtyWriter},
     stoat_bin,
@@ -41,9 +40,9 @@ use std::{
     mem,
     path::{Path, PathBuf},
     sync::{
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::Sender,
-        Arc,
     },
     time::{Duration, Instant},
 };
@@ -60,16 +59,16 @@ use stoatty_protocol::{
 };
 use stoatty_render::{
     gpu::{
-        fontdb::Database as FontDatabase, FontConfig, FontLoad, Frame, FrameOutcome, GpuContext,
-        PoolCell, PoolComposite, Scroll, SharedFonts, SharedGpu, SketchReveal,
+        FontConfig, FontLoad, Frame, FrameOutcome, GpuContext, PoolCell, PoolComposite, Scroll,
+        SharedFonts, SharedGpu, SketchReveal, fontdb::Database as FontDatabase,
     },
-    render::{self, background::CursorFill, GridLayout},
+    render::{self, GridLayout, background::CursorFill},
 };
 use stoatty_term::{
+    NON_PANE_POOL_BASE,
     grid::{Grid, PoolKind, Rgb},
     term::{Damage, PoolView, TermEvent, Terminal},
     theme::Theme,
-    NON_PANE_POOL_BASE,
 };
 #[cfg(target_os = "linux")]
 use winit::platform::wayland::WindowAttributesExtWayland;
@@ -4644,38 +4643,39 @@ fn selection_copy_text(terminal: &FairMutex<Terminal>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
+        ActivePool, ForceFull, FrameOutcome, Input, MAX_AUX_WINDOWS, PendingResize, PoolView,
+        PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
         app_has_focus, aux_content_hash, aux_drag_event, aux_geometry_hash, aux_pool_composite,
         bell_should_ring, classify_window_open, compose_aux_grid, earliest, forced_damage,
         gesture_cell, grid_pixels, grid_window_size, net_font_step, notification_should_show,
         pointer_pool_at, pool_cell, pool_composite, pool_drag_reports, pool_grid_reports,
         selection_copy_text, side_button_event, snap_shift_to_pixels, step_popovers,
         swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
-        ActivePool, ForceFull, FrameOutcome, Input, PendingResize, PoolView, PtyWrite, TermEvent,
-        Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute, MAX_AUX_WINDOWS,
     };
     #[cfg(unix)]
     use super::{
-        serve_window_events, window_socket_path, AtomicBool, Ordering, PathBuf, UnixListener,
-        WindowSocket,
+        AtomicBool, Ordering, PathBuf, UnixListener, WindowSocket, serve_window_events,
+        window_socket_path,
     };
     use crate::{
         anim::{
-            project_frame, FrameProjection, PoolAnim, PoolFrame, PopoverScroll,
-            EASE_BASELINE_FRAME, POPOVER_DWELL,
+            EASE_BASELINE_FRAME, FrameProjection, POPOVER_DWELL, PoolAnim, PoolFrame,
+            PopoverScroll, project_frame,
         },
         input::{alternate_scroll_bytes, sgr_motion_bytes, sgr_wheel_bytes},
     };
     use alacritty_terminal::sync::FairMutex;
     #[cfg(unix)]
-    use std::sync::{mpsc, Arc};
+    use std::sync::{Arc, mpsc};
     use std::{
         collections::BTreeMap,
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
-        encode_fill, encode_fill_end, encode_hello, encode_ident_reply, encode_pool_anchor,
-        encode_pool_drop, encode_pool_region, encode_scroll, FillCommand, HelloCommand, IdentReply,
-        PoolAnchorCommand, PoolDropCommand, PoolKind, PoolRegionCommand, ScrollCommand,
+        FillCommand, HelloCommand, IdentReply, PoolAnchorCommand, PoolDropCommand, PoolKind,
+        PoolRegionCommand, ScrollCommand, encode_fill, encode_fill_end, encode_hello,
+        encode_ident_reply, encode_pool_anchor, encode_pool_drop, encode_pool_region,
+        encode_scroll,
     };
     use stoatty_render::{gpu::PoolCell, render::GridLayout};
     use stoatty_term::{
@@ -5649,7 +5649,9 @@ mod tests {
         let reanchored = anchor_reports();
 
         assert_eq!(
-            [declared, held, stepped, retired, redeclared, anchored, reanchored],
+            [
+                declared, held, stepped, retired, redeclared, anchored, reanchored
+            ],
             [
                 sized(8, 4),
                 vec![],

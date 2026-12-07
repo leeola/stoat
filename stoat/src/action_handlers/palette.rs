@@ -1,6 +1,6 @@
 use super::run;
 use crate::{
-    app::{modal_zoom_steps, ModalKind, Stoat, UpdateEffect},
+    app::{ModalKind, Stoat, UpdateEffect, modal_zoom_steps},
     cli_spec::CliSpec,
     command_palette::{
         self, ArgList, ArgPicker, ArgRow, Availability, CliListKind, CommandPalette, PaletteBlock,
@@ -14,7 +14,7 @@ use crate::{
     picker::{PathPicker, PendingScan, PreviewSource},
     render,
     run::CmdId,
-    user_command::{self, run::CliSpecState, RunSpec, TextDefault},
+    user_command::{self, RunSpec, TextDefault, run::CliSpecState},
     walkthrough,
 };
 use std::{

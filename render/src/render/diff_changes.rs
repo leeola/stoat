@@ -11,13 +11,12 @@
 //! the count to type before the key.
 
 use crate::render::{
-    chrome,
+    FrameCtx, TypeScale, chrome,
     editor::{fit_diff_view, render_editor_with_overlay, screen_cell, split_minimap_strip},
     paint::style_rgb,
     review,
     text::{text_width, write_str, write_str_clipped},
     undercurl::UndercurlBatch,
-    FrameCtx, TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -34,12 +33,12 @@ use stoat_state::{
     editor_state::{EditorId, EditorState},
     host::git::{DeletedBy, FileKind},
     pane::Pane,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     bar::{Bar, BarBatch},
     text_run::{self, TextRun, TextRunBatch},
-    ApcScene,
 };
 use stoatty_protocol::command::PanelShadow;
 
@@ -1476,8 +1475,8 @@ pub(crate) fn replay_cursor(
 #[cfg(test)]
 mod tests {
     use super::{
-        emit_header_hairlines, header_left, header_path, kind_tag_style, paint_header,
-        paint_header_at, HeaderLeft, HEADER_COUNT_GAP,
+        HEADER_COUNT_GAP, HeaderLeft, emit_header_hairlines, header_left, header_path,
+        kind_tag_style, paint_header, paint_header_at,
     };
     use ratatui::{
         buffer::Buffer,
@@ -1489,10 +1488,10 @@ mod tests {
         app::DEFAULT_KEYMAP,
         diff_changes::ExcerptStats,
         host::git::FileKind,
-        theme::{scope, Theme},
+        theme::{Theme, scope},
     };
-    use stoat_widgets::{text_run, ApcScene};
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoat_widgets::{ApcScene, text_run};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     /// The left half of [`lib_header`] as cells read it.
     const LIB_LEFT: &str = "modified +12 \u{2212}3 \u{b7} 2 hunks";

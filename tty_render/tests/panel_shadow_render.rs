@@ -382,7 +382,9 @@ fn a_horizontal_inset_leaves_the_cell_edge_strip_clear() {
     let right_strip = r.px(box_right as u32 - 3, mid_y);
     for (label, got) in [("left", left_strip), ("right", right_strip)] {
         assert!(
-            got.iter().zip(SURFACE).all(|(&g, want)| g.abs_diff(want) <= 1),
+            got.iter()
+                .zip(SURFACE)
+                .all(|(&g, want)| g.abs_diff(want) <= 1),
             "the {label} inset strip at the cell rect edge should keep the clear color, got {got:?}"
         );
     }

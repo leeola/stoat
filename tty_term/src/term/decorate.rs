@@ -8,13 +8,12 @@
 
 use super::Damage;
 use crate::grid::{
-    from_command::{
-        bar_from_command, fill_polyline, grid_border_style, icon_from_command,
-        minimap_strip_from_command, panel_grid, popover_overlay, text_run_from_command,
-        StoredTextRun,
-    },
     Bar, Border, BorderEdge, Grid, Icon, Minimap, MinimapView, PagePool, Polyline, Rgb, Scrim,
     ScrollRegion, Sketch, TextRun,
+    from_command::{
+        StoredTextRun, bar_from_command, fill_polyline, grid_border_style, icon_from_command,
+        minimap_strip_from_command, panel_grid, popover_overlay, text_run_from_command,
+    },
 };
 use std::{collections::HashMap, mem};
 use stoatty_protocol::command::{

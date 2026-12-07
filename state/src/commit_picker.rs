@@ -742,7 +742,7 @@ impl CommitPicker {
 
 #[cfg(test)]
 mod tests {
-    use super::{age_label, age_words, CommitColumn, CommitPicker, COMMIT_COLUMNS};
+    use super::{COMMIT_COLUMNS, CommitColumn, CommitPicker, age_label, age_words};
     use crate::{
         host::CommitInfo,
         test_fixture::commit_picker::{commit, picker},

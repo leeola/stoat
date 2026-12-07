@@ -8,16 +8,17 @@
 //! This is the compositing layer for popovers and completion menus; the region
 //! is the box itself, with any text inside it drawn separately.
 
-use crate::render::{rgb_f32, CellMetrics, RowAnchor};
+use crate::render::{CellMetrics, RowAnchor, rgb_f32};
 use bytemuck::{Pod, Zeroable};
 use std::mem;
 use stoatty_term::grid::{Grid, Overlay};
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingType, BlendState, Buffer, BufferBindingType, BufferDescriptor,
     BufferUsages, ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor,
     Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
     ShaderSource, ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    vertex_attr_array,
 };
 
 /// Instance buffer capacity, in overlays, allocated up front. Grows by doubling
@@ -342,7 +343,7 @@ pub(crate) fn last_row_shift(overlay: &Overlay, anchor: RowAnchor, cell_h: f32) 
 
 #[cfg(test)]
 mod tests {
-    use super::{build_overlay_instances, build_overlay_instances_into, OverlayInstance};
+    use super::{OverlayInstance, build_overlay_instances, build_overlay_instances_into};
     use crate::render::{GridLayout, RowAnchor};
     use stoatty_term::grid::{Overlay, PopoverChrome, Rgb};
     use wgpu::naga::{

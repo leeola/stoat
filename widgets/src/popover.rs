@@ -1,4 +1,4 @@
-use crate::{cells, ApcScene};
+use crate::{ApcScene, cells};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -173,7 +173,7 @@ mod tests {
         style::{Color, Modifier},
         widgets::StatefulWidget,
     };
-    use stoatty_protocol::command::{encode_popover, PopoverChrome, PopoverCommand, PopoverSpan};
+    use stoatty_protocol::command::{PopoverChrome, PopoverCommand, PopoverSpan, encode_popover};
 
     fn symbol(buf: &Buffer, x: u16, y: u16) -> &str {
         buf.cell((x, y)).expect("cell in bounds").symbol()

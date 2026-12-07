@@ -1,13 +1,13 @@
 use crate::render::{
-    commit_picker::{graph_width, paint_commit_graph, tip_colors, GraphPaint},
+    FrameCtx, TypeScale,
+    commit_picker::{GraphPaint, graph_width, paint_commit_graph, tip_colors},
     paint::{blend, render_empty_num, render_side_num, render_side_text, style_rgb},
     pane::ScreenSubject,
-    picker::{line_strong, PathStyles},
+    picker::{PathStyles, line_strong},
     review::{
-        paint_base_row, paint_marked_row, resolve_blend_bg, DiffColumns, DiffDials, DiffLayout,
+        DiffColumns, DiffDials, DiffLayout, paint_base_row, paint_marked_row, resolve_blend_bg,
     },
     text::{clip_to_width, truncate_to_cols, wrap_text, write_cell, write_str, write_str_clipped},
-    FrameCtx, TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -2099,17 +2099,16 @@ pub fn render_commit_preview(
 #[cfg(test)]
 mod tests {
     use super::{
-        body_rows, clamped_line_scroll, commit_list_width, file_at_line, file_columns,
-        file_path_lines, initials, paint_badges, paint_commit_meta, paint_row_side,
-        preview_row_count, render_commit_detail_pane, render_commit_files, render_commit_preview,
-        render_file_preview, render_preview_label, row_badges, stat_share, BadgeRow, BadgeStyles,
-        PreviewDials, RefBadge, RefKind, SideColors, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS,
-        MIN_LIST_COLUMNS,
+        BadgeRow, BadgeStyles, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS, PreviewDials,
+        RefBadge, RefKind, SideColors, body_rows, clamped_line_scroll, commit_list_width,
+        file_at_line, file_columns, file_path_lines, initials, paint_badges, paint_commit_meta,
+        paint_row_side, preview_row_count, render_commit_detail_pane, render_commit_files,
+        render_commit_preview, render_file_preview, render_preview_label, row_badges, stat_share,
     };
     use crate::render::{
         paint::{dim_rgb, luma, style_rgb},
         review::{
-            paint_base_row, resolve_blend_bg, DiffDials, CONTEXT_SOFTEN, MODIFIED_ROW_SOFTEN,
+            CONTEXT_SOFTEN, DiffDials, MODIFIED_ROW_SOFTEN, paint_base_row, resolve_blend_bg,
         },
     };
     use ratatui::{
@@ -2127,12 +2126,12 @@ mod tests {
     use stoat_state::{
         commit_list::{CommitListState, CommitRefs},
         diff_map::{ChangeKind, ProseChange},
-        display_map::{highlights::HighlightStyle, DEFAULT_TAB_SIZE, WRAP_MARK},
+        display_map::{DEFAULT_TAB_SIZE, WRAP_MARK, highlights::HighlightStyle},
         git_status::StatusDials,
         host::{CommitFileChange, CommitFileChangeKind, CommitInfo, FakeGit, GitHost},
         review::{ReviewFileInput, ReviewHunk, ReviewRow, ReviewSide},
         review_session::DiffDocument,
-        theme::{scope, Theme},
+        theme::{Theme, scope},
     };
     use stoatty_protocol::command::{self, BorderStyle, Command, Edge, PanelCommand, PanelShadow};
 

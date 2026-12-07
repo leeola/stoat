@@ -6,7 +6,7 @@
 //! [`ToggleStates`], and the paint looks the row's toggle up there.
 
 use crate::{app::Stoat, keymap::ResolvedAction, keymap_state::resolve_focus};
-use stoat_action::{registry, ActionKind};
+use stoat_action::{ActionKind, registry};
 use stoat_config::WrapMode;
 
 /// A two-state setting that one action flips, and the same key turns back.
@@ -186,7 +186,7 @@ pub fn binding_toggle(actions: &[ResolvedAction]) -> Option<Toggle> {
 
 #[cfg(test)]
 mod tests {
-    use super::{binding_toggle, Toggle};
+    use super::{Toggle, binding_toggle};
     use crate::{
         keymap::{ResolvedAction, ResolvedArg},
         test_fixture::action,

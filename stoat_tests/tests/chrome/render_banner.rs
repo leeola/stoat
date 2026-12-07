@@ -1,15 +1,14 @@
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     review_walk::{ReturnRef, ReviewWalk, WalkStash},
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoat_action::NewTab;
 use stoatty_protocol::{
-    command::{
-        decode_stream, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
-    },
     PROTOCOL_VERSION,
+    command::{
+        BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand, decode_stream,
+    },
 };
 
 /// The ermine banner's tint, which its panel and its runs fill with.

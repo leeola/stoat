@@ -1,6 +1,6 @@
 use notify::{
-    event::{EventKind as NotifyEventKind, ModifyKind},
     RecommendedWatcher, RecursiveMode, Watcher,
+    event::{EventKind as NotifyEventKind, ModifyKind},
 };
 use std::{
     collections::BTreeMap,

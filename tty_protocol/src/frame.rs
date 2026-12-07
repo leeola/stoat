@@ -9,7 +9,7 @@
 //! or the bare payload a parser hands over after stripping `ESC _` and the
 //! terminator.
 
-use base64::{engine::general_purpose::STANDARD, write::EncoderWriter, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD, write::EncoderWriter};
 use std::{io::Write, ops::Range};
 
 /// APC introducer, `ESC _`.
@@ -303,7 +303,7 @@ pub(crate) fn strip_wrapper(bytes: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, decode_into, encode, Frame, FrameScratch, MAX_FRAME_ARGS};
+    use super::{Frame, FrameScratch, MAX_FRAME_ARGS, decode, decode_into, encode};
 
     fn frame(sub: &str, args: &[&[u8]]) -> Frame {
         Frame {

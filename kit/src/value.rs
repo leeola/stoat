@@ -5,10 +5,10 @@
 //! kinds does not exist, so `<` across them is false rather than unknown.
 
 use crate::{
-    doc::{csv, NodeRef},
+    doc::{NodeRef, csv},
     temporal::Temporal,
 };
-use rust_decimal::{prelude::ToPrimitive, Decimal};
+use rust_decimal::{Decimal, prelude::ToPrimitive};
 use std::{
     cmp::Ordering,
     fmt::{self, Display, Formatter, Write},
@@ -564,11 +564,7 @@ fn sequence_cmp<T>(a: &[T], b: &[T], cmp: impl Fn(&T, &T) -> Ordering) -> Orderi
 /// `value`, with every NaN made the one positive NaN, so NaNs hash and sort
 /// alike.
 fn canonical(value: f64) -> f64 {
-    if value.is_nan() {
-        f64::NAN
-    } else {
-        value
-    }
+    if value.is_nan() { f64::NAN } else { value }
 }
 
 fn write_scalar(f: &mut Formatter<'_>, scalar: Scalar<'_>) -> fmt::Result {

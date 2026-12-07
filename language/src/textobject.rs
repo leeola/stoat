@@ -441,8 +441,8 @@ fn capture_union(m: &QueryMatch<'_, '_>, cap_idx: u32) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_capture_ranges, collect_capture_starts, collect_unions, find_smallest_capture_at,
-        find_smallest_capture_scanning, ObjectWindow,
+        ObjectWindow, collect_capture_ranges, collect_capture_starts, collect_unions,
+        find_smallest_capture_at, find_smallest_capture_scanning,
     };
     use crate::test_util::{lang, parse};
     use std::{

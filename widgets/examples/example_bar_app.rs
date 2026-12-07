@@ -20,14 +20,14 @@
 //! Run as the PTY shell by the `bar` example.
 
 use ratatui::{
+    Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::event::{self, Event, KeyCode, KeyModifiers},
     layout::Rect,
     style::{Color, Style},
-    Frame, Terminal,
 };
 use std::{io, time::Duration};
-use stoat_widgets::{bar::Bar, ApcScene, ApcSession, SessionOptions};
+use stoat_widgets::{ApcScene, ApcSession, SessionOptions, bar::Bar};
 
 /// The window the `bar` example opens, in cells.
 const COLS: u16 = 72;

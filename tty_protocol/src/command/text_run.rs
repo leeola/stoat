@@ -328,7 +328,7 @@ pub(super) fn decode_text_runs(args: &[Vec<u8>]) -> Option<TextRunsCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, decode_stream, Command};
+    use crate::command::{Command, decode, decode_stream};
 
     /// A bold run that follows a sketch and rides a pool has to survive the
     /// wire, since those are what put a label on a mark that glides with its

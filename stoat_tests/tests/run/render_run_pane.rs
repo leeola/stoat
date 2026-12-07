@@ -5,22 +5,21 @@ use ratatui::{
 };
 use std::{ops::Range, path::PathBuf, time::Duration};
 use stoat::{
+    EventLoop,
     pane::{PaneId, View},
     picker::RowMetrics,
     render::run_pane::{render_run_pane, status_parts},
-    run::{cargo::ONE_FAILURE, vterm::BodyRow, CmdId, GridSelection, RunBox},
+    run::{CmdId, GridSelection, RunBox, cargo::ONE_FAILURE, vterm::BodyRow},
     test_fixture::render_run_pane::{finished, status, status_theme},
     test_harness::TestHarness,
-    theme::{scope, Theme, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, Theme, scope},
     theme_colors::style_rgb,
     workspace::Workspace,
-    EventLoop,
 };
-use stoat_widgets::{text_run, ApcScene};
+use stoat_widgets::{ApcScene, text_run};
 use stoatty_protocol::{
-    command,
+    INK_PROTOCOL, command,
     command::{Command, TextRunCommand},
-    INK_PROTOCOL,
 };
 
 /// Inside stoatty a hairline in the prompt rule's color rules the prompt

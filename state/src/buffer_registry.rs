@@ -12,10 +12,10 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, RwLock},
+    sync::{Arc, RwLock, mpsc},
     time::{Instant, SystemTime},
 };
-use stoat_language::{drop_syntax_in_background, Language, SyntaxMap, SyntaxState};
+use stoat_language::{Language, SyntaxMap, SyntaxState, drop_syntax_in_background};
 use stoat_text::{Anchor, LineEnding, Rope};
 
 /// Anchored, start-sorted LSP symbol kinds for one buffer, keyed by span. Built

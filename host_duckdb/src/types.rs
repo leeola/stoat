@@ -581,7 +581,9 @@ mod tests {
     fn a_scalar_list_is_not_nested() {
         assert_eq!(
             TAG_TEXTS.map(|text| DuckType::parse(text).nested()),
-            [true, true, false, true, false, true, false, true, false, false],
+            [
+                true, true, false, true, false, true, false, true, false, false
+            ],
         );
     }
 }

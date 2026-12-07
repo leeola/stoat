@@ -9,7 +9,7 @@ use stoat::{
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, StagedMark},
     host::CommitInfo,
     keymap::{KeymapState, StateValue},
-    keymap_state::{active_modal, resolve_focus, user_var, ActiveModal, StoatKeymapState},
+    keymap_state::{ActiveModal, StoatKeymapState, active_modal, resolve_focus, user_var},
     lsp::LspSymbolKind,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan},
@@ -399,7 +399,9 @@ fn commit_draft_and_the_tray_s_modal_read_the_focused_pane() {
     let flag = |on| Some(StateValue::Bool(on));
     let modal = |name: &str| Some(StateValue::String(name.into()));
     assert_eq!(
-        [scratch, message, as_diff, tray, beside, docked, palette, detached],
+        [
+            scratch, message, as_diff, tray, beside, docked, palette, detached
+        ],
         [
             [flag(false), None],
             [flag(true), None],

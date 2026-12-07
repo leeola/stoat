@@ -301,7 +301,7 @@ fn decode_spans(tail: &[u8]) -> Vec<PopoverSpan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     #[test]
     fn popover_end_round_trips() {

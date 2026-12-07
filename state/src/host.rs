@@ -11,7 +11,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub use clipboard::FakeClipboard;
 pub use clipboard::{
-    clipboard_copy, osc52_should_emit, ClipboardHost, ClipboardKind, LocalClipboard, NoopClipboard,
+    ClipboardHost, ClipboardKind, LocalClipboard, NoopClipboard, clipboard_copy, osc52_should_emit,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use duckdb::MemoryDuckHost;
@@ -25,8 +25,8 @@ pub use git::{
 pub use git::{FakeGit, FakeGitRepo, FakeRepoBuilder};
 #[cfg(any(test, feature = "test-support"))]
 pub use lsp::{
-    change_params, completion_params, definition_params, document_highlight_params, hover_params,
-    inlay_hint_params, open_params, reference_params, workspace_symbol_params, FakeLsp,
+    FakeLsp, change_params, completion_params, definition_params, document_highlight_params,
+    hover_params, inlay_hint_params, open_params, reference_params, workspace_symbol_params,
 };
 pub use lsp::{
     LanguageServerFeature, LocalLsp, LspHost, LspNotification, LspTranscript, NoopLsp,

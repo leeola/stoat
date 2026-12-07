@@ -7,7 +7,7 @@
 //! meta line, the first paragraph of the message, and the keys that act on the
 //! commit.
 
-use crate::render::{paint::style_rgb, popout, screen, TypeScale};
+use crate::render::{TypeScale, paint::style_rgb, popout, screen};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -18,17 +18,17 @@ use stoat_state::{
     app::Stoat,
     blame::{self, BlameCard},
     commit_picker, keymap_state,
-    theme::{scope, PanelRole, Theme, TypeRole},
+    theme::{PanelRole, Theme, TypeRole, scope},
 };
 use stoat_text::Point;
 use stoat_widgets::{
+    ApcScene,
     panel::Panel,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::{
-    command::{BorderStyle, Edge},
     NUDGE_PROTOCOL,
+    command::{BorderStyle, Edge},
 };
 
 /// The most cells the card spans, from two columns left of the text.

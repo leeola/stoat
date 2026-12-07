@@ -7,16 +7,16 @@
 
 use crate::render::CellMetrics;
 use cosmic_text::{
-    fontdb::{Database, Query, Style, Weight},
     Attrs, AttrsList, Buffer as CosmicBuffer, CacheKey, Ellipsize, Family, Font, FontSystem,
     Hinting, LayoutLine, Metrics, ShapeBuffer, ShapeLine, Shaping, Wrap,
+    fontdb::{Database, Query, Style, Weight},
 };
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 use ttf_parser::{
+    Face as TtfFace,
     gsub::SubstitutionSubtable,
     opentype_layout::{ClassDefinition, Coverage},
-    Face as TtfFace,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -1273,16 +1273,17 @@ pub(super) fn probe_cap_height(font: Option<&Font>, metrics: CellMetrics) -> f32
 #[cfg(test)]
 mod tests {
     use super::{
-        build_font_system, bundled_database, bundled_font_system_with_locale, font_covers,
-        glyph_family, load_bundled_fonts, resolve_primary_family, resolve_primary_font,
-        run_text_and_columns_into, shape_char, shape_family, shape_run, shape_run_cached,
-        shape_words, substitution_rules, weight_available, CoveredSet, FaceStyle, RunShapeCache,
-        ShapeScratch, BUNDLED_FAMILY, EMOJI_FAMILIES, RUN_SHAPE_CACHE_CAP, SYMBOLS_FAMILY,
+        BUNDLED_FAMILY, CoveredSet, EMOJI_FAMILIES, FaceStyle, RUN_SHAPE_CACHE_CAP, RunShapeCache,
+        SYMBOLS_FAMILY, ShapeScratch, build_font_system, bundled_database,
+        bundled_font_system_with_locale, font_covers, glyph_family, load_bundled_fonts,
+        resolve_primary_family, resolve_primary_font, run_text_and_columns_into, shape_char,
+        shape_family, shape_run, shape_run_cached, shape_words, substitution_rules,
+        weight_available,
     };
     use crate::render::CellMetrics;
     use cosmic_text::{
-        fontdb::{Database, Query, Weight, ID},
         Attrs, Buffer as CosmicBuffer, CacheKey, Family, FontSystem, Metrics, Shaping,
+        fontdb::{Database, ID, Query, Weight},
     };
 
     /// A bundled-only system at a fixed locale, so a test never reads the

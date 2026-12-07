@@ -59,7 +59,7 @@ pub(super) fn decode_scroll_region(args: &[Vec<u8>]) -> Option<ScrollRegionComma
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     #[test]
     fn scroll_region_round_trips() {

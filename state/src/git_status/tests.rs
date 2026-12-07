@@ -1,16 +1,16 @@
 use super::{
-    merge_banner, BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note,
-    OpBanner, OpKind, RebaseProgress, RepoTotals, RowKind, Section, SectionKind, SectionTotals,
-    StatusDials, StatusView,
+    BodyLine, Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, OpBanner,
+    OpKind, RebaseProgress, RepoTotals, RowKind, Section, SectionKind, SectionTotals, StatusDials,
+    StatusView, merge_banner,
 };
 use crate::{
     commit_context::KindTag,
     host::{
-        git::MergeState, CommitInfo, ConflictedFile, FakeFs, FakeGit, FakeRepoBuilder, FsHost,
-        GitHost, LocalFs, LocalGit, RebaseTodoOp,
+        CommitInfo, ConflictedFile, FakeFs, FakeGit, FakeRepoBuilder, FsHost, GitHost, LocalFs,
+        LocalGit, RebaseTodoOp, git::MergeState,
     },
     rebase::{ActiveRebase, ConflictResolution, RebaseEntry, RebasePause, RebaseState},
-    theme::{scope, Theme},
+    theme::{Theme, scope},
 };
 use git2::{Repository, Signature};
 use std::{

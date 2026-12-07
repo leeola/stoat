@@ -8,8 +8,8 @@ use std::{
 };
 use stoat::{
     debounce::{
-        arm_workspace_autosave, drain_fs_watch_events, drain_pending_workspace_autosave,
-        FS_WATCH_DEBOUNCE, FS_WATCH_DRAIN_CAP, WORKSPACE_AUTOSAVE_THROTTLE,
+        FS_WATCH_DEBOUNCE, FS_WATCH_DRAIN_CAP, WORKSPACE_AUTOSAVE_THROTTLE, arm_workspace_autosave,
+        drain_fs_watch_events, drain_pending_workspace_autosave,
     },
     file_finder::FinderPathCache,
     host::{FakeFsOp, FsEventKind, FsHost},

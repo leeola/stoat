@@ -429,8 +429,8 @@ fn line_digits(doc: &DiffDocument) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        SideText, StackEntry, StackFile, StackNote, StackRow, StackRows, StackWindow, StatusStack,
-        STACK_CONTEXT, STACK_SIDE_MAX_BYTES,
+        STACK_CONTEXT, STACK_SIDE_MAX_BYTES, SideText, StackEntry, StackFile, StackNote, StackRow,
+        StackRows, StackWindow, StatusStack,
     };
     use crate::{
         commit_preview::PreviewHighlights,

@@ -49,16 +49,16 @@ pub use arena::{Atom, List, Syntax, SyntaxArena, SyntaxId};
 pub use content_id::ContentId;
 pub use line_diff::{align_lines, diff_lines, line_hunks, line_origins};
 pub use lower::lower_tree;
-pub use moves::{find_moves, ChangesetMoveRecord, FileMoveInput, MoveRecord};
-pub use residue::{finalize_single_with_residue, pair_residues, MoveResidue};
+pub use moves::{ChangesetMoveRecord, FileMoveInput, MoveRecord, find_moves};
+pub use residue::{MoveResidue, finalize_single_with_residue, pair_residues};
 use std::{ops::Range, path::PathBuf, sync::Arc};
 pub use tree_diff::{
-    diff_changeset, diff_changeset_from_slots, diff_with_language, diff_with_language_cancellable,
-    finalize_single, parse_memoized, prepare_diff, ChangesetSlot, PreparedDiff, TreeCache,
-    TreeMemo, DEFAULT_BYTE_LIMIT,
+    ChangesetSlot, DEFAULT_BYTE_LIMIT, PreparedDiff, TreeCache, TreeMemo, diff_changeset,
+    diff_changeset_from_slots, diff_with_language, diff_with_language_cancellable, finalize_single,
+    parse_memoized, prepare_diff,
 };
 pub use unchanged::{
-    mark_unchanged, ChangeKind as PreprocessChangeKind, ChangeMap, PreprocessResult,
+    ChangeKind as PreprocessChangeKind, ChangeMap, PreprocessResult, mark_unchanged,
 };
 
 /// Side of a structural diff that a [`DiffChange`] applies to.

@@ -569,11 +569,11 @@ pub(crate) fn fit_cells(
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_cells, fit_pixels, placement_batch, ImageRuntime, Placement, SentImage};
-    use crate::test_fixture::image_emit::{actions, CELL};
+    use super::{ImageRuntime, Placement, SentImage, fit_cells, fit_pixels, placement_batch};
+    use crate::test_fixture::image_emit::{CELL, actions};
     use std::{collections::HashMap, path::PathBuf};
     use stoatty_protocol::{
-        command::{decode_stream, Command},
+        command::{Command, decode_stream},
         kitty::Action,
     };
 

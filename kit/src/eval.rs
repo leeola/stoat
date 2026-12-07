@@ -14,8 +14,8 @@ use crate::{
 };
 use regex::Regex;
 use rust_decimal::{
-    prelude::{FromPrimitive, ToPrimitive},
     Decimal,
+    prelude::{FromPrimitive, ToPrimitive},
 };
 use std::{cmp::Ordering, collections::HashMap, mem, str::FromStr, sync::Arc};
 
@@ -205,10 +205,12 @@ impl Frame<'_> {
     /// A path that fans out, through a spread, a wildcard, a descent, or a
     /// field read over a list, reads as the list of what it reached.
     fn path(&self, path: &PathExpr) -> Option<Value> {
-        if let [Seg {
-            kind: SegKind::Meta(MetaField::Depth),
-            descent: false,
-        }] = path.segments.as_slice()
+        if let [
+            Seg {
+                kind: SegKind::Meta(MetaField::Depth),
+                descent: false,
+            },
+        ] = path.segments.as_slice()
         {
             return self.row.depth.map(|depth| Value::Int(i64::from(depth)));
         }
@@ -806,7 +808,7 @@ fn text_value(text: impl AsRef<str>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{eval, Notes};
+    use super::{Notes, eval};
     use crate::{
         doc::json,
         fixtures::ORDERS,

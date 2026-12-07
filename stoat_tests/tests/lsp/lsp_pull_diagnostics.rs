@@ -4,7 +4,7 @@ use std::time::Duration;
 use stoat::{
     action_handlers, app,
     lsp::pull_diagnostics::{
-        apply_pull_diagnostics, pump_lsp_pull_diagnostics, PullDiagnosticsOutcome,
+        PullDiagnosticsOutcome, apply_pull_diagnostics, pump_lsp_pull_diagnostics,
     },
     test_fixture::{diag, open_buffer, seed},
     test_harness::TestHarness,

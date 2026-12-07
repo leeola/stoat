@@ -3,11 +3,11 @@
 //! apart from the flat trait-method surface.
 
 use crate::{
-    local::tree::read_blob, CherryPickOutcome, ConflictSnafu, ConflictedFile, GitApplyError,
-    RebaseBackendSnafu, RebaseError, RebaseTodo, RebaseTodoOp,
+    CherryPickOutcome, ConflictSnafu, ConflictedFile, GitApplyError, RebaseBackendSnafu,
+    RebaseError, RebaseTodo, RebaseTodoOp, local::tree::read_blob,
 };
 use git2::{
-    build::TreeUpdateBuilder, Commit, FileMode, ObjectType, Oid, Repository, Tree, TreeEntry,
+    Commit, FileMode, ObjectType, Oid, Repository, Tree, TreeEntry, build::TreeUpdateBuilder,
 };
 use std::{collections::BTreeMap, path::PathBuf};
 

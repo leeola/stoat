@@ -764,7 +764,7 @@ pub(super) fn decode_pool_drop(args: &[Vec<u8>]) -> Option<PoolDropCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, decode_stream, encode_bar, BarCommand, Command};
+    use crate::command::{BarCommand, Command, decode, decode_stream, encode_bar};
 
     /// A grid pool's region, which a test copies with one field changed.
     const REGION: PoolRegionCommand = PoolRegionCommand {

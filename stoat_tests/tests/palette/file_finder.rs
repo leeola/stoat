@@ -6,15 +6,15 @@ use std::{
     sync::Arc,
 };
 use stoat::{
+    EventLoop,
     app::ModalKind,
     buffer_registry::OpenOrigin,
     debounce,
-    file_finder::{compile_named_scopes, FileFinder, FileScopes, FinderScope, OpenIntent},
+    file_finder::{FileFinder, FileScopes, FinderScope, OpenIntent, compile_named_scopes},
     paths,
     picker::{DisplayCache, PathPicker, ScanTarget},
     test_fixture,
-    test_harness::{keys, TestHarness},
-    EventLoop,
+    test_harness::{TestHarness, keys},
 };
 use stoat_action::Action;
 
@@ -2280,12 +2280,13 @@ fn leaving_browse_disposes_the_browse_preview() {
         .picker
         .preview
         .buffer;
-    assert!(h
-        .stoat
-        .active_workspace()
-        .buffers
-        .get(browse_preview)
-        .is_some());
+    assert!(
+        h.stoat
+            .active_workspace()
+            .buffers
+            .get(browse_preview)
+            .is_some()
+    );
 
     h.type_keys("backspace backspace");
     let _ = h.snapshot();

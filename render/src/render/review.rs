@@ -12,10 +12,10 @@ use ratatui::{
 };
 use std::{collections::BTreeMap, fmt::Write};
 use stoat_state::{
-    app::{Stoat, DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN},
+    app::{DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN, Stoat},
     auto_reload::ReloadFlash,
     diff_changes::{
-        self, RevealFlash, ScopeRole, FOLD_BUTTON_GAP, FOLD_BUTTON_MARGIN, FOLD_BUTTON_WIDTH,
+        self, FOLD_BUTTON_GAP, FOLD_BUTTON_MARGIN, FOLD_BUTTON_WIDTH, RevealFlash, ScopeRole,
     },
     diff_map::{
         ChangeKind, DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkState,
@@ -23,20 +23,20 @@ use stoat_state::{
     },
     diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{
-        highlights::HighlightStyle, tab_map, BaseLineLayout, CachedHighlightEndpoints,
-        DisplayPoint, DisplaySnapshot, FoldScope, RowHighlightCursor, WrapPoint,
+        BaseLineLayout, CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot, FoldScope,
+        RowHighlightCursor, WrapPoint, highlights::HighlightStyle, tab_map,
     },
     editor_state::EditorState,
-    theme::{scope as s, TypeRole, FULL_CELL_SCALE},
+    theme::{FULL_CELL_SCALE, TypeRole, scope as s},
     theme_colors,
 };
 use stoat_text::Point;
 use stoat_widgets::{
+    ApcScene,
     bar::{Bar, BarBatch},
     gutter::Gutter,
     panel::Panel,
     text_run::{self, TextRun, TextRunBatch},
-    ApcScene,
 };
 use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
 
@@ -3744,7 +3744,7 @@ fn render_move_chip(
 mod tests {
     use super::*;
     use crate::render::{
-        paint::{luma, FAINT_CONTRAST_FLOOR},
+        paint::{FAINT_CONTRAST_FLOOR, luma},
         test_fixture::render_review::{
             buffer_text, continued, hunk_editor, hunk_fold_row_editor, left_num, left_text,
             line_text, long_line, paint_cells, rgb_diff_theme, rgb_diff_theme_with, right_text,
@@ -3753,7 +3753,7 @@ mod tests {
     };
     use std::sync::{Arc, RwLock};
     use stoat_config::WrapMode;
-    use stoat_language::{structural_diff, ScopeSegment};
+    use stoat_language::{ScopeSegment, structural_diff};
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         app::DIFF_SOFTEN_MAX,
@@ -3762,10 +3762,10 @@ mod tests {
         diff_map::{self, ChangeSpan, DiffHunk, DiffHunkStatus, DiffMap, MarkKind, TokenDetail},
         display_map::{BlockRowKind, FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
         test_fixture::diff_rows::{diff_editor, diff_editor_with_map},
-        theme::{Theme, FULL_CELL_SCALE},
+        theme::{FULL_CELL_SCALE, Theme},
     };
     use stoat_text::Bias;
-    use stoatty_protocol::command::{decode_stream, encode_bar, BarCommand, Command};
+    use stoatty_protocol::command::{BarCommand, Command, decode_stream, encode_bar};
 
     /// The review screen and the commit preview lay a side out as status glyph,
     /// line number, text, and split at every width.

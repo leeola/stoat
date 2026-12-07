@@ -1,5 +1,5 @@
 use crate::{
-    app::{raise_detached_window, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, raise_detached_window},
     buffer_lifecycle,
     editor_state::EditorId,
     jumplist,
@@ -8,7 +8,7 @@ use crate::{
     },
     table::{self, TableSource},
     view_lifecycle::{
-        dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live, EditorDisposal,
+        EditorDisposal, dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live,
     },
     workspace::Workspace,
 };

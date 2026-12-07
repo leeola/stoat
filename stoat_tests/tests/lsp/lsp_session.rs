@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use stoat::{
     action_handlers,
     app::{PendingSpawn, SpawnScope},
-    completion::{request::COMPLETION_DEBOUNCE, CompletionSource},
+    completion::{CompletionSource, request::COMPLETION_DEBOUNCE},
     test_fixture::{open_buffer, open_kit_with_server, open_stcfg_with_server, seed},
     test_harness::TestHarness,
     workspace::WorkspaceId,
@@ -270,7 +270,7 @@ fn env_install_consumes_lsp_deferral() {
 
 #[test]
 fn stcfg_buffer_completes_settings_via_in_process_server() {
-    use stoat::completion::{request::COMPLETION_DEBOUNCE, CompletionSource};
+    use stoat::completion::{CompletionSource, request::COMPLETION_DEBOUNCE};
 
     let mut h = TestHarness::with_size(80, 24);
     h.allow_host_swap();
@@ -298,7 +298,7 @@ fn stcfg_buffer_completes_settings_via_in_process_server() {
 
 #[test]
 fn any_buffer_completes_emoji_shortcodes_and_accepting_leaves_the_glyph() {
-    use stoat::completion::{request::COMPLETION_DEBOUNCE, CompletionSource};
+    use stoat::completion::{CompletionSource, request::COMPLETION_DEBOUNCE};
 
     let mut h = TestHarness::with_size(80, 24);
     h.allow_host_swap();
@@ -512,11 +512,13 @@ fn each_language_routes_did_open_to_its_own_server() {
 
     let json_opens = json_server.observed_opens();
     assert_eq!(json_opens.len(), 1, "json server sees only the json file");
-    assert!(json_opens[0]
-        .text_document
-        .uri
-        .as_str()
-        .ends_with("/b.json"));
+    assert!(
+        json_opens[0]
+            .text_document
+            .uri
+            .as_str()
+            .ends_with("/b.json")
+    );
 }
 
 #[test]

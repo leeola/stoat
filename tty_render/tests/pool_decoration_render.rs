@@ -10,7 +10,7 @@
 //! Fails without a GPU adapter, since a test that draws nothing proves nothing.
 
 use stoatty_render::{
-    gpu::{build_font_system, FontConfig, PoolCell, Renderer},
+    gpu::{FontConfig, PoolCell, Renderer, build_font_system},
     render::cell_size,
     test_support::{offscreen_target, pixel, read_back, require_headless_device, still_frame},
 };

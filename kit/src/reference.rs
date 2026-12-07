@@ -278,8 +278,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     FunctionDoc {
         name: "as",
         usage: "as decimal x",
-        summary:
-            "casts to `int`, `float`, `decimal`, `string`, `bool`, or `date`; a failure is null",
+        summary: "casts to `int`, `float`, `decimal`, `string`, `bool`, or `date`; a failure is null",
         aggregate: false,
     },
     FunctionDoc {
@@ -462,7 +461,7 @@ pub fn option(name: &str) -> Option<&'static OptionDoc> {
 
 #[cfg(test)]
 mod tests {
-    use super::{function, meta, option, step, FUNCTIONS, META_FIELDS, SOURCE_OPTIONS, STEPS};
+    use super::{FUNCTIONS, META_FIELDS, SOURCE_OPTIONS, STEPS, function, meta, option, step};
     use crate::{
         plan,
         source::EmptyCatalog,

@@ -8,15 +8,14 @@
 //! read alike.
 
 use crate::render::{
-    chrome, command_palette,
+    TypeScale, chrome, command_palette,
     paint::style_rgb,
     picker::{
-        blank_plate_row, plate_caret, plate_chip_boxes, plate_run, plate_trailing, window_start,
-        PlateTrailing, MIN_QUERY_COLUMNS, PLATE_HEADER_GAP, PLATE_HEADER_NUDGE,
+        MIN_QUERY_COLUMNS, PLATE_HEADER_GAP, PLATE_HEADER_NUDGE, PlateTrailing, blank_plate_row,
+        plate_caret, plate_chip_boxes, plate_run, plate_trailing, window_start,
     },
     run_pane::StatusPart,
     text::{pre_wrap_rows, write_str, write_str_clipped},
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -25,10 +24,10 @@ use ratatui::{
     widgets::StatefulWidget,
 };
 use std::ops::Range;
-use stoat_state::theme::{scope, Theme, TypeRole};
+use stoat_state::theme::{Theme, TypeRole, scope};
 use stoat_widgets::{
-    text_run::{self, TextRun},
     ApcScene,
+    text_run::{self, TextRun},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -948,7 +947,7 @@ fn prompt_style(theme: &Theme) -> Style {
 #[cfg(test)]
 mod tests {
     use super::{
-        cmd_line, cmd_line_row, cmd_line_rows, token_spans, CmdLine, CmdStatus, PROMPT_GLYPH,
+        CmdLine, CmdStatus, PROMPT_GLYPH, cmd_line, cmd_line_row, cmd_line_rows, token_spans,
     };
     use crate::render::run_pane::StatusPart;
     use ratatui::{
@@ -958,10 +957,10 @@ mod tests {
     };
     use stoat_state::{
         test_fixture,
-        theme::{scope, Theme},
+        theme::{Theme, scope},
     };
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, BarCommand, Command, TextRunCommand};
+    use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode_stream};
 
     const GROUND: [u8; 3] = [1, 1, 1];
     const TEXT: [u8; 3] = [4, 4, 4];

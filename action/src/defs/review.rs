@@ -1,6 +1,6 @@
 use crate::{
-    action::{define_action, define_action_def},
     Action, ActionDef, ActionKind, ActionPriority, ParamDef, ParamKind, ValueSource,
+    action::{define_action, define_action_def},
 };
 use std::{any::Any, path::PathBuf};
 

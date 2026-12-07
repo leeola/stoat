@@ -18,13 +18,12 @@
 
 use super::{files_label, lines_label, row_tag};
 use crate::render::{
-    chrome,
+    TypeScale, chrome,
     commits::{self, LineKind, PreviewDials, SideColors},
     diff_changes::{self, HeaderLeft, TAG_HEIGHT, TAG_INSET, TAG_RADIUS},
     paint, picker,
     review::{self, DiffColumns, DiffLayout},
     text::write_str_clipped,
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -37,17 +36,17 @@ use stoat_state::{
     diff_changes::ExcerptStats,
     diff_map::{BaseHighlights, ChangeKind, ProseChange},
     git_status::{
-        stack::{StackRow, StackRows, StackWindow, StatusStack},
         SectionKind,
+        stack::{StackRow, StackRows, StackWindow, StatusStack},
     },
     review::{ReviewRow, ReviewSide},
     review_session::ReviewChunkId,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{
+    ApcScene,
     bar::{Bar, BarBatch},
     text_run::{self, TextRun, TextRunBatch},
-    ApcScene,
 };
 
 /// Where a side's lane starts in its first cell, 4 px in.
@@ -751,7 +750,7 @@ impl<'a> LinePainter<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_stack, render_stack_above, stack_rows, StackPaint};
+    use super::{StackPaint, render_stack, render_stack_above, stack_rows};
     use crate::{
         render::{self, commits::PreviewDials, paint::style_rgb, review::DiffDials},
         smooth_scroll,
@@ -770,13 +769,13 @@ mod tests {
         app::DEFAULT_KEYMAP,
         display_map::highlights::HighlightStyle,
         git_status::{
-            stack::{SideText, StackEntry, StackRows, StatusStack, STACK_CONTEXT},
             RowKind, SectionKind,
+            stack::{STACK_CONTEXT, SideText, StackEntry, StackRows, StatusStack},
         },
-        theme::{scope, Theme},
+        theme::{Theme, scope},
     };
-    use stoat_widgets::{text_run, ApcScene};
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoat_widgets::{ApcScene, text_run};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     /// A File Header reads its section chip and its counts against the
     /// divider and its path and its kind tag past it. An untracked file counts

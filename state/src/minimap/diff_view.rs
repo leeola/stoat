@@ -17,12 +17,12 @@
 //! conflict pink across each line of a chunk that still holds its markers.
 
 use super::{
+    LineRuns, RowMark, SYNC_BUDGET, SYNC_SLICE,
     band::{self, BandSource, LineStat},
     density::{self, Density, Tier},
     diff_changes::{conflict_changes, display_row, display_row_mark, row_changes},
-    emit::{convert_minimap_runs, encode_rail_update, strip_density, WEIGHTED_RUN_PROTOCOL},
+    emit::{WEIGHTED_RUN_PROTOCOL, convert_minimap_runs, encode_rail_update, strip_density},
     rows::PassRail,
-    LineRuns, RowMark, SYNC_BUDGET, SYNC_SLICE,
 };
 use crate::{
     app::Stoat,

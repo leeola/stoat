@@ -798,15 +798,16 @@ fn thousands(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cell, cell_text, columns, columns_under, header_columns, preview, profile, schema_note,
-        tree_rows, Column, KindCounts,
+        Column, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
-        PreviewRun, Profile, TreeRow, KINDS,
+        PreviewRun, Profile, TreeRow, cell, cell_text, columns, columns_under, header_columns,
+        preview, profile, schema_note, tree_rows,
     };
     use crate::{
         doc::{
+            Doc,
             csv::{self, CsvOptions},
-            json, Doc,
+            json,
         },
         fixtures::{ORDERS, SALES},
         source::{DocRelation, Relation, Row},
@@ -947,7 +948,9 @@ mod tests {
     fn a_table_keeps_its_header_order() {
         assert_eq!(
             names(&columns(&csv_rows(SALES))),
-            ["order_id", "date", "region", "product", "qty", "revenue", "rep"],
+            [
+                "order_id", "date", "region", "product", "qty", "revenue", "rep"
+            ],
         );
     }
 

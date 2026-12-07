@@ -12,13 +12,13 @@ use std::{
     collections::{HashMap, HashSet},
     ops::{Deref, Range},
     sync::{
-        atomic::{AtomicUsize, Ordering::SeqCst},
         Arc, LazyLock, OnceLock,
+        atomic::{AtomicUsize, Ordering::SeqCst},
     },
 };
 use stoat_text::{
-    patch::Patch, Bias, ContextLessSummary, Cursor, Dimension, Dimensions, Item, Point, SeekTarget,
-    SumTree,
+    Bias, ContextLessSummary, Cursor, Dimension, Dimensions, Item, Point, SeekTarget, SumTree,
+    patch::Patch,
 };
 
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -399,7 +399,7 @@ impl<'a> Dimension<'a, TransformSummary> for BlockCount {
 
 impl<'a> SeekTarget<'a, TransformSummary, Dimensions<InputRow, OutputRow>> for OutputRow {
     fn cmp(&self, cursor_location: &Dimensions<InputRow, OutputRow>, _cx: ()) -> Ordering {
-        Ord::cmp(&self.0, &cursor_location.1 .0)
+        Ord::cmp(&self.0, &cursor_location.1.0)
     }
 }
 
@@ -522,7 +522,7 @@ impl BlockChunks<'_> {
             .cursor::<Dimensions<InputRow, OutputRow>>(());
         scan.seek(&OutputRow(row + 1), Bias::Left);
 
-        let mut end = scan.start().1 .0 + scan.item().map_or(0, |t| t.summary.output_rows);
+        let mut end = scan.start().1.0 + scan.item().map_or(0, |t| t.summary.output_rows);
         while end < self.end_row {
             scan.next();
             match scan.item() {
@@ -2235,7 +2235,7 @@ mod tests {
         sync::{Arc, OnceLock, RwLock},
     };
     use stoat_scheduler::{Executor, TestScheduler};
-    use stoat_text::{patch::Patch, Bias, Point};
+    use stoat_text::{Bias, Point, patch::Patch};
 
     fn test_executor() -> Executor {
         Executor::new(Arc::new(TestScheduler::new()))

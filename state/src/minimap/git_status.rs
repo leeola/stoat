@@ -12,16 +12,16 @@
 //! tier.
 
 use super::{
+    ClassTable, EdgeClass, LineRuns, RowMark, SINGLE_MINIMAP_STRIP_ID, SYNC_BUDGET, SYNC_SLICE,
     diff_changes::{header_bar, mark_run},
-    emit::{convert_minimap_runs, WEIGHTED_RUN_PROTOCOL},
-    grey_row, summarize_line, ClassTable, EdgeClass, LineRuns, RowMark, SINGLE_MINIMAP_STRIP_ID,
-    SYNC_BUDGET, SYNC_SLICE,
+    emit::{WEIGHTED_RUN_PROTOCOL, convert_minimap_runs},
+    grey_row, summarize_line,
 };
 use crate::{
     app::Stoat,
     git_status::{
-        stack::{StackRow, StackWindow, StatusStack},
         GitStatusPanel, RowSource,
+        stack::{StackRow, StackWindow, StatusStack},
     },
     pool_state::non_pane_pool,
     review::ReviewRow,
@@ -284,22 +284,23 @@ fn line_row(stack: &StatusStack, chunk: ReviewChunkId, row: usize, table: &Class
 
 #[cfg(test)]
 mod tests {
-    use super::{stack_lines, sync_panel, sync_strip, GitStatusStrip};
+    use super::{GitStatusStrip, stack_lines, sync_panel, sync_strip};
     use crate::{
         git_status::{
-            stack::{SideText, StackEntry, StatusStack, STACK_CONTEXT},
             Divergence, FileRow, GitStatusModel, GitStatusPanel, LineCount, Note, RowKind,
             RowSource, Section, SectionKind, StatusView,
+            stack::{STACK_CONTEXT, SideText, StackEntry, StatusStack},
         },
         minimap::{
+            ClassTable, EdgeClass, LineRuns, RowMark, SYNC_SLICE,
             diff_changes::{header_bar, mark_run},
-            grey_row, summarize_line, ClassTable, EdgeClass, LineRuns, RowMark, SYNC_SLICE,
+            grey_row, summarize_line,
         },
         theme::Theme,
     };
     use std::path::{Path, PathBuf};
     use stoat_language::LanguageRegistry;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     /// A File Header is the changes view's header bar, and a Fold Row over
     /// unchanged lines is blank. A 40 line file changed at line 30 opens with

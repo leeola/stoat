@@ -1,13 +1,12 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use stoat::{
-    apc_emit,
+    EventLoop, apc_emit,
     completion::{CompletionItem, CompletionItemKind, CompletionPopup},
     test_fixture::{open_scratch_file, render_completion::make_item},
     test_harness::TestHarness,
-    EventLoop,
 };
 use stoatty_protocol::command::{
-    decode_stream, BorderStyle, Command, Edge, PanelCommand, PanelShadow,
+    BorderStyle, Command, Edge, PanelCommand, PanelShadow, decode_stream,
 };
 
 /// The paint and the pool emit both need the popup's rects, and producing

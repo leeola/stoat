@@ -20,7 +20,7 @@ use crate::{
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
-    collections::{hash_map::Entry, HashMap},
+    collections::{HashMap, hash_map::Entry},
     iter, mem,
     rc::Rc,
     sync::Arc,
@@ -1169,12 +1169,13 @@ fn whole(count: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{run, Event, IntoSelect, Note, PendingInto, Pushed, Summary};
+    use super::{Event, IntoSelect, Note, PendingInto, Pushed, Summary, run};
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
+            Doc,
             csv::{self, CsvOptions},
-            json, Doc,
+            json,
         },
         fixtures::{CI, ORDERS, REPS, SALES},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, Sink, TableName},
@@ -2185,7 +2186,9 @@ mod tests {
 
         assert_eq!(
             column(&rows, "order_id"),
-            ["10242", "10243", "10244", "10245", "10247", "10248", "10249", "10250"],
+            [
+                "10242", "10243", "10244", "10245", "10247", "10248", "10249", "10250"
+            ],
         );
         assert_eq!(
             summary.notes,
@@ -2248,7 +2251,9 @@ mod tests {
 
         assert_eq!(
             column(&ran_in(text, &docs).0, "reps.name"),
-            ["Ada", "Rue", "Mo", "Ada", "Sol", "Rue", "Ada", "Lin", "Rue", "Kai"],
+            [
+                "Ada", "Rue", "Mo", "Ada", "Sol", "Rue", "Ada", "Lin", "Rue", "Kai"
+            ],
         );
     }
 
@@ -2407,7 +2412,9 @@ mod tests {
                     "- {order_id = 10241, team = north, rep = ADA}",
                     "- {order_id = 10242, team = west, rep = RUE}",
                 ],
-                vec!["ada", "sol", "ada", "rue", "mo", "RUE", "ADA", "LIN", "RUE", "KAI"],
+                vec![
+                    "ada", "sol", "ada", "rue", "mo", "RUE", "ADA", "LIN", "RUE", "KAI"
+                ],
             ],
         );
     }

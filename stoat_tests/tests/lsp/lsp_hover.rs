@@ -3,11 +3,10 @@ use futures::FutureExt;
 use ratatui::{buffer::Buffer, style::Style};
 use std::{path::PathBuf, time::Duration};
 use stoat::{
-    action_handlers, app, cursor_motion,
+    EventLoop, action_handlers, app, cursor_motion,
     test_fixture::{open_buffer, open_kit_with_server, seed},
     test_harness::TestHarness,
     theme::scope,
-    EventLoop,
 };
 
 #[test]
@@ -481,7 +480,7 @@ fn hover_dismissed_by_escape() {
 #[test]
 fn hover_dismissed_by_ctrl_c_without_quitting() {
     use crossterm::event::Event;
-    use stoat::{test_harness::keys, UpdateEffect};
+    use stoat::{UpdateEffect, test_harness::keys};
     let mut h = TestHarness::with_size(80, 24);
     open_hover(&mut h);
 

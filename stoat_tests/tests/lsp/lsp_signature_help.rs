@@ -1,6 +1,6 @@
 use lsp_types::{ParameterLabel, SignatureHelp, SignatureInformation};
 use stoat::{
-    lsp::signature_help::{SignatureHelpPopup, SIGNATURE_HELP_DEBOUNCE},
+    lsp::signature_help::{SIGNATURE_HELP_DEBOUNCE, SignatureHelpPopup},
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
 };

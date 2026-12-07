@@ -12,18 +12,18 @@
 //! edge would break the line around it. The stroke records after the text, and
 //! in a frame compositing pools after those composites too.
 
-use crate::render::{rgb_f32, CellMetrics, HostRide, RowAnchor};
+use crate::render::{CellMetrics, HostRide, RowAnchor, rgb_f32};
 use bytemuck::{Pod, Zeroable};
 use std::{array, mem};
 use stoatty_protocol::command;
 use stoatty_term::grid::{BorderStyle, Grid, Panel, PanelShadow};
 use wgpu::{
-    vertex_attr_array, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState, Buffer,
-    BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState, ColorWrites, Device,
-    FragmentState, PipelineLayoutDescriptor, Queue, RenderPass, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
-    VertexBufferLayout, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingType, BlendState, Buffer, BufferBindingType, BufferDescriptor,
+    BufferUsages, ColorTargetState, ColorWrites, Device, FragmentState, PipelineLayoutDescriptor,
+    Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
+    ShaderSource, ShaderStages, TextureFormat, VertexBufferLayout, VertexState, VertexStepMode,
+    vertex_attr_array,
 };
 
 /// Instance buffer capacity, in panels, allocated up front. Grows by doubling
@@ -1001,8 +1001,8 @@ fn empty_rect([left, top, right, bottom]: [f32; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_panel_instances, build_panel_instances_into, cut_rects, edge_offsets, style_code,
-        PanelInstance, PanelPass,
+        PanelInstance, PanelPass, build_panel_instances, build_panel_instances_into, cut_rects,
+        edge_offsets, style_code,
     };
     use crate::{
         render::{CellMetrics, GridLayout, RowAnchor},
@@ -1011,13 +1011,13 @@ mod tests {
     use stoatty_protocol::command::Edge;
     use stoatty_term::grid::{BorderStyle, Grid, Panel, PanelShadow, Rgb};
     use wgpu::{
+        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue,
+        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
         naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         },
-        Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue,
-        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     };
 
     /// The square readback target's edge, in pixels. Four bytes a texel makes a

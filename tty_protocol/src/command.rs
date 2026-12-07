@@ -69,65 +69,65 @@ pub mod text_run;
 pub mod window;
 
 pub use bar::{
-    encode_bar, encode_bar_into, encode_bars, encode_bars_into, BarCommand, BarsCommand,
+    BarCommand, BarsCommand, encode_bar, encode_bar_into, encode_bars, encode_bars_into,
 };
-pub use border::{encode_border, encode_border_into, BorderCommand, BorderStyle};
-pub use icon::{encode_icon, encode_icon_into, IconCommand, IconKind};
+pub use border::{BorderCommand, BorderStyle, encode_border, encode_border_into};
+pub use icon::{IconCommand, IconKind, encode_icon, encode_icon_into};
 pub use ink::{encode_ink, encode_ink_into};
 pub use lane::{encode_lane_begin, encode_lane_begin_into, encode_lane_end, encode_lane_end_into};
-pub use line_layout::{encode_line_layout, encode_line_layout_into, LineLayoutCommand};
+pub use line_layout::{LineLayoutCommand, encode_line_layout, encode_line_layout_into};
 pub use minimap::{
-    encode_minimap, encode_minimap_drop, encode_minimap_drop_into, encode_minimap_into,
-    encode_minimap_len, encode_minimap_len_into, encode_minimap_lines, encode_minimap_lines_into,
-    encode_minimap_runs_into, encode_minimap_view, encode_minimap_view_into, LineSummary,
-    MinimapCommand, MinimapDropCommand, MinimapLenCommand, MinimapLinesCommand, MinimapRun,
-    MinimapViewCommand,
+    LineSummary, MinimapCommand, MinimapDropCommand, MinimapLenCommand, MinimapLinesCommand,
+    MinimapRun, MinimapViewCommand, encode_minimap, encode_minimap_drop, encode_minimap_drop_into,
+    encode_minimap_into, encode_minimap_len, encode_minimap_len_into, encode_minimap_lines,
+    encode_minimap_lines_into, encode_minimap_runs_into, encode_minimap_view,
+    encode_minimap_view_into,
 };
 pub use nudge::{encode_nudge, encode_nudge_into};
 pub use panel::{
-    decode_panels, edge_modes, encode_panel, encode_panel_into, nudged, Edge, PanelCommand,
-    PanelShadow,
+    Edge, PanelCommand, PanelShadow, decode_panels, edge_modes, encode_panel, encode_panel_into,
+    nudged,
 };
-pub use polyline::{encode_polyline, encode_polyline_into, PolylineCommand};
+pub use polyline::{PolylineCommand, encode_polyline, encode_polyline_into};
 pub use pool::{
-    encode_fill, encode_fill_decorations_into, encode_fill_decorations_scope, encode_fill_end,
-    encode_fill_end_into, encode_fill_into, encode_fill_rows_into, encode_fill_rows_scope,
-    encode_fill_scope, encode_pool_anchor, encode_pool_anchor_into, encode_pool_cursor,
-    encode_pool_cursor_into, encode_pool_cursor_release, encode_pool_cursor_release_into,
-    encode_pool_drop, encode_pool_drop_into, encode_pool_pointer, encode_pool_pointer_into,
-    encode_pool_region, encode_pool_region_into, encode_reposition, encode_reposition_into,
-    encode_scroll, encode_scroll_into, fill_batch_key, scaled_cell_side, FillBatchKey, FillCommand,
-    FillRowsCommand, PoolAnchorCommand, PoolCursorCommand, PoolCursorReleaseCommand,
-    PoolDropCommand, PoolKind, PoolPointerCommand, PoolRegionCommand, RepositionCommand,
-    ScrollCommand, NON_PANE_POOL_BASE,
+    FillBatchKey, FillCommand, FillRowsCommand, NON_PANE_POOL_BASE, PoolAnchorCommand,
+    PoolCursorCommand, PoolCursorReleaseCommand, PoolDropCommand, PoolKind, PoolPointerCommand,
+    PoolRegionCommand, RepositionCommand, ScrollCommand, encode_fill, encode_fill_decorations_into,
+    encode_fill_decorations_scope, encode_fill_end, encode_fill_end_into, encode_fill_into,
+    encode_fill_rows_into, encode_fill_rows_scope, encode_fill_scope, encode_pool_anchor,
+    encode_pool_anchor_into, encode_pool_cursor, encode_pool_cursor_into,
+    encode_pool_cursor_release, encode_pool_cursor_release_into, encode_pool_drop,
+    encode_pool_drop_into, encode_pool_pointer, encode_pool_pointer_into, encode_pool_region,
+    encode_pool_region_into, encode_reposition, encode_reposition_into, encode_scroll,
+    encode_scroll_into, fill_batch_key, scaled_cell_side,
 };
 pub use popover::{
-    encode_popover, encode_popover_end, encode_popover_end_into, encode_popover_into,
-    encode_popover_scope, PopoverChrome, PopoverCommand, PopoverSpan, MAX_POPOVER_SPANS,
+    MAX_POPOVER_SPANS, PopoverChrome, PopoverCommand, PopoverSpan, encode_popover,
+    encode_popover_end, encode_popover_end_into, encode_popover_into, encode_popover_scope,
 };
-pub use scale::{encode_scale, encode_scale_into, ScaleCommand};
-pub use scrim::{encode_scrim, encode_scrim_into, ScrimCommand};
-pub use scroll_region::{encode_scroll_region, encode_scroll_region_into, ScrollRegionCommand};
+pub use scale::{ScaleCommand, encode_scale, encode_scale_into};
+pub use scrim::{ScrimCommand, encode_scrim, encode_scrim_into};
+pub use scroll_region::{ScrollRegionCommand, encode_scroll_region, encode_scroll_region_into};
 pub use sketch::{
-    encode_sketch, encode_sketch_into, SketchBounds, SketchCommand, SketchEasing, SketchEnd,
-    SketchFill, SketchFillStyle, SketchPhase, SketchPoint, SketchShape, SketchSide, SketchStyle,
-    SketchTiming,
+    SketchBounds, SketchCommand, SketchEasing, SketchEnd, SketchFill, SketchFillStyle, SketchPhase,
+    SketchPoint, SketchShape, SketchSide, SketchStyle, SketchTiming, encode_sketch,
+    encode_sketch_into,
 };
 pub use terminal_control::{
-    decode_ident_reply, encode_config_reload, encode_config_reload_into, encode_font_step,
-    encode_font_step_into, encode_hello, encode_hello_into, encode_ident_reply,
+    HelloCommand, IdentReply, decode_ident_reply, encode_config_reload, encode_config_reload_into,
+    encode_font_step, encode_font_step_into, encode_hello, encode_hello_into, encode_ident_reply,
     encode_ident_reply_into, encode_reset, encode_reset_into, encode_zoom_capture,
-    encode_zoom_capture_into, HelloCommand, IdentReply,
+    encode_zoom_capture_into,
 };
 pub use text_run::{
-    encode_text_run, encode_text_run_end, encode_text_run_end_into, encode_text_run_into,
-    encode_text_run_scope, encode_text_runs, encode_text_runs_into, TextRunCommand,
-    TextRunsCommand,
+    TextRunCommand, TextRunsCommand, encode_text_run, encode_text_run_end,
+    encode_text_run_end_into, encode_text_run_into, encode_text_run_scope, encode_text_runs,
+    encode_text_runs_into,
 };
 pub use window::{
-    encode_window_close, encode_window_close_into, encode_window_focus, encode_window_focus_into,
-    encode_window_open, encode_window_open_into, WindowCloseCommand, WindowFocusCommand,
-    WindowOpenCommand,
+    WindowCloseCommand, WindowFocusCommand, WindowOpenCommand, encode_window_close,
+    encode_window_close_into, encode_window_focus, encode_window_focus_into, encode_window_open,
+    encode_window_open_into,
 };
 
 /// A decoded stoatty command.

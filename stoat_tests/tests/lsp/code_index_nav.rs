@@ -2,6 +2,7 @@ use codegraph::{Confidence, Dir, Edge, EdgeKind, FileId, FileShard, Symbol, Symb
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     app::{Stoat, UpdateEffect},
     code_index::{
@@ -13,10 +14,9 @@ use stoat::{
         },
     },
     host::FakeFs,
-    test_harness::{draw_type_at_full_cell, TestHarness},
-    EventLoop,
+    test_harness::{TestHarness, draw_type_at_full_cell},
 };
-use stoat_action::{registry, GotoDiffCalleeDown};
+use stoat_action::{GotoDiffCalleeDown, registry};
 use stoat_config::Settings;
 use stoat_language::SymbolKind;
 use stoat_scheduler::TestScheduler;

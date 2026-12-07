@@ -5,8 +5,8 @@
 //! file leaves the defaults in place, and a present one overrides only the
 //! fields it sets.
 
-use etcetera::{base_strategy::Xdg, BaseStrategy};
-use serde::{de::Error as _, Deserialize, Deserializer};
+use etcetera::{BaseStrategy, base_strategy::Xdg};
+use serde::{Deserialize, Deserializer, de::Error as _};
 use snafu::{ResultExt, Snafu};
 use std::{collections::BTreeMap, io, path::PathBuf};
 use stoatty_render::gpu;
@@ -523,8 +523,8 @@ fn merge_tables(base: &mut toml::Table, overlay: toml::Table) {
 #[cfg(test)]
 mod tests {
     use super::{
-        embedded_default, merge_tables, parse_vscode_themes, settle, Config, CursorAnimation,
-        DisplayTransfer, HexColor, ShellConfig, DEFAULT_CONFIG,
+        Config, CursorAnimation, DEFAULT_CONFIG, DisplayTransfer, HexColor, ShellConfig,
+        embedded_default, merge_tables, parse_vscode_themes, settle,
     };
     use stoatty_term::{grid::Rgb, theme::Theme};
     use vscode_theme::builtin_sources;
@@ -765,11 +765,13 @@ mod tests {
 
     #[test]
     fn malformed_theme_hex_is_an_error() {
-        assert!(settle(
-            DEFAULT_CONFIG,
-            Some("[themes.zed]\nbackground = \"nope\"\n")
-        )
-        .is_err());
+        assert!(
+            settle(
+                DEFAULT_CONFIG,
+                Some("[themes.zed]\nbackground = \"nope\"\n")
+            )
+            .is_err()
+        );
     }
 
     /// Settle `user` over the shipped default, then stock the VSCode map from

@@ -15,7 +15,7 @@
 //! the current spot.
 
 use crate::{
-    app::{focused_editor_mut, Stoat},
+    app::{Stoat, focused_editor_mut},
     buffer_registry::BufferRegistry,
     diff_changes,
     editor_state::EditorState,

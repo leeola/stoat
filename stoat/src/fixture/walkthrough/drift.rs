@@ -17,7 +17,7 @@
 //! Because the edits are unstaged, the diff gutter marks them too, and the
 //! reader sees the drifted code and the change that caused it together.
 
-use crate::fixture::{walkthrough::tour, FixtureError};
+use crate::fixture::{FixtureError, walkthrough::tour};
 use std::path::Path;
 
 /// `src/config.rs` cut down to the struct, its default, and a `load` that reads
@@ -77,7 +77,7 @@ pub(in crate::fixture) fn materialize(dest: &Path) -> Result<(), FixtureError> {
 mod tests {
     use crate::{
         host::LocalFs,
-        walkthrough::{self, store, FindingKind},
+        walkthrough::{self, FindingKind, store},
     };
 
     /// Every finding the edited tree produces, as `(stop, annotation, kind)` in

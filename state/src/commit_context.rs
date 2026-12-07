@@ -433,8 +433,8 @@ fn is_commit_type(head: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        split_summary, BranchFacts, CommitContext, ContextFile, FileSide, KindTag, RecentCommit,
-        TraySelection, Upstream, RECENT_CAP, SINCE_MAIN_CAP,
+        BranchFacts, CommitContext, ContextFile, FileSide, KindTag, RECENT_CAP, RecentCommit,
+        SINCE_MAIN_CAP, TraySelection, Upstream, split_summary,
     };
     use crate::host::{FakeFs, FakeGit, FakeRepoBuilder, FsHost, GitHost, LocalFs, LocalGit};
     use git2::{Repository, Signature};

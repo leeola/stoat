@@ -1,10 +1,10 @@
 use crate::review::{
-    extract_review_hunks_changeset, line_byte_offsets, split_lines, ReviewFileInput, ReviewHunk,
-    ReviewRow,
+    ReviewFileInput, ReviewHunk, ReviewRow, extract_review_hunks_changeset, line_byte_offsets,
+    split_lines,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use stoat_buffer::{diff_map::BaseHighlights, display_map::FoldScope};
-use stoat_language::{structural_diff::TreeCache, Language};
+use stoat_language::{Language, structural_diff::TreeCache};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ReviewChunkId(u32);
@@ -225,7 +225,7 @@ fn hunk_line_ranges(hunk: &ReviewHunk) -> (Range<u32>, Range<u32>) {
 #[cfg(test)]
 mod tests {
     use super::{DiffDocument, ReviewChunkId};
-    use crate::review::{extract_review_hunks_changeset, ReviewFileInput};
+    use crate::review::{ReviewFileInput, extract_review_hunks_changeset};
     use std::{path::PathBuf, sync::Arc};
 
     fn input(path: &str, base: &str, buffer: &str) -> ReviewFileInput {

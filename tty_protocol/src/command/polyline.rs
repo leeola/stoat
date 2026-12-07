@@ -104,7 +104,7 @@ pub(super) fn decode_polyline(args: &[Vec<u8>]) -> Option<PolylineCommand> {
 mod tests {
     use super::*;
     use crate::{
-        command::{decode, Command},
+        command::{Command, decode},
         frame::MAX_APC_PAYLOAD,
     };
 

@@ -16,8 +16,8 @@ use std::{
 };
 use stoat_scheduler::{Executor, Task};
 use stoat_text::{
-    patch::{Edit, Patch},
     Bias, ContextLessSummary, Cursor, Dimension, Dimensions, Item, SeekTarget, SumTree,
+    patch::{Edit, Patch},
 };
 use tokio::sync::Notify;
 
@@ -221,7 +221,7 @@ impl<'a> Dimension<'a, TransformSummary> for OutputRow {
 
 impl<'a> SeekTarget<'a, TransformSummary, Dimensions<InputRow, OutputRow>> for OutputRow {
     fn cmp(&self, cursor_location: &Dimensions<InputRow, OutputRow>, _cx: ()) -> Ordering {
-        Ord::cmp(&self.0, &cursor_location.1 .0)
+        Ord::cmp(&self.0, &cursor_location.1.0)
     }
 }
 
@@ -759,7 +759,7 @@ fn open_edit_region(
 
     // Only a run spans more than one input row, so only a run straddles the
     // edit, and inside one the output row advances with the input row.
-    let old_output_start = cursor.start().1 .0 + (edit.old.start - cursor.start().0 .0);
+    let old_output_start = cursor.start().1.0 + (edit.old.start - cursor.start().0.0);
     push_run(
         new_transforms,
         edit.new.start - new_transforms.summary().input_rows,
@@ -783,12 +783,12 @@ fn close_edit_region(
 ) -> (u32, u32) {
     cursor.seek_forward(&InputRow(edit.old.end), Bias::Right);
 
-    let straddled = edit.old.end - cursor.start().0 .0;
-    let old_output_end = cursor.start().1 .0 + straddled;
+    let straddled = edit.old.end - cursor.start().0.0;
+    let old_output_end = cursor.start().1.0 + straddled;
     let new_output_end = new_transforms.summary().output_rows;
 
     if straddled > 0 {
-        let run_end = cursor.start().0 .0 + cursor.item().map_or(0, |t| t.summary.input_rows);
+        let run_end = cursor.start().0.0 + cursor.item().map_or(0, |t| t.summary.input_rows);
         if next_old_start.is_none_or(|start| start >= run_end) {
             push_run(new_transforms, run_end - edit.old.end);
             cursor.next();
@@ -1244,7 +1244,7 @@ impl WrapSnapshot {
             .cursor::<Dimensions<InputRow, OutputRow>>(());
         cursor.seek(&target, Bias::Left);
 
-        let output_offset = wrap_row - cursor.start().1 .0;
+        let output_offset = wrap_row - cursor.start().1.0;
         let sub_row = match cursor.item() {
             Some(transform) => transform.split(output_offset).1,
             None => output_offset as usize,
@@ -1346,7 +1346,7 @@ impl WrapSnapshot {
             .cursor::<Dimensions<InputRow, OutputRow>>(());
         cursor.seek(&target, Bias::Left);
 
-        let output_offset = wrap_row - cursor.start().1 .0;
+        let output_offset = wrap_row - cursor.start().1.0;
         cursor
             .item()
             .map_or(0, |transform| match transform.split(output_offset).1 {
@@ -1983,8 +1983,8 @@ mod tests {
         display_map::{
             fold_map::{FoldMap, FoldPlaceholder},
             highlights::{
-                create_highlight_endpoints, AnchorResolver, Chunk, HighlightEndpoints,
-                HighlightKey, HighlightLayer, HighlightStyle,
+                AnchorResolver, Chunk, HighlightEndpoints, HighlightKey, HighlightLayer,
+                HighlightStyle, create_highlight_endpoints,
             },
             inlay_map::{InlayMap, InlaySnapshot},
             sampler::{self, Sampler},
@@ -1992,7 +1992,7 @@ mod tests {
         },
         multi_buffer::{MultiBuffer, MultiBufferSnapshot},
     };
-    use futures::{channel::oneshot, FutureExt};
+    use futures::{FutureExt, channel::oneshot};
     use ratatui::style::Color;
     use std::{
         borrow::Cow,
@@ -2002,8 +2002,8 @@ mod tests {
     };
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_text::{
-        patch::{Edit, Patch},
         Anchor, Bias, Point,
+        patch::{Edit, Patch},
     };
 
     fn test_executor() -> Executor {
@@ -2865,7 +2865,9 @@ mod tests {
             (0..snap.line_count())
                 .map(|row| snap.display_line(row))
                 .collect::<Vec<_>>(),
-            ["aa", "bbb", "cccc", "d", "abcde", "  fgh", "  ij", "e", "ff", "ggg", "hhhh"],
+            [
+                "aa", "bbb", "cccc", "d", "abcde", "  fgh", "  ij", "e", "ff", "ggg", "hhhh"
+            ],
         );
         assert_eq!(
             (0..snap.line_count())
@@ -3467,8 +3469,8 @@ mod tests {
     #[test]
     fn wrapped_chunks_preserve_highlights() {
         use crate::display_map::highlights::{
-            create_highlight_endpoints, AnchorResolver, HighlightKey, HighlightLayer,
-            HighlightStyle,
+            AnchorResolver, HighlightKey, HighlightLayer, HighlightStyle,
+            create_highlight_endpoints,
         };
         use ratatui::style::Color;
         use std::collections::HashMap;

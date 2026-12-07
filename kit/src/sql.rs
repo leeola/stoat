@@ -645,10 +645,12 @@ impl Select {
     /// rows do. A field a key hides must still fold in the engine, since Kit
     /// folds it all the same and notes each value it skips.
     fn grouped(&self, keys: &[Field], steps: &[PlanStep]) -> Option<(Vec<String>, Cells)> {
-        let [PlanStep {
-            op: Op::Aggregate(fields),
-            ..
-        }] = steps
+        let [
+            PlanStep {
+                op: Op::Aggregate(fields),
+                ..
+            },
+        ] = steps
         else {
             return None;
         };
@@ -1320,7 +1322,7 @@ fn whole_micros(nanosecond: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile, operand, quote_ident, table_select, Compiled, Shape};
+    use super::{Compiled, Shape, compile, operand, quote_ident, table_select};
     use crate::{
         plan::{self, PlanStep},
         source::{

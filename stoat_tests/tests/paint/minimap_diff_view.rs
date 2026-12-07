@@ -2,25 +2,25 @@ use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::layout::Rect;
 use std::{path::Path, sync::Arc, time::Duration};
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     apc_emit,
     app::focused_editor_mut,
     buffer_registry::RetainedLspTokens,
     display_map::highlights::BufferSemanticTokens,
     editor_state::EditorId,
-    minimap::{density, emit, rail_strip_id, EdgeClass, MinimapDrag},
+    minimap::{EdgeClass, MinimapDrag, density, emit, rail_strip_id},
     test_fixture::{
         apply_minimap, drain_apc, marked_rows, minimap_declarations, mouse_event, rail_mark,
     },
     test_harness::TestHarness,
     workspace::diff::enter_diff_view,
-    EventLoop,
 };
 use stoat_action::{Conflict, ConflictPickOurs, DiffSyntax};
 use stoat_config::MinimapMode;
 use stoatty_protocol::{
-    command::{Command, LineSummary},
     PROTOCOL_VERSION,
+    command::{Command, LineSummary},
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 

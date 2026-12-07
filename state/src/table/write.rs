@@ -12,23 +12,22 @@ use crate::{
     app::Stoat,
     cell_text,
     host::{
-        duckdb::{self, TableWrite, WriteError},
         Database, DuckHost,
+        duckdb::{self, TableWrite, WriteError},
     },
     pane::View,
     paths,
     table::{
-        self,
+        self, SourceFormat, TableId, TableSource, TableState, WORKSPACE_DATABASE,
         relation::{self, RelationRef},
-        SourceFormat, TableId, TableSource, TableState, WORKSPACE_DATABASE,
     },
     workspace::Workspace,
 };
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -44,8 +43,8 @@ use stoat_kit::{
 use stoat_scheduler::{Executor, Task};
 use stoat_text::Rope;
 use tokio::sync::{
-    mpsc::{self, error::TryRecvError, UnboundedReceiver},
     Notify,
+    mpsc::{self, UnboundedReceiver, error::TryRecvError},
 };
 
 /// The status of an apply that finds no write to start.

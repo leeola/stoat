@@ -1,27 +1,28 @@
 use ratatui::style::Color;
 use std::{path::PathBuf, time::Duration};
 use stoat::{
+    EventLoop,
     action_handlers::walkthrough::open,
     apc_emit, app,
     app::Stoat,
-    render::walkthrough::{Spotlight, EXIT_MS, SPOTLIGHT_DIM},
+    render::walkthrough::{EXIT_MS, SPOTLIGHT_DIM, Spotlight},
     test_fixture::drain_apc,
     test_harness::TestHarness,
     theme::scope,
     theme_colors,
     walkthrough::{
-        run::{part, ID_SPACE, STOP_ID_STRIDE},
-        slide, Location, Point, Range, Walkthrough,
+        Location, Point, Range, Walkthrough,
+        run::{ID_SPACE, STOP_ID_STRIDE, part},
+        slide,
     },
-    EventLoop,
 };
 use stoat_action::OpenFile;
 use stoat_config::LineNumbers;
 use stoatty_protocol::{
     command,
     command::{
-        Command, FillCommand, PoolRegionCommand, SketchCommand, SketchPhase, SketchShape,
-        SketchTiming, NON_PANE_POOL_BASE,
+        Command, FillCommand, NON_PANE_POOL_BASE, PoolRegionCommand, SketchCommand, SketchPhase,
+        SketchShape, SketchTiming,
     },
 };
 

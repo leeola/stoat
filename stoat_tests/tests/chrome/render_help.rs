@@ -6,7 +6,7 @@ use stoat::{
     },
     test_fixture::{column_rules, plate_islands},
 };
-use stoatty_protocol::command::{decode_stream, Command};
+use stoatty_protocol::command::{Command, decode_stream};
 
 /// The footer row ends in its note, which names the mode help opened from and
 /// then the context it captured there.

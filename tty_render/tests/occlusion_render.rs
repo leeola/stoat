@@ -11,7 +11,7 @@
 
 use stoatty_protocol::command::Edge;
 use stoatty_render::{
-    gpu::{build_font_system, FontConfig, HostRide, PoolCell, PoolComposite, Renderer},
+    gpu::{FontConfig, HostRide, PoolCell, PoolComposite, Renderer, build_font_system},
     render::cell_size,
     test_support::{
         offscreen_target, pixel, read_back, renderer, require_headless_device, still_frame,

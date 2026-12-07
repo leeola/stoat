@@ -59,8 +59,8 @@ pub fn decode_manifest(bytes: &[u8]) -> postcard::Result<Manifest> {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_manifest, decode_shard, encode_manifest, encode_shard, FileEntry, Manifest,
-        SCHEMA_VERSION,
+        FileEntry, Manifest, SCHEMA_VERSION, decode_manifest, decode_shard, encode_manifest,
+        encode_shard,
     };
     use crate::{Confidence, Edge, EdgeKind, FileId, FileShard, Symbol, SymbolKey, Target};
     use stoat_language::{RefKind, SymbolKind};

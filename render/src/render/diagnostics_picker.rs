@@ -1,5 +1,5 @@
 use crate::render::{
-    picker::{FilterHeader, Footer, FILTER_PROMPT, PICKER_HINTS},
+    picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
     table::{self, Column, Width},
 };
 use lsp_types::DiagnosticSeverity;
@@ -260,7 +260,7 @@ fn severity_glyph(severity: Option<DiagnosticSeverity>) -> &'static str {
 mod tests {
     use super::paint_diagnostic_rows;
     use crate::render::picker::test_support::{
-        rounded_row_boxes, rounded_row_theme, row_boxes, ROW_SELECT,
+        ROW_SELECT, rounded_row_boxes, rounded_row_theme, row_boxes,
     };
     use ratatui::{buffer::Buffer, layout::Rect};
     use std::{

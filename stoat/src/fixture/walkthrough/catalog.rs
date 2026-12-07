@@ -16,7 +16,7 @@
 //! without learning any more.
 
 use crate::{
-    fixture::{walkthrough::tour, FixtureError, FixtureRepo},
+    fixture::{FixtureError, FixtureRepo, walkthrough::tour},
     walkthrough::Walkthrough,
 };
 use std::path::Path;

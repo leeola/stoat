@@ -1,6 +1,6 @@
 use super::CmdId;
 use crate::{
-    host::terminal::{merge_env_diff, SpawnArgs, TerminalHost, TerminalSession},
+    host::terminal::{SpawnArgs, TerminalHost, TerminalSession, merge_env_diff},
     term_session::TermId,
     workspace::{WorkspaceId, WorkspaceUid},
 };
@@ -153,7 +153,7 @@ pub fn spawn_cmd(
         None => {
             return Err(Error::other(
                 "terminal host did not spawn the command synchronously",
-            ))
+            ));
         },
     };
     let session: Arc<dyn TerminalSession> = Arc::from(session);

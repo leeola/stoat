@@ -5,7 +5,7 @@
 //! under the user's home, and only print the absolute form when neither
 //! prefix applies.
 
-use etcetera::{base_strategy::Xdg, BaseStrategy};
+use etcetera::{BaseStrategy, base_strategy::Xdg};
 use std::path::{Path, PathBuf};
 
 /// Render `path` for display, shortened against `context` when possible.

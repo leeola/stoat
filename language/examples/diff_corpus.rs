@@ -42,8 +42,8 @@ use std::{
     time::Instant,
 };
 use stoat_language::{
-    structural_diff::{self, ChangeKind, DiffChange, DiffResult, Side},
     Language, LanguageRegistry, Node,
+    structural_diff::{self, ChangeKind, DiffChange, DiffResult, Side},
 };
 
 /// The datasets of the corpus, in the order the walk visits them.
@@ -1008,8 +1008,22 @@ fn read_baseline(path: &Path) -> Result<HashMap<(String, String), BaselineRow>, 
     let mut rows = HashMap::new();
     for line in csv.lines().skip(1) {
         let fields: Vec<&str> = line.split(',').collect();
-        let [dataset, name, _, _, _, min_ms, fell_back, _, _, lines, _, _, painting, ..] =
-            fields.as_slice()
+        let [
+            dataset,
+            name,
+            _,
+            _,
+            _,
+            min_ms,
+            fell_back,
+            _,
+            _,
+            lines,
+            _,
+            _,
+            painting,
+            ..,
+        ] = fields.as_slice()
         else {
             return Err(format!("{}: short row {line:?}", path.display()));
         };
@@ -1071,7 +1085,7 @@ fn print_baseline_changes(rows: &[Row], baseline: &HashMap<(String, String), Bas
 
 #[cfg(test)]
 mod tests {
-    use super::{human_touched, is_move, line_bounds, resolve, span_range, Sides};
+    use super::{Sides, human_touched, is_move, line_bounds, resolve, span_range};
     use serde_json::json;
     use std::{path::Path, sync::Arc};
     use stoat_language::{Language, LanguageRegistry};

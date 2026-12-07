@@ -56,9 +56,9 @@ fn manifest() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{write, API_SKILL};
+    use super::{API_SKILL, write};
     use crate::host::{FakeFs, FsHost};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::path::Path;
 
     #[test]

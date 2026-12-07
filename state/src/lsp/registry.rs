@@ -565,9 +565,11 @@ mod tests {
                 .len(),
             1
         );
-        assert!(registry
-            .hosts_with_feature("rust", LanguageServerFeature::Completion)
-            .is_empty());
+        assert!(
+            registry
+                .hosts_with_feature("rust", LanguageServerFeature::Completion)
+                .is_empty()
+        );
     }
 
     #[test]

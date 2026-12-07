@@ -294,7 +294,7 @@ fn find_word(line: &str, word: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{word_spans, InputHistory};
+    use super::{InputHistory, word_spans};
 
     fn history(entries: &[&str]) -> InputHistory {
         InputHistory::from_entries(entries.iter().map(|s| s.to_string()).collect())

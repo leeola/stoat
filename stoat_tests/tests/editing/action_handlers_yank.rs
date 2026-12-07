@@ -1,10 +1,10 @@
 use crossterm::event::{Event, KeyCode};
 use std::path::PathBuf;
 use stoat::{
+    EventLoop,
     host::{ClipboardHost, ClipboardKind},
     test_fixture::open_scratch_at,
-    test_harness::{keys, TestHarness},
-    EventLoop,
+    test_harness::{TestHarness, keys},
 };
 use stoat_action as action;
 use stoat_text::{Anchor, Bias, Selection, SelectionGoal};

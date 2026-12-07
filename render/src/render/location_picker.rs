@@ -1,5 +1,5 @@
 use crate::render::{
-    picker::{FilterHeader, Footer, FILTER_PROMPT, PICKER_HINTS},
+    picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
     table::{self, Column, Width},
 };
 use ratatui::{buffer::Buffer, layout::Rect};

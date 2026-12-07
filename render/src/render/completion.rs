@@ -512,10 +512,10 @@ mod tests {
     use stoat_state::{
         completion::{CompletionItem, CompletionItemKind, CompletionPopup},
         test_fixture::render_completion::make_item,
-        theme::{scope, Theme},
+        theme::{Theme, scope},
     };
     use stoat_widgets::ApcScene;
-    use stoatty_protocol::command::{decode_stream, Command};
+    use stoatty_protocol::command::{Command, decode_stream};
 
     /// A pool page captures no panel, so a completion page paints its badge's
     /// box into the badge's cell and emits no panel.

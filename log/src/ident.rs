@@ -1,5 +1,5 @@
 use std::{fmt, sync::OnceLock};
-use time::{macros::format_description, OffsetDateTime};
+use time::{OffsetDateTime, macros::format_description};
 
 /// A timestamped, collision-free identifier for one process's run.
 ///

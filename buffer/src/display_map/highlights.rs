@@ -1,9 +1,8 @@
 use crate::{
     buffer::BufferId,
     display_map::{
-        fold_map,
+        DiagnosticSeverity, fold_map,
         inlay_map::{InlayId, InlayKind},
-        DiagnosticSeverity,
     },
 };
 use ratatui::style::{Color, Modifier, Style};
@@ -14,7 +13,7 @@ use std::{
     ops::{Deref, Range},
     sync::Arc,
 };
-use stoat_text::{patch::Patch, Anchor, ChunksInRange, Rope};
+use stoat_text::{Anchor, ChunksInRange, Rope, patch::Patch};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HighlightStyle {
@@ -1531,10 +1530,10 @@ impl<'a> Iterator for BufferChunks<'a> {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_highlight_endpoints, create_highlight_endpoints_cached, highlighted_chunks,
         AnchorResolver, BufferChunks, CachedHighlightEndpoints, Chunk, HighlightCursor,
         HighlightEndpoint, HighlightEndpoints, HighlightKey, HighlightLayer, HighlightStyle,
-        HighlightVersions, TextHighlights, MAX_PAD,
+        HighlightVersions, MAX_PAD, TextHighlights, create_highlight_endpoints,
+        create_highlight_endpoints_cached, highlighted_chunks,
     };
     use ratatui::style::Color;
     use std::{collections::HashMap, iter, ops::Range, sync::Arc};
@@ -2376,7 +2375,7 @@ mod tests {
     #[test]
     fn a_channel_spanning_segments_bounds_like_a_flat_one() {
         use super::{
-            BufferSemanticTokens, HighlightStyleInterner, SemanticTokenHighlight, SEGMENT_TOKENS,
+            BufferSemanticTokens, HighlightStyleInterner, SEGMENT_TOKENS, SemanticTokenHighlight,
         };
 
         let mut interner = HighlightStyleInterner::default();
@@ -2733,10 +2732,10 @@ mod tests {
             buffer::{BufferId, SharedBuffer, TextBuffer},
             display_map::{
                 highlights::{
-                    create_highlight_endpoints, create_highlight_endpoints_cached, AnchorResolver,
-                    BufferSemanticTokens, CachedHighlightEndpoints, HighlightEndpoint,
-                    HighlightStyle, HighlightStyleInterner, HighlightVersions,
+                    AnchorResolver, BufferSemanticTokens, CachedHighlightEndpoints,
+                    HighlightEndpoint, HighlightStyle, HighlightStyleInterner, HighlightVersions,
                     SemanticTokenHighlight, SemanticTokensHighlights, TextHighlights,
+                    create_highlight_endpoints, create_highlight_endpoints_cached,
                 },
                 sampler::Sampler,
             },

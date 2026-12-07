@@ -13,7 +13,7 @@ use crate::{
     lsp::registry::ServerSelector,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use flate2::{read::GzEncoder, Compression};
+use flate2::{Compression, read::GzEncoder};
 use futures::FutureExt;
 use ratatui::{
     buffer::Buffer,

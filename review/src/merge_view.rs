@@ -4,7 +4,7 @@ use crate::{
 };
 use std::{ops::Range, sync::Arc};
 use stoat_host_git::ConflictedFile;
-use stoat_language::{structural_diff::TreeCache, Language};
+use stoat_language::{Language, structural_diff::TreeCache};
 use stoat_text::LineEnding;
 
 /// One row of the three-column merge view, aligning the common ancestor with

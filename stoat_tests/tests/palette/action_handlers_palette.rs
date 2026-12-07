@@ -4,16 +4,15 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     action_handlers::palette::revision_candidates,
     host::FakeTerminalSession,
     keymap_state,
-    keymap_state::{active_modal, ActiveModal},
+    keymap_state::{ActiveModal, active_modal},
     pane::{PaneId, View},
-    run::{cargo::ONE_FAILURE, CmdId, PtyNotification},
-    test_harness::{editor, TestHarness},
+    run::{CmdId, PtyNotification, cargo::ONE_FAILURE},
+    test_harness::{TestHarness, editor},
     theme::scope,
-    EventLoop,
 };
 
 /// The user command `hello`, which runs under the default `block` output.

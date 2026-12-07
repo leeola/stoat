@@ -50,7 +50,7 @@ pub(super) fn decode_scale(args: &[Vec<u8>]) -> Option<ScaleCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     #[test]
     fn scale_round_trips() {

@@ -1,6 +1,6 @@
 use crate::{
-    types::DuckType, ColumnInfo, Database, DuckError, DuckHost, MemoryDuckHost, ReadEvent,
-    RelationInfo, RelationKind,
+    ColumnInfo, Database, DuckError, DuckHost, MemoryDuckHost, ReadEvent, RelationInfo,
+    RelationKind, types::DuckType,
 };
 use rust_decimal::Decimal;
 use std::{

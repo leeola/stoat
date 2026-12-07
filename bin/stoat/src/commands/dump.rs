@@ -1,5 +1,5 @@
 use clap::Subcommand;
-use snafu::{whatever, ResultExt, Whatever};
+use snafu::{ResultExt, Whatever, whatever};
 use std::{env, process::Command, sync::Arc};
 use stoat::{
     dump::{self, DumpEntry},

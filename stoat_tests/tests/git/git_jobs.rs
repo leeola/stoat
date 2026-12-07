@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use stoat::{
     app::Stoat,
-    git_jobs::{enqueue, idle_job, GitJob, GitJobKey, GitLanding, GitWork},
+    git_jobs::{GitJob, GitJobKey, GitLanding, GitWork, enqueue, idle_job},
     test_harness::TestHarness,
     workspace::WorkspaceId,
 };

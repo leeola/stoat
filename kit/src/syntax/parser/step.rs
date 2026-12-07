@@ -6,8 +6,8 @@ use crate::{
             StepKind, Target, Tuple,
         },
         parser::{
-            expr::{self, MAX_DEPTH},
             Parser,
+            expr::{self, MAX_DEPTH},
         },
         token::{Token, TokenKind},
     },

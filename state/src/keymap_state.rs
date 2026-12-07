@@ -6,7 +6,7 @@ use crate::{
     diagnostics::DiagnosticSet,
     editor_state::EditorState,
     keymap::{self, KeymapState, ResolvedAction, ResolvedArg, StateValue},
-    lsp::{registry::LspRegistry, LspSymbolKind},
+    lsp::{LspSymbolKind, registry::LspRegistry},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
     table::{GridSpot, TableFocus, TableLayout, TableState},

@@ -1,8 +1,8 @@
 use crate::{
     app::{Stoat, UpdateEffect},
-    help::{build_help_bindings, Help, SnapshotState},
+    help::{Help, SnapshotState, build_help_bindings},
     keymap::{KeymapState, StateValue},
-    keymap_state::{StoatKeymapState, BUILTIN_FIELDS},
+    keymap_state::{BUILTIN_FIELDS, StoatKeymapState},
 };
 use std::collections::HashMap;
 

@@ -13,20 +13,20 @@ pub mod textobject;
 
 pub use brackets::{matching_bracket, matching_bracket_from_tree};
 pub use highlight::{
-    drop_syntax_in_background, edit_tree, extract_highlights, parse, parse_rope,
-    parse_rope_cancellable, parse_rope_range, HighlightSpan, SyntaxState,
+    HighlightSpan, SyntaxState, drop_syntax_in_background, edit_tree, extract_highlights, parse,
+    parse_rope, parse_rope_cancellable, parse_rope_range,
 };
 pub use highlight_map::{HighlightId, HighlightMap};
-pub use indent::{line_leading_whitespace, newline_indent, suggested_indent, IndentQueries};
-pub use language::{language_for_fence_token, Language, LanguageRegistry};
+pub use indent::{IndentQueries, line_leading_whitespace, newline_indent, suggested_indent};
+pub use language::{Language, LanguageRegistry, language_for_fence_token};
 pub use symbols::{
-    enclosing_symbol_item, extract_references, extract_symbols, grammar_yields_symbols,
-    scope_chain, RefKind, RefSite, ScopeSegment, SymbolDef, SymbolKind,
+    RefKind, RefSite, ScopeSegment, SymbolDef, SymbolKind, enclosing_symbol_item,
+    extract_references, extract_symbols, grammar_yields_symbols, scope_chain,
 };
 pub use syntax_map::{
     LayerKey, LayerSummary, SyntaxLayer, SyntaxMap, SyntaxMapCapture, SyntaxSnapshot,
 };
 pub use textobject::{
-    collect_capture_ranges, collect_capture_starts, find_smallest_capture_at, ObjectWindow,
+    ObjectWindow, collect_capture_ranges, collect_capture_starts, find_smallest_capture_at,
 };
 pub use tree_sitter::{Node, Query, Tree};

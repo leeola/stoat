@@ -15,7 +15,7 @@ use futures::executor;
 use stoatty_protocol::command::Edge;
 use stoatty_render::{
     gpu::{PoolCell, Renderer},
-    render::{cell_size, HostRide},
+    render::{HostRide, cell_size},
     test_support::{self, require_headless_device, still_frame},
 };
 use stoatty_term::{

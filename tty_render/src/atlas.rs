@@ -13,7 +13,7 @@
 //! texture grow again, toward the device limit.
 
 use cosmic_text::{CacheKey, FontSystem, SwashCache, SwashImage};
-use etagere::{size2, AllocId, Allocation, BucketedAtlasAllocator};
+use etagere::{AllocId, Allocation, BucketedAtlasAllocator, size2};
 use lru::LruCache;
 use rustc_hash::FxBuildHasher;
 use swash::scale::image::Content;
@@ -569,7 +569,7 @@ fn num_channels(kind: AtlasKind) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{uv_rect, GlyphAtlas, ATLAS_BUDGET};
+    use super::{ATLAS_BUDGET, GlyphAtlas, uv_rect};
     use crate::test_support::require_headless_device;
     use wgpu::{
         BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Device, Extent3d, MapMode,

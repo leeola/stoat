@@ -1,7 +1,7 @@
 use crate::{
     action_handlers::pane_editor_ids,
     app::{Stoat, UpdateEffect},
-    code_search::{CodeSearchFinder, SearchMode, MATCH_CAP},
+    code_search::{CodeSearchFinder, MATCH_CAP, SearchMode},
     debounce,
     file_finder::FinderPathCache,
     input_history::InputHistory,

@@ -6,12 +6,13 @@
 //! so the paint, the pool region, and the tests all read one answer.
 
 use crate::render::{
+    TypeScale,
     chrome::{self, SELECTED_ROW_RADIUS},
     editor,
     paint::{dim_rgb, style_rgb},
     picker::{self, ListWindow},
     pixel_rows::{self, PixelBar, Placer, RowMetrics},
-    text, TypeScale,
+    text,
 };
 use ratatui::{
     buffer::Buffer,
@@ -26,13 +27,13 @@ use stoat_state::{
         BranchFacts, CommitContext, ContextFile, KindTag, RecentCommit, TraySelection,
     },
     commit_picker, file_tag,
-    theme::{scope, Theme, TypeRole},
+    theme::{Theme, TypeRole, scope},
     workspace::Workspace,
 };
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use stoatty_protocol::command::panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT};
 
@@ -1839,9 +1840,9 @@ fn count(sign: char, lines: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        count, cut_spans, files_label, model_of, path_lines, recent_meta, tray_file, tray_layout,
         Inks, TrayBranch, TrayCommit, TrayFile, TrayLayout, TrayLook, TrayModel, TrayPixels,
-        TrayUpstream,
+        TrayUpstream, count, cut_spans, files_label, model_of, path_lines, recent_meta, tray_file,
+        tray_layout,
     };
     use crate::render::pixel_rows::RowMetrics;
     use ratatui::{
@@ -1855,7 +1856,7 @@ mod tests {
         commit_context::{
             BranchFacts, CommitContext, ContextFile, KindTag, RecentCommit, TraySelection, Upstream,
         },
-        theme::{scope, Theme},
+        theme::{Theme, scope},
     };
 
     const M1: RowMetrics = RowMetrics {

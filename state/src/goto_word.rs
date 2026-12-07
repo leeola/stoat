@@ -7,7 +7,7 @@
 //! lives in the handlers and the rendering in render.
 
 use std::collections::BTreeMap;
-use stoat_text::{char_is_word, Rope};
+use stoat_text::{Rope, char_is_word};
 
 /// Label alphabet, lowercase only. 26 letters yields 676 two-char
 /// labels which is more than enough for any practical viewport.

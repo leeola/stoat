@@ -5,12 +5,13 @@ use std::{
     sync::Arc,
 };
 use stoat::{
+    EventLoop,
     action_handlers::{
         dispatch,
         file::{drain_followed_change, follow_change_now},
     },
     app,
-    app::{focused_editor_mut, UpdateEffect},
+    app::{UpdateEffect, focused_editor_mut},
     auto_reload::{
         collapse_to_offset, editor_cursor_row, ensure_auto_reload_poll, open_log_buffer, open_logs,
         pump_auto_reload, pump_auto_reload_install, reload_all, reload_focused,
@@ -28,8 +29,7 @@ use stoat::{
     host::{FsEventKind, FsHost},
     pane::View,
     test_harness,
-    test_harness::{editor, TestHarness},
-    EventLoop,
+    test_harness::{TestHarness, editor},
 };
 use stoat_action::{LiveReload, MoveDown, OpenFile, Undo};
 use stoat_language::structural_diff;

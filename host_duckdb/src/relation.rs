@@ -6,13 +6,13 @@
 //! through the host and answers its rows whole. [`Cancel`] stops the
 //! statements of one run, those in flight and every later one.
 
-use crate::{types::DuckType, Database, DuckError, ReadEvent, RelationInfo, RelationKind};
+use crate::{Database, DuckError, ReadEvent, RelationInfo, RelationKind, types::DuckType};
 use std::{
     ops::ControlFlow,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
     },
 };
 use stoat_kit::{

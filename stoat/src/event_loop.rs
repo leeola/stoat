@@ -11,9 +11,9 @@ use crate::{
     alloc_trim,
     apc_emit::{self},
     app::{
-        focused_editor_mut, is_printable_key, spinner_phase, KeymapLookup, PendingWorkspaceRestore,
-        PressSource, Stoat, UpdateEffect, ViewWatcher, WindowIpc, MODAL_ZOOM_MAX, MODAL_ZOOM_MIN,
-        PTY_TURN_BUDGET_BYTES, SCROLL_FRAME,
+        KeymapLookup, MODAL_ZOOM_MAX, MODAL_ZOOM_MIN, PTY_TURN_BUDGET_BYTES,
+        PendingWorkspaceRestore, PressSource, SCROLL_FRAME, Stoat, UpdateEffect, ViewWatcher,
+        WindowIpc, focused_editor_mut, is_printable_key, spinner_phase,
     },
     buffer_registry::OpenOrigin,
     button_repeat,
@@ -26,8 +26,8 @@ use crate::{
     input_parse::InputStep,
     keymap::{self, ResolvedAction, SideButton},
     keymap_state::{
-        self, active_modal, debug_assert_modal_exclusivity, modal_predicate, normalize_shift_event,
-        ActiveModal, StoatKeymapState, PRIMARY_MODES,
+        self, ActiveModal, PRIMARY_MODES, StoatKeymapState, active_modal,
+        debug_assert_modal_exclusivity, modal_predicate, normalize_shift_event,
     },
     minimap::emit::{self},
     mouse::{self, mouse_event_kind},
@@ -49,12 +49,12 @@ use ratatui::{
     buffer::{Buffer, Cell},
     layout::Rect,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{io, path::Path, sync::Arc};
 use stoat_action::{Conflict, DiffFiles, OpenFile};
 use stoatty_protocol::{
-    window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
     BATCHED_DECORATIONS_PROTOCOL, INK_PROTOCOL, NUDGE_PROTOCOL,
+    window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
 };
 use tokio::sync::{
     mpsc::UnboundedReceiver,

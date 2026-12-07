@@ -1,9 +1,9 @@
 use crate::{
+    ApcScene,
     bar::{Bar, BarBatch},
     cells,
     icon::{self, Icon},
     text_run::{self, TextRun, TextRunBatch},
-    ApcScene,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use stoatty_protocol::command::IconKind;
@@ -424,8 +424,8 @@ mod tests {
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
     use stoatty_protocol::command::{
-        decode_stream, encode_bar, encode_icon, encode_text_run, BarCommand, Command, IconCommand,
-        IconKind, TextRunCommand,
+        BarCommand, Command, IconCommand, IconKind, TextRunCommand, decode_stream, encode_bar,
+        encode_icon, encode_text_run,
     };
 
     const RED: [u8; 3] = [224, 108, 117];

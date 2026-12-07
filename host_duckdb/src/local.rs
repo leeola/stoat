@@ -1,4 +1,4 @@
-use crate::{session::Pool, Database, DuckError, DuckHost};
+use crate::{Database, DuckError, DuckHost, session::Pool};
 use duckdb::Connection;
 use std::{
     fs,

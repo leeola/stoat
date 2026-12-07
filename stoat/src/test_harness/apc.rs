@@ -279,8 +279,8 @@ mod tests {
     use crate::{action_handlers::dispatch, event_loop::EventLoop};
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
     use stoatty_protocol::{
-        command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow},
         NUDGE_PROTOCOL,
+        command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow},
     };
 
     /// The compositor replays every component over the finished main pass, so
@@ -375,11 +375,7 @@ mod tests {
                 (buf.area.left()..buf.area.right())
                     .map(|x| {
                         let symbol = buf[(x, y)].symbol();
-                        if symbol.is_empty() {
-                            " "
-                        } else {
-                            symbol
-                        }
+                        if symbol.is_empty() { " " } else { symbol }
                     })
                     .collect()
             })

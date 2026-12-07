@@ -342,7 +342,7 @@ fn tagged(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_step, filter_step, literal, remove_chip, sort_by, toggle_sort, TextEdit};
+    use super::{TextEdit, add_step, filter_step, literal, remove_chip, sort_by, toggle_sort};
     use crate::{
         chip::chips,
         doc::json,

@@ -562,8 +562,8 @@ fn strip_ansi(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        strip_ansi, BuildReport, Diagnostic, LineFeed, ParsedLocation, TestFailure, TestReport,
-        ERROR_AND_WARNING, NO_THREAD_ID, ONE_FAILURE, THREE_BINARIES,
+        BuildReport, Diagnostic, ERROR_AND_WARNING, LineFeed, NO_THREAD_ID, ONE_FAILURE,
+        ParsedLocation, THREE_BINARIES, TestFailure, TestReport, strip_ansi,
     };
 
     /// The report of `text`, folded over the lines that a [`LineFeed`] cuts

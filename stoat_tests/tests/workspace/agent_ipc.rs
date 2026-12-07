@@ -2,13 +2,13 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use std::path::PathBuf;
 use stoat::{
-    agent_ipc::{answer_agent_query, AgentControl, AgentQuery, BridgeOutcome},
+    EventLoop,
+    agent_ipc::{AgentControl, AgentQuery, BridgeOutcome, answer_agent_query},
     test_fixture::{install_two_servers, open_buffer, seed},
     test_harness::TestHarness,
-    EventLoop,
 };
 use tokio::sync::{
-    mpsc::{error::TryRecvError, UnboundedReceiver, UnboundedSender},
+    mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError},
     oneshot,
 };
 

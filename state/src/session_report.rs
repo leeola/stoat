@@ -10,7 +10,7 @@ use crate::{
     pane::{DockSide, DockVisibility, FocusTarget, PaneTree, View},
     workspace::{self, Workspace, WorkspaceId, WorkspaceUid},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process,

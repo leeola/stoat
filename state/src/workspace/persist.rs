@@ -31,8 +31,8 @@ use crate::{
     review_walk::BlameCheckoutSnap,
     search_state::{LastSearch, SearchDirection},
     ssh::RemoteTarget,
-    table::{TableSource, TABLE_CLOSED},
-    workspace::{diff::DiffBase, Tab, Workspace, WorkspaceUid},
+    table::{TABLE_CLOSED, TableSource},
+    workspace::{Tab, Workspace, WorkspaceUid, diff::DiffBase},
 };
 use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
@@ -41,8 +41,8 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
         Mutex,
+        atomic::{AtomicU64, Ordering},
     },
     time::UNIX_EPOCH,
 };
@@ -3325,9 +3325,11 @@ mod tests {
         let fake = FakeFs::new();
         let ws_dir = PathBuf::from("/test");
         let missing = ws_dir.join("nope");
-        assert!(list_ron_files_by_mtime_desc(&missing, &fake)
-            .unwrap()
-            .is_empty());
+        assert!(
+            list_ron_files_by_mtime_desc(&missing, &fake)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

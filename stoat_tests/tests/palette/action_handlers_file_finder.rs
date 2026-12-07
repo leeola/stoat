@@ -3,8 +3,8 @@ use stoat::{
     action_handlers::workspace,
     test_harness::TestHarness,
     workspace::{
-        registry::{RegistryEntry, WorkspaceMeta},
         WorkspaceUid,
+        registry::{RegistryEntry, WorkspaceMeta},
     },
 };
 

@@ -1,20 +1,20 @@
 use ratatui::{buffer::Buffer, layout::Rect};
 use std::path::PathBuf;
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     buffer_lifecycle::open_file_in_pane_now,
     buffer_registry::OpenOrigin,
-    pane::{float_rects, FloatRects, FloatSize, PaneId},
-    render::{chrome, content_lane, FLOAT_LANE, STATUS_LANE},
+    pane::{FloatRects, FloatSize, PaneId, float_rects},
+    render::{FLOAT_LANE, STATUS_LANE, chrome, content_lane},
     test_harness::TestHarness,
-    theme::{scope, PanelRole},
+    theme::{PanelRole, scope},
     theme_colors::style_rgb,
-    EventLoop,
 };
 use stoat_action::{OpenCommandPalette, OpenFile};
 use stoatty_protocol::{
-    command::{decode_stream, Command, Edge, PanelShadow},
     PROTOCOL_VERSION,
+    command::{Command, Edge, PanelShadow, decode_stream},
 };
 
 /// A panel as its cells, its fill, its shadow, its corner radius, its edges,

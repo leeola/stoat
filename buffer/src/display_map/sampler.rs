@@ -7,12 +7,12 @@
 //! expansion grid.
 
 use super::{
+    DisplayMap,
     block_map::{BlockPlacement, BlockProperties, BlockStyle},
     fold_map::{FoldMap, FoldPlaceholder},
     inlay_map::{InlayKind, InlayMap},
     tab_map::TabMap,
     wrap_map::{WrapMap, WrapSnapshot},
-    DisplayMap,
 };
 use crate::{
     buffer::{BufferId, TextBuffer},
@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 use stoat_scheduler::{Executor, TestScheduler};
-use stoat_text::{patch::Patch, Bias, Rope};
+use stoat_text::{Bias, Rope, patch::Patch};
 
 /// Characters spanning every UTF-8 width, plus the newlines that make rows and
 /// the tabs that make expansions.
@@ -139,11 +139,7 @@ pub(super) fn random_shape(seed: u64) -> (Sampler, Shape) {
     let folds = (0..fold_count)
         .map(|_| {
             let (a, b) = (offset(&mut sampler), offset(&mut sampler));
-            if a <= b {
-                a..b
-            } else {
-                b..a
-            }
+            if a <= b { a..b } else { b..a }
         })
         .collect();
 

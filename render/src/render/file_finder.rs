@@ -1,12 +1,12 @@
 use crate::render::{
+    TypeScale,
     paint::style_rgb,
     picker::{
-        FilterHeader, Footer, PathRows, RowMarks, DEFAULT_DATA_OPEN, FILTER_PROMPT,
-        PREVIEW_TEXT_COLUMNS,
+        DEFAULT_DATA_OPEN, FILTER_PROMPT, FilterHeader, Footer, PREVIEW_TEXT_COLUMNS, PathRows,
+        RowMarks,
     },
-    pixel_rows::{row_metrics_of, RowMetrics},
+    pixel_rows::{RowMetrics, row_metrics_of},
     text::{clip_to_width, write_str_clipped},
-    TypeScale,
 };
 use ratatui::{
     buffer::Buffer,
@@ -21,7 +21,7 @@ use stoat_state::{
     editor_state::EditorState,
     file_finder::{FileFinder, FinderScope},
     host::FsHost,
-    picker::{write_row_display, PreviewSource, RowStart},
+    picker::{PreviewSource, RowStart, write_row_display},
     theme::TypeRole,
     workspace::Workspace,
 };

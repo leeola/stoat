@@ -56,7 +56,7 @@ pub(super) fn decode_nudge(args: &[Vec<u8>]) -> Option<[i16; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     #[test]
     fn a_nudge_round_trips_both_signs() {

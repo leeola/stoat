@@ -18,16 +18,16 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use stoat_language::LanguageRegistry;
 use stoat_scheduler::{Executor, Task};
 use stoat_text::{Bias, SelectionGoal};
 use tokio::sync::{
-    mpsc::{error::TryRecvError, UnboundedReceiver, UnboundedSender},
     Notify,
+    mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError},
 };
 
 /// Preview content cap. Keeps preview reads bounded so a stray large or binary
@@ -3622,7 +3622,7 @@ mod tests {
     /// Every target list shares one selection cursor, so the bounds it holds
     /// are worth pinning once here rather than per picker.
     mod target_picker {
-        use super::super::{rank_into, Preview, TargetPicker, INLINE_RANK_MAX};
+        use super::super::{INLINE_RANK_MAX, Preview, TargetPicker, rank_into};
         use crate::input_view::InputView;
         use std::sync::Arc;
         use stoat_scheduler::{Executor, TestScheduler};

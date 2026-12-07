@@ -13,8 +13,8 @@ use std::{
     borrow::Cow,
     ops::Range,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
 };
 use stoat_buffer::{
@@ -30,7 +30,7 @@ use stoat_buffer::{
 use stoat_language::{
     self as language, HighlightId, Language, SyntaxMapCapture, SyntaxSnapshot, SyntaxState,
 };
-use stoat_text::{patch::Patch, Anchor, Bias, Rope};
+use stoat_text::{Anchor, Bias, Rope, patch::Patch};
 
 /// Result of a successful background parse, ready to be installed on the
 /// foreground thread.

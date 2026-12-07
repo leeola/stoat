@@ -490,7 +490,7 @@ mod tests {
     use super::{MESSAGE, RULES, TABLE};
     use crate::{
         host::LocalFs,
-        walkthrough::{self, store, Stop},
+        walkthrough::{self, Stop, store},
     };
 
     /// The tour is built from ranges derived out of the source consts, so a

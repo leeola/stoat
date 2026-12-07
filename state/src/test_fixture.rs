@@ -28,9 +28,9 @@ use crate::{
 };
 use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
 use lsp_types::{
-    notification::{DidChangeWatchedFiles, Notification},
     Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher,
     GlobPattern, Position, Range, Registration, SymbolInformation, SymbolKind, WatchKind,
+    notification::{DidChangeWatchedFiles, Notification},
 };
 use std::sync::Arc;
 use stoat_config::Value;
@@ -363,7 +363,7 @@ pub mod render_conflict_view_grid {
 /// share.
 pub mod command_palette {
     use crate::{
-        command_palette::{input_group, refilter, Availability, PaletteCommand, PaletteScope},
+        command_palette::{Availability, PaletteCommand, PaletteScope, input_group, refilter},
         user_command::CommandSet,
     };
     use stoat_action::registry;
@@ -439,7 +439,7 @@ pub mod picker {
 /// The cell shape and command reader that the tests of `image_emit` and of `stoat_tests` share.
 pub mod image_emit {
     use stoatty_protocol::{
-        command::{decode_stream, Command},
+        command::{Command, decode_stream},
         kitty::Action,
     };
 
@@ -467,7 +467,7 @@ pub mod image_emit {
 
 /// The per-page endpoints that the tests of `smooth_scroll` and of `stoat_tests` share.
 pub mod smooth_scroll {
-    use crate::display_map::{highlights::HighlightEndpoints, DisplaySnapshot};
+    use crate::display_map::{DisplaySnapshot, highlights::HighlightEndpoints};
     use std::sync::Arc;
 
     /// The endpoints a page resolved for itself before a refill began sharing
@@ -596,7 +596,7 @@ pub mod commit_picker {
         buffer::BufferId,
         commit_graph,
         commit_list::PreviewCache,
-        commit_picker::{CommitPicker, CommitPickerRole, COMMIT_COLUMNS},
+        commit_picker::{COMMIT_COLUMNS, CommitPicker, CommitPickerRole},
         editor_state::EditorId,
         host::CommitInfo,
         input_view::{InputView, SubmitTarget},

@@ -176,7 +176,7 @@ pub(crate) fn cell_column(
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_column, column_starts, resolve_widths, Column, Width};
+    use super::{Column, Width, cell_column, column_starts, resolve_widths};
 
     const COLUMNS: [Column; 3] = [
         Column {

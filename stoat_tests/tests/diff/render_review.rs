@@ -5,13 +5,13 @@ use ratatui::{
 };
 use std::sync::Arc;
 use stoat::{
-    action_handlers,
+    EventLoop, action_handlers,
     app::{DIFF_SOFTEN_MAX, DIFF_SOFTEN_MIN},
     display_map::DisplayPoint,
     render::review::{
-        diff_rich_gutter_scale, diff_soften_scale, render_diff_view, BufferNumbering, DiffColumns,
-        DiffDials, DiffLayout, BASE_SIDE_SOFTEN, CONTEXT_SOFTEN, DIFF_TWO_COLUMN_MIN,
-        DIVIDER_RULE_X, MODIFIED_ROW_SOFTEN, SOFTEN_CAP,
+        BASE_SIDE_SOFTEN, BufferNumbering, CONTEXT_SOFTEN, DIFF_TWO_COLUMN_MIN, DIVIDER_RULE_X,
+        DiffColumns, DiffDials, DiffLayout, MODIFIED_ROW_SOFTEN, SOFTEN_CAP,
+        diff_rich_gutter_scale, diff_soften_scale, render_diff_view,
     },
     test_fixture::{
         diff_rows::diff_editor,
@@ -20,16 +20,15 @@ use stoat::{
             long_line, number_cells, paint_cells, right_text, row_holding, wide_columns,
         },
     },
-    theme::{scope as s, scope::UI_SELECTION_EDITOR, Theme},
-    theme_colors::{dim_rgb, luma, style_rgb, FAINT_CONTRAST_FLOOR},
+    theme::{Theme, scope as s, scope::UI_SELECTION_EDITOR},
+    theme_colors::{FAINT_CONTRAST_FLOOR, dim_rgb, luma, style_rgb},
     workspace::diff::WorktreeBase,
-    EventLoop,
 };
 use stoat_action::DiffSyntax;
 use stoat_config::LineNumbers;
 use stoat_text::Point;
 use stoat_widgets::ApcScene;
-use stoatty_protocol::command::{decode_stream, BorderStyle, Command};
+use stoatty_protocol::command::{BorderStyle, Command, decode_stream};
 
 /// The columns a harness's frame lays a diff view of files under a hundred
 /// lines out in, rich as the harness's theme resolves it under stoatty.

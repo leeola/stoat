@@ -5,7 +5,7 @@ use crate::{
     buffer_registry::OpenOrigin,
     commit_preview,
     file_finder::OpenIntent,
-    keymap_state::{active_modal, ActiveModal},
+    keymap_state::{ActiveModal, active_modal},
     pane::{FocusTarget, View},
     pane_finder::PaneTarget,
 };

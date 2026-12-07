@@ -367,8 +367,8 @@ fn head_commit(root: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        delete, head_commit, list, load, load_all, read_text, reader, resolve_commit, save,
-        walkthroughs_dir, workspace_reader, workspace_root, Summary,
+        Summary, delete, head_commit, list, load, load_all, read_text, reader, resolve_commit,
+        save, walkthroughs_dir, workspace_reader, workspace_root,
     };
     use crate::{
         host::{FsHost, LocalFs},

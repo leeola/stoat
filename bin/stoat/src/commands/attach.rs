@@ -12,7 +12,7 @@
 //! it. Last client wins: a new connection displaces the old one, which keeps a
 //! forgotten client on a dead link from holding the session hostage.
 
-use snafu::{whatever, ResultExt, Whatever};
+use snafu::{ResultExt, Whatever, whatever};
 use std::{
     ffi::OsString,
     fs::File,
@@ -30,7 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 use stoat::{
-    attach::{self, Frame, FrameDecoder, FRAME_HEADER, REPLACED_EXIT, REPLACED_MESSAGE},
+    attach::{self, FRAME_HEADER, Frame, FrameDecoder, REPLACED_EXIT, REPLACED_MESSAGE},
     host::{FsHost, LocalFs},
     tty,
 };
@@ -328,11 +328,7 @@ fn run_client(stream: UnixStream) -> Result<i32, Whatever> {
 
 /// What the client's process exits with.
 fn client_exit_code(replaced: bool) -> i32 {
-    if replaced {
-        REPLACED_EXIT
-    } else {
-        0
-    }
+    if replaced { REPLACED_EXIT } else { 0 }
 }
 
 /// Send what the terminal produces, and its size whenever that changes.
@@ -629,8 +625,8 @@ fn last_error() -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        client_exit_code, displace, server_argv, write_to_client, Arc, AttachServer, ClientSlot,
-        Duration, Instant, Mutex, Read, UnixListener, UnixStream, Write, CHUNK,
+        Arc, AttachServer, CHUNK, ClientSlot, Duration, Instant, Mutex, Read, UnixListener,
+        UnixStream, Write, client_exit_code, displace, server_argv, write_to_client,
     };
     use std::{ffi::OsString, sync::Condvar, thread};
     use stoat::attach::REPLACED_EXIT;

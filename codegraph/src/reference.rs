@@ -16,7 +16,7 @@
 //! [`CodeGraph::reference_apply_reindex`], records those bindings, sweeps, and
 //! gives them back.
 
-use crate::{ref_kind_for, CodeGraph, Confidence, EdgeKind, FileId, FileShard, SymbolKey, Target};
+use crate::{CodeGraph, Confidence, EdgeKind, FileId, FileShard, SymbolKey, Target, ref_kind_for};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// What the oracle pairs a file's prior edge with a new one by, as
@@ -251,9 +251,9 @@ impl CodeGraph {
 
 #[cfg(test)]
 mod tests {
-    use crate::{build_shard, CodeGraph, FileId, FileShard};
+    use crate::{CodeGraph, FileId, FileShard, build_shard};
     use stoat_language::{
-        extract_references, extract_symbols, parse_rope, LanguageRegistry, SymbolKind,
+        LanguageRegistry, SymbolKind, extract_references, extract_symbols, parse_rope,
     };
     use stoat_text::Rope;
 

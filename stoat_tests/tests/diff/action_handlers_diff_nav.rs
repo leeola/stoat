@@ -3,7 +3,7 @@ use stoat::{
         diff_nav::{back, forward},
         movement,
     },
-    app::{focused_editor_mut, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect, focused_editor_mut},
     cursor_motion, jumplist,
     test_fixture::open_scratch_file,
     test_harness::TestHarness,

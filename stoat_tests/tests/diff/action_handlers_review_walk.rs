@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use stoat::{
     action_handlers::review_walk::{
-        check_restored_walk, land_walk_check, queue_walk_landing, queue_walk_start, walk_landing,
-        walk_navigate_as, walk_one_commit, WalkEntry, WalkFailure, WalkLandingKind,
+        WalkEntry, WalkFailure, WalkLandingKind, check_restored_walk, land_walk_check,
+        queue_walk_landing, queue_walk_start, walk_landing, walk_navigate_as, walk_one_commit,
     },
     auto_reload,
     badge::BadgeSource,

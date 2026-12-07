@@ -1,9 +1,9 @@
 use crossterm::event::{Event, KeyCode};
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     app::focused_editor_mut,
     test_harness::{editor, keys},
-    EventLoop,
 };
 use stoat_action as action;
 

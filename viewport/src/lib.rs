@@ -17,8 +17,8 @@ pub use socket_path::socket_path;
 // because the producer and consumer sides need to run together.
 mod tests {
     use crate::{
-        protocol::{ToMain, ToMainCodec, ToViewport, ToViewportCodec},
         ViewportListener,
+        protocol::{ToMain, ToMainCodec, ToViewport, ToViewportCodec},
     };
     use bytes::Bytes;
     use futures::{SinkExt, StreamExt};

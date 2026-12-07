@@ -43,10 +43,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use stoat_scheduler::Executor;
-use stoat_text::{patch::Patch, Anchor, Bias, CharsAt, Point, ReversedCharsAt, Rope};
+use stoat_text::{Anchor, Bias, CharsAt, Point, ReversedCharsAt, Rope, patch::Patch};
 pub use tab_map::{TabMap, TabPoint, TabRow, TabSnapshot};
 use tokio::sync::Notify;
-pub use wrap_map::{BaseLineLayout, WrapGeometry, WrapMap, WrapPoint, WrapSnapshot, WRAP_MARK};
+pub use wrap_map::{BaseLineLayout, WRAP_MARK, WrapGeometry, WrapMap, WrapPoint, WrapSnapshot};
 
 /// Columns a tab runs to in every editor's display map.
 ///

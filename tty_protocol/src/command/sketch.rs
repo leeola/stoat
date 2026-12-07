@@ -591,7 +591,7 @@ fn decode_side(code: u8) -> SketchSide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{decode, Command};
+    use crate::command::{Command, decode};
 
     fn head() -> (SketchStyle, SketchTiming) {
         (

@@ -14,8 +14,8 @@ use alacritty_terminal::selection::SelectionRange;
 use futures::FutureExt;
 use slotmap::new_key_type;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 
 /// Source of [`TermSession::token`] values, handed out by

@@ -21,12 +21,12 @@ use ratatui::{
     widgets::StatefulWidget,
 };
 use std::ops::Range;
-pub(crate) use stoat_state::picker::{RowMetrics, ROW_GAP, ROW_PAD};
+pub(crate) use stoat_state::picker::{ROW_GAP, ROW_PAD, RowMetrics};
 use stoat_state::theme::Theme;
 use stoat_widgets::{
+    ApcScene,
     bar::Bar,
     text_run::{self, TextRun},
-    ApcScene,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -246,14 +246,14 @@ pub(crate) fn bar(
 #[cfg(test)]
 mod tests {
     use super::{
-        bar, emit_cells, emit_spans, row_metrics_of, PixelBar, Placer, RowMetrics, RunsAt,
+        PixelBar, Placer, RowMetrics, RunsAt, bar, emit_cells, emit_spans, row_metrics_of,
     };
     use ratatui::{
         buffer::Buffer,
         layout::Rect,
         style::{Color, Modifier, Style},
     };
-    use stoat_state::theme::{Theme, FULL_CELL_SCALE};
+    use stoat_state::theme::{FULL_CELL_SCALE, Theme};
     use stoat_widgets::ApcScene;
     use stoatty_protocol::command::{self, BarCommand, Command, TextRunCommand};
 

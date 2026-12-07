@@ -146,7 +146,7 @@ fn cargo_kind<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<CargoKind> 
 
 #[cfg(test)]
 mod tests {
-    use super::{needs_full_terminal, run_kind, CargoKind, RunKind, FULL_TERMINAL_PROGRAMS};
+    use super::{CargoKind, FULL_TERMINAL_PROGRAMS, RunKind, needs_full_terminal, run_kind};
 
     /// The kind of each of `lines`.
     fn kinds<const N: usize>(lines: [&str; N]) -> [RunKind; N] {

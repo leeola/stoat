@@ -15,19 +15,19 @@ use crate::{
     buffer_lifecycle,
     buffer_registry::{BufferRegistry, OpenOrigin},
     cursor_motion,
-    diff_changes::{self, take_down, DiffChangesState, ExpandDir, Landing, ScopeParse},
+    diff_changes::{self, DiffChangesState, ExpandDir, Landing, ScopeParse, take_down},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
     editor_view, jumplist,
     pane::{PaneId, View},
-    workspace::{diff::DiffLanding, Workspace},
+    workspace::{Workspace, diff::DiffLanding},
 };
 use slotmap::SlotMap;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use stoat_text::{cursor_offset, Anchor, Bias, BufferId, Point, Selection, SelectionGoal};
+use stoat_text::{Anchor, Bias, BufferId, Point, Selection, SelectionGoal, cursor_offset};
 
 /// What a press on a changes view's stack did.
 ///
