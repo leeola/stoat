@@ -534,6 +534,12 @@ pub struct TableResult {
     /// The width of each of [`Self::columns`] in chars without its Type Tag,
     /// from [`column_widths`], for a grid whose header leaves the tags out.
     pub untagged_widths: Vec<u16>,
+    /// The DuckDB type text of each value of a result row, by the field path
+    /// the value stands at, which [`engine_type`] reads as a column's Type Tag.
+    ///
+    /// Empty unless the run handed DuckDB every step of its query, so a result
+    /// the native engine finished carries no engine type.
+    pub types: Vec<(Vec<Arc<str>>, String)>,
     /// Whether each of [`Self::columns`] is a key column, whose whole numbers
     /// never repeat among the first 200 rows, such as a row identifier.
     ///
@@ -1654,7 +1660,13 @@ impl TableState {
                 self.clear_once();
                 self.set_columns(columns);
             },
-            TableMsg::Event(Event::Pushed(_)) => {},
+            TableMsg::Event(Event::Pushed(pushed)) => {
+                self.clear_once();
+                if pushed.whole {
+                    self.result.types = pushed.types;
+                }
+                self.fit_widths();
+            },
             TableMsg::Event(Event::Rows(rows)) => {
                 self.clear_once();
                 self.result.rows.extend(rows);
@@ -1706,14 +1718,20 @@ impl TableState {
     /// the chips put after it and its Type Tag, or its widest cell, and again
     /// without the tag.
     fn fit_widths(&mut self) {
-        let (columns, rows) = (&self.result.columns, &self.result.rows);
-        let tags: Vec<_> = columns
-            .iter()
-            .map(|column| type_tag(self, column))
-            .collect();
-        let untagged = vec![None; tags.len()];
-        self.result.widths = column_widths(columns, rows, &self.chips, &tags);
-        self.result.untagged_widths = column_widths(columns, rows, &self.chips, &untagged);
+        let (widths, untagged_widths) = {
+            let (columns, rows) = (&self.result.columns, &self.result.rows);
+            let tags: Vec<_> = columns
+                .iter()
+                .map(|column| type_tag(self, column))
+                .collect();
+            let untagged = vec![None; tags.len()];
+            (
+                column_widths(columns, rows, &self.chips, &tags),
+                column_widths(columns, rows, &self.chips, &untagged),
+            )
+        };
+        self.result.widths = widths;
+        self.result.untagged_widths = untagged_widths;
     }
 
     /// Empties what the run before sent, its query's diagnostics too, the first
@@ -2823,15 +2841,19 @@ fn spanning<T: Copy>(spans: &[(T, u32, u32)], x: u32) -> Option<T> {
         .map(|&(item, ..)| item)
 }
 
-/// The Type Tag of `column` in `table`'s header, the name of the kind of value
-/// it holds.
+/// The Type Tag of `column` in `table`'s header, the type of the values it
+/// holds.
 ///
-/// A column the document's reader inferred a kind for, such as a CSV column,
-/// takes that kind, which a stray cell does not move. Any other column takes
-/// the kind most of its cells hold, or [`None`] when no row holds a value at
-/// it. A database's columns take none, since no native result of a relation
-/// shows a tag.
-pub fn type_tag(table: &TableState, column: &Column) -> Option<&'static str> {
+/// A column of a result whose rows came straight from DuckDB takes its
+/// [`engine_type`]. A database's other columns take none, as a result the
+/// native engine finished shows no tag. A column the document's reader
+/// inferred a kind for, such as a CSV column, takes that kind, which a stray
+/// cell does not move. Any other column takes the kind most of its cells
+/// hold, or [`None`] when no row holds a value at it.
+pub fn type_tag<'a>(table: &'a TableState, column: &Column) -> Option<&'a str> {
+    if let Some(tag) = engine_type(table, column) {
+        return Some(tag);
+    }
     if matches!(table.source, TableSource::Database { .. }) {
         return None;
     }
@@ -2842,6 +2864,20 @@ pub fn type_tag(table: &TableState, column: &Column) -> Option<&'static str> {
             .map(|read| read.kind)
     });
     inferred.or_else(|| column.kinds.dominant()).map(Kind::name)
+}
+
+/// The DuckDB type text of `column` in `table`'s result, such as
+/// `DECIMAL(10,2)`.
+///
+/// [`None`] for every column of a result the native engine finished, as every
+/// result of a file's table is.
+pub fn engine_type<'a>(table: &'a TableState, column: &Column) -> Option<&'a str> {
+    table
+        .result
+        .types
+        .iter()
+        .find(|(path, _)| *path == column.path)
+        .map(|(_, tag)| tag.as_str())
 }
 
 /// The marks `chips` put after the name of the column `name` in a table's
@@ -3345,10 +3381,10 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 mod tests {
     use super::{
         capabilities, column_widths, count_text, frame_label, header_marks, publish, query_label,
-        read_doc, regions, relation::RelationRef, span_in, status, FrameKind, HeaderMarks, Job,
-        JobInput, PendingRun, Sink, SourceFormat, Sources, StripHit, TableBox, TableCatalog,
-        TableHit, TableLayout, TableMsg, TablePoint, TableSource, TableState, TableStatus,
-        HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
+        read_doc, regions, relation::RelationRef, span_in, status, type_tag, FrameKind,
+        HeaderMarks, Job, JobInput, PendingRun, Sink, SourceFormat, Sources, StripHit, TableBox,
+        TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource, TableState,
+        TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3376,7 +3412,7 @@ mod tests {
         chip,
         diag::{Code, Diagnostic},
         doc::Doc,
-        run::{Event, Note, Summary},
+        run::{Event, Note, Pushed, Summary},
         shape,
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName},
         span::Span,
@@ -3513,8 +3549,12 @@ mod tests {
     /// A table over the rows of a run before, whose pending run takes in what
     /// the returned sender sends.
     fn fed() -> (TableState, UnboundedSender<TableMsg>) {
+        fed_over(unloaded("sales.csv", SourceFormat::Csv))
+    }
+
+    /// [`fed`] over `table` in place of a CSV's.
+    fn fed_over(mut table: TableState) -> (TableState, UnboundedSender<TableMsg>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut table = unloaded("sales.csv", SourceFormat::Csv);
         table.result.rows = csv_rows(SALES);
         table.result.running = true;
         table.ran = Some((7, 0));
@@ -3606,6 +3646,49 @@ mod tests {
             ),
             (Some((7, 2)), vec![error], 2, false),
         );
+    }
+
+    /// The Type Tag of each column of a database table and the columns' widths,
+    /// after a run that handed DuckDB a statement typing `qty` as `INTEGER`,
+    /// running every step of the query as `whole` says, then sent the rows of
+    /// [`SALES`] and ended.
+    fn pushed_tags(whole: bool) -> (Vec<Option<String>>, Vec<u16>) {
+        let (mut table, tx) = fed_over(unloaded_relation(None));
+        let pushed = Pushed {
+            sql: "SELECT order_id, qty FROM sales".to_string(),
+            steps: 0,
+            whole,
+            types: vec![(vec![Arc::from("qty")], "INTEGER".to_string())],
+        };
+        for message in [
+            TableMsg::Event(Event::Pushed(pushed)),
+            TableMsg::Event(Event::Rows(csv_rows(SALES))),
+            done(),
+        ] {
+            tx.send(message).expect("the table listens");
+        }
+        table.drain(None);
+
+        let tags = table
+            .result
+            .columns
+            .iter()
+            .map(|column| type_tag(&table, column).map(str::to_string))
+            .collect();
+        (tags, table.result.widths)
+    }
+
+    #[test]
+    fn a_whole_push_tags_each_column_with_its_engine_type() {
+        assert_eq!(
+            pushed_tags(true),
+            (vec![None, Some("INTEGER".to_string())], vec![8, 11]),
+        );
+    }
+
+    #[test]
+    fn a_partial_push_tags_nothing() {
+        assert_eq!(pushed_tags(false), (vec![None, None], vec![8, 3]));
     }
 
     #[test]

@@ -306,10 +306,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
 - `ui.table.header`, `ui.table.header.type` -- the header row of a table
   view's grid. The header's background fills the row, and its foreground and
   modifiers draw the column names. The type scope's foreground draws the Type
-  Tag after each name, the kind of value the column holds. A theme that leaves
-  the header unset draws the names in `ui.text`, bold, on the pane's surface,
-  and one that leaves the type unset draws the tags in the header's style.
-  Inside stoatty the header leaves the tags out.
+  Tag after each name, the kind of value the column holds, or the column's
+  DuckDB type in a result whose rows came straight from DuckDB, such as
+  `DECIMAL(10,2)`. A theme that leaves the header unset draws the names in
+  `ui.text`, bold, on the pane's surface, and one that leaves the type unset
+  draws the tags in the header's style. Inside stoatty the header leaves the
+  tags out.
 - `ui.table.row.number` -- the number of each row in a table view's gutter.
   A theme that leaves it unset draws the numbers in `ui.text`.
 - `ui.table.row.cursor`, `ui.table.column.cursor` -- the cursor of a focused

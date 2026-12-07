@@ -2157,17 +2157,54 @@ fn the_tab_of_a_relation_reads_its_qualified_name() {
     assert_eq!((bar.trim_end(), colors), (" ws   main.sales", one_run));
 }
 
-/// The header of a relation's table names its columns with no Type Tag beside
-/// them.
+/// The header of a relation whose rows came straight from DuckDB follows each
+/// column's name with its DuckDB type, in the header's type color. Each column
+/// is as wide as its name and type, but the dates', whose cells are wider.
 #[test]
-fn the_header_of_a_native_relation_result_carries_no_tags() {
+fn the_header_of_a_relation_carries_duckdb_types() {
     let h = duck_in_cells(SALES_SQL);
+    let header = "      order_id BIGINT  date DATE   region VARCHAR  product VARCHAR  \
+                  qty INTEGER  revenue DECIMAL(10,2)  rep VARCHAR";
+
+    assert_eq!(
+        (
+            rows(&h, 4).pop(),
+            [15, 28, 42, 59, 72, 89, 108].map(|x| ink(&h, x, 3)),
+        ),
+        (
+            Some(header.to_string()),
+            [scope_fg(&h, scope::UI_TABLE_HEADER_TYPE); 7],
+        ),
+    );
+}
+
+/// A query DuckDB runs only in part leaves the native engine to finish its
+/// rows, so the header names the columns with no Type Tag beside them.
+#[test]
+fn a_natively_finished_relation_result_carries_no_tags() {
+    let mut h = duck_in_cells(SALES_SQL);
+    ran_query(&mut h, "derive {double = qty * 2}");
     let header = rows(&h, 4).pop().expect("the header row");
 
     assert_eq!(
         header.split_whitespace().collect::<Vec<_>>(),
-        ["order_id", "date", "region", "product", "qty", "revenue", "rep"],
+        ["order_id", "date", "region", "product", "qty", "revenue", "rep", "double"],
     );
+}
+
+/// The Column Menu of a relation's column reads the column's DuckDB type in
+/// its heading, between its name and its distinct count.
+#[test]
+fn the_column_menu_of_a_relation_reads_the_duckdb_type() {
+    let mut h = duck_in_cells(SALES_SQL);
+    h.type_keys("l l l m");
+    h.snapshot();
+    let heading = h
+        .rendered_text()
+        .lines()
+        .position(|line| line.contains("product \u{b7} VARCHAR \u{b7} 4 distinct"));
+
+    assert_eq!(heading, Some(5));
 }
 
 /// The Frame Label of [`shown_framed`]'s focused table, then the cells of the
