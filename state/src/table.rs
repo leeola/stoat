@@ -18,8 +18,8 @@ use crate::{
     editor_state::{EditorId, EditorState},
     file_content,
     host::{
-        duckdb::RelationKind, Cancel, Database, DuckError, DuckHost, DuckRelation, FsHost,
-        RelationInfo,
+        duckdb::{types::DuckType, RelationKind},
+        Cancel, Database, DuckError, DuckHost, DuckRelation, FsHost, RelationInfo,
     },
     input_view::InputView,
     kit_syntax,
@@ -540,6 +540,9 @@ impl HeaderMarks {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineType {
     pub path: Vec<Arc<str>>,
+    /// The value's DuckDB type as a table's header writes it, from
+    /// [`DuckType::tag`].
+    pub tag: String,
 }
 
 /// What a table's runs have sent, which the grid draws.
@@ -562,10 +565,11 @@ pub struct TableResult {
     /// the engine type is the only Type Tag these widths hold room for.
     pub pixel_widths: Vec<u16>,
     /// The DuckDB type text of each value of a result row, by the field path
-    /// the value stands at, which [`engine_type`] reads as a column's Type Tag.
+    /// the value stands at.
     ///
-    /// Empty unless the run handed DuckDB every step of its query, so a result
-    /// the native engine finished carries no engine type.
+    /// Empty unless the run handed DuckDB every step of its query. While it is
+    /// empty [`engine_type`] answers [`None`], so a result the native engine
+    /// finished carries no engine type.
     pub types: Vec<(Vec<Arc<str>>, String)>,
     /// The values of a result row that DuckDB's statement returned, each one
     /// column of [`Self::columns`] whatever it holds.
@@ -1745,7 +1749,10 @@ impl TableState {
                 self.result.engine = pushed
                     .types
                     .iter()
-                    .map(|(path, _)| EngineType { path: path.clone() })
+                    .map(|(path, text)| EngineType {
+                        path: path.clone(),
+                        tag: DuckType::parse(text).tag(),
+                    })
                     .collect();
                 if pushed.whole {
                     self.result.types = pushed.types;
@@ -3020,18 +3027,22 @@ pub fn type_tag<'a>(table: &'a TableState, column: &Column) -> Option<&'a str> {
     inferred.or_else(|| column.kinds.dominant()).map(Kind::name)
 }
 
-/// The DuckDB type text of `column` in `table`'s result, such as
-/// `DECIMAL(10,2)`.
+/// The DuckDB type of `column` in `table`'s result, as [`DuckType::tag`]
+/// writes it for a table's header, such as `DECIMAL(10,2)` or
+/// `STRUCT(name, tier)`.
 ///
 /// [`None`] for every column of a result the native engine finished, as every
 /// result of a file's table is.
 pub fn engine_type<'a>(table: &'a TableState, column: &Column) -> Option<&'a str> {
+    if table.result.types.is_empty() {
+        return None;
+    }
     table
         .result
-        .types
+        .engine
         .iter()
-        .find(|(path, _)| *path == column.path)
-        .map(|(_, tag)| tag.as_str())
+        .find(|engine| engine.path == column.path)
+        .map(|engine| engine.tag.as_str())
 }
 
 /// The marks `chips` put after the name of the column `name` in a table's
@@ -4024,7 +4035,14 @@ mod tests {
 
         assert_eq!(
             (names, table.result.engine.as_slice()),
-            (vec!["customer"], [EngineType { path: customer }].as_slice()),
+            (
+                vec!["customer"],
+                [EngineType {
+                    path: customer,
+                    tag: "STRUCT(tier)".to_string(),
+                }]
+                .as_slice(),
+            ),
         );
     }
 

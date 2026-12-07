@@ -21,7 +21,7 @@ use stoat::{
     test_fixture::{
         mouse_event,
         render_job_list::M1,
-        table::{ORDERS_JSON, SALES_CSV, SALES_SQL},
+        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL},
     },
     test_harness::{self, keys, TestHarness},
     theme::{scope, Theme, TypeRole},
@@ -273,7 +273,12 @@ fn shown_duck(mut h: TestHarness, sql: &str) -> TestHarness {
 /// [`shown_duck`] at 120 by 24 with no stoatty scene, as [`shown_in_cells`]
 /// shows a file.
 fn duck_in_cells(sql: &str) -> TestHarness {
-    let mut h = TestHarness::with_size(120, 24);
+    duck_in_cells_at(120, sql)
+}
+
+/// [`duck_in_cells`] on a terminal `width` cells wide.
+fn duck_in_cells_at(width: u16, sql: &str) -> TestHarness {
+    let mut h = TestHarness::with_size(width, 24);
     h.stoat.stoatty = false;
     shown_duck(h, sql)
 }
@@ -281,8 +286,13 @@ fn duck_in_cells(sql: &str) -> TestHarness {
 /// [`shown_duck`] at 120 by 24 under ermine_night, on a stoatty that reads
 /// pixel rows and inks, as [`shown_in_pixels`] shows a file.
 fn duck_in_pixels(sql: &str) -> TestHarness {
+    duck_in_pixels_at(120, sql)
+}
+
+/// [`duck_in_pixels`] on a terminal `width` cells wide.
+fn duck_in_pixels_at(width: u16, sql: &str) -> TestHarness {
     let h = themed(
-        TestHarness::with_size(120, 24),
+        TestHarness::with_size(width, 24),
         DEFAULT_KEYMAP,
         "ermine_night",
     );
@@ -2340,6 +2350,56 @@ fn the_pixel_header_of_a_csv_draws_no_tag() {
     let texts: Vec<String> = header_runs(&h).into_iter().map(|(.., text)| text).collect();
 
     assert_eq!(texts, SALES_COLUMNS.map(|(name, ..)| name));
+}
+
+/// The header of a relation with nested columns tags a STRUCT with its field
+/// names alone, a list of STRUCTs with the bare word, and a list with its
+/// element, while a scalar keeps DuckDB's own text.
+#[test]
+fn the_header_of_a_nested_relation_reads_short_tags() {
+    let h = duck_in_cells_at(160, ORDERS_SQL);
+    let header = rows(&h, 4).pop().expect("the header row");
+    let parts: Vec<&str> = header
+        .split("  ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+
+    assert_eq!(
+        parts,
+        [
+            "order_id BIGINT",
+            "customer STRUCT(name, tier, since)",
+            "items STRUCT[]",
+            "tags VARCHAR[]",
+            "meta JSON",
+            "total DECIMAL(10,2)",
+        ],
+    );
+}
+
+/// A relation's pixel header draws a STRUCT column's field names as its Type
+/// Tag, 5 px after the column's name at the Small size.
+#[test]
+fn the_pixel_header_of_a_nested_relation_reads_short_tags() {
+    let h = duck_in_pixels_at(160, ORDERS_SQL);
+    let customer: Vec<_> = header_runs(&h)
+        .into_iter()
+        .skip_while(|(.., text)| text != "customer")
+        .take(2)
+        .collect();
+
+    assert_eq!(
+        customer,
+        tagged_column(
+            &h,
+            &[15],
+            34,
+            false,
+            ("customer", "STRUCT(name, tier, since)"),
+            &[]
+        ),
+    );
 }
 
 /// The Frame Label of [`shown_framed`]'s focused table, then the cells of the

@@ -213,6 +213,37 @@ impl DuckType {
             | Self::Other(_) => SqlType::Other,
         }
     }
+
+    /// This type as a table's header writes it after a column's name.
+    ///
+    /// DuckDB's text for a nested type spells the type of every part, which a
+    /// header has no room for. A struct lists its field names alone, as in
+    /// `STRUCT(name, tier)`, and a struct or a map inside a list, an array, or
+    /// a map is the bare word `STRUCT` or `MAP`, so a list of structs is
+    /// `STRUCT[]`. Every other part keeps the text `DESCRIBE` spells, such as
+    /// `VARCHAR[]` or `DECIMAL(10,2)`.
+    pub fn tag(&self) -> String {
+        match self {
+            Self::Struct(fields) => {
+                let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+                format!("STRUCT({})", names.join(", "))
+            },
+            Self::Map(key, value) => format!("MAP({}, {})", key.bare(), value.bare()),
+            _ => self.bare(),
+        }
+    }
+
+    /// This type with each struct and map in it written as the bare word
+    /// `STRUCT` or `MAP`, as [`Self::tag`] writes a part inside another type.
+    fn bare(&self) -> String {
+        match self {
+            Self::Struct(_) => "STRUCT".to_string(),
+            Self::Map(..) => "MAP".to_string(),
+            Self::List(element) => format!("{}[]", element.bare()),
+            Self::Array(element, size) => format!("{}[{size}]", element.bare()),
+            _ => self.to_string(),
+        }
+    }
 }
 
 impl Display for DuckType {
@@ -490,6 +521,38 @@ mod tests {
         assert_eq!(
             TEXTS.map(|text| DuckType::parse(&DuckType::parse(text).to_string())),
             TEXTS.map(DuckType::parse)
+        );
+    }
+
+    #[test]
+    fn a_nested_type_tags_in_the_short_form() {
+        let texts = [
+            r#"STRUCT("name" VARCHAR, tier VARCHAR, since VARCHAR)"#,
+            "STRUCT(sku VARCHAR, qty INTEGER)[]",
+            "VARCHAR[]",
+            "JSON",
+            "DECIMAL(10,2)",
+            "MAP(VARCHAR, STRUCT(a INTEGER))",
+            "INTEGER[3]",
+            "STRUCT(a INTEGER)[][]",
+            "TIMESTAMP WITH TIME ZONE",
+            "UUID",
+        ];
+
+        assert_eq!(
+            texts.map(|text| DuckType::parse(text).tag()),
+            [
+                "STRUCT(name, tier, since)",
+                "STRUCT[]",
+                "VARCHAR[]",
+                "JSON",
+                "DECIMAL(10,2)",
+                "MAP(VARCHAR, STRUCT)",
+                "INTEGER[3]",
+                "STRUCT[][]",
+                "TIMESTAMP WITH TIME ZONE",
+                "UUID",
+            ]
         );
     }
 }
