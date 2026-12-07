@@ -1,5 +1,6 @@
 //! Compiles the leading steps of a plan to one SQL statement over a table
-//! that a SQL engine holds.
+//! that a SQL engine holds, and over a second table of its database that a
+//! join pairs it with.
 //!
 //! A step compiles only when the engine runs it with Kit's exact meaning,
 //! giving the same rows in the same order, each value of the same kind and
@@ -8,7 +9,10 @@
 //! after it over the statement's rows.
 
 use crate::{
-    plan::{Builtin, Expr, Field, Op, PathExpr, PlanStep, Root, Seg, SegKind, SortKey},
+    plan::{
+        Builtin, Expr, Field, JoinCond, JoinSide, Op, PathExpr, PlanSource, PlanStep, Root, Seg,
+        SegKind, SortKey,
+    },
     source::{SqlTable, SqlType},
     syntax::ast::BinaryOp,
     temporal::Temporal,
@@ -71,20 +75,32 @@ pub enum Shape {
 
 /// A `SELECT` over one table, which takes a plan's steps one at a time.
 struct Select {
-    /// The `FROM` item, the table under the alias `t0`.
+    /// The `FROM` item, the table under its alias.
     from: String,
+    /// The identity of the database that holds the table, which a second
+    /// table must share to join the statement.
+    database: Arc<str>,
     /// Each field of a result row, with how the statement computes it.
     cells: Cells,
+    /// Whether the cells are still the table's own columns, which no step
+    /// has remade.
+    plain: bool,
+    /// The `JOIN` clause, once a `join` has paired the table's rows with the
+    /// rows of a second table.
+    join: Option<String>,
     /// The conditions of the `WHERE` clause, one for each filter in step
     /// order, which a row must meet all of.
     wheres: Vec<String>,
     /// The terms of the `ORDER BY` clause ahead of its tie order, the keys of
     /// the last sort first.
     keys: Vec<String>,
-    /// Whether the table numbers its rows as `t0.rowid`, the order that
-    /// breaks a sort's ties as the native stable sort does, and whose least
-    /// in a group is the order Kit's groups come in.
-    row_ids: bool,
+    /// The row number of each of the statement's tables, which order its
+    /// rows as the native engine pairs them and break a sort's ties as the
+    /// native stable sort does.
+    ///
+    /// A group's least row number orders the groups as Kit's come. The list
+    /// is empty for a table that numbers no rows.
+    ties: Vec<String>,
     /// The skip and the count of the `take` the statement ends with.
     limit: Option<(u64, u64)>,
     /// The terms of the `GROUP BY` clause, once a `group` has joined the
@@ -96,13 +112,16 @@ struct Select {
 }
 
 /// How a statement computes one field of its result rows.
+#[derive(Clone)]
 enum Cell {
-    /// A value the statement reads from its table.
+    /// A value the statement reads from its tables.
     Value(Leaf),
+    /// A record of fields that every row holds, such as one side of a join.
+    Record(Cells),
 }
 
-/// A value a statement reads from its table, a column or a field of a STRUCT
-/// column.
+/// A value a statement reads from its tables, a column or a field of a
+/// STRUCT column.
 #[derive(Clone)]
 struct Leaf {
     /// The SQL expression that reads the value.
@@ -175,10 +194,11 @@ impl Shape {
 }
 
 impl Select {
-    /// A statement that reads every column of `table`, in order.
-    fn new(table: &SqlTable) -> Select {
+    /// A statement that reads every column of `table`, in order, under the
+    /// alias `alias`.
+    fn new(table: &SqlTable, alias: &str) -> Select {
         let from = format!(
-            "{}.{} AS t0",
+            "{}.{} AS {alias}",
             quote_ident(&table.schema),
             quote_ident(&table.name)
         );
@@ -187,19 +207,27 @@ impl Select {
             .iter()
             .map(|column| {
                 let leaf = Leaf::new(
-                    format!("t0.{}", quote_ident(&column.name)),
+                    format!("{alias}.{}", quote_ident(&column.name)),
                     column.ty.clone(),
                 );
                 (Arc::clone(&column.name), Cell::Value(leaf))
             })
             .collect();
+        let ties = if table.row_ids {
+            vec![format!("{alias}.rowid")]
+        } else {
+            Vec::new()
+        };
 
         Select {
             from,
+            database: Arc::clone(&table.database),
             cells,
+            plain: true,
+            join: None,
             wheres: Vec::new(),
             keys: Vec::new(),
-            row_ids: table.row_ids,
+            ties,
             limit: None,
             group: None,
             folded: false,
@@ -225,6 +253,13 @@ impl Select {
     /// SQL would write as `HAVING`, ends the statement. After an aggregate of
     /// the whole input, whose one row nothing orders, only a projection
     /// joins.
+    ///
+    /// An inner `join` pairs the table's rows with those of a second table of
+    /// its database, so it joins only after filters, which keep the left rows
+    /// in the order the native join reads them. Both tables need their row
+    /// numbers, which order the pairs as the native join makes them. A group
+    /// never follows a join, since the order of its groups is that of their
+    /// first pairs.
     fn push(&mut self, op: &Op) -> bool {
         match op {
             Op::Select(fields) => {
@@ -232,6 +267,7 @@ impl Select {
                     return false;
                 };
                 self.cells = cells;
+                self.plain = false;
                 true
             },
             Op::Derive(fields) => {
@@ -239,6 +275,7 @@ impl Select {
                     return false;
                 };
                 self.cells.extend(cells);
+                self.plain = false;
                 true
             },
             Op::Filter(expr) if self.limit.is_none() && self.reads_rows() => {
@@ -248,7 +285,7 @@ impl Select {
                 self.wheres.push(condition);
                 true
             },
-            Op::Sort(keys) if self.limit.is_none() && self.row_ids && !self.folded => {
+            Op::Sort(keys) if self.limit.is_none() && !self.ties.is_empty() && !self.folded => {
                 let Some(terms) = keys
                     .iter()
                     .map(|key| self.sort_key(key))
@@ -263,12 +300,15 @@ impl Select {
                 self.limit = Some((*skip, *count));
                 true
             },
-            Op::Group { keys, steps } if self.foldable() && self.row_ids => {
+            Op::Group { keys, steps }
+                if self.foldable() && self.join.is_none() && !self.ties.is_empty() =>
+            {
                 let Some((terms, cells)) = self.grouped(keys, steps) else {
                     return false;
                 };
                 self.group = Some(terms);
                 self.cells = cells;
+                self.plain = false;
                 true
             },
             Op::Aggregate(fields) if self.foldable() => {
@@ -277,10 +317,91 @@ impl Select {
                 };
                 self.folded = true;
                 self.cells = cells;
+                self.plain = false;
+                true
+            },
+            Op::Join {
+                right,
+                left,
+                right_name,
+                side: JoinSide::Inner,
+                on,
+            } if self.plain
+                && self.keys.is_empty()
+                && self.limit.is_none()
+                && !self.ties.is_empty() =>
+            {
+                let Some(joined) = self.joined(right, left, right_name, on) else {
+                    return false;
+                };
+                *self = joined;
                 true
             },
             _ => false,
         }
+    }
+
+    /// The statement that pairs this one's rows with the rows of `right`
+    /// that `on` matches, or `None` when the engine cannot run the join.
+    ///
+    /// A pair is a record of the two rows, the left one under `left` and the
+    /// right one under `right_name`.
+    ///
+    /// The right side must be a table of the same database that numbers its
+    /// rows. A key pair compares with `=`, which matches no NULL as Kit's
+    /// keys match no null or missing value, so both keys must be of a type
+    /// whose values both engines hold equal alike. A condition reads the
+    /// joined record as a filter after the join would.
+    fn joined(
+        &self,
+        right: &PlanSource,
+        left: &Arc<str>,
+        right_name: &Arc<str>,
+        on: &JoinCond,
+    ) -> Option<Select> {
+        let PlanSource::Relation(relation) = right else {
+            return None;
+        };
+        let table = relation.sql()?.table();
+        if table.database != self.database || !table.row_ids {
+            return None;
+        }
+
+        let other = Select::new(table, "t1");
+        let mut joined = Select {
+            from: self.from.clone(),
+            database: Arc::clone(&self.database),
+            cells: vec![
+                (Arc::clone(left), Cell::Record(self.cells.clone())),
+                (Arc::clone(right_name), Cell::Record(other.cells.clone())),
+            ],
+            plain: false,
+            join: None,
+            wheres: self.wheres.clone(),
+            keys: Vec::new(),
+            ties: [self.ties.as_slice(), other.ties.as_slice()].concat(),
+            limit: None,
+            group: None,
+            folded: false,
+        };
+
+        let condition = match on {
+            JoinCond::Keys(pairs) => pairs
+                .iter()
+                .map(|pair| match pair {
+                    (Expr::Path(left), Expr::Path(right)) => {
+                        let (left, right) = (self.resolve(left)?, other.resolve(right)?);
+                        alike(&left.ty, &right.ty)
+                            .then(|| format!("{} = {}", left.compared(), right.compared()))
+                    },
+                    _ => None,
+                })
+                .collect::<Option<Vec<String>>>()?
+                .join(" AND "),
+            JoinCond::Expr(expr) => format!("({})", joined.condition(expr)?),
+        };
+        joined.join = Some(format!("JOIN {} ON {condition}", other.from));
+        Some(joined)
     }
 
     /// Whether the statement's rows are still rows of the table, and not
@@ -310,29 +431,33 @@ impl Select {
             format!(" WHERE {}", conditions.join(" AND "))
         };
 
+        let join = self
+            .join
+            .as_ref()
+            .map_or_else(String::new, |join| format!(" {join}"));
         let grouping = self.group.as_ref().map_or_else(String::new, |terms| {
             format!(" GROUP BY {}", terms.join(", "))
         });
 
-        // A group's rows come in the order of each group's first row, which
-        // also breaks the ties of a sort of them.
-        let tie = if self.group.is_some() {
-            "min(t0.rowid)"
-        } else {
-            "t0.rowid"
-        };
-        let order = if self.keys.is_empty() && self.group.is_none() {
-            String::new()
-        } else {
-            let terms: Vec<&str> = self.keys.iter().map(String::as_str).chain([tie]).collect();
+        let ordered = !self.keys.is_empty() || self.group.is_some() || self.join.is_some();
+        let order = if ordered && !self.folded {
+            // A group's rows come in the order of each group's first row, which
+            // also breaks the ties of a sort of them.
+            let ties = self.ties.iter().map(|tie| match self.group {
+                Some(_) => format!("min({tie})"),
+                None => tie.clone(),
+            });
+            let terms: Vec<String> = self.keys.iter().cloned().chain(ties).collect();
             format!(" ORDER BY {}", terms.join(", "))
+        } else {
+            String::new()
         };
 
         let limit = self.limit.map_or_else(String::new, |(skip, count)| {
             format!(" LIMIT {count} OFFSET {skip}")
         });
         let sql = format!(
-            "SELECT {} FROM {}{filter}{grouping}{order}{limit}",
+            "SELECT {} FROM {}{join}{filter}{grouping}{order}{limit}",
             items.join(", "),
             self.from
         );
@@ -341,35 +466,23 @@ impl Select {
 
     /// The items of the `SELECT` and the shape that reads a row of them.
     ///
-    /// The items read each cell's value in cell order, then the presence test
-    /// of each cell that has one. SQL selects at least one item, so a
-    /// statement of no cell selects one its shape never reads. That item is
-    /// `count(*)` under an aggregate of the whole input, which keeps the
-    /// statement one row, and `1` otherwise.
+    /// The items read each value in cell order, a record's values in its
+    /// place, then the presence test of each value that has one. SQL selects
+    /// at least one item, so a statement of no cell selects one its shape
+    /// never reads. That item is `count(*)` under an aggregate of the whole
+    /// input, which keeps the statement one row, and `1` otherwise.
     fn projection(&self) -> (Vec<String>, Shape) {
-        let mut items: Vec<String> = self
+        let mut items = Vec::new();
+        for (_, cell) in &self.cells {
+            cell.items(&mut items);
+        }
+
+        let mut next = 0;
+        let fields = self
             .cells
             .iter()
-            .enumerate()
-            .map(|(column, (_, Cell::Value(leaf)))| format!("{} AS c{column}", leaf.sql))
+            .map(|(name, cell)| (Arc::clone(name), cell.shape(&mut next, &mut items)))
             .collect();
-
-        let mut fields = Vec::with_capacity(self.cells.len());
-        for (column, (name, Cell::Value(leaf))) in self.cells.iter().enumerate() {
-            let shape = match &leaf.present {
-                Some(present) => {
-                    let tested = items.len();
-                    items.push(format!("({present}) AS c{tested}"));
-                    Shape::Guarded {
-                        value: column,
-                        present: tested,
-                    }
-                },
-                None if leaf.zeroed => Shape::Zeroed(column),
-                None => Shape::Column(column),
-            };
-            fields.push((Arc::clone(name), shape));
-        }
 
         if items.is_empty() {
             let unread = if self.folded { "count(*)" } else { "1" };
@@ -471,16 +584,7 @@ impl Select {
             _ => return None,
         };
         let (left, right) = (self.resolve(left)?, self.resolve(right)?);
-        let alike = match (&left.ty, &right.ty) {
-            (SqlType::Int { .. }, SqlType::Int { .. })
-            | (SqlType::Text, SqlType::Text)
-            | (SqlType::Bool, SqlType::Bool) => true,
-            (SqlType::Decimal { width: a, .. }, SqlType::Decimal { width: b, .. }) => {
-                exact_width(*a) && exact_width(*b)
-            },
-            _ => false,
-        };
-        (alike && left.present.is_none() && right.present.is_none())
+        (alike(&left.ty, &right.ty) && left.present.is_none() && right.present.is_none())
             .then(|| format!("{} {test} {}", left.compared(), right.compared()))
     }
 
@@ -515,7 +619,8 @@ impl Select {
     /// field is no path the statement resolves.
     ///
     /// Every field reads the cells as they stand before the step, as each of
-    /// Kit's fields reads the step's input row.
+    /// Kit's fields reads the step's input row. A field may keep a whole
+    /// record, such as a side of a join.
     fn cells_of(&self, fields: &[Field]) -> Option<Cells> {
         fields
             .iter()
@@ -523,7 +628,7 @@ impl Select {
                 let Expr::Path(path) = &field.expr else {
                     return None;
                 };
-                Some((Arc::clone(&field.name), Cell::Value(self.resolve(path)?)))
+                Some((Arc::clone(&field.name), self.cell(path)?))
             })
             .collect()
     }
@@ -549,13 +654,15 @@ impl Select {
             return None;
         }
 
-        let mut cells = keys
+        let leaves = keys
             .iter()
-            .map(|key| Some((Arc::clone(&key.name), Cell::Value(self.key(&key.expr)?))))
-            .collect::<Option<Cells>>()?;
-        let terms = cells
+            .map(|key| self.key(&key.expr))
+            .collect::<Option<Vec<Leaf>>>()?;
+        let terms = leaves.iter().map(|leaf| leaf.sql.clone()).collect();
+        let mut cells: Cells = keys
             .iter()
-            .map(|(_, Cell::Value(leaf))| leaf.sql.clone())
+            .zip(leaves)
+            .map(|(key, leaf)| (Arc::clone(&key.name), Cell::Value(leaf)))
             .collect();
 
         let folds = self.folds(fields)?;
@@ -688,17 +795,21 @@ impl Select {
     }
 
     /// The value `path` reads from a row of the statement, or `None` for a
+    /// path that reads anything else, a whole record included.
+    fn resolve(&self, path: &PathExpr) -> Option<Leaf> {
+        match self.cell(path)? {
+            Cell::Value(leaf) => Some(leaf),
+            Cell::Record(_) => None,
+        }
+    }
+
+    /// The cell `path` reads from a row of the statement, or `None` for a
     /// path that reads anything else.
     ///
-    /// The path is a column, or fields of a STRUCT column by name. A row's
-    /// last field of a name is the one a path reads. A row that misses a
-    /// guarded field reads its name from an earlier field instead, a value no
-    /// one cell holds, so a name whose last cell is guarded and shared is
-    /// refused.
-    fn resolve(&self, path: &PathExpr) -> Option<Leaf> {
-        if path.root != Root::Row {
-            return None;
-        }
+    /// The path is a cell, then fields of a record or of a STRUCT by name.
+    /// After a join, a path that starts with no side's name reads the side
+    /// the native engine picks for it, which [`Select::sides_holding`] finds.
+    fn cell(&self, path: &PathExpr) -> Option<Cell> {
         let mut names = path.segments.iter().map(|segment| match segment {
             Seg {
                 kind: SegKind::Field(name),
@@ -708,12 +819,87 @@ impl Select {
         });
         let first = names.next()??;
 
-        let mut named = self.cells.iter().rev().filter(|(name, _)| name == first);
-        let (_, Cell::Value(column)) = named.next()?;
-        if column.present.is_some() && named.next().is_some() {
-            return None;
+        let cells = match &path.root {
+            Root::Row => &self.cells,
+            Root::Sides { left, right } => self.sides_holding(left, right, first)?,
+            Root::Param(_) => return None,
+        };
+        names.try_fold(named(cells, first)?.clone(), |cell, name| match cell {
+            Cell::Record(fields) => named(&fields, name?).cloned(),
+            Cell::Value(leaf) => leaf.field(name?).map(Cell::Value),
+        })
+    }
+
+    /// The cells of the record that a path with no side's name reads after a
+    /// join, or `None` when no one record holds its first field `first` in
+    /// every row.
+    ///
+    /// The native engine reads the first of the joined record itself, its
+    /// `left` side, and its `right` side that holds the field. A field that a
+    /// row may miss decides by row, and a side whose name a later field
+    /// takes need not be a record, so both are refused.
+    fn sides_holding(&self, left: &str, right: &str, first: &str) -> Option<&Cells> {
+        let side = |name: &str| match named(&self.cells, name)? {
+            Cell::Record(cells) => Some(cells),
+            Cell::Value(_) => None,
+        };
+        for cells in [&self.cells, side(left)?, side(right)?] {
+            match cells.iter().rev().find(|(name, _)| **name == *first) {
+                Some((_, Cell::Value(leaf))) if leaf.present.is_some() => return None,
+                Some(_) => return Some(cells),
+                None => {},
+            }
         }
-        names.try_fold(column.clone(), |leaf, name| leaf.field(name?))
+        None
+    }
+}
+
+impl Cell {
+    /// Add an item that reads each value of the cell to `items`, in order.
+    fn items(&self, items: &mut Vec<String>) {
+        match self {
+            Cell::Value(leaf) => {
+                let column = items.len();
+                items.push(format!("{} AS c{column}", leaf.sql));
+            },
+            Cell::Record(cells) => {
+                for (_, cell) in cells {
+                    cell.items(items);
+                }
+            },
+        }
+    }
+
+    /// The shape that reads the cell, whose first value stands in output
+    /// column `next`.
+    ///
+    /// It adds the presence test of each value that has one to `items`, and
+    /// moves `next` past the cell's values.
+    fn shape(&self, next: &mut usize, items: &mut Vec<String>) -> Shape {
+        match self {
+            Cell::Value(leaf) => {
+                let column = *next;
+                *next += 1;
+                match &leaf.present {
+                    Some(present) => {
+                        let tested = items.len();
+                        items.push(format!("({present}) AS c{tested}"));
+                        Shape::Guarded {
+                            value: column,
+                            present: tested,
+                        }
+                    },
+                    None if leaf.zeroed => Shape::Zeroed(column),
+                    None => Shape::Column(column),
+                }
+            },
+            Cell::Record(cells) => Shape::Record(
+                cells
+                    .iter()
+                    .map(|(name, cell)| (Arc::clone(name), cell.shape(next, items)))
+                    .collect(),
+            ),
+        }
     }
 }
 
@@ -827,7 +1013,7 @@ impl Leaf {
 /// It never fails. A step the statement cannot run ends the prefix, and a
 /// statement of no step reads every column of the table.
 pub fn compile(table: &SqlTable, steps: &[PlanStep]) -> Compiled {
-    let mut select = Select::new(table);
+    let mut select = Select::new(table, "t0");
     let steps = steps
         .iter()
         .take_while(|step| select.push(&step.op))
@@ -992,6 +1178,35 @@ fn double(number: impl Display) -> String {
     format!("CAST('{number}' AS DOUBLE)")
 }
 
+/// The cell `name` of `cells`, the last of that name, as a record's last
+/// field of a name is the one a path reads.
+///
+/// A row that misses a guarded value reads its name from an earlier cell
+/// instead, a value no one cell holds, so a name whose last cell is guarded
+/// and shared is refused.
+fn named<'c>(cells: &'c [(Arc<str>, Cell)], name: &str) -> Option<&'c Cell> {
+    let mut named = cells.iter().rev().filter(|(field, _)| **field == *name);
+    let (_, cell) = named.next()?;
+    if matches!(cell, Cell::Value(leaf) if leaf.present.is_some()) && named.next().is_some() {
+        return None;
+    }
+    Some(cell)
+}
+
+/// Whether the engine holds a value of type `a` equal to one of type `b`
+/// exactly when Kit holds the two equal.
+fn alike(a: &SqlType, b: &SqlType) -> bool {
+    match (a, b) {
+        (SqlType::Int { .. }, SqlType::Int { .. })
+        | (SqlType::Text, SqlType::Text)
+        | (SqlType::Bool, SqlType::Bool) => true,
+        (SqlType::Decimal { width: a, .. }, SqlType::Decimal { width: b, .. }) => {
+            exact_width(*a) && exact_width(*b)
+        },
+        _ => false,
+    }
+}
+
 /// Whether a DECIMAL of `width` digits compares as Kit compares decimals.
 fn exact_width(width: u8) -> bool {
     usize::from(width) <= EXACT_DECIMAL_DIGITS
@@ -1021,17 +1236,83 @@ mod tests {
     use super::{compile, operand, quote_ident, Shape};
     use crate::{
         plan::{self, PlanStep},
-        source::{EmptyCatalog, SqlColumn, SqlTable, SqlType},
+        source::{
+            Catalog, EmptyCatalog, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
+            SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
+        },
         syntax::parser,
         temporal::Temporal,
         value::Value,
     };
     use rust_decimal::Decimal;
-    use std::sync::Arc;
+    use std::{iter, sync::Arc};
     use time::UtcOffset;
 
     /// The `FROM` clause of every statement over [`table`].
     const FROM_T: &str = "FROM \"main\".\"t\" AS t0";
+
+    /// The `FROM` clause of every join of [`sales`] with `reps`, up to the
+    /// join's condition.
+    const SALES_JOIN_REPS: &str = "FROM \"main\".\"sales\" AS t0 JOIN \"main\".\"reps\" AS t1 ON";
+
+    /// The order of the pairs of a join of two tables, as the native join
+    /// makes them.
+    const PAIRED: &str = "ORDER BY t0.rowid, t1.rowid";
+
+    /// A table of a SQL engine that a test only compiles statements over.
+    struct Held(SqlTable);
+
+    /// A catalog of the tables of [`held`] by name, which answers every other
+    /// source as [`EmptyCatalog`] does.
+    struct Shelf;
+
+    impl Relation for Held {
+        fn name(&self) -> &str {
+            &self.0.name
+        }
+
+        fn count(&self) -> Option<u64> {
+            None
+        }
+
+        fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send> {
+            Box::new(iter::empty())
+        }
+
+        fn sql(&self) -> Option<&dyn SqlRelation> {
+            Some(self)
+        }
+    }
+
+    impl SqlRelation for Held {
+        fn table(&self) -> &SqlTable {
+            &self.0
+        }
+
+        fn select(&self, _: &str) -> Result<SqlResult, SqlError> {
+            panic!("a compile runs no statement")
+        }
+    }
+
+    impl Catalog for Shelf {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            EmptyCatalog.implied()
+        }
+
+        fn resolve(
+            &self,
+            source: SourceName<'_>,
+            options: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            let SourceName::Name([name]) = source else {
+                return EmptyCatalog.resolve(source, options);
+            };
+            match held().into_iter().find(|table| *table.name == **name) {
+                Some(table) => Ok(Arc::new(Held(table))),
+                None => EmptyCatalog.resolve(source, options),
+            }
+        }
+    }
 
     /// The count of steps and the statement that compile from `query` over
     /// [`table`].
@@ -1052,9 +1333,15 @@ mod tests {
         compile(&table(), &steps(query)).shape
     }
 
+    /// The count of steps and the statement that compile from `query` over
+    /// [`sales`].
+    fn from_sales(query: &str) -> (usize, String) {
+        compiled_over(&sales(), query)
+    }
+
     /// The steps of the plan of `query`.
     fn steps(query: &str) -> Vec<PlanStep> {
-        plan::plan(&parser::parse(query).node, &EmptyCatalog)
+        plan::plan(&parser::parse(query).node, &Shelf)
             .expect("the query plans")
             .steps
     }
@@ -1116,15 +1403,68 @@ mod tests {
             database: name("/w/t.duckdb"),
             schema: name("main"),
             name: name("t"),
-            columns: columns
-                .into_iter()
-                .map(|(column, ty)| SqlColumn {
-                    name: name(column),
-                    ty,
-                })
-                .collect(),
+            columns: columns_of(&columns),
             row_ids: true,
         }
+    }
+
+    /// A table in the database of [`table`] of a narrow int `id`, a wide
+    /// int `qty`, a text `region`, and a STRUCT `who` of a text `tier`, the
+    /// left side of every join.
+    fn sales() -> SqlTable {
+        let tier = vec![(Arc::from("tier"), SqlType::Text)];
+        SqlTable {
+            name: Arc::from("sales"),
+            columns: columns_of(&[
+                ("id", SqlType::Int { wide: false }),
+                ("qty", SqlType::Int { wide: true }),
+                ("region", SqlType::Text),
+                ("who", SqlType::Struct(tier)),
+            ]),
+            ..table()
+        }
+    }
+
+    /// The tables the join tests read, each by its own name.
+    ///
+    /// They are [`sales`], `reps` of a narrow int `id` and the texts `team`
+    /// and `lead` in the same database, `far` as `reps` in another database,
+    /// and `west` as `reps` with no row numbers.
+    fn held() -> [SqlTable; 4] {
+        let reps = SqlTable {
+            name: Arc::from("reps"),
+            columns: columns_of(&[
+                ("id", SqlType::Int { wide: false }),
+                ("team", SqlType::Text),
+                ("lead", SqlType::Text),
+            ]),
+            ..table()
+        };
+        [
+            sales(),
+            SqlTable {
+                database: Arc::from("/w/far.duckdb"),
+                name: Arc::from("far"),
+                ..reps.clone()
+            },
+            SqlTable {
+                name: Arc::from("west"),
+                row_ids: false,
+                ..reps.clone()
+            },
+            reps,
+        ]
+    }
+
+    /// A column of each name and type, in order.
+    fn columns_of(columns: &[(&str, SqlType)]) -> Vec<SqlColumn> {
+        columns
+            .iter()
+            .map(|(name, ty)| SqlColumn {
+                name: Arc::from(*name),
+                ty: ty.clone(),
+            })
+            .collect()
     }
 
     #[test]
@@ -1979,5 +2319,273 @@ mod tests {
                 vec![(vec![Arc::from("total")], 1)],
             ),
         );
+    }
+
+    /// A join on keys matches them with `=`, which matches no NULL as the
+    /// native join matches no null or missing key, and its pairs come in the
+    /// order the native join makes them, each side a record under its name.
+    #[test]
+    fn a_key_join_compiles_to_an_equality() {
+        let sides = format!(
+            "SELECT t0.\"id\" AS c0, t0.\"qty\" AS c1, t0.\"region\" AS c2, t0.\"who\" AS c3, \
+             t1.\"id\" AS c4, t1.\"team\" AS c5, t1.\"lead\" AS c6 {SALES_JOIN_REPS}"
+        );
+        let column = Shape::Column;
+
+        assert_eq!(
+            [
+                "from s = sales | join r = reps (s.qty == r.id)",
+                "join r = reps (==id)",
+                "join r = reps (left.region == r.team && left.id == r.id)",
+                "join r = reps (left.who.tier == r.lead)",
+            ]
+            .map(from_sales),
+            [
+                (1, format!("{sides} t0.\"qty\" = t1.\"id\" {PAIRED}")),
+                (1, format!("{sides} t0.\"id\" = t1.\"id\" {PAIRED}")),
+                (
+                    1,
+                    format!(
+                        "{sides} t0.\"region\" COLLATE \"C\" = t1.\"team\" COLLATE \"C\" AND \
+                         t0.\"id\" = t1.\"id\" {PAIRED}"
+                    )
+                ),
+                (
+                    1,
+                    format!(
+                        "{sides} struct_extract(t0.\"who\", 'tier') COLLATE \"C\" = t1.\"lead\" \
+                         COLLATE \"C\" {PAIRED}"
+                    )
+                ),
+            ],
+        );
+        assert_eq!(
+            compile(
+                &sales(),
+                &steps("from s = sales | join r = reps (s.qty == r.id)")
+            )
+            .shape,
+            record(&[
+                (
+                    "s",
+                    record(&[
+                        ("id", column(0)),
+                        ("qty", column(1)),
+                        ("region", column(2)),
+                        ("who", column(3)),
+                    ])
+                ),
+                (
+                    "r",
+                    record(&[("id", column(4)), ("team", column(5)), ("lead", column(6))])
+                ),
+            ]),
+        );
+    }
+
+    /// A join on a condition tests it as a filter after the join would, so
+    /// two paths compared with `==` hold two NULLs equal, as Kit holds two
+    /// nulls equal.
+    #[test]
+    fn an_expression_join_pairs_nulls() {
+        let lead = format!("SELECT t1.\"lead\" AS c0 {SALES_JOIN_REPS}");
+        assert_eq!(
+            [
+                "join r = reps (qty == r.id) | select {lead = r.lead}",
+                "join r = reps (qty == r.id && r.team != \"west\") | select {lead = r.lead}",
+            ]
+            .map(from_sales),
+            [
+                (
+                    2,
+                    format!("{lead} (t0.\"qty\" IS NOT DISTINCT FROM t1.\"id\") {PAIRED}")
+                ),
+                (
+                    2,
+                    format!(
+                        "{lead} ((t0.\"qty\" IS NOT DISTINCT FROM t1.\"id\" AND t1.\"team\" \
+                         COLLATE \"C\" IS DISTINCT FROM 'west')) {PAIRED}"
+                    )
+                ),
+            ],
+        );
+    }
+
+    /// A path that starts with no side's name reads the first of the joined
+    /// record, its left side, and its right side that holds the path's first
+    /// field, as the native engine reads it.
+    #[test]
+    fn a_path_without_a_side_name_reads_the_side_holding_it() {
+        assert_eq!(
+            [
+                "join r = reps (==id) | select {a = id, b = team}",
+                "join r = reps (==id) | derive {team = left.region} | select {b = team}",
+            ]
+            .map(from_sales),
+            [
+                (
+                    2,
+                    format!(
+                        "SELECT t0.\"id\" AS c0, t1.\"team\" AS c1 {SALES_JOIN_REPS} t0.\"id\" = \
+                         t1.\"id\" {PAIRED}"
+                    )
+                ),
+                (
+                    3,
+                    format!(
+                        "SELECT t0.\"region\" AS c0 {SALES_JOIN_REPS} t0.\"id\" = t1.\"id\" \
+                         {PAIRED}"
+                    )
+                ),
+            ],
+        );
+    }
+
+    /// A path stays native when the side it reads depends on the row, as for
+    /// a field a row may miss, or when no side holds it. A whole side is a
+    /// record, which no comparison or sort reads.
+    #[test]
+    fn a_path_whose_side_depends_on_the_row_stays_native() {
+        assert_eq!(
+            [
+                "join r = reps (==id) | derive {team = left.who.tier} | select {b = team}",
+                "join r = reps (==id) | derive {r = left.qty} | select {b = team}",
+                "join r = reps (==id) | select {b = nope}",
+                "join r = reps (==id) | sort {r}",
+            ]
+            .map(|query| from_sales(query).0),
+            [2, 2, 1, 1],
+        );
+    }
+
+    /// A select keeps a side of a join as a record, whose values stand in
+    /// their place among the items, ahead of every presence test.
+    #[test]
+    fn a_side_of_a_join_projects_as_a_nested_record() {
+        let compiled = compile(
+            &sales(),
+            &steps("join r = reps (==id) | select {tier = left.who.tier, r}"),
+        );
+        let column = Shape::Column;
+
+        assert_eq!(
+            (compiled.steps, compiled.sql, compiled.shape),
+            (
+                2,
+                format!(
+                    "SELECT struct_extract(t0.\"who\", 'tier') AS c0, t1.\"id\" AS c1, \
+                     t1.\"team\" AS c2, t1.\"lead\" AS c3, (t0.\"who\" IS NOT NULL) AS c4 \
+                     {SALES_JOIN_REPS} t0.\"id\" = t1.\"id\" {PAIRED}"
+                ),
+                record(&[
+                    (
+                        "tier",
+                        Shape::Guarded {
+                            value: 0,
+                            present: 4
+                        }
+                    ),
+                    (
+                        "r",
+                        record(&[("id", column(1)), ("team", column(2)), ("lead", column(3))])
+                    ),
+                ]),
+            ),
+        );
+    }
+
+    /// The steps after a join compile by their own rules over the joined
+    /// record, a filter before it stays in the `WHERE` clause, and an
+    /// aggregate of the whole input gives one row that takes no order.
+    #[test]
+    fn steps_around_a_join_compile_by_their_own_rules() {
+        let on_id = format!("{SALES_JOIN_REPS} t0.\"id\" = t1.\"id\"");
+        assert_eq!(
+            [
+                "join r = reps (==id) | filter r.team == \"west\" | sort {-qty, r.lead} | take 3 \
+                 | select {lead = r.lead}",
+                "filter qty > 0 | join r = reps (==id) | select {lead = r.lead}",
+                "join r = reps (==id) | aggregate {n = count this}",
+            ]
+            .map(from_sales),
+            [
+                (
+                    5,
+                    format!(
+                        "SELECT t1.\"lead\" AS c0 {on_id} WHERE (t1.\"team\" COLLATE \"C\" IS NOT \
+                         DISTINCT FROM 'west') ORDER BY t0.\"qty\" DESC NULLS LAST, t1.\"lead\" \
+                         COLLATE \"C\" ASC NULLS LAST, t0.rowid, t1.rowid LIMIT 3 OFFSET 0"
+                    )
+                ),
+                (
+                    3,
+                    format!(
+                        "SELECT t1.\"lead\" AS c0 {on_id} WHERE (COALESCE(t0.\"qty\" > 0, FALSE)) \
+                         {PAIRED}"
+                    )
+                ),
+                (2, format!("SELECT count(*) AS c0 {on_id}")),
+            ],
+        );
+    }
+
+    /// A join reads the table's own rows in their order, so only a filter
+    /// may come before it, and a group never follows it, since its groups
+    /// come in the order of their first pairs.
+    #[test]
+    fn a_join_follows_only_filters() {
+        assert_eq!(
+            [
+                "select {id, qty} | join r = reps (==id)",
+                "derive {n = qty} | join r = reps (==id)",
+                "sort {qty} | join r = reps (==id)",
+                "take 2 | join r = reps (==id)",
+                "aggregate {id = count this} | join r = reps (==id)",
+                "group {id} (aggregate {n = count this}) | join r = reps (==id)",
+                "join r = reps (==id) | join q = reps (==id)",
+                "join r = reps (==id) | group {team = r.team} (aggregate {n = count this})",
+            ]
+            .map(|query| from_sales(query).0),
+            [1; 8],
+        );
+    }
+
+    /// Two tables join in one statement only in one database, and only when
+    /// both number the rows that order the pairs.
+    #[test]
+    fn a_join_of_two_databases_compiles_no_step() {
+        let read = from_sales("").1;
+        let unnumbered = SqlTable {
+            row_ids: false,
+            ..sales()
+        };
+
+        assert_eq!(
+            [
+                from_sales("join f = far (==id)"),
+                from_sales("join w = west (==id)"),
+                compiled_over(&unnumbered, "join r = reps (==id)"),
+            ],
+            [(0, read.clone()), (0, read.clone()), (0, read)],
+        );
+    }
+
+    /// A join stays native when its right side is no table, when it keeps
+    /// rows that match nothing, and when the engine would not match its keys
+    /// or test its condition as Kit does.
+    #[test]
+    fn a_join_outside_the_set_compiles_no_step() {
+        let read = from_sales("").1;
+        for query in [
+            "join r = nowhere (==id)",
+            "join r = (from reps) (==id)",
+            "join side:left r = reps (==id)",
+            "join side:right r = reps (==id)",
+            "join side:full r = reps (==id)",
+            "join r = reps (left.qty == r.team)",
+            "join r = reps (qty + 1 == r.id)",
+        ] {
+            assert_eq!(from_sales(query), (0, read.clone()), "{query}");
+        }
     }
 }

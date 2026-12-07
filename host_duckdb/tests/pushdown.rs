@@ -1006,6 +1006,127 @@ fn folds_outside_the_exact_set_stay_native() {
     );
 }
 
+/// The pairs are proved on keys of two int types, keys that match several
+/// rows, null keys that only a condition pairs, and texts that differ only
+/// in case. Each side of a pair is a record under its name.
+#[test]
+fn each_pushed_join_agrees_with_the_native_engine() {
+    for (query, steps) in [
+        ("from s = sales | join r = reps (s.qty == r.id)", 1),
+        ("from s = sales | join r = reps (s.region == r.team)", 1),
+        ("join r = reps (qty == r.id)", 1),
+        ("join r = reps (==id)", 1),
+        ("join r = reps (qty == r.id && r.team != \"west\")", 1),
+        ("filter qty > 2 | join r = reps (==id)", 2),
+        (
+            "from s = sales | join r = reps (s.qty == r.id) | filter r.team == \"west\" | sort \
+             {-s.revenue, r.lead} | take 3",
+            4,
+        ),
+        (
+            "join r = reps (qty == r.id) | select {id, team = r.team, lead = r.lead}",
+            2,
+        ),
+        (
+            "join r = reps (region == r.team) | aggregate {n = count this}",
+            2,
+        ),
+    ] {
+        let pushed = agree(query);
+        assert_eq!((pushed.steps, pushed.whole), (steps, true), "{query}");
+    }
+
+    let typed =
+        |side: &str, name: &str, ty: &str| (vec![Arc::from(side), Arc::from(name)], ty.to_string());
+    assert_eq!(
+        agree("from s = sales | join r = reps (s.qty == r.id)").types,
+        [
+            typed("s", "id", "INTEGER"),
+            typed("s", "region", "VARCHAR"),
+            typed("s", "product", "VARCHAR"),
+            typed("s", "qty", "BIGINT"),
+            typed("s", "units", "INTEGER"),
+            typed("s", "revenue", "DECIMAL(9,2)"),
+            typed("s", "paid", "BOOLEAN"),
+            typed("s", "day", "DATE"),
+            typed("r", "id", "INTEGER"),
+            typed("r", "team", "VARCHAR"),
+            typed("r", "lead", "VARCHAR"),
+        ],
+    );
+}
+
+/// A join stays native when it keeps rows that match nothing, when its
+/// right side is no table of the left side's database that numbers its
+/// rows, and when a sort comes before it. A group after a join stays native
+/// too.
+#[test]
+fn a_join_outside_the_exact_set_stays_native() {
+    for query in [
+        "join side:left r = reps (qty == r.id)",
+        "join r = (from reps | filter id > 0) (==id)",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.sql.as_str(), pushed.steps, pushed.whole),
+            (READ_SALES, 0, false),
+            "{query}"
+        );
+    }
+    for query in [
+        "sort {qty} | join r = reps (==id)",
+        "join r = reps (==id) | group {team = r.team} (aggregate {n = count this})",
+    ] {
+        let pushed = agree(query);
+        assert_eq!((pushed.steps, pushed.whole), (1, false), "{query}");
+    }
+
+    let query = "join r = reps (qty == r.id)";
+    let duckdb = database(&format!(
+        "{}; CREATE VIEW crew AS SELECT * FROM reps",
+        fixtures()
+    ));
+    let elsewhere = {
+        let path = Path::new("/w/elsewhere.duckdb");
+        let host = MemoryDuckHost::new();
+        host.seed(path, &fixtures()).expect("the seed runs");
+        let database = host.open(path, false).expect("the database opens");
+        DuckRelation::new(
+            Arc::clone(&database),
+            path,
+            &info(&database, "reps"),
+            Cancel::new(),
+        )
+    };
+    let document =
+        |name: &str, text: &str| -> Arc<dyn Relation> { Arc::new(DocRelation(parsed(name, text))) };
+    let (expected, _) = ran(
+        query,
+        &Tables::new([
+            ("sales", document("sales", SALES_CSV)),
+            ("reps", document("reps", REPS_CSV)),
+        ]),
+    );
+
+    let rights: [(&str, Arc<dyn Relation>); 3] = [
+        ("a document", document("reps", REPS_CSV)),
+        ("a view", relation(&duckdb, "crew")),
+        ("another database", Arc::new(elsewhere)),
+    ];
+    for (right, reps) in rights {
+        let (rows, pushed) = ran(
+            query,
+            &Tables::new([("sales", relation(&duckdb, "sales")), ("reps", reps)]),
+        );
+        let pushed = pushed.expect("the run hands DuckDB a statement");
+        assert_eq!(
+            (rows, pushed.sql.as_str(), pushed.steps, pushed.whole),
+            (expected.clone(), READ_SALES, 0, false),
+            "{right}"
+        );
+    }
+}
+
 #[test]
 fn a_relation_answers_its_name_count_and_columns() {
     let db = database(&format!(
