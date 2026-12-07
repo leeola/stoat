@@ -3984,3 +3984,214 @@ fn a_replace_takes_the_time_and_an_append_does_not() {
         ],
     );
 }
+
+/// `space T i` writes every record of the file into a table of the workspace
+/// database named for the file, whatever the query keeps. The table then
+/// takes the pane with the time it was made, and its comment says which file
+/// it came from.
+#[test]
+fn the_import_key_writes_the_file_as_a_table() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, "filter qty > 2");
+    h.hold_blocking();
+    h.type_keys("space T i");
+    let importing = (
+        focused_table(&h).mode.clone(),
+        h.stoat.pending_message.clone(),
+        query_text(&h),
+    );
+    let at = h.stoat.executor.system_now();
+    h.run_held_blocking();
+    h.settle();
+    let table = focused_table(&h);
+    let imported = TableSource::Database {
+        path: PathBuf::from(WORKSPACE_DATABASE),
+        relation: Some(RelationRef {
+            schema: "main".to_string(),
+            name: "sales".to_string(),
+        }),
+    };
+    let written: Vec<_> = listed(&h, WORKSPACE_DATABASE)
+        .into_iter()
+        .map(|info| (info.name, info.rows, info.comment))
+        .collect();
+
+    assert_eq!(
+        (
+            importing,
+            (&table.source, table.name.as_str(), table.created),
+            written,
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            (
+                "normal".to_string(),
+                Some("importing sales.csv into main.sales".to_string()),
+                "filter qty > 2".to_string(),
+            ),
+            (&imported, "main.sales", Some(at)),
+            vec![(
+                "sales".to_string(),
+                Some(10),
+                Some("imported from sales.csv".to_string()),
+            )],
+            Some("imported sales.csv into main.sales \u{b7} 10 rows"),
+        ),
+    );
+}
+
+/// An import makes its table, so a name the workspace database already holds
+/// refuses it. The status says why, the query takes no mark, and the view and
+/// the table that stood stay as they were.
+#[test]
+fn an_import_refuses_a_table_that_exists() {
+    let mut h = seeded_sales_table("CREATE TABLE sales AS SELECT 1 AS n");
+    h.type_keys("space T i");
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            query_marks(&h, table),
+            table.name.as_str(),
+            row_counts(&h, WORKSPACE_DATABASE),
+        ),
+        (
+            Some(SALES_EXISTS),
+            vec![],
+            "sales.csv",
+            vec![("main.sales".to_string(), Some(1))],
+        ),
+    );
+}
+
+/// A table runs one write at a time. An import while its import runs is
+/// refused, and the held import then lands once.
+#[test]
+fn a_second_import_waits_for_the_first() {
+    let mut h = rooted_sales_table();
+    h.hold_blocking();
+    h.type_keys("space T i");
+    h.type_keys("space T i");
+    let refusal = h.stoat.pending_message.clone();
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (
+            refusal,
+            row_counts(&h, WORKSPACE_DATABASE),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            Some("a write is running".to_string()),
+            vec![("main.sales".to_string(), Some(10))],
+            Some("imported sales.csv into main.sales \u{b7} 10 rows"),
+        ),
+    );
+}
+
+/// Only a data file's table imports, so neither a relation's view nor a text
+/// file's editor starts a job, and the status says what an import reads.
+#[test]
+fn an_import_of_a_relation_view_or_an_editor_is_refused() {
+    let refusal = |h: &mut TestHarness| {
+        let calls = h.blocking_calls();
+        run_command(h, "import");
+        (h.stoat.pending_message.clone(), h.blocking_calls() - calls)
+    };
+    let mut relation = duck_table("shop.duckdb", SALES_SQL);
+    let mut editor = TestHarness::default();
+    open(&mut editor, "notes.txt", "stoat\n");
+    let refused = (Some("import reads a data file".to_string()), 0);
+
+    assert_eq!(
+        [refusal(&mut relation), refusal(&mut editor)],
+        [refused.clone(), refused],
+    );
+}
+
+/// An import reads the file's buffer, so a record typed and not saved lands
+/// in the table even before the view's run reads it.
+#[test]
+fn an_import_takes_unsaved_edits() {
+    let mut h = rooted_sales_table();
+    let id = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("a table");
+    let typed = format!("{SALES_CSV}10251,2026-10-05,north,den lamp,1,59.00,mo\n");
+    set_text(&h, id, &typed);
+    h.type_keys("space T");
+    let shown = focused_table(&h).result.rows.len();
+    h.type_keys("i");
+    h.settle();
+
+    assert_eq!(
+        (shown, row_counts(&h, WORKSPACE_DATABASE)),
+        (10, vec![("main.sales".to_string(), Some(11))]),
+    );
+}
+
+/// A file of no record still has its header's columns, so its import makes a
+/// table of those columns and no row.
+#[test]
+fn an_import_of_a_header_only_file_writes_its_columns() {
+    let mut h = shown_table("empty.csv", "id,name\n", 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h.type_keys("space T i");
+    h.settle();
+    let written: Vec<_> = listed(&h, WORKSPACE_DATABASE)
+        .into_iter()
+        .map(|info| {
+            let columns: Vec<_> = info
+                .columns
+                .into_iter()
+                .map(|column| (column.name, column.type_text))
+                .collect();
+            (info.name, info.rows, columns)
+        })
+        .collect();
+    let varchar = |name: &str| (name.to_string(), "VARCHAR".to_string());
+
+    assert_eq!(
+        (written, h.stoat.pending_message.as_deref()),
+        (
+            vec![(
+                "empty".to_string(),
+                Some(0),
+                vec![varchar("id"), varchar("name")],
+            )],
+            Some("imported empty.csv into main.empty \u{b7} 0 rows"),
+        ),
+    );
+}
+
+/// A file that does not parse imports nothing and makes no database, and the
+/// status words the error as the view's run does.
+#[test]
+fn an_import_of_a_file_that_does_not_parse_says_why() {
+    let mut h = rooted_sales_table();
+    let id = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("a table");
+    let broken = format!("{SALES_CSV}\"10251,");
+    set_text(&h, id, &broken);
+    h.type_keys("space T i");
+    h.settle();
+    let error = table::read_doc("sales.csv", Arc::from(broken), SourceFormat::Csv)
+        .expect_err("an unclosed quote does not parse");
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.clone(),
+            focused_table(&h).name.as_str(),
+            h.fake_fs.exists(Path::new(WORKSPACE_DATABASE)),
+        ),
+        (Some(format!("sales.csv: {error}")), "sales.csv", false),
+    );
+}

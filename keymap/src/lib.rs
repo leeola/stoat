@@ -4774,6 +4774,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn space_data_binds_i_to_the_import() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+
+        let space_data = TestState::new().set("mode", StateValue::String("space_data".into()));
+        let i = keymap
+            .lookup(
+                &space_data,
+                &key_event(KeyCode::Char('i'), KeyModifiers::NONE),
+            )
+            .expect("i is bound in space_data");
+
+        assert_eq!(
+            i.iter()
+                .map(|action| action.name.as_str())
+                .collect::<Vec<_>>(),
+            ["TableImport", "SetMode"],
+        );
+    }
+
     /// Enter in a table's grid applies a pending write in either layout, and
     /// with none it keeps the cell editor in the grid layout and the open in
     /// the tree layout.

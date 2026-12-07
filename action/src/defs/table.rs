@@ -405,3 +405,18 @@ define_action!(
     ActionPriority::Normal,
     command_name = "apply"
 );
+
+define_action!(
+    TableImportDef,
+    TableImport,
+    "TableImport",
+    ActionKind::TableImport,
+    "import the file to DuckDB",
+    "Write every record of the focused table view's data file, unsaved edits \
+     too, into a new table of the workspace's DuckDB database named for the \
+     file, off the run loop, whatever the view's query keeps. The pane then \
+     shows the table, whose comment says which file it came from. A name the \
+     database already holds refuses the import.",
+    ActionPriority::Normal,
+    command_name = "import"
+);

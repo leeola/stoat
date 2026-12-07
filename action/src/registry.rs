@@ -159,10 +159,10 @@ use crate::{
             TableApply, TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse,
             TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
             TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
-            TableFormatQuery, TableLastColumn, TableLastRow, TableLeft, TableMenuAccept,
-            TableMenuClose, TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp,
-            TableRedoQuery, TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout,
-            TableUndoQuery, TableUp, TableView,
+            TableFormatQuery, TableImport, TableLastColumn, TableLastRow, TableLeft,
+            TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TablePageDown,
+            TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRun, TableSort,
+            TableToggleLayout, TableUndoQuery, TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1129,6 +1129,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableMenuAccept::DEF, |_| Ok(Box::new(TableMenuAccept)));
     add(TableFormatQuery::DEF, |_| Ok(Box::new(TableFormatQuery)));
     add(TableApply::DEF, |_| Ok(Box::new(TableApply)));
+    add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
     add(ShowDataView::DEF, |_| Ok(Box::new(ShowDataView)));
     add(ShowText::DEF, |_| Ok(Box::new(ShowText)));
@@ -1890,6 +1891,7 @@ mod tests {
         "TableMenuAccept",
         "TableFormatQuery",
         "TableApply",
+        "TableImport",
         "ToggleDataView",
         "ShowDataView",
         "ShowText",
@@ -2665,7 +2667,8 @@ mod tests {
         // + 2 table cell editor.
         // + 1 TableCellCommit.
         // + 1 TableApply.
-        assert_eq!(all().count(), 587);
+        // + 1 TableImport.
+        assert_eq!(all().count(), 588);
     }
 
     #[test]

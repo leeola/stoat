@@ -844,8 +844,8 @@ pub struct TableState {
     /// columns, its rows, and its comment, `None` for a file and before the
     /// first run.
     pub relation: Option<RelationInfo>,
-    /// When an apply made the relation the view shows, which the Frame Label
-    /// ends in, or `None` for a relation the view opened otherwise.
+    /// When an apply or an import made the relation the view shows, which the
+    /// Frame Label ends in, or `None` for a relation the view opened otherwise.
     ///
     /// The session never saves it, so a restored view of the same relation
     /// reads no time.
@@ -3000,7 +3000,7 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
 /// memory. A `compressed` source adds `gzip`, the format its text was
 /// decompressed from. A relation's own frame reads `duckdb`, the database
 /// file's name, and the relation's qualified name, and ends in the time of
-/// the apply that made the relation, as [`write::created_text`] words it, when
+/// the write that made the relation, as [`write::created_text`] words it, when
 /// [`TableState::created`] holds one. A query frame reads `query`
 /// and the rows the query derived, counted once its run ends.
 ///

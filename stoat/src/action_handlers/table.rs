@@ -288,6 +288,13 @@ pub(super) fn apply(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
+/// Start the import of the focused table's data file into the workspace's
+/// database, or set a status that says why none starts.
+pub(super) fn import(stoat: &mut Stoat) -> UpdateEffect {
+    write::import(stoat);
+    UpdateEffect::Redraw
+}
+
 /// Open the Column Menu on the focused table's cursor column, under the table
 /// layout only.
 pub(super) fn open_menu(stoat: &mut Stoat) -> UpdateEffect {

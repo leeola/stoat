@@ -600,6 +600,7 @@ action_kinds! {
     TableMenuAccept,
     TableFormatQuery,
     TableApply,
+    TableImport,
     ToggleDataView,
     ShowDataView,
     ShowText,

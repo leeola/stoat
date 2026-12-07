@@ -1,10 +1,12 @@
-//! The write of a table view's `into` to a DuckDB table, which `:apply`
-//! starts once the view's last run previewed the rows.
+//! The writes a table view makes to a DuckDB table.
+//!
+//! `:apply` writes the rows the view's last run previewed for its query's
+//! `into`. An import writes every record of the view's data file.
 //!
 //! A write holds its database until DuckDB ends the transaction, so it runs
 //! on the blocking pool and its end comes back to the run loop. The written
-//! table then takes the view's pane, since the view's query would preview the
-//! same write again and find the table made.
+//! table then takes the view's pane, since a second write of the same table
+//! would find it made.
 
 use crate::{
     app::Stoat,
@@ -14,10 +16,11 @@ use crate::{
         Database, DuckHost,
     },
     pane::View,
+    paths,
     table::{
         self,
         relation::{self, RelationRef},
-        TableId, TableSource, TableState, WORKSPACE_DATABASE,
+        SourceFormat, TableId, TableSource, TableState, WORKSPACE_DATABASE,
     },
     workspace::Workspace,
 };
@@ -30,13 +33,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use stoat_kit::{
-    diag::Diagnostic,
+    diag::{Code, Diagnostic},
+    doc::Doc,
     plan::{IntoMode, TableName},
     run::PendingInto,
     sink::Schema,
-    source::Row,
+    source::{DocRelation, Relation, Row},
+    span::Span,
 };
 use stoat_scheduler::{Executor, Task};
+use stoat_text::Rope;
 use tokio::sync::{
     mpsc::{self, error::TryRecvError, UnboundedReceiver},
     Notify,
@@ -45,14 +51,24 @@ use tokio::sync::{
 /// The status of an apply that finds no write to start.
 const NOTHING_TO_APPLY: &str = "nothing to apply";
 
+/// The status of an import with no data file's view focused.
+const NOT_A_DATA_FILE: &str = "import reads a data file";
+
+/// The status of an import of a buffer that no file holds, which leaves the
+/// table no name.
+const NO_FILE_PATH: &str = "import needs a file path";
+
+/// The status of a write that finds one of its table's writes going.
+const WRITE_RUNNING: &str = "a write is running";
+
 /// The end of a write's job.
 ///
 /// It holds the count of rows written, or `None` for a table that one
 /// statement made, or else why the database wrote nothing.
 type WriteEnd = Result<Option<u64>, Diagnostic>;
 
-/// A write of a table view's `into` on the blocking pool, and the channel its
-/// end comes back on.
+/// A write of a table view on the blocking pool, and the channel its end
+/// comes back on.
 ///
 /// Dropping it stops the write. A job that has not begun its statements
 /// writes nothing, and a statement already running is interrupted, so DuckDB
@@ -68,19 +84,12 @@ pub(super) struct PendingWrite {
     /// Whether the write makes its table, as a create or a replace does,
     /// where an append adds to a table that stood before.
     makes_table: bool,
-    /// The version of the query's text that the previewing run read, which
-    /// the span of the `into` step points into.
-    query_version: Option<u64>,
+    kind: WriteKind,
     _task: Task<()>,
 }
 
 impl PendingWrite {
-    fn start(
-        executor: &Executor,
-        job: WriteJob,
-        redraw: &Arc<Notify>,
-        query_version: Option<u64>,
-    ) -> Self {
+    fn start(executor: &Executor, job: WriteJob, redraw: &Arc<Notify>, kind: WriteKind) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let handle = Arc::new(Mutex::new(None));
@@ -109,7 +118,7 @@ impl PendingWrite {
             table,
             database,
             makes_table,
-            query_version,
+            kind,
             _task: task,
         }
     }
@@ -130,25 +139,46 @@ impl Drop for PendingWrite {
     }
 }
 
+/// What started a write, which decides the words of its status and whether
+/// its refusal marks the view's query.
+enum WriteKind {
+    /// An apply of the query's `into`, with the version of the query's text
+    /// that the previewing run read, which the span of the `into` step points
+    /// into.
+    Apply { query_version: Option<u64> },
+    /// An import of the view's data file, its path as the status shows it.
+    Import { file: String },
+}
+
 /// What a write's job takes off the run loop, from the table as the write
-/// starts, so a later edit of the query neither stops nor changes it.
+/// starts, so a later edit of the view neither stops nor changes it.
 struct WriteJob {
     duck: Arc<dyn DuckHost>,
     database: PathBuf,
     into: PendingInto,
-    /// The fields the written columns start from, from [`seed_fields`].
-    fields: Vec<Arc<str>>,
-    rows: Vec<Row>,
+    /// The note the written table carries, which an import sets to the file it
+    /// read.
+    comment: Option<String>,
+    rows: JobRows,
 }
 
 impl WriteJob {
-    /// Open the database and write, answering how the write ended, or `None`
-    /// when the table stopped wanting the write before it began.
+    /// Read the rows, open the database, and write, answering how the write
+    /// ended, or `None` when the table stopped wanting the write before it
+    /// began.
+    ///
+    /// A file's text is read before the database opens, so a file that does
+    /// not parse leaves the database as it was.
     fn run(
         self,
         handle: &Mutex<Option<Arc<dyn Database>>>,
         cancel: &AtomicBool,
     ) -> Option<WriteEnd> {
+        let (fields, rows) = match self.rows.read(self.into.step) {
+            Ok(read) => read,
+            Err(diagnostic) => return Some(Err(diagnostic)),
+        };
+
         let database = match self.duck.open(&self.database, true) {
             Ok(database) => database,
             Err(error) => {
@@ -165,28 +195,91 @@ impl WriteJob {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        Some(self.write(&*database))
+        let target = WriteTarget {
+            path: &self.database,
+            into: &self.into,
+            comment: self.comment.as_deref(),
+        };
+        Some(target.write(&*database, &fields, &rows))
     }
+}
 
+/// Where a write's job takes the rows it writes.
+enum JobRows {
+    /// The rows the view's last run previewed, with the fields from
+    /// [`seed_fields`] that the written columns start from.
+    Previewed {
+        fields: Vec<Arc<str>>,
+        rows: Vec<Row>,
+    },
+    /// The records of a data file, read from its buffer's text, or the
+    /// document already read from that text.
+    File {
+        text: Rope,
+        name: String,
+        format: SourceFormat,
+        doc: Option<Arc<Doc>>,
+    },
+}
+
+impl JobRows {
+    /// The fields the written columns start from, then the rows.
+    ///
+    /// A file's fields are its header's names, so a file of no record still
+    /// writes its columns. A file that does not parse is refused at `step`
+    /// with its name and the error, as a run words it.
+    fn read(self, step: Span) -> Result<(Vec<Arc<str>>, Vec<Row>), Diagnostic> {
+        match self {
+            JobRows::Previewed { fields, rows } => Ok((fields, rows)),
+            JobRows::File {
+                text,
+                name,
+                format,
+                doc,
+            } => {
+                let doc = match doc {
+                    Some(doc) => doc,
+                    None => table::read_doc(&name, Arc::from(text.to_string()), format).map_err(
+                        |error| Diagnostic::new(Code::Source, step, format!("{name}: {error}")),
+                    )?,
+                };
+                let relation = Arc::new(DocRelation(doc));
+                Ok((relation.columns(), relation.scan().collect()))
+            },
+        }
+    }
+}
+
+/// Where a job that read its rows writes them.
+struct WriteTarget<'a> {
+    /// The database's file. A run's statement makes the table only when it
+    /// reads this file.
+    path: &'a Path,
+    into: &'a PendingInto,
+    comment: Option<&'a str>,
+}
+
+impl WriteTarget<'_> {
     /// Run the run's statement when it reads this database, which keeps each
-    /// column's DuckDB type, or else write the rows the run previewed.
-    fn write(&self, database: &dyn Database) -> WriteEnd {
+    /// column's DuckDB type, or else write `rows` in columns that start from
+    /// `fields`.
+    fn write(&self, database: &dyn Database, fields: &[Arc<str>], rows: &[Row]) -> WriteEnd {
         let step = self.into.step;
         let write = TableWrite {
             table: &self.into.table,
             mode: self.into.mode,
-            comment: None,
+            comment: self.comment,
         };
         if let Some(select) = &self.into.select
-            && Path::new(&*select.database) == self.database
+            && Path::new(&*select.database) == self.path
         {
             return duckdb::write_select(database, &write, &select.sql)
                 .map(|()| None)
                 .map_err(|error| error.diagnostic(step));
         }
 
-        let mut schema = Schema::new(&self.fields);
-        for row in &self.rows {
+        let mut schema = Schema::new(fields);
+        for row in rows {
             schema.add(&row.value);
         }
         let columns = schema.finish(step)?;
@@ -194,7 +287,7 @@ impl WriteJob {
             database,
             &write,
             &columns,
-            self.rows.iter().map(|row| &row.value),
+            rows.iter().map(|row| &row.value),
         )
         .map(Some)
         .map_err(|error| error.diagnostic(step))
@@ -217,7 +310,26 @@ pub fn apply(stoat: &mut Stoat) {
     }
 }
 
-/// The words a Frame Label ends in for a table an apply made at `at`, such as
+/// Start the import of the focused table view's data file into the
+/// workspace's database on the blocking pool, or set a status that says why
+/// none starts.
+///
+/// The import writes every record of the file's buffer, unsaved edits too,
+/// whatever the view's query keeps, into a new table `main.<name>` for the
+/// name [`table_name`] makes of the file's. The table's comment says which
+/// file it came from. Its end lands in a later [`table::pump_tables`] as an
+/// apply's does, and a name the database already holds refuses it.
+///
+/// Only a data file's table view imports, and only when its buffer has a
+/// path and no write of the view is going.
+pub fn import(stoat: &mut Stoat) {
+    match start_import(stoat) {
+        Ok(importing) => stoat.set_status(importing),
+        Err(refusal) => stoat.set_status(refusal),
+    }
+}
+
+/// The words a Frame Label ends in for a table a write made at `at`, such as
 /// `created 12:41 UTC`.
 ///
 /// The time reads in UTC and says so, since the process has no local offset
@@ -230,13 +342,38 @@ pub fn created_text(at: SystemTime) -> String {
     format!("created {:02}:{:02} UTC", minutes / 60, minutes % 60)
 }
 
+/// The name of the table an import writes a file named `file_name` into.
+///
+/// It is the name up to its first `.`, lowercased, with each char that is not
+/// an ASCII letter, digit, or `_` made `_`. A name that would be empty or
+/// start with a digit gains a leading `_`, so `2024-q1 sales.csv` makes
+/// `_2024_q1_sales`.
+pub fn table_name(file_name: &str) -> String {
+    let stem = file_name
+        .split_once('.')
+        .map_or(file_name, |(stem, _)| stem);
+    let mut name: String = stem
+        .chars()
+        .map(|ch| match ch.to_ascii_lowercase() {
+            plain @ ('a'..='z' | '0'..='9' | '_') => plain,
+            _ => '_',
+        })
+        .collect();
+
+    if name.is_empty() || name.starts_with(|ch: char| ch.is_ascii_digit()) {
+        name.insert(0, '_');
+    }
+    name
+}
+
 /// Take in the end of each write of the active workspace's tables that has
 /// ended, and answer whether one did.
 ///
 /// The written table replaces the writing view in the pane that shows it,
 /// and every other table view that is not parked and whose run reads the
-/// database runs again. A refused write marks the `into` step and stays
-/// pending, so another apply tries it again.
+/// database runs again. A refused apply marks the `into` step and stays
+/// pending, so another apply tries it again. A refused import leaves the view
+/// as it was.
 pub(super) fn land(stoat: &mut Stoat) -> bool {
     let ended = take_ended(stoat.active_workspace_mut());
     let landed = !ended.is_empty();
@@ -259,7 +396,7 @@ fn start(stoat: &mut Stoat) -> Result<(), &'static str> {
 
     let table = ws.focused_table_mut().ok_or(NOTHING_TO_APPLY)?;
     if table.write.is_some() {
-        return Err("a write is running");
+        return Err(WRITE_RUNNING);
     }
     let into = table.pending_into().ok_or(NOTHING_TO_APPLY)?.clone();
     let database = match &table.source {
@@ -271,12 +408,77 @@ fn start(stoat: &mut Stoat) -> Result<(), &'static str> {
         duck,
         database,
         into,
-        fields: seed_fields(table),
-        rows: table.result.rows.clone(),
+        comment: None,
+        rows: JobRows::Previewed {
+            fields: seed_fields(table),
+            rows: table.result.rows.clone(),
+        },
     };
-    let query_version = table.ran.map(|(_, query)| query);
-    table.write = Some(PendingWrite::start(&executor, job, &redraw, query_version));
+    let kind = WriteKind::Apply {
+        query_version: table.ran.map(|(_, query)| query),
+    };
+    table.write = Some(PendingWrite::start(&executor, job, &redraw, kind));
     Ok(())
+}
+
+/// Start the import of the focused table view's data file, answering the
+/// status that says what it writes, or why none starts.
+fn start_import(stoat: &mut Stoat) -> Result<String, &'static str> {
+    let executor = stoat.executor.clone();
+    let redraw = Arc::clone(&stoat.redraw_notify);
+    let duck = Arc::clone(&stoat.duck_host);
+    let ws = stoat.active_workspace_mut();
+
+    let id = ws.focused_table_id().ok_or(NOT_A_DATA_FILE)?;
+    let table = &ws.tables[id];
+    let TableSource::File { buffer, format } = table.source else {
+        return Err(NOT_A_DATA_FILE);
+    };
+    if table.write.is_some() {
+        return Err(WRITE_RUNNING);
+    }
+
+    let path = ws.buffers.path_for(buffer).ok_or(NO_FILE_PATH)?;
+    let file = paths::display_relative_with_home(path, &ws.git_root, None);
+    let into = PendingInto {
+        table: TableName {
+            schema: None,
+            name: Arc::from(table_name(&paths::display_name(path))),
+        },
+        mode: IntoMode::Create,
+        step: Span::new(0, 0),
+        select: None,
+    };
+
+    // The run reads the same text, so a document read at the buffer's
+    // version spares the job a second parse.
+    let rows = {
+        let source = ws.buffers.get(buffer).ok_or(NOT_A_DATA_FILE)?;
+        let source = source.read().expect("buffer poisoned");
+        let version = source.version();
+        JobRows::File {
+            text: source.rope().clone(),
+            name: table.name.clone(),
+            format,
+            doc: table
+                .doc
+                .as_ref()
+                .filter(|(read, _)| *read == version)
+                .map(|(_, doc)| Arc::clone(doc)),
+        }
+    };
+    let importing = format!("importing {file} into {}", into.table);
+    let job = WriteJob {
+        duck,
+        database: ws.git_root.join(WORKSPACE_DATABASE),
+        into,
+        comment: Some(format!("imported from {file}")),
+        rows,
+    };
+
+    let write = PendingWrite::start(&executor, job, &redraw, WriteKind::Import { file });
+    ws.tables[id].write = Some(write);
+    Ok(importing)
 }
 
 /// The fields the written columns start from before the rows add theirs, so
@@ -327,8 +529,8 @@ fn take_ended(ws: &mut Workspace) -> Vec<(TableId, PendingWrite, Option<WriteEnd
 /// every other table view that is not parked and reads the database, and say
 /// what was written.
 ///
-/// The shown table takes the time of the apply when the write made it, which
-/// its Frame Label ends in.
+/// When the write made its table, the shown table takes the time it landed,
+/// which its Frame Label ends in.
 fn wrote(stoat: &mut Stoat, id: TableId, write: &PendingWrite, rows: Option<u64>) {
     let ws = stoat.active_workspace_mut();
     let workspace_database = ws.git_root.join(WORKSPACE_DATABASE);
@@ -358,9 +560,13 @@ fn wrote(stoat: &mut Stoat, id: TableId, write: &PendingWrite, rows: Option<u64>
         }
     }
 
+    let wrote = match &write.kind {
+        WriteKind::Apply { .. } => format!("wrote {}", write.table),
+        WriteKind::Import { file } => format!("imported {file} into {}", write.table),
+    };
     stoat.set_status(match rows {
-        Some(rows) => format!("wrote {} \u{b7} {}", write.table, rows_text(rows)),
-        None => format!("wrote {}", write.table),
+        Some(rows) => format!("{wrote} \u{b7} {}", rows_text(rows)),
+        None => wrote,
     });
 }
 
@@ -388,9 +594,13 @@ fn rows_text(rows: u64) -> String {
 ///
 /// The mark joins the marks the run left. It lands only while the query is
 /// still the text the run read, which the step's span points into. The result
-/// stays as it was, so the write stays pending.
+/// stays as it was, so the write stays pending. An import wrote no step of
+/// the query, so its refusal only says why.
 fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Diagnostic) {
     stoat.set_status(diagnostic.message.clone());
+    let WriteKind::Apply { query_version } = write.kind else {
+        return;
+    };
 
     let ws = stoat.active_workspace_mut();
     let Some(table) = ws.tables.get_mut(id) else {
@@ -400,7 +610,7 @@ fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Dia
         return;
     };
     let query = query.read().expect("buffer poisoned");
-    if write.query_version != Some(query.version()) {
+    if query_version != Some(query.version()) {
         return;
     }
     let marks: Vec<Diagnostic> = table::run_marks(&table.result.diagnostics)
@@ -412,7 +622,7 @@ fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Dia
 
 #[cfg(test)]
 mod tests {
-    use super::{created_text, reads};
+    use super::{created_text, reads, table_name};
     use crate::{
         buffer::BufferId,
         table::{SourceFormat, TableSource},
@@ -421,6 +631,17 @@ mod tests {
         path::{Path, PathBuf},
         time::{Duration, UNIX_EPOCH},
     };
+
+    /// A table takes its file's name up to the first dot, lowercased, with a
+    /// char outside ASCII letters, digits, and `_` made `_`, and a leading `_`
+    /// before a digit or in place of no name.
+    #[test]
+    fn a_table_name_comes_from_the_file_stem() {
+        assert_eq!(
+            ["sales.csv.gz", "2024-q1 sales.csv", "Orders.JSON", ".csv"].map(table_name),
+            ["sales", "_2024_q1_sales", "orders", "_"],
+        );
+    }
 
     /// The time reads the hour and the minute of its UTC day, the same on any
     /// day, and a time before the epoch reads midnight.
