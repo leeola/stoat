@@ -163,6 +163,11 @@ pub struct WorkspaceStateV1 {
     /// walk out, and on files that predate the field.
     #[serde(default)]
     pub blame_checkout: Option<BlameCheckoutSnap>,
+    /// The files whose table views have shown the Import Notice, in path
+    /// order, so a restart does not offer their import again. Empty on files
+    /// that predate the field.
+    #[serde(default)]
+    pub import_noticed: Vec<PathBuf>,
     /// Selection endpoints owed a re-take against a compacted buffer's seed,
     /// resolved but not yet re-anchored.
     ///
@@ -460,6 +465,7 @@ impl Workspace {
                 .map(|(id, list)| (id, list.snapshot()))
                 .collect(),
             blame_checkout: self.review_walk.as_ref().and_then(BlameCheckoutSnap::of),
+            import_noticed: self.import_noticed.iter().cloned().collect(),
             pending_reanchors,
             drifted_buffers: Vec::new(),
         }
@@ -638,6 +644,7 @@ impl Workspace {
             self.review_walk = Some(walk);
             self.walk_unchecked = true;
         }
+        self.import_noticed = state.import_noticed.into_iter().collect();
         self.name = if state.name.is_empty() {
             super::name::default_workspace_name(state.uid)
         } else {
@@ -1150,7 +1157,7 @@ mod tests {
         workspace::diff::RevOrigin,
     };
     use std::{
-        collections::{HashSet, VecDeque},
+        collections::{BTreeSet, HashSet, VecDeque},
         sync::Arc,
         time::Duration,
     };
@@ -2396,6 +2403,51 @@ mod tests {
             (fresh.review_walk.is_some(), fresh.walk_unchecked),
             (false, false),
         );
+    }
+
+    /// The files that showed the Import Notice come back from a save, so a
+    /// restored workspace does not offer their import again. The file lists
+    /// them in path order.
+    #[test]
+    fn the_noticed_imports_survive_a_save() {
+        let (fake, exec) = (FakeFs::new(), executor());
+        let noticed = ["/repo/sales.tsv", "/repo/orders.csv"].map(PathBuf::from);
+        let mut ws = new_laid_out_workspace(PathBuf::from("/repo"), &exec);
+        ws.import_noticed.extend(noticed.clone());
+        let path = PathBuf::from("/repo/state.ron");
+        ws.save_state(&path, &fake).expect("the state saves");
+
+        let mut fresh = new_laid_out_workspace(PathBuf::from("/repo"), &exec);
+        fresh
+            .restore_state(&path, &fake, &exec)
+            .expect("the state restores");
+        let [sales, orders] = noticed.clone();
+        assert_eq!(
+            (ws.to_state().import_noticed, fresh.import_noticed),
+            (vec![orders, sales], BTreeSet::from(noticed)),
+        );
+    }
+
+    /// A file from before the field holds no noticed imports, so it restores
+    /// with none.
+    #[test]
+    fn a_state_file_without_the_noticed_imports_restores_none() {
+        let (fake, exec) = (FakeFs::new(), executor());
+        let mut ws = new_laid_out_workspace(PathBuf::from("/repo"), &exec);
+        ws.import_noticed.insert(PathBuf::from("/repo/sales.csv"));
+        let path = PathBuf::from("/repo/state.ron");
+        let body = ron::ser::to_string(&LegacyState::from(ws.to_state())).unwrap();
+        assert!(
+            !body.contains("import_noticed"),
+            "no noticed import on the wire"
+        );
+        fake.write(&path, body.as_bytes()).unwrap();
+
+        let mut fresh = new_laid_out_workspace(PathBuf::from("/repo"), &exec);
+        fresh
+            .restore_state(&path, &fake, &exec)
+            .expect("a file from before the field parses");
+        assert_eq!(fresh.import_noticed, BTreeSet::new());
     }
 
     #[test]

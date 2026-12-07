@@ -318,7 +318,8 @@ pub fn apply(stoat: &mut Stoat) {
 /// whatever the view's query keeps, into a new table `main.<name>` for the
 /// name [`table_name`] makes of the file's. The table's comment says which
 /// file it came from. Its end lands in a later [`table::pump_tables`] as an
-/// apply's does, and a name the database already holds refuses it.
+/// apply's does, and a name the database already holds refuses it. The view's
+/// Import Notice goes once the import starts.
 ///
 /// Only a data file's table view imports, and only when its buffer has a
 /// path and no write of the view is going.
@@ -477,7 +478,9 @@ fn start_import(stoat: &mut Stoat) -> Result<String, &'static str> {
     };
 
     let write = PendingWrite::start(&executor, job, &redraw, WriteKind::Import { file });
-    ws.tables[id].write = Some(write);
+    let table = &mut ws.tables[id];
+    table.notice = false;
+    table.write = Some(write);
     Ok(importing)
 }
 

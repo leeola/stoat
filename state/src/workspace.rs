@@ -57,7 +57,7 @@ use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
 use slotmap::{new_key_type, SlotMap};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::Future,
     ops::Range,
     path::{Path, PathBuf},
@@ -397,6 +397,12 @@ pub struct Workspace {
     /// Held here rather than by a pane, as [`Self::diff_changes_views`] holds
     /// a changes view, so a table keeps its rows while no pane shows it.
     pub tables: SlotMap<TableId, TableState>,
+    /// The files whose table views have shown the Import Notice, so each file
+    /// offers its import to DuckDB once in the workspace's life.
+    ///
+    /// The session saves the set, so a restored workspace offers none of them
+    /// again.
+    pub import_noticed: BTreeSet<PathBuf>,
     /// Active commit-by-commit review walk (if any). Outlives the diff view
     /// it opens, so closing a diff leaves the walk in place and only
     /// `ReviewDone` ends it.
@@ -648,6 +654,7 @@ impl Workspace {
             diff_changes_released: Vec::new(),
             diff_changes_epoch: 0,
             tables: SlotMap::with_key(),
+            import_noticed: BTreeSet::new(),
             review_walk: None,
             ending_walk: None,
             walk_unchecked: false,

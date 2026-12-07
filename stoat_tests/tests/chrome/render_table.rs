@@ -2651,6 +2651,144 @@ fn the_menu_draws_over_a_result_with_no_rows() {
     );
 }
 
+/// `h` with its focused table showing the Import Notice, in a frame rendered
+/// after.
+fn noticed(mut h: TestHarness) -> TestHarness {
+    h.stoat
+        .active_workspace_mut()
+        .focused_table_mut()
+        .expect("a focused table")
+        .notice = true;
+    h.snapshot();
+    h
+}
+
+/// The lines inside the Import Notice of `h`'s frame at [`shown_in_cells`]'s
+/// size, whose box takes columns 78 to 117.
+fn notice_lines(h: &TestHarness) -> Vec<String> {
+    let buf = h.rendered_buffer();
+    (buf.area.top()..buf.area.bottom())
+        .filter(|&y| [78, 117].map(|x| buf[(x, y)].symbol()) == ["\u{2502}"; 2])
+        .map(|y| field(h, y, 80..116).trim_end().to_string())
+        .collect()
+}
+
+/// The Import Notice stands at the lower right of the grid, which spans
+/// columns 1 to 118 and rows 3 to 21. Its right edge is a cell inside the
+/// grid's and its bottom a row above the grid's. No cell past the box takes
+/// its raised surface, and the grid left of it keeps its text, the last sales
+/// row on the box's top row. On that surface its heading takes the text color
+/// in bold, its body and the words of its keys the dim text, and its keys the
+/// strip's key color.
+#[test]
+fn the_import_notice_draws_at_the_grids_lower_right() {
+    let left = |h: &TestHarness| (13..21).map(|y| field(h, y, 1..78)).collect::<Vec<_>>();
+    let h = shown_in_cells("sales.csv", SALES_CSV);
+    let plain = left(&h);
+    let h = noticed(h);
+
+    let bar = "\u{2500}".repeat(38);
+    let line = |text: &str| format!("\u{2502} {text:37}\u{2502}");
+    let theme = &h.stoat.theme;
+    let buf = h.rendered_buffer();
+    let ink = |(x, y)| {
+        let cell = &buf[(x, y)];
+        (Some(cell.fg), cell.modifier.contains(Modifier::BOLD))
+    };
+    let raised = theme
+        .get(scope::UI_SURFACE_RAISED)
+        .bg
+        .expect("a raised surface");
+    let dim = (theme.get(scope::UI_TEXT_DIM).fg, false);
+
+    assert_eq!(
+        (
+            (13..21).map(|y| field(&h, y, 78..118)).collect::<Vec<_>>(),
+            left(&h),
+            plain[0].split_whitespace().collect::<Vec<_>>(),
+            runs_of(&h, raised),
+            [(80, 14), (80, 16), (80, 18), (90, 18), (84, 19)].map(ink),
+        ),
+        (
+            vec![
+                format!("\u{250c}{bar}\u{2510}"),
+                line("Import to DuckDB for joins, group"),
+                line("and edits"),
+                line("raw csv gives sort and filter only,"),
+                line("on the parsed text"),
+                line("Space T i import as table"),
+                line("Esc stay raw"),
+                format!("\u{2514}{bar}\u{2518}"),
+            ],
+            plain.clone(),
+            vec!["10", "10250", "2026-10-04", "east", "stoat", "tee", "11"],
+            (13..21).map(|y| (y, 78..118)).collect::<Vec<_>>(),
+            [
+                (theme.get(scope::UI_TEXT).fg, true),
+                dim,
+                (theme.get(scope::UI_DATA_STRIP_KEY).fg, false),
+                dim,
+                dim,
+            ],
+        ),
+    );
+}
+
+/// The notice's body names the file's format, and only a compressed file's
+/// says the import reads through the gzip, which takes it to three lines.
+#[test]
+fn the_import_notice_names_the_gz_only_for_a_compressed_file() {
+    let gzip = {
+        let mut h = TestHarness::with_size(120, 24);
+        h.stoat.stoatty = false;
+        let bytes = test_harness::gzip(SALES_CSV.as_bytes());
+        noticed(shown_bytes(h, "sales.csv.gz", &bytes))
+    };
+    let csv = noticed(shown_in_cells("sales.csv", SALES_CSV));
+    let tsv = noticed(shown_in_cells("regions.tsv", "id\tregion\n1\twest\n"));
+    let heading = ["Import to DuckDB for joins, group", "and edits"];
+    let keys = ["Space T i import as table", "Esc stay raw"];
+    let lines = |body: &[&str]| -> Vec<String> {
+        heading
+            .iter()
+            .chain(body)
+            .chain(&keys)
+            .map(|line| line.to_string())
+            .collect()
+    };
+
+    assert_eq!(
+        [&gzip, &csv, &tsv].map(notice_lines),
+        [
+            lines(&[
+                "raw csv gives sort and filter only,",
+                "on the parsed text \u{b7} the .gz is read",
+                "through, never rewritten",
+            ]),
+            lines(&["raw csv gives sort and filter only,", "on the parsed text"]),
+            lines(&["raw tsv gives sort and filter only,", "on the parsed text"]),
+        ],
+    );
+}
+
+/// A grid narrower than the box and four cells, or shorter than the box and
+/// three rows, draws no notice. At 46 by 24 the grid is 44 cells wide, and at
+/// 120 by 16 it is 11 rows tall, the least that takes a csv's 8-row box.
+#[test]
+fn a_small_grid_draws_no_import_notice() {
+    let shows = |(width, height)| {
+        let mut h = TestHarness::with_size(width, height);
+        h.stoat.stoatty = false;
+        let h = noticed(shown_as_table(h, "sales.csv", SALES_CSV));
+        h.rendered_text().contains("Import to DuckDB")
+    };
+
+    assert_eq!(
+        [(45, 24), (46, 24), (120, 15), (120, 16)].map(shows),
+        [false, true, false, true],
+    );
+}
+
 /// `h` with its csv and tsv files opening as Text, as the `data_view.open`
 /// setting shows them.
 fn shows_text(mut h: TestHarness) -> TestHarness {

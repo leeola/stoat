@@ -111,6 +111,10 @@ const TREE_INDENT_PX: u16 = 16;
 /// TableDuck board's 230 px popout.
 const MENU_WIDTH: u16 = 26;
 
+/// The width of the Import Notice's box in cells, the TableRaw board's 360 px
+/// box at its 9 px cell.
+const NOTICE_WIDTH: u16 = 40;
+
 /// The px from a pixel table row's bottom up to the top of the 1 px bar that
 /// underlines a cell, as the Query Editor's cells mark a diagnostic.
 const UNDERLINE_RISE_PX: u16 = 2;
@@ -821,6 +825,14 @@ pub(crate) fn render_table(
                 &mut strip_hits,
             );
             state.strip_hits = strip_hits;
+            paint_notice(
+                state,
+                reads_gzip(state, ctx.buffers),
+                regions.header.union(regions.body),
+                frame.theme,
+                buf,
+                scene,
+            );
             paint_cell_edit(
                 state,
                 &columns,
@@ -964,6 +976,83 @@ fn paint_cell_edit(
         buf,
         focused,
     );
+}
+
+/// Paint table `state`'s Import Notice in cells at the lower right of `grid`,
+/// the rows of its header and body, while the view shows one.
+///
+/// The box takes the raised surface and the popout frame of the Column Menu.
+/// It is [`NOTICE_WIDTH`] cells wide, its right edge one cell inside the
+/// grid's and its bottom one row above the grid's, and two rows taller than
+/// its lines. The heading and the body wrap at the 36 cells two inside its
+/// sides. Each of [`table::NOTICE_KEYS`] takes a line of its own, since the
+/// two keys and their words run past those 36 cells.
+///
+/// A grid narrower than the box and four cells, or shorter than the box and
+/// three rows, draws no notice.
+fn paint_notice(
+    state: &TableState,
+    compressed: bool,
+    grid: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some([heading, body]) = table::notice_text(state, compressed) else {
+        return;
+    };
+    let room = usize::from(NOTICE_WIDTH - 4);
+    let heading = text::wrap_text(&heading, room);
+    let body = text::wrap_text(&body, room);
+    let lines = heading.len() + body.len() + table::NOTICE_KEYS.len();
+    let height = u16::try_from(lines + 2).unwrap_or(u16::MAX);
+    if grid.width < NOTICE_WIDTH + 4 || grid.height < height.saturating_add(3) {
+        return;
+    }
+
+    let rect = Rect::new(
+        grid.right() - NOTICE_WIDTH - 1,
+        grid.bottom() - height - 1,
+        NOTICE_WIDTH,
+        height,
+    );
+    let bg = menu_surface(theme);
+    let surface = theme.get(scope::UI_TEXT).bg(bg);
+    render::clear_modal(rect, buf, theme, surface);
+    chrome::popout_frame(buf, rect, bg, bg, theme, scene);
+
+    let bold = surface.add_modifier(Modifier::BOLD);
+    let dim = surface.patch(theme.get(scope::UI_TEXT_DIM));
+    let key = Style {
+        fg: theme.get(scope::UI_DATA_STRIP_KEY).fg,
+        ..surface
+    };
+
+    let (x, end) = (rect.x + 2, rect.right() - 2);
+    let mut y = rect.y + 1;
+    for (line, style) in heading
+        .iter()
+        .map(|line| (line, bold))
+        .chain(body.iter().map(|line| (line, dim)))
+    {
+        text::write_str_clipped(buf, x, y, line, style, end);
+        y += 1;
+    }
+    for (keys, words) in table::NOTICE_KEYS {
+        text::write_str_clipped(buf, x, y, keys, key, end);
+        text::write_str_clipped(buf, x + cell_count(keys) + 1, y, words, dim, end);
+        y += 1;
+    }
+}
+
+/// Whether table `state` reads a file that `buffers` holds decompressed from
+/// gzip, which its Frame Label and its Import Notice say.
+fn reads_gzip(state: &TableState, buffers: &BufferRegistry) -> bool {
+    state
+        .source
+        .buffer()
+        .and_then(|buffer| buffers.read_only(buffer))
+        == Some(ReadOnly::Compressed)
 }
 
 /// Paint table `state` as one pixel surface in `look`, its regions at the
@@ -3667,12 +3756,7 @@ fn paint_frame(
         return;
     };
 
-    let compressed = state
-        .source
-        .buffer()
-        .and_then(|buffer| buffers.read_only(buffer))
-        == Some(ReadOnly::Compressed);
-    let label = table::frame_label(state, compressed, state.editable(buffers));
+    let label = table::frame_label(state, reads_gzip(state, buffers), state.editable(buffers));
     let spec = LabeledRing {
         style,
         radius: FRAME_RADIUS,

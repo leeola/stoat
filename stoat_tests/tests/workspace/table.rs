@@ -2,6 +2,7 @@ use crossterm::event::MouseEventKind;
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Position;
 use std::{
+    collections::BTreeSet,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -9,7 +10,7 @@ use std::{
 };
 use stoat::{
     action_handlers::{self, pane},
-    app::{self, UpdateEffect},
+    app::{self, Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_lifecycle,
     buffer_registry::ReadOnly,
@@ -4193,5 +4194,86 @@ fn an_import_of_a_file_that_does_not_parse_says_why() {
             h.fake_fs.exists(Path::new(WORKSPACE_DATABASE)),
         ),
         (Some(format!("sales.csv: {error}")), "sales.csv", false),
+    );
+}
+
+/// Runs `act` as a session that saves its state, which a harness otherwise is
+/// not, so a table that `act` shows can offer the Import Notice.
+fn saving(h: &mut TestHarness, act: impl FnOnce(&mut Stoat)) {
+    h.stoat.persistence_disabled = false;
+    act(&mut h.stoat);
+    h.stoat.persistence_disabled = true;
+}
+
+/// A raw csv offers its import the first time it opens as a table, and the
+/// workspace remembers the file, so its next open offers nothing.
+#[test]
+fn a_csv_shows_the_import_notice_once_per_file() {
+    let mut h = TestHarness::default();
+    let path = h.write_file("sales.csv", SALES_CSV);
+    let noticed_open = |h: &mut TestHarness| {
+        h.stoat.open_file(&path);
+        saving(h, |stoat| {
+            table::sync_data_views(stoat);
+        });
+        h.settle();
+        focused_table(h).notice
+    };
+    let first = noticed_open(&mut h);
+    let buffer = source_buffer(focused_table(&h));
+    buffer_lifecycle::close_buffer_by_id(&mut h.stoat, buffer);
+    h.settle();
+    let second = noticed_open(&mut h);
+
+    assert_eq!(
+        (
+            first,
+            second,
+            h.stoat.active_workspace().import_noticed.clone()
+        ),
+        (true, false, BTreeSet::from([path])),
+    );
+}
+
+/// Only a raw csv or tsv offers the import, and a session that saves nothing
+/// could not remember the offer, so a JSON file's table and a harness's csv
+/// show no notice.
+#[test]
+fn a_json_file_and_a_harness_session_show_no_notice() {
+    let mut json = TestHarness::default();
+    let path = json.write_file("orders.json", ORDERS_JSON);
+    json.stoat.open_file(&path);
+    saving(&mut json, |stoat| {
+        action_handlers::dispatch(stoat, &TableView);
+        table::sync_data_views(stoat);
+    });
+    json.settle();
+    let csv = sales_table(24);
+
+    assert_eq!(
+        [&json, &csv].map(|h| {
+            let noticed = h.stoat.active_workspace().import_noticed.len();
+            (focused_table(h).notice, noticed)
+        }),
+        [(false, 0); 2],
+    );
+}
+
+/// An import starts the file's way into DuckDB, so the notice that offers it
+/// goes.
+#[test]
+fn an_import_takes_the_notice_down() {
+    let mut h = rooted_sales_table();
+    h.stoat
+        .active_workspace_mut()
+        .focused_table_mut()
+        .expect("a focused table")
+        .notice = true;
+    h.hold_blocking();
+    h.type_keys("space T i");
+
+    assert_eq!(
+        (focused_table(&h).notice, h.stoat.pending_message.as_deref()),
+        (false, Some("importing sales.csv into main.sales")),
     );
 }

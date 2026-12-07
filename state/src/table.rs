@@ -143,6 +143,12 @@ pub const QUERY_DIAGNOSTICS_PATH: &str = "kit-query";
 /// reads by `schema.relation` once the file stands in the workspace root.
 const WORKSPACE_DATABASE: &str = "stoat.duckdb";
 
+/// The keys the Import Notice offers under its body, each with what it does.
+///
+/// The notice spells its keys out rather than reading the keymap, so a change
+/// to the `Space T i` binding of [`write::import`] has to change it here too.
+pub const NOTICE_KEYS: [(&str, &str); 2] = [("Space T i", "import as table"), ("Esc", "stay raw")];
+
 /// A document a query's source read, by its file's path and the CSV delimiter
 /// and header flag it was read with, `None` for a JSON or NDJSON file.
 type DocKey = (PathBuf, Option<(u8, bool)>);
@@ -887,6 +893,13 @@ pub struct TableState {
     pub tree_scroll: usize,
     /// The Column Menu while it is open.
     pub menu: Option<ColumnMenu>,
+    /// Whether the view shows the Import Notice, which offers to import its
+    /// raw csv or tsv into the workspace's DuckDB database.
+    ///
+    /// [`sync_data_views`] sets it the first time the workspace shows the file
+    /// as a table. It goes once an import of the file starts, and with the
+    /// view.
+    pub notice: bool,
     /// The editor over a grid cell while it is open, which
     /// [`TableFocus::Cell`] gives the keys.
     ///
@@ -973,6 +986,7 @@ impl TableState {
             tree_cursor: 0,
             tree_scroll: 0,
             menu: None,
+            notice: false,
             cell_edit: None,
             hidden: Vec::new(),
             ran: None,
@@ -2494,9 +2508,12 @@ struct Attached {
 ///
 /// A pane whose plain editor holds a CSV or TSV buffer presenting as Data View
 /// shows a table over that editor, the one parked there when one waits, or a
-/// fresh one. A pane whose table reads a CSV or TSV buffer presenting as Text
-/// parks the table. A diff view and a conflict view keep their editor, and a
-/// Structured Text format shows its editor whatever it presents as.
+/// fresh one. A fresh table over a file the workspace has not yet offered to
+/// import shows the Import Notice, unless the session saves nothing, since
+/// such a session could not remember the offer. A pane whose table reads a
+/// CSV or TSV buffer presenting as Text parks the table. A diff view and a
+/// conflict view keep their editor, and a Structured Text format shows its
+/// editor whatever it presents as.
 ///
 /// The cursors follow each other across the swap. A table set over its editor
 /// takes the editor cursor's byte as its [`TableState::seek`], and
@@ -2513,16 +2530,20 @@ pub fn sync_data_views(stoat: &mut Stoat) -> bool {
         active_workspace,
         settings,
         executor,
+        persistence_disabled,
         ..
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
     let open = &settings.data_view_open;
+    let remember = !*persistence_disabled;
 
     let pane_ids: Vec<PaneId> = ws.panes.all_panes().map(|(id, _)| id).collect();
     let mut changed = false;
     for pane_id in pane_ids {
         changed |= match ws.panes.pane(pane_id).view {
-            View::Editor(editor_id) => show_table_over(ws, open, executor, pane_id, editor_id),
+            View::Editor(editor_id) => {
+                show_table_over(ws, open, executor, pane_id, editor_id, remember)
+            },
             View::Table(id) => {
                 let text = ws
                     .tables
@@ -2564,12 +2585,17 @@ fn restore_relations(stoat: &mut Stoat) -> bool {
 /// Show a table in pane `pane_id` over its editor `editor_id` when the editor
 /// is a plain one over a buffer presenting as a Data View table, answering
 /// whether it did.
+///
+/// A table made here for a csv or tsv the workspace has not offered to import
+/// shows the Import Notice when the session will `remember` the offer, and the
+/// workspace records the file then. A parked table comes back as it was.
 fn show_table_over(
     ws: &mut Workspace,
     open: &BTreeMap<String, DataOpen>,
     executor: &Executor,
     pane_id: PaneId,
     editor_id: EditorId,
+    remember: bool,
 ) -> bool {
     let Some(editor) = ws.editors.get(editor_id) else {
         return false;
@@ -2593,13 +2619,19 @@ fn show_table_over(
         None => {
             let source = ws.buffers.path_for(buffer).and_then(|path| {
                 let name = path.file_name()?.to_string_lossy().into_owned();
-                Some((name, source_format(path)?))
+                Some((path.to_path_buf(), name, source_format(path)?))
             });
-            let Some((name, format)) = source else {
+            let Some((path, name, format)) = source else {
                 return false;
             };
             let source = TableSource::File { buffer, format };
-            insert_table(ws, executor.clone(), source, name, covered)
+            let id = insert_table(ws, executor.clone(), source, name, covered);
+
+            let raw = matches!(format, SourceFormat::Csv | SourceFormat::Tsv);
+            if remember && raw && ws.import_noticed.insert(path) {
+                ws.tables[id].notice = true;
+            }
+            id
         },
     };
 
@@ -3042,6 +3074,36 @@ pub fn frame_label(table: &TableState, compressed: bool, editable: bool) -> Stri
             format!("query{count}{access}")
         },
     }
+}
+
+/// The heading and the body of `table`'s Import Notice while the view shows
+/// one, or `None`.
+///
+/// The body names the file's format, and for a `compressed` file it says the
+/// import reads through the gzip and leaves the file as it is.
+///
+/// See also:
+/// - [`NOTICE_KEYS`] for the keys the notice offers under its body.
+pub fn notice_text(table: &TableState, compressed: bool) -> Option<[String; 2]> {
+    let TableSource::File { format, .. } = table.source else {
+        return None;
+    };
+    if !table.notice {
+        return None;
+    }
+
+    let gzip = if compressed {
+        " \u{b7} the .gz is read through, never rewritten"
+    } else {
+        ""
+    };
+    Some([
+        "Import to DuckDB for joins, group and edits".to_string(),
+        format!(
+            "raw {} gives sort and filter only, on the parsed text{gzip}",
+            format.label()
+        ),
+    ])
 }
 
 /// The key and the words the chip strip reads in place of its hint while
