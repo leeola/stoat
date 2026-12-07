@@ -531,6 +531,17 @@ impl HeaderMarks {
     }
 }
 
+/// One value of a result row as DuckDB's statement returned it, at its field
+/// path.
+///
+/// The grid keeps the value at each such path as one column, so a STRUCT or a
+/// JSON object of a relation stays one column, while the sides of a join,
+/// records that hold such values, still spread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineType {
+    pub path: Vec<Arc<str>>,
+}
+
 /// What a table's runs have sent, which the grid draws.
 ///
 /// The rows of a good run stay while the next run reads, and stay when it
@@ -538,7 +549,8 @@ impl HeaderMarks {
 #[derive(Debug, Default)]
 pub struct TableResult {
     pub rows: Vec<Row>,
-    /// The columns of [`Self::rows`], from [`shape::columns`].
+    /// The columns of [`Self::rows`], from [`shape::columns_under`] with the
+    /// paths of [`Self::engine`] kept one column each.
     pub columns: Vec<Column>,
     /// The width of each of [`Self::columns`] in cells, from
     /// [`column_widths`].
@@ -555,6 +567,13 @@ pub struct TableResult {
     /// Empty unless the run handed DuckDB every step of its query, so a result
     /// the native engine finished carries no engine type.
     pub types: Vec<(Vec<Arc<str>>, String)>,
+    /// The values of a result row that DuckDB's statement returned, each one
+    /// column of [`Self::columns`] whatever it holds.
+    ///
+    /// Empty for a file's table and for a run that handed DuckDB nothing. A run
+    /// that handed DuckDB only its leading steps fills it too, so a STRUCT
+    /// stays one column after a native step.
+    pub engine: Vec<EngineType>,
     /// Whether each of [`Self::columns`] is a key column, whose whole numbers
     /// never repeat among the first 200 rows, such as a row identifier.
     ///
@@ -1723,6 +1742,11 @@ impl TableState {
             },
             TableMsg::Event(Event::Pushed(pushed)) => {
                 self.clear_once();
+                self.result.engine = pushed
+                    .types
+                    .iter()
+                    .map(|(path, _)| EngineType { path: path.clone() })
+                    .collect();
                 if pushed.whole {
                     self.result.types = pushed.types;
                 }
@@ -1731,7 +1755,13 @@ impl TableState {
             TableMsg::Event(Event::Rows(rows)) => {
                 self.clear_once();
                 self.result.rows.extend(rows);
-                let columns = shape::columns(&self.result.rows);
+                let whole: Vec<Vec<Arc<str>>> = self
+                    .result
+                    .engine
+                    .iter()
+                    .map(|engine| engine.path.clone())
+                    .collect();
+                let columns = shape::columns_under(&self.result.rows, &whole);
                 self.set_columns(columns);
             },
             TableMsg::Event(Event::Done(summary)) => {
@@ -3566,10 +3596,10 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 mod tests {
     use super::{
         capabilities, column_widths, count_text, frame_label, header_marks, publish, query_label,
-        read_doc, regions, relation::RelationRef, sink_hint, span_in, status, type_tag, FrameKind,
-        HeaderMarks, Job, JobInput, PendingRun, Sink, SourceFormat, Sources, StripHit, TableBox,
-        TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource, TableState,
-        TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
+        read_doc, regions, relation::RelationRef, sink_hint, span_in, status, type_tag, EngineType,
+        FrameKind, HeaderMarks, Job, JobInput, PendingRun, Sink, SourceFormat, Sources, StripHit,
+        TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource,
+        TableState, TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3698,6 +3728,13 @@ mod tests {
 
     fn csv_rows(text: &str) -> Vec<Row> {
         Arc::new(DocRelation(csv(text))).scan().collect()
+    }
+
+    /// The records of the JSON array `text`, a row each.
+    fn json_rows(text: &str) -> Vec<Row> {
+        let doc =
+            read_doc("orders.json", Arc::from(text), SourceFormat::Json).expect("the JSON reads");
+        Arc::new(DocRelation(doc)).scan().collect()
     }
 
     /// A table over buffer 1 named `name`, in no pane, with no run and no query
@@ -3954,6 +3991,41 @@ mod tests {
     #[test]
     fn a_partial_push_tags_nothing() {
         assert_eq!(pushed_tags(false), (vec![None, None], vec![8, 3]));
+    }
+
+    /// A record at a path that DuckDB's statement returned is one column, after
+    /// a push of only the query's leading steps too.
+    #[test]
+    fn a_pushed_path_stays_one_column() {
+        let (mut table, tx) = fed();
+        let customer = vec![Arc::from("customer")];
+        let pushed = Pushed {
+            sql: "SELECT customer FROM orders".to_string(),
+            steps: 0,
+            whole: false,
+            types: vec![(customer.clone(), "STRUCT(tier VARCHAR)".to_string())],
+        };
+        for message in [
+            TableMsg::Event(Event::Pushed(pushed)),
+            TableMsg::Event(Event::Rows(json_rows(
+                r#"[{"customer": {"tier": "gold"}}]"#,
+            ))),
+            done(),
+        ] {
+            tx.send(message).expect("the table listens");
+        }
+        table.drain(None);
+        let names: Vec<&str> = table
+            .result
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect();
+
+        assert_eq!(
+            (names, table.result.engine.as_slice()),
+            (vec!["customer"], [EngineType { path: customer }].as_slice()),
+        );
     }
 
     #[test]

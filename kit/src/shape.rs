@@ -163,15 +163,21 @@ pub struct Profile {
 struct Found {
     seen: HashSet<Vec<Arc<str>>>,
     columns: Vec<Column>,
+    /// The paths whose values are one column each, whatever they hold.
+    whole: HashSet<Vec<Arc<str>>>,
 }
 
 impl Found {
     /// Adds the column of each field of `record` under `prefix`, a nested
-    /// record's fields in its place.
+    /// record's fields in its place unless its path is one of
+    /// [`Self::whole`].
     fn record(&mut self, record: &Value, prefix: &mut Vec<Arc<str>>) {
         for (key, value) in record.entries() {
             prefix.push(key);
-            if value.kind() == Kind::Record && prefix.len() < MAX_DEPTH {
+            if value.kind() == Kind::Record
+                && prefix.len() < MAX_DEPTH
+                && !self.whole.contains(prefix.as_slice())
+            {
                 self.record(&value, prefix);
             } else {
                 self.add(prefix);
@@ -272,8 +278,25 @@ impl Walk<'_> {
 /// levels. A list, a tagged value, a scalar, and a record nested deeper are
 /// each one column. A row whose value is no record has the one column
 /// `this`.
+///
+/// See also:
+/// - [`columns_under`] to keep the values at chosen paths one column each.
 pub fn columns(rows: &[Row]) -> Vec<Column> {
-    let mut found = Found::default();
+    columns_under(rows, &[])
+}
+
+/// The columns of `rows` as [`columns`] finds them, where the value at each
+/// path of `whole` is one column whatever it holds.
+///
+/// A record above such a path still spreads into its fields. The values a SQL
+/// engine's statement returned stand at such paths, so a STRUCT or a JSON
+/// object the engine sent stays one column, while the sides of a join, records
+/// that hold those values, still spread.
+pub fn columns_under(rows: &[Row], whole: &[Vec<Arc<str>>]) -> Vec<Column> {
+    let mut found = Found {
+        whole: whole.iter().cloned().collect(),
+        ..Found::default()
+    };
     for row in rows {
         if row.value.kind() == Kind::Record {
             found.record(&row.value, &mut Vec::new());
@@ -587,8 +610,8 @@ fn thousands(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cell, cell_text, columns, header_columns, profile, schema_note, tree_rows, Column,
-        KindCounts, Profile, TreeRow, KINDS,
+        cell, cell_text, columns, columns_under, header_columns, profile, schema_note, tree_rows,
+        Column, KindCounts, Profile, TreeRow, KINDS,
     };
     use crate::{
         doc::{
@@ -744,6 +767,27 @@ mod tests {
 
         assert_eq!(names(&columns), ["a.b.c.d", "a.b.c.f"]);
         assert_eq!(texts(&rows, &columns), [["{\u{2026}}", "2"]]);
+    }
+
+    /// A record at a path of `whole` is one column, and a record above one
+    /// still spreads into its fields.
+    #[test]
+    fn a_whole_path_stays_one_column() {
+        let path =
+            |keys: &[&str]| -> Vec<Arc<str>> { keys.iter().copied().map(Arc::from).collect() };
+        let top = columns_under(
+            &json_rows(r#"[{"a": {"b": 1}, "c": {"d": 2}}]"#),
+            &[path(&["a"])],
+        );
+        let under = columns_under(
+            &json_rows(r#"[{"c": {"d": {"e": 1}}}]"#),
+            &[path(&["c", "d"])],
+        );
+
+        assert_eq!(
+            [names(&top), names(&under)],
+            [vec!["a", "c.d"], vec!["c.d"]]
+        );
     }
 
     #[test]

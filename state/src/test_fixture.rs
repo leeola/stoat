@@ -876,6 +876,27 @@ pub mod table {
                                  (10250, '2026-10-04', 'east', 'stoat tee', 11, 264.00, 'kai'); \
                                  COMMENT ON TABLE sales IS 'imported from sales.csv';";
 
+    /// The three orders the StructTable board draws, as the DuckDB table
+    /// `main.orders`, one batch that makes the table with a STRUCT, a list of
+    /// STRUCTs, a list, and a JSON column, then fills it in the board's order.
+    ///
+    /// The board shows a `since` for Kai alone, so the other two years are
+    /// fixture values.
+    pub const ORDERS_SQL: &str = r#"CREATE TABLE orders (order_id BIGINT,
+    customer STRUCT("name" VARCHAR, tier VARCHAR, since VARCHAR),
+    items STRUCT(sku VARCHAR, qty INTEGER)[], tags VARCHAR[], meta JSON,
+    total DECIMAL(10,2));
+INSERT INTO orders VALUES
+    (10245, {'name': 'Rue', 'tier': 'gold', 'since': '2021'},
+     [{'sku': 'lamp', 'qty': 2}], ['gift', 'vip'],
+     '{"source":"web","coupon":null}', 118.00),
+    (10243, {'name': 'Kai', 'tier': 'gold', 'since': '2019'},
+     [{'sku': 'mat', 'qty': 1}, {'sku': 'pen', 'qty': 4}, {'sku': 'mug', 'qty': 1}],
+     ['gift'], '{"source":"web","note":"wrap it"}', 77.50),
+    (10241, {'name': 'Ada', 'tier': 'gold', 'since': '2023'},
+     [{'sku': 'mug', 'qty': 2}, {'sku': 'tee', 'qty': 1}], ['gift', 'eu'],
+     '{"source":"web","coupon":"ERM10"}', 52.00);"#;
+
     /// Three orders as the StructRaw board draws them, an array of JSON
     /// records with nested records, lists, a missing key, and a null.
     pub const ORDERS_JSON: &str = r#"[

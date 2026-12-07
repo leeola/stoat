@@ -30,7 +30,7 @@ use stoat::{
     },
     test_fixture::{
         mouse_event,
-        table::{ORDERS_JSON, SALES_CSV, SALES_SQL},
+        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL},
     },
     test_harness::{self, TestHarness},
     EventLoop,
@@ -2093,6 +2093,57 @@ fn a_query_over_a_relation_reads_the_relation() {
     sales_query(&mut h, "filter region == \"west\"");
 
     assert_eq!(order_ids(&h), ["10241", "10242", "10246"]);
+}
+
+/// A relation's STRUCT, list, and JSON columns are one column each, as DuckDB's
+/// statement returned them.
+#[test]
+fn a_struct_column_of_a_relation_is_one_column() {
+    let h = duck_table("stoat.duckdb", ORDERS_SQL);
+
+    assert_eq!(
+        names(&focused_table(&h).result),
+        ["order_id", "customer", "items", "tags", "meta", "total"],
+    );
+}
+
+/// A `derive` of an expression runs natively after DuckDB's statement, so the
+/// result carries no DuckDB types. The statement still reports the paths of its
+/// values, so the relation's STRUCT and JSON columns stay one column each beside
+/// the derived one.
+#[test]
+fn a_natively_finished_result_keeps_the_relations_columns_whole() {
+    let mut h = duck_table("stoat.duckdb", ORDERS_SQL);
+    sales_query(&mut h, "derive {double = total * 2}");
+    let result = &focused_table(&h).result;
+
+    assert_eq!(
+        (names(result), result.types.is_empty()),
+        (
+            vec!["order_id", "customer", "items", "tags", "meta", "total", "double"],
+            true,
+        ),
+    );
+}
+
+/// A JSON file's nested records spread into Path Columns, since no engine's
+/// statement returned them.
+#[test]
+fn a_json_file_still_spreads_its_records() {
+    let h = shown_table("orders.json", ORDERS_JSON, 12);
+
+    assert_eq!(
+        names(&focused_table(&h).result),
+        [
+            "order_id",
+            "status",
+            "customer.name",
+            "customer.tier",
+            "items",
+            "coupon",
+            "total"
+        ],
+    );
 }
 
 /// The view's own database is attached beside the workspace's, so a qualified
