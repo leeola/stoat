@@ -1565,7 +1565,7 @@ impl DisplaySnapshot {
         result
     }
 
-    pub fn display_lines(&self, range: Range<u32>) -> impl Iterator<Item = String> + '_ {
+    pub fn display_lines(&self, range: Range<u32>) -> impl Iterator<Item = String> {
         range.map(move |row| self.display_line(row))
     }
 

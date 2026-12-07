@@ -571,7 +571,7 @@ fn a_semantic_token_reply_is_dropped_when_the_buffer_moved_under_it() {
     );
 }
 
-fn one_full_token(path: &Path) -> impl Fn(&TestHarness) + '_ {
+fn one_full_token(path: &Path) -> impl Fn(&TestHarness) {
     use lsp_types::{SemanticToken, SemanticTokens, SemanticTokensResult};
     move |h: &TestHarness| {
         h.fake_lsp().set_semantic_tokens_full(

@@ -129,7 +129,7 @@ impl<K: Clone + Ord, V: Clone> TreeMap<K, V> {
     pub fn iter_from<'a>(
         &'a self,
         from: &K,
-    ) -> impl Iterator<Item = (&'a K, &'a V)> + 'a + use<'a, K, V> {
+    ) -> impl Iterator<Item = (&'a K, &'a V)> + use<'a, K, V> {
         let mut cursor = self.0.cursor::<MapKeyRef<'_, K>>(());
         let from_key = MapKeyRef(Some(from));
         cursor.seek(&from_key, Bias::Left);
@@ -170,11 +170,11 @@ impl<K: Clone + Ord, V: Clone> TreeMap<K, V> {
         self.0 = new_map;
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.0.iter().map(|entry| (&entry.key, &entry.value))
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &V> + '_ {
+    pub fn values(&self) -> impl Iterator<Item = &V> {
         self.0.iter().map(|entry| &entry.value)
     }
 
@@ -320,11 +320,11 @@ impl<K: Clone + Ord> TreeSet<K> {
         self.0.get(key).is_some()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &K> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = &K> {
         self.0.iter().map(|(k, _)| k)
     }
 
-    pub fn iter_from<'a>(&'a self, key: &K) -> impl Iterator<Item = &'a K> + 'a + use<'a, K> {
+    pub fn iter_from<'a>(&'a self, key: &K) -> impl Iterator<Item = &'a K> + use<'a, K> {
         self.0.iter_from(key).map(|(k, _)| k)
     }
 }
