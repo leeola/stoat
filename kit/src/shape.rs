@@ -8,7 +8,7 @@
 
 use crate::{
     source::Row,
-    value::{Kind, Value},
+    value::{Kind, Scalar, Value},
 };
 use std::{
     cmp::Reverse,
@@ -21,8 +21,12 @@ use std::{
 /// is one column.
 const MAX_DEPTH: usize = 4;
 
-/// The elements a closed list's tree row shows before it counts the rest.
+/// The elements a closed list's tree row and a list's [`preview`] show before
+/// they count the rest.
 const PREVIEW: usize = 3;
+
+/// The fields a record's [`preview`] shows before it ends in an ellipsis.
+const PREVIEW_FIELDS: usize = 2;
 
 /// Every kind in the order [`Kind`] declares them, which is the order of
 /// [`KindCounts`]'s counts and the order that breaks a tie for the dominant
@@ -158,6 +162,35 @@ pub struct Profile {
     pub warnings: usize,
 }
 
+/// What a run of a value's [`preview`] shows, which picks the color it draws
+/// in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewRole {
+    /// Braces, brackets, separators, a count of the elements left out, and the
+    /// ellipsis that ends a cut preview.
+    Mark,
+    /// A record's field name.
+    Key,
+    /// A string in its double quotes.
+    Str,
+    /// An int, a float, or a decimal.
+    Number,
+    /// A date, a time of day, or a timestamp.
+    Date,
+    Bool,
+    Null,
+    /// Text as a document stores it, such as a JSON cell's object, or a tagged
+    /// value's display text.
+    Stored,
+}
+
+/// A stretch of a value's [`preview`] that draws in one color.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewRun {
+    pub text: String,
+    pub role: PreviewRole,
+}
+
 /// The columns found so far, in the order their paths were first seen.
 #[derive(Default)]
 struct Found {
@@ -270,6 +303,116 @@ impl Walk<'_> {
     }
 }
 
+/// The runs of a [`preview`] as it is built, which take chars only while the
+/// preview has room for them, so a long string or stored text is not copied
+/// whole.
+struct Runs {
+    runs: Vec<PreviewRun>,
+    /// The chars the runs may still take.
+    room: usize,
+}
+
+impl Runs {
+    fn with_room(room: usize) -> Runs {
+        Runs {
+            runs: Vec::new(),
+            room,
+        }
+    }
+
+    /// Adds `value` as a whole preview, where a record or a list shows what it
+    /// holds.
+    fn value(&mut self, value: &Value) {
+        if let Some(node) = value.origin()
+            && matches!(value.kind(), Kind::Record | Kind::List)
+        {
+            return self.push(PreviewRole::Stored, node.text());
+        }
+        match value.kind() {
+            Kind::Record => self.record(value),
+            Kind::List => self.list(value),
+            _ => self.part(value),
+        }
+    }
+
+    /// Adds a record's first [`PREVIEW_FIELDS`] fields, each after its name.
+    fn record(&mut self, record: &Value) {
+        let entries = record.entries();
+        self.push(PreviewRole::Mark, "{");
+        for (index, (name, field)) in entries.iter().take(PREVIEW_FIELDS).enumerate() {
+            if index > 0 {
+                self.push(PreviewRole::Mark, ", ");
+            }
+            self.push(PreviewRole::Key, name);
+            self.push(PreviewRole::Mark, ": ");
+            self.part(field);
+        }
+
+        let close = match entries.len() > PREVIEW_FIELDS {
+            true => ", \u{2026}}",
+            false => "}",
+        };
+        self.push(PreviewRole::Mark, close);
+    }
+
+    /// Adds a list's first [`PREVIEW`] elements, then a count of the rest.
+    ///
+    /// The elements are read by index, so a long list is not copied to show a
+    /// few.
+    fn list(&mut self, list: &Value) {
+        let len = list.len().unwrap_or_default();
+        self.push(PreviewRole::Mark, "[");
+        for index in 0..len.min(PREVIEW) {
+            let Some(element) = i64::try_from(index).ok().and_then(|at| list.index(at)) else {
+                break;
+            };
+            if index > 0 {
+                self.push(PreviewRole::Mark, ", ");
+            }
+            self.part(&element);
+        }
+
+        if len > PREVIEW {
+            self.push(PreviewRole::Mark, &format!(", +{}", len - PREVIEW));
+        }
+        self.push(PreviewRole::Mark, "]");
+    }
+
+    /// Adds `value` as one part of a record or a list, where a record or a
+    /// list reads as an ellipsis in braces or brackets.
+    fn part(&mut self, value: &Value) {
+        let role = match value.scalar() {
+            Some(Scalar::Str(text)) => {
+                for piece in ["\"", text, "\""] {
+                    self.push(PreviewRole::Str, piece);
+                }
+                return;
+            },
+            Some(Scalar::Null) => PreviewRole::Null,
+            Some(Scalar::Bool(_)) => PreviewRole::Bool,
+            Some(Scalar::Int(_) | Scalar::Float(_) | Scalar::Decimal(_)) => PreviewRole::Number,
+            Some(Scalar::Temporal(_)) => PreviewRole::Date,
+            None => match value.kind() {
+                Kind::Record => return self.push(PreviewRole::Mark, "{\u{2026}}"),
+                Kind::List => return self.push(PreviewRole::Mark, "[\u{2026}]"),
+                _ => PreviewRole::Stored,
+            },
+        };
+        self.push(role, &value.to_string());
+    }
+
+    /// Adds as much of `text` in `role` as the room takes.
+    fn push(&mut self, role: PreviewRole, text: &str) {
+        let end = text
+            .char_indices()
+            .nth(self.room)
+            .map_or(text.len(), |(at, _)| at);
+        let kept = &text[..end];
+        self.room -= kept.chars().count();
+        append(&mut self.runs, role, kept);
+    }
+}
+
 /// The columns of `rows`, in the order their paths first appear, with the
 /// kinds of every row's cell counted.
 ///
@@ -357,6 +500,36 @@ pub fn cell_text(value: &Value, quote: bool) -> String {
 /// glance.
 pub fn stray_string(value: &Value, column: &Column) -> bool {
     value.kind() == Kind::String && column.kinds.dominant() != Some(Kind::String)
+}
+
+/// The one-line reading of `value` in at most `width` chars, as runs that each
+/// draw in the color of their role.
+///
+/// A record shows its first two fields, then an ellipsis before its closing
+/// brace when more follow. A list shows its first three elements, then a count
+/// of the rest such as `+2`. Inside either, a record reads as an ellipsis in
+/// braces and a list as one in brackets. A record or a list read from a
+/// document is the document's own text for it, so a JSON cell reads as stored.
+///
+/// A preview wider than `width` keeps its first `width - 1` chars and ends in
+/// an ellipsis, and a `width` of 0 gives no run. Touching runs of one role are
+/// one run.
+pub fn preview(value: &Value, width: usize) -> Vec<PreviewRun> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut full = Runs::with_room(width.saturating_add(1));
+    full.value(value);
+    if full.room > 0 {
+        return full.runs;
+    }
+
+    let mut cut = Runs::with_room(width - 1);
+    for run in &full.runs {
+        cut.push(run.role, &run.text);
+    }
+    append(&mut cut.runs, PreviewRole::Mark, "\u{2026}");
+    cut.runs
 }
 
 /// The rows of a tree over the first `limit` of `rows`, each result row
@@ -536,6 +709,21 @@ fn list_preview(list: &Value) -> String {
     text
 }
 
+/// Appends `text` in `role` to `runs`, into the last run when it has the same
+/// role, so touching runs of one role are one run.
+fn append(runs: &mut Vec<PreviewRun>, role: PreviewRole, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    match runs.last_mut() {
+        Some(last) if last.role == role => last.text.push_str(text),
+        _ => runs.push(PreviewRun {
+            text: text.to_string(),
+            role,
+        }),
+    }
+}
+
 /// Appends `key` to the tree path `path` as a field, in backticks when it is
 /// no plain name, so a key holding a dot reads apart from two keys.
 fn push_key(path: &mut String, key: &str) {
@@ -610,8 +798,10 @@ fn thousands(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cell, cell_text, columns, columns_under, header_columns, profile, schema_note, tree_rows,
-        Column, KindCounts, Profile, TreeRow, KINDS,
+        cell, cell_text, columns, columns_under, header_columns, preview, profile, schema_note,
+        tree_rows, Column, KindCounts,
+        PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
+        PreviewRun, Profile, TreeRow, KINDS,
     };
     use crate::{
         doc::{
@@ -716,6 +906,41 @@ mod tests {
         .iter()
         .map(brief)
         .collect()
+    }
+
+    fn string(text: &str) -> Value {
+        Value::Str(Arc::from(text))
+    }
+
+    fn list(elements: Vec<Value>) -> Value {
+        Value::List(Arc::from(elements))
+    }
+
+    fn record(fields: Vec<(&str, Value)>) -> Value {
+        let fields = fields
+            .into_iter()
+            .map(|(name, value)| (Arc::from(name), value))
+            .collect();
+        Value::Record(Arc::new(Record::new(fields)))
+    }
+
+    /// Rue's customer on board StructTable, a record of three strings.
+    fn rue() -> Value {
+        record(vec![
+            ("name", string("Rue")),
+            ("tier", string("gold")),
+            ("since", string("2021")),
+        ])
+    }
+
+    fn runs(parts: &[(PreviewRole, &str)]) -> Vec<PreviewRun> {
+        parts
+            .iter()
+            .map(|&(role, text)| PreviewRun {
+                text: text.to_string(),
+                role,
+            })
+            .collect()
     }
 
     #[test]
@@ -1024,14 +1249,6 @@ mod tests {
     /// name goes in backticks in its path.
     #[test]
     fn kinds_read_as_the_board_writes_them() {
-        let record = |fields: Vec<(&str, Value)>| {
-            let fields = fields
-                .into_iter()
-                .map(|(key, value)| (Arc::from(key), value))
-                .collect();
-            Value::Record(Arc::new(Record::new(fields)))
-        };
-        let list = |elements: Vec<Value>| Value::List(Arc::from(elements));
         let drop = Value::Tagged(Arc::new(Tagged {
             tag: Arc::from("Drop"),
             payload: Some(list(vec![Value::Int(8)])),
@@ -1212,6 +1429,137 @@ mod tests {
                 [0, 7, 20],
                 Some("0 1   total | number | 52.00 | [0].total Some(6)".to_string())
             ),
+        );
+    }
+
+    /// A record of three fields shows two, each after its name, then an
+    /// ellipsis before its closing brace.
+    #[test]
+    fn a_record_previews_its_first_two_fields() {
+        assert_eq!(
+            preview(&rue(), 40),
+            runs(&[
+                (Mark, "{"),
+                (Key, "name"),
+                (Mark, ": "),
+                (Str, "\"Rue\""),
+                (Mark, ", "),
+                (Key, "tier"),
+                (Mark, ": "),
+                (Str, "\"gold\""),
+                (Mark, ", \u{2026}}"),
+            ]),
+        );
+    }
+
+    /// A record of two fields shows both and closes with its brace alone.
+    #[test]
+    fn a_two_field_record_closes_with_no_ellipsis() {
+        let item = record(vec![("sku", string("mat")), ("qty", Value::Int(1))]);
+
+        assert_eq!(
+            preview(&item, 40),
+            runs(&[
+                (Mark, "{"),
+                (Key, "sku"),
+                (Mark, ": "),
+                (Str, "\"mat\""),
+                (Mark, ", "),
+                (Key, "qty"),
+                (Mark, ": "),
+                (Number, "1"),
+                (Mark, "}"),
+            ]),
+        );
+    }
+
+    /// A list of five strings shows three, then counts the two left out, and a
+    /// list of three shows all three with no count.
+    #[test]
+    fn a_list_previews_three_elements_and_counts_the_rest() {
+        let five = list(["a", "b", "c", "d", "e"].map(string).into());
+        let three = list(["a", "b", "c"].map(string).into());
+        let shown = runs(&[
+            (Mark, "["),
+            (Str, "\"a\""),
+            (Mark, ", "),
+            (Str, "\"b\""),
+            (Mark, ", "),
+            (Str, "\"c\""),
+        ]);
+        let ending = |mark| [shown.clone(), runs(&[(Mark, mark)])].concat();
+
+        assert_eq!(
+            (preview(&five, 40), preview(&three, 40)),
+            (ending(", +2]"), ending("]")),
+        );
+    }
+
+    /// A record inside a list reads as an ellipsis in braces, and the marks
+    /// around it touch, so the list is one run.
+    #[test]
+    fn a_list_of_records_previews_each_as_braces() {
+        assert_eq!(
+            preview(&list(vec![rue(), rue()]), 40),
+            runs(&[(Mark, "[{\u{2026}}, {\u{2026}}]")]),
+        );
+    }
+
+    /// A record read from a JSON document keeps the document's own text, as a
+    /// DuckDB JSON cell stores it.
+    #[test]
+    fn a_document_record_previews_as_stored() {
+        let rows = json_rows(r#"[{"meta": {"source":"web","coupon":null}}]"#);
+        let meta = rows[0].value.field("meta").expect("the row holds meta");
+
+        assert_eq!(
+            preview(&meta, 40),
+            runs(&[(Stored, r#"{"source":"web","coupon":null}"#)]),
+        );
+    }
+
+    /// A preview wider than its width keeps one char less than the width, the
+    /// cut run keeping its role, and ends in an ellipsis. A preview exactly
+    /// its width stays whole, and a width of 0 gives no run.
+    #[test]
+    fn a_preview_past_its_width_ends_in_an_ellipsis() {
+        let cut = runs(&[
+            (Mark, "{"),
+            (Key, "name"),
+            (Mark, ": "),
+            (Str, "\"Rue"),
+            (Mark, "\u{2026}"),
+        ]);
+        let exact = preview(&string("abc"), 5);
+
+        assert_eq!(
+            (preview(&rue(), 12), exact, preview(&rue(), 0)),
+            (cut, runs(&[(Str, "\"abc\"")]), Vec::new()),
+        );
+    }
+
+    /// A scalar is one run whose role is its kind, a string in its double
+    /// quotes.
+    #[test]
+    fn a_scalar_previews_as_one_run_of_its_kind() {
+        let date = Value::Temporal(Temporal::parse("2026-10-13").expect("a date"));
+        let scalars = [
+            Value::Null,
+            Value::Bool(true),
+            Value::Int(3),
+            string("a"),
+            date,
+        ];
+
+        assert_eq!(
+            scalars.map(|value| preview(&value, 20)),
+            [
+                runs(&[(Null, "null")]),
+                runs(&[(Bool, "true")]),
+                runs(&[(Number, "3")]),
+                runs(&[(Str, "\"a\"")]),
+                runs(&[(Date, "2026-10-13")]),
+            ],
         );
     }
 }
