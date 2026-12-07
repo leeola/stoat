@@ -19,7 +19,8 @@
 //! checks the order of the steps before anything runs. Run pulls records
 //! from the source through the steps. A source that a SQL engine holds runs
 //! the leading steps the engine can run with Kit's meaning itself, as one
-//! statement.
+//! statement. A result can also be described as the typed columns of a
+//! database table, which an `into` writes it to.
 //!
 //! The crate depends on nothing in the editor, and it never reads the
 //! environment or the file system. Its callers hand it text.
@@ -36,6 +37,7 @@ pub mod plan;
 pub mod reference;
 pub mod run;
 pub mod shape;
+pub mod sink;
 pub mod source;
 pub mod span;
 pub mod sql;
