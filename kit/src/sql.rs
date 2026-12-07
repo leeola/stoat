@@ -260,6 +260,9 @@ impl Select {
     /// numbers, which order the pairs as the native join makes them. A group
     /// never follows a join, since the order of its groups is that of their
     /// first pairs.
+    ///
+    /// An `into` is the write the caller applies once the run ends, so it
+    /// changes no row and ends no prefix.
     fn push(&mut self, op: &Op) -> bool {
         match op {
             Op::Select(fields) => {
@@ -337,6 +340,7 @@ impl Select {
                 *self = joined;
                 true
             },
+            Op::Into { .. } => true,
             _ => false,
         }
     }
@@ -1011,7 +1015,9 @@ impl Leaf {
 /// over `table`.
 ///
 /// It never fails. A step the statement cannot run ends the prefix, and a
-/// statement of no step reads every column of the table.
+/// statement of no step reads every column of the table. An `into` is the
+/// write the caller applies once the run ends, so it changes no row and ends
+/// no prefix.
 pub fn compile(table: &SqlTable, steps: &[PlanStep]) -> Compiled {
     let mut select = Select::new(table, "t0");
     let steps = steps

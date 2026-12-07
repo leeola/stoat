@@ -3217,6 +3217,7 @@ mod tests {
             scanned: 0,
             total: None,
             notes: Vec::new(),
+            into: None,
         }))
     }
 
@@ -3732,6 +3733,7 @@ mod tests {
                 scanned: rows,
                 total,
                 notes,
+                into: None,
             });
             count_text(&table)
         };
@@ -3795,6 +3797,7 @@ mod tests {
                 scanned: rows,
                 total: None,
                 notes: Vec::new(),
+                into: None,
             });
             frame_label(&table, false, editable)
         };

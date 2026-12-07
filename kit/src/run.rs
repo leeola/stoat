@@ -9,8 +9,8 @@ use crate::{
     diag::{Code, Diagnostic},
     eval::{self, Fold, Notes},
     plan::{
-        Bounds, Builtin, Expr, Field, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource, PlanStep,
-        Seg, SegKind, SortKey,
+        Bounds, Builtin, Expr, Field, IntoMode, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource,
+        PlanStep, Seg, SegKind, Sink, SortKey, TableName,
     },
     source::{Relation, Row, SqlError, SqlRelation, SqlResult},
     span::Span,
@@ -56,14 +56,15 @@ pub enum Event {
     /// Result rows in result order. A batch is final, and no later event
     /// revises it.
     Rows(Vec<Row>),
-    /// The end of a run that read its rows, with what it counted.
+    /// The end of a run that read its rows, with what it counted and the
+    /// write its query's `into` asks for.
     Done(Summary),
     /// Why the plan cannot run, sent as the stream's only event, or why a
     /// statement did not read, which ends the stream.
     Error(Diagnostic),
 }
 
-/// What a finished run counted.
+/// What a finished run counted, and the write its query's `into` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
     /// The rows sent.
@@ -79,6 +80,11 @@ pub struct Summary {
     pub total: Option<u64>,
     /// Why steps skipped rows or computed nulls, in step order.
     pub notes: Vec<Note>,
+    /// The write of a query that ends in `into` a table, which the run only
+    /// previews and the caller applies once the run has ended whole.
+    ///
+    /// It is `None` for a query with no `into`.
+    pub into: Option<PendingInto>,
 }
 
 /// A reason a step skipped a row or gave a null, with the count of rows it
@@ -92,6 +98,37 @@ pub struct Note {
     pub step: Span,
     pub text: String,
     pub count: u64,
+}
+
+/// A write to a database table that a query's last step, an `into`, asks
+/// for.
+///
+/// A run reads and writes nothing for it. The rows the run sends are the
+/// rows the write would put in the table. The caller applies the write as
+/// the one `CREATE TABLE .. AS` of `select` when that is `Some` and its
+/// database is the target's, and else writes the rows itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingInto {
+    pub table: TableName,
+    pub mode: IntoMode,
+    /// The span of the `into` step, which marks an error the write meets.
+    pub step: Span,
+    /// The statement that makes the whole result in the database of the
+    /// plan's source, when that source is a table a SQL engine holds and the
+    /// statement ran every step.
+    pub select: Option<IntoSelect>,
+}
+
+/// A statement that makes a query's whole result inside a SQL engine, so a
+/// write to a table of the same database moves no row out of the engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntoSelect {
+    /// The identity of the database that holds the table the statement
+    /// reads, which a target table must share for the statement to make it.
+    pub database: Arc<str>,
+    /// One `SELECT` whose output columns are the result's top-level fields,
+    /// by name.
+    pub sql: String,
 }
 
 /// The statement a run handed a SQL engine for the plan's own source.
@@ -122,6 +159,9 @@ pub struct Run<'a> {
     /// it.
     held: Option<Vec<Row>>,
     sent: u64,
+    /// The write the plan's last step asks for, which [`Event::Done`]
+    /// carries.
+    into: Option<PendingInto>,
 }
 
 impl Run<'_> {
@@ -156,6 +196,7 @@ impl Run<'_> {
             scanned: self.scanned.get(),
             total: self.plan.relation().count().filter(|_| !remakes(self.plan)),
             notes,
+            into: self.into.clone(),
         }
     }
 }
@@ -359,12 +400,18 @@ impl JoinState<'_> {
 /// [`Event::Pushed`] comes before the first rows. A statement that fails ends
 /// the stream with an [`Event::Error`] of [`Code::Source`] in place of the
 /// batch it failed in.
+///
+/// A query that ends in `into` a table runs as a preview of its write. It
+/// sends the rows the steps before the `into` give and writes nothing, and
+/// its [`Summary::into`] holds the write for the caller to apply. An `into`
+/// a file, and an `into` anywhere but the query's last step, is a step the
+/// engine cannot run.
 pub fn run(plan: &Plan) -> Run<'_> {
     let scanned = Rc::new(Cell::new(0));
     let notes = Rc::new(RefCell::new(Vec::new()));
     let fault = Rc::new(RefCell::new(None));
     let pushed = Rc::new(RefCell::new(None));
-    let stream = match refusal(plan) {
+    let stream = match outer_refusal(plan) {
         Some(refusal) => Stream::Refused(refusal),
         None => Stream::Flowing(pipeline(plan, &scanned, &notes, &fault, Some(&pushed))),
     };
@@ -377,7 +424,45 @@ pub fn run(plan: &Plan) -> Run<'_> {
         pushed,
         held: None,
         sent: 0,
+        into: pending(plan),
     }
+}
+
+/// The write `plan` asks for when its last step is an `into` a table.
+///
+/// The statement of the plan's source is compiled here a second time, and
+/// not taken from the pipeline, because the pipeline's slot for it empties
+/// when [`Event::Pushed`] goes out, and a compile is pure.
+fn pending(plan: &Plan) -> Option<PendingInto> {
+    let last = plan.steps.last()?;
+    let Op::Into {
+        sink: Sink::Table(table),
+        mode,
+    } = &last.op
+    else {
+        return None;
+    };
+
+    let select = match &plan.source {
+        PlanSource::Relation(relation) => relation.sql().and_then(|engine| {
+            let compiled = sql::compile(engine.table(), &plan.steps);
+            if compiled.steps != plan.steps.len() {
+                return None;
+            }
+            sql::table_select(&compiled).map(|sql| IntoSelect {
+                database: Arc::clone(&engine.table().database),
+                sql,
+            })
+        }),
+        PlanSource::Plan(_) => None,
+    };
+
+    Some(PendingInto {
+        table: table.clone(),
+        mode: *mode,
+        step: last.span,
+        select,
+    })
 }
 
 /// The chain of stages that yields `plan`'s rows, a query nested as its
@@ -539,8 +624,41 @@ fn read_failure(relation: &dyn Relation, error: SqlError) -> Diagnostic {
     Diagnostic::new(Code::Source, Span::new(0, 0), message)
 }
 
+/// The refusal of `plan` as a run's own plan, whose last step alone may be
+/// an `into`.
+///
+/// An `into` that ends the plan is the write the caller applies once the run
+/// ends, so the run previews the rows of the steps before it. Only an `into`
+/// a table has a write the caller can apply.
+fn outer_refusal(plan: &Plan) -> Option<Diagnostic> {
+    let Some((
+        PlanStep {
+            op: Op::Into { sink, .. },
+            span,
+        },
+        before,
+    )) = plan.steps.split_last()
+    else {
+        return refusal(plan);
+    };
+
+    source_refusal(&plan.source)
+        .or_else(|| step_refusal(before))
+        .or_else(|| match sink {
+            // FIXME: The engine writes no file target of into.
+            Sink::File(_) => Some(Diagnostic::new(
+                Code::Unsupported,
+                *span,
+                "the engine does not write `into` a file",
+            )),
+            Sink::Table(_) => None,
+        })
+}
+
 /// The refusal of the first step of `plan` the engine cannot run, a query
 /// nested as its source and a group's own steps included.
+///
+/// It refuses an `into` wherever it stands, the form a nested query takes.
 fn refusal(plan: &Plan) -> Option<Diagnostic> {
     source_refusal(&plan.source).or_else(|| step_refusal(&plan.steps))
 }
@@ -556,7 +674,7 @@ fn source_refusal(source: &PlanSource) -> Option<Diagnostic> {
 /// own steps and a join's source included.
 fn step_refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
     steps.iter().find_map(|step| match &step.op {
-        // FIXME: The engine runs no mutation step and no into step.
+        // FIXME: The engine runs no mutation step.
         Op::Unsupported(keyword) => Some(Diagnostic::new(
             Code::Unsupported,
             step.span,
@@ -565,7 +683,7 @@ fn step_refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
         Op::Into { .. } => Some(Diagnostic::new(
             Code::Unsupported,
             step.span,
-            "the engine does not run `into` steps",
+            "the engine runs `into` only as a query's last step",
         )),
         Op::Group { steps, .. } => step_refusal(steps),
         Op::Join { right, .. } => source_refusal(right),
@@ -627,9 +745,12 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
             let right = source_rows(right, &Rc::new(Cell::new(0)), &notes.all, &notes.fault);
             joined(rows, right, (left, right_name), *side, on, notes)
         },
+        // A run's last step alone may be an `into`, and the rows that reach it
+        // are the rows its write would put in the table.
+        Op::Into { .. } => rows,
         // `run` refuses a plan that holds such a step before it builds any
         // stage.
-        Op::Into { .. } | Op::Unsupported(_) => rows,
+        Op::Unsupported(_) => rows,
     }
 }
 
@@ -1048,7 +1169,7 @@ fn whole(count: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{run, Event, Note, Pushed, Summary};
+    use super::{run, Event, IntoSelect, Note, PendingInto, Pushed, Summary};
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
@@ -1056,7 +1177,7 @@ mod tests {
             json, Doc,
         },
         fixtures::{CI, ORDERS, REPS, SALES},
-        plan::{self, Op, Plan, PlanSource, PlanStep},
+        plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, Sink, TableName},
         source::{
             Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
             SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
@@ -1402,6 +1523,45 @@ mod tests {
         diagnostic.clone()
     }
 
+    /// The write of the [`Event::Done`] that ends `events`.
+    fn written(events: &[Event]) -> Option<PendingInto> {
+        let Some(Event::Done(summary)) = events.last() else {
+            panic!("the run ends without Done: {events:?}");
+        };
+        summary.into.clone()
+    }
+
+    /// A step of a plan built by hand.
+    fn step(op: Op) -> PlanStep {
+        PlanStep {
+            op,
+            span: Span::new(0, 6),
+        }
+    }
+
+    /// A plan built by hand of `steps` over [`Unread`].
+    fn unread(steps: Vec<PlanStep>) -> Plan {
+        Plan {
+            source: PlanSource::Relation(Arc::new(Unread)),
+            steps,
+            resolved: vec![],
+        }
+    }
+
+    /// A plan built by hand of `steps` over the query `inner`.
+    fn nested(inner: Plan, steps: Vec<PlanStep>) -> Plan {
+        Plan {
+            source: PlanSource::Plan(Box::new(inner)),
+            steps,
+            resolved: vec![],
+        }
+    }
+
+    /// A `take` of the first row, built by hand.
+    fn take() -> PlanStep {
+        step(Op::Take { skip: 0, count: 1 })
+    }
+
     #[test]
     fn filter_and_sort_read_as_the_spec_does() {
         let (rows, summary) = ran("filter region == \"west\"\nsort {-revenue}", csv_doc(SALES));
@@ -1413,7 +1573,8 @@ mod tests {
                 rows: 3,
                 scanned: 10,
                 total: Some(10),
-                notes: vec![]
+                notes: vec![],
+                into: None
             },
         );
     }
@@ -1478,7 +1639,8 @@ mod tests {
                 rows: 2,
                 scanned: 2,
                 total: Some(10),
-                notes: vec![]
+                notes: vec![],
+                into: None
             },
         );
     }
@@ -1494,7 +1656,8 @@ mod tests {
                 rows: 2,
                 scanned: 3,
                 total: Some(10),
-                notes: vec![]
+                notes: vec![],
+                into: None
             },
         );
     }
@@ -1607,7 +1770,8 @@ mod tests {
                     rows: 6,
                     scanned: 3,
                     total: None,
-                    notes: vec![]
+                    notes: vec![],
+                    into: None
                 },
                 0
             ),
@@ -1772,7 +1936,8 @@ mod tests {
                 rows: 3,
                 scanned: 5,
                 total: None,
-                notes: vec![]
+                notes: vec![],
+                into: None
             },
         );
     }
@@ -1808,7 +1973,8 @@ mod tests {
                 rows: 1,
                 scanned: 10,
                 total: None,
-                notes: vec![]
+                notes: vec![],
+                into: None
             },
         );
     }
@@ -1826,7 +1992,8 @@ mod tests {
                 rows: 4,
                 scanned: 10,
                 total: None,
-                notes: vec![]
+                notes: vec![],
+                into: None
             },
         );
         assert_eq!(
@@ -1970,7 +2137,8 @@ mod tests {
                 rows: 2,
                 scanned: 2,
                 total: Some(10),
-                notes: vec![]
+                notes: vec![],
+                into: None
             },
         );
     }
@@ -1991,13 +2159,15 @@ mod tests {
                     rows: 2,
                     scanned: 3,
                     total: Some(10),
-                    notes: vec![]
+                    notes: vec![],
+                    into: None
                 },
                 Summary {
                     rows: 1,
                     scanned: 10,
                     total: None,
-                    notes: vec![]
+                    notes: vec![],
+                    into: None
                 },
             ],
         );
@@ -2272,7 +2442,8 @@ mod tests {
                     rows: 10,
                     scanned: 10,
                     total: None,
-                    notes: vec![]
+                    notes: vec![],
+                    into: None
                 }
             ),
         );
@@ -2369,32 +2540,59 @@ mod tests {
         );
     }
 
+    /// A query that ends in `into` a table sends the rows of the query
+    /// without its last line, and its summary holds the write.
     #[test]
-    fn a_run_refuses_an_into_step_before_any_row() {
+    fn an_into_previews_the_rows_it_would_write() {
+        let (rows, summary) = ran("filter qty > 9\ninto mode:replace main.big", csv_doc(SALES));
+        let (plain_rows, plain) = ran("filter qty > 9", csv_doc(SALES));
+
+        assert_eq!(shown(&rows), shown(&plain_rows));
         assert_eq!(
-            outline(&events("take 1\ninto out", json_doc(ORDERS))),
-            ["error the engine does not run `into` steps"],
+            column(&rows, "order_id"),
+            ["10245", "10246", "10247", "10250"]
+        );
+        assert_eq!(
+            summary,
+            Summary {
+                into: Some(PendingInto {
+                    table: TableName {
+                        schema: Some("main".into()),
+                        name: "big".into(),
+                    },
+                    mode: IntoMode::Replace,
+                    step: Span::new(15, 41),
+                    select: None,
+                }),
+                ..plain
+            },
+        );
+    }
+
+    #[test]
+    fn a_query_with_no_into_has_no_pending_write() {
+        assert_eq!(ran("take 1", csv_doc(SALES)).1.into, None);
+    }
+
+    #[test]
+    fn into_a_file_is_refused_before_any_read() {
+        let events = events("into \"out.csv\"", json_doc(ORDERS));
+        let [Event::Error(error)] = events.as_slice() else {
+            panic!("into a file sends {events:?}");
+        };
+
+        assert_eq!(
+            error,
+            &Diagnostic::new(
+                Code::Unsupported,
+                Span::new(0, 14),
+                "the engine does not write `into` a file",
+            ),
         );
     }
 
     #[test]
     fn nothing_is_read_before_the_first_pull_or_for_a_refused_plan() {
-        let step = |op| PlanStep {
-            op,
-            span: Span::new(0, 6),
-        };
-        let unread = |steps| Plan {
-            source: PlanSource::Relation(Arc::new(Unread)),
-            steps,
-            resolved: vec![],
-        };
-        let nested = |inner: Plan, steps| Plan {
-            source: PlanSource::Plan(Box::new(inner)),
-            steps,
-            resolved: vec![],
-        };
-        let take = || step(Op::Take { skip: 0, count: 1 });
-
         drop(run(&unread(vec![take()])));
         drop(run(&nested(unread(vec![take()]), vec![take()])));
 
@@ -2409,6 +2607,37 @@ mod tests {
             ]
             .map(|plan| outline(&run(&plan).collect::<Vec<_>>())),
             [["error the engine does not run `delete` steps"]; 3],
+        );
+    }
+
+    /// An `into` that a plan built by hand holds anywhere but its own last
+    /// step is refused, and one that ends the plan reads nothing until the
+    /// first pull.
+    #[test]
+    fn an_into_that_is_not_the_last_step_is_refused() {
+        let into = || {
+            step(Op::Into {
+                sink: Sink::Table(TableName {
+                    schema: None,
+                    name: "out".into(),
+                }),
+                mode: IntoMode::Create,
+            })
+        };
+
+        drop(run(&unread(vec![take(), into()])));
+
+        assert_eq!(
+            [
+                unread(vec![into(), take()]),
+                unread(vec![step(Op::Group {
+                    keys: vec![],
+                    steps: vec![into()],
+                })]),
+                nested(unread(vec![into()]), vec![take()]),
+            ]
+            .map(|plan| outline(&run(&plan).collect::<Vec<_>>())),
+            [["error the engine runs `into` only as a query's last step"]; 3],
         );
     }
 
@@ -2480,6 +2709,57 @@ mod tests {
                 whole: true,
                 types: vec![typed("id", "INTEGER"), typed("name", "VARCHAR")],
             },
+        );
+    }
+
+    /// A query the engine runs whole, its `into` among the steps it ran,
+    /// carries the statement that makes its result a table.
+    #[test]
+    fn a_pushed_into_carries_the_statement_that_makes_the_table() {
+        let limited = format!("{READ_T} LIMIT 1 OFFSET 0");
+        let (asked, events) = over_canned("take 1\ninto out", two_rows(), vec![]);
+
+        assert_eq!(asked, [limited.as_str()]);
+        assert_eq!(
+            outline(&events),
+            ["pushed 2 whole", "rows 2", "done 2 of 2"]
+        );
+        assert_eq!(
+            written(&events),
+            Some(PendingInto {
+                table: TableName {
+                    schema: None,
+                    name: "out".into(),
+                },
+                mode: IntoMode::Create,
+                step: Span::new(7, 15),
+                select: Some(IntoSelect {
+                    database: "db".into(),
+                    sql: format!("SELECT c0 AS \"id\", c1 AS \"name\" FROM ({limited}) AS q"),
+                }),
+            }),
+        );
+    }
+
+    /// A query whose first step the engine does not run has no statement
+    /// that makes its result, and its rows come through the steps run here.
+    #[test]
+    fn a_partly_pushed_into_has_no_statement() {
+        let (asked, events) = over_canned("flatten name\ninto out", two_rows(), vec![]);
+
+        assert_eq!(asked, [READ_T]);
+        assert_eq!(outline(&events), ["pushed 0", "rows 2", "done 2 of 2"]);
+        assert_eq!(
+            written(&events),
+            Some(PendingInto {
+                table: TableName {
+                    schema: None,
+                    name: "out".into(),
+                },
+                mode: IntoMode::Create,
+                step: Span::new(13, 21),
+                select: None,
+            }),
         );
     }
 
