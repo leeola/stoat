@@ -50,7 +50,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
@@ -844,6 +844,12 @@ pub struct TableState {
     /// columns, its rows, and its comment, `None` for a file and before the
     /// first run.
     pub relation: Option<RelationInfo>,
+    /// When an apply made the relation the view shows, which the Frame Label
+    /// ends in, or `None` for a relation the view opened otherwise.
+    ///
+    /// The session never saves it, so a restored view of the same relation
+    /// reads no time.
+    pub created: Option<SystemTime>,
     /// How long the last run that ended took, from the pump that started it
     /// to the pump that took in its end, which a relation's chip strip shows
     /// after its count.
@@ -955,6 +961,7 @@ impl TableState {
             strip_hits: Vec::new(),
             doc: None,
             relation: None,
+            created: None,
             took: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
@@ -2992,7 +2999,9 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
 /// A file's raw frame reads the source's name and its records read into
 /// memory. A `compressed` source adds `gzip`, the format its text was
 /// decompressed from. A relation's own frame reads `duckdb`, the database
-/// file's name, and the relation's qualified name. A query frame reads `query`
+/// file's name, and the relation's qualified name, and ends in the time of
+/// the apply that made the relation, as [`write::created_text`] words it, when
+/// [`TableState::created`] holds one. A query frame reads `query`
 /// and the rows the query derived, counted once its run ends.
 ///
 /// A file's label ends `read only` unless `table` is `editable`, its cells
@@ -3007,11 +3016,17 @@ pub fn frame_label(table: &TableState, compressed: bool, editable: bool) -> Stri
         },
         (FrameKind::Raw | FrameKind::Duck, TableSource::Database { path, relation }) => {
             let file = paths::display_name(path);
+            let created = table.created.map_or_else(String::new, |at| {
+                format!(" \u{b7} {}", write::created_text(at))
+            });
             match relation {
                 Some(relation) => {
-                    format!("duckdb \u{b7} {file} \u{203a} {}", relation.qualified())
+                    format!(
+                        "duckdb \u{b7} {file} \u{203a} {}{created}",
+                        relation.qualified()
+                    )
                 },
-                None => format!("duckdb \u{b7} {file}"),
+                None => format!("duckdb \u{b7} {file}{created}"),
             }
         },
         (FrameKind::Query, _) => {
@@ -3514,7 +3529,7 @@ mod tests {
             atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
         },
-        time::{Duration, Instant},
+        time::{Duration, Instant, UNIX_EPOCH},
     };
     use stoat_kit::{
         chip,
@@ -4531,6 +4546,31 @@ mod tests {
                     "duckdb \u{b7} stoat.duckdb",
                     "query \u{b7} Kit \u{b7} duckdb"
                 ],
+            ],
+        );
+    }
+
+    /// A relation an apply made ends its label in the time of the apply, and
+    /// one the view opened otherwise reads the relation alone.
+    #[test]
+    fn a_created_relation_labels_its_time() {
+        let label = |created| {
+            let mut table = unloaded_relation(Some(RelationRef {
+                schema: "main".to_string(),
+                name: "rev".to_string(),
+            }));
+            table.created = created;
+            frame_label(&table, false, false)
+        };
+
+        assert_eq!(
+            [
+                label(Some(UNIX_EPOCH + Duration::from_secs(45_660))),
+                label(None),
+            ],
+            [
+                "duckdb \u{b7} stoat.duckdb \u{203a} main.rev \u{b7} created 12:41 UTC",
+                "duckdb \u{b7} stoat.duckdb \u{203a} main.rev",
             ],
         );
     }

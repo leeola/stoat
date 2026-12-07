@@ -17,7 +17,7 @@ use stoat::{
     event_loop,
     pane::View,
     render::TypeScale,
-    table::{CellEdit, TableBox, TableFocus, TableLayout, TABLE_RUN_DEBOUNCE},
+    table::{write, CellEdit, TableBox, TableFocus, TableLayout, TABLE_RUN_DEBOUNCE},
     test_fixture::{
         mouse_event,
         render_job_list::M1,
@@ -1444,6 +1444,27 @@ fn a_grouped_relation_result_draws_the_query_frame() {
     assert_eq!(
         (frame_marks(&h), duck_marks(&h, duck)),
         (ring_and_label(&h, QUERY, label).to_vec(), vec![]),
+    );
+}
+
+/// A relation an apply made ends its Frame Label in the time of the apply, on
+/// a chip that widens to hold it.
+#[test]
+fn the_frame_label_of_a_created_table_shows_its_time() {
+    let mut h = framed_duck(SALES_SQL);
+    ran_query(&mut h, "into rev");
+    let at = h.stoat.executor.system_now();
+    h.type_keys("Enter");
+    h.settle();
+    h.snapshot();
+    let label = format!(
+        "duckdb \u{b7} stoat.duckdb \u{203a} main.rev \u{b7} {}",
+        write::created_text(at),
+    );
+
+    assert_eq!(
+        duck_marks(&h, &label),
+        ring_and_label(&h, DUCK, &label).to_vec(),
     );
 }
 

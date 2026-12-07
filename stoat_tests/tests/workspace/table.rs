@@ -24,7 +24,7 @@ use stoat::{
     table::{
         self,
         relation::{self, RelationRef},
-        CellEdit, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult,
+        write, CellEdit, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult,
         TableSource, TableState,
     },
     test_fixture::{
@@ -3940,5 +3940,47 @@ fn table_pending_holds_until_a_write_starts() {
     assert_eq!(
         [blank, previewed, writing],
         [false, true, false].map(|pending| Some(StateValue::Bool(pending))),
+    );
+}
+
+/// The table an apply made labels the time of the apply after its name.
+#[test]
+fn an_applied_table_labels_when_it_was_made() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, "into rev");
+    let at = h.stoat.executor.system_now();
+    h.type_keys("Enter");
+
+    assert_eq!(
+        table::frame_label(focused_table(&h), false, false),
+        format!(
+            "duckdb \u{b7} stoat.duckdb \u{203a} main.rev \u{b7} {}",
+            write::created_text(at),
+        ),
+    );
+}
+
+/// A replace makes its table again and an append adds to the table that
+/// stood, so only the replace's view takes the time of the apply.
+#[test]
+fn a_replace_takes_the_time_and_an_append_does_not() {
+    let applied = |mode: &str| {
+        let mut h = seeded_sales_table(SALES_SQL);
+        sales_query(&mut h, &format!("into mode:{mode} sales"));
+        let at = h.stoat.executor.system_now();
+        h.type_keys("Enter");
+        let table = focused_table(&h);
+        (
+            table.name.clone(),
+            table.created.map(|created| created == at),
+        )
+    };
+
+    assert_eq!(
+        [applied("replace"), applied("append")],
+        [
+            ("main.sales".to_string(), Some(true)),
+            ("main.sales".to_string(), None),
+        ],
     );
 }

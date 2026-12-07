@@ -27,8 +27,15 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
-use stoat_kit::{diag::Diagnostic, plan::TableName, run::PendingInto, sink::Schema, source::Row};
+use stoat_kit::{
+    diag::Diagnostic,
+    plan::{IntoMode, TableName},
+    run::PendingInto,
+    sink::Schema,
+    source::Row,
+};
 use stoat_scheduler::{Executor, Task};
 use tokio::sync::{
     mpsc::{self, error::TryRecvError, UnboundedReceiver},
@@ -58,6 +65,9 @@ pub(super) struct PendingWrite {
     handle: Arc<Mutex<Option<Arc<dyn Database>>>>,
     pub(super) table: TableName,
     database: PathBuf,
+    /// Whether the write makes its table, as a create or a replace does,
+    /// where an append adds to a table that stood before.
+    makes_table: bool,
     /// The version of the query's text that the previewing run read, which
     /// the span of the `into` step points into.
     query_version: Option<u64>,
@@ -76,6 +86,7 @@ impl PendingWrite {
         let handle = Arc::new(Mutex::new(None));
         let table = job.into.table.clone();
         let database = job.database.clone();
+        let makes_table = job.into.mode != IntoMode::Append;
 
         let task = executor.spawn_blocking({
             let cancel = Arc::clone(&cancel);
@@ -97,6 +108,7 @@ impl PendingWrite {
             handle,
             table,
             database,
+            makes_table,
             query_version,
             _task: task,
         }
@@ -205,6 +217,19 @@ pub fn apply(stoat: &mut Stoat) {
     }
 }
 
+/// The words a Frame Label ends in for a table an apply made at `at`, such as
+/// `created 12:41 UTC`.
+///
+/// The time reads in UTC and says so, since the process has no local offset
+/// to read. A time before the epoch reads `created 00:00 UTC`.
+pub fn created_text(at: SystemTime) -> String {
+    let seconds = at
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let minutes = seconds % 86_400 / 60;
+    format!("created {:02}:{:02} UTC", minutes / 60, minutes % 60)
+}
+
 /// Take in the end of each write of the active workspace's tables that has
 /// ended, and answer whether one did.
 ///
@@ -301,6 +326,9 @@ fn take_ended(ws: &mut Workspace) -> Vec<(TableId, PendingWrite, Option<WriteEnd
 /// Show the table `write` made in the pane that shows table `id`, run again
 /// every other table view that is not parked and reads the database, and say
 /// what was written.
+///
+/// The shown table takes the time of the apply when the write made it, which
+/// its Frame Label ends in.
 fn wrote(stoat: &mut Stoat, id: TableId, write: &PendingWrite, rows: Option<u64>) {
     let ws = stoat.active_workspace_mut();
     let workspace_database = ws.git_root.join(WORKSPACE_DATABASE);
@@ -323,7 +351,11 @@ fn wrote(stoat: &mut Stoat, id: TableId, write: &PendingWrite, rows: Option<u64>
             schema: write.table.schema_name().to_string(),
             name: write.table.name.to_string(),
         };
-        relation::show_relation(stoat, pane, &write.database, Some(relation));
+        let shown = relation::show_relation(stoat, pane, &write.database, Some(relation));
+        if write.makes_table {
+            let now = stoat.executor.system_now();
+            stoat.active_workspace_mut().tables[shown].created = Some(now);
+        }
     }
 
     stoat.set_status(match rows {
@@ -380,12 +412,37 @@ fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Dia
 
 #[cfg(test)]
 mod tests {
-    use super::reads;
+    use super::{created_text, reads};
     use crate::{
         buffer::BufferId,
         table::{SourceFormat, TableSource},
     };
-    use std::path::{Path, PathBuf};
+    use std::{
+        path::{Path, PathBuf},
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    /// The time reads the hour and the minute of its UTC day, the same on any
+    /// day, and a time before the epoch reads midnight.
+    #[test]
+    fn created_text_reads_the_utc_hour_and_minute() {
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+
+        assert_eq!(
+            [
+                created_text(at(45_660)),
+                created_text(at(86_399)),
+                created_text(at(45_660 + 86_400)),
+                created_text(UNIX_EPOCH - Duration::from_secs(1)),
+            ],
+            [
+                "created 12:41 UTC",
+                "created 23:59 UTC",
+                "created 12:41 UTC",
+                "created 00:00 UTC",
+            ],
+        );
+    }
 
     /// Every run reads the workspace's database, and a database's table also
     /// reads its own, so those are the tables a write there runs again.
