@@ -73,6 +73,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "a sales csv and a stoat.duckdb that holds it as a table",
     ),
     (
+        "duck-nested",
+        "a stoat.duckdb whose orders table holds STRUCT, list, and JSON columns",
+    ),
+    (
         "walkthrough",
         "a four-file crate with a six-stop tour for the walkthrough player",
     ),

@@ -535,6 +535,37 @@ jobs:
       - run: cargo test --workspace
 ";
 
+/// The NDJSON the `duck-nested` fixture commits, the StructTable board's three
+/// orders one to a line, in the order its `main.orders` table holds them.
+const DUCK_NESTED_ORDERS_NDJSON: &str = r#"{"order_id": 10245, "customer": {"name": "Rue", "tier": "gold", "since": "2021"}, "items": [{"sku": "lamp", "qty": 2}], "tags": ["gift", "vip"], "meta": {"source": "web", "coupon": null}, "total": 118.00}
+{"order_id": 10243, "customer": {"name": "Kai", "tier": "gold", "since": "2019"}, "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}], "tags": ["gift"], "meta": {"source": "web", "note": "wrap it"}, "total": 77.50}
+{"order_id": 10241, "customer": {"name": "Ada", "tier": "gold", "since": "2023"}, "items": [{"sku": "mug", "qty": 2}, {"sku": "tee", "qty": 1}], "tags": ["gift", "eu"], "meta": {"source": "web", "coupon": "ERM10"}, "total": 52.00}
+"#;
+
+/// The SQL that builds the `duck-nested` fixture's `main.orders` table from
+/// the orders of [`DUCK_NESTED_ORDERS_NDJSON`].
+///
+/// The table holds a STRUCT, a list of STRUCTs, a list, and a JSON column. The
+/// board shows a `since` for Kai alone, so the other two years are fixture
+/// values.
+const DUCK_NESTED_STATEMENTS: [&str; 3] = [
+    r#"CREATE TABLE orders (order_id BIGINT,
+    customer STRUCT("name" VARCHAR, tier VARCHAR, since VARCHAR),
+    items STRUCT(sku VARCHAR, qty INTEGER)[], tags VARCHAR[], meta JSON,
+    total DECIMAL(10,2))"#,
+    r#"INSERT INTO orders VALUES
+    (10245, {'name': 'Rue', 'tier': 'gold', 'since': '2021'},
+     [{'sku': 'lamp', 'qty': 2}], ['gift', 'vip'],
+     '{"source":"web","coupon":null}', 118.00),
+    (10243, {'name': 'Kai', 'tier': 'gold', 'since': '2019'},
+     [{'sku': 'mat', 'qty': 1}, {'sku': 'pen', 'qty': 4}, {'sku': 'mug', 'qty': 1}],
+     ['gift'], '{"source":"web","note":"wrap it"}', 77.50),
+    (10241, {'name': 'Ada', 'tier': 'gold', 'since': '2023'},
+     [{'sku': 'mug', 'qty': 2}, {'sku': 'tee', 'qty': 1}], ['gift', 'eu'],
+     '{"source":"web","coupon":"ERM10"}', 52.00)"#,
+    "COMMENT ON TABLE orders IS 'imported from orders.ndjson'",
+];
+
 /// `src/chrome.rs` of the `blame` fixture at Lee's first commit.
 ///
 /// The file holds the `modal_box` and `zoomed` functions that the BlameView
@@ -847,6 +878,11 @@ pub enum FixtureError {
 ///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
 ///   writes it as the fixture materializes, so no binary database is checked in, and it stays out
 ///   of the commit, so the commit ids reproduce whatever bytes DuckDB writes.
+/// - `duck-nested`: one commit of `orders.ndjson`, the StructTable board's three orders one to a
+///   line, then an untracked `stoat.duckdb`, written as `duck-table` writes its own, whose
+///   `main.orders` table holds those orders in a STRUCT, a list of STRUCTs, a list, and a JSON
+///   column, with the comment `imported from orders.ndjson`. The table is the database's one
+///   relation, so the database opens on it.
 /// - `walkthrough`: a four-file cargo crate committed with a six-stop tour under
 ///   `.stoat/walkthroughs/tour.json`, so the walkthrough player opens on real code. The tour covers
 ///   a one-line focus, a many-line focus, a step that glides more than a screen, several
@@ -909,6 +945,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "read-only" => materialize_read_only(dest),
         "data-view" => materialize_data_view(dest),
         "duck-table" => materialize_duck_table(dest),
+        "duck-nested" => materialize_duck_nested(dest),
         "walkthrough" => walkthrough::tour::materialize(dest),
         "walkthrough-marks" => walkthrough::marks::materialize(dest),
         "walkthrough-card" => walkthrough::card::materialize(dest),
@@ -1195,6 +1232,24 @@ fn sales_statements() -> Vec<String> {
     statements.extend(inserts);
     statements.push("COMMENT ON TABLE sales IS 'imported from data/sales.csv'".to_string());
     statements
+}
+
+/// Commit the orders NDJSON, then build `stoat.duckdb` beside it from
+/// [`DUCK_NESTED_STATEMENTS`], untracked.
+///
+/// The database file is closed by the time this returns, so a later open of it
+/// starts a DuckDB instance of its own.
+fn materialize_duck_nested(dest: &Path) -> Result<(), FixtureError> {
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit_bytes(
+        "initial commit",
+        &[("orders.ndjson", DUCK_NESTED_ORDERS_NDJSON.as_bytes())],
+    )?;
+
+    let database = LocalDuck::new()
+        .open(&dest.join("stoat.duckdb"), true)
+        .context(DuckSnafu)?;
+    database.execute(&DUCK_NESTED_STATEMENTS).context(DuckSnafu)
 }
 
 /// Builder over a real git2 repository, modeled on the `TestRepo` helper used
@@ -1880,13 +1935,7 @@ mod tests {
     /// and the commit holds the csv alone, since the database stays untracked.
     #[test]
     fn duck_table_holds_the_sales_table() {
-        let dir = tempfile::tempdir().unwrap();
-        materialize("duck-table", dir.path()).unwrap();
-        let relations = LocalDuck::new()
-            .open(&dir.path().join("stoat.duckdb"), false)
-            .and_then(|database| database.relations())
-            .unwrap();
-        let columns = [
+        let columns = column_infos(&[
             ("order_id", "BIGINT"),
             ("date", "DATE"),
             ("region", "VARCHAR"),
@@ -1894,26 +1943,79 @@ mod tests {
             ("qty", "INTEGER"),
             ("revenue", "DECIMAL(10,2)"),
             ("rep", "VARCHAR"),
-        ]
-        .map(|(name, type_text)| ColumnInfo {
-            name: name.to_string(),
-            type_text: type_text.to_string(),
-        });
+        ]);
 
         assert_eq!(
-            (relations, head_files(dir.path())),
+            database_fixture("duck-table"),
             (
                 vec![RelationInfo {
                     schema: "main".to_string(),
                     name: "sales".to_string(),
                     kind: RelationKind::Table,
                     rows: Some(59),
-                    columns: columns.to_vec(),
+                    columns,
                     comment: Some("imported from data/sales.csv".to_string()),
                 }],
                 vec!["data/sales.csv".to_string()],
             ),
         );
+    }
+
+    /// The database holds the three orders as one table with nested columns
+    /// and its comment, and the commit holds the NDJSON alone, since the
+    /// database stays untracked.
+    #[test]
+    fn duck_nested_holds_the_orders_table() {
+        let columns = column_infos(&[
+            ("order_id", "BIGINT"),
+            (
+                "customer",
+                "STRUCT(\"name\" VARCHAR, tier VARCHAR, since VARCHAR)",
+            ),
+            ("items", "STRUCT(sku VARCHAR, qty INTEGER)[]"),
+            ("tags", "VARCHAR[]"),
+            ("meta", "JSON"),
+            ("total", "DECIMAL(10,2)"),
+        ]);
+
+        assert_eq!(
+            database_fixture("duck-nested"),
+            (
+                vec![RelationInfo {
+                    schema: "main".to_string(),
+                    name: "orders".to_string(),
+                    kind: RelationKind::Table,
+                    rows: Some(3),
+                    columns,
+                    comment: Some("imported from orders.ndjson".to_string()),
+                }],
+                vec!["orders.ndjson".to_string()],
+            ),
+        );
+    }
+
+    /// The relations of the `stoat.duckdb` the fixture `name` writes, read
+    /// through a fresh open of the file, and the files of its HEAD tree.
+    fn database_fixture(name: &str) -> (Vec<RelationInfo>, Vec<String>) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        materialize(name, dir.path()).expect("the fixture materializes");
+        let relations = LocalDuck::new()
+            .open(&dir.path().join("stoat.duckdb"), false)
+            .and_then(|database| database.relations())
+            .expect("the database lists its relations");
+
+        (relations, head_files(dir.path()))
+    }
+
+    /// A [`ColumnInfo`] for each `(name, type text)` pair, in order.
+    fn column_infos(pairs: &[(&str, &str)]) -> Vec<ColumnInfo> {
+        pairs
+            .iter()
+            .map(|(name, type_text)| ColumnInfo {
+                name: name.to_string(),
+                type_text: type_text.to_string(),
+            })
+            .collect()
     }
 
     /// The path of each file in the tree of HEAD in the repository at `dir`,
