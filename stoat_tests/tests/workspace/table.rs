@@ -1538,6 +1538,10 @@ const ADA_POLAR: [&str; 10] = [
     "polar", "west", "south", "polar", "west", "west", "polar", "north", "west", "south",
 ];
 
+/// The query that joins each sale to its rep by the bare name `reps` and
+/// keeps the rep's team.
+const TEAM_BY_REP: &str = "join reps (rep == reps.id)\nselect {order_id, team = reps.team}";
+
 /// The text of each row's field `name` in the focused table's result.
 fn texts(h: &TestHarness, name: &str) -> Vec<String> {
     focused_table(h)
@@ -1572,9 +1576,28 @@ fn rooted_sales_table() -> TestHarness {
 /// makes.
 fn seeded_sales_table(sql: &str) -> TestHarness {
     let h = rooted_sales_table();
+    seed_database(&h, sql);
+    h
+}
+
+/// Writes `stoat.duckdb` under `/test` and has the database there hold what
+/// `sql` makes, so a workspace rooted at `/test` attaches it.
+fn seed_database(h: &TestHarness, sql: &str) {
     let path = h.write_file("stoat.duckdb", "");
     h.fake_duck.seed(path, sql).expect("the database seeds");
-    h
+}
+
+/// Opens `reps.csv` with ada's team edited to `polar` and left unsaved, then
+/// `sales.csv` as a table.
+fn polar_reps_open(h: &mut TestHarness) {
+    let reps = open(h, "reps.csv", REPS_CSV);
+    {
+        let ws = h.stoat.active_workspace();
+        let buffer = ws.buffers.get(ws.editors[reps].buffer_id).expect("reps");
+        buffer.write().expect("poisoned").edit(21..26, "polar");
+    }
+    open(h, "sales.csv", SALES_CSV);
+    show_table(h);
 }
 
 #[test]
@@ -1596,18 +1619,8 @@ fn a_file_source_joins_a_file_that_is_not_open() {
 fn a_bare_name_prefers_an_open_buffer() {
     let mut h = TestHarness::with_size(80, 24);
     open(&mut h, "reps.txt", "notes\n");
-    let reps = open(&mut h, "reps.csv", REPS_CSV);
-    {
-        let ws = h.stoat.active_workspace();
-        let buffer = ws.buffers.get(ws.editors[reps].buffer_id).expect("reps");
-        buffer.write().expect("poisoned").edit(21..26, "polar");
-    }
-    open(&mut h, "sales.csv", SALES_CSV);
-    show_table(&mut h);
-    sales_query(
-        &mut h,
-        "join reps (rep == reps.id)\nselect {order_id, team = reps.team}",
-    );
+    polar_reps_open(&mut h);
+    sales_query(&mut h, TEAM_BY_REP);
 
     assert_eq!(texts(&h, "team"), ADA_POLAR);
 }
@@ -1619,10 +1632,7 @@ fn a_bare_name_falls_back_to_workspace_files() {
     let mut h = rooted_sales_table();
     h.write_file("reps.csv", REPS_CSV);
     h.write_file("reps.txt", "notes\n");
-    sales_query(
-        &mut h,
-        "join reps (rep == reps.id)\nselect {order_id, team = reps.team}",
-    );
+    sales_query(&mut h, TEAM_BY_REP);
 
     assert_eq!(texts(&h, "team"), TEAMS);
 }
@@ -1775,6 +1785,60 @@ fn a_duckdb_relation_takes_no_option() {
     );
 }
 
+/// With no open buffer of the stem, a bare name reads the database's table.
+#[test]
+fn a_bare_name_reads_a_duckdb_table() {
+    let mut h = seeded_sales_table(REPS_SQL);
+    sales_query(&mut h, TEAM_BY_REP);
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// An open buffer of the stem answers before the database's table does.
+#[test]
+fn an_open_buffer_answers_before_a_duckdb_table() {
+    let mut h = TestHarness::with_size(80, 24);
+    polar_reps_open(&mut h);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    seed_database(&h, REPS_SQL);
+    sales_query(&mut h, TEAM_BY_REP);
+
+    assert_eq!(texts(&h, "team"), ADA_POLAR);
+}
+
+/// The database's table answers before a workspace file of the stem, here one
+/// that gives ada the team `polar`.
+#[test]
+fn a_duckdb_table_answers_before_a_workspace_file() {
+    let mut h = seeded_sales_table(REPS_SQL);
+    h.write_file("reps.csv", &REPS_CSV.replacen("north", "polar", 1));
+    sales_query(&mut h, TEAM_BY_REP);
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// One name in two schemas of a database is ambiguous, the candidates in the
+/// order the database lists its relations.
+#[test]
+fn a_name_in_two_schemas_is_ambiguous() {
+    let mut h = seeded_sales_table(&format!(
+        "{REPS_SQL} CREATE SCHEMA crm; CREATE TABLE crm.reps (id VARCHAR);"
+    ));
+    sales_query(&mut h, "join reps (==id)");
+
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error(
+                "E-ambiguous-source",
+                "`reps` names more than one source: \
+                 stoat.duckdb \u{203a} crm.reps, stoat.duckdb \u{203a} main.reps",
+            ),
+            5..9,
+        )],
+    );
+}
+
 /// `delimiter` and `header` reach the CSV reader, and a result that keeps no
 /// rows shows its source's columns, not the table's own.
 #[test]
@@ -1837,6 +1901,17 @@ fn the_status_row_shows_what_a_bare_name_resolved_to() {
     assert_eq!(
         table::status(focused_table(&h), false).facts,
         "7 cols \u{b7} comma \u{b7} header row \u{b7} reps \u{2192} reps.csv",
+    );
+}
+
+#[test]
+fn the_status_row_shows_the_duckdb_relation_a_name_resolved_to() {
+    let mut h = seeded_sales_table(REPS_SQL);
+    sales_query(&mut h, "join reps (rep == reps.id)");
+
+    assert_eq!(
+        table::status(focused_table(&h), false).facts,
+        "7 cols \u{b7} comma \u{b7} header row \u{b7} reps \u{2192} stoat.duckdb \u{203a} main.reps",
     );
 }
 

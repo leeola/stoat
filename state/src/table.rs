@@ -1863,48 +1863,46 @@ struct Sources {
 }
 
 impl Sources {
-    /// The data file a bare `name` reads, the open buffer whose file's name up
-    /// to its first `.` is `name`, else the workspace file of that stem.
-    ///
-    /// Two files at one level are ambiguous, and the walk of the workspace
-    /// runs only when no open buffer answers and the finder listed nothing.
-    fn named(&self, name: &str) -> Result<PathBuf, SourceError> {
-        let stem = |path: &Path| {
-            path.file_name()
-                .and_then(|file| file.to_str())
-                .and_then(|file| file.split('.').next())
-                == Some(name)
-        };
-        let mut found: Vec<PathBuf> = self
-            .buffers
+    /// The open buffers of data files whose stem is `name`.
+    fn open_named(&self, name: &str) -> Vec<PathBuf> {
+        self.buffers
             .iter()
             .map(|(path, _)| path)
-            .filter(|path| stem(path))
+            .filter(|path| has_stem(path, name))
             .cloned()
-            .collect();
-        if found.is_empty() {
-            let walked;
-            let files = match &self.files {
-                Some(files) => files.as_slice(),
-                None => {
-                    walked = self.fs.walk_workspace_files(&self.root);
-                    walked.as_slice()
-                },
-            };
-            found = files
-                .iter()
-                .filter(|path| source_format(path).is_some() && stem(path))
-                .cloned()
-                .collect();
-        }
+            .collect()
+    }
 
-        match found.as_slice() {
-            [one] => Ok(one.clone()),
-            [] => Err(SourceError::Unknown),
-            _ => Err(SourceError::Ambiguous(
-                found.iter().map(|path| self.shown(path)).collect(),
-            )),
+    /// The workspace's data files whose stem is `name`.
+    ///
+    /// The finder's listed files spare the walk of the workspace, which runs
+    /// only when the finder listed nothing.
+    fn file_named(&self, name: &str) -> Vec<PathBuf> {
+        let walked;
+        let files = match &self.files {
+            Some(files) => files.as_slice(),
+            None => {
+                walked = self.fs.walk_workspace_files(&self.root);
+                walked.as_slice()
+            },
+        };
+        files
+            .iter()
+            .filter(|path| source_format(path).is_some() && has_stem(path, name))
+            .cloned()
+            .collect()
+    }
+
+    /// The one file of `found`, the files of one level of a bare name, or
+    /// `None` when the level has none.
+    ///
+    /// Two files at one level are ambiguous.
+    fn one(&self, mut found: Vec<PathBuf>) -> Result<Option<PathBuf>, SourceError> {
+        if found.len() > 1 {
+            let shown = found.iter().map(|path| self.shown(path)).collect();
+            return Err(SourceError::Ambiguous(shown));
         }
+        Ok(found.pop())
     }
 
     /// The text of the data file at `path`, an open buffer's when one holds
@@ -1998,12 +1996,17 @@ impl Sink {
 /// document and whose names and paths read other data files and the tables
 /// and views of DuckDB databases.
 ///
+/// A bare name reads the first level that has it. The levels are the open
+/// buffers by stem, then the relations of the attached databases, then the
+/// workspace files by stem. The query's own `let` bindings answer a name
+/// before the catalog sees it.
+///
 /// A file an open buffer holds reads from the buffer's text, so a query
 /// follows unsaved edits as the table's own document does.
 ///
-/// A dotted name reads a relation of a database the run attaches. A database
-/// opens at the first name that needs it and stays open until the run's plan
-/// drops, so no table holds a database between runs.
+/// A database opens at the first name that reaches it and stays open until
+/// the run's plan drops, so no table holds a database between runs. A name
+/// an open buffer answers opens no database.
 struct TableCatalog {
     implied: Arc<Doc>,
     sources: Sources,
@@ -2128,8 +2131,12 @@ impl Catalog for TableCatalog {
         Some(Arc::new(DocRelation(Arc::clone(&self.implied))))
     }
 
-    /// Reads a file by its path, relative to the table's own file, or by a
-    /// bare name, the stem of an open buffer's file or of a workspace file.
+    /// Reads a file by its path, relative to the table's own file, or a source
+    /// by its name.
+    ///
+    /// A bare name reads an open buffer of a data file of its stem, else a
+    /// table or view of an attached database, else a workspace data file of
+    /// its stem. Two matches at one level are ambiguous.
     ///
     /// A dotted name of two parts, `schema.relation`, reads a table or view
     /// of an attached database. A name of three or more parts is unknown.
@@ -2140,7 +2147,16 @@ impl Catalog for TableCatalog {
     ) -> Result<Arc<dyn Relation>, SourceError> {
         let path = match source {
             SourceName::File(path) => self.sources.dir.join(path),
-            SourceName::Name([name]) => self.sources.named(name)?,
+            SourceName::Name([name]) => match self.sources.one(self.sources.open_named(name))? {
+                Some(path) => path,
+                None => match self.relation(None, name, options)? {
+                    Some(relation) => return Ok(relation),
+                    None => self
+                        .sources
+                        .one(self.sources.file_named(name))?
+                        .ok_or(SourceError::Unknown)?,
+                },
+            },
             SourceName::Name([schema, name]) => {
                 return self
                     .relation(Some(schema), name, options)?
@@ -2899,6 +2915,15 @@ pub fn source_format(path: &Path) -> Option<SourceFormat> {
     }
 }
 
+/// Whether the name of the file at `path` up to its first `.` is `name`, the
+/// stem by which a bare name reads a file.
+fn has_stem(path: &Path, name: &str) -> bool {
+    path.file_name()
+        .and_then(|file| file.to_str())
+        .and_then(|file| file.split('.').next())
+        == Some(name)
+}
+
 /// The reader options `options` give a source of `format`, or `None` for a
 /// JSON or NDJSON source, which takes none.
 ///
@@ -3070,6 +3095,10 @@ mod tests {
     };
 
     const SALES: &str = "order_id,qty\n10241,6\n10242,9\n";
+
+    /// Why a name that reaches the database a locked [`counting`] host holds
+    /// cannot read.
+    const LOCKED: &str = "a.duckdb: cannot open /w/a.duckdb: locked";
 
     fn csv(text: &str) -> Arc<Doc> {
         read_doc("sales.csv", Arc::from(text), SourceFormat::Csv).expect("the CSV reads")
@@ -3439,12 +3468,25 @@ mod tests {
         duck
     }
 
-    /// The name of the relation `catalog` resolves `main.<relation>` to.
-    fn resolved(catalog: &TableCatalog, relation: &str) -> Result<String, SourceError> {
-        let name = ["main", relation].map(String::from);
+    /// The name of the relation `catalog` resolves the name of `parts` to.
+    fn resolved(catalog: &TableCatalog, parts: &[&str]) -> Result<String, SourceError> {
+        let name: Vec<String> = parts.iter().map(|part| part.to_string()).collect();
         catalog
             .resolve(SourceName::Name(&name), &[])
             .map(|relation| relation.name().to_string())
+    }
+
+    /// A [`Counting`] host over the [`seeded`] database `/w/a.duckdb`, which
+    /// fails every open when `locked`.
+    fn counting(locked: bool) -> Arc<Counting> {
+        Arc::new(Counting {
+            memory: seeded(&["/w/a.duckdb"]),
+            fail: locked.then(|| DuckError::Open {
+                path: PathBuf::from("/w/a.duckdb"),
+                reason: "locked".to_string(),
+            }),
+            opens: AtomicUsize::new(0),
+        })
     }
 
     /// A DuckDB host that counts its opens, failing each with `fail` when it
@@ -3477,7 +3519,7 @@ mod tests {
         );
 
         assert_eq!(
-            resolved(&catalog, "reps"),
+            resolved(&catalog, &["main", "reps"]),
             Err(SourceError::Ambiguous(vec![
                 "a.duckdb \u{203a} main.reps".to_string(),
                 "b.duckdb \u{203a} main.reps".to_string(),
@@ -3489,21 +3531,13 @@ mod tests {
     /// rest, and a database that fails to open fails each name that needs it.
     #[test]
     fn a_run_opens_each_database_once() {
-        let locked = DuckError::Open {
-            path: PathBuf::from("/w/a.duckdb"),
-            reason: "locked".to_string(),
-        };
-        let found = [None, Some(locked)].map(|fail| {
-            let host = Arc::new(Counting {
-                memory: seeded(&["/w/a.duckdb"]),
-                fail,
-                opens: AtomicUsize::new(0),
-            });
+        let found = [false, true].map(|locked| {
+            let host = counting(locked);
             let catalog = attaching(host.clone(), &["/w/a.duckdb"]);
-            let names = ["reps", "nope"].map(|relation| resolved(&catalog, relation));
+            let names = [["main", "reps"], ["main", "nope"]].map(|name| resolved(&catalog, &name));
             (names, host.opens.load(Ordering::Relaxed))
         });
-        let failed = SourceError::Failed("a.duckdb: cannot open /w/a.duckdb: locked".to_string());
+        let failed = SourceError::Failed(LOCKED.to_string());
 
         assert_eq!(
             found,
@@ -3517,6 +3551,27 @@ mod tests {
                 ),
                 ([Err(failed.clone()), Err(failed)], 2),
             ],
+        );
+    }
+
+    /// A bare name an open buffer answers opens no database. A bare name that
+    /// reaches the attached databases fails when one cannot open, since
+    /// whether it holds the name is unknown.
+    #[test]
+    fn a_bare_name_opens_a_database_only_past_the_open_buffers() {
+        let host = counting(true);
+        let mut catalog = attaching(host.clone(), &["/w/a.duckdb"]);
+        catalog.sources.buffers = vec![(PathBuf::from("/w/reps.csv"), Rope::from(SALES))];
+        let reps = resolved(&catalog, &["reps"]);
+        let opens = host.opens.load(Ordering::Relaxed);
+
+        assert_eq!(
+            (reps, opens, resolved(&catalog, &["sales"])),
+            (
+                Ok("reps.csv".to_string()),
+                0,
+                Err(SourceError::Failed(LOCKED.to_string())),
+            ),
         );
     }
 
