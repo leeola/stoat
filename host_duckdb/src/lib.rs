@@ -12,6 +12,9 @@
 //! [`DuckRelation`] is a table or view as a Kit relation, which runs the
 //! statements a Kit run compiles for it, and [`Cancel`] stops the reads of one
 //! run.
+//!
+//! [`write_rows`] writes the rows of a query that ends in `into` to a table,
+//! in one transaction.
 
 pub use local::LocalDuck;
 #[cfg(any(test, feature = "test-support"))]
@@ -24,6 +27,7 @@ use std::{
     sync::Arc,
 };
 use stoat_kit::value::Value;
+pub use write::{write_rows, TableWrite, WriteError};
 
 mod cell;
 // The local host layer is the syscall boundary itself, so its direct std::fs
@@ -35,6 +39,7 @@ pub mod memory;
 mod relation;
 mod session;
 pub mod types;
+mod write;
 
 /// The most rows one [`ReadEvent::Rows`] carries, the size of kit's own
 /// batches.
