@@ -1,14 +1,15 @@
-//! Kit rows written to DuckDB tables through [`write_rows`].
+//! Kit rows written to DuckDB tables, through [`write_rows`] and, when DuckDB
+//! ran the whole query, through [`write_select`].
 //!
-//! A written table must read back as the rows kit wrote, each column of the
-//! type kit derived for it, and a write the table cannot take must leave the
-//! database as it was.
+//! A written table must read back as the rows kit wrote. Each column takes the
+//! type kit derived for it, or DuckDB's own type when a statement made the
+//! table. A write the table cannot take must leave the database as it was.
 
 use rust_decimal::Decimal;
 use std::{ops::ControlFlow, path::Path, sync::Arc};
 use stoat_host_duckdb::{
-    write_rows, Cancel, Database, DuckError, DuckHost, DuckRelation, MemoryDuckHost, ReadEvent,
-    RelationInfo, TableWrite, WriteError,
+    write_rows, write_select, Cancel, Database, DuckError, DuckHost, DuckRelation, MemoryDuckHost,
+    ReadEvent, RelationInfo, TableWrite, WriteError,
 };
 use stoat_kit::{
     diag::{Code, Diagnostic},
@@ -54,20 +55,35 @@ const ORDERS_NDJSON: &str = concat!(
     "\n",
 );
 
-/// A catalog whose implied source is the one relation it holds.
-struct One(Arc<dyn Relation>);
+/// Sales and reps in one database, with a null `qty` that no rep's `id`
+/// matches.
+const SALES_SQL: &str = "CREATE TABLE sales (id INTEGER, region VARCHAR, qty BIGINT); \
+    INSERT INTO sales VALUES (1, 'west', 3), (2, 'east', 5), (3, 'west', NULL); \
+    CREATE TABLE reps (id INTEGER, name VARCHAR); \
+    INSERT INTO reps VALUES (3, 'ada'), (5, 'rue');";
 
-impl Catalog for One {
+/// A catalog of relations by name, the first of which a query with no `from`
+/// reads.
+struct Tables(Vec<(String, Arc<dyn Relation>)>);
+
+impl Catalog for Tables {
     fn implied(&self) -> Option<Arc<dyn Relation>> {
-        Some(Arc::clone(&self.0))
+        self.0.first().map(|(_, relation)| Arc::clone(relation))
     }
 
     fn resolve(
         &self,
-        _source: SourceName<'_>,
+        source: SourceName<'_>,
         _options: &[SourceOption],
     ) -> Result<Arc<dyn Relation>, SourceError> {
-        Err(SourceError::Unknown)
+        let SourceName::Name(parts) = source else {
+            return Err(SourceError::Unknown);
+        };
+        self.0
+            .iter()
+            .find(|(name, _)| Some(name) == parts.last())
+            .map(|(_, relation)| Arc::clone(relation))
+            .ok_or(SourceError::Unknown)
     }
 }
 
@@ -125,6 +141,33 @@ fn write(
     write_rows(&**database, &target, &columns(rows), rows.iter())
 }
 
+/// Run `query` over the `sales` and `reps` tables of the database, then make
+/// the table its `into` asks for from the statement the run hands back, with
+/// no comment.
+fn applied(database: &Arc<dyn Database>, query: &str) -> Result<(), WriteError> {
+    let tables = Tables(vec![
+        ("sales".to_owned(), relation(database, "sales")),
+        ("reps".to_owned(), relation(database, "reps")),
+    ]);
+    let plan = plan::plan(&parser::parse(query).node, &tables).expect("the query plans");
+    let pending = run::run(&plan)
+        .find_map(|event| match event {
+            Event::Done(summary) => summary.into,
+            Event::Error(error) => panic!("the run fails: {error:?}"),
+            Event::Pushed(_) | Event::Rows(_) => None,
+        })
+        .expect("the run previews a write");
+    let select = pending.select.expect("DuckDB ran the whole query");
+    assert_eq!(&*select.database, DB, "the statement's database");
+
+    let target = TableWrite {
+        table: &pending.table,
+        mode: pending.mode,
+        comment: None,
+    };
+    write_select(&**database, &target, &select.sql)
+}
+
 /// The relation `name`, as [`Database::relations`] lists it.
 fn info(database: &Arc<dyn Database>, name: &str) -> RelationInfo {
     database
@@ -133,6 +176,16 @@ fn info(database: &Arc<dyn Database>, name: &str) -> RelationInfo {
         .into_iter()
         .find(|info| info.name == name)
         .expect("the relation exists")
+}
+
+/// The relation `name` of the database at [`DB`], as a run reads it.
+fn relation(database: &Arc<dyn Database>, name: &str) -> Arc<dyn Relation> {
+    Arc::new(DuckRelation::new(
+        Arc::clone(database),
+        Path::new(DB),
+        &info(database, name),
+        Cancel::new(),
+    ))
 }
 
 /// Each column of the relation `name`, as its name and its type text.
@@ -185,7 +238,8 @@ fn read(database: &Arc<dyn Database>, sql: &str) -> Vec<String> {
 /// Each cell of each row that a run of the empty query reads from `relation`,
 /// as its column's name, its kind, and its value.
 fn cells(relation: Arc<dyn Relation>) -> Vec<Vec<(String, Kind, Value)>> {
-    let plan = plan::plan(&parser::parse("").node, &One(relation)).expect("the empty query plans");
+    let tables = Tables(vec![(relation.name().to_owned(), relation)]);
+    let plan = plan::plan(&parser::parse("").node, &tables).expect("the empty query plans");
     let mut rows = Vec::new();
     for event in run::run(&plan) {
         match event {
@@ -319,14 +373,8 @@ fn a_written_table_reads_back_as_the_native_rows() {
         csv::parse("items.csv", Arc::from(ITEMS_CSV), CsvOptions::default())
             .expect("the CSV parses"),
     );
-    let written = DuckRelation::new(
-        Arc::clone(&database),
-        Path::new(DB),
-        &info(&database, "items"),
-        Cancel::new(),
-    );
 
-    assert_eq!(cells(Arc::new(written)), cells(Arc::new(native)));
+    assert_eq!(cells(relation(&database, "items")), cells(Arc::new(native)));
 }
 
 /// A zoned timestamp reads back as its UTC moment, and a column of an int and
@@ -624,4 +672,153 @@ fn a_comment_records_where_the_rows_came_from() {
         info(&database, "items").comment.as_deref(),
         Some("imported from data/it's.csv"),
     );
+}
+
+/// The table takes DuckDB's types for the query's columns, so `id` keeps the
+/// `INTEGER` that a write of rows would widen to `BIGINT`.
+#[test]
+fn a_whole_pushed_query_makes_its_table_in_one_statement() {
+    let database = database(SALES_SQL);
+
+    assert_eq!(
+        applied(
+            &database,
+            "filter region == \"west\" | select {id, units = qty} | into west"
+        ),
+        Ok(())
+    );
+    assert_eq!(types(&database, "west"), ["id INTEGER", "units BIGINT"]);
+    assert_eq!(
+        read(&database, "SELECT * FROM west"),
+        ["int:1 | int:3", "int:3 | null:null"],
+    );
+}
+
+/// Each side of a join lands as one STRUCT column of the side's own columns.
+#[test]
+fn a_joined_query_writes_each_side_as_a_struct() {
+    let database = database(SALES_SQL);
+
+    assert_eq!(
+        applied(
+            &database,
+            "from s = sales | join r = reps (s.qty == r.id) | into pairs"
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        types(&database, "pairs"),
+        [
+            "s STRUCT(id INTEGER, region VARCHAR, qty BIGINT)",
+            "r STRUCT(id INTEGER, \"name\" VARCHAR)",
+        ],
+    );
+    assert_eq!(
+        read(&database, "SELECT * FROM pairs"),
+        [
+            "{id: int:1, region: string:west, qty: int:3} | {id: int:3, name: string:ada}",
+            "{id: int:2, region: string:east, qty: int:5} | {id: int:5, name: string:rue}",
+        ],
+    );
+}
+
+#[test]
+fn replace_may_read_the_table_it_replaces() {
+    let database = database(SALES_SQL);
+
+    assert_eq!(
+        applied(&database, "filter qty > 3 | into mode:replace sales"),
+        Ok(())
+    );
+    assert_eq!(
+        read(&database, "SELECT * FROM sales"),
+        ["int:2 | string:east | int:5"]
+    );
+    assert_eq!(
+        types(&database, "sales"),
+        ["id INTEGER", "region VARCHAR", "qty BIGINT"],
+    );
+}
+
+/// An append matches the statement's columns to the table's by name, so the
+/// column the query leaves out lands null.
+#[test]
+fn append_adds_the_statements_rows_by_name() {
+    let database = database(SALES_SQL);
+
+    assert_eq!(
+        applied(
+            &database,
+            "filter id == 1 | select {qty, id} | into mode:append sales"
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        read(&database, "SELECT * FROM sales"),
+        [
+            "int:1 | string:west | int:3",
+            "int:2 | string:east | int:5",
+            "int:3 | string:west | null:null",
+            "int:1 | null:null | int:3",
+        ],
+    );
+}
+
+/// A create refuses a table that exists and an append a missing one, before
+/// any statement, and DuckDB refuses an appended column the table lacks.
+#[test]
+fn a_statement_write_refuses_by_mode() {
+    let database = database(SALES_SQL);
+    let stranger = applied(
+        &database,
+        "select {id, extra = qty} | into mode:append sales",
+    );
+
+    assert_eq!(
+        [
+            applied(&database, "into sales"),
+            applied(&database, "into mode:append nope"),
+        ],
+        [
+            Err(WriteError::Exists {
+                table: "main.sales".to_owned(),
+            }),
+            Err(WriteError::NoTable {
+                table: "main.nope".to_owned(),
+            }),
+        ],
+    );
+    let Err(WriteError::Failed {
+        table,
+        error: DuckError::Sql { reason },
+    }) = &stranger
+    else {
+        panic!("the append of a stranger gives {stranger:?}");
+    };
+    assert_eq!(table, "main.sales");
+    assert!(
+        reason.starts_with(
+            "Binder Error: Table \"sales\" does not have a column with name \"extra\""
+        ),
+        "{reason}"
+    );
+    assert_eq!(read(&database, "SELECT count(*) FROM sales"), ["int:3"]);
+}
+
+#[test]
+fn a_statement_write_takes_a_comment() {
+    let database = database("SELECT 1");
+    let target = TableWrite {
+        table: &table("one"),
+        mode: IntoMode::Create,
+        comment: Some("made by a query"),
+    };
+
+    assert_eq!(write_select(&*database, &target, "SELECT 1 AS a"), Ok(()));
+    assert_eq!(
+        info(&database, "one").comment.as_deref(),
+        Some("made by a query"),
+    );
+    assert_eq!(types(&database, "one"), ["a INTEGER"]);
+    assert_eq!(read(&database, "SELECT * FROM one"), ["int:1"]);
 }

@@ -5,6 +5,10 @@
 //! write that fails at any row leaves the database as it was. Before the
 //! transaction it refuses a write the target cannot take, with an error that
 //! becomes the diagnostic the editor shows at the `into` step.
+//!
+//! When DuckDB ran the whole query, [`write_select`] makes the table from the
+//! query's own statement instead, so no row leaves DuckDB and each column
+//! keeps DuckDB's type.
 
 use crate::{types::DuckType, Database, DuckError, RelationInfo, BATCH_ROWS};
 use std::borrow::Borrow;
@@ -111,27 +115,15 @@ pub fn write_rows<V: Borrow<Value>>(
     mut rows: impl Iterator<Item = V>,
 ) -> Result<u64, WriteError> {
     let table = write.table;
-    match (write.mode, existing(database, table)?) {
-        (IntoMode::Create, Some(_)) => {
-            return Err(WriteError::Exists {
+    let found = admit(database, write)?;
+    if let (IntoMode::Append, Some(held)) = (write.mode, &found) {
+        let unknown = unknown_columns(columns, held);
+        if !unknown.is_empty() {
+            return Err(WriteError::UnknownColumns {
                 table: table.to_string(),
+                columns: unknown,
             });
-        },
-        (IntoMode::Append, None) => {
-            return Err(WriteError::NoTable {
-                table: table.to_string(),
-            });
-        },
-        (IntoMode::Append, Some(held)) => {
-            let unknown = unknown_columns(columns, &held);
-            if !unknown.is_empty() {
-                return Err(WriteError::UnknownColumns {
-                    table: table.to_string(),
-                    columns: unknown,
-                });
-            }
-        },
-        _ => {},
+        }
     }
 
     // FIXME: A write holds every statement's text until the transaction
@@ -152,18 +144,83 @@ pub fn write_rows<V: Borrow<Value>>(
         written += batch.len() as u64;
         statements.push(sink::insert(table, columns, &batch));
     }
+
+    commit(database, write, statements)?;
+    Ok(written)
+}
+
+/// Write the rows of the query `select` to the table of `write`, as one
+/// statement that DuckDB runs whole.
+///
+/// The table takes DuckDB's own types for the query's columns, and the
+/// statement and the comment run in one transaction. [`IntoMode::Create`]
+/// refuses a name that a table or a view holds, as [`write_rows`] does.
+/// [`IntoMode::Replace`] replaces the table, which the query may read.
+/// [`IntoMode::Append`] needs the table and adds each column of the query to
+/// the table's column of its name. A name the table lacks fails in DuckDB, as
+/// [`WriteError::Failed`].
+///
+/// Pass a statement only when its
+/// [`IntoSelect::database`](stoat_kit::run::IntoSelect::database) is the text
+/// of the path `database` was opened at, since the statement names tables of
+/// that database alone. The call blocks until the transaction ends, and must
+/// not come from the sink of a [`Database::read`] on the same handle.
+pub fn write_select(
+    database: &dyn Database,
+    write: &TableWrite<'_>,
+    select: &str,
+) -> Result<(), WriteError> {
+    admit(database, write)?;
+
+    let table = write.table;
+    let statement = match write.mode {
+        IntoMode::Create => sink::create_as(table, false, select),
+        IntoMode::Replace => sink::create_as(table, true, select),
+        IntoMode::Append => sink::insert_select(table, select),
+    };
+    commit(database, write, vec![statement])
+}
+
+/// The table or view of the name that `write` writes to, once its mode
+/// admits the write.
+///
+/// A create refuses a name that a table or a view holds, and an append
+/// refuses a missing table.
+fn admit(
+    database: &dyn Database,
+    write: &TableWrite<'_>,
+) -> Result<Option<RelationInfo>, WriteError> {
+    let table = write.table;
+    let found = existing(database, table)?;
+    match (write.mode, &found) {
+        (IntoMode::Create, Some(_)) => Err(WriteError::Exists {
+            table: table.to_string(),
+        }),
+        (IntoMode::Append, None) => Err(WriteError::NoTable {
+            table: table.to_string(),
+        }),
+        _ => Ok(found),
+    }
+}
+
+/// Run `statements`, then the comment of `write` when it has one, in one
+/// transaction.
+fn commit(
+    database: &dyn Database,
+    write: &TableWrite<'_>,
+    mut statements: Vec<String>,
+) -> Result<(), WriteError> {
     if let Some(comment) = write.comment {
-        statements.push(sink::comment(table, comment));
+        statements.push(sink::comment(write.table, comment));
     }
 
     let statements: Vec<&str> = statements.iter().map(String::as_str).collect();
     database
         .execute(&statements)
         .map_err(|error| WriteError::Failed {
-            table: table.to_string(),
+            table: write.table.to_string(),
             error,
-        })?;
-    Ok(written)
+        })
 }
 
 /// The table or view of `database` that `table` names.

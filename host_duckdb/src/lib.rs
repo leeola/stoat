@@ -14,7 +14,8 @@
 //! run.
 //!
 //! [`write_rows`] writes the rows of a query that ends in `into` to a table,
-//! in one transaction.
+//! in one transaction, and [`write_select`] makes the table from the query's
+//! statement when DuckDB ran all of it.
 
 pub use local::LocalDuck;
 #[cfg(any(test, feature = "test-support"))]
@@ -27,7 +28,7 @@ use std::{
     sync::Arc,
 };
 use stoat_kit::value::Value;
-pub use write::{write_rows, TableWrite, WriteError};
+pub use write::{write_rows, write_select, TableWrite, WriteError};
 
 mod cell;
 // The local host layer is the syscall boundary itself, so its direct std::fs
