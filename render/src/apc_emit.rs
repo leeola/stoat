@@ -4246,13 +4246,15 @@ pub fn window_content_version(
         },
         // An image pane paints one label, so it feeds no pool. A commits list
         // pools its rows as a surface of its own rather than as a pane, and a
-        // changes view and a table paint on the live grid.
+        // changes view and a table paint on the live grid. A saved relation's
+        // view paints nothing before the pump turns it into a table.
         View::Editor(_)
         | View::Label(_)
         | View::Image { .. }
         | View::Commits(_)
         | View::DiffChanges(_)
-        | View::Table(_) => return None,
+        | View::Table(_)
+        | View::Database { .. } => return None,
     }
 
     Some(hasher.finish())

@@ -166,6 +166,9 @@ pub(crate) fn render_pane(
                 .centered()
                 .render(content_area, buf);
         },
+        // A saved relation's view lasts only until the next pump turns it into
+        // a table, so it paints nothing.
+        View::Database { .. } => {},
         View::Editor(editor_id) => {
             if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
@@ -4241,7 +4244,9 @@ fn pane_status_info(
                 .and_then(TermSession::display_title)
                 .unwrap_or("[term]"),
         ),
-        View::Image { path, .. } => owned(&stoat_state::paths::display_name(path)),
+        View::Image { path, .. } | View::Database { path, .. } => {
+            owned(&stoat_state::paths::display_name(path))
+        },
         View::Commits(_) => owned("[commits]"),
         View::Table(id) => match tables.get(*id) {
             Some(table) => table_status_info(table, buffers),

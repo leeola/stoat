@@ -5778,7 +5778,7 @@ impl Stoat {
                 }
                 None
             },
-            Some(View::Label(_) | View::Image { .. }) | None => None,
+            Some(View::Label(_) | View::Image { .. } | View::Database { .. }) | None => None,
         };
         if let Some(editor) = editor.and_then(|id| ws.editors.get_mut(id))
             && !editor.pinned

@@ -31,6 +31,7 @@ use crate::{
     review_walk::BlameCheckoutSnap,
     search_state::{LastSearch, SearchDirection},
     ssh::RemoteTarget,
+    table::{TableSource, TABLE_CLOSED},
     workspace::{diff::DiffBase, Tab, Workspace, WorkspaceUid},
 };
 use serde::{Deserialize, Serialize};
@@ -47,9 +48,6 @@ use std::{
 };
 use stoat_scheduler::Executor;
 use stoat_text::{Anchor, Bias, LineEnding, Point};
-
-/// The label a saved pane shows where a table stood that covered no view.
-const TABLE_CLOSED: &str = "Table (closed)";
 
 /// On-disk shape of [`FocusTarget`], preserving the pre-unit-variant wire format
 /// so older and newer state.ron files stay mutually readable.
@@ -366,22 +364,31 @@ impl WorkspaceStateV1 {
 }
 
 impl Workspace {
-    /// A copy of `tree` as a save writes it, each table shown as the view it
-    /// covers.
+    /// A copy of `tree` as a save writes it, with each table in a form a
+    /// restore can bring back.
     ///
-    /// A session saves no table, since a table is a run over a buffer that a
-    /// restore reads again. A table that covers nothing saves as the label a
-    /// table id read back becomes.
+    /// A session saves no table, since a restore can run a table again. A
+    /// file's table saves as the view it covers, whose buffer the restore
+    /// reads again, or as the label a table id read back becomes when it
+    /// covers nothing. A relation's table saves as a [`View::Database`] of its
+    /// database and relation.
     fn persisted_tree(&self, tree: &PaneTree) -> PaneTree {
         let mut copy = tree.persisted_copy();
         for (_, pane) in copy.all_panes_mut() {
-            if let View::Table(id) = pane.view {
-                pane.view = self
-                    .tables
-                    .get(id)
+            let View::Table(id) = pane.view else {
+                continue;
+            };
+
+            let table = self.tables.get(id);
+            pane.view = match table.map(|table| &table.source) {
+                Some(TableSource::Database { path, relation }) => View::Database {
+                    path: path.clone(),
+                    relation: relation.clone(),
+                },
+                Some(TableSource::File { .. }) | None => table
                     .and_then(|table| table.covered.clone())
-                    .unwrap_or_else(|| View::Label(TABLE_CLOSED.into()));
-            }
+                    .unwrap_or_else(|| View::Label(TABLE_CLOSED.into())),
+            };
         }
         copy
     }
@@ -1116,14 +1123,15 @@ fn stale_replacement(view: &View) -> Option<View> {
         // Terminal, commits, and changes view panes survive the sweep with a
         // dead id. The app respawns a fresh shell, list, or changes view for
         // each after restore. See the terminal, commits, and diff_changes
-        // handlers. An image pane refers to a file rather than a live session,
-        // so a restored one is as good as it was.
+        // handlers. An image pane and a saved relation's view refer to a file
+        // rather than a live session, so a restored one is as good as it was.
         View::Terminal(_)
         | View::Commits(_)
         | View::DiffChanges(_)
         | View::Label(_)
         | View::Editor(_)
-        | View::Image { .. } => None,
+        | View::Image { .. }
+        | View::Database { .. } => None,
     }
 }
 
@@ -1138,6 +1146,7 @@ mod tests {
         rebase::{ActiveRebase, RebasePause},
         review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkStash},
         selection::SelectionsCollection,
+        table::relation::RelationRef,
         workspace::diff::RevOrigin,
     };
     use std::{
@@ -2501,6 +2510,38 @@ mod tests {
         }
         for dock in fresh.docks.values() {
             assert!(matches!(&dock.view, View::Label(_)));
+        }
+    }
+
+    /// The first pump after a restore shows the relation again, so the sweep
+    /// leaves the saved view in place for it.
+    #[test]
+    fn a_database_view_survives_the_stale_sweep() {
+        assert_eq!(stale_replacement(&sales_database_view()), None);
+    }
+
+    #[test]
+    fn a_database_view_round_trips_through_ron() {
+        let mut ws = new_laid_out_workspace(PathBuf::from("/test"), &executor());
+        let focus = ws.panes.focus();
+        ws.panes.pane_mut(focus).view = sales_database_view();
+        let body = ron::to_string(&ws.to_state()).expect("the state serializes");
+        let back: WorkspaceStateV1 = ron::from_str(&body).expect("the state parses");
+
+        assert_eq!(
+            back.panes.pane(back.panes.focus()).view,
+            sales_database_view(),
+        );
+    }
+
+    /// The saved view of the `main.sales` table of `/test/stoat.duckdb`.
+    fn sales_database_view() -> View {
+        View::Database {
+            path: PathBuf::from("/test/stoat.duckdb"),
+            relation: Some(RelationRef {
+                schema: "main".to_string(),
+                name: "sales".to_string(),
+            }),
         }
     }
 

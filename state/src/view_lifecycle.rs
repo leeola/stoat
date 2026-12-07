@@ -149,8 +149,9 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
                 dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced);
             }
         },
-        // An image pane owns nothing to dispose. It holds a path and a size.
-        View::Label(_) | View::Image { .. } => {},
+        // An image pane owns nothing to dispose. It holds a path and a size, as
+        // a saved relation's view holds a path and a relation.
+        View::Label(_) | View::Image { .. } | View::Database { .. } => {},
     }
 }
 
@@ -217,8 +218,9 @@ pub fn view_is_live(ws: &Workspace, view: Option<&View>) -> bool {
         Some(View::Commits(id)) => ws.commit_lists.contains_key(*id),
         Some(View::DiffChanges(id)) => ws.diff_changes_views.contains_key(*id),
         Some(View::Table(id)) => ws.tables.contains_key(*id),
-        // An image pane refers to nothing that goes away.
-        Some(View::Image { .. }) => true,
+        // An image pane and a saved relation's view refer to nothing that goes
+        // away.
+        Some(View::Image { .. } | View::Database { .. }) => true,
         Some(View::Label(_)) | None => false,
     }
 }

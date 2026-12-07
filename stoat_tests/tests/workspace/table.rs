@@ -634,16 +634,8 @@ fn opening_the_same_file_again_keeps_the_table() {
 fn a_saved_session_restores_a_csv_as_a_table() {
     let mut h = TestHarness::default();
     open(&mut h, "sales.csv", SALES_CSV);
-    let state = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
-        .save_state(&state, &*h.stoat.fs_host)
-        .expect("the session saves");
-    let target = h.create_workspace();
-    h.set_active_workspace(target);
-    h.stoat.spawn_workspace_restore(target, state);
-    h.settle();
-    h.stoat.drive_background();
+    let state = save_session(&h);
+    restore_session(&mut h, state);
     let name = h
         .stoat
         .active_workspace()
@@ -651,6 +643,27 @@ fn a_saved_session_restores_a_csv_as_a_table() {
         .map(|table| table.name.clone());
 
     assert_eq!(name, Some("sales.csv".to_string()));
+}
+
+/// Saves the active workspace of `h` to a state file, whose path it answers.
+fn save_session(h: &TestHarness) -> PathBuf {
+    let state = PathBuf::from("/state/session.ron");
+    h.stoat
+        .active_workspace()
+        .save_state(&state, &*h.stoat.fs_host)
+        .expect("the session saves");
+    state
+}
+
+/// Restores the state file `state` into a fresh workspace of `h` that it makes
+/// active, then settles what the restore starts.
+fn restore_session(h: &mut TestHarness, state: PathBuf) {
+    let target = h.create_workspace();
+    h.set_active_workspace(target);
+    h.stoat.spawn_workspace_restore(target, state);
+    h.settle();
+    h.stoat.drive_background();
+    h.settle();
 }
 
 /// A diff view keeps its editor while a plain editor over the same kind of
@@ -2230,6 +2243,55 @@ fn a_file_table_reports_no_run_time() {
     let h = sales_table(24);
 
     assert_eq!(relation::run_time_text(focused_table(&h)), None);
+}
+
+/// A save writes a relation's table as its database's path and its relation,
+/// which a restore opens again.
+#[test]
+fn a_saved_session_holds_a_relation_view_by_its_path_and_name() {
+    let h = duck_table("stoat.duckdb", SALES_SQL);
+
+    assert_eq!(
+        saved_view(&h.stoat.active_workspace().to_state().panes),
+        View::Database {
+            path: PathBuf::from("/test/stoat.duckdb"),
+            relation: Some(RelationRef {
+                schema: "main".to_string(),
+                name: "sales".to_string(),
+            }),
+        },
+    );
+}
+
+/// The first pump after a restore shows the saved relation as a table again,
+/// whose run reads the database.
+#[test]
+fn a_saved_session_restores_a_relation_view() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    let state = save_session(&h);
+    restore_session(&mut h, state);
+
+    assert_eq!(
+        (&focused_table(&h).source, order_ids(&h)),
+        (&sales_relation(), SALES_IDS.map(String::from).to_vec()),
+    );
+}
+
+/// A restore whose database lacks the saved relation shows the closed label
+/// in the table's place.
+#[test]
+fn a_restore_without_the_relation_shows_the_closed_label() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    let state = save_session(&h);
+    h.fake_duck
+        .seed(
+            "/test/stoat.duckdb",
+            "DROP TABLE sales; CREATE TABLE other (a INTEGER);",
+        )
+        .expect("the database changes");
+    restore_session(&mut h, state);
+
+    assert_eq!(focused_view(&h), View::Label("Table (closed)".into()));
 }
 
 /// The paths of the focused table's tree rows.

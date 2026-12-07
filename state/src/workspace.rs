@@ -35,13 +35,14 @@ use crate::{
     input_history::InputHistory,
     kit_syntax,
     pane::{DockId, DockPanel, DockSide, FocusTarget, PaneId, PaneTree, Placement, View},
+    paths,
     rebase::{ActiveRebase, RebaseState},
     review_approval::ApprovedRows,
     run::{Cmd, CmdId, RunId, RunState},
     search_state::LastSearch,
     ssh::RemoteTarget,
     syntax_parse::{parse_buffer_step, ParseJobOutput},
-    table::{TableId, TableState},
+    table::{relation::RelationRef, TableId, TableState},
     term_session::{TermId, TermSession, ViewLocation},
     walkthrough::run::SlideParts,
     workspace::diff::{
@@ -1121,8 +1122,10 @@ impl Workspace {
     /// terminal or an agent names itself by the title its child set, cut to
     /// [`TAB_TITLE_MAX_COLS`], and by its kind until the child sets one. A
     /// commits list reads `commits`, in a parked tab too, and so does a rebase
-    /// screen opened over that list. A table reads as its file's name. A run
-    /// pane names its kind, an image names its file, and a label reads `pane`.
+    /// screen opened over that list. A table reads as its name, and a saved
+    /// relation's view as the name its table takes, the relation's qualified
+    /// name or its database file's name when it has none. A run pane names its
+    /// kind, an image names its file, and a label reads `pane`.
     pub fn view_title(&self, view: &View) -> String {
         match view {
             View::Editor(id) => self
@@ -1138,6 +1141,9 @@ impl Workspace {
                 .tables
                 .get(*id)
                 .map_or_else(|| "table".to_string(), |table| table.name.clone()),
+            View::Database { path, relation } => relation
+                .as_ref()
+                .map_or_else(|| paths::display_name(path), RelationRef::qualified),
             View::Run(_) => "run".to_string(),
             View::Image { path, .. } => path
                 .file_name()
@@ -2516,7 +2522,8 @@ impl Workspace {
                 | View::Terminal(_)
                 | View::Commits(_)
                 | View::Table(_)
-                | View::Image { .. } => {},
+                | View::Image { .. }
+                | View::Database { .. } => {},
             }
         }
         for id in self.buffers.preview_buffer_ids() {
@@ -2798,7 +2805,7 @@ pub fn view_kind(view: &View) -> &'static str {
         View::Terminal(_) => "terminal",
         View::Commits(_) => "commits",
         View::DiffChanges(_) => "diff_changes",
-        View::Table(_) => "table",
+        View::Table(_) | View::Database { .. } => "table",
         View::Image { .. } => "image",
     }
 }

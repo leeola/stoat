@@ -77,6 +77,10 @@ use tokio::sync::{
 
 pub mod relation;
 
+/// The label a restored pane shows where a table stood that the restore cannot
+/// bring back.
+pub(crate) const TABLE_CLOSED: &str = "Table (closed)";
+
 /// How many rows, from the first, a column's width measures.
 const WIDTH_SAMPLE: usize = 200;
 
@@ -2443,6 +2447,11 @@ struct Attached {
 /// Show each data file in the active workspace's panes as its buffer
 /// presents, answering whether a pane or a table changed.
 ///
+/// A pane that holds a saved session's [`View::Database`] first shows its
+/// relation as a table again, or the label `Table (closed)` when the database
+/// is missing, does not open, or lacks the relation. A parked tab's pane holds
+/// its view until the tab shows.
+///
 /// A pane whose plain editor holds a CSV or TSV buffer presenting as Data View
 /// shows a table over that editor, the one parked there when one waits, or a
 /// fresh one. A pane whose table reads a CSV or TSV buffer presenting as Text
@@ -2458,6 +2467,7 @@ struct Attached {
 /// A parked table leaves the workspace once its buffer is closed or no pane in
 /// any tab shows the editor it covers, since nothing can bring it back then.
 pub fn sync_data_views(stoat: &mut Stoat) -> bool {
+    let restored = restore_relations(stoat);
     let Stoat {
         workspaces,
         active_workspace,
@@ -2488,7 +2498,27 @@ pub fn sync_data_views(stoat: &mut Stoat) -> bool {
     }
 
     let dropped = drop_stranded_tables(ws);
-    changed || dropped
+    restored || changed || dropped
+}
+
+/// Show each saved relation's [`View::Database`] in the active workspace's
+/// panes as a table again, answering whether there was one.
+fn restore_relations(stoat: &mut Stoat) -> bool {
+    let saved: Vec<(PaneId, PathBuf, Option<RelationRef>)> = stoat
+        .active_workspace()
+        .panes
+        .all_panes()
+        .filter_map(|(id, pane)| match &pane.view {
+            View::Database { path, relation } => Some((id, path.clone(), relation.clone())),
+            _ => None,
+        })
+        .collect();
+
+    let restored = !saved.is_empty();
+    for (pane, path, relation) in saved {
+        relation::restore(stoat, pane, &path, relation);
+    }
+    restored
 }
 
 /// Show a table in pane `pane_id` over its editor `editor_id` when the editor

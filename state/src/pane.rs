@@ -4,7 +4,7 @@ use crate::{
     editor_state::{EditorId, EditorState},
     jumplist::{ChangeLanding, JumpList},
     run::RunId,
-    table::TableId,
+    table::{relation::RelationRef, TableId},
     term_session::TermId,
 };
 use ratatui::layout::Rect;
@@ -104,6 +104,18 @@ pub enum View {
     /// Its state lives in the workspace's `tables`, as a changes view's does,
     /// and holds the view it covers, which closing the table shows again.
     Table(TableId),
+    /// A DuckDB relation's table view as a saved session holds it, by its
+    /// database's path and its relation, `None` for a database that held none.
+    ///
+    /// A table's state ends with its session, so a save writes this in a
+    /// relation's table's place. It exists only between a save and the first
+    /// pump after a restore, which shows the relation again, or the closed
+    /// label when the database lacks it, as
+    /// [`sync_data_views`](crate::table::sync_data_views) says.
+    Database {
+        path: PathBuf,
+        relation: Option<RelationRef>,
+    },
 }
 
 /// How a pane is presented on screen.

@@ -10,7 +10,7 @@ use crate::{
     host::{DuckError, RelationInfo},
     pane::{PaneId, View},
     paths,
-    table::{self, TableId, TableSource, TableState},
+    table::{self, TableId, TableSource, TableState, TABLE_CLOSED},
 };
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -56,16 +56,7 @@ pub fn open_database(stoat: &mut Stoat, target: PaneId, path: &Path) -> Option<T
     if !stoat.active_workspace().panes.contains(target) {
         return None;
     }
-    let listed = match stoat.fs_host.exists(path) {
-        true => stoat
-            .duck_host
-            .open(path, false)
-            .and_then(|database| database.relations()),
-        false => Err(DuckError::Missing {
-            path: path.to_path_buf(),
-        }),
-    };
-    let relations = match listed {
+    let relations = match relations_of(stoat, path) {
         Ok(relations) => relations,
         Err(error) => {
             let name = paths::display_name(path);
@@ -110,6 +101,37 @@ pub fn show_relation(
     id
 }
 
+/// Show `relation` of the database at `path` in pane `target` as a restored
+/// session's [`View::Database`] asks, or the label [`TABLE_CLOSED`] when the
+/// database cannot show it.
+///
+/// The database cannot show it when its file is missing, it does not open, or
+/// it lists no relation of that schema and name. A database saved with no
+/// relation shows whenever it opens. It sets no status, since the label says
+/// what became of the view.
+///
+/// Panics when `target` is not a pane of the active workspace.
+pub(super) fn restore(
+    stoat: &mut Stoat,
+    target: PaneId,
+    path: &Path,
+    relation: Option<RelationRef>,
+) {
+    let holds = relations_of(stoat, path).is_ok_and(|relations| {
+        relation.as_ref().is_none_or(|relation| {
+            relations
+                .iter()
+                .any(|info| info.schema == relation.schema && info.name == relation.name)
+        })
+    });
+
+    if holds {
+        show_relation(stoat, target, path, relation);
+    } else {
+        stoat.active_workspace_mut().panes.pane_mut(target).view = View::Label(TABLE_CLOSED.into());
+    }
+}
+
 /// How long `table`'s last run took, as a relation's chip strip reads it after
 /// its count, such as `· 3 ms`.
 ///
@@ -148,6 +170,20 @@ fn time_text(took: Duration) -> String {
     match took.as_millis() {
         millis @ 0..1000 => format!("\u{b7} {millis} ms"),
         _ => format!("\u{b7} {}.{} s", took.as_secs(), took.subsec_millis() / 100),
+    }
+}
+
+/// The relations of the database at `path`, listed on the calling thread by
+/// one catalog query, or why the database does not open.
+fn relations_of(stoat: &Stoat, path: &Path) -> Result<Vec<RelationInfo>, DuckError> {
+    match stoat.fs_host.exists(path) {
+        true => stoat
+            .duck_host
+            .open(path, false)
+            .and_then(|database| database.relations()),
+        false => Err(DuckError::Missing {
+            path: path.to_path_buf(),
+        }),
     }
 }
 
