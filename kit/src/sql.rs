@@ -1022,6 +1022,87 @@ pub fn compile(table: &SqlTable, steps: &[PlanStep]) -> Compiled {
     Compiled { sql, steps, shape }
 }
 
+/// A `SELECT` of the rows of `compiled` with one column for each top-level
+/// field of a row, named by the field, for a `CREATE TABLE .. AS`.
+///
+/// [`compile`] names its output columns `c0`, `c1`, .., and only
+/// [`Compiled::shape`] knows the fields they stand for. This statement reads
+/// each field from those columns under the field's own name, and a nested
+/// record, such as one side of a join, as a STRUCT. It keeps the rows in the
+/// order the inner statement gives them, and each column the type the engine
+/// gives it, so an `INTEGER` stays `INTEGER`.
+///
+/// The rows stand for a query's result only when `compiled.steps` is the
+/// plan's step count, so a caller uses the statement only then.
+///
+/// A field whose name repeats an earlier one exactly takes that field's
+/// column with its own value, as [`Value::field`] reads the last field of a
+/// name.
+///
+/// It is `None` for a row that no table holds. That is a row that is no
+/// record or has no field, a row with two names that differ only by ASCII
+/// case, which the engine reads as one column name, and a row with a nested
+/// record that has no field or two names equal without ASCII case, which no
+/// STRUCT holds.
+pub fn table_select(compiled: &Compiled) -> Option<String> {
+    let Shape::Record(fields) = &compiled.shape else {
+        return None;
+    };
+
+    let mut columns: Vec<(&str, &Shape)> = Vec::new();
+    for (name, shape) in fields {
+        match columns.iter_mut().find(|(seen, _)| **seen == **name) {
+            Some(column) => column.1 = shape,
+            None => columns.push((name, shape)),
+        }
+    }
+    if columns.is_empty() || case_clash(columns.iter().map(|(name, _)| *name)) {
+        return None;
+    }
+
+    let items = columns
+        .iter()
+        .map(|(name, shape)| Some(format!("{} AS {}", item(shape)?, quote_ident(name))))
+        .collect::<Option<Vec<String>>>()?;
+    Some(format!(
+        "SELECT {} FROM ({}) AS q",
+        items.join(", "),
+        compiled.sql
+    ))
+}
+
+/// The expression over a statement's output columns that reads the value
+/// `shape` reads, or `None` when a record in it is one no STRUCT holds.
+fn item(shape: &Shape) -> Option<String> {
+    match shape {
+        // A field a row lacks reads as the NULL the statement answers in its
+        // value column, so the presence test goes unread.
+        Shape::Column(column) | Shape::Guarded { value: column, .. } => Some(format!("c{column}")),
+        Shape::Zeroed(column) => Some(format!("COALESCE(c{column}, 0)")),
+        Shape::Record(fields) => {
+            if fields.is_empty() || case_clash(fields.iter().map(|(name, _)| &**name)) {
+                return None;
+            }
+
+            let parts = fields
+                .iter()
+                .map(|(name, shape)| Some(format!("{} := {}", quote_ident(name), item(shape)?)))
+                .collect::<Option<Vec<String>>>()?;
+            Some(format!("struct_pack({})", parts.join(", ")))
+        },
+    }
+}
+
+/// Whether two of `names` are equal when ASCII case is ignored.
+fn case_clash<'n>(names: impl Iterator<Item = &'n str> + Clone) -> bool {
+    names.clone().enumerate().any(|(index, name)| {
+        names
+            .clone()
+            .skip(index + 1)
+            .any(|other| name.eq_ignore_ascii_case(other))
+    })
+}
+
 /// `name` as a SQL identifier, in double quotes with each `"` doubled, which
 /// reads back as `name` whatever it holds.
 pub fn quote_ident(name: &str) -> String {
@@ -1233,7 +1314,7 @@ fn whole_micros(nanosecond: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile, operand, quote_ident, Shape};
+    use super::{compile, operand, quote_ident, table_select, Compiled, Shape};
     use crate::{
         plan::{self, PlanStep},
         source::{
@@ -1354,6 +1435,15 @@ mod tests {
                 .map(|(name, shape)| (Arc::from(*name), shape.clone()))
                 .collect(),
         )
+    }
+
+    /// The table `SELECT` over a statement `S` whose rows read as `shape`.
+    fn table_select_of(shape: Shape) -> Option<String> {
+        table_select(&Compiled {
+            sql: "S".to_string(),
+            steps: 0,
+            shape,
+        })
     }
 
     /// A table with a column of each [`SqlType`], two texts, two integers, and
@@ -2587,5 +2677,82 @@ mod tests {
         ] {
             assert_eq!(from_sales(query), (0, read.clone()), "{query}");
         }
+    }
+
+    /// Each top-level field is a column under its own name. A guarded field
+    /// reads its value column alone, and a zeroed one reads a NULL as 0.
+    #[test]
+    fn a_table_select_names_each_column_by_its_field() {
+        let shape = record(&[
+            ("id", Shape::Column(0)),
+            (
+                "tier",
+                Shape::Guarded {
+                    value: 1,
+                    present: 2,
+                },
+            ),
+            ("total", Shape::Zeroed(3)),
+        ]);
+
+        assert_eq!(
+            table_select_of(shape).as_deref(),
+            Some("SELECT c0 AS \"id\", c1 AS \"tier\", COALESCE(c3, 0) AS \"total\" FROM (S) AS q"),
+        );
+    }
+
+    /// Each side of a joined row is one STRUCT column of the side's fields.
+    #[test]
+    fn a_joined_row_packs_each_side_as_a_struct() {
+        let shape = record(&[
+            (
+                "s",
+                record(&[("id", Shape::Column(0)), ("rep", Shape::Column(1))]),
+            ),
+            ("r", record(&[("id", Shape::Column(2))])),
+        ]);
+
+        assert_eq!(
+            table_select_of(shape).as_deref(),
+            Some(
+                "SELECT struct_pack(\"id\" := c0, \"rep\" := c1) AS \"s\", \
+                 struct_pack(\"id\" := c2) AS \"r\" FROM (S) AS q"
+            ),
+        );
+    }
+
+    /// A name that repeats takes the column of its first field with the
+    /// value of its last, as a record's field read does.
+    #[test]
+    fn a_repeated_field_keeps_its_last_value_in_the_first_place() {
+        let shape = record(&[
+            ("id", Shape::Column(0)),
+            ("n", Shape::Column(1)),
+            ("id", Shape::Column(2)),
+        ]);
+
+        assert_eq!(
+            table_select_of(shape).as_deref(),
+            Some("SELECT c2 AS \"id\", c1 AS \"n\" FROM (S) AS q"),
+        );
+    }
+
+    /// A row of no field, a row that is no record, names that differ only by
+    /// case, and a nested record no STRUCT holds give no statement.
+    #[test]
+    fn a_row_no_table_holds_has_no_select() {
+        let case_pair = || record(&[("a", Shape::Column(0)), ("A", Shape::Column(1))]);
+
+        assert_eq!(
+            [
+                record(&[]),
+                Shape::Column(0),
+                case_pair(),
+                record(&[("s", record(&[]))]),
+                record(&[("s", case_pair())]),
+            ]
+            .map(table_select_of),
+            [None, None, None, None, None],
+        );
     }
 }
