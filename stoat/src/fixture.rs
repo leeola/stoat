@@ -14,6 +14,7 @@
 //! Gated behind the non-default `fixture` feature so production builds carry no
 //! test-scaffolding code.
 
+use crate::host::{DuckError, DuckHost, LocalDuck};
 use flate2::{write::GzEncoder, Compression};
 use git2::{build::CheckoutBuilder, Commit, Repository, RepositoryInitOptions, Signature, Time};
 use snafu::{ResultExt, Snafu};
@@ -782,6 +783,13 @@ pub enum FixtureError {
         #[snafu(implicit)]
         location: snafu::Location,
     },
+
+    #[snafu(display("database build failed: {source}"))]
+    Duck {
+        source: DuckError,
+        #[snafu(implicit)]
+        location: snafu::Location,
+    },
 }
 
 /// Build the named fixture as a git repository rooted at `dest`.
@@ -834,6 +842,11 @@ pub enum FixtureError {
 ///   orders, so its Text runs 60 lines, and `data/sales.csv.gz` holds the same text under gzip.
 ///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text. The csv opens as the table
 ///   grid, and the chord that flips it to Text shows the header strip over its text.
+/// - `duck-table`: one commit of the `data-view` fixture's `data/sales.csv`, then an untracked
+///   `stoat.duckdb` whose `main.sales` table holds the csv's 59 orders in typed columns, with the
+///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
+///   writes it as the fixture materializes, so no binary database is checked in, and it stays out
+///   of the commit, so the commit ids reproduce whatever bytes DuckDB writes.
 /// - `walkthrough`: a four-file cargo crate committed with a six-stop tour under
 ///   `.stoat/walkthroughs/tour.json`, so the walkthrough player opens on real code. The tour covers
 ///   a one-line focus, a many-line focus, a step that glides more than a screen, several
@@ -878,9 +891,9 @@ pub enum FixtureError {
 ///   renamed handler arm in the diff view, and a plain stop lands on a file the edits leave alone,
 ///   which shows plain.
 ///
-/// Fails with [`FixtureError::UnknownFixture`] for an unrecognized `name`, or
+/// Fails with [`FixtureError::UnknownFixture`] for an unrecognized `name`,
 /// [`FixtureError::Git`] / [`FixtureError::Io`] if the repository cannot be
-/// written.
+/// written, or [`FixtureError::Duck`] if a database cannot be built.
 pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
     match name {
         "basic-diff" => materialize_basic_diff(dest),
@@ -895,6 +908,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "rust-diff" => materialize_rust_diff(dest),
         "read-only" => materialize_read_only(dest),
         "data-view" => materialize_data_view(dest),
+        "duck-table" => materialize_duck_table(dest),
         "walkthrough" => walkthrough::tour::materialize(dest),
         "walkthrough-marks" => walkthrough::marks::materialize(dest),
         "walkthrough-card" => walkthrough::card::materialize(dest),
@@ -1130,6 +1144,57 @@ fn materialize_data_view(dest: &Path) -> Result<(), FixtureError> {
         ],
     )?;
     Ok(())
+}
+
+/// Commit the sales csv, then build `stoat.duckdb` beside it from
+/// [`sales_statements`], untracked.
+///
+/// The database file is closed by the time this returns, so a later open of it
+/// starts a DuckDB instance of its own.
+fn materialize_duck_table(dest: &Path) -> Result<(), FixtureError> {
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit_bytes(
+        "initial commit",
+        &[("data/sales.csv", DATA_VIEW_SALES_CSV.as_bytes())],
+    )?;
+
+    let database = LocalDuck::new()
+        .open(&dest.join("stoat.duckdb"), true)
+        .context(DuckSnafu)?;
+    let statements = sales_statements();
+    let statements: Vec<&str> = statements.iter().map(String::as_str).collect();
+    database.execute(&statements).context(DuckSnafu)
+}
+
+/// The SQL that builds the `duck-table` fixture's `main.sales` table from
+/// [`DATA_VIEW_SALES_CSV`].
+///
+/// The statements make the table with the csv's seven columns and their types,
+/// insert each order in file order, and set the comment
+/// `imported from data/sales.csv`. An insert writes `order_id`, `qty`, and
+/// `revenue` bare and quotes the other fields, which the csv never quotes
+/// itself.
+fn sales_statements() -> Vec<String> {
+    let inserts = DATA_VIEW_SALES_CSV.lines().skip(1).map(|line| {
+        let values: Vec<String> = line
+            .split(',')
+            .enumerate()
+            .map(|(index, field)| match index {
+                0 | 4 | 5 => field.to_string(),
+                _ => format!("'{}'", field.replace('\'', "''")),
+            })
+            .collect();
+        format!("INSERT INTO sales VALUES ({})", values.join(", "))
+    });
+
+    let mut statements = vec![
+        "CREATE TABLE sales (order_id BIGINT, date DATE, region VARCHAR, product VARCHAR, \
+         qty INTEGER, revenue DECIMAL(10,2), rep VARCHAR)"
+            .to_string(),
+    ];
+    statements.extend(inserts);
+    statements.push("COMMENT ON TABLE sales IS 'imported from data/sales.csv'".to_string());
+    statements
 }
 
 /// Builder over a real git2 repository, modeled on the `TestRepo` helper used
@@ -1396,7 +1461,9 @@ impl FixtureRepo {
 mod tests {
     use super::*;
     use crate::host::{
+        duckdb::{ColumnInfo, RelationKind},
         CherryPickOutcome, CommitFileChangeKind, GitHost, LocalGit, RebaseTodo, RebaseTodoOp,
+        RelationInfo,
     };
     use git2::{ObjectType, Sort, TreeWalkMode, TreeWalkResult};
 
@@ -1764,21 +1831,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         materialize("data-view", dir.path()).unwrap();
-
-        let git = Repository::open(dir.path()).unwrap();
-        let mut names = Vec::new();
-        git.head()
-            .unwrap()
-            .peel_to_tree()
-            .unwrap()
-            .walk(TreeWalkMode::PreOrder, |root, entry| {
-                if entry.kind() == Some(ObjectType::Blob) {
-                    names.push(format!("{root}{}", entry.name().unwrap()));
-                }
-                TreeWalkResult::Ok
-            })
-            .unwrap();
-        names.sort();
+        let names = head_files(dir.path());
 
         let csv = std::fs::read_to_string(dir.path().join("data/sales.csv")).unwrap();
         let mut gunzipped = String::new();
@@ -1804,6 +1857,82 @@ mod tests {
                 60,
             ),
         );
+    }
+
+    /// The statements make the table, insert the csv's 59 orders in file
+    /// order with their numbers bare, and end with the table's comment.
+    #[test]
+    fn sales_statements_insert_every_order_of_the_csv() {
+        let statements = sales_statements();
+
+        assert_eq!(
+            (statements.len(), statements[1].as_str(), statements.last()),
+            (
+                61,
+                "INSERT INTO sales VALUES \
+                 (10241, '2026-10-13', 'west', 'stoat tee', 6, 144.00, 'ada')",
+                Some(&"COMMENT ON TABLE sales IS 'imported from data/sales.csv'".to_string()),
+            ),
+        );
+    }
+
+    /// The database holds the csv's orders as one typed table with its comment,
+    /// and the commit holds the csv alone, since the database stays untracked.
+    #[test]
+    fn duck_table_holds_the_sales_table() {
+        let dir = tempfile::tempdir().unwrap();
+        materialize("duck-table", dir.path()).unwrap();
+        let relations = LocalDuck::new()
+            .open(&dir.path().join("stoat.duckdb"), false)
+            .and_then(|database| database.relations())
+            .unwrap();
+        let columns = [
+            ("order_id", "BIGINT"),
+            ("date", "DATE"),
+            ("region", "VARCHAR"),
+            ("product", "VARCHAR"),
+            ("qty", "INTEGER"),
+            ("revenue", "DECIMAL(10,2)"),
+            ("rep", "VARCHAR"),
+        ]
+        .map(|(name, type_text)| ColumnInfo {
+            name: name.to_string(),
+            type_text: type_text.to_string(),
+        });
+
+        assert_eq!(
+            (relations, head_files(dir.path())),
+            (
+                vec![RelationInfo {
+                    schema: "main".to_string(),
+                    name: "sales".to_string(),
+                    kind: RelationKind::Table,
+                    rows: Some(59),
+                    columns: columns.to_vec(),
+                    comment: Some("imported from data/sales.csv".to_string()),
+                }],
+                vec!["data/sales.csv".to_string()],
+            ),
+        );
+    }
+
+    /// The path of each file in the tree of HEAD in the repository at `dir`,
+    /// sorted.
+    fn head_files(dir: &Path) -> Vec<String> {
+        let git = Repository::open(dir).expect("the fixture is a repository");
+        let mut names = Vec::new();
+        git.head()
+            .and_then(|head| head.peel_to_tree())
+            .expect("HEAD has a tree")
+            .walk(TreeWalkMode::PreOrder, |root, entry| {
+                if entry.kind() == Some(ObjectType::Blob) {
+                    names.push(format!("{root}{}", entry.name().expect("a utf-8 name")));
+                }
+                TreeWalkResult::Ok
+            })
+            .expect("the tree walks");
+        names.sort();
+        names
     }
 
     #[test]

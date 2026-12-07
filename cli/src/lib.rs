@@ -69,6 +69,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "five data files, a csv also under gzip, for the Data View",
     ),
     (
+        "duck-table",
+        "a sales csv and a stoat.duckdb that holds it as a table",
+    ),
+    (
         "walkthrough",
         "a four-file crate with a six-stop tour for the walkthrough player",
     ),
