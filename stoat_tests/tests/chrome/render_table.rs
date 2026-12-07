@@ -422,6 +422,15 @@ fn rows(h: &TestHarness, count: usize) -> Vec<String> {
         .collect()
 }
 
+/// The texts of grid row `row` between its runs of two or more blanks, one per
+/// column whose text holds no such run.
+fn parts(row: &str) -> Vec<&str> {
+    row.split("  ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
 /// The first `count` rows of `buf` as text, as [`rows`] reads a captured frame,
 /// for a frame read straight off one render.
 fn frame_rows(buf: &Buffer, count: u16) -> Vec<String> {
@@ -928,8 +937,9 @@ fn a_stray_string_keeps_its_quotes() {
     );
 }
 
-/// A list cell shows its count, as `[2]` for an order of two items, and a
-/// column of lists stands its counts flush right, as a column of numbers does.
+/// A list cell of a file's table shows its count, as `[2]` for an order of two
+/// items, and a column of lists stands its counts flush right, as a column of
+/// numbers does.
 ///
 /// The `items` column runs from 79 to 88, as wide as its header `items list`,
 /// so the header and each count end at cell 88.
@@ -2359,14 +2369,9 @@ fn the_pixel_header_of_a_csv_draws_no_tag() {
 fn the_header_of_a_nested_relation_reads_short_tags() {
     let h = duck_in_cells_at(160, ORDERS_SQL);
     let header = rows(&h, 4).pop().expect("the header row");
-    let parts: Vec<&str> = header
-        .split("  ")
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
 
     assert_eq!(
-        parts,
+        parts(&header),
         [
             "order_id BIGINT",
             "customer STRUCT(name, tier, since)",
@@ -2399,6 +2404,90 @@ fn the_pixel_header_of_a_nested_relation_reads_short_tags() {
             ("customer", "STRUCT(name, tier, since)"),
             &[]
         ),
+    );
+}
+
+/// A relation's STRUCT, list, and JSON cells read as their previews in the
+/// grid. A STRUCT's marks are muted, its field names take the tree's key color,
+/// and its strings the string color. A JSON cell reads its stored text in a
+/// string cell's color.
+#[test]
+fn a_nested_cell_reads_its_preview() {
+    let h = duck_in_cells_at(160, ORDERS_SQL);
+    let row = rows(&h, 5).pop().expect("body row 0");
+    let inks = [
+        (23, scope::UI_TEXT_MUTED),
+        (24, scope::UI_TABLE_TREE_KEY),
+        (30, "syntax.string"),
+        (93, scope::UI_TABLE_CELL_STRING),
+    ];
+
+    assert_eq!(
+        (parts(&row), inks.map(|(x, _)| ink(&h, x, 4))),
+        (
+            vec![
+                "1",
+                "10245",
+                "{name: \"Rue\", tier: \"gold\", \u{2026}}",
+                "[{\u{2026}}]",
+                "[\"gift\", \"vip\"]",
+                r#"{"source":"web","coupon":null}"#,
+                "118.00",
+            ],
+            inks.map(|(_, name)| scope_fg(&h, name)),
+        ),
+    );
+}
+
+/// A relation's list column stands its name and its previews at its left, as a
+/// column of text does.
+///
+/// The `tags` column runs from 76 to 90, as wide as Rue's two tags, so the
+/// header and Kai's one tag show where a shorter text starts.
+#[test]
+fn a_list_column_of_a_relation_starts_at_the_left() {
+    let h = duck_in_cells_at(160, ORDERS_SQL);
+
+    assert_eq!(
+        (3..6).map(|y| field(&h, y, 76..91)).collect::<Vec<_>>(),
+        [
+            "tags VARCHAR[] ",
+            "[\"gift\", \"vip\"]",
+            "[\"gift\"]       "
+        ],
+    );
+}
+
+/// A relation's pixel STRUCT cell draws a run per part of its preview at the Ui
+/// size, from 6 px inside the column, each where the one before it ends.
+///
+/// The marks are muted, the field names blue, and the strings green, as the
+/// tree draws a key and a string. The JSON cell draws its stored text in a
+/// string cell's gray.
+#[test]
+fn a_struct_cell_draws_one_run_per_part() {
+    let h = duck_in_pixels_at(160, ORDERS_SQL);
+    let (customer, at) = column_runs(&h, 0, &[15], 34);
+    let (meta, meta_at) = column_runs(&h, 0, &[15, 34, 15, 15], 33);
+    let rue = [
+        ("{", MUTED),
+        ("name", TREE_KEY),
+        (": ", MUTED),
+        ("\"Rue\"", TREE_STRING),
+        (", ", MUTED),
+        ("tier", TREE_KEY),
+        (": ", MUTED),
+        ("\"gold\"", TREE_STRING),
+        (", \u{2026}}", MUTED),
+    ];
+    let stored = [(r#"{"source":"web","coupon":null}"#, GRAY)];
+
+    assert_eq!(
+        [customer, meta],
+        [
+            chained_runs(&h, at, &rue),
+            chained_runs(&h, meta_at, &stored)
+        ],
     );
 }
 
@@ -6148,6 +6237,39 @@ fn tagged_column(
         col += advance(mark, ui);
     }
     runs
+}
+
+/// The runs on body row `row` of `h`'s pixel grid that start inside its column
+/// `chars` wide standing after columns of `before` chars, under a one-line
+/// query, and the col 6 px inside the column where a text flush left starts.
+fn column_runs(h: &TestHarness, row: u16, before: &[u16], chars: u16) -> (Vec<TreeRun>, i16) {
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
+    let [.., left] = frame_inner(h);
+    let x = left + 34 + before.iter().map(|&chars| px(chars)).sum::<i32>();
+
+    let cols = px_col(x)..px_col(x + px(chars));
+    let runs = tree_runs(h, Some(row))
+        .into_iter()
+        .filter(|run| cols.contains(&run.0))
+        .collect();
+    (runs, px_col(x + 6))
+}
+
+/// Runs of `parts` at the Ui size of `h`'s theme from col `col` on, each where
+/// the one before it ends, as a pixel grid draws a cell's preview.
+fn chained_runs(h: &TestHarness, mut col: i16, parts: &[(&str, [u8; 3])]) -> Vec<TreeRun> {
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    parts
+        .iter()
+        .map(|&(text, color)| {
+            let run = (col, color, ui, false, text.to_string());
+            let advance = text_run::advance_sixteenths(text.chars().count(), ui);
+            col += i16::try_from(advance).expect("a run on screen");
+            run
+        })
+        .collect()
 }
 
 /// The runs in the 34 px lead of body row `row` of `h`'s pixel grid, under a

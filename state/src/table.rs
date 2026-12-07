@@ -1278,6 +1278,17 @@ impl TableState {
         }
     }
 
+    /// Whether a grid cell that holds a record or a list shows its
+    /// [`shape::preview`] rather than its count or an ellipsis in braces.
+    ///
+    /// A database's relation previews them whether or not DuckDB ran its
+    /// query, as the StructTable board draws a STRUCT and a list. A file's
+    /// table keeps the count and the ellipsis, as the StructRaw board draws a
+    /// JSON file's list.
+    pub fn previews(&self) -> bool {
+        matches!(self.source, TableSource::Database { .. })
+    }
+
     /// Whether the table's cells can take an edit, as far as the table as a
     /// whole decides it.
     ///
@@ -1826,9 +1837,10 @@ impl TableState {
                 .iter()
                 .map(|column| engine_type(self, column))
                 .collect();
+            let previews = self.previews();
             (
-                column_widths(columns, rows, &self.chips, &tags),
-                column_widths(columns, rows, &self.chips, &engine_types),
+                column_widths(columns, rows, &self.chips, &tags, previews),
+                column_widths(columns, rows, &self.chips, &engine_types, previews),
             )
         };
         self.result.widths = widths;
@@ -3551,11 +3563,15 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
 /// A column's header is its name, then the marks `chips` put after it, then a
 /// space and its tag in `tags` when it has one, so a header that fits its
 /// column shows its marks and its Type Tag.
+///
+/// Where `previews` holds, a record or a list measures its [`shape::preview`],
+/// as a grid that [`TableState::previews`] shows it.
 pub fn column_widths(
     columns: &[Column],
     rows: &[Row],
     chips: &[Chip],
     tags: &[Option<&str>],
+    previews: bool,
 ) -> Vec<u16> {
     columns
         .iter()
@@ -3565,10 +3581,7 @@ pub fn column_widths(
                 .iter()
                 .take(WIDTH_SAMPLE)
                 .filter_map(|row| shape::cell(row, column))
-                .map(|value| {
-                    let quote = shape::stray_string(&value, column);
-                    shape::cell_text(&value, quote).chars().count()
-                })
+                .map(|value| cell_chars(&value, column, previews))
                 .max()
                 .unwrap_or(0);
             let header = column.name.chars().count()
@@ -3579,6 +3592,23 @@ pub fn column_widths(
                 .clamp(MIN_WIDTH, MAX_WIDTH)
         })
         .collect()
+}
+
+/// The chars the grid cell of `value` in `column` shows, for
+/// [`column_widths`].
+///
+/// A record or a list shows its preview where `previews` holds. A preview
+/// longer than the widest column is cut to it, so measuring one costs no more
+/// than a column can show.
+fn cell_chars(value: &Value, column: &Column, previews: bool) -> usize {
+    if previews && matches!(value.kind(), Kind::List | Kind::Record) {
+        return shape::preview(value, usize::from(MAX_WIDTH))
+            .iter()
+            .map(|run| run.text.chars().count())
+            .sum();
+    }
+    let quote = shape::stray_string(value, column);
+    shape::cell_text(value, quote).chars().count()
 }
 
 /// Whether each column is a key column, one whose dominant kind is
@@ -3644,7 +3674,7 @@ mod tests {
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName},
         span::Span,
         syntax::parser,
-        value::Value,
+        value::{Record, Value},
     };
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
@@ -4152,9 +4182,9 @@ mod tests {
 
         assert_eq!(
             [
-                column_widths(&columns, &rows, &[], &untagged),
-                column_widths(&columns, &rows[200..], &[], &untagged),
-                column_widths(&columns, &rows, &[], &[Some("int"), None, None]),
+                column_widths(&columns, &rows, &[], &untagged, false),
+                column_widths(&columns, &rows[200..], &[], &untagged, false),
+                column_widths(&columns, &rows, &[], &[Some("int"), None, None], false),
             ],
             [[3, 3, 4], [3, 3, 40], [6, 3, 4]],
         );
@@ -4173,7 +4203,38 @@ mod tests {
         let rows: Vec<Row> = Arc::new(DocRelation(doc)).scan().collect();
         let columns = shape::columns(&rows);
 
-        assert_eq!(column_widths(&columns, &rows, &[], &[None]), [7]);
+        assert_eq!(column_widths(&columns, &rows, &[], &[None], false), [7]);
+    }
+
+    /// A column of records is as wide as a record's preview in a grid that
+    /// previews them, and as wide as an ellipsis in braces in one that does
+    /// not.
+    #[test]
+    fn a_previewed_column_is_as_wide_as_its_preview() {
+        let record = |fields: Vec<(&str, Value)>| {
+            let fields = fields
+                .into_iter()
+                .map(|(name, value)| (Arc::from(name), value))
+                .collect();
+            Value::Record(Arc::new(Record::new(fields)))
+        };
+        let text = |text: &str| Value::Str(Arc::from(text));
+        let rue = record(vec![
+            ("name", text("Rue")),
+            ("tier", text("gold")),
+            ("since", text("2021")),
+        ]);
+        let rows = [Row {
+            value: record(vec![("c", rue)]),
+            origin: None,
+            depth: None,
+        }];
+        let columns = shape::header_columns(&[Arc::from("c")]);
+
+        assert_eq!(
+            [true, false].map(|previews| column_widths(&columns, &rows, &[], &[None], previews)),
+            [vec![30], vec![3]],
+        );
     }
 
     /// The drop sets the job's flag and cancels the token its DuckDB reads run
@@ -4837,7 +4898,10 @@ mod tests {
             .collect();
 
         assert_eq!(
-            (marks, column_widths(&columns, &rows, &chips, &[None, None])),
+            (
+                marks,
+                column_widths(&columns, &rows, &chips, &[None, None], false)
+            ),
             (
                 vec![
                     HeaderMarks {

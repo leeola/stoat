@@ -26,7 +26,7 @@ use stoat_state::{
     editor_view,
     kit::{
         chip::{Chip, ChipKind},
-        shape::{self, Column, TreeRow},
+        shape::{self, Column, PreviewRole, TreeRow},
         value::{Kind, Value},
     },
     pane::Pane,
@@ -343,6 +343,9 @@ struct CellStyles {
     date: Style,
     null: Style,
     mixed: Style,
+    mark: Style,
+    field: Style,
+    quoted: Style,
 }
 
 impl CellStyles {
@@ -359,6 +362,27 @@ impl CellStyles {
             date: over(scope::UI_TABLE_CELL_DATE),
             null: over(scope::UI_TABLE_CELL_NULL),
             mixed: over(scope::UI_TABLE_CELL_MIXED),
+            mark: over(scope::UI_TEXT_MUTED),
+            field: over(scope::UI_TABLE_TREE_KEY),
+            quoted: over("syntax.string"),
+        }
+    }
+
+    /// The style a run of a cell's [`shape::preview`] takes by its `role`.
+    ///
+    /// The marks are muted, and a field name and a string take the colors a
+    /// tree row's key and string take. A number takes the int style whatever
+    /// its kind, and a document's stored text the string style of a cell.
+    fn preview(&self, role: PreviewRole) -> Style {
+        match role {
+            PreviewRole::Mark => self.mark,
+            PreviewRole::Key => self.field,
+            PreviewRole::Str => self.quoted,
+            PreviewRole::Number => self.int,
+            PreviewRole::Date => self.date,
+            PreviewRole::Bool => self.text,
+            PreviewRole::Null => self.null,
+            PreviewRole::Stored => self.string,
         }
     }
 
@@ -942,6 +966,7 @@ fn paint_regions(
 
     let numbers = row_number_style(frame.theme);
     let cells = CellStyles::new(frame.theme);
+    let previews = state.previews();
     let number_width = usize::from(regions.gutter.saturating_sub(1));
     let mut number = String::new();
     for ((index, row), y) in result
@@ -957,10 +982,22 @@ fn paint_regions(
 
         for placed in columns {
             let column = &result.columns[placed.index];
+            let value = shape::cell(row, column);
+            let room = usize::from(placed.end - placed.at);
+            if let Some(value) = previewed(value.as_ref(), previews) {
+                let mut x = placed.at;
+                for run in shape::preview(value, room) {
+                    let style = cells.preview(run.role);
+                    text::write_str_clipped(buf, x, y, &run.text, style, placed.end);
+                    x = x.saturating_add(cell_count(&run.text));
+                }
+                continue;
+            }
+
             let key = result.keys[placed.index];
-            let (content, style) = cells.of(shape::cell(row, column).as_ref(), column, key);
-            let content = fitted(&content, usize::from(placed.end - placed.at));
-            let at = aligned(placed, column, content.chars().count());
+            let (content, style) = cells.of(value.as_ref(), column, key);
+            let content = fitted(&content, room);
+            let at = aligned(placed, column, content.chars().count(), previews);
             text::write_str_clipped(buf, at, y, &content, style, placed.end);
         }
     }
@@ -1999,6 +2036,11 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// an open cell editor draws no text, since stoatty draws every run after every
 /// bar and [`paint_cell_edit_px`] draws the typed value there.
 ///
+/// A record or a list in a grid that [`TableState::previews`] them draws its
+/// [`shape::preview`] in the column's chars instead, a run per part in the
+/// style of its role, the first 6 px inside the column and each next where the
+/// one before it ends.
+///
 /// A `grid_focused` grid's Column Menu draws over the rows last, by
 /// [`paint_menu_px`].
 ///
@@ -2047,6 +2089,7 @@ fn paint_grid_px(
     let scale = theme.type_scale(TypeRole::Ui);
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
     let cells = CellStyles::new(theme);
+    let previews = state.previews();
 
     let number_style = row_number_style(theme);
     let number_color = fg(number_style);
@@ -2070,11 +2113,23 @@ fn paint_grid_px(
                 continue;
             }
             let column = &result.columns[px.index];
+            let value = shape::cell(row, column);
+            if let Some(value) = previewed(value.as_ref(), previews) {
+                let mut col = px.text_span(m).start;
+                for run in shape::preview(value, usize::from(px.chars)) {
+                    let style = cells.preview(run.role);
+                    grid_run(col, &run.text, fg(style), style, scale).render(anchor, buf, scene);
+                    let advance = text_run::advance_sixteenths(run.text.chars().count(), scale);
+                    col = col.saturating_add(advance);
+                }
+                continue;
+            }
+
             let key = result.keys[px.index];
-            let (content, style) = cells.of(shape::cell(row, column).as_ref(), column, key);
+            let (content, style) = cells.of(value.as_ref(), column, key);
             let content = px.fit(&content);
             let advance = text_run::advance_sixteenths(content.chars().count(), scale);
-            let col = aligned_px(px.text_span(m), column, advance);
+            let col = aligned_px(px.text_span(m), column, advance, previews);
             grid_run(col, &content, fg(style), style, scale).render(anchor, buf, scene);
         }
     }
@@ -2308,6 +2363,7 @@ fn paint_header_px(
         m.cols(HEADER_TAG_GAP_PX),
     );
     let anchor = placer.line(m, area, header.line, scene);
+    let previews = state.previews();
     for px in columns {
         let column = &state.result.columns[px.index];
         let span = px.text_span(m);
@@ -2333,7 +2389,7 @@ fn paint_header_px(
         let marked = named + marks_advance <= room;
         let label = named + if marked { marks_advance } else { 0 };
 
-        let col = aligned_px(span, column, label);
+        let col = aligned_px(span, column, label, previews);
         grid_run(col, &name, fg(style), style, scale).render(anchor, buf, scene);
 
         let mut pen = col + name_advance;
@@ -2394,8 +2450,8 @@ fn paint_header_band_px(
 /// Where text `advance` sixteenths wide starts in a pixel grid column's text
 /// span `span`, flush right for a column [`flush_right`] picks and flush left
 /// otherwise, as [`aligned`] places a cell's text.
-fn aligned_px(span: Range<u16>, column: &Column, advance: u16) -> u16 {
-    if !flush_right(column) {
+fn aligned_px(span: Range<u16>, column: &Column, advance: u16, previews: bool) -> u16 {
+    if !flush_right(column, previews) {
         return span.start;
     }
     span.end.saturating_sub(advance).max(span.start)
@@ -4202,6 +4258,7 @@ fn paint_header(
         .bg
         .filter(|_| focused);
     let scale = theme.type_scale(TypeRole::Small);
+    let previews = state.previews();
     for placed in columns {
         // A tag draws over an opaque box of the bg it is given, so the cursor
         // column's tag takes the cursor's bg along with its cells.
@@ -4225,7 +4282,7 @@ fn paint_header(
             .filter(|tag| name_chars + mark_chars + 1 + tag.chars().count() <= room);
         let label_chars = name_chars + mark_chars + tag.map_or(0, |tag| 1 + tag.chars().count());
 
-        let at = aligned(placed, column, label_chars);
+        let at = aligned(placed, column, label_chars, previews);
         text::write_str_clipped(buf, at, header.y, &name, style, placed.end);
         let mut x = at + u16::try_from(name_chars).unwrap_or(u16::MAX);
         if mark_chars > 0 {
@@ -4326,8 +4383,8 @@ fn query_style(theme: &Theme) -> Style {
 
 /// Where text `chars` cells wide starts in `placed`, flush right for a column
 /// [`flush_right`] picks and flush left otherwise.
-fn aligned(placed: &Placed, column: &Column, chars: usize) -> u16 {
-    if !flush_right(column) {
+fn aligned(placed: &Placed, column: &Column, chars: usize, previews: bool) -> u16 {
+    if !flush_right(column, previews) {
         return placed.at;
     }
     let chars = u16::try_from(chars).unwrap_or(u16::MAX);
@@ -4335,12 +4392,19 @@ fn aligned(placed: &Placed, column: &Column, chars: usize) -> u16 {
 }
 
 /// Whether `column`'s name and cells stand flush right, as they do in a column
-/// whose values are numbers or lists.
+/// whose values are numbers, or lists that read their counts.
 ///
-/// A list cell reads its count as `[n]`, so a column of them lines its counts
-/// up as a column of numbers lines up its digits.
-fn flush_right(column: &Column) -> bool {
-    column.kinds.numeric() || column.kinds.dominant() == Some(Kind::List)
+/// A list cell reads its count as `[n]` unless the grid `previews` it, so a
+/// column of counts lines them up as a column of numbers lines up its digits,
+/// while a column of previews starts at the left as text does.
+fn flush_right(column: &Column, previews: bool) -> bool {
+    column.kinds.numeric() || (!previews && column.kinds.dominant() == Some(Kind::List))
+}
+
+/// `value` when its grid cell draws it as its [`shape::preview`], a record or
+/// a list in a grid that `previews` them.
+fn previewed(value: Option<&Value>, previews: bool) -> Option<&Value> {
+    value.filter(|value| previews && matches!(value.kind(), Kind::List | Kind::Record))
 }
 
 /// `text` as it fits `room` cells, ending in U+2026 when it is longer.
