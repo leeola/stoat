@@ -2440,6 +2440,27 @@ fn the_header_of_a_nested_relation_reads_short_tags() {
     );
 }
 
+/// A filter on a field inside a STRUCT marks the STRUCT's column, between its
+/// name and its Type Tag, and no other column.
+#[test]
+fn a_filter_inside_a_struct_marks_its_column() {
+    let mut h = duck_in_cells_at(160, ORDERS_SQL);
+    ran_query(&mut h, "filter customer.tier == \"gold\"");
+    let header = rows(&h, 4).pop().expect("the header row");
+
+    assert_eq!(
+        parts(&header),
+        [
+            "order_id BIGINT",
+            "customer \u{25bf} STRUCT(name, tier, since)",
+            "items STRUCT[]",
+            "tags VARCHAR[]",
+            "meta JSON",
+            "total DECIMAL(10,2)",
+        ],
+    );
+}
+
 /// A relation's pixel header draws a STRUCT column's field names as its Type
 /// Tag, 5 px after the column's name at the Small size.
 #[test]

@@ -3458,8 +3458,19 @@ pub fn engine_type<'a>(table: &'a TableState, column: &Column) -> Option<&'a str
 /// A chip marks the column it reads, the one a filter condition tests against
 /// a literal or a sort key orders by as a bare path. A sort's mark is a
 /// triangle that points the way its chip's arrow does.
+///
+/// A chip on a path inside a column marks every column its path runs through,
+/// so `customer.tier == "gold"` marks a STRUCT column `customer`. A column
+/// whose name only starts the path's first name, such as `cust`, takes no
+/// mark.
 pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
-    let marks = |chip: &&Chip, kind| chip.kind == kind && chip.column.as_deref() == Some(name);
+    let runs_through = |column: &str| {
+        column
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+    };
+    let marks =
+        |chip: &&Chip, kind| chip.kind == kind && chip.column.as_deref().is_some_and(runs_through);
     HeaderMarks {
         filtered: chips.iter().any(|chip| marks(&chip, ChipKind::Filter)),
         sorted: chips
@@ -5326,6 +5337,27 @@ mod tests {
                 ],
                 vec![10, 7],
             ),
+        );
+    }
+
+    /// A chip on a path inside a column marks the column the path runs
+    /// through, and a column whose name only starts the path's first name
+    /// takes no mark.
+    #[test]
+    fn a_chip_on_a_path_marks_the_column_it_runs_through() {
+        let text =
+            "filter customer.tier == \"gold\" | sort {-meta.total} | filter customer_id == 1";
+        let chips = chip::chips(text, &parser::parse(text).node);
+        let marks = |filtered, sorted| HeaderMarks { filtered, sorted };
+
+        assert_eq!(
+            ["customer", "meta", "customer_id", "cust"].map(|name| header_marks(&chips, name)),
+            [
+                marks(true, None),
+                marks(false, Some('\u{25bc}')),
+                marks(true, None),
+                marks(false, None),
+            ],
         );
     }
 
