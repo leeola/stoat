@@ -8,7 +8,7 @@
 //! after it over the statement's rows.
 
 use crate::{
-    plan::{Expr, Field, Op, PathExpr, PlanStep, Root, Seg, SegKind, SortKey},
+    plan::{Builtin, Expr, Field, Op, PathExpr, PlanStep, Root, Seg, SegKind, SortKey},
     source::{SqlTable, SqlType},
     syntax::ast::BinaryOp,
     temporal::Temporal,
@@ -23,6 +23,18 @@ use std::{fmt::Display, sync::Arc};
 /// many digits or fewer convert to distinct doubles in their order, so the
 /// doubles compare as the engine compares the decimals.
 const EXACT_DECIMAL_DIGITS: usize = 15;
+
+/// The most digits a DECIMAL column holds for DuckDB's sum of it to be Kit's.
+///
+/// Kit's sum is null once a running total leaves the 96 bits of its decimal,
+/// while DuckDB's never is. Values of this many digits keep every total
+/// inside those bits over fewer than 2^31 rows, the most a table is taken to
+/// hold.
+const SUMMED_DECIMAL_DIGITS: u8 = 18;
+
+/// The fields of a result row in order, each by name with how the statement
+/// computes it.
+type Cells = Vec<(Arc<str>, Cell)>;
 
 /// A statement that runs the leading steps of a plan over one table.
 pub struct Compiled {
@@ -43,6 +55,10 @@ pub struct Compiled {
 pub enum Shape {
     /// The value of one output column.
     Column(usize),
+    /// The value of one output column, with a NULL read as the int 0.
+    ///
+    /// Kit's sum of no number is the int 0, where SQL's sum is NULL.
+    Zeroed(usize),
     /// The value of output column `value` in a row whose output column
     /// `present` is true, and a missing field in every other row.
     ///
@@ -58,7 +74,7 @@ struct Select {
     /// The `FROM` item, the table under the alias `t0`.
     from: String,
     /// Each field of a result row, with how the statement computes it.
-    cells: Vec<(Arc<str>, Cell)>,
+    cells: Cells,
     /// The conditions of the `WHERE` clause, one for each filter in step
     /// order, which a row must meet all of.
     wheres: Vec<String>,
@@ -66,10 +82,17 @@ struct Select {
     /// the last sort first.
     keys: Vec<String>,
     /// Whether the table numbers its rows as `t0.rowid`, the order that
-    /// breaks a sort's ties as the native stable sort does.
+    /// breaks a sort's ties as the native stable sort does, and whose least
+    /// in a group is the order Kit's groups come in.
     row_ids: bool,
     /// The skip and the count of the `take` the statement ends with.
     limit: Option<(u64, u64)>,
+    /// The terms of the `GROUP BY` clause, once a `group` has joined the
+    /// statement and its rows are the groups.
+    group: Option<Vec<String>>,
+    /// Whether an `aggregate` of the whole input has joined the statement,
+    /// which then gives one row.
+    folded: bool,
 }
 
 /// How a statement computes one field of its result rows.
@@ -91,6 +114,12 @@ struct Leaf {
     /// SQL reads a field of a NULL STRUCT as NULL, while Kit reads the path to
     /// it as missing, which equals nothing, not even null.
     present: Option<String>,
+    /// Whether the statement reads a NULL of the value as the int 0, as Kit
+    /// gives a sum of no number.
+    zeroed: bool,
+    /// Whether `sql` already compares a text by its bytes, as a group's key
+    /// does.
+    collated: bool,
 }
 
 impl Shape {
@@ -100,6 +129,10 @@ impl Shape {
     pub fn read(&self, row: &[Value]) -> Option<Value> {
         match self {
             Shape::Column(column) => row.get(*column).cloned(),
+            Shape::Zeroed(column) => match row.get(*column)? {
+                Value::Null => Some(Value::Int(0)),
+                value => Some(value.clone()),
+            },
             Shape::Guarded { value, present } => match row.get(*present) {
                 Some(Value::Bool(true)) => row.get(*value).cloned(),
                 _ => None,
@@ -125,7 +158,9 @@ impl Shape {
     /// Add the leaves of this shape, which stands at `path`, to `leaves`.
     fn gather_leaves(&self, path: &mut Vec<Arc<str>>, leaves: &mut Vec<(Vec<Arc<str>>, usize)>) {
         match self {
-            Shape::Column(column) | Shape::Guarded { value: column, .. } => {
+            Shape::Column(column)
+            | Shape::Zeroed(column)
+            | Shape::Guarded { value: column, .. } => {
                 leaves.push((path.clone(), *column));
             },
             Shape::Record(fields) => {
@@ -151,11 +186,10 @@ impl Select {
             .columns
             .iter()
             .map(|column| {
-                let leaf = Leaf {
-                    sql: format!("t0.{}", quote_ident(&column.name)),
-                    ty: column.ty.clone(),
-                    present: None,
-                };
+                let leaf = Leaf::new(
+                    format!("t0.{}", quote_ident(&column.name)),
+                    column.ty.clone(),
+                );
                 (Arc::clone(&column.name), Cell::Value(leaf))
             })
             .collect();
@@ -167,6 +201,8 @@ impl Select {
             keys: Vec::new(),
             row_ids: table.row_ids,
             limit: None,
+            group: None,
+            folded: false,
         }
     }
 
@@ -181,6 +217,14 @@ impl Select {
     /// A `select` or a `derive` changes neither the rows nor their order, so
     /// it joins at any point. Its fields become the cells that later steps
     /// read.
+    ///
+    /// A `group` or an `aggregate` folds the table's rows, so it joins once,
+    /// before any sort or `take`. A group also needs the row numbers, whose
+    /// least in each group is the order Kit's groups come in. After a group,
+    /// a sort or a `take` orders or limits the groups, while a filter, which
+    /// SQL would write as `HAVING`, ends the statement. After an aggregate of
+    /// the whole input, whose one row nothing orders, only a projection
+    /// joins.
     fn push(&mut self, op: &Op) -> bool {
         match op {
             Op::Select(fields) => {
@@ -197,14 +241,14 @@ impl Select {
                 self.cells.extend(cells);
                 true
             },
-            Op::Filter(expr) if self.limit.is_none() => {
+            Op::Filter(expr) if self.limit.is_none() && self.reads_rows() => {
                 let Some(condition) = self.condition(expr) else {
                     return false;
                 };
                 self.wheres.push(condition);
                 true
             },
-            Op::Sort(keys) if self.limit.is_none() && self.row_ids => {
+            Op::Sort(keys) if self.limit.is_none() && self.row_ids && !self.folded => {
                 let Some(terms) = keys
                     .iter()
                     .map(|key| self.sort_key(key))
@@ -215,12 +259,40 @@ impl Select {
                 self.keys.splice(0..0, terms);
                 true
             },
-            Op::Take { skip, count } if self.limit.is_none() => {
+            Op::Take { skip, count } if self.limit.is_none() && !self.folded => {
                 self.limit = Some((*skip, *count));
+                true
+            },
+            Op::Group { keys, steps } if self.foldable() && self.row_ids => {
+                let Some((terms, cells)) = self.grouped(keys, steps) else {
+                    return false;
+                };
+                self.group = Some(terms);
+                self.cells = cells;
+                true
+            },
+            Op::Aggregate(fields) if self.foldable() => {
+                let Some(cells) = self.folds(fields) else {
+                    return false;
+                };
+                self.folded = true;
+                self.cells = cells;
                 true
             },
             _ => false,
         }
+    }
+
+    /// Whether the statement's rows are still rows of the table, and not
+    /// groups or the one row of a fold.
+    fn reads_rows(&self) -> bool {
+        self.group.is_none() && !self.folded
+    }
+
+    /// Whether a `group` or an `aggregate` may fold the statement's rows,
+    /// which are the table's rows in their own order.
+    fn foldable(&self) -> bool {
+        self.reads_rows() && self.keys.is_empty() && self.limit.is_none()
     }
 
     /// The statement's text and the shape of its rows.
@@ -238,17 +310,29 @@ impl Select {
             format!(" WHERE {}", conditions.join(" AND "))
         };
 
-        let order = if self.keys.is_empty() {
+        let grouping = self.group.as_ref().map_or_else(String::new, |terms| {
+            format!(" GROUP BY {}", terms.join(", "))
+        });
+
+        // A group's rows come in the order of each group's first row, which
+        // also breaks the ties of a sort of them.
+        let tie = if self.group.is_some() {
+            "min(t0.rowid)"
+        } else {
+            "t0.rowid"
+        };
+        let order = if self.keys.is_empty() && self.group.is_none() {
             String::new()
         } else {
-            format!(" ORDER BY {}, t0.rowid", self.keys.join(", "))
+            let terms: Vec<&str> = self.keys.iter().map(String::as_str).chain([tie]).collect();
+            format!(" ORDER BY {}", terms.join(", "))
         };
 
         let limit = self.limit.map_or_else(String::new, |(skip, count)| {
             format!(" LIMIT {count} OFFSET {skip}")
         });
         let sql = format!(
-            "SELECT {} FROM {}{filter}{order}{limit}",
+            "SELECT {} FROM {}{filter}{grouping}{order}{limit}",
             items.join(", "),
             self.from
         );
@@ -259,7 +343,9 @@ impl Select {
     ///
     /// The items read each cell's value in cell order, then the presence test
     /// of each cell that has one. SQL selects at least one item, so a
-    /// statement of no cell selects `1`, which its shape never reads.
+    /// statement of no cell selects one its shape never reads. That item is
+    /// `count(*)` under an aggregate of the whole input, which keeps the
+    /// statement one row, and `1` otherwise.
     fn projection(&self) -> (Vec<String>, Shape) {
         let mut items: Vec<String> = self
             .cells
@@ -279,13 +365,15 @@ impl Select {
                         present: tested,
                     }
                 },
+                None if leaf.zeroed => Shape::Zeroed(column),
                 None => Shape::Column(column),
             };
             fields.push((Arc::clone(name), shape));
         }
 
         if items.is_empty() {
-            items.push("1 AS c0".to_string());
+            let unread = if self.folded { "count(*)" } else { "1" };
+            items.push(format!("{unread} AS c0"));
         }
         (items, Shape::Record(fields))
     }
@@ -428,7 +516,7 @@ impl Select {
     ///
     /// Every field reads the cells as they stand before the step, as each of
     /// Kit's fields reads the step's input row.
-    fn cells_of(&self, fields: &[Field]) -> Option<Vec<(Arc<str>, Cell)>> {
+    fn cells_of(&self, fields: &[Field]) -> Option<Cells> {
         fields
             .iter()
             .map(|field| {
@@ -438,6 +526,165 @@ impl Select {
                 Some((Arc::clone(&field.name), Cell::Value(self.resolve(path)?)))
             })
             .collect()
+    }
+
+    /// The `GROUP BY` terms and the cells of a `group` by `keys` that runs
+    /// `steps` over each group, or `None` when the statement cannot run it.
+    ///
+    /// The group's steps must be one `aggregate`. A group row holds its keys,
+    /// then the aggregate's fields that share no key's name, as Kit's group
+    /// rows do. A field a key hides must still fold in the engine, since Kit
+    /// folds it all the same and notes each value it skips.
+    fn grouped(&self, keys: &[Field], steps: &[PlanStep]) -> Option<(Vec<String>, Cells)> {
+        let [PlanStep {
+            op: Op::Aggregate(fields),
+            ..
+        }] = steps
+        else {
+            return None;
+        };
+        // SQL groups by at least one term, and `GROUP BY ()` gives a row over
+        // no input, where Kit gives no group.
+        if keys.is_empty() {
+            return None;
+        }
+
+        let mut cells = keys
+            .iter()
+            .map(|key| Some((Arc::clone(&key.name), Cell::Value(self.key(&key.expr)?))))
+            .collect::<Option<Cells>>()?;
+        let terms = cells
+            .iter()
+            .map(|(_, Cell::Value(leaf))| leaf.sql.clone())
+            .collect();
+
+        let folds = self.folds(fields)?;
+        cells.extend(
+            folds
+                .into_iter()
+                .filter(|(name, _)| !keys.iter().any(|key| key.name == *name)),
+        );
+        Some((terms, cells))
+    }
+
+    /// The value of the group key `expr`, or `None` for a key the engine
+    /// would not group by as Kit does.
+    ///
+    /// The key is a path to a value every row holds, of a type whose values
+    /// the engine holds equal exactly when Kit does. A text groups by its
+    /// bytes, and later steps read its key as the `GROUP BY` term itself,
+    /// which SQL requires of a grouped value. A float is no key, since its
+    /// two zeros tie and each engine may keep either. Nor is a temporal,
+    /// since the host reads a far date as null.
+    fn key(&self, expr: &Expr) -> Option<Leaf> {
+        let Expr::Path(path) = expr else {
+            return None;
+        };
+        let leaf = self.resolve(path)?;
+        if leaf.present.is_some() {
+            return None;
+        }
+
+        match leaf.ty {
+            SqlType::Bool | SqlType::Int { .. } => Some(leaf),
+            SqlType::Decimal { width, .. } if exact_width(width) => Some(leaf),
+            SqlType::Text => Some(Leaf {
+                sql: leaf.compared(),
+                collated: true,
+                ..leaf
+            }),
+            _ => None,
+        }
+    }
+
+    /// The cells of an `aggregate` of `fields`, or `None` when a field is no
+    /// fold the statement runs.
+    fn folds(&self, fields: &[Field]) -> Option<Cells> {
+        fields
+            .iter()
+            .map(|field| {
+                Some((
+                    Arc::clone(&field.name),
+                    Cell::Value(self.fold(&field.expr)?),
+                ))
+            })
+            .collect()
+    }
+
+    /// The value the statement folds `expr` to over its rows, or `None` for
+    /// an expression that is no one fold of one path the engine folds as Kit
+    /// does.
+    ///
+    /// SQL's folds skip a NULL as Kit's skip a null or a missing value, so a
+    /// field of a STRUCT folds as a column does. A count takes a type only
+    /// when its NULL is the one value the host reads as null.
+    ///
+    /// A sum or an average takes an int column narrower than BIGINT, whose
+    /// values below 2^32 in size keep every running total inside `i64` over
+    /// fewer than 2^31 rows. Its average makes the two conversions to `f64`
+    /// and the one division Kit makes. A sum also takes a decimal column of
+    /// [`SUMMED_DECIMAL_DIGITS`] or fewer, and reads the NULL of a sum of no
+    /// number as Kit's int 0.
+    ///
+    /// A min or a max takes a type the engine orders as Kit does and whose
+    /// ties are the same value, so both engines pick the same value.
+    fn fold(&self, expr: &Expr) -> Option<Leaf> {
+        let Expr::Aggregate { func, arg } = expr else {
+            return None;
+        };
+        let Expr::Path(path) = &**arg else {
+            return None;
+        };
+        let counted = SqlType::Int { wide: true };
+        if *func == Builtin::Count && path.root == Root::Row && path.segments.is_empty() {
+            return Some(Leaf::new("count(*)".to_string(), counted));
+        }
+
+        let leaf = self.resolve(path)?;
+        let value = &leaf.sql;
+        let extreme = || {
+            let name = if *func == Builtin::Min { "min" } else { "max" };
+            (format!("{name}({})", leaf.compared()), leaf.ty.clone())
+        };
+        let (sql, ty) = match (func, &leaf.ty) {
+            (
+                Builtin::Count,
+                SqlType::Bool
+                | SqlType::Int { .. }
+                | SqlType::Float
+                | SqlType::Decimal { .. }
+                | SqlType::Text
+                | SqlType::Struct(_),
+            ) => (format!("count({value})"), counted),
+            (Builtin::Sum, SqlType::Int { wide: false }) => (
+                format!("COALESCE(CAST(sum({value}) AS BIGINT), 0)"),
+                counted,
+            ),
+            (Builtin::Sum, SqlType::Decimal { width, scale })
+                if *width <= SUMMED_DECIMAL_DIGITS =>
+            {
+                let ty = SqlType::Decimal {
+                    width: 38,
+                    scale: *scale,
+                };
+                return Some(Leaf {
+                    zeroed: true,
+                    ..Leaf::new(format!("sum({value})"), ty)
+                });
+            },
+            (Builtin::Average, SqlType::Int { wide: false }) => (
+                format!("CAST(CAST(sum({value}) AS BIGINT) AS DOUBLE) / count({value})"),
+                SqlType::Float,
+            ),
+            (Builtin::Min | Builtin::Max, SqlType::Int { .. } | SqlType::Text) => extreme(),
+            (Builtin::Min | Builtin::Max, SqlType::Decimal { width, .. })
+                if exact_width(*width) =>
+            {
+                extreme()
+            },
+            _ => return None,
+        };
+        Some(Leaf::new(sql, ty))
     }
 
     /// The value `path` reads from a row of the statement, or `None` for a
@@ -471,6 +718,17 @@ impl Select {
 }
 
 impl Leaf {
+    /// A value every row holds, which reads as itself.
+    fn new(sql: String, ty: SqlType) -> Leaf {
+        Leaf {
+            sql,
+            ty,
+            present: None,
+            zeroed: false,
+            collated: false,
+        }
+    }
+
     /// The field `name` of this STRUCT value, or `None` when the value is no
     /// STRUCT or has no field of the name.
     fn field(&self, name: &str) -> Option<Leaf> {
@@ -484,10 +742,10 @@ impl Leaf {
             None => parent,
         };
 
+        let sql = format!("struct_extract({}, {})", self.sql, quote_text(name));
         Some(Leaf {
-            sql: format!("struct_extract({}, {})", self.sql, quote_text(name)),
-            ty: ty.clone(),
             present: Some(present),
+            ..Leaf::new(sql, ty.clone())
         })
     }
 
@@ -495,7 +753,7 @@ impl Leaf {
     /// bytes, in the order Kit compares strings in.
     fn compared(&self) -> String {
         match self.ty {
-            SqlType::Text => format!("{} COLLATE \"C\"", self.sql),
+            SqlType::Text if !self.collated => format!("{} COLLATE \"C\"", self.sql),
             _ => self.sql.clone(),
         }
     }
@@ -768,6 +1026,7 @@ mod tests {
         temporal::Temporal,
         value::Value,
     };
+    use rust_decimal::Decimal;
     use std::sync::Arc;
     use time::UtcOffset;
 
@@ -1459,6 +1718,265 @@ mod tests {
                     "SELECT struct_extract(t0.\"s\", 'pts') AS c0, t0.\"qty\" AS c1, (t0.\"s\" IS \
                      NOT NULL) AS c2 {FROM_T} ORDER BY t0.\"qty\" ASC NULLS LAST, t0.rowid"
                 )
+            ),
+        );
+    }
+
+    /// The keys lead each group row and hide a field of their name, a text
+    /// key groups by its bytes, and each group's least row number orders the
+    /// groups and breaks the ties of a sort of them.
+    #[test]
+    fn a_group_compiles_to_group_by_in_first_seen_order() {
+        let name = "t0.\"name\" COLLATE \"C\"";
+        let mean = "CAST(CAST(sum(t0.\"units\") AS BIGINT) AS DOUBLE) / count(t0.\"units\")";
+
+        assert_eq!(
+            [
+                "filter qty != null | group {name} (aggregate {n = count this}) | sort {-n, name} \
+                 | take 2",
+                "group {k = units, flag} (aggregate {flag = count this, n = count qty})",
+                "group {name} (aggregate {n = count this}) | select {m = n, name}",
+                "group {price} (aggregate {}) | take 1",
+                "group {name} (aggregate {m = average units, low = min name}) | sort {m, -low}",
+            ]
+            .map(compiled),
+            [
+                (
+                    4,
+                    format!(
+                        "SELECT {name} AS c0, count(*) AS c1 {FROM_T} WHERE ((NOT (t0.\"qty\" IS \
+                         NULL))) GROUP BY {name} ORDER BY count(*) DESC NULLS LAST, {name} ASC \
+                         NULLS LAST, min(t0.rowid) LIMIT 2 OFFSET 0"
+                    )
+                ),
+                (
+                    1,
+                    format!(
+                        "SELECT t0.\"units\" AS c0, t0.\"flag\" AS c1, count(t0.\"qty\") AS c2 \
+                         {FROM_T} GROUP BY t0.\"units\", t0.\"flag\" ORDER BY min(t0.rowid)"
+                    )
+                ),
+                (
+                    2,
+                    format!(
+                        "SELECT count(*) AS c0, {name} AS c1 {FROM_T} GROUP BY {name} ORDER BY \
+                         min(t0.rowid)"
+                    )
+                ),
+                (
+                    2,
+                    format!(
+                        "SELECT t0.\"price\" AS c0 {FROM_T} GROUP BY t0.\"price\" ORDER BY \
+                         min(t0.rowid) LIMIT 1 OFFSET 0"
+                    )
+                ),
+                (
+                    2,
+                    format!(
+                        "SELECT {name} AS c0, {mean} AS c1, min({name}) AS c2 {FROM_T} GROUP BY \
+                         {name} ORDER BY {mean} + 0 ASC NULLS LAST, min({name}) COLLATE \"C\" \
+                         DESC NULLS LAST, min(t0.rowid)"
+                    )
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_group_outside_the_set_stays_native() {
+        let read = compiled("").1;
+        for query in [
+            "group {d} (aggregate {n = count this})",
+            "group {day} (aggregate {n = count this})",
+            "group {big} (aggregate {n = count this})",
+            "group {s} (aggregate {n = count this})",
+            "group {t = s.tier} (aggregate {n = count this})",
+            "group {k = units + 1} (aggregate {n = count this})",
+            "group {nope} (aggregate {n = count this})",
+            "group {} (aggregate {n = count this})",
+            "group {name} (sort {qty} | aggregate {n = count this})",
+            "group {name} (aggregate {n = count this} | take 1)",
+            "group {name} (take 1)",
+            "group {name} (aggregate {name = sum qty, n = count this})",
+        ] {
+            assert_eq!(compiled(query), (0, read.clone()), "{query}");
+        }
+    }
+
+    /// A fold reads the table's rows in their own order, so it joins no
+    /// statement that orders or limits them. A group needs the row numbers
+    /// that order its groups. After a group only a filter ends the statement,
+    /// and after an aggregate of the whole input only a projection joins it.
+    #[test]
+    fn a_fold_joins_only_before_any_order_or_limit() {
+        assert_eq!(
+            [
+                "sort {qty} | group {name} (aggregate {n = count this})",
+                "take 3 | aggregate {n = count this}",
+                "group {name} (aggregate {n = count this}) | filter n > 1",
+                "group {name} (aggregate {n = count this}) | aggregate {m = count this}",
+                "group {name} (aggregate {t = sum price}) | sort {t}",
+                "aggregate {n = count this} | sort {n}",
+                "aggregate {n = count this} | take 1",
+                "aggregate {n = count this} | filter n > 1",
+                "aggregate {n = count this} | group {n} (aggregate {m = count this})",
+                "aggregate {n = count this} | select {m = n} | derive {k = m}",
+            ]
+            .map(|query| compiled(query).0),
+            [1, 1, 1, 1, 1, 1, 1, 1, 1, 3],
+        );
+
+        let unnumbered = SqlTable {
+            row_ids: false,
+            ..table()
+        };
+        assert_eq!(
+            [
+                "group {name} (aggregate {n = count this})",
+                "aggregate {n = count this}"
+            ]
+            .map(|query| compiled_over(&unnumbered, query).0),
+            [0, 1],
+        );
+    }
+
+    /// An aggregate of the whole input is one row, with no `GROUP BY` and no
+    /// order, also when it selects no field.
+    #[test]
+    fn an_aggregate_of_the_whole_input_is_one_row() {
+        assert_eq!(
+            [
+                "filter flag | aggregate {n = count this, total = sum price}",
+                "aggregate {}",
+                "aggregate {n = count this} | select {}",
+            ]
+            .map(|query| (compiled(query), shape_of(query))),
+            [
+                (
+                    (
+                        2,
+                        format!(
+                            "SELECT count(*) AS c0, sum(t0.\"price\") AS c1 {FROM_T} WHERE \
+                             (COALESCE(t0.\"flag\", FALSE))"
+                        )
+                    ),
+                    record(&[("n", Shape::Column(0)), ("total", Shape::Zeroed(1))]),
+                ),
+                ((1, format!("SELECT count(*) AS c0 {FROM_T}")), record(&[])),
+                ((2, format!("SELECT count(*) AS c0 {FROM_T}")), record(&[])),
+            ],
+        );
+    }
+
+    /// Each fold of one path compiles by the type of its value, and stays
+    /// native where the engine's fold of the type is not Kit's.
+    #[test]
+    fn each_fold_compiles_by_its_column_type() {
+        let read = compiled("").1;
+        for (fold, item) in [
+            ("count this", Some("count(*)")),
+            ("count flag", Some("count(t0.\"flag\")")),
+            ("count qty", Some("count(t0.\"qty\")")),
+            ("count d", Some("count(t0.\"d\")")),
+            ("count big", Some("count(t0.\"big\")")),
+            ("count name", Some("count(t0.\"name\")")),
+            ("count s", Some("count(t0.\"s\")")),
+            (
+                "count s.tier",
+                Some("count(struct_extract(t0.\"s\", 'tier'))"),
+            ),
+            (
+                "sum units",
+                Some("COALESCE(CAST(sum(t0.\"units\") AS BIGINT), 0)"),
+            ),
+            (
+                "sum s.pts",
+                Some("COALESCE(CAST(sum(struct_extract(t0.\"s\", 'pts')) AS BIGINT), 0)"),
+            ),
+            ("sum price", Some("sum(t0.\"price\")")),
+            ("sum big", Some("sum(t0.\"big\")")),
+            (
+                "average units",
+                Some("CAST(CAST(sum(t0.\"units\") AS BIGINT) AS DOUBLE) / count(t0.\"units\")"),
+            ),
+            ("min qty", Some("min(t0.\"qty\")")),
+            ("max units", Some("max(t0.\"units\")")),
+            ("max name", Some("max(t0.\"name\" COLLATE \"C\")")),
+            ("min cents", Some("min(t0.\"cents\")")),
+            ("count day", None),
+            ("count blob", None),
+            ("count nope", None),
+            ("sum qty", None),
+            ("sum d", None),
+            ("sum name", None),
+            ("sum this", None),
+            ("sum (units + 1)", None),
+            ("sum units / count this", None),
+            ("1", None),
+            ("average qty", None),
+            ("average price", None),
+            ("average d", None),
+            ("min d", None),
+            ("max big", None),
+            ("max day", None),
+            ("min flag", None),
+            ("min s", None),
+        ] {
+            let expected = match item {
+                Some(item) => (1, format!("SELECT {item} AS c0 {FROM_T}")),
+                None => (0, read.clone()),
+            };
+            assert_eq!(
+                compiled(&format!("aggregate {{x = {fold}}}")),
+                expected,
+                "{fold}"
+            );
+        }
+
+        let decimals = SqlTable {
+            columns: [18, 19]
+                .map(|width| SqlColumn {
+                    name: Arc::from(format!("w{width}")),
+                    ty: SqlType::Decimal { width, scale: 2 },
+                })
+                .into(),
+            ..table()
+        };
+        assert_eq!(
+            ["aggregate {x = sum w18}", "aggregate {x = sum w19}"]
+                .map(|query| compiled_over(&decimals, query).0),
+            [1, 0],
+        );
+    }
+
+    /// SQL's sum of no number is NULL, where Kit's is the int 0, while a sum
+    /// of numbers reads as itself and is a leaf of its record.
+    #[test]
+    fn a_null_decimal_sum_reads_as_the_int_zero() {
+        let zeroed = record(&[("total", Shape::Zeroed(1))]);
+        let read = |row: Vec<Value>| {
+            Shape::Zeroed(0)
+                .read(&row)
+                .map(|value| format!("{}:{value}", value.kind().name()))
+        };
+
+        assert_eq!(
+            (
+                [
+                    vec![Value::Null],
+                    vec![Value::Decimal(Decimal::new(150, 2))],
+                    vec![],
+                ]
+                .map(read),
+                zeroed.leaves(),
+            ),
+            (
+                [
+                    Some("int:0".to_string()),
+                    Some("decimal:1.50".to_string()),
+                    None
+                ],
+                vec![(vec![Arc::from("total")], 1)],
             ),
         );
     }

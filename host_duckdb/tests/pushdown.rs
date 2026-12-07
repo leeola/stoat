@@ -876,6 +876,136 @@ fn a_computed_field_stays_native() {
     }
 }
 
+/// The group rows are proved on the fixture's null keys, keys that differ
+/// only in case, a group whose one revenue is null, a field a key hides, and
+/// groups that tie on a sum or a min.
+#[test]
+fn each_pushed_group_agrees_with_the_native_engine() {
+    for query in [
+        "group {region} (aggregate {n = count this})",
+        "group {region} (aggregate {n = count qty, units = sum units, low = min revenue, high = \
+         max product, mean = average units})",
+        "group {product} (aggregate {total = sum revenue})",
+        "group {paid, region} (aggregate {n = count this})",
+        "group {k = units} (aggregate {n = count this})",
+        "group {region} (aggregate {region = count this, n = count qty})",
+        "filter qty != null | group {region} (aggregate {n = count this}) | sort {-n, region} | \
+         take 2",
+        "group {region} (aggregate {n = count this}) | select {n}",
+        "group {region} (aggregate {s = sum units}) | sort {-s}",
+        "group {region} (aggregate {m = average units}) | sort {m}",
+        "group {product} (aggregate {low = min revenue, high = max region}) | sort {low, -high}",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.steps, pushed.whole),
+            (query.split(" | ").count(), true),
+            "{query}"
+        );
+    }
+}
+
+/// An aggregate of the whole input is one row, whose folds of no row are a
+/// count of 0, sums of the int 0, and nulls. A field of a STRUCT folds as a
+/// column does, where a NULL STRUCT's field is missing.
+#[test]
+fn a_whole_input_aggregate_agrees_also_over_no_row() {
+    let empty = "filter qty > 100 | aggregate {n = count this, units = sum units, total = sum \
+                 revenue, low = min qty, mean = average units}";
+    for query in [
+        "aggregate {n = count this, units = sum units, low = min region, top = max revenue}",
+        empty,
+        "aggregate {}",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.steps, pushed.whole),
+            (query.split(" | ").count(), true),
+            "{query}"
+        );
+    }
+
+    let sales = Tables::new([("sales", relation(&database(&fixtures()), "sales"))]);
+    assert_eq!(
+        ran(empty, &sales).0,
+        ["{n: int:0, units: int:0, total: int:0, low: null:null, mean: null:null}"],
+    );
+
+    let people = agree_typed(
+        PEOPLE,
+        "people",
+        "aggregate {n = count who.tier, top = max who.name, pts = sum who.pts}",
+    );
+    assert_eq!((people.steps, people.whole), (1, true));
+}
+
+/// A text column's own collation leaves a pushed group keying bytes, as
+/// Kit's groups do, and a pushed min or max picking by bytes.
+#[test]
+fn a_text_group_ignores_the_column_collation() {
+    for query in [
+        "group {w} (aggregate {n = count this, low = min v, high = max v})",
+        "aggregate {low = min w, high = max w}",
+        "group {w} (aggregate {n = count this}) | sort {-w}",
+    ] {
+        let pushed = agree_typed(WORDS, "words", query);
+        assert_eq!(
+            (pushed.steps, pushed.whole),
+            (query.split(" | ").count(), true),
+            "{query}"
+        );
+    }
+}
+
+/// A fold the engine would not run as Kit does stays native, and so does a
+/// group over a relation with no row numbers to order its groups by.
+#[test]
+fn folds_outside_the_exact_set_stay_native() {
+    for query in [
+        "group {region} (aggregate {total = sum qty})",
+        "aggregate {mean = average qty}",
+        "aggregate {mean = average revenue}",
+        "aggregate {top = max day}",
+        "group {day} (aggregate {n = count this})",
+        "aggregate {r = sum units / count this}",
+    ] {
+        let pushed = agree(query);
+        assert_eq!(
+            (pushed.sql.as_str(), pushed.steps, pushed.whole),
+            (READ_SALES, 0, false),
+            "{query}"
+        );
+    }
+    for query in [
+        "sort {qty} | group {region} (aggregate {n = count this})",
+        "group {region} (aggregate {n = count this}) | filter n >= 3",
+        "group {region} (aggregate {total = sum revenue}) | sort {-total}",
+    ] {
+        let pushed = agree(query);
+        assert_eq!((pushed.steps, pushed.whole), (1, false), "{query}");
+    }
+
+    for query in [
+        "aggregate {s = sum d}",
+        "group {d} (aggregate {n = count this})",
+    ] {
+        let pushed = agree_typed(NUMBERS, "numbers", query);
+        assert_eq!((pushed.steps, pushed.whole), (0, false), "{query}");
+    }
+    let unnumbered = [
+        agree_typed(MARKS, "marks", "group {qty} (aggregate {n = count this})"),
+        agree_typed(
+            MARKS,
+            "marks",
+            "aggregate {n = count this, total = sum qty}",
+        ),
+    ];
+    assert_eq!(
+        unnumbered.map(|pushed| (pushed.steps, pushed.whole)),
+        [(0, false), (1, true)]
+    );
+}
+
 #[test]
 fn a_relation_answers_its_name_count_and_columns() {
     let db = database(&format!(
