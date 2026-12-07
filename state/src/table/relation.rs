@@ -7,7 +7,7 @@
 use crate::{
     app::Stoat,
     buffer_lifecycle,
-    host::{DuckError, RelationInfo},
+    host::{DuckError, RelationInfo, duckdb::types::DuckType},
     pane::{PaneId, View},
     paths,
     table::{self, TABLE_CLOSED, TableId, TableSource, TableState},
@@ -151,12 +151,23 @@ pub fn run_time_text(table: &TableState) -> Option<String> {
 /// The facts count the relation's columns and a table's rows, then give its
 /// comment when it has one. A view's rows take no part, since counting them
 /// would run its query. With no relation the facts read `no tables`.
+///
+/// A relation with nested columns, whose values an open row lists as detail
+/// rows, counts them after its columns, such as `6 cols · 3 nested`.
 pub(super) fn facts(relation: Option<&RelationInfo>) -> String {
     let Some(relation) = relation else {
         return "no tables".to_string();
     };
 
     let mut parts = vec![table::counted(relation.columns.len(), "col")];
+    let nested = relation
+        .columns
+        .iter()
+        .filter(|column| DuckType::parse(&column.type_text).nested())
+        .count();
+    if nested != 0 {
+        parts.push(format!("{nested} nested"));
+    }
     if let Some(rows) = relation.rows {
         let rows = usize::try_from(rows).unwrap_or(usize::MAX);
         parts.push(table::counted(rows, "row"));
@@ -199,8 +210,36 @@ fn open_failure(error: &DuckError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::time_text;
+    use super::{facts, time_text};
+    use crate::{
+        host::{
+            RelationInfo,
+            duckdb::{ColumnInfo, RelationKind},
+        },
+        test_fixture::table::ORDERS_TYPES,
+    };
     use std::time::Duration;
+
+    /// The orders table counts its STRUCT, its list of STRUCTs, and its JSON
+    /// column as nested, and leaves its list of strings out.
+    #[test]
+    fn facts_count_the_nested_columns() {
+        let orders = RelationInfo {
+            schema: "main".to_string(),
+            name: "orders".to_string(),
+            kind: RelationKind::Table,
+            rows: Some(3),
+            columns: ORDERS_TYPES
+                .map(|(name, type_text)| ColumnInfo {
+                    name: name.to_string(),
+                    type_text: type_text.to_string(),
+                })
+                .to_vec(),
+            comment: None,
+        };
+
+        assert_eq!(facts(Some(&orders)), "6 cols \u{b7} 3 nested \u{b7} 3 rows");
+    }
 
     #[test]
     fn a_run_time_reads_milliseconds_then_tenths_of_a_second() {

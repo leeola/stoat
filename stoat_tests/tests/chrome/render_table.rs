@@ -1549,6 +1549,41 @@ fn the_status_row_of_a_relation_shows_its_facts() {
     );
 }
 
+/// A relation's status row counts its nested columns and names the open row
+/// in its facts, and reads the place of a detail row as its row and the
+/// detail row's path.
+#[test]
+fn the_status_row_of_an_open_row_names_it_and_the_detail_path() {
+    let mut h = shown_duck(TestHarness::with_size(120, 24), ORDERS_SQL);
+    h.type_keys("j h l j j j");
+    h.snapshot();
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  test main.orders  duckdb table  6 cols \u{b7} 3 nested \u{b7} 3 rows \
+             \u{b7} row 2 expanded ",
+            " row 2 \u{b7} customer.tier",
+        ],
+    );
+}
+
+/// The place on the row numbers reads the cursor's row alone.
+#[test]
+fn the_status_place_on_the_row_numbers_reads_the_row() {
+    let mut h = shown_duck(TestHarness::with_size(120, 24), ORDERS_SQL);
+    h.type_keys("h");
+    h.snapshot();
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  test main.orders  duckdb table  6 cols \u{b7} 3 nested \u{b7} 3 rows ",
+            " row 1",
+        ],
+    );
+}
+
 /// The place counts the cursor's row from 1 and reads its column's name.
 #[test]
 fn the_status_row_shows_the_cursor_place() {

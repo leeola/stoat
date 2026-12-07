@@ -897,6 +897,20 @@ INSERT INTO orders VALUES
      [{'sku': 'mug', 'qty': 2}, {'sku': 'tee', 'qty': 1}], ['gift', 'eu'],
      '{"source":"web","coupon":"ERM10"}', 52.00);"#;
 
+    /// The columns of [`ORDERS_SQL`]'s table and their types as DuckDB spells
+    /// them, as a relation's listing and a run's columns carry them.
+    pub const ORDERS_TYPES: [(&str, &str); 6] = [
+        ("order_id", "BIGINT"),
+        (
+            "customer",
+            "STRUCT(\"name\" VARCHAR, tier VARCHAR, since VARCHAR)",
+        ),
+        ("items", "STRUCT(sku VARCHAR, qty INTEGER)[]"),
+        ("tags", "VARCHAR[]"),
+        ("meta", "JSON"),
+        ("total", "DECIMAL(10,2)"),
+    ];
+
     /// Three orders as the StructRaw board draws them, an array of JSON
     /// records with nested records, lists, a missing key, and a null.
     pub const ORDERS_JSON: &str = r#"[

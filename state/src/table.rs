@@ -3596,10 +3596,13 @@ pub fn query_label(frame: FrameKind) -> &'static str {
 /// source's facts go on to count the keys its result's records hold and the
 /// uneven ones, from [`shape::profile`].
 ///
-/// A relation's facts read its columns, a table's rows, and its comment, and
-/// `no tables` once a run ends without one. They are empty until a run reads
-/// the relation or ends. A relation's place reads the cursor's column before
-/// its row, such as `product · row 4`, in a query frame too.
+/// A relation's facts read its columns, its nested columns, a table's rows,
+/// and its comment, and `no tables` once a run ends without one. They are
+/// empty until a run reads the relation or ends. While a row is open they end
+/// by naming it, such as `row 2 expanded`. A relation's place reads the
+/// cursor's column before its row, such as `product · row 4`, in a query frame
+/// too. On the row numbers it reads the row alone, and on a detail row the row
+/// and the detail row's path, such as `row 2 · customer.tier`.
 pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     let gzip = if compressed { " \u{b7} gzip" } else { "" };
     let result = &table.result;
@@ -3610,13 +3613,19 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
             .filter(|_| !result.rows.is_empty())
             .map(|column| {
                 let row = cell_text::grouped(table.cursor.0 + 1);
-                match table.source {
-                    TableSource::File { .. } => format!(
+                match (&table.source, table.spot, table.detail()) {
+                    (TableSource::File { .. }, ..) => format!(
                         "{row} / {} \u{b7} {}",
                         cell_text::grouped(result.rows.len()),
                         column.name
                     ),
-                    TableSource::Database { .. } => format!("{} \u{b7} row {row}", column.name),
+                    (TableSource::Database { .. }, GridSpot::Detail(_), Some(detail)) => {
+                        format!("row {row} \u{b7} {}", table.details[detail].path)
+                    },
+                    (TableSource::Database { .. }, GridSpot::Lead, _) => format!("row {row}"),
+                    (TableSource::Database { .. }, ..) => {
+                        format!("{} \u{b7} row {row}", column.name)
+                    },
                 }
             }),
         TableLayout::Tree => table
@@ -3631,7 +3640,12 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     let mut facts = match (&table.source, &table.doc) {
         (TableSource::File { format, .. }, Some((_, doc))) => facts(*format, doc),
         (TableSource::Database { .. }, _) if relation_known => {
-            relation::facts(table.relation.as_ref())
+            let mut facts = relation::facts(table.relation.as_ref());
+            if let Some(open) = table.open() {
+                let row = cell_text::grouped(open + 1);
+                facts.push_str(&format!(" \u{b7} row {row} expanded"));
+            }
+            facts
         },
         _ => String::new(),
     };

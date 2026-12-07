@@ -179,6 +179,7 @@ mod tests {
     use crate::{
         host::duckdb::types::DuckType,
         table::{EngineType, SourceFormat, read_doc},
+        test_fixture::table::ORDERS_TYPES,
     };
     use std::{slice, sync::Arc};
     use stoat_kit::{
@@ -186,20 +187,6 @@ mod tests {
         source::Row,
         value::{Record, Value},
     };
-
-    /// The columns of order 10243 of the StructTable board and their DuckDB
-    /// types, as a relation's run sends them.
-    const ORDER_TYPES: [(&str, &str); 6] = [
-        ("order_id", "BIGINT"),
-        (
-            "customer",
-            "STRUCT(\"name\" VARCHAR, tier VARCHAR, since VARCHAR)",
-        ),
-        ("items", "STRUCT(sku VARCHAR, qty INTEGER)[]"),
-        ("tags", "VARCHAR[]"),
-        ("meta", "JSON"),
-        ("total", "DECIMAL(10,2)"),
-    ];
 
     fn string(text: &str) -> Value {
         Value::Str(Arc::from(text))
@@ -232,7 +219,7 @@ mod tests {
             origin: None,
             depth: None,
         };
-        let engine: Vec<EngineType> = ORDER_TYPES
+        let engine: Vec<EngineType> = ORDERS_TYPES
             .iter()
             .map(|(name, text)| {
                 let ty = DuckType::parse(text);
