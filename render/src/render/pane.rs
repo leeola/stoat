@@ -4332,23 +4332,28 @@ fn editor_status_info(
 ///
 /// A data file's table reads as its Data View whatever presentation its buffer
 /// holds, since the grid is what the pane draws. A Structured Text file's
-/// flip to Text closes only a focused table view of it.
+/// flip to Text closes only a focused table view of it. A database's table
+/// reads no buffer, so it carries no size and no Data View.
 fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatusInfo {
-    let compressed = buffers.read_only(table.buffer) == Some(ReadOnly::Compressed);
-    let text_len = buffers
-        .get(table.buffer)
+    let buffer = table.source.buffer();
+    let compressed =
+        buffer.and_then(|buffer| buffers.read_only(buffer)) == Some(ReadOnly::Compressed);
+    let text_len = buffer
+        .and_then(|buffer| buffers.get(buffer))
         .as_ref()
         .and_then(|buffer| buffer.read().ok())
         .map_or(0, |buffer| buffer.rope().len());
     let status = table::status(table, compressed);
-    let data = buffers
-        .path_for(table.buffer)
+    let data = buffer
+        .and_then(|buffer| buffers.path_for(buffer))
         .and_then(DataFormat::of)
         .map(|format| (format, Presentation::DataView));
 
     PaneStatusInfo {
         filename: Some(status.name.clone()),
-        disk_len: buffers.disk_len(table.buffer).filter(|_| compressed),
+        disk_len: buffer
+            .and_then(|buffer| buffers.disk_len(buffer))
+            .filter(|_| compressed),
         text_len,
         table: Some(status),
         data,

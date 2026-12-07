@@ -1,8 +1,9 @@
-//! The state of a table view, which reads its buffer's text as a document,
-//! runs a query over that document, and holds the rows the run sends back.
+//! The state of a table view, which reads a data file's buffer as a document
+//! or a relation of a DuckDB database, runs a query over it, and holds the
+//! rows the run sends back.
 //!
-//! The grid reads its buffer rather than its file, so it follows unsaved
-//! edits. Reading a large file and running a query over it take a while, so
+//! The grid of a file reads its buffer rather than the file, so it follows
+//! unsaved edits. Reading a large file and running a query over it take a while, so
 //! both go to the blocking pool, and the rows come back in batches that the
 //! run loop takes in, as the code search streams its matches.
 
@@ -16,7 +17,10 @@ use crate::{
     display_map::syntax_theme::SyntaxStyles,
     editor_state::{EditorId, EditorState},
     file_content,
-    host::{Cancel, Database, DuckError, DuckHost, DuckRelation, FsHost, RelationInfo},
+    host::{
+        duckdb::RelationKind, Cancel, Database, DuckError, DuckHost, DuckRelation, FsHost,
+        RelationInfo,
+    },
     input_view::InputView,
     kit_syntax,
     lsp::{
@@ -24,7 +28,9 @@ use crate::{
         pending::Pending,
     },
     pane::{PaneId, View},
+    paths,
     picker::RowMetrics,
+    table::relation::RelationRef,
     view_lifecycle,
     workspace::Workspace,
 };
@@ -68,6 +74,8 @@ use tokio::sync::{
     mpsc::{self, error::TryRecvError, UnboundedReceiver, UnboundedSender},
     Notify,
 };
+
+pub mod relation;
 
 /// How many rows, from the first, a column's width measures.
 const WIDTH_SAMPLE: usize = 200;
@@ -164,6 +172,51 @@ impl SourceFormat {
     /// their keys, so a table of it opens as a tree.
     pub fn structured(self) -> bool {
         matches!(self, SourceFormat::Json | SourceFormat::Ndjson)
+    }
+}
+
+/// Where a table view's rows come from, a data file's buffer or a relation of
+/// a DuckDB database.
+///
+/// A file's table reads its buffer's text, so it follows unsaved edits and
+/// runs again when the text changes. A database's table reads the database
+/// as each run starts, and no buffer backs it, so it runs again for a query
+/// edit or a run asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TableSource {
+    File {
+        buffer: BufferId,
+        format: SourceFormat,
+    },
+    /// The database at `path` and the relation the view reads, `None` for a
+    /// database that held no table or view when it opened.
+    Database {
+        path: PathBuf,
+        relation: Option<RelationRef>,
+    },
+}
+
+impl TableSource {
+    /// The buffer of a file's table, or `None` for a database's.
+    pub fn buffer(&self) -> Option<BufferId> {
+        match self {
+            TableSource::File { buffer, .. } => Some(*buffer),
+            TableSource::Database { .. } => None,
+        }
+    }
+
+    /// The format of a file's table, or `None` for a database's.
+    pub fn format(&self) -> Option<SourceFormat> {
+        match self {
+            TableSource::File { format, .. } => Some(*format),
+            TableSource::Database { .. } => None,
+        }
+    }
+
+    /// Whether the source holds JSON records, which nest, so a table of it
+    /// opens as a tree. A database's relation is flat, so it never does.
+    pub fn structured(&self) -> bool {
+        self.format().is_some_and(SourceFormat::structured)
     }
 }
 
@@ -562,6 +615,9 @@ pub enum CellRefusal {
     /// The cursor stands on no cell that a field of the source holds, as a
     /// value a query computed, or a grid with no rows.
     NoCell,
+    /// The source is a relation of a DuckDB database, which a cell edit does
+    /// not write.
+    Database,
 }
 
 impl CellRefusal {
@@ -575,6 +631,7 @@ impl CellRefusal {
             CellRefusal::QueryResult => "read only: query result",
             CellRefusal::Stale => "the file changed; run again",
             CellRefusal::NoCell => "no cell here",
+            CellRefusal::Database => "read only: duckdb table",
         }
     }
 }
@@ -683,14 +740,13 @@ enum Band {
     Body(usize),
 }
 
-/// A table view over one buffer, which reads the buffer's text as a document
-/// and shows a query's rows over it.
+/// A table view over a data file's buffer or a relation of a DuckDB database,
+/// which shows a query's rows over it.
 pub struct TableState {
-    /// The buffer whose text the table reads.
-    pub buffer: BufferId,
-    /// The file's name, which a diagnostic about the document names.
+    pub source: TableSource,
+    /// The name the view goes by, the file's name or the relation's qualified
+    /// name, which its tab and a diagnostic about the source read.
     pub name: String,
-    pub format: SourceFormat,
     /// The view the table covers in its pane, which closing the table shows
     /// again.
     pub covered: Option<View>,
@@ -754,6 +810,10 @@ pub struct TableState {
     /// The document of the buffer's text, with the buffer version it was
     /// read at, so a run over that version reads no text.
     doc: Option<(u64, Arc<Doc>)>,
+    /// What the last run read of the database's relation, its kind, its
+    /// columns, its rows, and its comment, `None` for a file and before the
+    /// first run.
+    pub relation: Option<RelationInfo>,
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
@@ -807,23 +867,25 @@ pub struct TableState {
 }
 
 impl TableState {
-    /// A table over `buffer` that has run nothing yet, which the next pump
+    /// A table over `source` that has run nothing yet, which the next pump
     /// reads, with its query in `query_editor` over `query_buffer`.
     ///
     /// See also:
     /// - [`insert_table`] to make the query's editor and buffer and put the table into a workspace.
     pub fn new(
-        buffer: BufferId,
+        source: TableSource,
         name: String,
-        format: SourceFormat,
         covered: Option<View>,
         query_editor: EditorId,
         query_buffer: BufferId,
     ) -> Self {
+        let layout = match source.structured() {
+            true => TableLayout::Tree,
+            false => TableLayout::Grid,
+        };
         Self {
-            buffer,
+            source,
             name,
-            format,
             covered,
             parked: false,
             mode: "normal".to_string(),
@@ -840,13 +902,11 @@ impl TableState {
             column_edges: Vec::new(),
             strip_hits: Vec::new(),
             doc: None,
+            relation: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame: FrameKind::Raw,
-            layout: match format.structured() {
-                true => TableLayout::Tree,
-                false => TableLayout::Grid,
-            },
+            layout,
             tree: Vec::new(),
             tree_collapsed: HashSet::new(),
             tree_expanded: HashSet::new(),
@@ -1001,10 +1061,10 @@ impl TableState {
     /// Flip the table between its grid and its tree, and answer whether it
     /// flipped.
     ///
-    /// Only a JSON or NDJSON source has a tree, so a CSV or a TSV keeps its
-    /// grid.
+    /// Only a JSON or NDJSON source has a tree, so a CSV, a TSV, and a
+    /// database's relation keep their grid.
     pub fn toggle_layout(&mut self) -> bool {
-        if !self.format.structured() {
+        if !self.source.structured() {
             return false;
         }
         self.layout = match self.layout {
@@ -1076,7 +1136,7 @@ impl TableState {
     ///
     /// A run starts on its own only when the table's own file or the query
     /// changes, so this is how a query sees the other files its sources read
-    /// change.
+    /// change, and how a database's table reads what the database holds now.
     pub fn run_again(&mut self) {
         self.ran = None;
     }
@@ -1098,7 +1158,8 @@ impl TableState {
     /// Whether the table's cells can take an edit, as far as the table as a
     /// whole decides it.
     ///
-    /// It holds for a raw CSV or TSV whose buffer writes back to its file.
+    /// It holds for a raw CSV or TSV whose buffer writes back to its file, and
+    /// never for a database's relation.
     /// Whether the rows are current and the cursor stands on a field is left
     /// to [`Self::editable_cell`], which a paint that reads this would
     /// otherwise see flip on every run.
@@ -1121,8 +1182,10 @@ impl TableState {
         if let Some(refusal) = self.standing_refusal(buffers) {
             return Err(refusal);
         }
-        let version = buffers
-            .get(self.buffer)
+        let version = self
+            .source
+            .buffer()
+            .and_then(|buffer| buffers.get(buffer))
             .map(|buffer| buffer.read().expect("buffer poisoned").version());
         let doc = self
             .doc
@@ -1155,13 +1218,16 @@ impl TableState {
     /// Why the table as a whole takes no cell edit, or `None` when it takes
     /// one, as [`Self::editable`] reads it.
     fn standing_refusal(&self, buffers: &BufferRegistry) -> Option<CellRefusal> {
+        let TableSource::File { buffer, format } = self.source else {
+            return Some(CellRefusal::Database);
+        };
         if self.frame != FrameKind::Raw {
             return Some(CellRefusal::QueryResult);
         }
-        if self.format.structured() {
+        if format.structured() {
             return Some(CellRefusal::Structured);
         }
-        buffers.read_only(self.buffer).map(CellRefusal::ReadOnly)
+        buffers.read_only(buffer).map(CellRefusal::ReadOnly)
     }
 
     /// Opens the Column Menu on the cursor's column and gives it the keys, or
@@ -1418,23 +1484,29 @@ impl TableState {
         true
     }
 
-    /// Starts a run of the `query` buffer's text over the source `buffer` once
-    /// either's version moved since the last run, answering whether it started
-    /// one.
+    /// Starts a run of the `query` buffer's text over the table's source once
+    /// the source's or the query's version moved since the last run,
+    /// answering whether it started one.
+    ///
+    /// A file's text and version come from its buffer `source`, and a file
+    /// with no buffer runs nothing. A database has no version, so its table
+    /// runs for a query edit or after [`Self::run_again`].
     ///
     /// The first run starts at once. A later change waits until both versions
     /// hold still for [`TABLE_RUN_DEBOUNCE`], each change arming the wait
     /// again, so typing a query runs it once rather than once per key.
     fn refresh(
         &mut self,
-        buffer: &SharedBuffer,
+        source: Option<&SharedBuffer>,
         query: Option<&SharedBuffer>,
         context: &RunContext<'_>,
     ) -> bool {
         let RunContext {
             executor, redraw, ..
         } = context;
-        let source_version = buffer.read().expect("buffer poisoned").version();
+        let source_version = source.map_or(0, |source| {
+            source.read().expect("buffer poisoned").version()
+        });
         let query_version =
             query.map_or(0, |query| query.read().expect("buffer poisoned").version());
         let versions = (source_version, query_version);
@@ -1454,23 +1526,31 @@ impl TableState {
             }
         }
 
-        let rope = buffer.read().expect("buffer poisoned").rope().clone();
+        let input = match (&self.source, source) {
+            (TableSource::File { format, .. }, Some(source)) => JobInput::File {
+                rope: source.read().expect("buffer poisoned").rope().clone(),
+                name: self.name.clone(),
+                format: *format,
+                doc: self
+                    .doc
+                    .as_ref()
+                    .filter(|(read, _)| *read == source_version)
+                    .map(|(_, doc)| Arc::clone(doc)),
+            },
+            (TableSource::File { .. }, None) => return false,
+            (TableSource::Database { path, relation }, _) => JobInput::Database {
+                path: path.clone(),
+                relation: relation.clone(),
+            },
+        };
         let query = query.map_or_else(String::new, |query| {
             query.read().expect("buffer poisoned").rope().to_string()
         });
-        let doc = self
-            .doc
-            .as_ref()
-            .filter(|(read, _)| *read == source_version)
-            .map(|(_, doc)| Arc::clone(doc));
 
         let job = Job {
-            rope,
-            name: self.name.clone(),
-            format: self.format,
-            doc,
+            input,
             query,
-            sources: context.sources(self.buffer),
+            sources: context.sources(&self.source),
         };
         self.pending = Some(PendingRun::start(executor, job, redraw));
         self.ran = Some(versions);
@@ -1505,6 +1585,7 @@ impl TableState {
     fn take_in(&mut self, message: TableMsg, query: Option<&SharedBuffer>) {
         match message {
             TableMsg::Loaded(doc) => self.doc = self.ran.map(|(source, _)| (source, doc)),
+            TableMsg::Relation(info) => self.relation = Some(info),
             TableMsg::Planned {
                 resolved,
                 keeps_provenance,
@@ -1734,6 +1815,9 @@ enum TableMsg {
     /// The buffer's text read as a document, which a later run over the same
     /// version reuses.
     Loaded(Arc<Doc>),
+    /// What the database lists of the table's relation as the run reads it,
+    /// sent ahead of the plan.
+    Relation(RelationInfo),
     /// What the query's plan says of its rows, sent once the query plans and
     /// ahead of them.
     ///
@@ -1751,43 +1835,105 @@ enum TableMsg {
     Event(Event),
 }
 
-/// The text a job reads, or the document already read from it, and the
-/// query the job runs over it.
+/// What a job reads as its table's source, and the query the job runs over
+/// it.
 struct Job {
-    rope: Rope,
-    name: String,
-    format: SourceFormat,
-    doc: Option<Arc<Doc>>,
+    input: JobInput,
     query: String,
     sources: Sources,
 }
 
+/// The source a job reads, taken from its table as the run starts.
+enum JobInput {
+    /// A file's text, or the document already read from it.
+    File {
+        rope: Rope,
+        name: String,
+        format: SourceFormat,
+        doc: Option<Arc<Doc>>,
+    },
+    /// A relation of the database at `path`, read through the database once
+    /// the run attaches it, or `None` for a database that held none.
+    Database {
+        path: PathBuf,
+        relation: Option<RelationRef>,
+    },
+}
+
 impl Job {
-    /// Reads the document and runs the query over it, sending each message to
+    /// Reads the source and runs the query over it, sending each message to
     /// `sink` until the table stops wanting them.
+    ///
+    /// A source that cannot be read refuses the run. A database with no
+    /// relation runs only a query that names its own source.
     fn run(self, sink: &Sink) {
         if sink.cancelled() {
             return;
         }
-        let doc = match self.doc {
-            Some(doc) => doc,
-            None => match read_doc(&self.name, Arc::from(self.rope.to_string()), self.format) {
-                Ok(doc) => {
-                    if !sink.send(TableMsg::Loaded(Arc::clone(&doc))) {
+        let Job {
+            input,
+            query,
+            sources,
+        } = self;
+        let mut catalog = TableCatalog {
+            implied: None,
+            sources,
+            docs: RefCell::default(),
+            attached: RefCell::default(),
+        };
+        catalog.implied = match input {
+            JobInput::File {
+                rope,
+                name,
+                format,
+                doc,
+            } => {
+                let doc = match doc {
+                    Some(doc) => doc,
+                    None => match read_doc(&name, Arc::from(rope.to_string()), format) {
+                        Ok(doc) => {
+                            if !sink.send(TableMsg::Loaded(Arc::clone(&doc))) {
+                                return;
+                            }
+                            doc
+                        },
+                        Err(error) => {
+                            sink.refuse(format!("{name}: {error}"));
+                            return;
+                        },
+                    },
+                };
+                Some(Arc::new(DocRelation(doc)))
+            },
+            JobInput::Database {
+                path,
+                relation: Some(relation),
+            } => match catalog.own_relation(&path, &relation) {
+                Ok((own, info)) => {
+                    if !sink.send(TableMsg::Relation(info)) {
                         return;
                     }
-                    doc
+                    Some(own)
                 },
-                Err(error) => {
-                    let message = format!("{}: {error}", self.name);
-                    let refusal = Diagnostic::new(Code::Source, Span::new(0, 0), message);
-                    sink.send(TableMsg::Refused(vec![refusal]));
+                Err(message) => {
+                    sink.refuse(message);
                     return;
                 },
             },
+            JobInput::Database {
+                path,
+                relation: None,
+            } => {
+                if query.trim().is_empty() {
+                    let shown = catalog.sources.shown(&path);
+                    sink.refuse(format!("{shown} holds no table or view"));
+                    return;
+                }
+                None
+            },
         };
 
-        let parse = parser::parse(&self.query);
+        let parse = parser::parse(&query);
         if parse
             .diagnostics
             .iter()
@@ -1796,12 +1942,6 @@ impl Job {
             sink.send(TableMsg::Refused(parse.diagnostics));
             return;
         }
-        let catalog = TableCatalog {
-            implied: doc,
-            sources: self.sources,
-            docs: RefCell::default(),
-            attached: RefCell::default(),
-        };
         let plan = match plan::plan(&parse.node, &catalog) {
             Ok(plan) => plan,
             Err(diagnostics) => {
@@ -1845,7 +1985,8 @@ struct Sources {
     /// The workspace's root, under which a bare name finds its file and
     /// against which a file's name is shown.
     root: PathBuf,
-    /// The directory a relative file path reads from, the table's own file's.
+    /// The directory a relative file path reads from, that of the table's own
+    /// file or database.
     dir: PathBuf,
     /// The path and the text of each open buffer of a data file.
     buffers: Vec<(PathBuf, Rope)>,
@@ -1936,11 +2077,17 @@ pub(crate) struct RunContext<'a> {
 }
 
 impl RunContext<'_> {
-    /// What a run of the table over `buffer` reads beyond its own file.
-    fn sources(&self, buffer: BufferId) -> Sources {
-        let dir = self
-            .buffers
-            .path_for(buffer)
+    /// What a run of the table over `source` reads beyond its own source.
+    ///
+    /// A relative path reads from the directory of the table's file or
+    /// database. A database's table attaches its own database beside the
+    /// workspace's, so a name reaches its other relations.
+    fn sources(&self, source: &TableSource) -> Sources {
+        let own = match source {
+            TableSource::File { buffer, .. } => self.buffers.path_for(*buffer),
+            TableSource::Database { path, .. } => Some(path.as_path()),
+        };
+        let dir = own
             .and_then(Path::parent)
             .map_or_else(|| self.root.to_path_buf(), Path::to_path_buf);
         let buffers = self
@@ -1954,6 +2101,12 @@ impl RunContext<'_> {
                 Some((path, rope))
             })
             .collect();
+        let mut databases = vec![self.root.join(WORKSPACE_DATABASE)];
+        if let TableSource::Database { path, .. } = source
+            && !databases.contains(path)
+        {
+            databases.push(path.clone());
+        }
 
         Sources {
             root: self.root.to_path_buf(),
@@ -1962,7 +2115,7 @@ impl RunContext<'_> {
             files: self.files.cloned(),
             fs: Arc::clone(self.fs),
             duck: Arc::clone(self.duck),
-            databases: vec![self.root.join(WORKSPACE_DATABASE)],
+            databases,
             cancel: Cancel::new(),
         }
     }
@@ -1990,11 +2143,18 @@ impl Sink {
         self.redraw.notify_one();
         true
     }
+
+    /// Sends the refusal of a source that cannot be read, which the grid
+    /// shows in place of rows.
+    fn refuse(&self, message: String) {
+        let refusal = Diagnostic::new(Code::Source, Span::new(0, 0), message);
+        self.send(TableMsg::Refused(vec![refusal]));
+    }
 }
 
 /// The catalog of a table's query, whose implied source is the table's own
-/// document and whose names and paths read other data files and the tables
-/// and views of DuckDB databases.
+/// document or relation and whose names and paths read other data files and
+/// the tables and views of DuckDB databases.
 ///
 /// A bare name reads the first level that has it. The levels are the open
 /// buffers by stem, then the relations of the attached databases, then the
@@ -2008,7 +2168,9 @@ impl Sink {
 /// the run's plan drops, so no table holds a database between runs. A name
 /// an open buffer answers opens no database.
 struct TableCatalog {
-    implied: Arc<Doc>,
+    /// The table's own source, which a query with no `from` reads, `None` for
+    /// a database that holds no relation.
+    implied: Option<Arc<dyn Relation>>,
     sources: Sources,
     /// Each document a source read, by its path and its CSV options, kept for
     /// the rest of the run so a file two sources read parses once.
@@ -2054,7 +2216,7 @@ impl TableCatalog {
         name: &str,
         options: &[SourceOption],
     ) -> Result<Option<Arc<dyn Relation>>, SourceError> {
-        let attached = self.attached()?;
+        let attached = self.attached().map_err(SourceError::Failed)?;
         let mut found = Vec::new();
         for database in attached.iter() {
             for info in &database.relations {
@@ -2088,13 +2250,44 @@ impl TableCatalog {
         Ok(Some(Arc::new(relation)))
     }
 
+    /// The relation `relation` of the database at `path`, the table's own,
+    /// with what the database lists of it, or why the run cannot read it.
+    ///
+    /// The database is attached as any other the run reads, so a dotted name
+    /// in the query reaches the same open database.
+    fn own_relation(
+        &self,
+        path: &Path,
+        relation: &RelationRef,
+    ) -> Result<(Arc<dyn Relation>, RelationInfo), String> {
+        let shown = self.sources.shown(path);
+        let attached = self.attached()?;
+        let database = attached
+            .iter()
+            .find(|database| database.path == path)
+            .ok_or_else(|| format!("{shown}: no database file"))?;
+        let info = database
+            .relations
+            .iter()
+            .find(|info| info.schema == relation.schema && info.name == relation.name)
+            .ok_or_else(|| format!("{shown}: no relation {}", relation.qualified()))?;
+
+        let own = DuckRelation::new(
+            Arc::clone(&database.database),
+            path,
+            info,
+            self.sources.cancel.clone(),
+        );
+        Ok((Arc::new(own), info.clone()))
+    }
+
     /// The databases of [`Sources::databases`] whose files exist, each open
-    /// with its relations listed, opened once per run.
+    /// with its relations listed, opened once per run, or why one failed.
     ///
     /// A file in which the host finds no database is passed over. Any other
     /// failure to open a database or to list its relations fails the call,
     /// and the next call tries again.
-    fn attached(&self) -> Result<Rc<Vec<Attached>>, SourceError> {
+    fn attached(&self) -> Result<Rc<Vec<Attached>>, String> {
         if let Some(attached) = &*self.attached.borrow() {
             return Ok(Rc::clone(attached));
         }
@@ -2104,9 +2297,7 @@ impl TableCatalog {
             if !self.sources.fs.exists(path) {
                 continue;
             }
-            let failed = |error: DuckError| {
-                SourceError::Failed(format!("{}: {error}", self.sources.shown(path)))
-            };
+            let failed = |error: DuckError| format!("{}: {error}", self.sources.shown(path));
             let database = match self.sources.duck.open(path, false) {
                 Ok(database) => database,
                 Err(DuckError::Missing { .. }) => continue,
@@ -2128,7 +2319,7 @@ impl TableCatalog {
 
 impl Catalog for TableCatalog {
     fn implied(&self) -> Option<Arc<dyn Relation>> {
-        Some(Arc::new(DocRelation(Arc::clone(&self.implied))))
+        self.implied.clone()
     }
 
     /// Reads a file by its path, relative to the table's own file, or a source
@@ -2210,9 +2401,13 @@ pub fn sync_data_views(stoat: &mut Stoat) -> bool {
         changed |= match ws.panes.pane(pane_id).view {
             View::Editor(editor_id) => show_table_over(ws, open, executor, pane_id, editor_id),
             View::Table(id) => {
-                let text = ws.tables.get(id).is_some_and(|table| {
-                    table_presentation(&ws.buffers, open, table.buffer) == Some(Presentation::Text)
-                });
+                let text = ws
+                    .tables
+                    .get(id)
+                    .and_then(|table| table.source.buffer())
+                    .is_some_and(|buffer| {
+                        table_presentation(&ws.buffers, open, buffer) == Some(Presentation::Text)
+                    });
                 text && park_table(ws, pane_id)
             },
             _ => false,
@@ -2260,7 +2455,8 @@ fn show_table_over(
             let Some((name, format)) = source else {
                 return false;
             };
-            insert_table(ws, executor.clone(), buffer, name, format, covered)
+            let source = TableSource::File { buffer, format };
+            insert_table(ws, executor.clone(), source, name, covered)
         },
     };
 
@@ -2312,7 +2508,9 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
         .tables
         .iter()
         .filter_map(|(id, table)| match table.covered {
-            Some(View::Editor(editor_id)) if table.parked => Some((id, editor_id, table.buffer)),
+            Some(View::Editor(editor_id)) if table.parked => {
+                Some((id, editor_id, table.source.buffer()?))
+            },
             _ => None,
         })
         .filter(|&(_, editor_id, buffer)| {
@@ -2337,9 +2535,9 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// buffer or query changed since its last run, and takes in what the runs have
 /// sent.
 ///
-/// A parked table runs nothing until it returns to its pane. A table of the
-/// active tab whose buffer has left the registry closes back to the view it
-/// covered, and one elsewhere stays as it is. A table whose run over the
+/// A parked table runs nothing until it returns to its pane. A file's table of
+/// the active tab whose buffer has left the registry closes back to the view
+/// it covered, and one elsewhere stays as it is. A table whose run over the
 /// current text has ended moves its cursor to its [`TableState::seek`].
 ///
 /// A cell editor lives only while its table gives it the keys. A press on the
@@ -2375,7 +2573,8 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             View::Table(id) => ws
                 .tables
                 .get(id)
-                .is_some_and(|table| ws.buffers.get(table.buffer).is_none())
+                .and_then(|table| table.source.buffer())
+                .is_some_and(|buffer| ws.buffers.get(buffer).is_none())
                 .then_some(pane_id),
             _ => None,
         })
@@ -2410,12 +2609,13 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         duck: duck_host,
     };
     for table in ws.tables.values_mut().filter(|table| !table.parked) {
-        let Some(buffer) = ws.buffers.get(table.buffer) else {
-            continue;
+        let source = match table.source.buffer().map(|id| ws.buffers.get(id)) {
+            Some(None) => continue,
+            source => source.flatten(),
         };
         let query = ws.buffers.get(table.query_buffer);
         moved |= table.read_query(query.as_ref(), &mut ws.editors, syntax_styles);
-        moved |= table.refresh(&buffer, query.as_ref(), &context);
+        moved |= table.refresh(source.as_ref(), query.as_ref(), &context);
         mark_query_clean(query.as_ref());
         if table.drain(query.as_ref()) {
             moved = true;
@@ -2428,8 +2628,10 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
                 table.refresh_tree();
             }
         }
-        let version = buffer.read().expect("buffer poisoned").version();
-        moved |= table.land_seek(version);
+        if let Some(source) = &source {
+            let version = source.read().expect("buffer poisoned").version();
+            moved |= table.land_seek(version);
+        }
     }
     moved
 }
@@ -2577,8 +2779,12 @@ fn spanning<T: Copy>(spans: &[(T, u32, u32)], x: u32) -> Option<T> {
 /// A column the document's reader inferred a kind for, such as a CSV column,
 /// takes that kind, which a stray cell does not move. Any other column takes
 /// the kind most of its cells hold, or [`None`] when no row holds a value at
-/// it.
+/// it. A database's columns take none, since no native result of a relation
+/// shows a tag.
 pub fn type_tag(table: &TableState, column: &Column) -> Option<&'static str> {
+    if matches!(table.source, TableSource::Database { .. }) {
+        return None;
+    }
     let inferred = table.doc.as_ref().and_then(|(_, doc)| {
         doc.columns()
             .iter()
@@ -2612,22 +2818,32 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
 /// The Frame Label of `table`, which says what backs the grid and how the
 /// view holds it.
 ///
-/// A raw frame reads the source's name and its records read into memory. A
-/// `compressed` source adds `gzip`, the format its text was decompressed from.
-/// A query frame reads `query` and the rows the query derived, counted once
-/// its run ends.
+/// A file's raw frame reads the source's name and its records read into
+/// memory. A `compressed` source adds `gzip`, the format its text was
+/// decompressed from. A database's raw frame reads `duckdb`, the database
+/// file's name, and the relation's qualified name. A query frame reads `query`
+/// and the rows the query derived, counted once its run ends.
 ///
-/// The label ends `read only` unless `table` is `editable`, its cells writing
-/// back to its file as [`TableState::editable`] decides. A query frame's table
-/// never is, so its label always ends `read only`.
+/// A file's label ends `read only` unless `table` is `editable`, its cells
+/// writing back to its file as [`TableState::editable`] decides. A query
+/// frame's table never is, so its label always ends `read only`.
 pub fn frame_label(table: &TableState, compressed: bool, editable: bool) -> String {
     let access = if editable { "" } else { " \u{b7} read only" };
-    match table.frame {
-        FrameKind::Raw => {
+    match (table.frame, &table.source) {
+        (FrameKind::Raw, TableSource::File { .. }) => {
             let gzip = if compressed { " \u{b7} gzip" } else { "" };
             format!("{} \u{b7} raw{gzip} \u{b7} in memory{access}", table.name)
         },
-        FrameKind::Query => {
+        (FrameKind::Raw, TableSource::Database { path, relation }) => {
+            let file = paths::display_name(path);
+            match relation {
+                Some(relation) => {
+                    format!("duckdb \u{b7} {file} \u{203a} {}", relation.qualified())
+                },
+                None => format!("duckdb \u{b7} {file}"),
+            }
+        },
+        (FrameKind::Query, _) => {
             let count = table
                 .result
                 .summary
@@ -2654,11 +2870,13 @@ pub fn query_label(frame: FrameKind) -> &'static str {
 /// What `table`'s pane status row says of its source and of the cursor's
 /// place.
 ///
-/// A `compressed` source adds `gzip` to the kind. Counts group their
-/// thousands with commas, and the place counts rows from 1. Under the tree
-/// layout the place is the cursor row's path behind a `$`, such as
-/// `$[1].status`. A JSON or NDJSON source's facts go on to count the keys its
-/// result's records hold and the uneven ones, from [`shape::profile`].
+/// A `compressed` source adds `gzip` to the kind. A database's raw kind reads
+/// `duckdb table` or `duckdb view` by the relation its last run read, and
+/// `duckdb` before a run reads one. Counts group their thousands with commas,
+/// and the place counts rows from 1. Under the tree layout the place is the
+/// cursor row's path behind a `$`, such as `$[1].status`. A JSON or NDJSON
+/// source's facts go on to count the keys its result's records hold and the
+/// uneven ones, from [`shape::profile`].
 pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     let gzip = if compressed { " \u{b7} gzip" } else { "" };
     let result = &table.result;
@@ -2682,11 +2900,11 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
             .map(|row| format!("${}", row.path)),
     };
 
-    let mut facts = table
-        .doc
-        .as_ref()
-        .map_or_else(String::new, |(_, doc)| facts(table.format, doc));
-    if !facts.is_empty() && table.format.structured() && !result.columns.is_empty() {
+    let mut facts = match (&table.source, &table.doc) {
+        (TableSource::File { format, .. }, Some((_, doc))) => facts(*format, doc),
+        _ => String::new(),
+    };
+    if !facts.is_empty() && table.source.structured() && !result.columns.is_empty() {
         let profile = shape::profile(&result.columns, result.rows.len());
         facts.push_str(&format!(
             " \u{b7} {} seen \u{b7} {}",
@@ -2700,9 +2918,19 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 
     TableStatus {
         name: table.name.clone(),
-        kind: match table.frame {
-            FrameKind::Raw => format!("raw {}{gzip}", table.format.label()),
-            FrameKind::Query => "query".to_string(),
+        kind: match (table.frame, &table.source) {
+            (FrameKind::Raw, TableSource::File { format, .. }) => {
+                format!("raw {}{gzip}", format.label())
+            },
+            (FrameKind::Raw, TableSource::Database { .. }) => {
+                let kind = match table.relation.as_ref().map(|info| info.kind) {
+                    Some(RelationKind::Table) => "duckdb table",
+                    Some(RelationKind::View) => "duckdb view",
+                    None => "duckdb",
+                };
+                kind.to_string()
+            },
+            (FrameKind::Query, _) => "query".to_string(),
         },
         facts,
         place,
@@ -2746,9 +2974,9 @@ fn counted(n: usize, noun: &str) -> String {
 /// skipped and why, such as `1 skipped: qty is a string`.
 ///
 /// The count reads `records` for a JSON or NDJSON source and `rows` for a
-/// delimited one, and gives the source's total when the source knows it and
-/// the run kept another number. Both are empty until a run ends. The strip
-/// colors the notes apart from the count.
+/// delimited one or a database's relation, and gives the source's total when
+/// the source knows it and the run kept another number. Both are empty until
+/// a run ends. The strip colors the notes apart from the count.
 pub fn count_text(table: &TableState) -> (String, String) {
     let Some(summary) = &table.result.summary else {
         return (String::new(), String::new());
@@ -2761,9 +2989,9 @@ pub fn count_text(table: &TableState) -> (String, String) {
         ),
         None => (grouped(summary.rows), summary.rows),
     };
-    let noun = match (table.format, last) {
-        (SourceFormat::Json | SourceFormat::Ndjson, 1) => "record",
-        (SourceFormat::Json | SourceFormat::Ndjson, _) => "records",
+    let noun = match (table.source.format(), last) {
+        (Some(SourceFormat::Json | SourceFormat::Ndjson), 1) => "record",
+        (Some(SourceFormat::Json | SourceFormat::Ndjson), _) => "records",
         (_, 1) => "row",
         _ => "rows",
     };
@@ -2791,7 +3019,7 @@ pub fn capabilities(editable: bool) -> [(&'static str, bool); 5] {
     ]
 }
 
-/// Put a table over `buffer` into `ws`, with its query in an editor over a
+/// Put a table over `source` into `ws`, with its query in an editor over a
 /// scratch buffer of its own, and answer its id.
 ///
 /// See also:
@@ -2799,15 +3027,14 @@ pub fn capabilities(editable: bool) -> [(&'static str, bool); 5] {
 pub fn insert_table(
     ws: &mut Workspace,
     executor: Executor,
-    buffer: BufferId,
+    source: TableSource,
     name: String,
-    format: SourceFormat,
     covered: Option<View>,
 ) -> TableId {
     let (query_buffer, shared) = ws.buffers.new_scratch();
     let editor = EditorState::new(query_buffer, shared, executor, ws.redraw_notify.clone());
     let query_editor = ws.editors.insert(editor);
-    let table = TableState::new(buffer, name, format, covered, query_editor, query_buffer);
+    let table = TableState::new(source, name, covered, query_editor, query_buffer);
     ws.tables.insert(table)
 }
 
@@ -3054,9 +3281,10 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 mod tests {
     use super::{
         capabilities, column_widths, count_text, frame_label, header_marks, publish, read_doc,
-        regions, span_in, status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat,
-        Sources, StripHit, TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint,
-        TableState, TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
+        regions, span_in, status, FrameKind, HeaderMarks, Job, JobInput, PendingRun, Sink,
+        SourceFormat, Sources, StripHit, TableBox, TableCatalog, TableHit, TableLayout, TableMsg,
+        TablePoint, TableSource, TableState, TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH,
+        STRIP_PX, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3106,10 +3334,12 @@ mod tests {
 
     fn job(text: &str, format: SourceFormat, query: &str) -> Job {
         Job {
-            rope: Rope::from(text),
-            name: "sales.csv".to_string(),
-            format,
-            doc: None,
+            input: JobInput::File {
+                rope: Rope::from(text),
+                name: "sales.csv".to_string(),
+                format,
+                doc: None,
+            },
             query: query.to_string(),
             sources: sources(),
         }
@@ -3144,6 +3374,7 @@ mod tests {
         while let Ok(message) = rx.try_recv() {
             messages.push(match message {
                 TableMsg::Loaded(doc) => format!("loaded {}", doc.record_count()),
+                TableMsg::Relation(info) => format!("relation {}.{}", info.schema, info.name),
                 TableMsg::Planned {
                     resolved,
                     keeps_provenance,
@@ -3184,9 +3415,11 @@ mod tests {
     fn unloaded(name: &str, format: SourceFormat) -> TableState {
         let query_editor = EditorId::default();
         TableState::new(
-            BufferId::new(1),
+            TableSource::File {
+                buffer: BufferId::new(1),
+                format,
+            },
             name.to_string(),
-            format,
             None,
             query_editor,
             BufferId::new(2),
@@ -3318,7 +3551,12 @@ mod tests {
     #[test]
     fn a_job_reads_then_runs_or_says_why_not() {
         let held = Job {
-            doc: Some(csv(SALES)),
+            input: JobInput::File {
+                rope: Rope::from(""),
+                name: "sales.csv".to_string(),
+                format: SourceFormat::Csv,
+                doc: Some(csv(SALES)),
+            },
             ..job("", SourceFormat::Csv, "")
         };
         let found = [
@@ -3442,7 +3680,7 @@ mod tests {
             fs.insert_file(path, "");
         }
         TableCatalog {
-            implied: csv(SALES),
+            implied: Some(Arc::new(DocRelation(csv(SALES)))),
             sources: Sources {
                 root: PathBuf::from("/w"),
                 fs: Arc::new(fs),

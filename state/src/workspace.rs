@@ -1057,7 +1057,8 @@ impl Workspace {
     /// The conflict view's tab names its session, so it takes no file's
     /// extension and no file's mark. A table's tab is its source file's, as
     /// the file's own editor's tab would be, since the grid is that file shown
-    /// as data.
+    /// as data. A database's table answers `None`, so its tab reads the
+    /// relation's name with no extension.
     fn tab_file(&self, idx: usize) -> Option<&Path> {
         if self.conflict_tab(idx).is_some() {
             return None;
@@ -1072,7 +1073,9 @@ impl Workspace {
                 self.editors.get(*id).filter(|editor| !editor.diff_view)?;
                 self.editor_file(*id)
             },
-            View::Table(id) => self.buffers.path_for(self.tables.get(*id)?.buffer),
+            View::Table(id) => self
+                .buffers
+                .path_for(self.tables.get(*id)?.source.buffer()?),
             _ => None,
         }
     }
@@ -1187,11 +1190,11 @@ impl Workspace {
     /// The buffer of the file the focused pane or dock shows.
     ///
     /// A table view answers its source's buffer whichever of its parts holds
-    /// the focus. Any other view answers the buffer of
-    /// [`Self::focused_editor`].
+    /// the focus, and a database's table, which no buffer backs, answers
+    /// `None`. Any other view answers the buffer of [`Self::focused_editor`].
     pub fn focused_buffer(&self) -> Option<BufferId> {
         match self.focused_table() {
-            Some(table) => Some(table.buffer),
+            Some(table) => table.source.buffer(),
             None => self.focused_editor().map(|(_, buffer)| buffer),
         }
     }

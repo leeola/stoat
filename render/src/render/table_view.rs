@@ -3257,7 +3257,7 @@ fn paint_chips(
     let left = area.x.saturating_add(1);
     let (shown, end) =
         paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene, hits);
-    let view_end = match state.format.structured() {
+    let view_end = match state.source.structured() {
         true => paint_view_chips(state.layout, end, area.y, limit, theme, buf, scene, hits),
         false => end,
     };
@@ -3581,7 +3581,11 @@ fn paint_frame(
         return;
     };
 
-    let compressed = buffers.read_only(state.buffer) == Some(ReadOnly::Compressed);
+    let compressed = state
+        .source
+        .buffer()
+        .and_then(|buffer| buffers.read_only(buffer))
+        == Some(ReadOnly::Compressed);
     let label = table::frame_label(state, compressed, state.editable(buffers));
     let spec = LabeledRing {
         style,

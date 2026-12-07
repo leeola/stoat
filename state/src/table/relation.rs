@@ -1,0 +1,121 @@
+//! A DuckDB database file opened as a table view of one of its relations.
+//!
+//! A database holds no text to edit, so its file never becomes a buffer. The
+//! open lists the database's relations and shows the first as a table, whose
+//! query then reads the relation through the database.
+
+use crate::{
+    app::Stoat,
+    buffer_lifecycle,
+    host::DuckError,
+    pane::{PaneId, View},
+    paths,
+    table::{self, TableId, TableSource},
+};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// A table or view of a DuckDB database, by its schema and its name, which a
+/// table view over the database reads.
+///
+/// It names the relation without holding the database open, so a view over it
+/// outlives the open that listed it, and a run that finds the relation gone
+/// says so by this name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RelationRef {
+    pub schema: String,
+    pub name: String,
+}
+
+impl RelationRef {
+    /// The relation's schema-qualified name, such as `main.sales`.
+    pub fn qualified(&self) -> String {
+        format!("{}.{}", self.schema, self.name)
+    }
+}
+
+/// Whether the file at `path` is a DuckDB database, which opens as a table
+/// view rather than a buffer.
+///
+/// The extension is `duckdb` in any ASCII case. A compressed database, such as
+/// `x.duckdb.gz`, is not one.
+pub fn is_database(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("duckdb"))
+}
+
+/// Show the first relation of the database at `path` as a table view in pane
+/// `target`, and answer the table's id.
+///
+/// The open lists the relations on the calling thread, one catalog query,
+/// because the view's name needs the relation before its first paint. A
+/// database with no relation still opens, as a view whose runs say it holds
+/// none. A missing or unreadable database sets the status and leaves the pane
+/// as it was.
+pub fn open_database(stoat: &mut Stoat, target: PaneId, path: &Path) -> Option<TableId> {
+    if !stoat.active_workspace().panes.contains(target) {
+        return None;
+    }
+    let listed = match stoat.fs_host.exists(path) {
+        true => stoat
+            .duck_host
+            .open(path, false)
+            .and_then(|database| database.relations()),
+        false => Err(DuckError::Missing {
+            path: path.to_path_buf(),
+        }),
+    };
+    let relations = match listed {
+        Ok(relations) => relations,
+        Err(error) => {
+            let name = paths::display_name(path);
+            stoat.set_status(format!("cannot open {name}: {}", open_failure(&error)));
+            return None;
+        },
+    };
+
+    let first = relations.first().map(|info| RelationRef {
+        schema: info.schema.clone(),
+        name: info.name.clone(),
+    });
+    Some(show_relation(stoat, target, path, first))
+}
+
+/// Show `relation` of the database at `database` as a table view in pane
+/// `target`, or the database alone for `None`, and answer the table's id.
+///
+/// The view is named by the relation's qualified name, or by the file's name
+/// with no relation. It releases what the pane showed as
+/// [`buffer_lifecycle::replace_pane_view`] describes, and covers no view, so
+/// closing it leaves a scratch editor.
+///
+/// Panics when `target` is not a pane of the active workspace.
+pub fn show_relation(
+    stoat: &mut Stoat,
+    target: PaneId,
+    database: &Path,
+    relation: Option<RelationRef>,
+) -> TableId {
+    let name = relation
+        .as_ref()
+        .map_or_else(|| paths::display_name(database), RelationRef::qualified);
+    let source = TableSource::Database {
+        path: database.to_path_buf(),
+        relation,
+    };
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let id = table::insert_table(ws, executor.clone(), source, name, None);
+    buffer_lifecycle::replace_pane_view(ws, &executor, target, View::Table(id));
+    id
+}
+
+/// The words after `cannot open` and the file's name in the status of a
+/// database that does not open.
+fn open_failure(error: &DuckError) -> String {
+    match error {
+        DuckError::Missing { .. } => "no database file".to_string(),
+        DuckError::Open { reason, .. } | DuckError::Sql { reason } => reason.clone(),
+        DuckError::Interrupted => "interrupted".to_string(),
+    }
+}

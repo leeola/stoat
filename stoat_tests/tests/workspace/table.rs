@@ -21,12 +21,14 @@ use stoat::{
     keymap_state::{self, StoatKeymapState},
     pane::{PaneTree, View},
     table::{
-        self, CellEdit, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult,
-        TableState,
+        self,
+        relation::{self, RelationRef},
+        CellEdit, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult,
+        TableSource, TableState,
     },
     test_fixture::{
         mouse_event,
-        table::{ORDERS_JSON, SALES_CSV},
+        table::{ORDERS_JSON, SALES_CSV, SALES_SQL},
     },
     test_harness::{self, TestHarness},
     EventLoop,
@@ -91,7 +93,8 @@ fn table_over(h: &mut TestHarness, name: &str, text: &str) -> TableId {
     let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let buffer = ws.editors[editor].buffer_id;
-    table::insert_table(ws, executor, buffer, name.to_string(), format, None)
+    let source = TableSource::File { buffer, format };
+    table::insert_table(ws, executor, source, name.to_string(), None)
 }
 
 fn focused_view(h: &TestHarness) -> View {
@@ -137,7 +140,10 @@ fn names(result: &TableResult) -> Vec<&str> {
 /// Replaces the whole text of table `id`'s buffer with `text`.
 fn set_text(h: &TestHarness, id: TableId, text: &str) {
     let ws = h.stoat.active_workspace();
-    let buffer = ws.buffers.get(ws.tables[id].buffer).expect("the buffer");
+    let buffer = ws
+        .buffers
+        .get(source_buffer(&ws.tables[id]))
+        .expect("the buffer");
     let mut buffer = buffer.write().expect("poisoned");
     let len = buffer.rope().len();
     buffer.edit(0..len, text);
@@ -164,6 +170,11 @@ fn focused_table(h: &TestHarness) -> &TableState {
         .active_workspace()
         .focused_table()
         .expect("a focused table")
+}
+
+/// The buffer of `table`'s file, which every table but a database's reads.
+fn source_buffer(table: &TableState) -> BufferId {
+    table.source.buffer().expect("a file table")
 }
 
 /// The text of the focused table's query.
@@ -463,7 +474,10 @@ fn a_gzip_csv_opens_as_a_table() {
     assert_eq!(
         (
             table.name.as_str(),
-            h.stoat.active_workspace().buffers.read_only(table.buffer),
+            h.stoat
+                .active_workspace()
+                .buffers
+                .read_only(source_buffer(table)),
         ),
         ("sales.csv.gz", Some(ReadOnly::Compressed)),
     );
@@ -916,7 +930,7 @@ fn a_split_shows_a_table_of_its_own() {
             (
                 editor == covered,
                 editor_buffer,
-                table.buffer,
+                source_buffer(table),
                 table.mode.as_str(),
             )
         })
@@ -1940,6 +1954,247 @@ fn r_runs_the_query_again_after_the_other_file_changed() {
     );
 }
 
+/// The order ids of [`SALES_CSV`] and of [`SALES_SQL`]'s table, in file order.
+const SALES_IDS: [&str; 10] = [
+    "10241", "10242", "10243", "10244", "10245", "10246", "10247", "10248", "10249", "10250",
+];
+
+/// Opens the database `name` under `/test`, which holds what `sql` makes, in a
+/// harness 120 columns wide rooted at `/test`, painted once so its table has a
+/// viewport.
+fn duck_table(name: &str, sql: &str) -> TestHarness {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    let path = h.write_file(name, "");
+    h.fake_duck.seed(&path, sql).expect("the database seeds");
+    h.open_file(&path);
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// The source of a view over the `main.sales` table of `stoat.duckdb`.
+fn sales_relation() -> TableSource {
+    TableSource::Database {
+        path: PathBuf::from("/test/stoat.duckdb"),
+        relation: Some(RelationRef {
+            schema: "main".to_string(),
+            name: "sales".to_string(),
+        }),
+    }
+}
+
+/// The code and the message of each diagnostic of the focused table's last
+/// run.
+fn run_diagnostics(h: &TestHarness) -> Vec<(&str, &str)> {
+    focused_table(h)
+        .result
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.message.as_str()))
+        .collect()
+}
+
+/// The database opens as a table of the first relation it lists, named by the
+/// relation, and no buffer holds the file.
+#[test]
+fn a_duckdb_file_opens_its_first_relation_as_a_table() {
+    let h = duck_table("stoat.duckdb", &format!("{SALES_SQL} {REPS_SQL}"));
+    let table = focused_table(&h);
+    let buffers = &h.stoat.active_workspace().buffers;
+
+    assert_eq!(
+        (
+            &table.source,
+            table.name.as_str(),
+            buffers.id_for_path(Path::new("/test/stoat.duckdb")),
+        ),
+        (&sales_relation(), "main.sales", None),
+    );
+    assert_eq!(order_ids(&h), SALES_IDS);
+}
+
+#[test]
+fn a_query_over_a_relation_reads_the_relation() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    sales_query(&mut h, "filter region == \"west\"");
+
+    assert_eq!(order_ids(&h), ["10241", "10242", "10246"]);
+}
+
+/// The view's own database is attached beside the workspace's, so a qualified
+/// name reaches its other relations from a directory below the root.
+#[test]
+fn a_relation_view_reads_its_own_database_by_name() {
+    let mut h = duck_table("data/shop.duckdb", &format!("{SALES_SQL} {REPS_SQL}"));
+    sales_query(&mut h, "from main.reps");
+
+    assert_eq!(texts(&h, "id"), ["ada", "rue", "mo", "sol", "lin", "kai"]);
+}
+
+/// A run reads the database as it starts, so `r` shows a row the database
+/// gained after the last run.
+#[test]
+fn running_again_reads_the_rows_added_since() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    h.fake_duck
+        .seed(
+            "/test/stoat.duckdb",
+            "INSERT INTO sales VALUES \
+             (10251, '2026-11-01', 'north', 'den lamp', 1, 59.00, 'mo');",
+        )
+        .expect("the row inserts");
+    h.settle();
+    let waiting = order_ids(&h);
+    h.type_keys("r");
+    h.settle();
+    let grown = [SALES_IDS.as_slice(), &["10251"]].concat();
+
+    assert_eq!([waiting, order_ids(&h)], [SALES_IDS.to_vec(), grown]);
+}
+
+/// A file in which the host finds no database sets the status and leaves the
+/// pane's view in place.
+#[test]
+fn a_duckdb_file_the_host_cannot_open_keeps_the_pane() {
+    let mut h = TestHarness::with_size(120, 24);
+    let before = focused_view(&h);
+    let path = h.write_file("x.duckdb", "");
+    h.open_file(&path);
+    h.settle();
+
+    assert_eq!(
+        (h.stoat.pending_message.as_deref(), focused_view(&h)),
+        (Some("cannot open x.duckdb: no database file"), before),
+    );
+}
+
+/// A database that holds a schema but no table or view opens under its file's
+/// name, and its blank query says what the database lacks.
+#[test]
+fn a_database_with_no_relation_says_so() {
+    let h = duck_table("stoat.duckdb", "CREATE SCHEMA crm;");
+    let table = focused_table(&h);
+    let source = TableSource::Database {
+        path: PathBuf::from("/test/stoat.duckdb"),
+        relation: None,
+    };
+
+    assert_eq!(
+        (&table.source, table.name.as_str(), run_diagnostics(&h)),
+        (
+            &source,
+            "stoat.duckdb",
+            vec![("E-source", "stoat.duckdb holds no table or view")],
+        ),
+    );
+}
+
+#[test]
+fn a_relation_missing_at_run_time_is_refused() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    let gone = RelationRef {
+        schema: "main".to_string(),
+        name: "gone".to_string(),
+    };
+    let pane = h.stoat.active_workspace().panes.focus();
+    relation::show_relation(
+        &mut h.stoat,
+        pane,
+        Path::new("/test/stoat.duckdb"),
+        Some(gone),
+    );
+    h.settle();
+
+    assert_eq!(
+        run_diagnostics(&h),
+        [("E-source", "stoat.duckdb: no relation main.gone")],
+    );
+}
+
+/// The view covers no view of its own, so closing it leaves a scratch editor.
+#[test]
+fn closing_a_relation_view_leaves_a_scratch_editor() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    h.type_keys("q");
+    let ws = h.stoat.active_workspace();
+    let path = match focused_view(&h) {
+        View::Editor(editor) => ws.buffers.path_for(ws.editors[editor].buffer_id),
+        view => panic!("the pane shows {view:?}"),
+    };
+
+    assert_eq!((path, ws.tables.len()), (None, 0));
+}
+
+/// No buffer backs the view, so the split shows the relation in a table of its
+/// own.
+#[test]
+fn a_split_of_a_relation_view_shows_the_relation_twice() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+    let ws = h.stoat.active_workspace();
+    let (ids, sources): (Vec<TableId>, Vec<&TableSource>) = ws
+        .panes
+        .split_pane_ids()
+        .into_iter()
+        .map(|pane| match ws.panes.pane(pane).view {
+            View::Table(id) => (id, &ws.tables[id].source),
+            ref view => panic!("the pane shows {view:?}"),
+        })
+        .unzip();
+    let source = sales_relation();
+
+    assert_eq!((sources, ids[0] != ids[1]), (vec![&source, &source], true));
+}
+
+/// A relation's cells write back to no file, so Enter opens no cell editor
+/// and the grid keeps the keys.
+#[test]
+fn enter_on_a_relation_cell_refuses_the_edit() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    h.type_keys("Enter");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            table.focus,
+            table.cell_edit.is_none(),
+        ),
+        (Some("read only: duckdb table"), TableFocus::Grid, true),
+    );
+}
+
+/// The status kind reads the kind of relation the last run read, and a
+/// database with none reads `duckdb` alone.
+#[test]
+fn the_status_kind_of_a_relation_view_reads_its_relation_kind() {
+    let kinds = [
+        SALES_SQL,
+        "CREATE VIEW west AS SELECT 1 AS x;",
+        "CREATE SCHEMA crm;",
+    ]
+    .map(|sql| {
+        let h = duck_table("stoat.duckdb", sql);
+        table::status(focused_table(&h), false).kind
+    });
+
+    assert_eq!(kinds, ["duckdb table", "duckdb view", "duckdb"]);
+}
+
+/// The Frame Label of a relation's raw frame names the database file and the
+/// relation, with no `read only` part.
+#[test]
+fn the_frame_label_of_a_relation_names_its_file_and_relation() {
+    let h = duck_table("stoat.duckdb", SALES_SQL);
+
+    assert_eq!(
+        table::frame_label(focused_table(&h), false, false),
+        "duckdb \u{b7} stoat.duckdb \u{203a} main.sales",
+    );
+}
+
 /// The paths of the focused table's tree rows.
 fn tree_paths(h: &TestHarness) -> Vec<String> {
     focused_table(h)
@@ -2778,7 +3033,10 @@ fn enter_opens_an_editor_seeded_with_the_cell() {
     h.type_keys("j l Enter");
     let (table, edit) = (focused_table(&h), cell_edit(&h));
     let ws = h.stoat.active_workspace();
-    let source = ws.buffers.get(table.buffer).expect("the source buffer");
+    let source = ws
+        .buffers
+        .get(source_buffer(table))
+        .expect("the source buffer");
     let version = source.read().expect("poisoned").version();
     let date = sales_offset("2026-10-12");
 
@@ -2817,7 +3075,7 @@ fn escape_closes_the_cell_editor_unchanged() {
             ),
             ws.editors.contains_key(input.editor_id),
             ws.buffers.get(input.buffer_id).is_some(),
-            buffer_text(&h, table.buffer),
+            buffer_text(&h, source_buffer(table)),
         ),
         (
             (TableFocus::Grid, true, "normal"),
@@ -2841,7 +3099,10 @@ fn the_cell_editor_goes_with_its_table() {
         h.snapshot();
         h.type_keys("j l Enter");
         h.type_text("x");
-        let (source, input) = (focused_table(&h).buffer, cell_edit(&h).input.clone());
+        let (source, input) = (
+            source_buffer(focused_table(&h)),
+            cell_edit(&h).input.clone(),
+        );
         let held = h
             .stoat
             .active_workspace()
@@ -2958,7 +3219,7 @@ fn retype_cell(h: &mut TestHarness, keys: &str, value: &str) -> InputView {
 /// row 2 and column 2 of its grid, is retyped as `value`.
 fn region_written(value: &str) -> String {
     let mut h = sales_table(24);
-    let source = focused_table(&h).buffer;
+    let source = source_buffer(focused_table(&h));
     retype_cell(&mut h, "j j l l", value);
     buffer_text(&h, source)
 }
@@ -2983,7 +3244,7 @@ fn buffer_version(h: &TestHarness, buffer: BufferId) -> u64 {
 #[test]
 fn enter_writes_the_cell_back_and_keeps_every_other_byte() {
     let mut h = sales_table(24);
-    let source = focused_table(&h).buffer;
+    let source = source_buffer(focused_table(&h));
     let input = retype_cell(&mut h, "j j l l", "north");
     let table = focused_table(&h);
     let ws = h.stoat.active_workspace();
@@ -3013,7 +3274,7 @@ fn enter_writes_the_cell_back_and_keeps_every_other_byte() {
 #[test]
 fn a_comma_in_a_tsv_value_stands_bare() {
     let mut h = shown_table("regions.tsv", "id\tregion\n1\twest\n", 24);
-    let source = focused_table(&h).buffer;
+    let source = source_buffer(focused_table(&h));
     retype_cell(&mut h, "l", "a,b");
 
     assert_eq!(buffer_text(&h, source), "id\tregion\n1\ta,b\n");
@@ -3038,7 +3299,7 @@ fn a_value_with_a_quote_doubles_it() {
 fn an_unchanged_value_writes_nothing() {
     let unchanged = |name: &str, text: &str| {
         let mut h = shown_table(name, text, 24);
-        let source = focused_table(&h).buffer;
+        let source = source_buffer(focused_table(&h));
         let version = buffer_version(&h, source);
         h.type_keys("l Enter Enter");
         (
@@ -3065,7 +3326,7 @@ fn an_unchanged_value_writes_nothing() {
 #[test]
 fn one_undo_restores_the_cell() {
     let mut h = sales_table(24);
-    let source = focused_table(&h).buffer;
+    let source = source_buffer(focused_table(&h));
     retype_cell(&mut h, "j j l l", "north");
     let written = buffer_text(&h, source);
     h.type_keys("q u");
@@ -3106,7 +3367,7 @@ fn a_write_over_a_changed_file_is_refused() {
 
     assert_eq!(
         (
-            buffer_text(&h, table.buffer),
+            buffer_text(&h, source_buffer(table)),
             h.stoat.pending_message.clone(),
             (table.focus, table.cell_edit.is_none()),
         ),

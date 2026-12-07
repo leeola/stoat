@@ -6,6 +6,7 @@ use crate::{
     pane::{
         Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, Placement, View,
     },
+    table::{self, TableSource},
     view_lifecycle::{
         dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live, EditorDisposal,
     },
@@ -539,21 +540,29 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
         }
         return UpdateEffect::Redraw;
     }
-    // A table belongs to one pane too, so the split gets an editor of its own
+    // A table belongs to one pane too. A file's table splits into an editor
     // over the table's buffer, which the next pump covers with a table of its
-    // own while the buffer presents as Data View.
+    // own while the buffer presents as Data View. No buffer backs a database's
+    // table, so its split gets a table of its own over the same relation.
     if let View::Table(source) = ws.panes.pane(new_pane_id).view {
-        let buffer = ws
+        let split = ws
             .tables
             .get(source)
-            .and_then(|table| Some((table.buffer, ws.buffers.get(table.buffer)?)));
-        ws.panes.pane_mut(new_pane_id).view = match buffer {
-            Some((buffer_id, buffer)) => {
-                let editor = ws.seeded_editor(buffer_id, buffer, executor);
-                View::Editor(ws.editors.insert(editor))
+            .map(|table| (table.source.clone(), table.name.clone()));
+        let view = match split {
+            Some((database @ TableSource::Database { .. }, name)) => {
+                View::Table(table::insert_table(ws, executor, database, name, None))
+            },
+            Some((TableSource::File { buffer, .. }, _)) => match ws.buffers.get(buffer) {
+                Some(shared) => {
+                    let editor = ws.seeded_editor(buffer, shared, executor);
+                    View::Editor(ws.editors.insert(editor))
+                },
+                None => scratch_editor_view(ws, executor),
             },
             None => scratch_editor_view(ws, executor),
         };
+        ws.panes.pane_mut(new_pane_id).view = view;
         if let Some(table) = ws.tables.get_mut(source) {
             table.mode = "normal".into();
         }

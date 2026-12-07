@@ -22,7 +22,7 @@ use crate::{
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
     search_state::SearchText,
-    table::{self, SourceFormat},
+    table::{self, relation, SourceFormat},
     view_lifecycle::{
         dispose_view, gc_editor_if_unreferenced, restore_covered_terminal, EditorDisposal,
     },
@@ -120,6 +120,9 @@ pub fn open_file(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<B
 /// A file over `OPEN_SYNC_MAX_BYTES` reads in the background and installs
 /// later, so this answers `None` for it at once. A caller that moves the cursor
 /// into the file right after takes [`open_file_in_pane_now`] instead.
+///
+/// A DuckDB database opens as a table view of its first relation, which no
+/// buffer backs, so this answers `None` for it too.
 pub fn open_file_in_pane(
     stoat: &mut Stoat,
     target: PaneId,
@@ -248,6 +251,12 @@ fn open_file_in_pane_with(
     defer_large: bool,
 ) -> Option<BufferId> {
     let absolute = absolute_path(stoat, path);
+    // A database holds no text to edit, so it opens as a table view and never
+    // reaches the read below, which would load its bytes as a buffer.
+    if relation::is_database(&absolute) {
+        relation::open_database(stoat, target, &absolute);
+        return None;
+    }
 
     let meta = stoat.fs_host.metadata(&absolute).ok().flatten();
     if defer_large && reads_on_pool(meta, &absolute) {
@@ -880,11 +889,14 @@ pub fn show_buffer_in_pane(
     diff_changes::close_diff_changes_for_open(ws, &executor, target);
     // A csv or tsv table over the opening buffer parks rather than closes, so
     // the early return below answers the editor it covers, and the next pump
-    // shows the table again with its query.
+    // shows the table again with its query. A database's table closes.
     let same_table = match ws.panes.pane(target).view {
         View::Table(id) => ws.tables.get(id).is_some_and(|table| {
-            table.buffer == buffer_id
-                && matches!(table.format, SourceFormat::Csv | SourceFormat::Tsv)
+            table.source.buffer() == Some(buffer_id)
+                && matches!(
+                    table.source.format(),
+                    Some(SourceFormat::Csv | SourceFormat::Tsv)
+                )
         }),
         _ => false,
     };

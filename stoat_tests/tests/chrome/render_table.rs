@@ -4,7 +4,10 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
 };
-use std::{ops::Range, path::Path};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 use stoat::{
     action_handlers,
     app::{UpdateEffect, DEFAULT_KEYMAP},
@@ -18,7 +21,7 @@ use stoat::{
     test_fixture::{
         mouse_event,
         render_job_list::M1,
-        table::{ORDERS_JSON, SALES_CSV},
+        table::{ORDERS_JSON, SALES_CSV, SALES_SQL},
     },
     test_harness::{self, keys, TestHarness},
     theme::{scope, Theme, TypeRole},
@@ -26,7 +29,7 @@ use stoat::{
     EventLoop,
 };
 use stoat_action::{SplitRight, TableView};
-use stoat_config::{DataOpen, LineNumbers};
+use stoat_config::{DataOpen, LineNumbers, TabBarMode};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
     command::{
@@ -226,6 +229,26 @@ fn shown_in_cells(name: &str, text: &str) -> TestHarness {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty = false;
     shown_as_table(h, name, text)
+}
+
+/// Opens `stoat.duckdb` under `/test` in `h` rooted there, a database holding
+/// what `sql` makes, and renders a frame of its first relation's table.
+fn shown_duck(mut h: TestHarness, sql: &str) -> TestHarness {
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    let path = h.write_file("stoat.duckdb", "");
+    h.fake_duck.seed(&path, sql).expect("the database seeds");
+    h.open_file(&path);
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// [`shown_duck`] at 120 by 24 with no stoatty scene, as [`shown_in_cells`]
+/// shows a file.
+fn duck_in_cells(sql: &str) -> TestHarness {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    shown_duck(h, sql)
 }
 
 /// [`shown_as_table`] at 120 by 24 under ermine_night, on a stoatty that reads
@@ -1226,7 +1249,10 @@ fn a_pane_shrunk_while_a_run_reads_fills_no_row() {
     {
         let ws = h.stoat.active_workspace();
         let table = ws.focused_table().expect("a table");
-        let buffer = ws.buffers.get(table.buffer).expect("the buffer");
+        let buffer = ws
+            .buffers
+            .get(table.source.buffer().expect("a file table"))
+            .expect("the buffer");
         let mut buffer = buffer.write().expect("poisoned");
         let len = buffer.rope().len();
         buffer.edit(len..len, "10251,2026-10-05,east,den lamp,1,59.00,ada\n");
@@ -1945,6 +1971,55 @@ fn the_strip_lights_join_and_group() {
         .collect();
 
     assert_eq!(lit, [" sort ", " filter ", " group ", " join ", " edit "]);
+}
+
+/// A relation's cells write back to no file, so its strip lights every
+/// capability but `edit`.
+#[test]
+fn the_strip_of_a_relation_leaves_edit_unlit() {
+    let h = duck_in_cells(SALES_SQL);
+    let on = h.stoat.theme.get(scope::UI_TABLE_CAPABILITY_ON).bg;
+    let lit: Vec<String> = runs_of(&h, on.expect("a lit fill"))
+        .into_iter()
+        .filter(|&(y, _)| y == 2)
+        .map(|(y, cols)| field(&h, y, cols))
+        .collect();
+
+    assert_eq!(lit, [" sort ", " filter ", " group ", " join "]);
+}
+
+/// A relation's tab reads its qualified name in one color, since no file's
+/// extension tints a suffix of it.
+#[test]
+fn the_tab_of_a_relation_reads_its_qualified_name() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+    h.stoat.active_workspace_mut().name = "ws".to_string();
+    let h = shown_duck(h, SALES_SQL);
+    let text = h.rendered_text();
+    let bar = text.lines().next().expect("the tab bar row");
+    let start = bar[..bar.find("main.sales").expect("the bar names the relation")]
+        .chars()
+        .count() as u16;
+    let buf = h.rendered_buffer();
+    let colors: Vec<Color> = (start..start + 10).map(|x| buf[(x, 0)].fg).collect();
+    let one_run = vec![colors[0]; 10];
+
+    assert_eq!((bar.trim_end(), colors), (" ws   main.sales", one_run));
+}
+
+/// The header of a relation's table names its columns with no Type Tag beside
+/// them.
+#[test]
+fn the_header_of_a_native_relation_result_carries_no_tags() {
+    let h = duck_in_cells(SALES_SQL);
+    let header = rows(&h, 4).pop().expect("the header row");
+
+    assert_eq!(
+        header.split_whitespace().collect::<Vec<_>>(),
+        ["order_id", "date", "region", "product", "qty", "revenue", "rep"],
+    );
 }
 
 /// The Frame Label of [`shown_framed`]'s focused table, then the cells of the

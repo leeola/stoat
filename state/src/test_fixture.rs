@@ -857,6 +857,25 @@ pub mod table {
                                  10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
                                  10250,2026-10-04,east,stoat tee,11,264.00,kai\n";
 
+    /// The rows of [`SALES_CSV`] as the DuckDB table `main.sales`, one batch
+    /// that makes the table with native column types, fills it, and comments
+    /// it, as a database the sales file was imported into holds it.
+    pub const SALES_SQL: &str = "CREATE TABLE sales (order_id BIGINT, date DATE, \
+                                 region VARCHAR, product VARCHAR, qty INTEGER, \
+                                 revenue DECIMAL(10,2), rep VARCHAR); \
+                                 INSERT INTO sales VALUES \
+                                 (10241, '2026-10-13', 'west', 'stoat tee', 6, 144.00, 'ada'), \
+                                 (10242, '2026-10-12', 'west', 'ermine mug', 9, 126.00, 'rue'), \
+                                 (10243, '2026-10-03', 'south', 'ermine mug', 4, 56.00, 'mo'), \
+                                 (10244, '2026-10-03', 'south', 'stoat tee', 2, 48.00, 'ada'), \
+                                 (10245, '2026-10-31', 'east', 'ermine mug', 10, 140.00, 'sol'), \
+                                 (10246, '2026-10-31', 'west', 'den lamp', 11, 649.00, 'rue'), \
+                                 (10247, '2026-10-02', 'east', 'whisker pen', 10, 62.50, 'ada'), \
+                                 (10248, '2026-10-10', 'south', 'stoat tee', 9, 216.00, 'lin'), \
+                                 (10249, '2026-10-19', 'north', 'ermine mug', 9, 126.00, 'rue'), \
+                                 (10250, '2026-10-04', 'east', 'stoat tee', 11, 264.00, 'kai'); \
+                                 COMMENT ON TABLE sales IS 'imported from sales.csv';";
+
     /// Three orders as the StructRaw board draws them, an array of JSON
     /// records with nested records, lists, a missing key, and a null.
     pub const ORDERS_JSON: &str = r#"[

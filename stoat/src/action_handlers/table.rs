@@ -16,7 +16,8 @@ use crate::{
     },
     pane::{FocusTarget, View},
     table::{
-        self, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout, TableState,
+        self, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout, TableSource,
+        TableState,
     },
     TextBuffer,
 };
@@ -73,7 +74,8 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
         editor.mode = "normal".to_string();
     }
     let covered = Some(View::Editor(editor_id));
-    let id = table::insert_table(ws, executor, buffer, name, format, covered);
+    let source = TableSource::File { buffer, format };
+    let id = table::insert_table(ws, executor, source, name, covered);
     ws.panes.pane_mut(focus).view = View::Table(id);
     UpdateEffect::Redraw
 }
@@ -369,15 +371,19 @@ pub(super) fn edit_cell(stoat: &mut Stoat) -> UpdateEffect {
     let Some(table) = ws.focused_table().filter(|table| table.cell_edit.is_none()) else {
         return UpdateEffect::None;
     };
-    let Some(source) = ws.buffers.get(table.buffer) else {
-        return UpdateEffect::None;
-    };
     let (span, seed) = match table.editable_cell(&ws.buffers) {
         Ok(cell) => cell,
         Err(refusal) => {
             stoat.set_status(refusal.message());
             return UpdateEffect::Redraw;
         },
+    };
+    let Some(source) = table
+        .source
+        .buffer()
+        .and_then(|buffer| ws.buffers.get(buffer))
+    else {
+        return UpdateEffect::None;
     };
     let (row, column) = table.cursor;
     let version = source.read().expect("buffer poisoned").version();
@@ -434,12 +440,15 @@ pub(super) fn commit_cell(stoat: &mut Stoat) -> UpdateEffect {
     };
     table.focus = TableFocus::Grid;
     table.mode = "normal".to_string();
-    let (source, delimiter) = (table.buffer, delimiter_of(table.format));
+    let (source, delimiter) = (
+        table.source.buffer(),
+        table.source.format().and_then(delimiter_of),
+    );
 
     let value = edit.input.text(ws);
     edit.input.dispose(ws);
 
-    let written = match (ws.buffers.get(source), delimiter) {
+    let written = match (source.and_then(|source| ws.buffers.get(source)), delimiter) {
         (Some(buffer), Some(delimiter)) => write_cell(
             &mut buffer.write().expect("buffer poisoned"),
             &edit,
