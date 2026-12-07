@@ -7,6 +7,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     event_loop::EventLoop,
+    host::{Database, DuckError, DuckHost, FsHost},
     keymap::resolve_config_action,
     keymap_state::arg_as_str,
     lsp::registry::ServerSelector,
@@ -80,6 +81,9 @@ pub struct TestHarness {
     pub(crate) fake_fs_watcher: Arc<crate::host::FakeFsWatcher>,
     pub fake_git: Arc<crate::host::FakeGit>,
     pub fake_duck: Arc<crate::host::MemoryDuckHost>,
+    /// The DuckDB host installed on [`Stoat`], which opens the databases of
+    /// [`Self::fake_duck`] and makes their files in [`Self::fake_fs`].
+    duck_host: Arc<FileMakingDuck>,
     pub(crate) fake_env: Arc<crate::host::FakeEnv>,
     pub(crate) fake_lsp: Arc<crate::host::FakeLsp>,
     pub(crate) fake_clipboard: Arc<crate::host::FakeClipboard>,
@@ -158,6 +162,10 @@ impl TestHarness {
         fake_fs_watcher.install_on(&fake_fs);
         let fake_git = Arc::new(crate::host::FakeGit::new());
         let fake_duck = Arc::new(crate::host::MemoryDuckHost::new());
+        let duck_host = Arc::new(FileMakingDuck {
+            duck: fake_duck.clone(),
+            fs: fake_fs.clone(),
+        });
         let fake_env = Arc::new(crate::host::FakeEnv::new());
         let fake_lsp = Arc::new(crate::host::FakeLsp::new());
         fake_lsp.set_executor(executor.clone());
@@ -177,7 +185,7 @@ impl TestHarness {
         stoat.set_fs_host(fake_fs.clone());
         stoat.set_fs_watch_host(fake_fs_watcher.clone());
         stoat.set_git_host(fake_git.clone());
-        stoat.set_duck_host(fake_duck.clone());
+        stoat.set_duck_host(duck_host.clone());
         stoat.set_env_host(fake_env.clone());
         stoat.set_lsp_host(fake_lsp.clone());
         stoat.set_clipboard_host(fake_clipboard.clone());
@@ -192,6 +200,7 @@ impl TestHarness {
             fake_fs_watcher,
             fake_git,
             fake_duck,
+            duck_host,
             fake_env,
             fake_lsp,
             fake_clipboard,
@@ -343,7 +352,7 @@ impl TestHarness {
         );
         assert_eq!(
             alloc_ptr(&self.stoat.duck_host),
-            alloc_ptr(&self.fake_duck),
+            alloc_ptr(&self.duck_host),
             "DuckHost was replaced during the test; a real database may have been opened"
         );
         assert_eq!(
@@ -1202,6 +1211,29 @@ impl Drop for TestHarness {
         if !std::thread::panicking() && !self.host_swap_allowed.get() {
             self.assert_no_real_io();
         }
+    }
+}
+
+/// The harness's DuckDB host, which keeps each database in memory and makes an
+/// empty file in the fake filesystem for each database it creates.
+///
+/// A query attaches a database only when its file exists, and
+/// [`crate::host::MemoryDuckHost`] writes none, so without the file a query
+/// could never read a database a test creates. A seed through
+/// [`TestHarness::fake_duck`] reaches the memory host directly and makes no
+/// file.
+struct FileMakingDuck {
+    duck: Arc<crate::host::MemoryDuckHost>,
+    fs: Arc<crate::host::FakeFs>,
+}
+
+impl DuckHost for FileMakingDuck {
+    fn open(&self, path: &std::path::Path, create: bool) -> Result<Arc<dyn Database>, DuckError> {
+        let database = self.duck.open(path, create)?;
+        if create && !self.fs.exists(path) {
+            self.fs.insert_file(path, b"");
+        }
+        Ok(database)
     }
 }
 

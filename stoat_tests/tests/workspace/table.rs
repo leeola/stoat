@@ -16,6 +16,7 @@ use stoat::{
     data_view::{DataFormat, DataKind, Presentation},
     editor_state::EditorId,
     file_finder::FinderPathCache,
+    host::{DuckError, FsHost},
     input_view::InputView,
     keymap::{KeymapState, StateValue},
     keymap_state::{self, StoatKeymapState},
@@ -1793,6 +1794,57 @@ fn a_database_with_no_file_is_not_attached() {
             kit_error("E-unknown-source", "no source is named `main.reps`"),
             5..14,
         )],
+    );
+}
+
+/// The harness's DuckDB host makes an empty file for a database it creates, so
+/// a query can attach the database, and keeps the bytes of a file already
+/// there. An open that makes no database, of a missing path or of a database a
+/// test seeded, makes no file.
+#[test]
+fn creating_a_database_makes_its_file() {
+    let h = TestHarness::default();
+    let held = h.write_file("held.duckdb", "held bytes");
+    let [created, missing, seeded] = [
+        "/test/new.duckdb",
+        "/test/other.duckdb",
+        "/test/seeded.duckdb",
+    ]
+    .map(Path::new);
+    h.fake_duck
+        .seed(seeded, "CREATE TABLE t (x INTEGER)")
+        .expect("the database seeds");
+    let open = |path: &Path, create: bool| h.stoat.duck_host.open(path, create).map(|_| ());
+
+    assert_eq!(
+        [
+            open(created, true),
+            open(missing, false),
+            open(seeded, false),
+            open(&held, true),
+        ],
+        [
+            Ok(()),
+            Err(DuckError::Missing {
+                path: missing.to_path_buf(),
+            }),
+            Ok(()),
+            Ok(()),
+        ],
+    );
+
+    let bytes = |path: &Path| {
+        let mut bytes = Vec::new();
+        h.fake_fs.read(path, &mut bytes).expect("the file reads");
+        bytes
+    };
+    assert_eq!(
+        (
+            bytes(created),
+            [missing, seeded].map(|path| h.fake_fs.exists(path)),
+            bytes(&held),
+        ),
+        (Vec::new(), [false, false], b"held bytes".to_vec()),
     );
 }
 
