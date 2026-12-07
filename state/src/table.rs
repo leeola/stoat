@@ -531,9 +531,12 @@ pub struct TableResult {
     /// The width of each of [`Self::columns`] in cells, from
     /// [`column_widths`].
     pub widths: Vec<u16>,
-    /// The width of each of [`Self::columns`] in chars without its Type Tag,
-    /// from [`column_widths`], for a grid whose header leaves the tags out.
-    pub untagged_widths: Vec<u16>,
+    /// The width of each of [`Self::columns`] in chars for the pixel grid,
+    /// from [`column_widths`].
+    ///
+    /// The pixel header draws a column's [`engine_type`] but never a kind, so
+    /// the engine type is the only Type Tag these widths hold room for.
+    pub pixel_widths: Vec<u16>,
     /// The DuckDB type text of each value of a result row, by the field path
     /// the value stands at, which [`engine_type`] reads as a column's Type Tag.
     ///
@@ -1716,22 +1719,25 @@ impl TableState {
 
     /// Measure each of the result's columns as wide as its name with the marks
     /// the chips put after it and its Type Tag, or its widest cell, and again
-    /// without the tag.
+    /// with its engine type as its only tag, for the pixel grid.
     fn fit_widths(&mut self) {
-        let (widths, untagged_widths) = {
+        let (widths, pixel_widths) = {
             let (columns, rows) = (&self.result.columns, &self.result.rows);
             let tags: Vec<_> = columns
                 .iter()
                 .map(|column| type_tag(self, column))
                 .collect();
-            let untagged = vec![None; tags.len()];
+            let engine_types: Vec<_> = columns
+                .iter()
+                .map(|column| engine_type(self, column))
+                .collect();
             (
                 column_widths(columns, rows, &self.chips, &tags),
-                column_widths(columns, rows, &self.chips, &untagged),
+                column_widths(columns, rows, &self.chips, &engine_types),
             )
         };
         self.result.widths = widths;
-        self.result.untagged_widths = untagged_widths;
+        self.result.pixel_widths = pixel_widths;
     }
 
     /// Empties what the run before sent, its query's diagnostics too, the first

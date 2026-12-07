@@ -223,6 +223,10 @@ const CAPABILITY_STRIKE_PX: u16 = 7;
 /// The board px between a pixel grid header's name and each mark after it.
 const HEADER_MARK_GAP_PX: u16 = 4;
 
+/// The board px between a pixel grid header's name and the DuckDB Type Tag
+/// after it.
+const HEADER_TAG_GAP_PX: u16 = 5;
+
 /// The board px between a pixel grid row's number and the end of the lead
 /// before its first column.
 const ROW_NUMBER_PAD_PX: u16 = 8;
@@ -2111,16 +2115,21 @@ fn paint_no_rows_px(
 }
 
 /// Draw the header row `header` of `state`'s grid over `columns`, as the
-/// TableRaw board sets it.
+/// TableRaw and TableDuck boards set it.
 ///
 /// A band fills the row across the frame by [`paint_header_band_px`].
 /// Each column's name draws on it at the Ui size, bold in the header's
 /// foreground, 6 px inside the column and flush right in a column of numbers,
 /// and ends in U+2026 past the column's chars by [`PxColumn::fit`], as a cell
-/// does. The marks of [`table::header_marks`] follow the name 4 px apart when
-/// the whole label fits, [`FILTER_MARK`] in `ui.table.chip.filter`'s foreground
-/// and the sort's triangle in `ui.table.chip.sort`'s. Each color fades as the
-/// pane's colors do, and a background with no RGB value draws no band.
+/// does.
+///
+/// A column with a [`table::engine_type`] follows its name with the type 5 px
+/// after it, at the Small size in the [`header_type_style`], when the two fit
+/// the column. The marks of [`table::header_marks`] follow the name, or the
+/// type after it, 4 px apart when the whole label fits, [`FILTER_MARK`] in
+/// `ui.table.chip.filter`'s foreground and the sort's triangle in
+/// `ui.table.chip.sort`'s. Each color fades as the pane's colors do, and a
+/// background with no RGB value draws no band.
 #[allow(clippy::too_many_arguments)]
 fn paint_header_px(
     scratch: &Scratch<'_>,
@@ -2142,9 +2151,11 @@ fn paint_header_px(
         fg: theme.get(scope).fg.or(style.fg),
         ..style
     };
-    let (gap, mark) = (
+    let (tag_style, small) = (header_type_style(theme), theme.type_scale(TypeRole::Small));
+    let (gap, mark, tag_gap) = (
         m.cols(HEADER_MARK_GAP_PX),
         text_run::advance_sixteenths(1, scale),
+        m.cols(HEADER_TAG_GAP_PX),
     );
     let anchor = placer.line(m, area, header.line, scene);
     for px in columns {
@@ -2154,6 +2165,14 @@ fn paint_header_px(
         let name = px.fit(&column.name);
         let name_advance = text_run::advance_sixteenths(name.chars().count(), scale);
 
+        let tag = table::engine_type(state, column)
+            .map(|tag| {
+                let advance = text_run::advance_sixteenths(tag.chars().count(), small);
+                (tag, tag_gap.saturating_add(advance))
+            })
+            .filter(|&(_, advance)| name_advance.saturating_add(advance) <= room);
+        let named = name_advance + tag.map_or(0, |(_, advance)| advance);
+
         let marks = table::header_marks(&state.chips, &column.name);
         let filter = marks
             .filtered
@@ -2161,16 +2180,22 @@ fn paint_header_px(
         let sort = marks.sorted.map(|arrow| (arrow, scope::UI_TABLE_CHIP_SORT));
         let marks_advance =
             (gap + mark) * (u16::from(filter.is_some()) + u16::from(sort.is_some()));
-        let marked = name_advance + marks_advance <= room;
-        let label = name_advance + if marked { marks_advance } else { 0 };
+        let marked = named + marks_advance <= room;
+        let label = named + if marked { marks_advance } else { 0 };
 
         let col = aligned_px(span, column, label);
         grid_run(col, &name, fg(style), style, scale).render(anchor, buf, scene);
+
+        let mut pen = col + name_advance;
+        if let Some((tag, advance)) = tag {
+            grid_run(pen + tag_gap, tag, fg(tag_style), tag_style, small)
+                .render(anchor, buf, scene);
+            pen += advance;
+        }
         if !marked {
             continue;
         }
 
-        let mut pen = col + name_advance;
         for (glyph, scope) in filter.into_iter().chain(sort) {
             let style = mark_style(scope);
             let mut utf8 = [0; 4];
@@ -2719,14 +2744,14 @@ fn fit_columns(state: &mut TableState, regions: TableRegions) -> Vec<Placed> {
 /// text at `scale`, and how many it shows, which it writes back, as
 /// [`fit_columns`] fits the cell grid's.
 fn fit_columns_px(state: &mut TableState, look: &TableBox, scale: u16) -> Vec<PxColumn> {
-    let mut columns = placed_px(&state.result.untagged_widths, state.scroll.1, look, scale);
+    let mut columns = placed_px(&state.result.pixel_widths, state.scroll.1, look, scale);
     while state.scroll.1 < state.cursor.1
         && columns
             .last()
             .is_none_or(|last| last.index < state.cursor.1)
     {
         state.scroll.1 += 1;
-        columns = placed_px(&state.result.untagged_widths, state.scroll.1, look, scale);
+        columns = placed_px(&state.result.pixel_widths, state.scroll.1, look, scale);
     }
     state.viewport.1 = u16::try_from(columns.len()).unwrap_or(u16::MAX);
     columns
@@ -3887,9 +3912,7 @@ fn paint_header(
         return;
     }
     let style = header_row(header, theme, buf, scene);
-    let tag_style = theme
-        .get(scope::UI_TEXT)
-        .patch(theme.get(scope::UI_TABLE_HEADER_TYPE));
+    let tag_style = header_type_style(theme);
 
     let cursor_bg = theme
         .get(scope::UI_TABLE_COLUMN_CURSOR)
@@ -3983,6 +4006,14 @@ fn header_style(theme: &Theme) -> Style {
         .get(scope::UI_TEXT)
         .add_modifier(Modifier::BOLD)
         .patch(theme.get(scope::UI_TABLE_HEADER))
+}
+
+/// The style of a table header's Type Tags, `ui.table.header.type` over
+/// `ui.text`, which leaves the tags out of the names' bold.
+fn header_type_style(theme: &Theme) -> Style {
+    theme
+        .get(scope::UI_TEXT)
+        .patch(theme.get(scope::UI_TABLE_HEADER_TYPE))
 }
 
 /// Whether `state`'s grid draws its cursor, in a pane that is `focused` or not.

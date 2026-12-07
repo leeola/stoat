@@ -116,6 +116,10 @@ const VIEW_OFF: [[u8; 3]; 2] = [[0x2c, 0x30, 0x39], [0x83, 0x8a, 0x98]];
 /// under the column names.
 const HEADER_BAND: [u8; 3] = [0x1b, 0x1d, 0x22];
 
+/// `ui.table.header.type` under ermine_night, the disabled gray of a column's
+/// DuckDB Type Tag.
+const HEADER_TYPE: [u8; 3] = [0x5b, 0x61, 0x6d];
+
 /// ermine_night's colors of a grid cell that holds an integer, of one that
 /// holds a date, and of an integer in a key column.
 const CELL_INT: [u8; 3] = [0xf2, 0xa8, 0x69];
@@ -258,6 +262,17 @@ fn duck_in_cells(sql: &str) -> TestHarness {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty = false;
     shown_duck(h, sql)
+}
+
+/// [`shown_duck`] at 120 by 24 under ermine_night, on a stoatty that reads
+/// pixel rows and inks, as [`shown_in_pixels`] shows a file.
+fn duck_in_pixels(sql: &str) -> TestHarness {
+    let h = themed(
+        TestHarness::with_size(120, 24),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    shown_duck(pixel_stoatty(h), sql)
 }
 
 /// [`shown_duck`] at the backdrop panel protocol, where stoatty draws a table's
@@ -2107,12 +2122,7 @@ fn the_strip_of_a_relation_leaves_edit_unlit() {
 #[test]
 fn the_strip_of_a_relation_shows_the_run_time() {
     let cells = duck_in_cells(SALES_SQL);
-    let themed = themed(
-        TestHarness::with_size(120, 24),
-        DEFAULT_KEYMAP,
-        "ermine_night",
-    );
-    let h = shown_duck(pixel_stoatty(themed), SALES_SQL);
+    let h = duck_in_pixels(SALES_SQL);
     let [top, right, _, _] = frame_inner(&h);
     let (runs, _) = strip_end(&h, top + 4 + 18 + 4 + 1);
 
@@ -2205,6 +2215,53 @@ fn the_column_menu_of_a_relation_reads_the_duckdb_type() {
         .position(|line| line.contains("product \u{b7} VARCHAR \u{b7} 4 distinct"));
 
     assert_eq!(heading, Some(5));
+}
+
+/// A relation's pixel header draws each column's DuckDB type 5 px after its
+/// name, at the Small size and not bold, in the header's type color. Each
+/// column is as wide as its name and type at the Ui size, but the dates',
+/// whose cells are wider, and a column of numbers stands both flush right.
+#[test]
+fn the_pixel_header_of_a_relation_tags_each_column() {
+    let h = duck_in_pixels(SALES_SQL);
+    let runs: Vec<_> = header_runs(&h).into_iter().take(4).collect();
+
+    assert_eq!(
+        runs,
+        [
+            tagged_column(&h, &[], 15, true, ("order_id", "BIGINT"), &[]),
+            tagged_column(&h, &[15], 10, false, ("date", "DATE"), &[]),
+        ]
+        .concat(),
+    );
+}
+
+/// A relation's sorted column draws the sort's mark 4 px after its DuckDB
+/// type, which stays 5 px after the name.
+#[test]
+fn a_sorted_relation_column_draws_its_mark_after_the_tag() {
+    let mut h = duck_in_pixels(SALES_SQL);
+    ran_query(&mut h, "sort {-qty}");
+    let qty: Vec<_> = header_runs(&h)
+        .into_iter()
+        .skip_while(|(.., text)| text != "qty")
+        .take(3)
+        .collect();
+    let mark = [("\u{25bc}", SORT_CHIP[1])];
+
+    assert_eq!(
+        qty,
+        tagged_column(&h, &[15, 10, 14, 15], 13, true, ("qty", "INTEGER"), &mark),
+    );
+}
+
+/// A file's pixel header draws each column's name alone, with no Type Tag.
+#[test]
+fn the_pixel_header_of_a_csv_draws_no_tag() {
+    let h = shown_in_pixels("sales.csv", SALES_CSV);
+    let texts: Vec<String> = header_runs(&h).into_iter().map(|(.., text)| text).collect();
+
+    assert_eq!(texts, SALES_COLUMNS.map(|(name, ..)| name));
 }
 
 /// The Frame Label of [`shown_framed`]'s focused table, then the cells of the
@@ -5521,6 +5578,65 @@ fn grid_row(h: &TestHarness, texts: [&str; 7], colors: [[u8; 3]; 7], bold: bool)
             (col, color, bold, text.to_string())
         })
         .collect()
+}
+
+/// The runs from 34 px into the header line of `h`'s pixel grid, each with its
+/// scale, as [`tree_runs`] reads them on a tree's header line, which a grid's
+/// shares.
+fn header_runs(h: &TestHarness) -> Vec<TreeRun> {
+    tree_runs(h, None)
+}
+
+/// The runs a relation's pixel header draws for its column `chars` wide that
+/// stands after columns of `before` chars, under a one-line query.
+///
+/// The name draws bold at the Ui size in the header's color, its DuckDB type
+/// 5 px after it at the Small size in [`HEADER_TYPE`], and each of `marks`
+/// 4 px after what it follows, bold at the Ui size. A column of numbers stands
+/// them flush right, 6 px inside its right edge, and any other 6 px inside its
+/// left.
+fn tagged_column(
+    h: &TestHarness,
+    before: &[u16],
+    chars: u16,
+    numeric: bool,
+    (name, tag): (&str, &str),
+    marks: &[(&str, [u8; 3])],
+) -> Vec<TreeRun> {
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
+    let gap = |board_px| i16::try_from(M1.cols(board_px)).expect("a gap on screen");
+    let advance = |text: &str, scale| {
+        let sixteenths = text_run::advance_sixteenths(text.chars().count(), scale);
+        i16::try_from(sixteenths).expect("a run on screen")
+    };
+
+    let [.., left] = frame_inner(h);
+    let x = left + 34 + before.iter().map(|&chars| px(chars)).sum::<i32>();
+    let label = advance(name, ui)
+        + gap(5)
+        + advance(tag, small)
+        + marks
+            .iter()
+            .map(|(mark, _)| gap(4) + advance(mark, ui))
+            .sum::<i16>();
+    let mut col = match numeric {
+        true => px_col(x + px(chars) - 6) - label,
+        false => px_col(x + 6),
+    };
+
+    let mut runs = vec![(col, CARET, ui, true, name.to_string())];
+    col += advance(name, ui) + gap(5);
+    runs.push((col, HEADER_TYPE, small, false, tag.to_string()));
+    col += advance(tag, small);
+    for &(mark, color) in marks {
+        col += gap(4);
+        runs.push((col, color, ui, true, mark.to_string()));
+        col += advance(mark, ui);
+    }
+    runs
 }
 
 /// The runs in the 34 px lead of body row `row` of `h`'s pixel grid, under a

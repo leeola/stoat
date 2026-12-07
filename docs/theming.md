@@ -310,8 +310,8 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   DuckDB type in a result whose rows came straight from DuckDB, such as
   `DECIMAL(10,2)`. A theme that leaves the header unset draws the names in
   `ui.text`, bold, on the pane's surface, and one that leaves the type unset
-  draws the tags in the header's style. Inside stoatty the header leaves the
-  tags out.
+  draws the tags in the header's style. Inside stoatty the header leaves a
+  kind out but draws a DuckDB type 5 px after its name, at the Small size.
 - `ui.table.row.number` -- the number of each row in a table view's gutter.
   A theme that leaves it unset draws the numbers in `ui.text`.
 - `ui.table.row.cursor`, `ui.table.column.cursor` -- the cursor of a focused
