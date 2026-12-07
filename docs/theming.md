@@ -342,6 +342,13 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   row draws the `query` kind in the label's color. A theme that sets only the
   ring colors the label too. default_dark leaves both unset, so its table
   views draw neither.
+- `ui.table.frame.duck`, `ui.table.frame.duck.label` -- the light ring a
+  table view draws inside stoatty around rows that each map to one row of a
+  DuckDB relation, and the Frame Label cut into its top edge, which reads
+  `duckdb`, the database file's name, and the relation. The status row draws
+  the `duckdb` kind in the label's color. A theme that sets only the ring
+  colors the label too. default_dark leaves both unset, so its table views
+  draw neither.
 - `ui.table.query` -- the rows of a table view's Query Editor, above its
   grid, as their background. A theme that leaves it unset leaves the query on
   the editor surface, as default_dark does.

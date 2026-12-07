@@ -3537,12 +3537,14 @@ fn cell_count(text: &str) -> u16 {
 /// Declare the Table Frame of table `state` over the pane's `area`, a ring set
 /// in from the island with the Frame Label cut into its top edge.
 ///
-/// Rows that each map to one record of the source take a dashed ring in the
-/// `ui.table.frame.raw` colors, and rows a query derived a light one in the
-/// `ui.table.frame.query` colors. The ring runs through the outer cells that
-/// [`table::regions`] leaves clear, and the label takes the top row's. Only
-/// stoatty draws either, at the backdrop panel protocol or later, under a
-/// theme that colors the frame's ring, its label, and the editor surface.
+/// Rows that each map to one record of a file take a dashed ring in the
+/// `ui.table.frame.raw` colors, rows that each map to one row of a DuckDB
+/// relation a light one in the `ui.table.frame.duck` colors, and rows a query
+/// derived a light one in the `ui.table.frame.query` colors. The ring runs
+/// through the outer cells that [`table::regions`] leaves clear, and the label
+/// takes the top row's. Only stoatty draws a frame, at the backdrop panel
+/// protocol or later, under a theme that colors the frame's ring, its label,
+/// and the editor surface.
 ///
 /// A pixel table's frame draws where its `pixels` place it, with the label in
 /// px on the ring's top edge as [`paint_label`] draws it.
@@ -3568,6 +3570,11 @@ fn paint_frame(
             BorderStyle::Light,
             scope::UI_TABLE_FRAME_QUERY,
             scope::UI_TABLE_FRAME_QUERY_LABEL,
+        ),
+        FrameKind::Duck => (
+            BorderStyle::Light,
+            scope::UI_TABLE_FRAME_DUCK,
+            scope::UI_TABLE_FRAME_DUCK_LABEL,
         ),
     };
     let theme = frame.theme;

@@ -70,6 +70,10 @@ const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
 const QUERY_RING: [u8; 3] = [0x5d, 0x4f, 0x73];
 const QUERY_LABEL: [u8; 3] = [0xc5, 0x9a, 0xf0];
 
+/// ermine_night's relation ring and Frame Label colors.
+const DUCK_RING: [u8; 3] = [0x2f, 0x5a, 0x61];
+const DUCK_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
+
 /// ermine_night's box of the Text strip's chip and its rule, the board's
 /// divider color.
 const STRIP_LINE: [u8; 3] = [0x22, 0x25, 0x2b];
@@ -86,6 +90,9 @@ const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
 /// The corner label of a query in a query frame.
 const QUERY_CORNER: &str = "query \u{b7} Kit \u{b7} query";
+
+/// The corner label of a query in a relation's own frame.
+const DUCK_CORNER: &str = "query \u{b7} Kit \u{b7} duckdb";
 
 /// `ui.table.chip.close` under ermine_night, the corner label's color.
 const CORNER_INK: [u8; 3] = [0x5b, 0x61, 0x6d];
@@ -151,9 +158,11 @@ const STRUCTURED_NOTE: &str =
 const DATA_CHIP_WORDS: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const DATA_CHIP_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
 
-/// The frames of a raw table and of a query result under ermine_night.
+/// The frames of a raw table, of a query result, and of a relation's own rows
+/// under ermine_night.
 const RAW: Look = (BorderStyle::Dashed, RAW_RING, RAW_LABEL);
 const QUERY: Look = (BorderStyle::Light, QUERY_RING, QUERY_LABEL);
+const DUCK: Look = (BorderStyle::Light, DUCK_RING, DUCK_LABEL);
 
 /// A table frame's ring style, ring color, and Frame Label color.
 type Look = (BorderStyle, [u8; 3], [u8; 3]);
@@ -248,6 +257,14 @@ fn shown_duck(mut h: TestHarness, sql: &str) -> TestHarness {
 fn duck_in_cells(sql: &str) -> TestHarness {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty = false;
+    shown_duck(h, sql)
+}
+
+/// [`shown_duck`] at the backdrop panel protocol, where stoatty draws a table's
+/// frame, as [`shown_framed`] shows a file.
+fn framed_duck(sql: &str) -> TestHarness {
+    let mut h = TestHarness::default();
+    h.stoat.stoatty_protocol = BACKDROP_PANEL_PROTOCOL;
     shown_duck(h, sql)
 }
 
@@ -455,6 +472,22 @@ fn frame_marks(h: &TestHarness) -> Vec<Command> {
             Command::TextRun(run) => {
                 [RAW_LABEL, QUERY_LABEL].contains(&run.color) && run.row < bottom
             },
+            _ => false,
+        })
+        .collect()
+}
+
+/// The panels in [`DUCK_RING`] and the runs that read `label` that `h`'s scene
+/// declares.
+///
+/// The runs match by their text, since the label's cyan also inks other runs,
+/// such as the Data chip's words.
+fn duck_marks(h: &TestHarness, label: &str) -> Vec<Command> {
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter(|command| match command {
+            Command::Panel(panel) => panel.border == DUCK_RING,
+            Command::TextRun(run) => run.text == label,
             _ => false,
         })
         .collect()
@@ -1358,6 +1391,41 @@ fn a_filtered_result_keeps_the_raw_frame() {
     assert_eq!(frame_marks(&h), ring_and_label(&h, RAW, label));
 }
 
+/// A relation's own rows sit in a solid teal ring set in from the island, its
+/// Frame Label naming the database file and the relation, and the status row's
+/// kind reads `duckdb table` in the label's color.
+#[test]
+fn a_relation_declares_a_solid_teal_ring_and_its_label() {
+    let h = framed_duck(SALES_SQL);
+    let kind = decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .find_map(|command| match command {
+            Command::TextRun(run) if run.text == " duckdb table " => Some(run.color),
+            _ => None,
+        });
+    let label = "duckdb \u{b7} stoat.duckdb \u{203a} main.sales";
+
+    assert_eq!(
+        (duck_marks(&h, label), kind),
+        (ring_and_label(&h, DUCK, label).to_vec(), Some(DUCK_LABEL)),
+    );
+}
+
+/// A group over a relation derives rows that map to no one row of it, so the
+/// grid leaves the teal ring for the query frame.
+#[test]
+fn a_grouped_relation_result_draws_the_query_frame() {
+    let mut h = framed_duck(SALES_SQL);
+    ran_query(&mut h, "group {region} (aggregate {n = count this})");
+    let label = "query \u{b7} 4 rows \u{b7} read only";
+    let duck = "duckdb \u{b7} stoat.duckdb \u{203a} main.sales";
+
+    assert_eq!(
+        (frame_marks(&h), duck_marks(&h, duck)),
+        (ring_and_label(&h, QUERY, label).to_vec(), vec![]),
+    );
+}
+
 /// The status row reads the source's name, its kind, and its facts, and the
 /// cursor's place at its right end.
 #[test]
@@ -1703,6 +1771,34 @@ fn the_query_corner_label_names_kit() {
                 String::new(),
                 "   1  take 2".to_string(),
                 with_corner("   2  select {qty}", RAW_CORNER, 120),
+            ],
+            vec![
+                String::new(),
+                with_corner(&format!("   1  {group}"), QUERY_CORNER, 120),
+            ],
+            scope_fg(&h, "ui.table.chip.close"),
+        ),
+    );
+}
+
+/// A relation's query ends in a label that names duckdb while each row keeps
+/// its row of the relation, and `query` once a group derives them, in the same
+/// color as a file's.
+#[test]
+fn the_query_corner_of_a_relation_names_duckdb() {
+    let mut h = duck_in_cells(SALES_SQL);
+    ran_query(&mut h, "take 2\nselect {qty}");
+    let duck = rows(&h, 3);
+    let group = "group {region} (aggregate {n = count this})";
+    ran_query(&mut h, group);
+
+    assert_eq!(
+        (duck, rows(&h, 2), ink(&h, 117, 1)),
+        (
+            vec![
+                String::new(),
+                "   1  take 2".to_string(),
+                with_corner("   2  select {qty}", DUCK_CORNER, 120),
             ],
             vec![
                 String::new(),
@@ -3240,7 +3336,7 @@ fn an_unfocused_pixel_query_corner_label_fades_with_its_pane() {
 /// Each text run of `h`'s scene whose text is a corner label, as its left, px
 /// top, scale, text, and color.
 fn corner_runs(h: &TestHarness) -> Vec<(i16, i32, u16, String, [u8; 3])> {
-    let corners = [RAW_CORNER, QUERY_CORNER];
+    let corners = [RAW_CORNER, QUERY_CORNER, DUCK_CORNER];
     placed(h)
         .into_iter()
         .filter_map(|(nudge, command)| match command {

@@ -218,6 +218,15 @@ impl TableSource {
     pub fn structured(&self) -> bool {
         self.format().is_some_and(SourceFormat::structured)
     }
+
+    /// The frame of rows that each map to one record of the source, a file's
+    /// raw frame or a relation's own.
+    fn own_frame(&self) -> FrameKind {
+        match self {
+            TableSource::File { .. } => FrameKind::Raw,
+            TableSource::Database { .. } => FrameKind::Duck,
+        }
+    }
 }
 
 /// Where a table view's grid draws in its pane, inside a frame one cell wide.
@@ -546,10 +555,12 @@ pub struct TableResult {
 /// - [`status`] to build one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableStatus {
-    /// The source's file name.
+    /// The name the view goes by, the source's file name or the relation's
+    /// qualified name.
     pub name: String,
     /// How the view reads the source, `raw` and the format, with `gzip` for a
-    /// compressed source, or `query` for rows a query derived.
+    /// compressed source, `duckdb` and the relation's kind for a relation, or
+    /// `query` for rows a query derived.
     pub kind: String,
     /// The shape of the source's document, its columns for a CSV or a TSV and
     /// its records for JSON or NDJSON. Empty before the source's first read.
@@ -689,12 +700,15 @@ pub enum TableLayout {
 /// Which frame a table view draws around its grid, by what its rows are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameKind {
-    /// Rows that each map to one record of the source, as read.
+    /// Rows that each map to one record of a file, as read.
     #[default]
     Raw,
     /// Rows a `group`, an `aggregate`, or a `join` derived, which stand for
     /// many records of the source or for none, so the grid only shows them.
     Query,
+    /// Rows that each map to one row of a DuckDB relation, as the database
+    /// holds them, which sit inside a solid ring.
+    Duck,
 }
 
 /// What a press on a table view lands on, in the layout its last paint left.
@@ -870,6 +884,10 @@ impl TableState {
     /// A table over `source` that has run nothing yet, which the next pump
     /// reads, with its query in `query_editor` over `query_buffer`.
     ///
+    /// The frame starts as the source's own, a relation's ring for a
+    /// database, so a paint before the first run ends draws the ring a blank
+    /// query keeps.
+    ///
     /// See also:
     /// - [`insert_table`] to make the query's editor and buffer and put the table into a workspace.
     pub fn new(
@@ -883,6 +901,7 @@ impl TableState {
             true => TableLayout::Tree,
             false => TableLayout::Grid,
         };
+        let frame = source.own_frame();
         Self {
             source,
             name,
@@ -905,7 +924,7 @@ impl TableState {
             relation: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
-            frame: FrameKind::Raw,
+            frame,
             layout,
             tree: Vec::new(),
             tree_collapsed: HashSet::new(),
@@ -1592,7 +1611,7 @@ impl TableState {
             } => {
                 self.resolved = resolved;
                 self.frame = match keeps_provenance {
-                    true => FrameKind::Raw,
+                    true => self.source.own_frame(),
                     false => FrameKind::Query,
                 };
             },
@@ -2820,7 +2839,7 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
 ///
 /// A file's raw frame reads the source's name and its records read into
 /// memory. A `compressed` source adds `gzip`, the format its text was
-/// decompressed from. A database's raw frame reads `duckdb`, the database
+/// decompressed from. A relation's own frame reads `duckdb`, the database
 /// file's name, and the relation's qualified name. A query frame reads `query`
 /// and the rows the query derived, counted once its run ends.
 ///
@@ -2830,11 +2849,11 @@ pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
 pub fn frame_label(table: &TableState, compressed: bool, editable: bool) -> String {
     let access = if editable { "" } else { " \u{b7} read only" };
     match (table.frame, &table.source) {
-        (FrameKind::Raw, TableSource::File { .. }) => {
+        (FrameKind::Raw | FrameKind::Duck, TableSource::File { .. }) => {
             let gzip = if compressed { " \u{b7} gzip" } else { "" };
             format!("{} \u{b7} raw{gzip} \u{b7} in memory{access}", table.name)
         },
-        (FrameKind::Raw, TableSource::Database { path, relation }) => {
+        (FrameKind::Raw | FrameKind::Duck, TableSource::Database { path, relation }) => {
             let file = paths::display_name(path);
             match relation {
                 Some(relation) => {
@@ -2864,13 +2883,14 @@ pub fn query_label(frame: FrameKind) -> &'static str {
     match frame {
         FrameKind::Raw => "query \u{b7} Kit \u{b7} raw",
         FrameKind::Query => "query \u{b7} Kit \u{b7} query",
+        FrameKind::Duck => "query \u{b7} Kit \u{b7} duckdb",
     }
 }
 
 /// What `table`'s pane status row says of its source and of the cursor's
 /// place.
 ///
-/// A `compressed` source adds `gzip` to the kind. A database's raw kind reads
+/// A `compressed` source adds `gzip` to the kind. A relation's kind reads
 /// `duckdb table` or `duckdb view` by the relation its last run read, and
 /// `duckdb` before a run reads one. Counts group their thousands with commas,
 /// and the place counts rows from 1. Under the tree layout the place is the
@@ -2919,10 +2939,10 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     TableStatus {
         name: table.name.clone(),
         kind: match (table.frame, &table.source) {
-            (FrameKind::Raw, TableSource::File { format, .. }) => {
+            (FrameKind::Raw | FrameKind::Duck, TableSource::File { format, .. }) => {
                 format!("raw {}{gzip}", format.label())
             },
-            (FrameKind::Raw, TableSource::Database { .. }) => {
+            (FrameKind::Raw | FrameKind::Duck, TableSource::Database { .. }) => {
                 let kind = match table.relation.as_ref().map(|info| info.kind) {
                     Some(RelationKind::Table) => "duckdb table",
                     Some(RelationKind::View) => "duckdb view",
@@ -3280,11 +3300,11 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        capabilities, column_widths, count_text, frame_label, header_marks, publish, read_doc,
-        regions, span_in, status, FrameKind, HeaderMarks, Job, JobInput, PendingRun, Sink,
-        SourceFormat, Sources, StripHit, TableBox, TableCatalog, TableHit, TableLayout, TableMsg,
-        TablePoint, TableSource, TableState, TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH,
-        STRIP_PX, TREE_RECORD_LIMIT,
+        capabilities, column_widths, count_text, frame_label, header_marks, publish, query_label,
+        read_doc, regions, relation::RelationRef, span_in, status, FrameKind, HeaderMarks, Job,
+        JobInput, PendingRun, Sink, SourceFormat, Sources, StripHit, TableBox, TableCatalog,
+        TableHit, TableLayout, TableMsg, TablePoint, TableSource, TableState, TableStatus,
+        HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -4054,6 +4074,48 @@ mod tests {
                 "query \u{b7} 12,000 rows \u{b7} read only",
                 "sales.csv \u{b7} raw \u{b7} in memory \u{b7} read only",
                 "sales.csv \u{b7} raw \u{b7} in memory",
+            ],
+        );
+    }
+
+    /// A relation's table starts in its own frame, whose label names the
+    /// database file and the relation, or the file alone with no relation,
+    /// and whose query corner names duckdb.
+    #[test]
+    fn a_relation_frame_labels_the_database_and_the_relation() {
+        let sales = RelationRef {
+            schema: "main".to_string(),
+            name: "sales".to_string(),
+        };
+        let labels = [Some(sales), None].map(|relation| {
+            let source = TableSource::Database {
+                path: PathBuf::from("/w/stoat.duckdb"),
+                relation,
+            };
+            let table = TableState::new(
+                source,
+                "main.sales".to_string(),
+                None,
+                EditorId::default(),
+                BufferId::new(2),
+            );
+            [
+                frame_label(&table, false, false),
+                query_label(table.frame).to_string(),
+            ]
+        });
+
+        assert_eq!(
+            labels,
+            [
+                [
+                    "duckdb \u{b7} stoat.duckdb \u{203a} main.sales",
+                    "query \u{b7} Kit \u{b7} duckdb",
+                ],
+                [
+                    "duckdb \u{b7} stoat.duckdb",
+                    "query \u{b7} Kit \u{b7} duckdb"
+                ],
             ],
         );
     }
