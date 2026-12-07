@@ -1446,6 +1446,7 @@ fn paint_strip_px(
     let text_style = theme.get(scope::UI_TEXT);
     let muted = fg(theme.get(scope::UI_TEXT_MUTED));
     let close = theme.get(scope::UI_TABLE_CHIP_CLOSE);
+    let pending = state.pending_into().is_some();
     let left = look.inner()[0];
     let mut pen = left + m.px(STRIP_PAD_PX);
     for (index, (word, chip)) in worded(chips).take(strip.shown).enumerate() {
@@ -1458,7 +1459,7 @@ fn paint_strip_px(
             pen += text_px(word) + gap;
         }
 
-        let style = text_style.patch(theme.get(chip_scope(chip.kind)));
+        let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
         let close_at = pen + pad + text_px(&chip.label) + m.px(STRIP_CLOSE_PX);
         let end = close_at + text_px("\u{d7}") + pad;
         if let Some(rgb) = paint::style_rgb(style.bg) {
@@ -1611,10 +1612,11 @@ fn paint_view_px(
 /// draw only when the cell form fit the count, as `strip` says.
 ///
 /// The hint ends 6 px left of the pieces, at the Small size in
-/// `ui.table.chip.close`'s foreground. It keeps as many chars as fit from px
-/// `left_end`, where the strip's opening pieces leave off, and draws only when
-/// [`HINT_MIN`] or more of them fit. Each color fades as the pane's colors do,
-/// and a rule with no RGB value draws no bar.
+/// `ui.table.chip.close`'s foreground, with a key in `ui.data.strip.key`'s
+/// foreground, as [`strip_hint`] gives it. It keeps as many chars as fit from
+/// px `left_end`, where the strip's opening pieces leave off, and draws only
+/// when [`HINT_MIN`] or more of them fit. Each color fades as the pane's colors
+/// do, and a rule with no RGB value draws no bar.
 #[allow(clippy::too_many_arguments)]
 fn paint_strip_end_px(
     scratch: &Scratch<'_>,
@@ -1713,13 +1715,26 @@ fn paint_strip_end_px(
     if fit < usize::from(HINT_MIN) {
         return rings;
     }
-    let hint = fitted(STRIP_HINT, fit);
+    let (key_chars, hint) = strip_hint(state);
+    let hint = fitted(&hint, fit);
     let start = pen.saturating_sub(advance_px(hint.chars().count(), scale));
     let style = theme
         .get(scope::UI_TEXT_DISABLED)
         .patch(theme.get(scope::UI_TABLE_CHIP_CLOSE));
+    let key_style = Style {
+        fg: theme.get(scope::UI_DATA_STRIP_KEY).fg,
+        ..style
+    };
+
+    let (key, words) = split_at_char(&hint, key_chars);
+    let col = m.px_cols(start);
+    let words_col = col.saturating_add(text_run::advance_sixteenths(key.chars().count(), scale));
     let anchor = placer.line(m, area, placed.line, scene);
-    strip_run(m.px_cols(start), &hint, fg(style), scale).render(anchor, buf, scene);
+    for (col, text, style) in [(col, key, key_style), (words_col, words, style)] {
+        if !text.is_empty() {
+            strip_run(col, text, fg(style), scale).render(anchor, buf, scene);
+        }
+    }
     rings
 }
 
@@ -3271,8 +3286,9 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// stop short of the count, and the ones that do not fit give way to a `+<n>`
 /// of how many are left off. A JSON or NDJSON source's layout chips
 /// follow them, by [`paint_view_chips`]. The hint fills the cells between the
-/// two sides when [`HINT_MIN`] or more stay free. Inside stoatty a hairline in
-/// `ui.divider` rules the strip off from the header.
+/// two sides when [`HINT_MIN`] or more stay free, in `ui.text.disabled` with a
+/// key in `ui.data.strip.key`'s foreground, as [`strip_hint`] gives it. Inside
+/// stoatty a hairline in `ui.divider` rules the strip off from the header.
 ///
 /// Answers where the strip's pieces landed, or `None` for an `area` with no
 /// row, and adds the close marks and the view switch's halves to `hits` by
@@ -3293,8 +3309,18 @@ fn paint_chips(
         paint_strip_end(state, editable, area, theme, buf, scene);
     let limit = row_count.saturating_sub(1);
     let left = area.x.saturating_add(1);
-    let (shown, end) =
-        paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene, hits);
+    let pending = state.pending_into().is_some();
+    let (shown, end) = paint_strip_chips(
+        &state.chips,
+        pending,
+        left,
+        area.y,
+        limit,
+        theme,
+        buf,
+        scene,
+        hits,
+    );
     let view_end = match state.source.structured() {
         true => paint_view_chips(state.layout, end, area.y, limit, theme, buf, scene, hits),
         false => end,
@@ -3302,14 +3328,17 @@ fn paint_chips(
 
     let free = limit.saturating_sub(view_end);
     if free >= HINT_MIN {
-        let hint = fitted(STRIP_HINT, usize::from(free));
-        text::write_str(
-            buf,
-            view_end,
-            area.y,
-            &hint,
-            theme.get(scope::UI_TEXT_DISABLED),
-        );
+        let (key_chars, hint) = strip_hint(state);
+        let hint = fitted(&hint, usize::from(free));
+        let (key, words) = split_at_char(&hint, key_chars);
+        let disabled = theme.get(scope::UI_TEXT_DISABLED);
+        let key_style = Style {
+            fg: theme.get(scope::UI_DATA_STRIP_KEY).fg,
+            ..disabled
+        };
+        text::write_str(buf, view_end, area.y, key, key_style);
+        let words_at = view_end.saturating_add(cell_count(key));
+        text::write_str(buf, words_at, area.y, words, disabled);
     }
     // Without a live scene the hairline falls back to a row of glyphs, which
     // would write over the strip.
@@ -3440,7 +3469,8 @@ fn capability_scope(lit: bool) -> &'static str {
 ///
 /// The word `filter` stands before the first Filter Chip and `sort` before the
 /// first Sort Chip. Each chip reads its label and a close mark over a box in
-/// its kind's background, a mutation's and an `into`'s in the step style.
+/// its kind's background, as [`chip_scope`] gives the kind and whether the
+/// table's write is `pending`.
 ///
 /// A count of the chips that do not fit follows the ones that do. A count cut
 /// short by `limit` answers the column past `limit`. Each chip that fits adds
@@ -3448,6 +3478,7 @@ fn capability_scope(lit: bool) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 fn paint_strip_chips(
     chips: &[Chip],
+    pending: bool,
     mut x: u16,
     y: u16,
     limit: u16,
@@ -3476,7 +3507,7 @@ fn paint_strip_chips(
             x += word_width;
         }
         let cells = Rect::new(x, y, chip_width, 1);
-        let style = text_style.patch(theme.get(chip_scope(chip.kind)));
+        let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
         let style = chrome::chip_cells(cells, style, scene);
         text::write_str(buf, x, y, &format!(" {} ", chip.label), style);
         let mark = x + label_width + 2;
@@ -3507,13 +3538,17 @@ fn worded(chips: &[Chip]) -> impl Iterator<Item = (Option<&'static str>, &Chip)>
     })
 }
 
-/// The scope a chip of `kind` draws in, a mutation's and an `into`'s the step
-/// scope.
-fn chip_scope(kind: ChipKind) -> &'static str {
+/// The scope a chip of `kind` draws in, a mutation's the step scope and an
+/// `into`'s the sink scope while its table's write is `pending`.
+///
+/// An `into` with no pending write, whose run still reads or was refused,
+/// draws in the step scope.
+fn chip_scope(kind: ChipKind, pending: bool) -> &'static str {
     match kind {
         ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
         ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
         ChipKind::Scope => scope::UI_TABLE_CHIP_SCOPE,
+        ChipKind::Sink if pending => scope::UI_TABLE_CHIP_SINK,
         ChipKind::Step | ChipKind::Mutation | ChipKind::Sink => scope::UI_TABLE_CHIP_STEP,
     }
 }
@@ -4069,6 +4104,28 @@ fn fitted(text: &str, room: usize) -> Cow<'_, str> {
         0 => Cow::Borrowed(""),
         _ => Cow::Owned(format!("{}\u{2026}", text::clip_to_width(text, room - 1))),
     }
+}
+
+/// The chip strip's hint for `state`, as the count of its first chars that
+/// read as a key and the whole hint, before [`fitted`] cuts it to the strip.
+///
+/// A table with a pending write reads [`table::sink_hint`], its apply key
+/// first. Any other reads [`STRIP_HINT`], which has no key.
+fn strip_hint(state: &TableState) -> (usize, Cow<'static, str>) {
+    match table::sink_hint(state) {
+        Some((key, words)) => (key.chars().count(), Cow::Owned(format!("{key}{words}"))),
+        None => (0, Cow::Borrowed(STRIP_HINT)),
+    }
+}
+
+/// `text` split after its first `chars` chars, all of it first when it holds
+/// no more than that.
+fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
+    let at = text
+        .char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(at, _)| at);
+    text.split_at(at)
 }
 
 #[cfg(test)]

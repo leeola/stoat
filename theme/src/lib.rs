@@ -1030,9 +1030,12 @@ pub mod scope {
     /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
     pub const UI_TABLE_CHIP_SCOPE: &str = "ui.table.chip.scope";
     /// The chip of any other step in a table view's chip strip, such as a
-    /// `select`, a mutation, or an `into`, drawn as [`UI_TABLE_CHIP_FILTER`]
-    /// draws a filter's.
+    /// `select`, a mutation, or an `into` whose write is not pending, drawn as
+    /// [`UI_TABLE_CHIP_FILTER`] draws a filter's.
     pub const UI_TABLE_CHIP_STEP: &str = "ui.table.chip.step";
+    /// The Sink Chip of a query whose `into` write waits to be applied, drawn
+    /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
+    pub const UI_TABLE_CHIP_SINK: &str = "ui.table.chip.sink";
     /// The close mark that ends each chip in a table view's chip strip, as its
     /// foreground.
     ///
@@ -2737,10 +2740,11 @@ mod tests {
 
     /// The ermine theme draws a table's chips and Capability Strip in the Tables
     /// boards' colors: amber filters, blue sorts, cyan scopes and lit entries,
-    /// gray steps, and struck entries in the disabled gray. Its row count reads
-    /// in its gray between rules in its hairline color. default_dark draws
-    /// every chip and lit entry in its dim text on its subtle surface, and its
-    /// count in its muted text between rules in its subtle color.
+    /// gray steps, a green Sink Chip for a write that waits, and struck entries
+    /// in the disabled gray. Its row count reads in its gray between rules in
+    /// its hairline color. default_dark draws every chip and lit entry in its
+    /// dim text on its subtle surface, and its count in its muted text between
+    /// rules in its subtle color.
     #[test]
     fn the_ermine_theme_colors_the_chip_strip() {
         let [ermine, dark] = shipped_themes();
@@ -2750,6 +2754,7 @@ mod tests {
                 scope::UI_TABLE_CHIP_SORT,
                 scope::UI_TABLE_CHIP_SCOPE,
                 scope::UI_TABLE_CHIP_STEP,
+                scope::UI_TABLE_CHIP_SINK,
                 scope::UI_TABLE_CHIP_CLOSE,
                 scope::UI_TABLE_CAPABILITY_ON,
                 scope::UI_TABLE_CAPABILITY_OFF,
@@ -2773,6 +2778,7 @@ mod tests {
                     Some((Some(rgb(0x7fb0ff)), Some(rgb(0x1d2433)), none)),
                     Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
                     Some((Some(rgb(0xa3a9b5)), Some(rgb(0x252830)), none)),
+                    Some((Some(rgb(0x8fd18a)), Some(rgb(0x18241b)), none)),
                     Some((Some(rgb(0x5b616d)), None, none)),
                     Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
                     Some((Some(rgb(0x5b616d)), None, Modifier::CROSSED_OUT)),
@@ -2780,6 +2786,7 @@ mod tests {
                     Some((Some(rgb(0xa3a9b5)), None, none)),
                 ],
                 [
+                    Some((dim, subtle, none)),
                     Some((dim, subtle, none)),
                     Some((dim, subtle, none)),
                     Some((dim, subtle, none)),

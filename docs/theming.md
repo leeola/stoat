@@ -355,15 +355,16 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   grid, as their background. A theme that leaves it unset leaves the query on
   the editor surface, as default_dark does.
 - `ui.table.chip.filter`, `ui.table.chip.sort`, `ui.table.chip.scope`,
-  `ui.table.chip.step`, `ui.table.chip.close` -- the chips of a table view's
-  chip strip, the row under its Query Editor: one per condition of the
-  query's filter, one per key of its sort, one per `at` or `flatten`, and one
-  per other step. Each kind's foreground draws its chips' labels and its
-  background their boxes, and the close scope's foreground draws the mark that
-  ends each chip. A theme that leaves a kind unset draws its labels in
-  `ui.text` with no box, and one that leaves the close unset draws the mark in
-  its chip's color. default_dark draws every kind in its dim text on its
-  subtle surface.
+  `ui.table.chip.step`, `ui.table.chip.sink`, `ui.table.chip.close` -- the
+  chips of a table view's chip strip, the row under its Query Editor: one per
+  condition of the query's filter, one per key of its sort, one per `at` or
+  `flatten`, and one per other step, the sink scope taking the `into` of a
+  query whose write waits to be applied. Each kind's foreground draws its
+  chips' labels and its background their boxes, and the close scope's
+  foreground draws the mark that ends each chip. A theme that leaves a kind
+  unset draws its labels in `ui.text` with no box, and one that leaves the
+  close unset draws the mark in its chip's color. default_dark draws every
+  kind in its dim text on its subtle surface.
 - `ui.table.count` -- the count of the rows a table view's last run kept, such
   as `3 of 10 rows`, near the right end of its chip strip, as its foreground.
   A theme that leaves it unset draws the count in `ui.text.muted`, and

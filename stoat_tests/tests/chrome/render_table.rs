@@ -102,6 +102,12 @@ const CORNER_INK: [u8; 3] = [0x5b, 0x61, 0x6d];
 const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
 const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 
+/// ermine_night's box then label of a Sink Chip whose write waits to be
+/// applied, the board's green over its `tint_ours`, and of any other step's
+/// chip, its gray over its overlay.
+const SINK_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
+const STEP_CHIP: [[u8; 3]; 2] = [[0x25, 0x28, 0x30], [0xa3, 0xa9, 0xb5]];
+
 /// ermine_night's box then word of a Capability Strip entry the table can do,
 /// and the word of one it cannot, the disabled gray.
 const CAPABILITY_ON: [[u8; 3]; 2] = [[0x1b, 0x2a, 0x2d], [0x6c, 0xc7, 0xd6]];
@@ -1978,6 +1984,49 @@ fn chips_take_their_kind_colors() {
                 ),
             ],
         ),
+    );
+}
+
+/// A Sink Chip whose run leaves its write pending takes ermine's green on its
+/// `tint_ours`. The chip of an `into` a file, which the run refuses, keeps the
+/// step colors.
+#[test]
+fn a_pending_into_draws_its_chip_in_the_sink_scope() {
+    let chip = |query| {
+        let mut h = shown_under(DEFAULT_KEYMAP, "ermine_night", "sales.csv", SALES_CSV);
+        ran_query(&mut h, query);
+        let label = &h.rendered_buffer()[(3, 2)];
+        let colors = [label.bg, label.fg].map(|color| style_rgb(Some(color)));
+        (label.symbol().to_string(), colors)
+    };
+
+    assert_eq!(
+        [chip("into rev"), chip("into \"out.csv\"")],
+        [
+            ("r".to_string(), SINK_CHIP.map(Some)),
+            ("\"".to_string(), STEP_CHIP.map(Some)),
+        ],
+    );
+}
+
+/// A table whose run leaves its `into` write pending reads the apply key and
+/// what the write does in place of the strip's hint, the key in the strip's
+/// key color and the words in the hint's disabled gray.
+#[test]
+fn the_strip_hint_reads_the_apply_key_for_a_pending_into() {
+    let mut h = shown_under(DEFAULT_KEYMAP, "ermine_night", "sales.csv", SALES_CSV);
+    ran_query(&mut h, "into rev");
+    let inks = |cols: Range<u16>| -> Vec<Color> { cols.map(|x| ink(&h, x, 2)).collect() };
+    let [key, words] =
+        [scope::UI_DATA_STRIP_KEY, scope::UI_TEXT_DISABLED].map(|name| scope_fg(&h, name));
+    let row = format!(
+        "{:<71}10 rows \u{2502}  sort   filter   group   join   edit",
+        "   rev \u{d7}  Enter apply \u{b7} creates main.rev"
+    );
+
+    assert_eq!(
+        (rows(&h, 3).pop(), inks(10..15), inks(15..40)),
+        (Some(row), vec![key; 5], vec![words; 25]),
     );
 }
 
@@ -3977,6 +4026,80 @@ fn a_pixel_strip_keeps_its_hint_past_its_view_switch() {
     assert_eq!(
         hints,
         ["chips and the column menu write into the query \u{b7} edits\u{2026}"]
+    );
+}
+
+/// A pixel strip whose table's write waits reads the apply key in the strip's
+/// key color, then what the write does in the hint's color from where the
+/// key's advance ends, each at the Small size.
+#[test]
+fn the_pixel_strip_hint_reads_the_apply_key() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "into rev");
+    let [top, ..] = frame_inner(&h);
+    let (runs, _) = strip_parts(&h, top + 4 + 18 + 4 + 1);
+    let at = runs
+        .iter()
+        .position(|run| run.3 == "Enter")
+        .expect("the apply key");
+    let col = runs[at].0;
+    let hint: Vec<_> = runs.into_iter().skip(at).take(2).collect();
+
+    let scale = h.stoat.theme.type_scale(TypeRole::Small);
+    let key_advance =
+        i16::try_from(text_run::advance_sixteenths(5, scale)).expect("a key on screen");
+    let rgb = |name| style_rgb(h.stoat.theme.get(name).fg).expect("an RGB color");
+
+    assert_eq!(
+        hint,
+        [
+            (
+                col,
+                scale,
+                rgb(scope::UI_DATA_STRIP_KEY),
+                "Enter".to_string()
+            ),
+            (
+                col + key_advance,
+                scale,
+                rgb(scope::UI_TABLE_CHIP_CLOSE),
+                " apply \u{b7} creates main.rev".to_string()
+            ),
+        ],
+    );
+}
+
+/// A pixel Sink Chip whose run leaves its write pending draws its box and
+/// label in ermine's green on its `tint_ours`, as its cells do.
+#[test]
+fn a_pending_into_draws_its_pixel_chip_in_the_sink_scope() {
+    let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+    ran_query(&mut h, "into rev");
+    let [top, _, _, left] = frame_inner(&h);
+    let strip = top + 4 + 18 + 4 + 1;
+    let (mut runs, mut bars) = strip_parts(&h, strip);
+    let hint = runs
+        .iter()
+        .find_map(|run| (run.3 == "Enter").then_some(run.0))
+        .expect("the apply key");
+    runs.retain(|run| run.0 < hint);
+    bars.retain(|bar| bar.0 < hint);
+
+    let px = |text: &str| sized_px(&h, TypeRole::Caption, text);
+    let run = |at, color, text: &str| sized_run(&h, TypeRole::Caption, at, color, text);
+    let chip = left + 8;
+    let mark = chip + 6 + px("rev") + 8;
+    let end = mark + px("\u{d7}") + 6;
+
+    assert_eq!(
+        (runs, bars),
+        (
+            vec![
+                run(chip + 6, SINK_CHIP[1], "rev"),
+                run(mark, CORNER_INK, "\u{d7}")
+            ],
+            vec![chip_box(strip, chip..end, SINK_CHIP[0])],
+        ),
     );
 }
 

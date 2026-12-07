@@ -60,8 +60,9 @@ use stoat_kit::{
         csv::{self, CsvOptions},
         json, Doc, DocError, NodeRef,
     },
-    edit, plan,
-    run::{self, Event, Summary},
+    edit,
+    plan::{self, IntoMode},
+    run::{self, Event, PendingInto, Summary},
     shape::{self, Column, TreeRow},
     source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
     span::Span,
@@ -1185,6 +1186,22 @@ impl TableState {
     /// change, and how a database's table reads what the database holds now.
     pub fn run_again(&mut self) {
         self.ran = None;
+    }
+
+    /// The write the query's `into` asks for, while the rows the grid shows
+    /// are the rows that write would put in its table.
+    ///
+    /// It is `None` while a run reads, after a run that failed, while a change
+    /// of the source or the query waits to run, and for a query that writes
+    /// into no table.
+    pub fn pending_into(&self) -> Option<&PendingInto> {
+        if self.result.running || !self.result.diagnostics.is_empty() {
+            return None;
+        }
+        if self.wanted.is_some_and(|wanted| self.ran != Some(wanted)) {
+            return None;
+        }
+        self.result.summary.as_ref()?.into.as_ref()
     }
 
     /// The editor that takes the pane's editor keys and holds its mode, the
@@ -2980,6 +2997,23 @@ pub fn frame_label(table: &TableState, compressed: bool, editable: bool) -> Stri
     }
 }
 
+/// The key and the words the chip strip reads in place of its hint while
+/// `table`'s write is pending, or `None` when [`TableState::pending_into`] has
+/// no write.
+///
+/// The words say what the write does to its table, such as
+/// ` apply · creates main.rev_by_rep`, and start with a space so they read on
+/// from the key.
+pub fn sink_hint(table: &TableState) -> Option<(&'static str, String)> {
+    let into = table.pending_into()?;
+    let does = match into.mode {
+        IntoMode::Create => "creates",
+        IntoMode::Replace => "replaces",
+        IntoMode::Append => "appends to",
+    };
+    Some(("Enter", format!(" apply \u{b7} {does} {}", into.table)))
+}
+
 /// The words in the bottom right corner of the Query Editor of a table whose
 /// frame is `frame`, which give the query's language and the frame's kind.
 pub fn query_label(frame: FrameKind) -> &'static str {
@@ -3417,7 +3451,7 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 mod tests {
     use super::{
         capabilities, column_widths, count_text, frame_label, header_marks, publish, query_label,
-        read_doc, regions, relation::RelationRef, span_in, status, type_tag, FrameKind,
+        read_doc, regions, relation::RelationRef, sink_hint, span_in, status, type_tag, FrameKind,
         HeaderMarks, Job, JobInput, PendingRun, Sink, SourceFormat, Sources, StripHit, TableBox,
         TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource, TableState,
         TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
@@ -3448,7 +3482,8 @@ mod tests {
         chip,
         diag::{Code, Diagnostic},
         doc::Doc,
-        run::{Event, Note, Pushed, Summary},
+        plan::{IntoMode, TableName},
+        run::{Event, Note, PendingInto, Pushed, Summary},
         shape,
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName},
         span::Span,
@@ -3605,13 +3640,32 @@ mod tests {
     }
 
     fn done() -> TableMsg {
+        done_with(None)
+    }
+
+    /// The end of a run whose query's `into` asks for the write `into`.
+    fn done_with(into: Option<PendingInto>) -> TableMsg {
         TableMsg::Event(Event::Done(Summary {
             rows: 0,
             scanned: 0,
             total: None,
             notes: Vec::new(),
-            into: None,
+            into,
         }))
+    }
+
+    /// The write of an `into` the table `name` in `mode`, under `schema` or as
+    /// a bare name.
+    fn pending(schema: Option<&str>, name: &str, mode: IntoMode) -> PendingInto {
+        PendingInto {
+            table: TableName {
+                schema: schema.map(Arc::from),
+                name: Arc::from(name),
+            },
+            mode,
+            step: Span::new(0, 0),
+            select: None,
+        }
     }
 
     #[test]
@@ -3652,6 +3706,66 @@ mod tests {
                 table.result.summary.map(|summary| summary.rows)
             ),
             (0, Some(0)),
+        );
+    }
+
+    /// A run that ends whole holds the write its query's `into` asks for. A
+    /// run that reads, a run that failed, and a change that waits to run each
+    /// hide it, and a change that ran does not.
+    #[test]
+    fn a_finished_run_that_ends_in_into_has_a_pending_write() {
+        let into = pending(None, "rev", IntoMode::Create);
+        let (mut table, tx) = fed();
+        tx.send(done_with(Some(into.clone())))
+            .expect("the table listens");
+        table.drain(None);
+        let finished = table.pending_into().cloned();
+
+        table.result.running = true;
+        let reading = table.pending_into().cloned();
+        table.result.running = false;
+
+        let refusal = Diagnostic::new(Code::Source, Span::new(0, 0), "no source");
+        table.result.diagnostics.push(refusal);
+        let failed = table.pending_into().cloned();
+        table.result.diagnostics.clear();
+
+        table.wanted = Some((8, 0));
+        let waiting = table.pending_into().cloned();
+        table.wanted = table.ran;
+        let ran = table.pending_into().cloned();
+
+        assert_eq!(
+            [finished, reading, failed, waiting, ran],
+            [Some(into.clone()), None, None, None, Some(into)],
+        );
+    }
+
+    /// The sink hint reads the apply key, what the write does, and the table
+    /// it writes with its schema, and a table with no pending write has none.
+    #[test]
+    fn the_sink_hint_reads_the_mode_and_the_table() {
+        let hint = |into: Option<PendingInto>| {
+            let (mut table, tx) = fed();
+            tx.send(done_with(into)).expect("the table listens");
+            table.drain(None);
+            sink_hint(&table)
+        };
+        let words = |text: &str| Some(("Enter", text.to_string()));
+
+        assert_eq!(
+            [
+                hint(Some(pending(None, "rev_by_rep", IntoMode::Create))),
+                hint(Some(pending(None, "rev_by_rep", IntoMode::Replace))),
+                hint(Some(pending(Some("stage"), "rev", IntoMode::Append))),
+                hint(None),
+            ],
+            [
+                words(" apply \u{b7} creates main.rev_by_rep"),
+                words(" apply \u{b7} replaces main.rev_by_rep"),
+                words(" apply \u{b7} appends to stage.rev"),
+                None,
+            ],
         );
     }
 
