@@ -233,6 +233,18 @@ define_action!(
 );
 
 define_action!(
+    TableAddColumnDef,
+    TableAddColumn,
+    "TableAddColumn",
+    ActionKind::TableAddColumn,
+    "add the detail row's value as a column",
+    "Write a derive step into the focused table view's query that adds the \
+     value of the detail row under the cursor as a column, named by its \
+     field. The step is one undo step of the query.",
+    ActionPriority::Rare
+);
+
+define_action!(
     TableSortDef,
     TableSort,
     "TableSort",

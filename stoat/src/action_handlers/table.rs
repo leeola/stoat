@@ -222,6 +222,38 @@ pub(super) fn close_row(stoat: &mut Stoat) -> UpdateEffect {
     on_focused_table(stoat, TableState::close_detail)
 }
 
+/// Add the value of the detail row under the focused table's cursor as a
+/// column, by a `derive` step in the table's query named by the value's field.
+///
+/// A detail row no query reads by name, a nested column's own row or an
+/// element, sets a status that says there is no path to add, and a path whose
+/// names are each taken by a column or no plain name sets one that says no
+/// name is free. Either writes nothing.
+pub(super) fn add_column(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(table) = stoat.active_workspace().focused_table() else {
+        return UpdateEffect::None;
+    };
+    let Some(path) = table
+        .detail()
+        .and_then(|detail| table.details[detail].add.clone())
+    else {
+        stoat.set_status("no path to add here");
+        return UpdateEffect::Redraw;
+    };
+
+    let taken: Vec<String> = table
+        .result
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+    write_query(stoat, |text, query| {
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let step = edit::derive_step(&path, &taken).ok_or("no free name for this path")?;
+        Ok(edit::add_step(text, query, &step))
+    })
+}
+
 /// Turn the sort on the focused table's cursor column one step, from none to
 /// ascending, to descending, and to none again, in the table's query.
 pub(super) fn sort(stoat: &mut Stoat) -> UpdateEffect {

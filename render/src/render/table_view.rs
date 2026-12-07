@@ -314,6 +314,17 @@ const DETAIL_KIND_WIDTH: usize = 12;
 /// The cells into a cell grid's body where a detail row's value starts.
 const DETAIL_VALUE_CELLS: u16 = 31;
 
+/// The words after the value of the cursor's detail row that offer the `+`
+/// key, which adds the value as a column.
+const DETAIL_ADD: &str = "+ column";
+
+/// The cells between a detail row's value and [`DETAIL_ADD`].
+const DETAIL_ADD_CELLS: u16 = 2;
+
+/// The board px between a pixel detail row's value and [`DETAIL_ADD`], the
+/// row's 8 px gap and the words' 10 px margin.
+const DETAIL_ADD_PX: u16 = 18;
+
 /// What a table view's paint reads beside its own state.
 ///
 /// The editors hold the Query Editor's editor, the buffers hold the source and
@@ -1017,13 +1028,23 @@ fn paint_regions(
     let previews = state.previews();
     let number_width = usize::from(regions.gutter.saturating_sub(1));
     let mut number = String::new();
+    let offered = add_offer(state, grid_focused);
     let lines = (state.scroll.0..state.lines()).zip(regions.body.top()..regions.body.bottom());
     for (line, y) in lines {
         let (index, detail) = state.line_place(line);
         if let Some(detail) = detail {
             let cursor = grid_focused && state.detail() == Some(detail);
             let row = &state.details[detail];
-            paint_detail_row(row, cursor, y, regions.body, &cells, frame.theme, buf);
+            paint_detail_row(
+                row,
+                cursor,
+                offered == Some(detail),
+                y,
+                regions.body,
+                &cells,
+                frame.theme,
+                buf,
+            );
             continue;
         }
         let Some(row) = result.rows.get(index) else {
@@ -1069,7 +1090,7 @@ fn paint_regions(
 }
 
 /// Paint detail row `row` of the open row on line `y` of `body`, the cursor's
-/// own when `cursor` holds.
+/// own when `cursor` holds and the row [`add_offer`] picks when `offer` does.
 ///
 /// The row fills across the body in `ui.table.detail`'s background, or in
 /// `ui.table.row.cursor`'s for the cursor's, and leads with [`DETAIL_ACCENT`]
@@ -1080,9 +1101,15 @@ fn paint_regions(
 /// each fitted to the cells before what follows. The value's
 /// [`shape::preview`] stands [`DETAIL_VALUE_CELLS`] in, a run per part in the
 /// style of its role, a cell short of the body's right.
+///
+/// An offered row writes [`DETAIL_ADD`] [`DETAIL_ADD_CELLS`] after the value
+/// in the scope's foreground, or the text's where the theme leaves it unset,
+/// when the words end inside the value's bound.
+#[allow(clippy::too_many_arguments)]
 fn paint_detail_row(
     row: &DetailRow,
     cursor: bool,
+    offer: bool,
     y: u16,
     body: Rect,
     styles: &CellStyles,
@@ -1130,6 +1157,25 @@ fn paint_detail_row(
         text::write_str_clipped(buf, x, y, &run.text, styles.preview(run.role), end);
         x = x.saturating_add(cell_count(&run.text));
     }
+
+    let add_at = x.saturating_add(DETAIL_ADD_CELLS);
+    if offer && add_at.saturating_add(cell_count(DETAIL_ADD)) <= end {
+        let style = block.fg.map_or(styles.text, |fg| styles.text.fg(fg));
+        text::write_str_clipped(buf, add_at, y, DETAIL_ADD, style, end);
+    }
+}
+
+/// The detail row of `state` that offers [`DETAIL_ADD`], as an index into
+/// [`TableState::details`].
+///
+/// The cursor's detail row offers the words while a `grid_focused` grid has
+/// the keys and a query reads the row's value by name, the case its `+` key
+/// adds the value as a column. An open Column Menu holds the keys, so it
+/// leaves the words off.
+fn add_offer(state: &TableState, grid_focused: bool) -> Option<usize> {
+    state.detail().filter(|&detail| {
+        grid_focused && state.focus == TableFocus::Grid && state.details[detail].add.is_some()
+    })
 }
 
 /// Paint table `state`'s cell editor in cells over its cell, across the slot of
@@ -2233,6 +2279,7 @@ fn paint_grid_px(
     let mut number = String::new();
 
     let editing = state.cell_edit.as_ref().map(|edit| (edit.row, edit.column));
+    let offered = add_offer(state, grid_focused);
     for shown in 0..state.px_lines(look.body_rows) {
         let line = state.scroll.0 + usize::from(shown);
         if line >= state.lines() {
@@ -2244,6 +2291,7 @@ fn paint_grid_px(
             draw_detail_px(
                 scratch,
                 &state.details[detail],
+                offered == Some(detail),
                 anchor,
                 &cells,
                 theme,
@@ -2372,9 +2420,16 @@ fn paint_detail_block_px(
 /// reads at the Ui size from [`DETAIL_VALUE_PX`] in, a run per part in the
 /// style of its role, up to a column's pad inside the frame's inner right.
 /// Each color fades as the pane's colors do.
+///
+/// The row [`add_offer`] picks, when `offer` holds, draws [`DETAIL_ADD`] at
+/// the Small size [`DETAIL_ADD_PX`] after the value, in `ui.table.detail`'s
+/// foreground or the pane's text color where the theme leaves it unset, and
+/// leaves the words off where they would pass the value's bound.
+#[allow(clippy::too_many_arguments)]
 fn draw_detail_px(
     scratch: &Scratch<'_>,
     row: &DetailRow,
+    offer: bool,
     anchor: Rect,
     styles: &CellStyles,
     theme: &Theme,
@@ -2416,6 +2471,17 @@ fn draw_detail_px(
         let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
         grid_run(col, &run.text, color, style, ui).render(anchor, buf, scene);
         col = col.saturating_add(text_run::advance_sixteenths(run.text.chars().count(), ui));
+    }
+
+    let add_col = col.saturating_add(m.cols(DETAIL_ADD_PX));
+    let add_end = add_col.saturating_add(text_run::advance_sixteenths(
+        DETAIL_ADD.chars().count(),
+        small,
+    ));
+    if offer && add_end <= end {
+        let fg = theme.get(scope::UI_TABLE_DETAIL).fg;
+        let color = scratch.faded(paint::style_rgb(fg).unwrap_or(scratch.fallback));
+        grid_run(add_col, DETAIL_ADD, color, Style::default(), small).render(anchor, buf, scene);
     }
 }
 

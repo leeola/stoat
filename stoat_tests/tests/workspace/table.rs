@@ -4669,3 +4669,115 @@ fn the_spot_predicate_reads_detail() {
         Some(StateValue::String("detail".into()))
     );
 }
+
+/// `+` on a STRUCT's field writes a `derive` of its path named by the field,
+/// and the run adds the column with the row still open and the cursor on the
+/// field's detail row, so the next field is one `j` and one `+` away.
+#[test]
+fn plus_on_a_struct_field_derives_it_as_a_column() {
+    let mut h = orders_table();
+    h.type_keys("j h l j j j");
+    write(&mut h, "+");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            query_text(&h),
+            names(&table.result),
+            table.open_row,
+            table.spot
+        ),
+        (
+            "derive {tier = customer.tier}".to_string(),
+            vec![
+                "order_id", "customer", "items", "tags", "meta", "total", "tier"
+            ],
+            Some(1),
+            GridSpot::Detail(2),
+        ),
+    );
+}
+
+/// A second `+` on the field names its column by the path's segments joined
+/// by `_`, since a column has the field's name, and a third finds no free
+/// name and writes nothing.
+#[test]
+fn a_second_plus_takes_the_joined_name() {
+    let mut h = orders_table();
+    h.type_keys("j h l j j j");
+    write(&mut h, "+");
+    write(&mut h, "+");
+    let second = query_text(&h);
+    write(&mut h, "+");
+
+    let both = "derive {tier = customer.tier}\nderive {customer_tier = customer.tier}";
+    assert_eq!(
+        (second, query_text(&h), h.stoat.pending_message.as_deref()),
+        (
+            both.to_string(),
+            both.to_string(),
+            Some("no free name for this path")
+        ),
+    );
+}
+
+/// `+` on a key of a JSON object writes a `derive` of its path, and the run
+/// adds the key's values as a column.
+#[test]
+fn plus_on_a_json_key_derives_its_path() {
+    let mut h = orders_table();
+    h.type_keys("j h l j j j j j j j j j j");
+    write(&mut h, "+");
+
+    assert_eq!(
+        (query_text(&h), texts(&h, "source")),
+        (
+            "derive {source = meta.source}".to_string(),
+            vec!["web".to_string(); 3]
+        ),
+    );
+}
+
+/// A nested column's own row and a list's element hold no path a query reads
+/// by name, so `+` on either says so and writes nothing.
+#[test]
+fn plus_on_a_columns_row_or_a_list_element_says_no_path() {
+    let mut h = orders_table();
+    let seen = ["j h l j", "j j j j j"].map(|keys| {
+        h.stoat.pending_message = None;
+        h.type_keys(keys);
+        write(&mut h, "+");
+        (
+            focused_table(&h).spot,
+            query_text(&h),
+            h.stoat.pending_message.clone(),
+        )
+    });
+
+    let refused = |detail| {
+        (
+            GridSpot::Detail(detail),
+            String::new(),
+            Some("no path to add here".to_string()),
+        )
+    };
+    assert_eq!(seen, [refused(0), refused(5)]);
+}
+
+/// One `u` takes the `derive` that `+` wrote back out of the query, and the
+/// run drops its column.
+#[test]
+fn one_undo_takes_the_derive_back() {
+    let mut h = orders_table();
+    h.type_keys("j h l j j j");
+    write(&mut h, "+");
+    write(&mut h, "u");
+
+    assert_eq!(
+        (query_text(&h), names(&focused_table(&h).result)),
+        (
+            String::new(),
+            vec!["order_id", "customer", "items", "tags", "meta", "total"]
+        ),
+    );
+}

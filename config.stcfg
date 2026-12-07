@@ -1811,6 +1811,7 @@ on key {
     view == table && table_focus == grid && table_spot == detail && mode == normal {
         h -> TableRowClose() "close row";
         Left -> TableRowClose() "close row";
+        Plus -> TableAddColumn() "+ column";
     }
     view == table && table_focus == menu && mode == normal {
         j -> TableMenuNext();

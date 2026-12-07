@@ -589,6 +589,7 @@ action_kinds! {
     TableCollapse,
     TableRowOpen,
     TableRowClose,
+    TableAddColumn,
     TableSort,
     TableFilterValue,
     TableFilterOut,

@@ -157,8 +157,8 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableApply, TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse,
-            TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
+            TableAddColumn, TableApply, TableCellCancel, TableCellCommit, TableCellEdit,
+            TableCollapse, TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
             TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
             TableFormatQuery, TableImport, TableLastColumn, TableLastRow, TableLeft,
             TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
@@ -1119,6 +1119,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableCollapse::DEF, |_| Ok(Box::new(TableCollapse)));
     add(TableRowOpen::DEF, |_| Ok(Box::new(TableRowOpen)));
     add(TableRowClose::DEF, |_| Ok(Box::new(TableRowClose)));
+    add(TableAddColumn::DEF, |_| Ok(Box::new(TableAddColumn)));
     add(TableSort::DEF, |_| Ok(Box::new(TableSort)));
     add(TableFilterValue::DEF, |_| Ok(Box::new(TableFilterValue)));
     add(TableFilterOut::DEF, |_| Ok(Box::new(TableFilterOut)));
@@ -1884,6 +1885,7 @@ mod tests {
         "TableCollapse",
         "TableRowOpen",
         "TableRowClose",
+        "TableAddColumn",
         "TableSort",
         "TableFilterValue",
         "TableFilterOut",
@@ -2677,7 +2679,8 @@ mod tests {
         // + 1 TableImport.
         // + 1 TableNoticeClose.
         // + 2 table row details.
-        assert_eq!(all().count(), 591);
+        // + 1 TableAddColumn.
+        assert_eq!(all().count(), 592);
     }
 
     #[test]

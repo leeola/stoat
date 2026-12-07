@@ -95,6 +95,22 @@ pub fn filter_step(column: &str, negate: bool, value: Option<&Value>) -> String 
     }
 }
 
+/// The `derive` step that adds the value at `path` as a column, under a name
+/// no entry of `taken` has.
+///
+/// The name is the path's last segment, or its segments joined by `_` when a
+/// column has that name already, such as `customer_tier` for `customer.tier`.
+/// A candidate Kit reads only in backticks or as a reserved word names no
+/// column, so a path with no candidate left has no step.
+pub fn derive_step(path: &[Arc<str>], taken: &[&str]) -> Option<String> {
+    let joined = path.join("_");
+    let candidates = [path.last()?.as_ref(), joined.as_str()];
+    let name = candidates
+        .into_iter()
+        .find(|name| shape::name(&[Arc::from(*name)]) == *name && !taken.contains(name))?;
+    Some(format!("derive {{{name} = {}}}", shape::name(path)))
+}
+
 /// The edit that turns the sort on `column` one step, from no key to
 /// ascending, to descending, and to no key again.
 ///
@@ -342,7 +358,9 @@ fn tagged(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextEdit, add_step, filter_step, literal, remove_chip, sort_by, toggle_sort};
+    use super::{
+        TextEdit, add_step, derive_step, filter_step, literal, remove_chip, sort_by, toggle_sort,
+    };
     use crate::{
         chip::chips,
         doc::json,
@@ -393,6 +411,30 @@ mod tests {
                 added("filter a\n", "sort {b}"),
             ],
             ["sort {b}", "filter a\nsort {b}", "filter a\nsort {b}"],
+        );
+    }
+
+    /// A derive step names its column by the path's last segment, then by its
+    /// segments joined by `_`, and has no step once both are taken or neither
+    /// reads as a plain name.
+    #[test]
+    fn a_derive_step_names_its_column_by_the_last_free_name() {
+        let path = |segments: [&str; 2]| segments.map(Arc::from);
+        let tier = path(["customer", "tier"]);
+
+        assert_eq!(
+            [
+                derive_step(&tier, &[]),
+                derive_step(&tier, &["tier"]),
+                derive_step(&tier, &["tier", "customer_tier"]),
+                derive_step(&path(["meta", "wrap it"]), &[]),
+            ],
+            [
+                Some("derive {tier = customer.tier}".to_string()),
+                Some("derive {customer_tier = customer.tier}".to_string()),
+                None,
+                None,
+            ],
         );
     }
 

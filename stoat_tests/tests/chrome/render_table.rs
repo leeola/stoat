@@ -2646,6 +2646,59 @@ fn the_pixel_body_fits_one_line_fewer_under_an_open_row() {
     assert_eq!((closed, viewport(&h)), (17, 16));
 }
 
+/// The cursor's detail row of a STRUCT's field offers `+ column` after its
+/// value in `ui.table.detail`'s foreground, two cells after the value in a
+/// cell grid and 18 px after it at the Small size in a pixel grid. The
+/// field's row above it, away from the cursor, offers nothing, nor does a
+/// list's element under the cursor, which no name reads.
+#[test]
+fn the_cursors_detail_row_offers_plus_column() {
+    let mut cells = duck_in_cells(ORDERS_SQL);
+    let mut pixels = duck_in_pixels(ORDERS_SQL);
+    for h in [&mut cells, &mut pixels] {
+        h.type_keys("j h l j j j");
+        h.snapshot();
+    }
+    let (name_row, tier_row) = (field(&cells, 7, 2..119), field(&cells, 8, 2..119));
+    let plus_ink = ink(&cells, 40, 8);
+    cells.type_keys("j j j");
+    cells.snapshot();
+    let element_row = field(&cells, 11, 2..119);
+
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+    let gold = tree_run(&pixels, 280, ui, false, TREE_STRING, "\"gold\"");
+    let after_gold = text_run::advance_sixteenths(6, gold.2) + M1.cols(18);
+    let plus = (
+        gold.0 + i16::try_from(after_gold).expect("a run on screen"),
+        DETAIL_ACCENT,
+        pixels.stoat.theme.type_scale(small),
+        false,
+        "+ column".to_string(),
+    );
+
+    assert_eq!(
+        (
+            parts(&name_row),
+            parts(&tier_row),
+            plus_ink,
+            parts(&element_row),
+            line_runs(&pixels, grid_line(&pixels, 1, Some(2)) + 38),
+        ),
+        (
+            vec!["name", "VARCHAR", "\"Kai\""],
+            vec!["tier", "VARCHAR", "\"gold\"", "+ column"],
+            scope_fg(&cells, "ui.table.detail"),
+            vec!["[0]", "{sku, qty}", "{sku: \"mat\", qty: 1}"],
+            vec![
+                tree_run(&pixels, 60, ui, false, TREE_KEY, "tier"),
+                tree_run(&pixels, 162, small, false, TREE_TYPE, "VARCHAR"),
+                gold,
+                plus,
+            ],
+        ),
+    );
+}
+
 /// A relation's list column stands its name and its previews at its left, as a
 /// column of text does.
 ///

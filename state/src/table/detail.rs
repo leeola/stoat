@@ -8,6 +8,7 @@
 
 use super::EngineType;
 use crate::host::duckdb::types::DuckType;
+use std::sync::Arc;
 use stoat_kit::{
     shape::{self, Column},
     source::Row,
@@ -39,6 +40,13 @@ pub struct DetailRow {
     /// The Kit text of the row's place in its result row, such as `customer`,
     /// `customer.tier`, or `items[0]`.
     pub path: String,
+    /// The field path a query reads the row's value at by name, which `+`
+    /// adds as a column.
+    ///
+    /// A STRUCT's field and a JSON object's key have one. A column's own row
+    /// and an element of a list, an array, or a MAP have none, since no name
+    /// reads them.
+    pub add: Option<Vec<Arc<str>>>,
 }
 
 /// The detail rows of result row `row`, whose columns are `columns`, with each
@@ -68,6 +76,7 @@ pub(super) fn rows(columns: &[Column], engine: &[EngineType], row: &Row) -> Vec<
             value: parts.is_empty().then_some(value),
             column: index,
             path: column.name.clone(),
+            add: None,
         });
         rows.extend(parts);
     }
@@ -122,18 +131,16 @@ fn fields_of(
         .entries()
         .into_iter()
         .map(|(key, field)| {
-            let path = {
-                let mut path = column.path.clone();
-                path.push(key.clone());
-                shape::name(&path)
-            };
+            let mut path = column.path.clone();
+            path.push(key.clone());
             DetailRow {
                 depth: 1,
                 label: key.to_string(),
                 kind: field_type(key.as_ref()).unwrap_or_else(|| shape::kind_text(&field)),
                 value: Some(field),
                 column: index,
-                path,
+                path: shape::name(&path),
+                add: Some(path),
             }
         })
         .collect()
@@ -157,6 +164,7 @@ fn elements_of(
             value: Some(element),
             column: index,
             path: format!("{}[{at}]", column.name),
+            add: None,
         })
         .collect()
 }
@@ -254,13 +262,24 @@ mod tests {
             value,
             column,
             path: path.to_string(),
+            add: None,
+        }
+    }
+
+    /// A [`detail`] row of a field a query reads by name, whose path to add
+    /// is the segments of its dotted `path`.
+    fn field(at: (u8, usize), label: &str, kind: &str, value: Value, path: &str) -> DetailRow {
+        DetailRow {
+            add: Some(path.split('.').map(Arc::from).collect()),
+            ..detail(at, label, kind, Some(value), path)
         }
     }
 
     /// Order 10243 lists its STRUCT's fields with their types, its list of
     /// STRUCTs' elements typed by the STRUCT's field names, and its JSON
     /// object's keys typed as the tree types a value, each part under its
-    /// column's own row, as the StructTable board lists them.
+    /// column's own row, as the StructTable board lists them. A field and a
+    /// key carry the path `+` adds, and an element and a column's row none.
     #[test]
     fn a_struct_a_struct_list_and_a_json_cell_list_their_parts() {
         let kai = record(vec![
@@ -275,27 +294,9 @@ mod tests {
             order_details(kai, items, meta),
             [
                 detail((0, 1), "customer", "STRUCT", None, "customer"),
-                detail(
-                    (1, 1),
-                    "name",
-                    "VARCHAR",
-                    Some(string("Kai")),
-                    "customer.name"
-                ),
-                detail(
-                    (1, 1),
-                    "tier",
-                    "VARCHAR",
-                    Some(string("gold")),
-                    "customer.tier"
-                ),
-                detail(
-                    (1, 1),
-                    "since",
-                    "VARCHAR",
-                    Some(string("2019")),
-                    "customer.since"
-                ),
+                field((1, 1), "name", "VARCHAR", string("Kai"), "customer.name"),
+                field((1, 1), "tier", "VARCHAR", string("gold"), "customer.tier"),
+                field((1, 1), "since", "VARCHAR", string("2019"), "customer.since"),
                 detail((0, 2), "items", "STRUCT[] \u{b7} 3", None, "items"),
                 detail(
                     (1, 2),
@@ -319,20 +320,8 @@ mod tests {
                     "items[2]"
                 ),
                 detail((0, 4), "meta", "JSON", None, "meta"),
-                detail(
-                    (1, 4),
-                    "source",
-                    "string",
-                    Some(string("web")),
-                    "meta.source"
-                ),
-                detail(
-                    (1, 4),
-                    "note",
-                    "string",
-                    Some(string("wrap it")),
-                    "meta.note"
-                ),
+                field((1, 4), "source", "string", string("web"), "meta.source"),
+                field((1, 4), "note", "string", string("wrap it"), "meta.note"),
             ],
         );
     }
