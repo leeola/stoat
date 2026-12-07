@@ -229,6 +229,14 @@ type MenuBar = ([u8; 3], bool, i16, i32, u16, u16);
 /// A run of a pixel Column Menu in a scene, as its left, px top, and text.
 type MenuRun = (i16, i32, String);
 
+/// The box of a pixel Import Notice in a scene, as its color, its left, top,
+/// width, and height in sixteenths, and its corner radius in px.
+type NoticeBar = ([u8; 3], i16, i16, u16, u16, u8);
+
+/// A run of a pixel Import Notice in a scene, as its left, px top, text,
+/// color, and whether it is bold.
+type NoticeRun = (i16, i32, String, [u8; 3], bool);
+
 /// Opens `text` as the file `name` in `h`, shows it as a table, and renders a
 /// frame.
 fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
@@ -2787,6 +2795,167 @@ fn a_small_grid_draws_no_import_notice() {
         [(45, 24), (46, 24), (120, 15), (120, 16)].map(shows),
         [false, true, false, true],
     );
+}
+
+/// Inside stoatty the Import Notice is one box 360 px wide, 640 sixteenths, in
+/// the raised surface with 6 px corners, which hides what it covers. Its right
+/// edge stands 3 px inside the frame ring's inner right edge and its bottom
+/// 1 px above the ring's inner bottom edge.
+///
+/// The harness draws the Caption size at a full cell, so 38 chars fit the
+/// 344 px inside the pads, and a csv's heading and body take two lines each.
+/// The box is then 90 px tall, with 6 px pads, five lines 14 px apart, and 4 px
+/// more after the heading and after the body. Each line's run starts 8 px
+/// inside the box and centers its 18 px row on the line, 2 px over the line's
+/// top.
+///
+/// The heading reads bold in `ui.text`, the body in `ui.text.dim`, and the
+/// last line holds both keys in `ui.data.strip.key` with their words dim. No
+/// cell that stoat renders, before the scene composites over it, holds the
+/// heading's words.
+#[test]
+fn the_pixel_import_notice_stands_inside_the_frame_ring() {
+    let mut h = noticed(shown_in_pixels("sales.csv", SALES_CSV));
+    let cells: String = h
+        .stoat
+        .render()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    let [_, right, bottom, _] = frame_inner(&h);
+    let (left, top, bottom) = (right - 3 - 360, bottom - 1 - 90, bottom - 1);
+    let height = px_row16(bottom).abs_diff(px_row16(top));
+    let bar = (RAISED, px_col(left), px_row16(top), 640, height, 6);
+
+    let rgb = |name| style_rgb(h.stoat.theme.get(name).fg).expect("an RGB color");
+    let (text, dim, key) = (
+        rgb(scope::UI_TEXT),
+        rgb(scope::UI_TEXT_DIM),
+        rgb(scope::UI_DATA_STRIP_KEY),
+    );
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let at = |chars| {
+        let advance = text_run::advance_sixteenths(chars, caption);
+        px_col(left + 8) + i16::try_from(advance).expect("a column on screen")
+    };
+    let runs = [
+        (0, 6, "Import to DuckDB for joins, group and", text, true),
+        (0, 20, "edits", text, true),
+        (0, 38, "raw csv gives sort and filter only, on", dim, false),
+        (0, 52, "the parsed text", dim, false),
+        (0, 70, "Space T i", key, false),
+        (9, 70, " import as table \u{b7} ", dim, false),
+        (28, 70, "Esc", key, false),
+        (31, 70, " stay raw", dim, false),
+    ]
+    .map(|(chars, line, words, color, bold)| {
+        (at(chars), top + line - 2, words.to_string(), color, bold)
+    });
+
+    assert_eq!(
+        (notice_px(&h), cells.contains("Import to DuckDB")),
+        ((vec![bar], runs.to_vec()), false),
+    );
+}
+
+/// A pixel table whose frame ring is narrower than 380 px draws no Import
+/// Notice. On a terminal 45 cells wide the ring is 377 px wide, and at 46
+/// cells 386.
+#[test]
+fn a_narrow_pixel_pane_draws_no_import_notice() {
+    assert_eq!(
+        [45, 46].map(|width| pixel_notice_at(width, 24)),
+        [([377, 394], false), ([386, 394], true)],
+    );
+}
+
+/// A pixel table whose frame ring is shorter than the Import Notice's box and
+/// 40 px draws no notice. A csv's box is 90 px tall in the harness, and on a
+/// terminal 9 rows tall the ring is 124 px tall, at 10 rows 142.
+#[test]
+fn a_short_pixel_pane_draws_no_import_notice() {
+    assert_eq!(
+        [9, 10].map(|height| pixel_notice_at(120, height)),
+        [([1052, 124], false), ([1052, 142], true)],
+    );
+}
+
+/// An unfocused pane's pixel Import Notice fades its box and its runs toward
+/// the surface as the pane's colors do.
+#[test]
+fn the_pixel_import_notice_fades_with_its_pane() {
+    let mut h = noticed(shown_in_pixels("sales.csv", SALES_CSV));
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let (bars, runs) = notice_px(&h);
+    let drawn = (
+        bars.iter().map(|bar| bar.0).collect::<Vec<_>>(),
+        runs.iter().map(|run| run.3).collect::<Vec<_>>(),
+    );
+
+    let rgb = |name| style_rgb(h.stoat.theme.get(name).fg).expect("an RGB color");
+    let [text, dim, key] = [scope::UI_TEXT, scope::UI_TEXT_DIM, scope::UI_DATA_STRIP_KEY]
+        .map(|name| dim_rgb(rgb(name), SURFACE, 0.5));
+    assert_eq!(
+        drawn,
+        (
+            vec![dim_rgb(RAISED, SURFACE, 0.5)],
+            vec![text, text, dim, dim, key, dim, key, dim],
+        ),
+    );
+}
+
+/// The frame ring of `sales.csv`'s pixel table with its Import Notice on a
+/// terminal `width` by `height` cells, as the ring's px width and height, and
+/// whether the notice's box draws.
+fn pixel_notice_at(width: u16, height: u16) -> ([i32; 2], bool) {
+    let h = themed(
+        TestHarness::with_size(width, height),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    let h = noticed(shown_as_pixel_table(h, "sales.csv", SALES_CSV));
+    let [top, right, bottom, left] = frame_inner(&h);
+    (
+        [right - left + 2, bottom - top + 2],
+        !notice_px(&h).0.is_empty(),
+    )
+}
+
+/// The occluding bars of `h`'s scene with round corners, a pixel Import
+/// Notice's box, then the runs inside the first of them that go out after it,
+/// each in the order the scene draws them.
+fn notice_px(h: &TestHarness) -> (Vec<NoticeBar>, Vec<NoticeRun>) {
+    let (mut bars, mut runs): (Vec<NoticeBar>, Vec<NoticeRun>) = (Vec::new(), Vec::new());
+    for (nudge, command) in placed(h) {
+        match command {
+            Command::Bar(bar) if bar.occludes && bar.radius > 0 => {
+                bars.push((bar.color, bar.x, bar.y, bar.width, bar.height, bar.radius));
+            },
+            Command::TextRun(run) => {
+                let top = px_top(run.row, nudge);
+                let inside = bars.first().is_some_and(|&(_, x, y, width, height, _)| {
+                    let right = x + i16::try_from(width).expect("a box on screen");
+                    let bottom = y + i16::try_from(height).expect("a box on screen");
+                    (x..right).contains(&run.col)
+                        && (px_top(y, [0; 2])..px_top(bottom, [0; 2])).contains(&top)
+                });
+                if inside {
+                    runs.push((run.col, top, run.text, run.color, run.bold));
+                }
+            },
+            _ => {},
+        }
+    }
+    (bars, runs)
+}
+
+/// The sixteenths of an 18 px row from the screen's top to px `px`.
+fn px_row16(px: i32) -> i16 {
+    let row = M1.px_rows16(u32::try_from(px).expect("a px on screen"));
+    i16::try_from(row).expect("a row on screen")
 }
 
 /// `h` with its csv and tsv files opening as Text, as the `data_view.open`

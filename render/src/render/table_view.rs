@@ -115,6 +115,42 @@ const MENU_WIDTH: u16 = 26;
 /// box at its 9 px cell.
 const NOTICE_WIDTH: u16 = 40;
 
+/// The width of a pixel Import Notice's box in board px.
+const NOTICE_WIDTH_PX: u16 = 360;
+
+/// The board px from the right edge of a pixel Import Notice's box to the
+/// frame's inner right edge.
+const NOTICE_RIGHT_PX: u16 = 3;
+
+/// The board px from the bottom of a pixel Import Notice's box up to the
+/// frame's inner bottom.
+const NOTICE_BOTTOM_PX: u16 = 1;
+
+/// The board px between each side of a pixel Import Notice's box and its text.
+const NOTICE_PAD_X_PX: u16 = 8;
+
+/// The board px between the top and the bottom of a pixel Import Notice's box
+/// and its lines.
+const NOTICE_PAD_Y_PX: u16 = 6;
+
+/// The board px from the top of one line of a pixel Import Notice to the next,
+/// the normal line of the board's 11 px font.
+const NOTICE_LINE_PX: u16 = 14;
+
+/// The board px more after a pixel Import Notice's heading and after its body,
+/// the board's flex gap.
+const NOTICE_GAP_PX: u16 = 4;
+
+/// The radius of a pixel Import Notice's corners in board px.
+const NOTICE_RADIUS: u8 = 6;
+
+/// The narrowest frame in board px that draws a pixel Import Notice.
+const NOTICE_MIN_FRAME_PX: u16 = 380;
+
+/// The board px a frame needs past the height of a pixel Import Notice's box
+/// to draw the notice.
+const NOTICE_HEADROOM_PX: u16 = 40;
+
 /// The px from a pixel table row's bottom up to the top of the 1 px bar that
 /// underlines a cell, as the Query Editor's cells mark a diagnostic.
 const UNDERLINE_RISE_PX: u16 = 2;
@@ -1074,7 +1110,8 @@ fn reads_gzip(state: &TableState, buffers: &BufferRegistry) -> bool {
 /// inside the Island, whose sides reach `reach` px past the pane. Its label
 /// then stays over the regions, as the boards stack it. The rings of the
 /// Capability Strip's unlit words follow the frame, since stoatty hides a
-/// panel inside the box of any later panel, and the frame's ring is one.
+/// panel inside the box of any later panel, and the frame's ring is one. The
+/// Import Notice goes out last, over the rest, by [`paint_notice_px`].
 fn paint_surface(
     (look, reach): &(TableBox, [i32; 4]),
     focused: bool,
@@ -1271,6 +1308,15 @@ fn paint_surface(
     for ring in &rings {
         ring.draw(look, &mut placer, scene);
     }
+    paint_notice_px(
+        &scratch,
+        state,
+        reads_gzip(state, buffers),
+        theme,
+        &mut placer,
+        buf,
+        scene,
+    );
     placer.end(scene);
 }
 
@@ -1919,8 +1965,8 @@ fn paint_capabilities_px(
     (start, rings)
 }
 
-/// A run of `text` at `col` sixteenths in on a chip strip's line, at `scale`
-/// in `color`.
+/// A run of `text` at `col` sixteenths in on a chip strip's line or an Import
+/// Notice's, at `scale` in `color`.
 fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
     TextRun {
         col: i16::try_from(col).unwrap_or(i16::MAX),
@@ -3917,6 +3963,124 @@ fn edge(inset: i32) -> Edge {
         Edge::Inset(px)
     } else {
         Edge::Outset(px)
+    }
+}
+
+/// Draw table `state`'s Import Notice at the lower right of `scratch`'s frame,
+/// as the TableRaw board sets it, while the view shows one.
+///
+/// The box is one occluding bar in the Column Menu's surface, 360 px wide with
+/// 6 px corners. Its right edge stands 3 px inside the frame's inner right and
+/// its bottom 1 px above the frame's inner bottom, so it follows the pane. It
+/// goes out after the rest of the pane, which it hides. It draws none of the
+/// board's shadow, since a bar has none.
+///
+/// Its lines stand 8 px inside its sides at the Caption size, 14 px apart from
+/// 6 px under its top, with 4 px more after the heading and after the body. The
+/// heading and the body wrap at the chars that fit 344 px. The heading reads
+/// bold in `ui.text`, the body in `ui.text.dim`, and the last line holds both
+/// of [`table::NOTICE_KEYS`], each key in `ui.data.strip.key`'s foreground and
+/// its words in `ui.text.dim`. Each color fades as the pane's colors do.
+///
+/// A frame narrower than 380 px, or shorter than the box and 40 px, draws no
+/// notice.
+fn paint_notice_px(
+    scratch: &Scratch<'_>,
+    state: &TableState,
+    compressed: bool,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some([heading, body]) = table::notice_text(state, compressed) else {
+        return;
+    };
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let scale = theme.type_scale(TypeRole::Caption);
+    let room = m.cols(NOTICE_WIDTH_PX - 2 * NOTICE_PAD_X_PX);
+    let room = pixel_rows::chars_within(room, scale);
+    let (heading, body) = (
+        text::wrap_text(&heading, room),
+        text::wrap_text(&body, room),
+    );
+
+    let (pitch, gap, pad) = (
+        m.px(NOTICE_LINE_PX),
+        m.px(NOTICE_GAP_PX),
+        m.px(NOTICE_PAD_Y_PX),
+    );
+    let count = u32::try_from(heading.len() + body.len() + 1).unwrap_or(u32::MAX);
+    let height = count.saturating_mul(pitch).saturating_add(2 * (pad + gap));
+    let [.., frame_width, frame_height] = look.frame;
+    if frame_width < m.px(NOTICE_MIN_FRAME_PX)
+        || frame_height < height.saturating_add(m.px(NOTICE_HEADROOM_PX))
+    {
+        return;
+    }
+    let Some(surface) = paint::style_rgb(Some(menu_surface(theme))).or(scratch.surface) else {
+        return;
+    };
+
+    let [inner_left, inner_top, inner_width, inner_height] = look.inner();
+    let right = (inner_left + inner_width).saturating_sub(m.px(NOTICE_RIGHT_PX));
+    let bottom = (inner_top + inner_height).saturating_sub(m.px(NOTICE_BOTTOM_PX));
+    let box_left = right.saturating_sub(m.px(NOTICE_WIDTH_PX));
+    let box_top = bottom.saturating_sub(height);
+
+    // stoatty hides what an occluding bar covers where the bar would stand
+    // under no nudge, so the box goes out under none, placed in sixteenths.
+    placer.end(scene);
+    let (x, y) = (m.px_cols(box_left), m.px_rows16(box_top));
+    Bar {
+        x: i16::try_from(x).unwrap_or(i16::MAX),
+        y: i16::try_from(y).unwrap_or(i16::MAX),
+        width: m.px_cols(right) - x,
+        height: m.px_rows16(bottom) - y,
+        color: scratch.faded(surface),
+        radius: NOTICE_RADIUS,
+        corners: 0,
+    }
+    .render_occluding(area, scene);
+
+    let ink = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+    let text_style = theme.get(scope::UI_TEXT);
+    let dim = ink(text_style.patch(theme.get(scope::UI_TEXT_DIM)));
+    let col = m.px_cols(box_left + m.px(NOTICE_PAD_X_PX));
+    // A run centers on its cell row, so each line's run anchors where the
+    // row's center meets the center of the line's pitch.
+    let row = u32::from(m.cell[1]);
+    let anchor_y = |top: u32| (top + pitch / 2).saturating_sub(row / 2);
+
+    let mut top = box_top + pad;
+    for (lines, color, bold) in [(&heading, ink(text_style), true), (&body, dim, false)] {
+        for line in lines {
+            let anchor = placer.line(m, area, anchor_y(top), scene);
+            TextRun {
+                bold,
+                ..strip_run(col, line, color, scale)
+            }
+            .render(anchor, buf, scene);
+            top += pitch;
+        }
+        top += gap;
+    }
+
+    let key = ink(theme.get(scope::UI_DATA_STRIP_KEY));
+    let [(import_key, import_words), (stay_key, stay_words)] = table::NOTICE_KEYS;
+    let (import_words, stay_words) = (format!(" {import_words} \u{b7} "), format!(" {stay_words}"));
+    let anchor = placer.line(m, area, anchor_y(top), scene);
+    let mut chars = 0;
+    for (text, color) in [
+        (import_key, key),
+        (import_words.as_str(), dim),
+        (stay_key, key),
+        (stay_words.as_str(), dim),
+    ] {
+        let start = col.saturating_add(text_run::advance_sixteenths(chars, scale));
+        strip_run(start, text, color, scale).render(anchor, buf, scene);
+        chars += text.chars().count();
     }
 }
 
