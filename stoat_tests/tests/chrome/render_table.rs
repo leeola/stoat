@@ -141,6 +141,11 @@ const TREE_TYPE: [u8; 3] = [0x5b, 0x61, 0x6d];
 const TREE_STRING: [u8; 3] = [0x8f, 0xd1, 0x8a];
 const TREE_NOTE: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
+/// ermine_night's `ui.table.detail`, the board's fill of an open row's detail
+/// block and the accent at its left.
+const DETAIL_FILL: [u8; 3] = [0x1b, 0x1d, 0x22];
+const DETAIL_ACCENT: [u8; 3] = [0x6c, 0xc7, 0xd6];
+
 /// ermine_night's raised surface, which a Column Menu's box takes, and its
 /// list selection's fill, which marks the menu's selected entry.
 const RAISED: [u8; 3] = [0x1e, 0x21, 0x27];
@@ -2480,6 +2485,109 @@ fn a_row_with_a_nested_cell_leads_with_its_expander() {
             row_number(&pixels, "\u{25b8}1"),
         ),
     );
+}
+
+/// Kai's open row lists its nested values in the cell grid, a row each under
+/// it after the block's accent cell, as the StructTable board lists them, and
+/// the third row follows the block. A detail row fills the body in
+/// `ui.table.detail`'s background.
+#[test]
+fn an_open_row_lists_its_nested_values_under_it() {
+    let mut h = duck_in_cells(ORDERS_SQL);
+    h.type_keys("j h l");
+    h.snapshot();
+    let accents: String = (6..17).map(|y| field(&h, y, 1..2)).collect();
+    let details: Vec<String> = (6..17).map(|y| field(&h, y, 2..119)).collect();
+    let item = |sku: &str, qty: u8| format!("{{sku: \"{sku}\", qty: {qty}}}");
+    let items = [item("mat", 1), item("pen", 4), item("mug", 1)];
+
+    assert_eq!(
+        (
+            accents,
+            details.iter().map(|row| parts(row)).collect::<Vec<_>>(),
+            field(&h, 17, 1..4),
+            h.rendered_buffer()[(60, 6)].bg,
+        ),
+        (
+            "\u{258e}".repeat(11),
+            vec![
+                vec!["customer", "STRUCT"],
+                vec!["name", "VARCHAR", "\"Kai\""],
+                vec!["tier", "VARCHAR", "\"gold\""],
+                vec!["since", "VARCHAR", "\"2019\""],
+                vec!["items", "STRUCT[] \u{b7} 3"],
+                vec!["[0]", "{sku, qty}", items[0].as_str()],
+                vec!["[1]", "{sku, qty}", items[1].as_str()],
+                vec!["[2]", "{sku, qty}", items[2].as_str()],
+                vec!["meta", "JSON"],
+                vec!["source", "string", "\"web\""],
+                vec!["note", "string", "\"wrap it\""],
+            ],
+            "\u{25b8} 3".to_string(),
+            Color::Rgb(DETAIL_FILL[0], DETAIL_FILL[1], DETAIL_FILL[2]),
+        ),
+    );
+}
+
+/// Kai's open row draws its block at the StructTable board's offsets in a
+/// pixel grid.
+///
+/// The block fills the frame's inner width from the top of the line under the
+/// row, 2 px over its first detail row to 2 px under its last, with a 2 px
+/// accent at its left. A column's own row reads its label 44 px into the
+/// frame and a part's 60 px in, each type at the Small size 162 px in, and
+/// each value 280 px in. The third row follows 2 px under the block.
+#[test]
+fn an_open_row_draws_its_block_at_the_board_offsets() {
+    let mut h = duck_in_pixels(ORDERS_SQL);
+    h.type_keys("j h l");
+    h.snapshot();
+    let [_, right, _, left] = frame_inner(&h);
+    let inner = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
+    let (top, height) = (grid_line(&h, 1, Some(2)), M1.rows16(202));
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+
+    assert_eq!(
+        (
+            body_bars(&h, &[DETAIL_FILL, DETAIL_ACCENT]),
+            line_runs(&h, top + 2),
+            line_runs(&h, top + 20),
+            line_runs(&h, top + 204).into_iter().take(1).collect(),
+        ),
+        (
+            vec![
+                (DETAIL_FILL, px_col(left), top, inner, height),
+                (DETAIL_ACCENT, px_col(left), top, M1.cols(2), height),
+            ],
+            vec![
+                tree_run(&h, 44, ui, false, TREE_KEY, "customer"),
+                tree_run(&h, 162, small, false, TREE_TYPE, "STRUCT"),
+            ],
+            vec![
+                tree_run(&h, 60, ui, false, TREE_KEY, "name"),
+                tree_run(&h, 162, small, false, TREE_TYPE, "VARCHAR"),
+                tree_run(&h, 280, ui, false, TREE_STRING, "\"Kai\""),
+            ],
+            row_number(&h, "\u{25b8}3"),
+        ),
+    );
+}
+
+/// A pixel body fits one line fewer while a row is open, since the 6 px of
+/// the block's pads and the gap after it do not fit the 18 px pitch of its
+/// lines.
+#[test]
+fn the_pixel_body_fits_one_line_fewer_under_an_open_row() {
+    let mut h = duck_in_pixels(ORDERS_SQL);
+    let viewport = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        ws.focused_table().expect("a table").viewport.0
+    };
+    let closed = viewport(&h);
+    h.type_keys("j h l");
+    h.snapshot();
+
+    assert_eq!((closed, viewport(&h)), (17, 16));
 }
 
 /// A relation's list column stands its name and its previews at its left, as a
@@ -6406,6 +6514,40 @@ fn cursor_row(h: &TestHarness, row: u16) -> CursorBar {
     let inner = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
     let top = grid_line(h, 1, Some(row));
     (ROW_CURSOR_RGB, px_col(left), top, inner, M1.rows16(18))
+}
+
+/// The bars of `h`'s scene in one of `colors` from the top of the first body
+/// row of its pixel grid down, under a one-line query, in the order the scene
+/// draws them.
+///
+/// A bar over the body leaves out the header's band, whose color the board
+/// gives an open row's detail block too.
+fn body_bars(h: &TestHarness, colors: &[[u8; 3]]) -> Vec<CursorBar> {
+    let body = grid_line(h, 1, Some(0));
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if colors.contains(&bar.color) && px_top(bar.y, nudge) >= body => {
+                let top = px_top(bar.y, nudge);
+                Some((bar.color, bar.x, top, bar.width, bar.height))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every run on the line whose top stands at screen px `line` in `h`'s scene,
+/// in the order the scene draws them.
+fn line_runs(h: &TestHarness, line: i32) -> Vec<TreeRun> {
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if px_top(run.row, nudge) == line => {
+                Some((run.col, run.color, run.scale, run.bold, run.text))
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// The bar a focused pixel tree in `h` marks its body row `row` with when the

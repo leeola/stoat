@@ -30,8 +30,9 @@ use stoat_state::{
     },
     pane::Pane,
     table::{
-        self, FrameKind, GridSpot, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus,
-        TableLayout, TableRegions, TableResult, TableState, relation,
+        self, DetailSpan, FrameKind, GridSpot, MenuEntry, PlacedRow, ROW_PX, StripHit, TableBox,
+        TableFocus, TableLayout, TableRegions, TableResult, TableState, detail::DetailRow,
+        relation,
     },
     theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
     theme_colors::ResolvedChrome,
@@ -269,6 +270,49 @@ const HEADER_TAG_GAP_PX: u16 = 5;
 /// The board px between a pixel grid row's number and the end of the lead
 /// before its first column.
 const ROW_NUMBER_PAD_PX: u16 = 8;
+
+/// The board px into a pixel table's frame where a nested column's own detail
+/// row starts its label, as the StructTable board pads it.
+const DETAIL_OWN_PX: u16 = 44;
+
+/// The board px into a pixel table's frame where the detail row of a part
+/// starts its label, a level deeper than its column's own row.
+const DETAIL_PART_PX: u16 = 60;
+
+/// The board px into a pixel table's frame where a detail row's type starts,
+/// past a column's own label of 110 px and the space after it.
+const DETAIL_KIND_PX: u16 = 162;
+
+/// The board px into a pixel table's frame where a detail row's value starts,
+/// past the type's 110 px and the space after it.
+const DETAIL_VALUE_PX: u16 = 280;
+
+/// The board px a detail row's label and type each stop short of what follows.
+const DETAIL_SPACE_PX: u16 = 8;
+
+/// The board px of the accent along the left of a pixel table's detail block.
+const DETAIL_ACCENT_PX: u16 = 2;
+
+/// The accent along the left of a cell grid's detail block.
+const DETAIL_ACCENT: char = '\u{258e}';
+
+/// The cells into a cell grid's body where a nested column's own detail row
+/// starts its label.
+const DETAIL_OWN_CELLS: u16 = 5;
+
+/// The cells into a cell grid's body where the detail row of a part starts its
+/// label.
+const DETAIL_PART_CELLS: u16 = 7;
+
+/// The cells into a cell grid's body where a detail row's type starts, which
+/// each label stops a cell short of.
+const DETAIL_KIND_CELLS: u16 = 18;
+
+/// The cells a detail row's type takes at most in a cell grid.
+const DETAIL_KIND_WIDTH: usize = 12;
+
+/// The cells into a cell grid's body where a detail row's value starts.
+const DETAIL_VALUE_CELLS: u16 = 31;
 
 /// What a table view's paint reads beside its own state.
 ///
@@ -920,7 +964,8 @@ pub(crate) fn render_table(
 ///
 /// A body row with a nested value writes the triangle of its [`row_mark`] in
 /// the gutter's first cell, which the gutter keeps blank before the widest
-/// number.
+/// number. The body's lines run from the scroll's, so the detail rows of the
+/// open row take lines of their own under it, each by [`paint_detail_row`].
 #[allow(clippy::too_many_arguments)]
 fn paint_regions(
     menu_area: Option<Rect>,
@@ -972,13 +1017,19 @@ fn paint_regions(
     let previews = state.previews();
     let number_width = usize::from(regions.gutter.saturating_sub(1));
     let mut number = String::new();
-    for ((index, row), y) in result
-        .rows
-        .iter()
-        .enumerate()
-        .skip(state.scroll.0)
-        .zip(regions.body.top()..regions.body.bottom())
-    {
+    let lines = (state.scroll.0..state.lines()).zip(regions.body.top()..regions.body.bottom());
+    for (line, y) in lines {
+        let (index, detail) = state.line_place(line);
+        if let Some(detail) = detail {
+            let cursor = grid_focused && state.detail() == Some(detail);
+            let row = &state.details[detail];
+            paint_detail_row(row, cursor, y, regions.body, &cells, frame.theme, buf);
+            continue;
+        }
+        let Some(row) = result.rows.get(index) else {
+            break;
+        };
+
         let ordinal = u32::try_from(index + 1).unwrap_or(u32::MAX);
         let x = regions.body.x;
         paint::render_side_num(buf, &mut number, x, y, ordinal, numbers, number_width);
@@ -1015,6 +1066,70 @@ fn paint_regions(
         }
     }
     strip
+}
+
+/// Paint detail row `row` of the open row on line `y` of `body`, the cursor's
+/// own when `cursor` holds.
+///
+/// The row fills across the body in `ui.table.detail`'s background, or in
+/// `ui.table.row.cursor`'s for the cursor's, and leads with [`DETAIL_ACCENT`]
+/// in the scope's foreground. A theme that leaves the scope unset draws no
+/// fill and no accent. The label stands [`DETAIL_OWN_CELLS`] cells in on a
+/// column's own row and [`DETAIL_PART_CELLS`] on a part's, in the tree's key
+/// style, and the type [`DETAIL_KIND_CELLS`] in, in the header's type style,
+/// each fitted to the cells before what follows. The value's
+/// [`shape::preview`] stands [`DETAIL_VALUE_CELLS`] in, a run per part in the
+/// style of its role, a cell short of the body's right.
+fn paint_detail_row(
+    row: &DetailRow,
+    cursor: bool,
+    y: u16,
+    body: Rect,
+    styles: &CellStyles,
+    theme: &Theme,
+    buf: &mut Buffer,
+) {
+    let block = theme.get(scope::UI_TABLE_DETAIL);
+    let bg = match cursor {
+        true => theme.get(scope::UI_TABLE_ROW_CURSOR).bg,
+        false => block.bg,
+    };
+    fill(buf, body.left()..body.right(), y, bg);
+    if let Some(fg) = block.fg {
+        text::write_cell(buf, body.x, y, DETAIL_ACCENT, Style::default().fg(fg));
+    }
+
+    let at = |cells: u16| body.x.saturating_add(cells).min(body.right());
+    let label_at = match row.depth {
+        0 => DETAIL_OWN_CELLS,
+        _ => DETAIL_PART_CELLS,
+    };
+    let label_end = at(DETAIL_KIND_CELLS - 1);
+    let label = fitted(
+        &row.label,
+        usize::from(label_end.saturating_sub(at(label_at))),
+    );
+    text::write_str_clipped(buf, at(label_at), y, &label, styles.field, label_end);
+    let kind = fitted(&row.kind, DETAIL_KIND_WIDTH);
+    let kind_style = header_type_style(theme);
+    text::write_str_clipped(
+        buf,
+        at(DETAIL_KIND_CELLS),
+        y,
+        &kind,
+        kind_style,
+        body.right(),
+    );
+
+    let Some(value) = &row.value else {
+        return;
+    };
+    let end = body.right().saturating_sub(1);
+    let mut x = at(DETAIL_VALUE_CELLS);
+    for run in shape::preview(value, usize::from(end.saturating_sub(x))) {
+        text::write_str_clipped(buf, x, y, &run.text, styles.preview(run.role), end);
+        x = x.saturating_add(cell_count(&run.text));
+    }
 }
 
 /// Paint table `state`'s cell editor in cells over its cell, across the slot of
@@ -1190,7 +1305,7 @@ fn paint_surface(
     let mut cells_only = ApcScene::new();
     cells_only.set_live(false);
 
-    state.fit_rows(look.body_rows);
+    state.fit_rows(state.px_lines(look.body_rows));
     let columns = match state.layout {
         TableLayout::Grid => fit_columns_px(state, look, theme.type_scale(TypeRole::Ui)),
         TableLayout::Tree => Vec::new(),
@@ -1307,7 +1422,6 @@ fn paint_surface(
             &scratch,
             state,
             ctx.editors,
-            regions,
             &columns,
             focused,
             theme,
@@ -2051,6 +2165,11 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// it in the same run. Where that run would start left of the frame's inner
 /// left, the mark's space is left out.
 ///
+/// The body's lines run from the scroll's, each at its [`TableBox::line_top`],
+/// so the detail rows of the open row take lines of their own under it, each
+/// drawn by [`draw_detail_px`] over the block [`paint_detail_block_px`] draws
+/// before the cursor.
+///
 /// A `grid_focused` grid's Column Menu draws over the rows last, by
 /// [`paint_menu_px`].
 ///
@@ -2079,10 +2198,10 @@ fn paint_grid_px(
     }
 
     let result = &state.result;
-    let mut body = look
-        .placed_rows(regions)
-        .skip_while(|placed| placed.row < regions.body.y);
     if result.rows.is_empty() {
+        let mut body = look
+            .placed_rows(regions)
+            .skip_while(|placed| placed.row < regions.body.y);
         if let Some(first) = body.next() {
             paint_no_rows_px(scratch, result, first, theme, placer, buf, scene);
         }
@@ -2091,8 +2210,12 @@ fn paint_grid_px(
         }
         return;
     }
+    let span = state.detail_span();
+    if let Some(span) = span {
+        paint_detail_block_px(scratch, span, theme, placer, buf, scene);
+    }
     if grid_focused {
-        paint_cursor_px(scratch, state, regions, columns, theme, placer, buf, scene);
+        paint_cursor_px(scratch, state, columns, theme, placer, buf, scene);
     }
 
     let (m, area) = (&look.metrics, look.area);
@@ -2110,9 +2233,29 @@ fn paint_grid_px(
     let mut number = String::new();
 
     let editing = state.cell_edit.as_ref().map(|edit| (edit.row, edit.column));
-    let shown = result.rows.iter().enumerate().skip(state.scroll.0);
-    for (placed, (index, row)) in body.zip(shown) {
-        let anchor = placer.line(m, area, placed.line, scene);
+    for shown in 0..state.px_lines(look.body_rows) {
+        let line = state.scroll.0 + usize::from(shown);
+        if line >= state.lines() {
+            break;
+        }
+        let anchor = placer.line(m, area, look.line_top(shown, span), scene);
+        let (index, detail) = state.line_place(line);
+        if let Some(detail) = detail {
+            draw_detail_px(
+                scratch,
+                &state.details[detail],
+                anchor,
+                &cells,
+                theme,
+                buf,
+                scene,
+            );
+            continue;
+        }
+        let Some(row) = result.rows.get(index) else {
+            break;
+        };
+
         let mark = row_mark(state, index);
         let advance = write_lead_number(&mut number, mark, index + 1, number_room, number_scale);
         let col = number_end.saturating_sub(advance);
@@ -2176,19 +2319,119 @@ fn write_lead_number(
     }
 }
 
-/// Fill the cursor's body row of `state`'s pixel grid across `scratch`'s frame
-/// in `ui.table.row.cursor`'s background, then the cursor's cell across its
+/// Draw the detail block of `span` under the open row of `scratch`'s pixel
+/// grid, in `ui.table.detail`'s colors.
+///
+/// One bar of the frame's inner width fills the block in the scope's
+/// background, from the pad over its first shown row to the pad under its
+/// last, each pad drawing only where [`DetailSpan`] says its row shows. One bar
+/// [`DETAIL_ACCENT_PX`] wide draws the accent at the frame's inner left over
+/// the same height, in the scope's foreground. Each color fades as the pane's
+/// colors do, and a color with no RGB value draws no bar.
+fn paint_detail_block_px(
+    scratch: &Scratch<'_>,
+    span: DetailSpan,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let m = &look.metrics;
+    let pad = m.px(TableBox::DETAIL_PAD_PX);
+    let top = look.line_top(span.first, Some(span)) - if span.starts { pad } else { 0 };
+    let bottom =
+        look.line_top(span.end - 1, Some(span)) + m.px(ROW_PX) + if span.ends { pad } else { 0 };
+    let [left, _, width, _] = look.inner();
+
+    let block = theme.get(scope::UI_TABLE_DETAIL);
+    for (color, px) in [(block.bg, width), (block.fg, m.px(DETAIL_ACCENT_PX))] {
+        let Some(rgb) = paint::style_rgb(color) else {
+            continue;
+        };
+        let bar = PixelBar {
+            x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
+            y: top,
+            width: m.px_cols(px),
+            height: m.px_rows16(bottom - top),
+            color: scratch.faded(rgb),
+            radius: 0,
+            corners: 0,
+        };
+        pixel_rows::bar(placer, m, look.area, &bar, buf, scene);
+    }
+}
+
+/// Draw detail row `row` of the open row on the line of `anchor`, at the
+/// StructTable board's offsets into `scratch`'s frame.
+///
+/// The label reads at the Ui size in the tree's key color, [`DETAIL_OWN_PX`]
+/// in on a column's own row and [`DETAIL_PART_PX`] on a part's, and the type
+/// at the Small size in the header's type color, [`DETAIL_KIND_PX`] in, each
+/// fitted to the px before what follows it. The value's [`shape::preview`]
+/// reads at the Ui size from [`DETAIL_VALUE_PX`] in, a run per part in the
+/// style of its role, up to a column's pad inside the frame's inner right.
+/// Each color fades as the pane's colors do.
+fn draw_detail_px(
+    scratch: &Scratch<'_>,
+    row: &DetailRow,
+    anchor: Rect,
+    styles: &CellStyles,
+    theme: &Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let m = &scratch.look.metrics;
+    let [left, _, width, _] = scratch.look.inner();
+    let (ui, small) = (
+        theme.type_scale(TypeRole::Ui),
+        theme.type_scale(TypeRole::Small),
+    );
+    let at = |board_px: u16| left + m.px(board_px);
+    let label_at = match row.depth {
+        0 => DETAIL_OWN_PX,
+        _ => DETAIL_PART_PX,
+    };
+    let label_span = at(label_at)..at(DETAIL_KIND_PX - DETAIL_SPACE_PX);
+    let kind_span = at(DETAIL_KIND_PX)..at(DETAIL_VALUE_PX - DETAIL_SPACE_PX);
+    let texts = [
+        (label_span, row.label.as_str(), styles.field, ui),
+        (
+            kind_span,
+            row.kind.as_str(),
+            header_type_style(theme),
+            small,
+        ),
+    ];
+    draw_tree_texts(scratch, anchor, &texts, buf, scene);
+
+    let Some(value) = &row.value else {
+        return;
+    };
+    let mut col = m.px_cols(at(DETAIL_VALUE_PX));
+    let end = m.px_cols((left + width).saturating_sub(m.px(TableBox::CELL_PAD_PX)));
+    let room = pixel_rows::chars_within(end.saturating_sub(col), ui);
+    for run in shape::preview(value, room) {
+        let style = styles.preview(run.role);
+        let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+        grid_run(col, &run.text, color, style, ui).render(anchor, buf, scene);
+        col = col.saturating_add(text_run::advance_sixteenths(run.text.chars().count(), ui));
+    }
+}
+
+/// Fill the cursor's line of `state`'s pixel grid across `scratch`'s frame in
+/// `ui.table.row.cursor`'s background, then the cursor's cell across its
 /// column of `columns`, pads included, in `ui.table.column.cursor`'s, where
-/// the grid of `regions` shows them.
+/// the grid shows them.
 ///
 /// The cell's bar goes out after the row's, so the cell's color draws over the
 /// row's. Each color fades as the pane's colors do, and a background with no
-/// RGB value draws no bar. A cursor on its row's number fills the row alone.
-#[allow(clippy::too_many_arguments)]
+/// RGB value draws no bar. A cursor on its row's number fills the row alone. A
+/// cursor on a detail row fills the open row's line, and its own line from the
+/// block's accent to the frame's inner right.
 fn paint_cursor_px(
     scratch: &Scratch<'_>,
     state: &TableState,
-    regions: TableRegions,
     columns: &[PxColumn],
     theme: &Theme,
     placer: &mut Placer,
@@ -2196,39 +2439,47 @@ fn paint_cursor_px(
     scene: &mut ApcScene,
 ) {
     let look = scratch.look;
-    let cursor = shown_row(state, state.cursor.0, look.body_rows).and_then(|shown| {
-        let row = regions.body.y.saturating_add(shown);
-        look.placed_rows(regions).find(|placed| placed.row == row)
-    });
-    let Some(cursor) = cursor else {
-        return;
-    };
-
     let (m, area) = (&look.metrics, look.area);
+    let (span, lines) = (state.detail_span(), state.px_lines(look.body_rows));
     let [left, _, width, _] = look.inner();
-    let row = (
-        m.px_cols(left),
-        m.px_cols(width),
-        scope::UI_TABLE_ROW_CURSOR,
-    );
-    let cell = columns
-        .iter()
+
+    let top = shown_row(state, state.cursor.0, lines).map(|shown| look.line_top(shown, span));
+    let row = top.map(|top| {
+        let row = (m.px_cols(left), m.px_cols(width));
+        (row, top, scope::UI_TABLE_ROW_CURSOR)
+    });
+    let cell = top
         .filter(|_| state.spot == GridSpot::Cell)
-        .find(|px| px.index == state.cursor.1)
-        .map(|px| {
-            let x = m.px_cols(px.left);
-            let end = m.px_cols(px.left + px.width);
-            (x, end.saturating_sub(x), scope::UI_TABLE_COLUMN_CURSOR)
+        .and_then(|top| {
+            let px = columns.iter().find(|px| px.index == state.cursor.1)?;
+            let (x, end) = (m.px_cols(px.left), m.px_cols(px.left + px.width));
+            Some((
+                (x, end.saturating_sub(x)),
+                top,
+                scope::UI_TABLE_COLUMN_CURSOR,
+            ))
         });
-    for (x, width, scope) in [Some(row), cell].into_iter().flatten() {
+    let detail = state
+        .detail()
+        .and_then(|_| state.cursor_line().checked_sub(state.scroll.0))
+        .and_then(|shown| u16::try_from(shown).ok())
+        .filter(|&shown| shown < lines)
+        .map(|shown| {
+            let x = m.px_cols(left + m.px(DETAIL_ACCENT_PX));
+            let end = m.px_cols(left + width);
+            let top = look.line_top(shown, span);
+            ((x, end.saturating_sub(x)), top, scope::UI_TABLE_ROW_CURSOR)
+        });
+
+    for ((x, width), top, scope) in [row, cell, detail].into_iter().flatten() {
         let Some(rgb) = paint::style_rgb(theme.get(scope).bg) else {
             continue;
         };
         let fill = PixelBar {
             x: i16::try_from(x).unwrap_or(i16::MAX),
-            y: cursor.top,
+            y: top,
             width,
-            height: m.px_rows16(cursor.height),
+            height: m.px_rows16(m.px(ROW_PX)),
             color: scratch.faded(rgb),
             radius: 0,
             corners: 0,
@@ -2238,7 +2489,7 @@ fn paint_cursor_px(
 }
 
 /// Draw table `state`'s cell editor over its cell of `scratch`'s pixel grid,
-/// where the grid of `regions` shows the cell's row and `columns` its column.
+/// where the grid's body lines show the cell's row and `columns` its column.
 ///
 /// A bar in `ui.table.query`'s background fills the cell's box, its pads
 /// included, as the Query Editor's box fills. The first line of the text typed
@@ -2252,7 +2503,6 @@ fn paint_cell_edit_px(
     scratch: &Scratch<'_>,
     state: &TableState,
     editors: &SlotMap<EditorId, EditorState>,
-    regions: TableRegions,
     columns: &[PxColumn],
     focused: bool,
     theme: &Theme,
@@ -2265,11 +2515,9 @@ fn paint_cell_edit_px(
         return;
     };
     let px = columns.iter().find(|px| px.index == edit.column);
-    let placed = shown_row(state, edit.row, look.body_rows).and_then(|shown| {
-        let row = regions.body.y.saturating_add(shown);
-        look.placed_rows(regions).find(|placed| placed.row == row)
-    });
-    let (Some(px), Some(placed)) = (px, placed) else {
+    let top = shown_row(state, edit.row, state.px_lines(look.body_rows))
+        .map(|shown| look.line_top(shown, state.detail_span()));
+    let (Some(px), Some(top)) = (px, top) else {
         return;
     };
 
@@ -2280,9 +2528,9 @@ fn paint_cell_edit_px(
         let x = m.px_cols(px.left);
         let fill = PixelBar {
             x: i16::try_from(x).unwrap_or(i16::MAX),
-            y: placed.top,
+            y: top,
             width: m.px_cols(px.left + px.width).saturating_sub(x),
-            height: m.px_rows16(placed.height),
+            height: m.px_rows16(m.px(ROW_PX)),
             color,
             radius: 0,
             corners: 0,
@@ -2300,7 +2548,7 @@ fn paint_cell_edit_px(
         .map_or(line, |(end, _)| &line[..end]);
     let style = theme.get(scope::UI_TEXT);
     let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
-    let anchor = placer.line(m, area, placed.line, scene);
+    let anchor = placer.line(m, area, top, scene);
     grid_run(span.start, shown, color, style, scale).render(anchor, buf, scene);
 
     if !focused || caret > shown.chars().count() {
@@ -4224,7 +4472,9 @@ fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<P
 /// Fill the cursor's row with the row cursor's background, and the cursor's
 /// own cell with the column cursor's, where the grid shows them.
 ///
-/// A cursor on its row's number fills the row alone.
+/// A cursor on its row's number fills the row alone. So does a cursor on a
+/// detail row, which fills the open row's line while [`paint_detail_row`]
+/// fills its own.
 fn paint_cursor(
     state: &TableState,
     columns: &[Placed],
@@ -4239,7 +4489,7 @@ fn paint_cursor(
 
     let row_bg = theme.get(scope::UI_TABLE_ROW_CURSOR).bg;
     fill(buf, regions.body.left()..regions.body.right(), y, row_bg);
-    if state.spot == GridSpot::Lead {
+    if state.spot != GridSpot::Cell {
         return;
     }
     if let Some(placed) = columns.iter().find(|placed| placed.index == state.cursor.1) {
@@ -4248,15 +4498,17 @@ fn paint_cursor(
     }
 }
 
-/// The body row that row `row` of `state`'s result shows on, counted from the
-/// first row the body shows, or [`None`] when it is none of the body's
-/// `body_rows`.
+/// The body line that row `row` of `state`'s result shows on, counted from the
+/// first line the body shows, or [`None`] when it is none of the body's
+/// `body_rows` lines.
 ///
 /// A run sends its rows in batches, and the cursor stays past the rows a
 /// shorter result has sent until the run ends, so a row past the result's
-/// shows on no row.
+/// shows on no line.
 fn shown_row(state: &TableState, row: usize, body_rows: u16) -> Option<u16> {
-    row.checked_sub(state.scroll.0)
+    state
+        .line_of(row)
+        .checked_sub(state.scroll.0)
         .filter(|_| row < state.result.rows.len())
         .and_then(|shown| u16::try_from(shown).ok())
         .filter(|&shown| shown < body_rows)

@@ -621,13 +621,14 @@ pub fn schema_note(column: &Column, value: &Value, rows: usize) -> Option<String
     ))
 }
 
-/// The name of the column at `path`, written so it reads back as the path.
+/// The Kit text of `path`, which names the column at that path and reads back
+/// as the path.
 ///
 /// A segment that is no plain name goes in backticks, as does a first
 /// segment that would read as a literal, `this`, or `in`. A key holding a
 /// backtick or a line break cannot read back, since a backtick name ends at
 /// either.
-fn name(path: &[Arc<str>]) -> String {
+pub fn name(path: &[Arc<str>]) -> String {
     if path.is_empty() {
         return "this".to_string();
     }
@@ -659,7 +660,7 @@ pub(crate) fn is_plain(segment: &str) -> bool {
 }
 
 /// The type a tree row reads for `value`, as [`TreeRow::kind`] describes.
-fn kind_text(value: &Value) -> String {
+pub fn kind_text(value: &Value) -> String {
     match value.kind() {
         Kind::Record => match value.len().unwrap_or_default() {
             1 => "object \u{b7} 1 key".to_string(),

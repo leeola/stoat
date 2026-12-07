@@ -1,4 +1,4 @@
-use crossterm::event::MouseEventKind;
+use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Position;
 use std::{
@@ -4369,6 +4369,15 @@ fn orders_table() -> TestHarness {
     duck_table("stoat.duckdb", ORDERS_SQL)
 }
 
+/// [`orders_table`] in a harness `height` rows tall, painted again so the
+/// table's viewport fits it.
+fn orders_table_at(height: u16) -> TestHarness {
+    let mut h = orders_table();
+    h.resize(120, height);
+    h.snapshot();
+    h
+}
+
 /// The focused table's open row, where its cursor stands, and its cursor, after
 /// `keys`.
 fn row_detail_after(h: &mut TestHarness, keys: &str) -> (Option<usize>, GridSpot, (usize, usize)) {
@@ -4474,14 +4483,16 @@ fn enter_on_the_row_numbers_opens_the_row_while_a_write_is_pending() {
 }
 
 /// `h` on the number of a row other than the open one leaves the open row
-/// open, since `h` closes only the cursor's own row.
+/// open, since `h` closes only the cursor's own row. The cursor reaches the
+/// first row's number by `k`, since a `j` from an open row's number steps onto
+/// the row's detail rows.
 #[test]
 fn h_on_another_rows_number_keeps_the_open_row() {
     let mut h = orders_table();
 
     assert_eq!(
-        row_detail_after(&mut h, "h l j h"),
-        (Some(0), GridSpot::Lead, (1, 0))
+        row_detail_after(&mut h, "j h l k h"),
+        (Some(1), GridSpot::Lead, (0, 0))
     );
 }
 
@@ -4524,4 +4535,137 @@ fn an_open_row_closes_when_a_run_drops_it() {
     sales_query(&mut h, "filter order_id == 10245");
 
     assert_eq!((opened, focused_table(&h).open_row), (Some(2), None));
+}
+
+/// `j` walks from Kai's open row down its eleven detail rows, each on the
+/// nested column it belongs to, where `l` steps no column, then onto the next
+/// row's cell in the last detail row's column. `k` walks back onto that row.
+#[test]
+fn the_cursor_walks_the_detail_rows_of_an_open_row() {
+    let mut h = orders_table();
+
+    assert_eq!(
+        [
+            row_detail_after(&mut h, "j h l j j j"),
+            row_detail_after(&mut h, "l"),
+            row_detail_after(&mut h, "j j j j j"),
+            row_detail_after(&mut h, "j j j j"),
+            row_detail_after(&mut h, "k"),
+        ],
+        [
+            (Some(1), GridSpot::Detail(2), (1, 1)),
+            (Some(1), GridSpot::Detail(2), (1, 1)),
+            (Some(1), GridSpot::Detail(7), (1, 2)),
+            (Some(1), GridSpot::Cell, (2, 4)),
+            (Some(1), GridSpot::Detail(10), (1, 4)),
+        ],
+    );
+}
+
+/// `g` on a detail row puts the cursor on the first row's cell in the detail
+/// row's column, and the row stays open.
+#[test]
+fn the_first_row_key_leaves_the_detail_rows() {
+    let mut h = orders_table();
+
+    assert_eq!(
+        row_detail_after(&mut h, "j h l j j g"),
+        (Some(1), GridSpot::Cell, (0, 1))
+    );
+}
+
+/// A page down from Rue's open row counts its detail rows as lines, so it
+/// lands one viewport of lines down, on the detail row of `items[0]`.
+#[test]
+fn a_page_move_counts_detail_rows() {
+    let mut h = orders_table_at(12);
+    h.type_keys("h l Ctrl-f");
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            table.viewport.0,
+            table.cursor_line(),
+            table.spot,
+            table.cursor
+        ),
+        (6, 6, GridSpot::Detail(5), (0, 2)),
+    );
+}
+
+/// `h` on a detail row closes the open row, drops its detail rows, and puts
+/// the cursor on the row's number.
+#[test]
+fn h_on_a_detail_row_closes_it_and_keeps_the_row() {
+    let mut h = orders_table();
+    let (open, spot, cursor) = row_detail_after(&mut h, "j h l j j h");
+
+    assert_eq!(
+        (open, spot, cursor.0, focused_table(&h).details.len()),
+        (None, GridSpot::Lead, 1, 0),
+    );
+}
+
+/// The wheel scrolls through Kai's open row and its eleven detail rows as
+/// through rows, and stops where the last of the fourteen lines ends the six
+/// lines shown.
+///
+/// Opening the row scrolls it to the top, so its block shows as far as it
+/// fits, and the cursor the wheel carries stays on detail rows.
+#[test]
+fn the_wheel_scrolls_through_detail_rows() {
+    let mut h = orders_table_at(12);
+    h.type_keys("j h l");
+    let lines = focused_table(&h).lines();
+    let redraw = UpdateEffect::Redraw;
+
+    assert_eq!(
+        (lines, wheel_walk(h)),
+        (14, (6, [(redraw, 4, 1), (redraw, 8, 1), (redraw, 0, 1)])),
+    );
+}
+
+/// A press on a detail row of the open row puts the cursor on it, in the
+/// nested column it belongs to.
+#[test]
+fn a_press_on_a_detail_row_puts_the_cursor_there() {
+    let mut h = orders_table();
+    h.type_keys("j h l");
+    let body = {
+        let panes = &h.stoat.active_workspace().panes;
+        table::regions(panes.pane(panes.focus()).area, 3, 1).body
+    };
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        h.stoat.update(mouse_event(kind, body.x + 40, body.y + 5));
+    }
+    let table = focused_table(&h);
+
+    assert_eq!((table.spot, table.cursor), (GridSpot::Detail(3), (1, 1)));
+}
+
+/// A run whose result still holds the open row keeps it open, with its detail
+/// rows.
+#[test]
+fn an_open_row_stays_open_across_a_run() {
+    let mut h = orders_table();
+    h.type_keys("j h l r");
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!((table.open_row, table.details.len()), (Some(1), 11));
+}
+
+/// The keymap reads a cursor on a detail row as `table_spot` `detail`.
+#[test]
+fn the_spot_predicate_reads_detail() {
+    let mut h = orders_table();
+    h.type_keys("j h l j");
+
+    assert_eq!(
+        predicate(&h, "table_spot"),
+        Some(StateValue::String("detail".into()))
+    );
 }

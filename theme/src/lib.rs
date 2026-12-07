@@ -1078,6 +1078,13 @@ pub mod scope {
     ///
     /// A theme that leaves it unset draws notes in the [`UI_TEXT`] foreground.
     pub const UI_TABLE_TREE_NOTE: &str = "ui.table.tree.note";
+    /// The block of an open table row's detail rows, the fields, elements,
+    /// and keys of its nested values, with the background that fills the block
+    /// and the foreground of the accent along its left.
+    ///
+    /// A theme that leaves it unset draws the block on the pane's surface with
+    /// no accent.
+    pub const UI_TABLE_DETAIL: &str = "ui.table.detail";
     /// The chip of the layout a table view of a JSON or NDJSON file shows,
     /// `tree` or `table`, after the word `view` in its chip strip, with the
     /// foreground for its name and the background for its box.
@@ -2669,6 +2676,26 @@ mod tests {
                 dark.try_get(scope::UI_TABLE_FRAME_DUCK_LABEL),
             ),
             (Some(rgb(0x2f5a61)), Some(rgb(0x6cc7d6)), None, None),
+        );
+    }
+
+    /// The ermine theme fills an open row's detail block in its hatch and draws
+    /// the block's accent in its cyan, and default_dark lays the block on its
+    /// subtle surface with its accent.
+    #[test]
+    fn the_ermine_theme_colors_the_table_detail_block() {
+        let colors = shipped_themes().map(|theme| {
+            theme
+                .try_get(scope::UI_TABLE_DETAIL)
+                .map(|style| (style.fg, style.bg))
+        });
+
+        assert_eq!(
+            colors,
+            [
+                Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b1d22)))),
+                Some((Some(rgb(0x56b6c2)), Some(rgb(0x333842)))),
+            ],
         );
     }
 

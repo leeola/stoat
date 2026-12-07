@@ -391,6 +391,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   key's usual one. A theme that leaves either unset draws it in `ui.text`, as
   a record's own row reads its place either way. default_dark draws keys in
   its accent and leaves the notes unset.
+- `ui.table.detail` -- the block under an open row of a table view's grid,
+  which lists the fields, elements, and keys of the row's nested values. Its
+  background fills the block and its foreground draws the accent along the
+  block's left. A theme that leaves it unset draws the block on the pane's
+  surface with no accent. default_dark lays the block on its subtle surface
+  with its accent.
 - `ui.table.view.on`, `ui.table.view.off` -- the `tree` and `table` chips
   after the word `view` in the chip strip of a JSON or NDJSON file's table
   view, the shown layout's in the on scope and the other's in the off scope,

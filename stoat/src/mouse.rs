@@ -2205,6 +2205,7 @@ fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, ro
     match hit {
         TableHit::Cell(row, column) => table.cursor_to(Some(row), Some(column)),
         TableHit::Row(row) => table.cursor_to(Some(row), None),
+        TableHit::Detail(detail) => table.detail_to(detail),
         TableHit::Header(column) => {
             table.cursor_to(None, Some(column));
             table.open_menu();

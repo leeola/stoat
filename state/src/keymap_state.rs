@@ -98,9 +98,9 @@ pub struct Flags {
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
     /// table focused. See [`TableState::layout`].
     pub(crate) table_layout: Option<&'static str>,
-    /// Where the focused table view's grid cursor stands, `cell` or `lead`
-    /// for its row's number, or `None` with no table focused. See
-    /// [`TableState::spot`].
+    /// Where the focused table view's grid cursor stands, `cell`, `lead` for
+    /// its row's number, or `detail` for a detail row of the open row, or
+    /// `None` with no table focused. See [`TableState::spot`].
     pub(crate) table_spot: Option<&'static str>,
     /// Whether the focused table view has a pending write and no write of it
     /// is going, which `Enter` in the grid applies. See
@@ -187,6 +187,7 @@ impl Flags {
             table_spot: ws.focused_table().map(|table| match table.spot {
                 GridSpot::Cell => "cell",
                 GridSpot::Lead => "lead",
+                GridSpot::Detail(_) => "detail",
             }),
             table_pending: ws
                 .focused_table()
@@ -270,8 +271,9 @@ pub struct StoatKeymapState<'a> {
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
     /// focused, so a bare `table_layout` reads false.
     table_layout: Option<StateValue>,
-    /// Where the focused table view's grid cursor stands, `cell` or `lead`.
-    /// Absent with no table focused, so a bare `table_spot` reads false.
+    /// Where the focused table view's grid cursor stands, `cell`, `lead`, or
+    /// `detail`. Absent with no table focused, so a bare `table_spot` reads
+    /// false.
     table_spot: Option<StateValue>,
     /// Whether the focused table view has a pending write and no write of it
     /// is going.

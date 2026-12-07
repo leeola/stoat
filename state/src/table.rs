@@ -30,7 +30,7 @@ use crate::{
     pane::{PaneId, View},
     paths,
     picker::RowMetrics,
-    table::relation::RelationRef,
+    table::{detail::DetailRow, relation::RelationRef},
     view_lifecycle,
     workspace::Workspace,
 };
@@ -77,6 +77,7 @@ use tokio::sync::{
     mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError},
 };
 
+pub mod detail;
 pub mod relation;
 pub mod write;
 
@@ -109,8 +110,9 @@ pub const FRAME_MARGIN_PX: [u16; 4] = [8, 6, 6, 6];
 /// last.
 const QUERY_PAD_PX: u16 = 4;
 
-/// The px of a pixel table's query line and of its body row.
-const ROW_PX: u16 = 18;
+/// The px of a pixel table's query line and of its body line, a row or a
+/// detail row.
+pub const ROW_PX: u16 = 18;
 
 /// The px of a pixel table's chip strip.
 const STRIP_PX: u16 = 24;
@@ -314,6 +316,22 @@ pub struct PlacedRow {
     pub line: u32,
 }
 
+/// The lines of a pixel body that show detail rows of the open row, counted
+/// from the body's first line, `first` up to the line before `end`.
+///
+/// The block draws a pad above its first row and one under its last, then a
+/// gap before the next row, and a pad draws only while its row shows, so a
+/// block scrolled half out of view loses the pad on the side that left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DetailSpan {
+    pub first: u16,
+    pub end: u16,
+    /// Whether the block's first detail row shows, at `first`.
+    pub starts: bool,
+    /// Whether the block's last detail row shows, on the line before `end`.
+    pub ends: bool,
+}
+
 impl TableBox {
     /// The px a pixel grid's header and body rows lead with before their first
     /// column, where the rows' numbers stand.
@@ -321,6 +339,13 @@ impl TableBox {
 
     /// The px a pixel grid's column pads its text with at each side.
     pub const CELL_PAD_PX: u16 = 6;
+
+    /// The px a detail block pads its rows with, above its first and under its
+    /// last.
+    pub const DETAIL_PAD_PX: u16 = 2;
+
+    /// The px between a detail block's bottom and the row after it.
+    pub const DETAIL_GAP_PX: u16 = 2;
 
     /// The box of a table drawn into `area` for a query of `query_lines` lines,
     /// under an Island whose sides stand `reach` physical px outside `area`,
@@ -398,6 +423,39 @@ impl TableBox {
     /// The top of body row `shown`, counted from the first row the body shows.
     pub fn row_top(&self, shown: u16) -> u32 {
         self.body_top() + u32::from(shown) * self.metrics.px(ROW_PX)
+    }
+
+    /// The top of body line `shown`, counted from the first line the body
+    /// shows, under an open row's detail block of `span`.
+    ///
+    /// A line from the block's first on sits under the block's top pad, and a
+    /// line past its last under its bottom pad and the gap after it, where
+    /// each pad draws.
+    pub fn line_top(&self, shown: u16, span: Option<DetailSpan>) -> u32 {
+        let m = &self.metrics;
+        let mut top = self.row_top(shown);
+        if let Some(span) = span {
+            if span.starts && shown >= span.first {
+                top += m.px(Self::DETAIL_PAD_PX);
+            }
+            if span.ends && shown >= span.end {
+                top += m.px(Self::DETAIL_PAD_PX) + m.px(Self::DETAIL_GAP_PX);
+            }
+        }
+        top
+    }
+
+    /// The body line of the first `lines` whose 18 px hold px `y` from the
+    /// area's top, under an open row's detail block of `span`.
+    ///
+    /// `None` above the first line, past the last, and in a pad or the gap of
+    /// the block.
+    pub fn line_at(&self, y: u32, lines: u16, span: Option<DetailSpan>) -> Option<u16> {
+        let height = self.metrics.px(ROW_PX);
+        (0..lines).find(|&shown| {
+            let top = self.line_top(shown, span);
+            (top..top + height).contains(&y)
+        })
     }
 
     /// The px a pixel grid's column takes for text `chars` chars wide at
@@ -489,11 +547,12 @@ impl TableBox {
     }
 
     /// The band of the grid that px `x`, `y` from the area's top-left stands
-    /// on, inside the frame's border.
+    /// on, inside the frame's border, where the body shows `lines` lines under
+    /// an open row's detail block of `span`.
     ///
-    /// A body row counts only while its whole height fits, as
-    /// [`Self::body_rows`] counts them.
-    fn band(&self, x: u32, y: u32) -> Option<Band> {
+    /// A body line counts by [`Self::line_at`], so a pad or the gap of the
+    /// block is no line.
+    fn band(&self, x: u32, y: u32, lines: u16, span: Option<DetailSpan>) -> Option<Band> {
         let [left, _, width, _] = self.inner();
         if !(left..left + width).contains(&x) {
             return None;
@@ -506,10 +565,7 @@ impl TableBox {
         if (header..header + self.metrics.px(HEADER_PX)).contains(&y) {
             return Some(Band::Header);
         }
-        let shown = y.checked_sub(self.body_top())? / self.metrics.px(ROW_PX).max(1);
-        u16::try_from(shown)
-            .ok()
-            .filter(|&shown| shown < self.body_rows)
+        self.line_at(y, lines, span)
             .map(|shown| Band::Body(usize::from(shown)))
     }
 }
@@ -742,8 +798,8 @@ pub struct ColumnMenu {
     pub distinct: usize,
 }
 
-/// Where the grid's cursor stands in its row, on a cell or on the row's
-/// number, where a row with a nested value opens.
+/// Where the grid's cursor stands in its row, on a cell, on the row's number,
+/// where a row with a nested value opens, or on a detail row of the open row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GridSpot {
     #[default]
@@ -751,6 +807,9 @@ pub enum GridSpot {
     /// The row numbers, which a step left from the first column of a result
     /// with a nested column reaches.
     Lead,
+    /// The detail row at this index of [`TableState::details`], under the open
+    /// row, which a step of rows reaches.
+    Detail(usize),
 }
 
 /// How a table view lays its rows out.
@@ -787,6 +846,8 @@ pub enum TableHit {
     /// A body row outside every column, a row of the result under the grid
     /// and a row of the tree under the tree.
     Row(usize),
+    /// A detail row of the open row, by its index in [`TableState::details`].
+    Detail(usize),
     /// A piece of the chip strip that a press acts on.
     Strip(StripHit),
 }
@@ -816,7 +877,7 @@ pub enum TablePoint {
 enum Band {
     Strip,
     Header,
-    /// A body row, counted from the first row the body shows.
+    /// A body line, counted from the first line the body shows.
     Body(usize),
 }
 
@@ -866,15 +927,25 @@ pub struct TableState {
     /// See also:
     /// - [`Self::open`] for the row while the result holds it.
     pub open_row: Option<usize>,
+    /// The detail rows of the open row, which the body shows under it as lines
+    /// of their own.
+    ///
+    /// The rows stay as they are while the result does not hold the open row,
+    /// as while a run has yet to send it, and only count while [`Self::open`]
+    /// answers the row.
+    pub details: Vec<DetailRow>,
     /// The byte of the source's text whose cell the cursor moves to once the
     /// run over the source's current text ends.
     ///
     /// A table set over its editor takes the editor cursor's byte here, so the
     /// grid opens on the cell the text cursor stood in.
     pub seek: Option<usize>,
-    /// The first row and the first column the grid shows.
+    /// The first line and the first column the grid shows.
+    ///
+    /// A line is a result row, or a detail row of the open row, so with no
+    /// open row the lines are the rows.
     pub scroll: (usize, usize),
-    /// The body rows and the whole columns the last paint showed, which the
+    /// The body lines and the whole columns the last paint showed, which the
     /// view follows the cursor by and a page key steps.
     ///
     /// Under the tree layout the rows count only the tree's rows that scroll,
@@ -1025,6 +1096,7 @@ impl TableState {
             cursor: (0, 0),
             spot: GridSpot::Cell,
             open_row: None,
+            details: Vec::new(),
             seek: None,
             scroll: (0, 0),
             viewport: (0, 0),
@@ -1068,25 +1140,29 @@ impl TableState {
     /// A step left from the first column of a result with a nested column
     /// puts the cursor on its row's number, where a step of rows keeps it and
     /// a step of columns does nothing.
+    ///
+    /// The rows step by lines, so the detail rows of the open row are steps of
+    /// their own. On a detail row the cursor's column is the nested column the
+    /// row belongs to, and a step of columns does nothing.
     pub fn move_cursor(&mut self, rows: isize, columns: isize) {
         if self.layout == TableLayout::Tree {
             self.tree_cursor = self.tree_cursor.saturating_add_signed(rows);
             self.clamp_tree();
             return;
         }
-        if self.spot == GridSpot::Lead && columns != 0 {
+        if self.spot != GridSpot::Cell && columns != 0 {
             return;
         }
 
-        let (row, column) = self.cursor;
-        if columns < 0 && column == 0 && self.result.nested.contains(&true) {
+        if columns < 0 && self.cursor.1 == 0 && self.result.nested.contains(&true) {
             self.spot = GridSpot::Lead;
         }
-        let column = match self.spot {
-            GridSpot::Cell => Some(column.saturating_add_signed(columns)),
-            GridSpot::Lead => None,
-        };
-        self.cursor_to(Some(row.saturating_add_signed(rows)), column);
+        if self.spot == GridSpot::Cell {
+            self.cursor.1 = self.cursor.1.saturating_add_signed(columns);
+        }
+        let line = self.cursor_line().saturating_add_signed(rows);
+        self.set_line(line.min(self.lines().saturating_sub(1)));
+        self.clamp_cursor();
     }
 
     /// Put the cursor on `row` and `column`, keeping the cursor's own row or
@@ -1096,14 +1172,15 @@ impl TableState {
     /// layout `row` is a row of the tree, and `column` does nothing.
     ///
     /// A `column` puts a cursor on the row numbers back on a cell, and with
-    /// none it stays on the row numbers.
+    /// none it stays on the row numbers. A cursor on a detail row moves to a
+    /// cell either way.
     pub fn cursor_to(&mut self, row: Option<usize>, column: Option<usize>) {
         if self.layout == TableLayout::Tree {
             self.tree_cursor = row.unwrap_or(self.tree_cursor);
             self.clamp_tree();
             return;
         }
-        if column.is_some() {
+        if column.is_some() || matches!(self.spot, GridSpot::Detail(_)) {
             self.spot = GridSpot::Cell;
         }
         self.cursor = (
@@ -1113,35 +1190,39 @@ impl TableState {
         self.clamp_cursor();
     }
 
-    /// Scroll the rows `lines` rows down, a negative count up, and keep the
-    /// cursor among the rows shown.
+    /// Scroll the rows `lines` lines down, a negative count up, and keep the
+    /// cursor among the lines shown.
     ///
-    /// The view stops at the first row, and where the last row ends the rows
-    /// shown. A cursor the view leaves behind moves to the first or the last
-    /// row shown, and one still shown stays. Under the tree layout the tree's
-    /// rows scroll under its root row.
+    /// The view stops at the first line, and where the last line ends the
+    /// lines shown. A cursor the view leaves behind moves to the first or the
+    /// last line shown, and one still shown stays. The detail rows of the open
+    /// row are lines of their own. Under the tree layout the tree's rows scroll
+    /// under its root row.
     pub fn scroll_rows(&mut self, lines: isize) {
         let shown = usize::from(self.viewport.0);
-        let (cursor, scroll, count) = match self.layout {
-            TableLayout::Grid => (
-                &mut self.cursor.0,
-                &mut self.scroll.0,
-                self.result.rows.len(),
-            ),
-            TableLayout::Tree => (
-                &mut self.tree_cursor,
-                &mut self.tree_scroll,
-                self.tree.len(),
-            ),
-        };
-        *scroll = scroll
-            .saturating_add_signed(lines)
-            .min(count.saturating_sub(shown));
-        *cursor = (*cursor).clamp(*scroll, *scroll + shown.saturating_sub(1));
-
+        let last = |first: usize| first + shown.saturating_sub(1);
         match self.layout {
-            TableLayout::Grid => self.clamp_cursor(),
-            TableLayout::Tree => self.clamp_tree(),
+            TableLayout::Grid => {
+                let count = self.lines();
+                self.scroll.0 = self
+                    .scroll
+                    .0
+                    .saturating_add_signed(lines)
+                    .min(count.saturating_sub(shown));
+                let line = self.cursor_line().clamp(self.scroll.0, last(self.scroll.0));
+                self.set_line(line);
+                self.clamp_cursor();
+            },
+            TableLayout::Tree => {
+                self.tree_scroll = self
+                    .tree_scroll
+                    .saturating_add_signed(lines)
+                    .min(self.tree.len().saturating_sub(shown));
+                self.tree_cursor = self
+                    .tree_cursor
+                    .clamp(self.tree_scroll, last(self.tree_scroll));
+                self.clamp_tree();
+            },
         }
     }
 
@@ -1149,14 +1230,21 @@ impl TableState {
     ///
     /// A point on a body row lands on the cell of the grid column it stands
     /// in, or on the row outside every column, as on the row's number. A point
-    /// on the header lands on the header of the column it stands in. Under the
-    /// tree every row is a [`TableHit::Row`] of the tree, and the body's first
-    /// row is the root row, which takes no press. A point on the chip strip
-    /// lands on the close mark or the view switch's half it stands in. A point
-    /// past the last row, on the frame, or off every piece lands on nothing.
+    /// on a detail row of the open row lands on that detail row anywhere across
+    /// it, and one in the pads of a pixel grid's detail block lands on nothing.
+    /// A point on the header lands on the header of the column it stands in.
+    /// Under the tree every row is a [`TableHit::Row`] of the tree, and the
+    /// body's first row is the root row, which takes no press. A point on the
+    /// chip strip lands on the close mark or the view switch's half it stands
+    /// in. A point past the last row, on the frame, or off every piece lands on
+    /// nothing.
     pub fn hit(&self, at: TablePoint) -> Option<TableHit> {
         let (x, band) = match at {
-            TablePoint::Px(x, y) => (x, self.pixel_box?.band(x, y)?),
+            TablePoint::Px(x, y) => {
+                let look = self.pixel_box?;
+                let lines = self.px_lines(look.body_rows);
+                (x, look.band(x, y, lines, self.detail_span())?)
+            },
             TablePoint::Cell(x, y, regions) => (u32::from(x), regions.band(x, y)?),
         };
         let column = match self.layout {
@@ -1167,30 +1255,29 @@ impl TableState {
         match band {
             Band::Strip => spanning(&self.strip_hits, x).map(TableHit::Strip),
             Band::Header => column.map(TableHit::Header),
-            Band::Body(shown) => {
-                let row = self.shown_row(shown)?;
-                Some(column.map_or(TableHit::Row(row), |column| TableHit::Cell(row, column)))
+            Band::Body(shown) => match self.layout {
+                TableLayout::Grid => {
+                    let line = Some(self.scroll.0 + shown).filter(|&line| line < self.lines())?;
+                    Some(match (self.line_place(line), column) {
+                        ((_, Some(detail)), _) => TableHit::Detail(detail),
+                        ((row, None), Some(column)) => TableHit::Cell(row, column),
+                        ((row, None), None) => TableHit::Row(row),
+                    })
+                },
+                TableLayout::Tree => {
+                    let row = self.tree_scroll + shown.checked_sub(1)?;
+                    (row < self.tree.len()).then_some(TableHit::Row(row))
+                },
             },
         }
     }
 
-    /// The row of the layout that body row `shown` draws, counted from the
-    /// body's first row, or `None` on the tree's root row and past the last
-    /// row.
-    fn shown_row(&self, shown: usize) -> Option<usize> {
-        let (first, count, shown) = match self.layout {
-            TableLayout::Grid => (self.scroll.0, self.result.rows.len(), shown),
-            TableLayout::Tree => (self.tree_scroll, self.tree.len(), shown.checked_sub(1)?),
-        };
-        Some(first + shown).filter(|&row| row < count)
-    }
-
-    /// Take a paint's body height of `rows` rows, and scroll the rows to keep
-    /// the cursor's row in view in it.
+    /// Take a paint's body height of `rows` lines, and scroll the lines to keep
+    /// the cursor's line in view in it.
     ///
     /// A pane whose size moved scrolls here, where no key moved the cursor. A
-    /// pane that shrank scrolls down to the cursor's row, and one that grew
-    /// scrolls up as far as the rows fill it. While a run sends its rows the
+    /// pane that shrank scrolls down to the cursor's line, and one that grew
+    /// scrolls up as far as the lines fill it. While a run sends its rows the
     /// scroll stays, since the rows so far are not the result's.
     ///
     /// Under the tree layout the tree's rows scroll under its root row, which
@@ -1201,14 +1288,30 @@ impl TableState {
             TableLayout::Tree => rows.saturating_sub(1),
         };
         self.viewport.0 = rows;
-        let (cursor, scroll, count) = match self.layout {
-            TableLayout::Grid => (self.cursor.0, &mut self.scroll.0, self.result.rows.len()),
-            TableLayout::Tree => (self.tree_cursor, &mut self.tree_scroll, self.tree.len()),
+        let (cursor, count) = match self.layout {
+            TableLayout::Grid => (self.cursor_line(), self.lines()),
+            TableLayout::Tree => (self.tree_cursor, self.tree.len()),
         };
         if self.result.running || cursor >= count {
             return;
         }
+        let scroll = match self.layout {
+            TableLayout::Grid => &mut self.scroll.0,
+            TableLayout::Tree => &mut self.tree_scroll,
+        };
         *scroll = fit_axis(cursor, *scroll, count, rows);
+    }
+
+    /// The lines a pixel body with room for `rows` rows shows.
+    ///
+    /// An open row's detail block takes 6 px of pads around its rows, which
+    /// the 18 px pitch has no room for, so while a row is open the body shows
+    /// one line fewer, down to one.
+    pub fn px_lines(&self, rows: u16) -> u16 {
+        match self.open() {
+            Some(_) if rows > 1 => rows - 1,
+            _ => rows,
+        }
     }
 
     /// Flip the table between its grid and its tree, and answer whether it
@@ -1319,22 +1422,133 @@ impl TableState {
     /// The row opens when the cursor stands on its number, it is not open
     /// already, and it [`Self::expands`], which closes any other open row.
     /// Otherwise the cursor moves to the row's first cell.
+    ///
+    /// The cursor's row keeps the body line it showed on, and the view then
+    /// scrolls down as far as the detail rows need to show, short of taking
+    /// the cursor's row off its top.
     pub fn open_detail(&mut self) {
         let row = self.cursor.0;
-        if self.spot == GridSpot::Lead && self.open() != Some(row) && self.expands(row) {
-            self.open_row = Some(row);
+        if self.spot != GridSpot::Lead || self.open() == Some(row) || !self.expands(row) {
+            self.cursor_to(None, Some(0));
             return;
         }
-        self.cursor_to(None, Some(0));
+
+        let shown = self.cursor_line().saturating_sub(self.scroll.0);
+        self.open_row = Some(row);
+        self.refresh_details();
+        self.scroll.0 = self.cursor_line().saturating_sub(shown);
+
+        let end = self.line_of(row) + self.details.len() + 1;
+        let fit = end
+            .saturating_sub(usize::from(self.viewport.0))
+            .min(self.cursor_line());
+        self.scroll.0 = self.scroll.0.max(fit);
+        self.clamp_cursor();
     }
 
-    /// Close the open row when the cursor stands on it, and leave the cursor
-    /// on its number.
+    /// Close the open row when the cursor stands on it or on one of its
+    /// detail rows, and leave the cursor on its number.
+    ///
+    /// The row keeps the body line it showed on.
     pub fn close_detail(&mut self) {
-        if self.open_row == Some(self.cursor.0) {
-            self.open_row = None;
-            self.spot = GridSpot::Lead;
+        if self.open_row != Some(self.cursor.0) {
+            return;
         }
+        let shown = self.line_of(self.cursor.0).saturating_sub(self.scroll.0);
+        self.open_row = None;
+        self.details.clear();
+        self.spot = GridSpot::Lead;
+        self.scroll.0 = self.line_of(self.cursor.0).saturating_sub(shown);
+        self.clamp_cursor();
+    }
+
+    /// The detail row the cursor stands on, as an index into
+    /// [`Self::details`].
+    ///
+    /// `None` unless the open row is the cursor's own and its detail rows hold
+    /// the index, so a cursor left on a detail row a run took away stands on
+    /// none.
+    pub fn detail(&self) -> Option<usize> {
+        match self.spot {
+            GridSpot::Detail(detail)
+                if self.open() == Some(self.cursor.0) && detail < self.details.len() =>
+            {
+                Some(detail)
+            },
+            _ => None,
+        }
+    }
+
+    /// The count of the body's lines, the result's rows and the detail rows of
+    /// the open row.
+    pub fn lines(&self) -> usize {
+        self.result.rows.len() + self.open().map_or(0, |_| self.details.len())
+    }
+
+    /// The line result row `row` shows on, which the detail rows of an open
+    /// row above it push down.
+    pub fn line_of(&self, row: usize) -> usize {
+        match self.open() {
+            Some(open) if row > open => row + self.details.len(),
+            _ => row,
+        }
+    }
+
+    /// The line the cursor stands on, its detail row's while it stands on
+    /// one and its row's otherwise.
+    pub fn cursor_line(&self) -> usize {
+        let line = self.line_of(self.cursor.0);
+        self.detail().map_or(line, |detail| line + 1 + detail)
+    }
+
+    /// What `line` shows, as the result row it belongs to and, for a detail
+    /// row of the open row, the detail row's index in [`Self::details`].
+    ///
+    /// A line past the last counts on from the last row, one row a line.
+    pub fn line_place(&self, line: usize) -> (usize, Option<usize>) {
+        let Some(open) = self.open() else {
+            return (line, None);
+        };
+        match line.checked_sub(open + 1) {
+            None => (line, None),
+            Some(detail) if detail < self.details.len() => (open, Some(detail)),
+            Some(_) => (line - self.details.len(), None),
+        }
+    }
+
+    /// Put the cursor on detail row `detail` of the open row, and scroll it
+    /// into view.
+    ///
+    /// The cursor's column becomes the nested column the detail row belongs
+    /// to. With no open row, or no detail row at `detail`, the cursor stays.
+    pub fn detail_to(&mut self, detail: usize) {
+        let Some(open) = self.open().filter(|_| detail < self.details.len()) else {
+            return;
+        };
+        self.set_line(self.line_of(open) + 1 + detail);
+        self.clamp_cursor();
+    }
+
+    /// The shown lines of a pixel body that are detail rows, or `None` while
+    /// no detail row of the open row shows.
+    ///
+    /// The span lies in the lines the last paint fit, from [`Self::scroll`]
+    /// on, and says whether the block's first and last rows are among them,
+    /// since the block's pads draw only beside a row of it that shows.
+    pub fn detail_span(&self) -> Option<DetailSpan> {
+        let open = self.open()?;
+        let (top, shown) = (self.scroll.0, usize::from(self.viewport.0));
+        let (first, end) = (open + 1, open + 1 + self.details.len());
+        let (shown_first, shown_end) = (first.max(top), end.min(top + shown));
+        if shown_first >= shown_end {
+            return None;
+        }
+        Some(DetailSpan {
+            first: u16::try_from(shown_first - top).ok()?,
+            end: u16::try_from(shown_end - top).ok()?,
+            starts: first >= top,
+            ends: end <= top + shown,
+        })
     }
 
     /// Forgets the last run, so the next pump runs the query again at once.
@@ -1585,6 +1799,7 @@ impl TableState {
         self.hidden.push(name);
         self.result.keys = key_columns(&self.result.columns, &self.result.rows);
         self.fit_widths();
+        self.refresh_details();
         self.clamp_cursor();
     }
 
@@ -1609,8 +1824,8 @@ impl TableState {
         Some((column, value))
     }
 
-    /// Keep the cursor inside the result, and the view on the cursor with no
-    /// space past the result's end.
+    /// Keep the cursor inside the result, and the view on the cursor's line
+    /// with no space past the last line.
     fn clamp_cursor(&mut self) {
         let rows = self.result.rows.len();
         let columns = self.result.columns.len();
@@ -1619,9 +1834,55 @@ impl TableState {
             self.cursor.1.min(columns.saturating_sub(1)),
         );
         self.scroll = (
-            fit_axis(self.cursor.0, self.scroll.0, rows, self.viewport.0),
+            fit_axis(
+                self.cursor_line(),
+                self.scroll.0,
+                self.lines(),
+                self.viewport.0,
+            ),
             fit_axis(self.cursor.1, self.scroll.1, columns, self.viewport.1),
         );
+    }
+
+    /// Put the cursor on `line`, by [`Self::line_place`].
+    ///
+    /// A detail row takes the cursor to its nested column. A row's line keeps
+    /// a cursor on the row numbers there and puts any other on the row's cell.
+    fn set_line(&mut self, line: usize) {
+        match self.line_place(line) {
+            (row, Some(detail)) => {
+                self.cursor = (row, self.details[detail].column);
+                self.spot = GridSpot::Detail(detail);
+            },
+            (row, None) => {
+                self.cursor.0 = row;
+                if self.spot != GridSpot::Lead {
+                    self.spot = GridSpot::Cell;
+                }
+            },
+        }
+    }
+
+    /// Fill [`Self::details`] with the detail rows of the open row, and keep a
+    /// cursor on a detail row on one of them.
+    ///
+    /// The rows stay as they are while the result does not hold the open row.
+    /// A cursor past the last detail row moves to the last, and one whose row
+    /// has no detail row left moves to the row's cell.
+    fn refresh_details(&mut self) {
+        let Some(row) = self.open() else {
+            return;
+        };
+        let result = &self.result;
+        self.details = detail::rows(&result.columns, &result.engine, &result.rows[row]);
+
+        let GridSpot::Detail(detail) = self.spot else {
+            return;
+        };
+        match self.details.len().checked_sub(1) {
+            Some(last) => self.set_line(self.line_of(row) + 1 + detail.min(last)),
+            None => self.spot = GridSpot::Cell,
+        }
     }
 
     /// The tree row under the cursor, or `None` under the grid layout or with
@@ -1898,6 +2159,10 @@ impl TableState {
                 self.result.running = false;
                 if self.open_row.is_some_and(|row| !self.expands(row)) {
                     self.open_row = None;
+                    self.details.clear();
+                    if matches!(self.spot, GridSpot::Detail(_)) {
+                        self.spot = GridSpot::Cell;
+                    }
                 }
             },
             TableMsg::Event(Event::Error(error)) => {
@@ -1923,7 +2188,8 @@ impl TableState {
     }
 
     /// Make `columns` the result's columns less the hidden ones, measured by
-    /// [`Self::fit_widths`] and with their [`TableResult::keys`] found.
+    /// [`Self::fit_widths`] and with their [`TableResult::keys`] found, and
+    /// list the open row's detail rows over them.
     ///
     /// A hidden name that no column of `columns` carries leaves
     /// [`Self::hidden`].
@@ -1934,6 +2200,7 @@ impl TableState {
         self.result.keys = key_columns(&columns, &self.result.rows);
         self.result.columns = columns;
         self.fit_widths();
+        self.refresh_details();
     }
 
     /// Measure each of the result's columns as wide as its name with the marks
@@ -3764,7 +4031,7 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        EngineType, FrameKind, HEADER_PX, HeaderMarks, Job, JobInput, PendingRun,
+        DetailSpan, EngineType, FrameKind, HEADER_PX, HeaderMarks, Job, JobInput, PendingRun,
         QUERY_DIAGNOSTICS_PATH, STRIP_PX, Sink, SourceFormat, Sources, StripHit, TREE_RECORD_LIMIT,
         TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource,
         TableState, TableStatus, capabilities, column_widths, count_text, frame_label,
@@ -5272,6 +5539,29 @@ mod tests {
                 Some(TableHit::Row(1)),
                 None,
             ],
+        );
+    }
+
+    /// A line from an open row's detail block on sits under the block's top
+    /// pad, and a line past the block under its bottom pad and the gap after
+    /// it, so a point in a pad or the gap lands on no line.
+    #[test]
+    fn line_tops_step_over_the_blocks_pads() {
+        let look = TableBox::of(M1, Rect::new(0, 0, 80, 24), [0; 4], 1);
+        let span = Some(DetailSpan {
+            first: 2,
+            end: 4,
+            starts: true,
+            ends: true,
+        });
+        let top = look.body_top();
+        let tops: Vec<u32> = (0..6)
+            .map(|shown| look.line_top(shown, span) - top)
+            .collect();
+
+        assert_eq!(
+            (tops, [36, 76, 78].map(|y| look.line_at(top + y, 6, span))),
+            (vec![0, 18, 38, 56, 78, 96], [None, None, Some(4)]),
         );
     }
 

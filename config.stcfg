@@ -192,6 +192,7 @@ theme default_dark {
     ui.table.capability.on  = { fg: dim, bg: subtle };
     ui.table.capability.off = { fg: dim, modifiers: [crossed_out] };
     ui.table.tree.key.fg    = accent;
+    ui.table.detail         = { fg: accent, bg: subtle };
     ui.table.view.on        = { fg: text, bg: subtle };
     ui.table.view.off       = { fg: dim, bg: subtle };
 
@@ -503,6 +504,7 @@ theme ermine_night inherits default_dark {
     ui.table.capability.off = { fg: disabled, modifiers: [crossed_out] };
     ui.table.tree.key.fg    = blue;
     ui.table.tree.note.fg   = yellow;
+    ui.table.detail         = { fg: cyan, bg: hatch };
     ui.table.view.on        = { fg: white, bg: strong };
     ui.table.view.off       = { fg: dark_gray, bg: hover };
 
@@ -837,8 +839,9 @@ on init {
 #                  grid, query, or menu, absent with no table focused
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
-#   table_spot     where the focused table view's grid cursor stands, cell or
-#                  lead (its row's number), absent with no table focused
+#   table_spot     where the focused table view's grid cursor stands, cell,
+#                  lead (its row's number), or detail (a detail row of the
+#                  open row), absent with no table focused
 #   table_pending  the focused table view's query previews a write into a
 #                  table and no write of it is going, which Enter applies
 #   table_notice   the focused table view shows its Import Notice, which
@@ -1802,6 +1805,10 @@ on key {
         l -> TableRowOpen() "open row";
         Right -> TableRowOpen() "open row";
         Enter -> TableRowOpen() "open row";
+        h -> TableRowClose() "close row";
+        Left -> TableRowClose() "close row";
+    }
+    view == table && table_focus == grid && table_spot == detail && mode == normal {
         h -> TableRowClose() "close row";
         Left -> TableRowClose() "close row";
     }
