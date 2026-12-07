@@ -7,7 +7,7 @@
 use crate::{
     app::Stoat,
     buffer_lifecycle,
-    host::DuckError,
+    host::{DuckError, RelationInfo},
     pane::{PaneId, View},
     paths,
     table::{self, TableId, TableSource},
@@ -108,6 +108,26 @@ pub fn show_relation(
     let id = table::insert_table(ws, executor.clone(), source, name, None);
     buffer_lifecycle::replace_pane_view(ws, &executor, target, View::Table(id));
     id
+}
+
+/// What a table's status row says of the relation its last run read, such as
+/// `7 cols · 60 rows · imported from sales.csv`.
+///
+/// The facts count the relation's columns and a table's rows, then give its
+/// comment when it has one. A view's rows take no part, since counting them
+/// would run its query. With no relation the facts read `no tables`.
+pub(super) fn facts(relation: Option<&RelationInfo>) -> String {
+    let Some(relation) = relation else {
+        return "no tables".to_string();
+    };
+
+    let mut parts = vec![table::counted(relation.columns.len(), "col")];
+    if let Some(rows) = relation.rows {
+        let rows = usize::try_from(rows).unwrap_or(usize::MAX);
+        parts.push(table::counted(rows, "row"));
+    }
+    parts.extend(relation.comment.clone());
+    parts.join(" \u{b7} ")
 }
 
 /// The words after `cannot open` and the file's name in the status of a

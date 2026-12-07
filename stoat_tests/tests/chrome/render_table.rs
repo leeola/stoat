@@ -1442,6 +1442,23 @@ fn the_status_row_shows_the_source() {
     );
 }
 
+/// A relation's status row reads its qualified name, its kind, its columns,
+/// rows, and comment, with no data chip, and the cursor's column before its
+/// row at its right end.
+#[test]
+fn the_status_row_of_a_relation_shows_its_facts() {
+    let h = shown_duck(TestHarness::with_size(120, 24), SALES_SQL);
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  test main.sales  duckdb table  7 cols \u{b7} 10 rows \u{b7} imported from \
+             sales.csv ",
+            " order_id \u{b7} row 1",
+        ],
+    );
+}
+
 /// The place counts the cursor's row from 1 and reads its column's name.
 #[test]
 fn the_status_row_shows_the_cursor_place() {

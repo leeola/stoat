@@ -562,11 +562,12 @@ pub struct TableStatus {
     /// compressed source, `duckdb` and the relation's kind for a relation, or
     /// `query` for rows a query derived.
     pub kind: String,
-    /// The shape of the source's document, its columns for a CSV or a TSV and
-    /// its records for JSON or NDJSON. Empty before the source's first read.
+    /// The shape of the source, its columns for a CSV or a TSV, its records
+    /// for JSON or NDJSON, and its columns, rows, and comment for a relation.
+    /// Empty before the source's first read.
     pub facts: String,
-    /// The cursor's row out of the rows, and its column's name, or [`None`]
-    /// with no rows.
+    /// The cursor's row out of the rows and its column's name for a file, or
+    /// its column's name and its row for a relation. [`None`] with no rows.
     pub place: Option<String>,
     /// The frame the grid draws in, whose label's color the kind takes.
     pub frame: FrameKind,
@@ -2897,6 +2898,11 @@ pub fn query_label(frame: FrameKind) -> &'static str {
 /// cursor row's path behind a `$`, such as `$[1].status`. A JSON or NDJSON
 /// source's facts go on to count the keys its result's records hold and the
 /// uneven ones, from [`shape::profile`].
+///
+/// A relation's facts read its columns, a table's rows, and its comment, and
+/// `no tables` once a run ends without one. They are empty until a run reads
+/// the relation or ends. A relation's place reads the cursor's column before
+/// its row, such as `product · row 4`, in a query frame too.
 pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     let gzip = if compressed { " \u{b7} gzip" } else { "" };
     let result = &table.result;
@@ -2906,12 +2912,15 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
             .get(table.cursor.1)
             .filter(|_| !result.rows.is_empty())
             .map(|column| {
-                format!(
-                    "{} / {} \u{b7} {}",
-                    cell_text::grouped(table.cursor.0 + 1),
-                    cell_text::grouped(result.rows.len()),
-                    column.name
-                )
+                let row = cell_text::grouped(table.cursor.0 + 1);
+                match table.source {
+                    TableSource::File { .. } => format!(
+                        "{row} / {} \u{b7} {}",
+                        cell_text::grouped(result.rows.len()),
+                        column.name
+                    ),
+                    TableSource::Database { .. } => format!("{} \u{b7} row {row}", column.name),
+                }
             }),
         TableLayout::Tree => table
             .tree
@@ -2920,8 +2929,13 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
             .map(|row| format!("${}", row.path)),
     };
 
+    let relation_known =
+        table.relation.is_some() || result.summary.is_some() || !result.diagnostics.is_empty();
     let mut facts = match (&table.source, &table.doc) {
         (TableSource::File { format, .. }, Some((_, doc))) => facts(*format, doc),
+        (TableSource::Database { .. }, _) if relation_known => {
+            relation::facts(table.relation.as_ref())
+        },
         _ => String::new(),
     };
     if !facts.is_empty() && table.source.structured() && !result.columns.is_empty() {
@@ -3309,7 +3323,10 @@ mod tests {
     use crate::{
         buffer::{BufferId, TextBuffer},
         editor_state::EditorId,
-        host::{Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost},
+        host::{
+            duckdb::{ColumnInfo, RelationKind},
+            Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost, RelationInfo,
+        },
         test_fixture::{render_job_list::M1, table::ORDERS_JSON},
     };
     use futures::FutureExt;
@@ -3442,6 +3459,22 @@ mod tests {
             name.to_string(),
             None,
             query_editor,
+            BufferId::new(2),
+        )
+    }
+
+    /// A table named `main.sales` over `relation` of `/w/stoat.duckdb`, in no
+    /// pane, with no run and no query text.
+    fn unloaded_relation(relation: Option<RelationRef>) -> TableState {
+        let source = TableSource::Database {
+            path: PathBuf::from("/w/stoat.duckdb"),
+            relation,
+        };
+        TableState::new(
+            source,
+            "main.sales".to_string(),
+            None,
+            EditorId::default(),
             BufferId::new(2),
         )
     }
@@ -3929,6 +3962,71 @@ mod tests {
         );
     }
 
+    /// A relation's facts read its columns, a table's rows, and its comment
+    /// once a run reads it, and `no tables` once a run ends without one. Its
+    /// place reads the cursor's column before its row, in a query frame too.
+    #[test]
+    fn status_of_a_relation_reads_its_facts_and_its_place() {
+        let header = "order_id,date,region,product,qty,revenue,rep";
+        let info = |kind, rows, columns: &str, comment: Option<&str>| RelationInfo {
+            schema: "main".to_string(),
+            name: "sales".to_string(),
+            kind,
+            rows,
+            columns: columns
+                .split(',')
+                .map(|name| ColumnInfo {
+                    name: name.to_string(),
+                    type_text: "VARCHAR".to_string(),
+                })
+                .collect(),
+            comment: comment.map(str::to_string),
+        };
+        let mut table = unloaded_relation(Some(RelationRef {
+            schema: "main".to_string(),
+            name: "sales".to_string(),
+        }));
+        let fresh = status(&table, false);
+
+        let rows = csv_rows(&format!("{header}\n{}", "1,2,3,4,5,6,7\n".repeat(4)));
+        table.result.columns = shape::columns(&rows);
+        table.result.rows = rows;
+        table.cursor = (3, 3);
+        let comment = Some("imported from sales.csv");
+        table.relation = Some(info(RelationKind::Table, Some(60), header, comment));
+        let sales = status(&table, false);
+        table.frame = FrameKind::Query;
+        let derived = status(&table, false);
+
+        table.frame = FrameKind::Duck;
+        table.relation = Some(info(RelationKind::View, None, "order_id,qty", None));
+        let view = status(&table, false);
+        table.relation = None;
+        table.result.rows.clear();
+        let refusal = "stoat.duckdb holds no table or view";
+        table.result.diagnostics = vec![Diagnostic::new(Code::Source, Span::new(0, 0), refusal)];
+
+        let expected = |kind: &str, facts: &str, place: Option<&str>, frame| TableStatus {
+            name: "main.sales".to_string(),
+            kind: kind.to_string(),
+            facts: facts.to_string(),
+            place: place.map(str::to_string),
+            frame,
+        };
+        let facts = "7 cols \u{b7} 60 rows \u{b7} imported from sales.csv";
+        let place = Some("product \u{b7} row 4");
+        assert_eq!(
+            [fresh, sales, derived, view, status(&table, false)],
+            [
+                expected("duckdb", "", None, FrameKind::Duck),
+                expected("duckdb table", facts, place, FrameKind::Duck),
+                expected("query", facts, place, FrameKind::Query),
+                expected("duckdb view", "2 cols", place, FrameKind::Duck),
+                expected("duckdb", "no tables", None, FrameKind::Duck),
+            ],
+        );
+    }
+
     /// A run that keeps no rows sends the columns its rows would have had
     /// before its end, the header through the query's steps, and a source with
     /// no header sends none.
@@ -4088,17 +4186,7 @@ mod tests {
             name: "sales".to_string(),
         };
         let labels = [Some(sales), None].map(|relation| {
-            let source = TableSource::Database {
-                path: PathBuf::from("/w/stoat.duckdb"),
-                relation,
-            };
-            let table = TableState::new(
-                source,
-                "main.sales".to_string(),
-                None,
-                EditorId::default(),
-                BufferId::new(2),
-            );
+            let table = unloaded_relation(relation);
             [
                 frame_label(&table, false, false),
                 query_label(table.frame).to_string(),
