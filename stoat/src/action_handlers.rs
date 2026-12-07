@@ -738,6 +738,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableMenuClose => table::close_menu(stoat),
         ActionKind::TableMenuAccept => table::accept_menu(stoat),
         ActionKind::TableFormatQuery => table::format_query(stoat),
+        ActionKind::TableApply => table::apply(stoat),
         ActionKind::TableCellEdit => table::edit_cell(stoat),
         ActionKind::TableCellCancel => table::cancel_cell(stoat),
         ActionKind::TableCellCommit => table::commit_cell(stoat),

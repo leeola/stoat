@@ -77,6 +77,7 @@ use tokio::sync::{
 };
 
 pub mod relation;
+pub mod write;
 
 /// The label a restored pane shows where a table stood that the restore cannot
 /// bring back.
@@ -904,6 +905,12 @@ pub struct TableState {
     /// read from.
     query_read: Option<u64>,
     pending: Option<PendingRun>,
+    /// The write of the query's `into` that [`write::apply`] started, until
+    /// its end lands.
+    ///
+    /// Dropping it stops the write as [`write::PendingWrite`] describes, so
+    /// closing or parking the table, or quitting, cancels it.
+    write: Option<write::PendingWrite>,
 }
 
 impl TableState {
@@ -967,6 +974,7 @@ impl TableState {
             debounce: Pending::default(),
             query_read: None,
             pending: None,
+            write: None,
         }
     }
 
@@ -2650,10 +2658,10 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
     !stranded.is_empty()
 }
 
-/// Shows each pane's data file as its buffer presents, reads each query of the
-/// active workspace's tables that changed, starts a run for each table whose
-/// buffer or query changed since its last run, and takes in what the runs have
-/// sent.
+/// Lands the active workspace's finished writes, shows each pane's data file as
+/// its buffer presents, reads each query of the active workspace's tables that
+/// changed, starts a run for each table whose buffer or query changed since its
+/// last run, and takes in what the runs have sent.
 ///
 /// A parked table runs nothing until it returns to its pane. A file's table of
 /// the active tab whose buffer has left the registry closes back to the view
@@ -2664,14 +2672,16 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// table or a palette action can give them to another part, and the editor of
 /// such a table closes here without a write.
 ///
-/// Answers whether a pane changed its view, a table closed, a cell editor
-/// closed, a query was read, a run started, a message came in, or a seek moved
-/// a cursor, so a caller that drives the pumps to rest stops once nothing
-/// moves.
+/// Answers whether a write landed, a pane changed its view, a table closed, a
+/// cell editor closed, a query was read, a run started, a message came in, or
+/// a seek moved a cursor, so a caller that drives the pumps to rest stops once
+/// nothing moves.
 ///
 /// See also:
-/// - [`sync_data_views`], the first step, for how a pane follows its buffer's presentation.
+/// - [`write::apply`], whose writes land here before any run starts.
+/// - [`sync_data_views`] for how a pane follows its buffer's presentation.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
+    let landed = write::land(stoat);
     let synced = sync_data_views(stoat);
     let Stoat {
         workspaces,
@@ -2699,7 +2709,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             _ => None,
         })
         .collect();
-    let mut moved = synced || !orphaned.is_empty();
+    let mut moved = landed || synced || !orphaned.is_empty();
     for pane_id in orphaned {
         close_table_for_open(ws, executor, pane_id);
     }
@@ -2775,18 +2785,32 @@ fn mark_query_clean(query: Option<&SharedBuffer>) {
     }
 }
 
-/// Publish `diagnostics` into `table`'s query set, each pinned to its span in
-/// `query`, the query's text the run read.
+/// Publish the [`run_marks`] of a run's `diagnostics` into `table`'s query
+/// set as [`publish_marks`] does.
+fn publish(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Diagnostic]) {
+    let marks: Vec<Diagnostic> = run_marks(diagnostics).cloned().collect();
+    publish_marks(table, query, &marks);
+}
+
+/// The diagnostics of a run that mark its query.
+///
+/// An `E-source` diagnostic of a run concerns the document rather than the
+/// query, so it stays out of the marks and the grid shows it.
+fn run_marks(diagnostics: &[Diagnostic]) -> impl Iterator<Item = &Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code != Code::Source)
+}
+
+/// Make `diagnostics` the whole of `table`'s query set, each pinned to its
+/// span in `query`, the query's text the diagnostics were found in.
 ///
 /// A span is clamped into the text. An empty one widens to the end of its
 /// line's text, so a mark where parsing stopped underlines the rest of the
 /// line. A fix follows its message.
-/// An `E-source` diagnostic concerns the document rather than the query, so
-/// it stays out of the set and the grid shows it.
-fn publish(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Diagnostic]) {
+fn publish_marks(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Diagnostic]) {
     let (published, spans) = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic.code != Code::Source)
         .map(|diagnostic| {
             let (start, end) = span_in(&query.visible_text, diagnostic.span);
             let published = kit::lsp_diagnostic(diagnostic, LspRange::default());
@@ -2998,13 +3022,17 @@ pub fn frame_label(table: &TableState, compressed: bool, editable: bool) -> Stri
 }
 
 /// The key and the words the chip strip reads in place of its hint while
-/// `table`'s write is pending, or `None` when [`TableState::pending_into`] has
-/// no write.
+/// `table` has a write pending or running, or `None` with neither.
 ///
-/// The words say what the write does to its table, such as
-/// ` apply · creates main.rev_by_rep`, and start with a space so they read on
-/// from the key.
+/// For a write [`TableState::pending_into`] holds, the words say what the
+/// write does to its table, such as ` apply · creates main.rev_by_rep`, and
+/// start with a space so they read on from the key. While a write that
+/// [`write::apply`] started runs, the key is empty and the words read
+/// `writing main.rev_by_rep`.
 pub fn sink_hint(table: &TableState) -> Option<(&'static str, String)> {
+    if let Some(write) = &table.write {
+        return Some(("", format!("writing {}", write.table)));
+    }
     let into = table.pending_into()?;
     let does = match into.mode {
         IntoMode::Create => "creates",
@@ -3249,8 +3277,9 @@ pub fn close_table_for_open(ws: &mut Workspace, executor: &Executor, pane_id: Pa
 ///
 /// The table keeps its query, its sort, and its layout for its return. It
 /// comes back with the grid taking the keys in normal mode and its Column Menu
-/// closed, and an open cell editor closes without a write. A pane that shows no
-/// table, or a table that covers no live editor, stays as it was.
+/// closed, and an open cell editor closes without a write. A write of its
+/// query's `into` stops. A pane that shows no table, or a table that covers no
+/// live editor, stays as it was.
 ///
 /// The editor's cursor moves to the first byte of the cell under the grid
 /// cursor, or to the start of its row's record for a cell a query computed.
@@ -3282,6 +3311,7 @@ pub fn park_table(ws: &mut Workspace, pane_id: PaneId) -> bool {
     }
 
     table.parked = true;
+    table.write = None;
     table.focus = TableFocus::Grid;
     table.menu = None;
     table.mode = "normal".to_string();

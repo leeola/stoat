@@ -390,3 +390,18 @@ define_action!(
     ActionPriority::Normal,
     command_name = "format-query"
 );
+
+define_action!(
+    TableApplyDef,
+    TableApply,
+    "TableApply",
+    ActionKind::TableApply,
+    "apply the query's write",
+    "Write the rows the focused table view's query previews into the table of \
+     its `into`, in the view's own database or else the workspace's, off the \
+     run loop. The pane then shows the written table. A write the database \
+     refuses marks the `into` step and stays pending, so a later apply tries \
+     again.",
+    ActionPriority::Normal,
+    command_name = "apply"
+);

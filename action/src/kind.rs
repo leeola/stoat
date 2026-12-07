@@ -599,6 +599,7 @@ action_kinds! {
     TableMenuClose,
     TableMenuAccept,
     TableFormatQuery,
+    TableApply,
     ToggleDataView,
     ShowDataView,
     ShowText,

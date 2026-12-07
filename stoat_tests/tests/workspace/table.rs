@@ -16,7 +16,7 @@ use stoat::{
     data_view::{DataFormat, DataKind, Presentation},
     editor_state::EditorId,
     file_finder::FinderPathCache,
-    host::{DuckError, FsHost},
+    host::{DuckError, DuckHost, FsHost, RelationInfo},
     input_view::InputView,
     keymap::{KeymapState, StateValue},
     keymap_state::{self, StoatKeymapState},
@@ -3527,5 +3527,334 @@ fn a_write_over_a_changed_file_is_refused() {
             Some("the file changed; run again".to_string()),
             (TableFocus::Grid, true),
         ),
+    );
+}
+
+/// The path of the workspace database of a harness rooted at `/test`.
+const WORKSPACE_DATABASE: &str = "/test/stoat.duckdb";
+
+/// The status of a create over `main.sales`, which a seeded workspace database
+/// holds.
+const SALES_EXISTS: &str = "`main.sales` exists \u{b7} add mode:replace to overwrite it, or \
+                            mode:append to add to it";
+
+/// An apply writes the rows the query previews into the workspace database,
+/// which the write makes, and the written table takes the pane from the file's
+/// table and the editor it covered.
+#[test]
+fn apply_writes_the_previewed_rows_into_the_workspace_database() {
+    let mut h = rooted_sales_table();
+    let Some(View::Editor(csv)) = focused_table(&h).covered.clone() else {
+        panic!("the table covers the file's editor");
+    };
+    sales_query(&mut h, "filter qty > 2 | into rev");
+    let previewed = focused_table(&h).result.rows.len();
+    run_command(&mut h, "apply");
+    h.settle();
+    let table = focused_table(&h);
+    let written = TableSource::Database {
+        path: PathBuf::from(WORKSPACE_DATABASE),
+        relation: Some(RelationRef {
+            schema: "main".to_string(),
+            name: "rev".to_string(),
+        }),
+    };
+
+    assert_eq!(
+        (
+            previewed,
+            h.fake_fs.exists(Path::new(WORKSPACE_DATABASE)),
+            row_counts(&h, WORKSPACE_DATABASE),
+            (&table.source, table.name.as_str()),
+            h.stoat.pending_message.as_deref(),
+            h.stoat.active_workspace().editors.contains_key(csv),
+        ),
+        (
+            9,
+            true,
+            vec![("main.rev".to_string(), Some(9))],
+            (&written, "main.rev"),
+            Some("wrote main.rev \u{b7} 9 rows"),
+            false,
+        ),
+    );
+}
+
+/// The relations of the database at `path`, as the harness's DuckDB host
+/// lists them.
+fn listed(h: &TestHarness, path: &str) -> Vec<RelationInfo> {
+    h.fake_duck
+        .open(Path::new(path), false)
+        .expect("the database opens")
+        .relations()
+        .expect("the database lists its relations")
+}
+
+/// Each relation of the database at `path` by its qualified name, with its
+/// count of rows.
+fn row_counts(h: &TestHarness, path: &str) -> Vec<(String, Option<u64>)> {
+    listed(h, path)
+        .into_iter()
+        .map(|info| (format!("{}.{}", info.schema, info.name), info.rows))
+        .collect()
+}
+
+/// A relation's view writes into its own database by the one statement its run
+/// handed DuckDB, so each written column keeps its source column's type.
+#[test]
+fn apply_on_a_relation_writes_into_its_own_database() {
+    let mut h = duck_table("shop.duckdb", SALES_SQL);
+    sales_query(&mut h, "into copy");
+    run_command(&mut h, "apply");
+    h.settle();
+    let shop = listed(&h, "/test/shop.duckdb");
+    let types: Vec<Vec<&str>> = shop
+        .iter()
+        .map(|info| {
+            info.columns
+                .iter()
+                .map(|column| column.type_text.as_str())
+                .collect()
+        })
+        .collect();
+    let sales_types = vec![
+        "BIGINT",
+        "DATE",
+        "VARCHAR",
+        "VARCHAR",
+        "INTEGER",
+        "DECIMAL(10,2)",
+        "VARCHAR",
+    ];
+
+    assert_eq!(
+        (
+            row_counts(&h, "/test/shop.duckdb"),
+            types,
+            h.fake_fs.exists(Path::new(WORKSPACE_DATABASE)),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            vec![
+                ("main.sales".to_string(), Some(10)),
+                ("main.copy".to_string(), Some(10)),
+            ],
+            vec![sales_types.clone(), sales_types],
+            false,
+            Some("wrote main.copy"),
+        ),
+    );
+}
+
+/// A create over a table that exists marks the `into` step and keeps the write
+/// pending, so a second apply meets the same refusal. The query's next run
+/// clears the mark, and a replace then writes the file's rows.
+#[test]
+fn apply_refuses_a_name_that_exists_and_marks_the_into_step() {
+    let mut h = seeded_sales_table(SALES_SQL);
+    sales_query(&mut h, "into sales");
+    let refused = |h: &mut TestHarness| {
+        run_command(h, "apply");
+        h.settle();
+        let table = focused_table(h);
+        (
+            h.stoat.pending_message.clone(),
+            table.name.clone(),
+            query_marks(h, table),
+            table.pending_into().is_some(),
+        )
+    };
+    let first = refused(&mut h);
+    let second = refused(&mut h);
+    set_query(&h, "into mode:replace sales");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let marks = query_marks(&h, focused_table(&h));
+    run_command(&mut h, "apply");
+    h.settle();
+    let mark = kit_error(
+        "E-source",
+        &format!("{SALES_EXISTS} \u{2014} add mode:replace"),
+    );
+
+    assert_eq!(
+        (
+            first.clone(),
+            second,
+            marks,
+            h.stoat.pending_message.as_deref(),
+            row_counts(&h, WORKSPACE_DATABASE),
+        ),
+        (
+            (
+                Some(SALES_EXISTS.to_string()),
+                "sales.csv".to_string(),
+                vec![(mark, 0..10)],
+                true,
+            ),
+            first,
+            vec![],
+            Some("wrote main.sales \u{b7} 10 rows"),
+            vec![("main.sales".to_string(), Some(10))],
+        ),
+    );
+}
+
+/// A write refused after its query changed says why in the status but marks
+/// nothing, since its `into` step's place is in the text the run read.
+#[test]
+fn a_refusal_after_the_query_changed_marks_nothing() {
+    let mut h = seeded_sales_table(SALES_SQL);
+    sales_query(&mut h, "into sales");
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    edit_query(&h, 0..0, "take 5\n");
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            query_marks(&h, focused_table(&h)),
+        ),
+        (Some(SALES_EXISTS), vec![]),
+    );
+}
+
+/// A query that writes nothing, or one whose run waits out its debounce, has
+/// no write to apply, and the apply starts no job.
+#[test]
+fn apply_with_no_pending_write_says_so() {
+    let refusal = |h: &mut TestHarness| {
+        let calls = h.blocking_calls();
+        run_command(h, "apply");
+        (h.stoat.pending_message.clone(), h.blocking_calls() - calls)
+    };
+    let mut blank = rooted_sales_table();
+    let mut waiting = rooted_sales_table();
+    edit_query(&waiting, 0..0, "into rev");
+    waiting.settle();
+    let refused = (Some("nothing to apply".to_string()), 0);
+
+    assert_eq!(
+        [refusal(&mut blank), refusal(&mut waiting)],
+        [refused.clone(), refused],
+    );
+}
+
+/// A table runs one write at a time. An apply while its write runs is refused,
+/// the strip reads the running write, and the held write then lands once.
+#[test]
+fn a_second_apply_waits_for_the_first() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, "into rev");
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    let hint = table::sink_hint(focused_table(&h));
+    run_command(&mut h, "apply");
+    let refusal = h.stoat.pending_message.clone();
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (
+            hint,
+            refusal,
+            row_counts(&h, WORKSPACE_DATABASE),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            Some(("", "writing main.rev".to_string())),
+            Some("a write is running".to_string()),
+            vec![("main.rev".to_string(), Some(10))],
+            Some("wrote main.rev \u{b7} 10 rows"),
+        ),
+    );
+}
+
+/// Closing the view drops its write, so a held write that runs after the close
+/// writes nothing and says nothing.
+#[test]
+fn closing_the_view_cancels_its_write() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, "into rev");
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    h.type_keys("q");
+    let status = h.stoat.pending_message.clone();
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (
+            row_counts(&h, WORKSPACE_DATABASE),
+            h.stoat.pending_message.clone(),
+        ),
+        (vec![], status),
+    );
+}
+
+/// A written table is new data for every other table whose query reads the
+/// database, so each of those runs again and shows what the write left.
+#[test]
+fn an_apply_reruns_the_other_tables_over_the_database() {
+    let mut h = seeded_sales_table(SALES_SQL);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    show_table(&mut h);
+    sales_query(&mut h, "from main.sales");
+    let reader = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("the split's table");
+    let read = |h: &TestHarness| h.stoat.active_workspace().tables[reader].result.rows.len();
+    let before = read(&h);
+    h.stoat.active_workspace_mut().panes.focus_prev();
+    sales_query(
+        &mut h,
+        "filter region == \"west\" | into mode:replace sales",
+    );
+    run_command(&mut h, "apply");
+    h.settle();
+
+    assert_eq!(
+        (before, read(&h), h.stoat.pending_message.as_deref()),
+        (10, 3, Some("wrote main.sales \u{b7} 3 rows")),
+    );
+}
+
+/// Each field of the result writes one column under its own name, also a name
+/// Kit puts in backticks. A hidden column of a result with no row writes one
+/// too, after the shown ones.
+#[test]
+fn apply_writes_each_field_under_its_own_name() {
+    let written = |query: &str, hidden: &[&str]| {
+        let mut h = shown_table(
+            "prices.csv",
+            "sku,unit price,qty\nmug,4.5,2\ntee,12,1\n",
+            24,
+        );
+        let ws = h.stoat.active_workspace_mut();
+        ws.git_root = PathBuf::from("/test");
+        let table = ws.focused_table_mut().expect("a focused table");
+        for name in hidden {
+            table.hide_column(name.to_string());
+        }
+        sales_query(&mut h, query);
+        run_command(&mut h, "apply");
+        h.settle();
+        listed(&h, WORKSPACE_DATABASE)
+            .into_iter()
+            .flat_map(|info| info.columns)
+            .map(|column| column.name)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [
+            written("into out", &[]),
+            written("filter qty > 5 | into out", &["`unit price`"]),
+        ],
+        [["sku", "unit price", "qty"], ["sku", "qty", "unit price"]],
     );
 }

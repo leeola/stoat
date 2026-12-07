@@ -16,8 +16,8 @@ use crate::{
     },
     pane::{FocusTarget, View},
     table::{
-        self, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout, TableSource,
-        TableState,
+        self, write, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout,
+        TableSource, TableState,
     },
     TextBuffer,
 };
@@ -279,6 +279,13 @@ pub(super) fn format_query(stoat: &mut Stoat) -> UpdateEffect {
         Ok(_) => Ok(TextEdit::default()),
         Err(_) => Err("the query does not parse"),
     })
+}
+
+/// Start the write of the focused table's pending `into`, or set a status
+/// that says why there is none to start.
+pub(super) fn apply(stoat: &mut Stoat) -> UpdateEffect {
+    write::apply(stoat);
+    UpdateEffect::Redraw
 }
 
 /// Open the Column Menu on the focused table's cursor column, under the table

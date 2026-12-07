@@ -156,13 +156,13 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse, TableColumnMenu,
-            TableDown, TableEditQuery, TableExpand, TableFilterOut, TableFilterValue,
-            TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery, TableFormatQuery,
-            TableLastColumn, TableLastRow, TableLeft, TableMenuAccept, TableMenuClose,
-            TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp, TableRedoQuery,
-            TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout, TableUndoQuery,
-            TableUp, TableView,
+            TableApply, TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse,
+            TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
+            TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
+            TableFormatQuery, TableLastColumn, TableLastRow, TableLeft, TableMenuAccept,
+            TableMenuClose, TableMenuNext, TableMenuPrev, TablePageDown, TablePageUp,
+            TableRedoQuery, TableRemoveChip, TableRight, TableRun, TableSort, TableToggleLayout,
+            TableUndoQuery, TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1128,6 +1128,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableMenuClose::DEF, |_| Ok(Box::new(TableMenuClose)));
     add(TableMenuAccept::DEF, |_| Ok(Box::new(TableMenuAccept)));
     add(TableFormatQuery::DEF, |_| Ok(Box::new(TableFormatQuery)));
+    add(TableApply::DEF, |_| Ok(Box::new(TableApply)));
     add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
     add(ShowDataView::DEF, |_| Ok(Box::new(ShowDataView)));
     add(ShowText::DEF, |_| Ok(Box::new(ShowText)));
@@ -1888,6 +1889,7 @@ mod tests {
         "TableMenuClose",
         "TableMenuAccept",
         "TableFormatQuery",
+        "TableApply",
         "ToggleDataView",
         "ShowDataView",
         "ShowText",
@@ -2662,7 +2664,8 @@ mod tests {
         // + 3 data view presentation.
         // + 2 table cell editor.
         // + 1 TableCellCommit.
-        assert_eq!(all().count(), 586);
+        // + 1 TableApply.
+        assert_eq!(all().count(), 587);
     }
 
     #[test]
