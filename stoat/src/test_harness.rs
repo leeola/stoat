@@ -79,6 +79,7 @@ pub struct TestHarness {
     pub fake_fs: Arc<crate::host::FakeFs>,
     pub(crate) fake_fs_watcher: Arc<crate::host::FakeFsWatcher>,
     pub fake_git: Arc<crate::host::FakeGit>,
+    pub fake_duck: Arc<crate::host::MemoryDuckHost>,
     pub(crate) fake_env: Arc<crate::host::FakeEnv>,
     pub(crate) fake_lsp: Arc<crate::host::FakeLsp>,
     pub(crate) fake_clipboard: Arc<crate::host::FakeClipboard>,
@@ -156,6 +157,7 @@ impl TestHarness {
         let fake_fs_watcher = Arc::new(crate::host::FakeFsWatcher::new());
         fake_fs_watcher.install_on(&fake_fs);
         let fake_git = Arc::new(crate::host::FakeGit::new());
+        let fake_duck = Arc::new(crate::host::MemoryDuckHost::new());
         let fake_env = Arc::new(crate::host::FakeEnv::new());
         let fake_lsp = Arc::new(crate::host::FakeLsp::new());
         fake_lsp.set_executor(executor.clone());
@@ -175,6 +177,7 @@ impl TestHarness {
         stoat.set_fs_host(fake_fs.clone());
         stoat.set_fs_watch_host(fake_fs_watcher.clone());
         stoat.set_git_host(fake_git.clone());
+        stoat.set_duck_host(fake_duck.clone());
         stoat.set_env_host(fake_env.clone());
         stoat.set_lsp_host(fake_lsp.clone());
         stoat.set_clipboard_host(fake_clipboard.clone());
@@ -188,6 +191,7 @@ impl TestHarness {
             fake_fs,
             fake_fs_watcher,
             fake_git,
+            fake_duck,
             fake_env,
             fake_lsp,
             fake_clipboard,
@@ -336,6 +340,11 @@ impl TestHarness {
             alloc_ptr(&self.stoat.git_host),
             alloc_ptr(&self.fake_git),
             "GitHost was replaced during the test; real git operations may have escaped"
+        );
+        assert_eq!(
+            alloc_ptr(&self.stoat.duck_host),
+            alloc_ptr(&self.fake_duck),
+            "DuckHost was replaced during the test; a real database may have been opened"
         );
         assert_eq!(
             alloc_ptr(&crate::lsp::hosts::lsp_host(&self.stoat)),
@@ -1690,6 +1699,15 @@ mod tests {
     fn assert_no_real_io_panics_when_git_host_swapped() {
         let mut h = TestHarness::with_size(80, 24);
         h.stoat.set_git_host(Arc::new(crate::host::LocalGit::new()));
+        h.assert_no_real_io();
+    }
+
+    #[test]
+    #[should_panic(expected = "DuckHost was replaced")]
+    fn assert_no_real_io_panics_when_duck_host_swapped() {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stoat
+            .set_duck_host(Arc::new(crate::host::LocalDuck::new()));
         h.assert_no_real_io();
     }
 

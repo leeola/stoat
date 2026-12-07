@@ -4954,6 +4954,7 @@ dependencies = [
  "stoat_config",
  "stoat_host",
  "stoat_host_clipboard",
+ "stoat_host_duckdb",
  "stoat_host_git",
  "stoat_host_lsp",
  "stoat_host_terminal",

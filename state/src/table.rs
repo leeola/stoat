@@ -16,7 +16,7 @@ use crate::{
     display_map::syntax_theme::SyntaxStyles,
     editor_state::{EditorId, EditorState},
     file_content,
-    host::FsHost,
+    host::{Cancel, Database, DuckError, DuckHost, DuckRelation, FsHost, RelationInfo},
     input_view::InputView,
     kit_syntax,
     lsp::{
@@ -38,6 +38,7 @@ use std::{
     io,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     slice,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -123,6 +124,10 @@ const MENU_DISTINCT_ROWS: usize = 10_000;
 /// The name a table's query diagnostics go under in its own
 /// [`TableState::diagnostics`], a key for that set and never a file.
 pub const QUERY_DIAGNOSTICS_PATH: &str = "kit-query";
+
+/// The file name of a workspace's own DuckDB database, which a table's query
+/// reads by `schema.relation` once the file stands in the workspace root.
+const WORKSPACE_DATABASE: &str = "stoat.duckdb";
 
 /// A document a query's source read, by its file's path and the CSV delimiter
 /// and header flag it was read with, `None` for a JSON or NDJSON file.
@@ -1683,6 +1688,9 @@ impl TableState {
 struct PendingRun {
     rx: UnboundedReceiver<TableMsg>,
     cancel: Arc<AtomicBool>,
+    /// The token of the job's DuckDB reads, which stops a statement the job
+    /// waits on between two of its checks of [`Self::cancel`].
+    reads: Cancel,
     /// Whether the run's first rows or its end has emptied what the run
     /// before sent.
     cleared: bool,
@@ -1698,10 +1706,12 @@ impl PendingRun {
             cancel: Arc::clone(&cancel),
             redraw: Arc::clone(redraw),
         };
+        let reads = job.sources.cancel.clone();
         let task = executor.spawn_blocking(move || job.run(&sink));
         Self {
             rx,
             cancel,
+            reads,
             cleared: false,
             _task: task,
         }
@@ -1712,8 +1722,9 @@ impl Drop for PendingRun {
     fn drop(&mut self) {
         // The job is already with the blocking pool, so dropping the task
         // takes only the channel its end would come back on. The flag is what
-        // stops the job.
+        // stops the job, and the token interrupts a DuckDB read it waits on.
         self.cancel.store(true, Ordering::Relaxed);
+        self.reads.cancel();
     }
 }
 
@@ -1789,6 +1800,7 @@ impl Job {
             implied: doc,
             sources: self.sources,
             docs: RefCell::default(),
+            attached: RefCell::default(),
         };
         let plan = match plan::plan(&parse.node, &catalog) {
             Ok(plan) => plan,
@@ -1841,6 +1853,13 @@ struct Sources {
     /// a bare name the walk.
     files: Option<Arc<Vec<PathBuf>>>,
     fs: Arc<dyn FsHost>,
+    duck: Arc<dyn DuckHost>,
+    /// The DuckDB database files a dotted name reads from, each attached when
+    /// [`Self::fs`] finds it.
+    databases: Vec<PathBuf>,
+    /// The token every DuckDB relation of the run reads under, which the
+    /// table cancels once it stops wanting the run.
+    cancel: Cancel,
 }
 
 impl Sources {
@@ -1915,6 +1934,7 @@ pub(crate) struct RunContext<'a> {
     /// The file finder's listed paths, when they are this workspace's.
     files: Option<&'a Arc<Vec<PathBuf>>>,
     fs: &'a Arc<dyn FsHost>,
+    duck: &'a Arc<dyn DuckHost>,
 }
 
 impl RunContext<'_> {
@@ -1943,6 +1963,9 @@ impl RunContext<'_> {
             buffers,
             files: self.files.cloned(),
             fs: Arc::clone(self.fs),
+            duck: Arc::clone(self.duck),
+            databases: vec![self.root.join(WORKSPACE_DATABASE)],
+            cancel: Cancel::new(),
         }
     }
 }
@@ -1972,16 +1995,23 @@ impl Sink {
 }
 
 /// The catalog of a table's query, whose implied source is the table's own
-/// document and whose names and paths read other data files.
+/// document and whose names and paths read other data files and the tables
+/// and views of DuckDB databases.
 ///
 /// A file an open buffer holds reads from the buffer's text, so a query
 /// follows unsaved edits as the table's own document does.
+///
+/// A dotted name reads a relation of a database the run attaches. A database
+/// opens at the first name that needs it and stays open until the run's plan
+/// drops, so no table holds a database between runs.
 struct TableCatalog {
     implied: Arc<Doc>,
     sources: Sources,
     /// Each document a source read, by its path and its CSV options, kept for
     /// the rest of the run so a file two sources read parses once.
     docs: RefCell<HashMap<DocKey, Arc<Doc>>>,
+    /// The databases the run attached, `None` until a dotted name needs them.
+    attached: RefCell<Option<Rc<Vec<Attached>>>>,
 }
 
 impl TableCatalog {
@@ -2009,6 +2039,88 @@ impl TableCatalog {
         self.docs.borrow_mut().insert(key, Arc::clone(&doc));
         Ok(doc)
     }
+
+    /// The relation `name` of an attached database, in the schema `schema`
+    /// when one is given, read with `options`.
+    ///
+    /// A name no attached database holds is `Ok(None)`, and a name several
+    /// hold is ambiguous. A DuckDB relation takes no option.
+    fn relation(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        options: &[SourceOption],
+    ) -> Result<Option<Arc<dyn Relation>>, SourceError> {
+        let attached = self.attached()?;
+        let mut found = Vec::new();
+        for database in attached.iter() {
+            for info in &database.relations {
+                if info.name == name && schema.is_none_or(|schema| info.schema == schema) {
+                    found.push(DuckRelation::new(
+                        Arc::clone(&database.database),
+                        &database.path,
+                        info,
+                        self.sources.cancel.clone(),
+                    ));
+                }
+            }
+        }
+
+        if found.len() > 1 {
+            let names = found
+                .iter()
+                .map(|relation| relation.name().to_string())
+                .collect();
+            return Err(SourceError::Ambiguous(names));
+        }
+        let Some(relation) = found.pop() else {
+            return Ok(None);
+        };
+        if let Some(option) = options.first() {
+            return Err(SourceError::Option(format!(
+                "a DuckDB relation takes no option `{}`",
+                option.name
+            )));
+        }
+        Ok(Some(Arc::new(relation)))
+    }
+
+    /// The databases of [`Sources::databases`] whose files exist, each open
+    /// with its relations listed, opened once per run.
+    ///
+    /// A file in which the host finds no database is passed over. Any other
+    /// failure to open a database or to list its relations fails the call,
+    /// and the next call tries again.
+    fn attached(&self) -> Result<Rc<Vec<Attached>>, SourceError> {
+        if let Some(attached) = &*self.attached.borrow() {
+            return Ok(Rc::clone(attached));
+        }
+
+        let mut attached = Vec::new();
+        for path in &self.sources.databases {
+            if !self.sources.fs.exists(path) {
+                continue;
+            }
+            let failed = |error: DuckError| {
+                SourceError::Failed(format!("{}: {error}", self.sources.shown(path)))
+            };
+            let database = match self.sources.duck.open(path, false) {
+                Ok(database) => database,
+                Err(DuckError::Missing { .. }) => continue,
+                Err(error) => return Err(failed(error)),
+            };
+            let relations = database.relations().map_err(failed)?;
+            attached.push(Attached {
+                path: path.clone(),
+                database,
+                relations,
+            });
+        }
+
+        let attached = Rc::new(attached);
+        *self.attached.borrow_mut() = Some(Rc::clone(&attached));
+        Ok(attached)
+    }
 }
 
 impl Catalog for TableCatalog {
@@ -2017,8 +2129,10 @@ impl Catalog for TableCatalog {
     }
 
     /// Reads a file by its path, relative to the table's own file, or by a
-    /// bare name, the stem of an open buffer's file or of a workspace file. A
-    /// dotted name reads no file.
+    /// bare name, the stem of an open buffer's file or of a workspace file.
+    ///
+    /// A dotted name of two parts, `schema.relation`, reads a table or view
+    /// of an attached database. A name of three or more parts is unknown.
     fn resolve(
         &self,
         source: SourceName<'_>,
@@ -2027,10 +2141,23 @@ impl Catalog for TableCatalog {
         let path = match source {
             SourceName::File(path) => self.sources.dir.join(path),
             SourceName::Name([name]) => self.sources.named(name)?,
+            SourceName::Name([schema, name]) => {
+                return self
+                    .relation(Some(schema), name, options)?
+                    .ok_or(SourceError::Unknown);
+            },
             SourceName::Name(_) => return Err(SourceError::Unknown),
         };
         Ok(Arc::new(DocRelation(self.doc(&path, options)?)))
     }
+}
+
+/// A DuckDB database a run attached, with the tables and views it held when
+/// it opened.
+struct Attached {
+    path: PathBuf,
+    database: Arc<dyn Database>,
+    relations: Vec<RelationInfo>,
 }
 
 /// Show each data file in the active workspace's panes as its buffer
@@ -2220,6 +2347,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         syntax_styles,
         finder_path_cache,
         fs_host,
+        duck_host,
         ..
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
@@ -2263,6 +2391,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             .filter(|cache| cache.root == ws.git_root)
             .map(|cache| &cache.paths),
         fs: fs_host,
+        duck: duck_host,
     };
     for table in ws.tables.values_mut().filter(|table| !table.parked) {
         let Some(buffer) = ws.buffers.get(table.buffer) else {
@@ -2901,23 +3030,24 @@ mod tests {
     use super::{
         capabilities, column_widths, count_text, frame_label, header_marks, publish, read_doc,
         regions, span_in, status, FrameKind, HeaderMarks, Job, PendingRun, Sink, SourceFormat,
-        Sources, StripHit, TableBox, TableHit, TableLayout, TableMsg, TablePoint, TableState,
-        TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
+        Sources, StripHit, TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint,
+        TableState, TableStatus, HEADER_PX, QUERY_DIAGNOSTICS_PATH, STRIP_PX, TREE_RECORD_LIMIT,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
         editor_state::EditorId,
-        host::FakeFs,
+        host::{Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost},
         test_fixture::{render_job_list::M1, table::ORDERS_JSON},
     };
     use futures::FutureExt;
     use lsp_types::DiagnosticSeverity;
     use ratatui::layout::Rect;
     use std::{
+        cell::RefCell,
         iter,
         path::{Path, PathBuf},
         sync::{
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
         },
     };
@@ -2927,7 +3057,7 @@ mod tests {
         doc::Doc,
         run::{Event, Note, Summary},
         shape,
-        source::{DocRelation, Relation, Row},
+        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName},
         span::Span,
         syntax::parser,
         value::Value,
@@ -2952,13 +3082,22 @@ mod tests {
             format,
             doc: None,
             query: query.to_string(),
-            sources: Sources {
-                root: PathBuf::new(),
-                dir: PathBuf::new(),
-                buffers: Vec::new(),
-                files: None,
-                fs: Arc::new(FakeFs::new()),
-            },
+            sources: sources(),
+        }
+    }
+
+    /// Sources at no root, with no open buffer and no database, over an empty
+    /// file system.
+    fn sources() -> Sources {
+        Sources {
+            root: PathBuf::new(),
+            dir: PathBuf::new(),
+            buffers: Vec::new(),
+            files: None,
+            fs: Arc::new(FakeFs::new()),
+            duck: Arc::new(MemoryDuckHost::new()),
+            databases: Vec::new(),
+            cancel: Cancel::new(),
         }
     }
 
@@ -3036,6 +3175,7 @@ mod tests {
         table.pending = Some(PendingRun {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
+            reads: Cancel::new(),
             cleared: false,
             _task: Task::ready(()),
         });
@@ -3246,21 +3386,155 @@ mod tests {
         assert_eq!(column_widths(&columns, &rows, &[], &[None]), [7]);
     }
 
+    /// The drop sets the job's flag and cancels the token its DuckDB reads run
+    /// under.
     #[test]
     fn dropping_a_pending_run_cancels_its_job() {
         let scheduler = Arc::new(TestScheduler::new());
         scheduler.hold_blocking();
-        let pending = PendingRun::start(
-            &scheduler.executor(),
-            job(SALES, SourceFormat::Csv, ""),
-            &Arc::new(Notify::new()),
-        );
+        let job = job(SALES, SourceFormat::Csv, "");
+        let reads = job.sources.cancel.clone();
+        let pending = PendingRun::start(&scheduler.executor(), job, &Arc::new(Notify::new()));
         let cancel = Arc::clone(&pending.cancel);
-        let before = cancel.load(Ordering::Relaxed);
+        let flags = || (cancel.load(Ordering::Relaxed), reads.is_cancelled());
+        let before = flags();
 
         drop(pending);
 
-        assert_eq!((before, cancel.load(Ordering::Relaxed)), (false, true));
+        assert_eq!((before, flags()), ((false, false), (true, true)));
+    }
+
+    /// A catalog of sources rooted at `/w` that attach `databases` through
+    /// `duck`, each database's file standing in the file system.
+    fn attaching(duck: Arc<dyn DuckHost>, databases: &[&str]) -> TableCatalog {
+        let fs = FakeFs::new();
+        for path in databases {
+            fs.insert_file(path, "");
+        }
+        TableCatalog {
+            implied: csv(SALES),
+            sources: Sources {
+                root: PathBuf::from("/w"),
+                fs: Arc::new(fs),
+                duck,
+                databases: databases.iter().map(PathBuf::from).collect(),
+                ..sources()
+            },
+            docs: RefCell::default(),
+            attached: RefCell::default(),
+        }
+    }
+
+    /// A memory host whose database at each of `paths` holds the table
+    /// `main.reps` of one row.
+    fn seeded(paths: &[&str]) -> MemoryDuckHost {
+        let duck = MemoryDuckHost::new();
+        for path in paths {
+            duck.seed(
+                path,
+                "CREATE TABLE reps (id VARCHAR); INSERT INTO reps VALUES ('ada')",
+            )
+            .expect("the database seeds");
+        }
+        duck
+    }
+
+    /// The name of the relation `catalog` resolves `main.<relation>` to.
+    fn resolved(catalog: &TableCatalog, relation: &str) -> Result<String, SourceError> {
+        let name = ["main", relation].map(String::from);
+        catalog
+            .resolve(SourceName::Name(&name), &[])
+            .map(|relation| relation.name().to_string())
+    }
+
+    /// A DuckDB host that counts its opens, failing each with `fail` when it
+    /// is set and opening the memory host's database otherwise.
+    struct Counting {
+        memory: MemoryDuckHost,
+        fail: Option<DuckError>,
+        opens: AtomicUsize,
+    }
+
+    impl DuckHost for Counting {
+        fn open(&self, path: &Path, create: bool) -> Result<Arc<dyn Database>, DuckError> {
+            self.opens.fetch_add(1, Ordering::Relaxed);
+            match &self.fail {
+                Some(error) => Err(error.clone()),
+                None => self.memory.open(path, create),
+            }
+        }
+    }
+
+    /// Two attached databases that each hold the relation leave the name to
+    /// neither, and the refusal lists each by the name a resolved one shows.
+    /// A file in which the host finds no database is passed over.
+    #[test]
+    fn a_name_two_attached_databases_hold_is_ambiguous() {
+        let duck = seeded(&["/w/a.duckdb", "/w/b.duckdb"]);
+        let catalog = attaching(
+            Arc::new(duck),
+            &["/w/a.duckdb", "/w/b.duckdb", "/w/c.duckdb"],
+        );
+
+        assert_eq!(
+            resolved(&catalog, "reps"),
+            Err(SourceError::Ambiguous(vec![
+                "a.duckdb \u{203a} main.reps".to_string(),
+                "b.duckdb \u{203a} main.reps".to_string(),
+            ])),
+        );
+    }
+
+    /// A run opens a database at its first dotted name and keeps it for the
+    /// rest, and a database that fails to open fails each name that needs it.
+    #[test]
+    fn a_run_opens_each_database_once() {
+        let locked = DuckError::Open {
+            path: PathBuf::from("/w/a.duckdb"),
+            reason: "locked".to_string(),
+        };
+        let found = [None, Some(locked)].map(|fail| {
+            let host = Arc::new(Counting {
+                memory: seeded(&["/w/a.duckdb"]),
+                fail,
+                opens: AtomicUsize::new(0),
+            });
+            let catalog = attaching(host.clone(), &["/w/a.duckdb"]);
+            let names = ["reps", "nope"].map(|relation| resolved(&catalog, relation));
+            (names, host.opens.load(Ordering::Relaxed))
+        });
+        let failed = SourceError::Failed("a.duckdb: cannot open /w/a.duckdb: locked".to_string());
+
+        assert_eq!(
+            found,
+            [
+                (
+                    [
+                        Ok("a.duckdb \u{203a} main.reps".to_string()),
+                        Err(SourceError::Unknown),
+                    ],
+                    1,
+                ),
+                ([Err(failed.clone()), Err(failed)], 2),
+            ],
+        );
+    }
+
+    /// A relation of an attached database reads under the run's token, so it
+    /// reads no row once the run is cancelled.
+    #[test]
+    fn a_relation_reads_under_the_runs_token() {
+        let catalog = attaching(Arc::new(seeded(&["/w/a.duckdb"])), &["/w/a.duckdb"]);
+        let name = ["main", "reps"].map(String::from);
+        let relation = catalog
+            .resolve(SourceName::Name(&name), &[])
+            .expect("the relation resolves");
+        let rows = || Arc::clone(&relation).scan().count();
+        let before = rows();
+
+        catalog.sources.cancel.cancel();
+
+        assert_eq!((before, rows()), (1, 0));
     }
 
     /// The facts read a TSV's columns and its tab, a JSON object root as one

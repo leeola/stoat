@@ -13,6 +13,9 @@ pub use clipboard::FakeClipboard;
 pub use clipboard::{
     clipboard_copy, osc52_should_emit, ClipboardHost, ClipboardKind, LocalClipboard, NoopClipboard,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use duckdb::MemoryDuckHost;
+pub use duckdb::{Cancel, Database, DuckError, DuckHost, DuckRelation, LocalDuck, RelationInfo};
 pub use git::{
     BlameCommit, BlameRun, ChangedFile, CherryPickOutcome, CommitFileChange, CommitFileChangeKind,
     CommitInfo, ConflictedFile, FileBlame, GitApplyError, GitHost, GitRepo, LocalGit, RebaseError,
@@ -36,6 +39,7 @@ pub use stoat_host::{
 #[cfg(any(test, feature = "test-support"))]
 pub use stoat_host::{FakeEnv, FakeFs, FakeFsOp, FakeFsWatcher, FakeShell};
 pub use stoat_host_clipboard as clipboard;
+pub use stoat_host_duckdb as duckdb;
 pub use stoat_host_git as git;
 pub use stoat_host_lsp as lsp;
 pub use stoat_host_terminal as terminal;

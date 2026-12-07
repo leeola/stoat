@@ -18,6 +18,7 @@ test-support = [
   "stoat_buffer/test-support",
   "stoat_host/test-support",
   "stoat_host_clipboard/test-support",
+  "stoat_host_duckdb/test-support",
   "stoat_host_git/test-support",
   "stoat_host_lsp/test-support",
   "stoat_host_terminal/test-support",
@@ -33,6 +34,7 @@ stoat_buffer = { path = "../buffer" }
 stoat_config = { path = "../config" }
 stoat_host = { path = "../host" }
 stoat_host_clipboard = { path = "../host_clipboard" }
+stoat_host_duckdb = { path = "../host_duckdb" }
 stoat_host_git = { path = "../host_git" }
 stoat_host_lsp = { path = "../host_lsp" }
 stoat_host_terminal = { path = "../host_terminal" }
@@ -91,10 +93,10 @@ stoat_host = { path = "../host", features = ["test-support"] }
 stoat_host_clipboard = { path = "../host_clipboard", features = [
   "test-support",
 ] }
+stoat_host_duckdb = { path = "../host_duckdb", features = ["test-support"] }
 stoat_host_git = { path = "../host_git", features = ["test-support"] }
 stoat_host_lsp = { path = "../host_lsp", features = ["test-support"] }
 stoat_host_terminal = { path = "../host_terminal", features = ["test-support"] }
 stoat_scheduler = { path = "../scheduler", features = ["test-support"] }
 stoat_selection = { path = "../selection", features = ["test-support"] }
 stoat_theme = { path = "../theme", features = ["test-support"] }
-

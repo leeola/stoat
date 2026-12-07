@@ -1522,6 +1522,12 @@ const REPS_CSV: &str = "id,name,team\n\
                         lin,Lin,north\n\
                         kai,Kai,south\n";
 
+/// The rows of [`REPS_CSV`] as the DuckDB table `reps`.
+const REPS_SQL: &str = "CREATE TABLE reps (id VARCHAR, name VARCHAR, team VARCHAR); \
+                        INSERT INTO reps VALUES ('ada', 'Ada', 'north'), ('rue', 'Rue', 'west'), \
+                        ('mo', 'Mo', 'south'), ('sol', 'Sol', 'west'), \
+                        ('lin', 'Lin', 'north'), ('kai', 'Kai', 'south');";
+
 /// The team of each sale of [`SALES_CSV`] by [`REPS_CSV`].
 const TEAMS: [&str; 10] = [
     "north", "west", "south", "north", "west", "west", "north", "north", "west", "south",
@@ -1559,6 +1565,15 @@ fn sales_query(h: &mut TestHarness, query: &str) {
 fn rooted_sales_table() -> TestHarness {
     let mut h = sales_table(24);
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h
+}
+
+/// A [`rooted_sales_table`] whose workspace database holds what `sql`
+/// makes.
+fn seeded_sales_table(sql: &str) -> TestHarness {
+    let h = rooted_sales_table();
+    let path = h.write_file("stoat.duckdb", "");
+    h.fake_duck.seed(path, sql).expect("the database seeds");
     h
 }
 
@@ -1656,8 +1671,8 @@ fn two_files_of_one_stem_are_ambiguous() {
     );
 }
 
-/// A name no file has is unknown, and so is a dotted name, which would read
-/// an adapter's relation.
+/// A name no file has is unknown, and so is a dotted name no attached
+/// database holds.
 #[test]
 fn an_unknown_name_is_refused() {
     for name in ["nope", "reps.csv"] {
@@ -1674,6 +1689,90 @@ fn an_unknown_name_is_refused() {
             "{name:?}",
         );
     }
+}
+
+#[test]
+fn a_qualified_name_joins_a_duckdb_table() {
+    let mut h = seeded_sales_table(REPS_SQL);
+    sales_query(
+        &mut h,
+        "join r = main.reps (rep == r.id)\nselect {order_id, team = r.team}",
+    );
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// The table's columns come in their declared order, and DuckDB runs the
+/// filter and the sort, so the statement returns only the rows shown.
+#[test]
+fn from_a_qualified_name_shows_the_tables_rows() {
+    let mut h = seeded_sales_table(REPS_SQL);
+    sales_query(
+        &mut h,
+        "from main.reps\nfilter team == \"west\"\nsort {-id}",
+    );
+    let result = &focused_table(&h).result;
+    let summary = result.summary.as_ref().expect("the run ended");
+
+    assert_eq!(names(result), ["id", "name", "team"]);
+    assert_eq!(texts(&h, "id"), ["sol", "rue"]);
+    assert_eq!(
+        (summary.rows, summary.scanned, summary.total),
+        (2, 2, Some(6))
+    );
+}
+
+/// A relation the database lacks is unknown, and so is one of another schema.
+#[test]
+fn a_name_the_database_lacks_is_unknown() {
+    for name in ["main.nope", "crm.reps"] {
+        let mut h = seeded_sales_table(REPS_SQL);
+        sales_query(&mut h, &format!("join {name} (==id)"));
+
+        assert_eq!(
+            query_marks(&h, focused_table(&h)),
+            [(
+                kit_error("E-unknown-source", &format!("no source is named `{name}`")),
+                5..5 + name.len(),
+            )],
+            "{name:?}",
+        );
+    }
+}
+
+/// The memory host holds the database, but no file stands at its path, so the
+/// run attaches nothing.
+#[test]
+fn a_database_with_no_file_is_not_attached() {
+    let mut h = rooted_sales_table();
+    h.fake_duck
+        .seed("/test/stoat.duckdb", REPS_SQL)
+        .expect("the database seeds");
+    sales_query(&mut h, "join main.reps (==id)");
+
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error("E-unknown-source", "no source is named `main.reps`"),
+            5..14,
+        )],
+    );
+}
+
+/// The refusal reports the first option a query gives.
+#[test]
+fn a_duckdb_relation_takes_no_option() {
+    let mut h = seeded_sales_table(REPS_SQL);
+    let query = "from main.reps header:false wide:true";
+    sales_query(&mut h, query);
+
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error("E-option", "a DuckDB relation takes no option `header`"),
+            5..query.len(),
+        )],
+    );
 }
 
 /// `delimiter` and `header` reach the CSV reader, and a result that keeps no

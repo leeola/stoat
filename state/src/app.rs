@@ -28,8 +28,8 @@ use crate::{
     git_status::{GitStatusPanel, StatusView},
     help::Help,
     host::{
-        EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, LocalEnv, LocalFs, LocalGit, LspHost,
-        NoopFsWatcher,
+        DuckHost, EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, LocalDuck, LocalEnv, LocalFs,
+        LocalGit, LspHost, NoopFsWatcher,
     },
     keymap::{Keymap, ResolvedAction, StateValue},
     keymap_state::{self, active_modal, ActiveModal, StoatKeymapState, PRIMARY_MODES},
@@ -2084,6 +2084,9 @@ pub struct Stoat {
     /// Git operations flow through this trait so tests can use
     /// [`crate::host::FakeGit`] without a real repository.
     pub git_host: Arc<dyn GitHost>,
+    /// DuckDB databases open through this trait so tests can seed
+    /// [`crate::host::MemoryDuckHost`] and open no file.
+    pub duck_host: Arc<dyn DuckHost>,
     /// Environment-variable lookups go through this trait so tests can
     /// install [`crate::host::FakeEnv`] without leaking real env state.
     pub env_host: Arc<dyn EnvHost>,
@@ -3113,6 +3116,7 @@ impl Stoat {
             live_reload_tx,
             live_reload_rx,
             git_host: Arc::new(LocalGit::new()),
+            duck_host: Arc::new(LocalDuck::new()),
             env_host,
             home,
             lsp_registry: crate::lsp::registry::LspRegistry::new(),
@@ -3616,6 +3620,15 @@ impl Stoat {
     /// without a real repository.
     pub fn set_git_host(&mut self, host: Arc<dyn GitHost>) {
         self.git_host = host;
+    }
+
+    /// Swap in an alternative [`DuckHost`].
+    ///
+    /// The default is [`LocalDuck`]. The test harness installs
+    /// [`crate::host::MemoryDuckHost`] so a table's query opens no database
+    /// file.
+    pub fn set_duck_host(&mut self, host: Arc<dyn DuckHost>) {
+        self.duck_host = host;
     }
 
     /// Swap in an alternative [`EnvHost`]. The default is [`LocalEnv`];
