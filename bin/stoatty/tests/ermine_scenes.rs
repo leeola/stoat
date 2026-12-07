@@ -4460,6 +4460,132 @@ fn a_duckdb_table_draws_its_frame_tags_and_capabilities() {
     expect_checks(&duck, &mut home, &checks, "duck_table");
 }
 
+/// The csv of the `duck-table` fixture opens raw, with its Import Notice in a
+/// raised box at the ring's lower right, and Escape takes the box down.
+///
+/// The ring's right and bottom borders run at x 1425 and y 869, where the raw
+/// table scene measures them. The box stops 3 px short of the right border and
+/// 1 px short of the bottom one, and it is 360 px wide. Its heading, two lines
+/// of body, and key line take 14 px each, between 6 px of padding above and
+/// below and a 4 px gap before the body and another before the keys, so the box
+/// is 76 px tall. Its rect is 360 by 76 px from (1062, 792), with the heading's
+/// line from y 798 and the key line from y 848.
+///
+/// The box's top 4 pixel rows read the raised surface inside its 6 px corners,
+/// and the column at x 1058, 4 px left of the box, holds none of it. The
+/// heading and the keys are thin caption text, so they count by nearness to
+/// their colors.
+///
+/// The notice shows once per file, and a saved workspace remembers the files
+/// it offered. A second session could then open with no notice whatever Escape
+/// does, so the frame after Escape comes from the same session.
+#[test]
+fn a_raw_csv_offers_the_duckdb_import() {
+    let mut home = support::scratch_home();
+    let (shown, dismissed) = {
+        let mut session = spawn_settled(home.path(), "duck-table", "data/sales.csv");
+        let shown = session.snapshot().expect("a snapshot");
+        play(&mut session, "<Esc><Settle>");
+        (shown, session.snapshot().expect("a snapshot"))
+    };
+    let near_count =
+        |rect: PixelRect, color: [u8; 3]| pixels_where(&shown, rect, |pixel| near(pixel, color));
+    let (heading, keys) = ((1070, 798, 344, 14), (1070, 848, 344, 14));
+
+    expect_region(
+        &shown,
+        &mut home,
+        (1068, 792, 348, 4),
+        RAISED,
+        "notice_padding",
+    );
+    let checks = [
+        ("the heading's text ink", near_count(heading, TEXT) > 200),
+        ("the key line's cyan ink", near_count(keys, INFO) > 10),
+        (
+            "no raised pixel 4 px left of the box",
+            pixels_of(&shown, (1058, 792, 1, 76), RAISED) == 0,
+        ),
+    ];
+    expect_checks(&shown, &mut home, &checks, "import_notice");
+
+    let dismissed_checks = [(
+        "no raised pixel in the box's rect after Escape",
+        pixels_of(&dismissed, (1062, 792, 360, 76), RAISED) == 0,
+    )];
+    expect_checks(
+        &dismissed,
+        &mut home,
+        &dismissed_checks,
+        "import_notice_dismissed",
+    );
+}
+
+/// An `into` typed in the query and applied from the grid writes the csv's
+/// rows to a table it creates in DuckDB, and the pane shows that table in its
+/// teal ring with the time of the write in the Frame Label.
+///
+/// The fixture's `stoat.duckdb` already holds `main.sales`, so the write
+/// creates `rev`, a table the database lacks. The first Escape leaves insert
+/// mode in the query, and the second gives the grid the keys. Enter applies
+/// the write once the Sink Chip's green ground shows that a finished run
+/// previews it.
+///
+/// The ring stands where the raw table scene measures its frame, the border
+/// from (14, 40) to (1425, 869). Its top edge breaks for the label's box, from
+/// x 1022 to 1412. The side edges are 1 px columns, too thin for a pixel row's
+/// fill runs, so they count by nearness down x 14 and x 1425.
+///
+/// The DuckDB table scene reads its label, which ends without a time, inside
+/// the 314 px from x 1100. With the time, the label's cyan ink runs 372 px,
+/// from x 1032 to 1403.
+#[test]
+fn an_into_applied_from_the_grid_shows_the_created_table() {
+    let mut home = support::scratch_home();
+    let created = {
+        let mut session = spawn_settled(home.path(), "duck-table", "data/sales.csv");
+        play(&mut session, "iinto rev<Esc><Esc><Settle>");
+        wait_for(&mut session, "the Sink Chip's green ground", |shot| {
+            !fill_runs(shot, (15, 72, 700), TINT_OURS).is_empty()
+        });
+
+        play(&mut session, "<Enter>");
+        wait_for(&mut session, "the created table's teal ring", |shot| {
+            !fill_runs(shot, (14, 40, 1412), DUCK_FRAME).is_empty()
+        });
+        session.snapshot().expect("a snapshot")
+    };
+    let near_count =
+        |rect: PixelRect, color: [u8; 3]| pixels_where(&created, rect, |pixel| near(pixel, color));
+    let ink: Vec<u32> = (1022..1413)
+        .filter(|&x| near_count((x, 33, 1, 13), INFO) > 0)
+        .collect();
+
+    let checks = [
+        (
+            "the top edge on both sides of the label",
+            fill_runs(&created, (14, 40, 1412), DUCK_FRAME) == [(19, 1003), (1413, 8)],
+        ),
+        (
+            "the bottom edge",
+            fill_runs(&created, (14, 869, 1412), DUCK_FRAME) == [(19, 1402)],
+        ),
+        (
+            "the left edge",
+            near_count((14, 60, 1, 700), DUCK_FRAME) == 700,
+        ),
+        (
+            "the right edge",
+            near_count((1425, 60, 1, 700), DUCK_FRAME) == 700,
+        ),
+        (
+            "the label's ink from x 1032 to 1403",
+            (ink.first(), ink.last()) == (Some(&1032), Some(&1403)),
+        ),
+    ];
+    expect_checks(&created, &mut home, &checks, "created_table");
+}
+
 /// The data chord flips the csv to its Text, under a 22 px header strip.
 ///
 /// The tab bar's band takes rows 0 and 1, so the content top is pixel row 36.
