@@ -4833,6 +4833,43 @@ mod tests {
         );
     }
 
+    /// Escape in a table's grid takes the Import Notice down while it shows.
+    /// With no notice it dismisses the key hints as in any normal-mode pane,
+    /// as a state without the word reads.
+    #[test]
+    fn escape_dismisses_the_import_notice_in_the_grid() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+        let escape = |notice: Option<bool>| {
+            let grid = TestState::new()
+                .set("mode", StateValue::String("normal".into()))
+                .set("view", StateValue::String("table".into()))
+                .set("table_focus", StateValue::String("grid".into()));
+            let grid = match notice {
+                Some(notice) => grid.set("table_notice", StateValue::Bool(notice)),
+                None => grid,
+            };
+            keymap
+                .lookup(&grid, &key_event(KeyCode::Esc, KeyModifiers::NONE))
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .map(|action| action.name.clone())
+                        .collect::<Vec<_>>()
+                })
+        };
+
+        let resolved = |name: &str| Some(vec![name.to_string()]);
+        assert_eq!(
+            [escape(Some(true)), escape(Some(false)), escape(None)],
+            [
+                resolved("TableNoticeClose"),
+                resolved("DismissKeyHints"),
+                resolved("DismissKeyHints"),
+            ],
+        );
+    }
+
     #[test]
     fn the_git_chord_binds_its_mode_toggles() {
         let config = parse_config(DEFAULT_KEYMAP);

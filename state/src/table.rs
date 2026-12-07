@@ -897,8 +897,8 @@ pub struct TableState {
     /// raw csv or tsv into the workspace's DuckDB database.
     ///
     /// [`sync_data_views`] sets it the first time the workspace shows the file
-    /// as a table. It goes once an import of the file starts, and with the
-    /// view.
+    /// as a table. It goes once an import of the file starts or Escape in the
+    /// grid dismisses it, and with the view.
     pub notice: bool,
     /// The editor over a grid cell while it is open, which
     /// [`TableFocus::Cell`] gives the keys.

@@ -4205,25 +4205,33 @@ fn saving(h: &mut TestHarness, act: impl FnOnce(&mut Stoat)) {
     h.stoat.persistence_disabled = true;
 }
 
+/// Opens the file at `path` in `h` as a session that saves its state would,
+/// answering whether its table shows the Import Notice.
+fn opens_with_notice(h: &mut TestHarness, path: &Path) -> bool {
+    h.stoat.open_file(path);
+    saving(h, |stoat| {
+        table::sync_data_views(stoat);
+    });
+    h.settle();
+    focused_table(h).notice
+}
+
+/// Closes the file the focused table in `h` reads, and the table with it.
+fn close_table_file(h: &mut TestHarness) {
+    let buffer = source_buffer(focused_table(h));
+    buffer_lifecycle::close_buffer_by_id(&mut h.stoat, buffer);
+    h.settle();
+}
+
 /// A raw csv offers its import the first time it opens as a table, and the
 /// workspace remembers the file, so its next open offers nothing.
 #[test]
 fn a_csv_shows_the_import_notice_once_per_file() {
     let mut h = TestHarness::default();
     let path = h.write_file("sales.csv", SALES_CSV);
-    let noticed_open = |h: &mut TestHarness| {
-        h.stoat.open_file(&path);
-        saving(h, |stoat| {
-            table::sync_data_views(stoat);
-        });
-        h.settle();
-        focused_table(h).notice
-    };
-    let first = noticed_open(&mut h);
-    let buffer = source_buffer(focused_table(&h));
-    buffer_lifecycle::close_buffer_by_id(&mut h.stoat, buffer);
-    h.settle();
-    let second = noticed_open(&mut h);
+    let first = opens_with_notice(&mut h, &path);
+    close_table_file(&mut h);
+    let second = opens_with_notice(&mut h, &path);
 
     assert_eq!(
         (
@@ -4275,5 +4283,27 @@ fn an_import_takes_the_notice_down() {
     assert_eq!(
         (focused_table(&h).notice, h.stoat.pending_message.as_deref()),
         (false, Some("importing sales.csv into main.sales")),
+    );
+}
+
+/// Escape in the grid takes the Import Notice down and leaves the grid the
+/// keys. The workspace still holds the file as offered, so the file shows no
+/// notice when it opens again.
+#[test]
+fn escape_takes_the_import_notice_down_for_good() {
+    let mut h = TestHarness::default();
+    let path = h.write_file("sales.csv", SALES_CSV);
+    h.open_file(&path);
+    let ws = h.stoat.active_workspace_mut();
+    ws.import_noticed.insert(path.clone());
+    ws.focused_table_mut().expect("a focused table").notice = true;
+
+    h.type_keys("Escape");
+    let dismissed = (focused_table(&h).notice, focused_table(&h).focus);
+    close_table_file(&mut h);
+
+    assert_eq!(
+        (dismissed, opens_with_notice(&mut h, &path)),
+        ((false, TableFocus::Grid), false),
     );
 }

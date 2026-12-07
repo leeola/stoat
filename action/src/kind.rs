@@ -601,6 +601,7 @@ action_kinds! {
     TableFormatQuery,
     TableApply,
     TableImport,
+    TableNoticeClose,
     ToggleDataView,
     ShowDataView,
     ShowText,

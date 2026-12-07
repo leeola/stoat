@@ -839,6 +839,8 @@ on init {
 #                  no table focused
 #   table_pending  the focused table view's query previews a write into a
 #                  table and no write of it is going, which Enter applies
+#   table_notice   the focused table view shows its Import Notice, which
+#                  Escape in the grid takes down
 #   pair           exactly two split panes show two different files
 #   git            the workspace root is inside a git repository
 #   walkthrough    a walkthrough tour is open
@@ -1790,6 +1792,9 @@ on key {
         Enter -> TableExpand() "open";
         h -> TableCollapse() "close";
         Left -> TableCollapse() "close";
+    }
+    view == table && table_focus == grid && table_notice && mode == normal {
+        Escape -> TableNoticeClose() "stay raw";
     }
     view == table && table_focus == menu && mode == normal {
         j -> TableMenuNext();

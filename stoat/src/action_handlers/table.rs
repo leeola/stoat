@@ -295,6 +295,11 @@ pub(super) fn import(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
+/// Take the focused table's Import Notice down, leaving its file raw.
+pub(super) fn close_notice(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, |table| table.notice = false)
+}
+
 /// Open the Column Menu on the focused table's cursor column, under the table
 /// layout only.
 pub(super) fn open_menu(stoat: &mut Stoat) -> UpdateEffect {

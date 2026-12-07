@@ -420,3 +420,15 @@ define_action!(
     ActionPriority::Normal,
     command_name = "import"
 );
+
+define_action!(
+    TableNoticeCloseDef,
+    TableNoticeClose,
+    "TableNoticeClose",
+    ActionKind::TableNoticeClose,
+    "dismiss the import notice",
+    "Take the focused table view's Import Notice down and leave its file raw. \
+     The workspace keeps the file among those it has offered, so the notice \
+     does not come back for it.",
+    ActionPriority::Rare
+);
