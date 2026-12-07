@@ -1,4 +1,5 @@
-//! Describes a query result as the typed columns of a database table.
+//! Describes a query result as a database table, by the types of its columns
+//! and the statements that make and fill it.
 //!
 //! A query result holds a kind per cell, and two rows may give one field two
 //! kinds, while a table holds one type per column. An `into` that writes a
@@ -11,17 +12,24 @@
 //! every int is one a `DOUBLE` holds exactly. A record is a `STRUCT` while
 //! every record of its column has one key set, and `JSON` otherwise. Every
 //! other mix is `VARCHAR`, which holds any value as its text.
+//!
+//! The statements are text for a host to run. [`create_table`] and
+//! [`insert`] write the rows a run read, each cell the [`literal`] of its
+//! column's type. [`create_as`] and [`insert_select`] write the rows of a
+//! statement that DuckDB runs whole, and [`comment`] sets a table's note.
 
 use crate::{
     diag::{Code, Diagnostic},
+    plan::TableName,
     span::Span,
     sql,
     temporal::Temporal,
     value::{Kind, Scalar, Value},
 };
 use std::{
+    borrow::Borrow,
     collections::HashMap,
-    fmt::{self, Display, Formatter},
+    fmt::{self, Display, Formatter, Write},
     mem,
     sync::Arc,
 };
@@ -215,6 +223,145 @@ impl Schema {
         let (_, joined) = &mut self.columns[column];
         *joined = join(mem::replace(joined, Seen::Nothing), seen(value));
     }
+}
+
+/// The SQL literal of `value`, a cell of a column of type `ty`.
+///
+/// A missing or null value is `NULL`, and any other value is spelled so the
+/// column takes it unchanged. A `DOUBLE` cell is a cast of the number's text,
+/// so DuckDB reads the exact double the text spells, where it would read a
+/// bare `0.30000000000000004` as a `DECIMAL` first. The cast also spells
+/// `NaN` and `inf`, which have no bare literal.
+///
+/// A list writes each element under the element type, and a record writes
+/// each field of the struct type, `NULL` for a field it lacks. A `JSON` cell
+/// is the value's compact JSON text, with a number read from a file kept as
+/// the file spells it. A value of a kind `ty` does not take, which only
+/// columns derived from other rows allow, is spelled as a `VARCHAR` cell is,
+/// in the text the grid shows, and DuckDB casts or refuses it.
+///
+/// DuckDB keeps a time or a timestamp to the microsecond, so it cuts a finer
+/// fraction. It keeps a zoned timestamp as its UTC moment, so the timestamp
+/// reads back at offset `Z`.
+pub fn literal(value: Option<&Value>, ty: &ColumnType) -> String {
+    let Some(value) = value.filter(|value| value.kind() != Kind::Null) else {
+        return "NULL".to_owned();
+    };
+
+    match (ty, value.scalar()) {
+        (ColumnType::Boolean, Some(Scalar::Bool(truth))) => truth.to_string(),
+        (ColumnType::BigInt, Some(Scalar::Int(int))) => int.to_string(),
+        (ColumnType::Double, Some(Scalar::Int(int))) => format!("CAST('{int}' AS DOUBLE)"),
+        (ColumnType::Double, Some(Scalar::Float(float))) => format!("CAST('{float:?}' AS DOUBLE)"),
+        (ColumnType::Double, Some(Scalar::Decimal(decimal))) => {
+            format!("CAST('{decimal}' AS DOUBLE)")
+        },
+        (ColumnType::Decimal { .. }, Some(Scalar::Int(int))) => int.to_string(),
+        (ColumnType::Decimal { .. }, Some(Scalar::Decimal(decimal))) => decimal.to_string(),
+        (ColumnType::Date, Some(Scalar::Temporal(date @ Temporal::Date(_)))) => {
+            format!("DATE '{date}'")
+        },
+        (ColumnType::Time, Some(Scalar::Temporal(time @ Temporal::Time(_)))) => {
+            format!("TIME '{time}'")
+        },
+        (ColumnType::Timestamp, Some(Scalar::Temporal(stamp @ Temporal::Timestamp(_)))) => {
+            format!("TIMESTAMP '{stamp}'")
+        },
+        (ColumnType::TimestampTz, Some(Scalar::Temporal(zoned @ Temporal::Zoned(_)))) => {
+            format!("TIMESTAMPTZ '{zoned}'")
+        },
+        (ColumnType::List(element), None) if value.kind() == Kind::List => {
+            let elements: Vec<String> = value
+                .children()
+                .iter()
+                .map(|child| literal(Some(child), element))
+                .collect();
+            format!("[{}]", elements.join(", "))
+        },
+        (ColumnType::Struct(fields), None) if value.kind() == Kind::Record => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(name, ty)| {
+                    let field = literal(value.field(name).as_ref(), ty);
+                    format!("{}: {field}", sql::quote_text(name))
+                })
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        },
+        (ColumnType::Json, _) => sql::quote_text(&fmt::from_fn(|f| json(f, value)).to_string()),
+        _ => sql::quote_text(&value.to_string()),
+    }
+}
+
+/// The statement that makes `table` with `columns`.
+///
+/// Under `replace` it replaces a table of the name, and without it DuckDB
+/// refuses a table that exists.
+pub fn create_table(table: &TableName, replace: bool, columns: &[TableColumn]) -> String {
+    let columns: Vec<String> = columns
+        .iter()
+        .map(|column| format!("{} {}", sql::quote_ident(&column.name), column.ty))
+        .collect();
+    format!(
+        "{} {} ({})",
+        create(replace),
+        qualified(table),
+        columns.join(", ")
+    )
+}
+
+/// The statement that adds `rows` to `table`, one cell under each of
+/// `columns`.
+///
+/// A record row fills each column from its field of the column's name, the
+/// last when the name repeats, and any other row fills the column `this`.
+/// `rows` holds at least one row, since a `VALUES` list of none is no
+/// statement.
+pub fn insert<V: Borrow<Value>>(table: &TableName, columns: &[TableColumn], rows: &[V]) -> String {
+    let names: Vec<String> = columns
+        .iter()
+        .map(|column| sql::quote_ident(&column.name))
+        .collect();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let cells: Vec<String> = columns
+                .iter()
+                .map(|column| literal(cell(row.borrow(), column).as_ref(), &column.ty))
+                .collect();
+            format!("({})", cells.join(", "))
+        })
+        .collect();
+
+    format!(
+        "INSERT INTO {} ({}) VALUES {}",
+        qualified(table),
+        names.join(", "),
+        rows.join(", ")
+    )
+}
+
+/// The statement that makes `table` from the rows of the query `select`.
+///
+/// Under `replace` it replaces a table of the name, and without it DuckDB
+/// refuses a table that exists.
+pub fn create_as(table: &TableName, replace: bool, select: &str) -> String {
+    format!("{} {} AS {select}", create(replace), qualified(table))
+}
+
+/// The statement that adds the rows of the query `select` to `table`, each
+/// column of the query into the table's column of its name.
+pub fn insert_select(table: &TableName, select: &str) -> String {
+    format!("INSERT INTO {} BY NAME {select}", qualified(table))
+}
+
+/// The statement that sets `text` as the note `table` carries.
+pub fn comment(table: &TableName, text: &str) -> String {
+    format!(
+        "COMMENT ON TABLE {} IS {}",
+        qualified(table),
+        sql::quote_text(text)
+    )
 }
 
 /// What the cells of a column have shown so far, joined across them.
@@ -411,21 +558,201 @@ fn case_pair<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Option<(&'n st
     })
 }
 
+/// The cell of `row` under `column`, as [`insert`] reads it.
+fn cell(row: &Value, column: &TableColumn) -> Option<Value> {
+    if row.kind() == Kind::Record {
+        return row.field(&column.name);
+    }
+    (*column.name == *THIS).then(|| row.clone())
+}
+
+/// `table` as SQL spells it, its schema and its name each quoted.
+fn qualified(table: &TableName) -> String {
+    format!(
+        "{}.{}",
+        sql::quote_ident(table.schema_name()),
+        sql::quote_ident(&table.name)
+    )
+}
+
+/// The words that open a statement that makes a table, which replaces a table
+/// of the name under `replace`.
+fn create(replace: bool) -> &'static str {
+    if replace {
+        "CREATE OR REPLACE TABLE"
+    } else {
+        "CREATE TABLE"
+    }
+}
+
+/// Write `value` as compact JSON text.
+///
+/// A number read from a file keeps its text when that text is a JSON number.
+/// A record read from a file writes from its values, since the file's text
+/// may hold the comments and the trailing commas Kit reads and DuckDB's JSON
+/// refuses. A float that is not finite is `null`, a temporal is its text in a
+/// string, and a tagged value is its payload, or its tag in a string when it
+/// has none.
+fn json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
+    if let Some(node) = value.origin()
+        && node.kind().is_number()
+        && json_number(node.text())
+    {
+        return f.write_str(node.text());
+    }
+
+    if let Some(scalar) = value.scalar() {
+        return match scalar {
+            Scalar::Null => f.write_str("null"),
+            Scalar::Bool(truth) => write!(f, "{truth}"),
+            Scalar::Int(int) => write!(f, "{int}"),
+            Scalar::Float(float) if float.is_finite() => write!(f, "{float:?}"),
+            Scalar::Float(_) => f.write_str("null"),
+            Scalar::Decimal(decimal) => write!(f, "{decimal}"),
+            Scalar::Str(text) => json_string(f, text),
+            Scalar::Temporal(temporal) => write!(f, "\"{temporal}\""),
+        };
+    }
+
+    match value.kind() {
+        Kind::List => {
+            f.write_char('[')?;
+            for (at, child) in value.children().iter().enumerate() {
+                if at > 0 {
+                    f.write_char(',')?;
+                }
+                json(f, child)?;
+            }
+            f.write_char(']')
+        },
+        Kind::Record => {
+            f.write_char('{')?;
+            for (at, (name, child)) in value.entries().iter().enumerate() {
+                if at > 0 {
+                    f.write_char(',')?;
+                }
+                json_string(f, name)?;
+                f.write_char(':')?;
+                json(f, child)?;
+            }
+            f.write_char('}')
+        },
+        _ => match value.payload() {
+            Some(payload) => json(f, &payload),
+            None => json_string(f, value.tag().unwrap_or_default()),
+        },
+    }
+}
+
+/// Write `text` as a JSON string, with the two-character escapes for a quote,
+/// a backslash, a line feed, a carriage return, and a tab, and `\u00XX` for
+/// every other character below U+0020.
+fn json_string(f: &mut Formatter<'_>, text: &str) -> fmt::Result {
+    f.write_char('"')?;
+    for character in text.chars() {
+        match character {
+            '"' => f.write_str("\\\"")?,
+            '\\' => f.write_str("\\\\")?,
+            '\n' => f.write_str("\\n")?,
+            '\r' => f.write_str("\\r")?,
+            '\t' => f.write_str("\\t")?,
+            control if control < ' ' => write!(f, "\\u{:04x}", u32::from(control))?,
+            other => f.write_char(other)?,
+        }
+    }
+    f.write_char('"')
+}
+
+/// Whether `text` is a number as JSON spells one, matching
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
+fn json_number(text: &str) -> bool {
+    let unsigned = text.strip_prefix('-').unwrap_or(text).as_bytes();
+    if matches!(unsigned, [b'0', b'0'..=b'9', ..]) {
+        return false;
+    }
+    let Some(mut rest) = after_digits(unsigned) else {
+        return false;
+    };
+
+    if let [b'.', fraction @ ..] = rest {
+        let Some(after) = after_digits(fraction) else {
+            return false;
+        };
+        rest = after;
+    }
+    if let [b'e' | b'E', exponent @ ..] = rest {
+        let unsigned = match exponent {
+            [b'+' | b'-', unsigned @ ..] => unsigned,
+            unsigned => unsigned,
+        };
+        let Some(after) = after_digits(unsigned) else {
+            return false;
+        };
+        rest = after;
+    }
+    rest.is_empty()
+}
+
+/// The bytes after the run of ASCII digits that `bytes` starts with, or
+/// `None` when it starts with no digit.
+fn after_digits(bytes: &[u8]) -> Option<&[u8]> {
+    let count = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    (count > 0).then(|| &bytes[count..])
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Schema, TableColumn};
+    use super::{
+        comment, create_as, create_table, insert, insert_select, literal, ColumnType, Schema,
+        TableColumn,
+    };
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
             csv::{self, CsvOptions},
             json,
         },
+        plan::TableName,
         span::Span,
         temporal::Temporal,
         value::{Record, Tagged, Value},
     };
     use rust_decimal::Decimal;
     use std::sync::Arc;
+
+    fn text(value: &str) -> Value {
+        Value::Str(Arc::from(value))
+    }
+
+    fn decimal(mantissa: i64, scale: u32) -> Value {
+        Value::Decimal(Decimal::new(mantissa, scale))
+    }
+
+    fn temporal(text: &str) -> Value {
+        Value::Temporal(Temporal::parse(text).expect("the temporal parses"))
+    }
+
+    fn list(elements: Vec<Value>) -> Value {
+        Value::List(Arc::from(elements))
+    }
+
+    fn record(fields: Vec<(&str, Value)>) -> Value {
+        let fields = fields
+            .into_iter()
+            .map(|(name, value)| (Arc::from(name), value))
+            .collect();
+        Value::Record(Arc::new(Record::new(fields)))
+    }
+
+    fn tagged(tag: &str, payload: Option<Value>) -> Value {
+        Value::Tagged(Arc::new(Tagged {
+            tag: Arc::from(tag),
+            payload,
+        }))
+    }
 
     /// The values of the lines of NDJSON `text`.
     fn ndjson(text: &str) -> Vec<Value> {
@@ -469,10 +796,7 @@ mod tests {
     fn typed(values: Vec<Value>) -> String {
         let mut schema = Schema::default();
         for value in values {
-            schema.add(&Value::Record(Arc::new(Record::new(vec![(
-                Arc::from("v"),
-                value,
-            )]))));
+            schema.add(&record(vec![("v", value)]));
         }
         let columns = schema
             .finish(Span::new(0, 0))
@@ -526,28 +850,18 @@ mod tests {
     /// kinds, as a tagged value, is text.
     #[test]
     fn number_kinds_join_and_other_mixes_are_text() {
-        let decimal = |mantissa, scale| Value::Decimal(Decimal::new(mantissa, scale));
-        let date = |text| Value::Temporal(Temporal::parse(text).expect("the date parses"));
-        let text = Value::Str(Arc::from("x"));
-        let list = Value::List(Arc::from(vec![Value::Int(1)]));
-        let record = Value::Record(Arc::new(Record::new(vec![(Arc::from("a"), Value::Int(1))])));
-        let tagged = Value::Tagged(Arc::new(Tagged {
-            tag: Arc::from("Tucked"),
-            payload: None,
-        }));
-
         assert_eq!(
             [
                 vec![Value::Int(1), decimal(250, 2)],
                 vec![Value::Int(3), Value::Float(0.5)],
                 vec![Value::Int(9_007_199_254_740_993), Value::Float(0.5)],
                 vec![decimal(1, 1), Value::Float(0.5)],
-                vec![Value::Int(1), text.clone()],
+                vec![Value::Int(1), text("x")],
                 vec![Value::Bool(true), Value::Int(1)],
-                vec![date("2026-10-31"), date("2026-10-31T10:30")],
-                vec![list, Value::Int(1)],
-                vec![record, text],
-                vec![tagged],
+                vec![temporal("2026-10-31"), temporal("2026-10-31T10:30")],
+                vec![list(vec![Value::Int(1)]), Value::Int(1)],
+                vec![record(vec![("a", Value::Int(1))]), text("x")],
+                vec![tagged("Tucked", None)],
                 vec![decimal(5, 2)],
                 vec![Value::Decimal(Decimal::ZERO)],
                 vec![Value::Decimal(Decimal::MAX), decimal(1, 28)],
@@ -664,6 +978,240 @@ mod tests {
                     "the columns `Region` and `region` differ only by case, which a table \
                      cannot hold",
                 )),
+            ],
+        );
+    }
+
+    #[test]
+    fn each_type_writes_its_literal() {
+        let cents = ColumnType::Decimal { width: 4, scale: 2 };
+        let ints = ColumnType::List(Box::new(ColumnType::BigInt));
+        let item = ColumnType::Struct(vec![
+            (Arc::from("name"), ColumnType::Varchar),
+            (Arc::from("qty"), ColumnType::BigInt),
+        ]);
+        let odd = ColumnType::Struct(vec![(Arc::from("it's"), ColumnType::BigInt)]);
+        let (written, expected): (Vec<String>, Vec<&str>) = [
+            (Value::Null, ColumnType::Json, "NULL"),
+            (Value::Bool(true), ColumnType::Boolean, "true"),
+            (Value::Bool(false), ColumnType::Boolean, "false"),
+            (
+                Value::Int(i64::MIN),
+                ColumnType::BigInt,
+                "-9223372036854775808",
+            ),
+            (
+                Value::Float(0.1),
+                ColumnType::Double,
+                "CAST('0.1' AS DOUBLE)",
+            ),
+            (
+                Value::Float(1e300),
+                ColumnType::Double,
+                "CAST('1e300' AS DOUBLE)",
+            ),
+            (
+                Value::Float(-0.0),
+                ColumnType::Double,
+                "CAST('-0.0' AS DOUBLE)",
+            ),
+            (
+                Value::Float(f64::NAN),
+                ColumnType::Double,
+                "CAST('NaN' AS DOUBLE)",
+            ),
+            (
+                Value::Float(f64::INFINITY),
+                ColumnType::Double,
+                "CAST('inf' AS DOUBLE)",
+            ),
+            (
+                Value::Float(f64::NEG_INFINITY),
+                ColumnType::Double,
+                "CAST('-inf' AS DOUBLE)",
+            ),
+            (Value::Int(3), ColumnType::Double, "CAST('3' AS DOUBLE)"),
+            (
+                decimal(250, 2),
+                ColumnType::Double,
+                "CAST('2.50' AS DOUBLE)",
+            ),
+            (decimal(5900, 2), cents.clone(), "59.00"),
+            (Value::Int(10), cents, "10"),
+            (text("it's"), ColumnType::Varchar, "'it''s'"),
+            (
+                temporal("2026-10-31"),
+                ColumnType::Date,
+                "DATE '2026-10-31'",
+            ),
+            (
+                temporal("10:30:15.5"),
+                ColumnType::Time,
+                "TIME '10:30:15.5'",
+            ),
+            (
+                temporal("2026-10-31T10:30"),
+                ColumnType::Timestamp,
+                "TIMESTAMP '2026-10-31T10:30:00'",
+            ),
+            (
+                temporal("2026-10-31T10:30+02:00"),
+                ColumnType::TimestampTz,
+                "TIMESTAMPTZ '2026-10-31T10:30:00+02:00'",
+            ),
+            (
+                temporal("2026-10-31T10:30Z"),
+                ColumnType::TimestampTz,
+                "TIMESTAMPTZ '2026-10-31T10:30:00Z'",
+            ),
+            (
+                list(vec![Value::Int(1), Value::Null, Value::Int(3)]),
+                ints.clone(),
+                "[1, NULL, 3]",
+            ),
+            (list(Vec::new()), ints, "[]"),
+            (
+                record(vec![("name", text("Rue")), ("qty", Value::Int(2))]),
+                item.clone(),
+                "{'name': 'Rue', 'qty': 2}",
+            ),
+            (
+                record(vec![("name", text("Rue"))]),
+                item,
+                "{'name': 'Rue', 'qty': NULL}",
+            ),
+            (record(vec![("it's", Value::Int(1))]), odd, "{'it''s': 1}"),
+            (text("x"), ColumnType::BigInt, "'x'"),
+        ]
+        .into_iter()
+        .map(|(value, ty, spelled)| (literal(Some(&value), &ty), spelled))
+        .unzip();
+
+        assert_eq!(literal(None, &ColumnType::BigInt), "NULL");
+        assert_eq!(written, expected);
+    }
+
+    /// A `VARCHAR` cell is the text the grid shows, so a number read from a
+    /// file keeps the file's spelling.
+    #[test]
+    fn a_mixed_column_spells_each_cell_as_the_grid_shows_it() {
+        let rows = csv("p,n\n59.00,007\n");
+        let cells = [
+            rows[0].field("p"),
+            rows[0].field("n"),
+            Some(Value::Bool(true)),
+            Some(temporal("2026-10-31")),
+            Some(list(vec![Value::Int(1), Value::Int(2)])),
+            Some(record(vec![("a", Value::Int(1))])),
+        ];
+
+        assert_eq!(
+            cells.map(|cell| literal(cell.as_ref(), &ColumnType::Varchar)),
+            [
+                "'59.00'",
+                "'007'",
+                "'true'",
+                "'2026-10-31'",
+                "'[1, 2]'",
+                "'{a = 1}'"
+            ],
+        );
+    }
+
+    /// JSON text is compact, keeps a number as the file spells it where that
+    /// spelling is JSON, and escapes what a JSON string cannot hold bare.
+    #[test]
+    fn json_text_is_compact_and_keeps_a_files_number() {
+        let read = ndjson(r#"{"source": "web", "coupon": null, "total": 118.00}"#);
+        let built = record(vec![
+            ("note", text("it's \"x\"\n")),
+            ("esc", text("\t\r\\\u{1}")),
+            ("f", Value::Float(118.0)),
+            ("n", Value::Float(f64::NAN)),
+            ("d", decimal(150, 2)),
+            ("day", temporal("2026-10-31")),
+            (
+                "l",
+                list(vec![
+                    Value::Int(1),
+                    text("a"),
+                    Value::Bool(true),
+                    Value::Null,
+                ]),
+            ),
+            (
+                "drop",
+                tagged("Drop", Some(list(vec![Value::Int(14), Value::Int(32)]))),
+            ),
+            ("unit", tagged("Tucked", None)),
+        ]);
+        let cells = csv("n\n007\n");
+        let built_text = concat!(
+            r#"'{"note":"it''s \"x\"\n","esc":"\t\r\\<u>0001","f":118.0,"n":null,"d":1.50,"#,
+            r#""day":"2026-10-31","l":[1,"a",true,null],"drop":[14,32],"unit":"Tucked"}'"#,
+        )
+        .replace("<u>", r"\u");
+
+        assert_eq!(
+            [read.first().cloned(), Some(built), cells[0].field("n")]
+                .map(|value| literal(value.as_ref(), &ColumnType::Json)),
+            [
+                r#"'{"source":"web","coupon":null,"total":118.00}'"#.to_owned(),
+                built_text,
+                "'7'".to_owned(),
+            ],
+        );
+    }
+
+    #[test]
+    fn statements_quote_their_names() {
+        let out = TableName {
+            schema: None,
+            name: Arc::from("out"),
+        };
+        let odd = TableName {
+            schema: Some(Arc::from("s")),
+            name: Arc::from("we\"ird"),
+        };
+        let columns = [
+            TableColumn {
+                name: Arc::from("id"),
+                ty: ColumnType::BigInt,
+            },
+            TableColumn {
+                name: Arc::from("a b"),
+                ty: ColumnType::Varchar,
+            },
+        ];
+        let this = [TableColumn {
+            name: Arc::from("this"),
+            ty: ColumnType::BigInt,
+        }];
+
+        assert_eq!(
+            [
+                create_table(&out, false, &columns),
+                create_table(&odd, true, &columns),
+                insert(
+                    &out,
+                    &columns,
+                    &ndjson("{\"id\":1,\"a b\":\"ada\"}\n{\"id\":2}")
+                ),
+                insert(&out, &this, &[Value::Int(7), Value::Int(8)]),
+                create_as(&out, false, "SELECT 1"),
+                create_as(&out, true, "SELECT 1"),
+                insert_select(&out, "SELECT 1"),
+                comment(&out, "imported from it's.csv"),
+            ],
+            [
+                r#"CREATE TABLE "main"."out" ("id" BIGINT, "a b" VARCHAR)"#,
+                r#"CREATE OR REPLACE TABLE "s"."we""ird" ("id" BIGINT, "a b" VARCHAR)"#,
+                r#"INSERT INTO "main"."out" ("id", "a b") VALUES (1, 'ada'), (2, NULL)"#,
+                r#"INSERT INTO "main"."out" ("this") VALUES (7), (8)"#,
+                r#"CREATE TABLE "main"."out" AS SELECT 1"#,
+                r#"CREATE OR REPLACE TABLE "main"."out" AS SELECT 1"#,
+                r#"INSERT INTO "main"."out" BY NAME SELECT 1"#,
+                r#"COMMENT ON TABLE "main"."out" IS 'imported from it''s.csv'"#,
             ],
         );
     }

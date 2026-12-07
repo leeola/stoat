@@ -1116,7 +1116,7 @@ pub fn quote_ident(name: &str) -> String {
 }
 
 /// `text` as a SQL string literal, in single quotes with each `'` doubled.
-fn quote_text(text: &str) -> String {
+pub(crate) fn quote_text(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 

@@ -21,10 +21,13 @@ use crate::{
 use regex::Regex;
 use std::{
     collections::HashSet,
-    fmt::{self, Debug, Formatter},
+    fmt::{self, Debug, Display, Formatter},
     mem,
     sync::Arc,
 };
+
+/// The schema a table name with no schema stands in, DuckDB's default.
+const DEFAULT_SCHEMA: &str = "main";
 
 /// A query lowered for the engine, the source its rows come from and the
 /// steps they pass through.
@@ -206,6 +209,21 @@ pub enum Sink {
 pub struct TableName {
     pub schema: Option<Arc<str>>,
     pub name: Arc<str>,
+}
+
+impl TableName {
+    /// The schema the table stands in, `main` for a bare name.
+    pub fn schema_name(&self) -> &str {
+        self.schema.as_deref().unwrap_or(DEFAULT_SCHEMA)
+    }
+}
+
+/// Writes `schema.name` with no quotes, the text a message shows for the
+/// table, so a bare name shows its default schema.
+impl Display for TableName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.schema_name(), self.name)
+    }
 }
 
 /// How an `into` treats a target that already exists.
@@ -1712,7 +1730,7 @@ fn unparen(expr: &ast::Expr) -> &ast::Expr {
 
 #[cfg(test)]
 mod tests {
-    use super::{plan, Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind};
+    use super::{plan, Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind, TableName};
     use crate::{
         diag::{Code, Diagnostic},
         doc::csv::{self, CsvOptions},
@@ -2284,6 +2302,19 @@ mod tests {
                 ["E-arg: `into` takes no option `many`"],
                 ["E-arg: `into` takes a table name or `schema.name`, or a file path in quotes"],
             ],
+        );
+    }
+
+    #[test]
+    fn a_table_name_shows_its_schema() {
+        let table = |schema: Option<&str>, name: &str| TableName {
+            schema: schema.map(Arc::from),
+            name: Arc::from(name),
+        };
+
+        assert_eq!(
+            [table(None, "out"), table(Some("s"), "we\"ird")].map(|table| table.to_string()),
+            ["main.out", "s.we\"ird"],
         );
     }
 
