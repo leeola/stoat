@@ -617,18 +617,13 @@ impl<T: Item> SumTree<T> {
             *self = other;
         } else if !other.0.is_leaf() || !other.0.items().is_empty() {
             if self.0.height() < other.0.height() {
-                match Self::append_large(self.clone(), &mut other, cx) {
-                    Some(tree) => {
-                        *self = Self::from_child_trees(tree, other, cx);
-                    },
-                    _ => {
-                        *self = other;
-                    },
+                if let Some(tree) = Self::append_large(self.clone(), &mut other, cx) {
+                    *self = Self::from_child_trees(tree, other, cx);
+                } else {
+                    *self = other;
                 }
-            } else {
-                if let Some(split_tree) = self.push_tree_recursive(other, cx) {
-                    *self = Self::from_child_trees(self.clone(), split_tree, cx);
-                }
+            } else if let Some(split_tree) = self.push_tree_recursive(other, cx) {
+                *self = Self::from_child_trees(self.clone(), split_tree, cx);
             }
         }
     }
