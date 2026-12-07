@@ -1963,14 +1963,21 @@ const SALES_IDS: [&str; 10] = [
 /// harness 120 columns wide rooted at `/test`, painted once so its table has a
 /// viewport.
 fn duck_table(name: &str, sql: &str) -> TestHarness {
-    let mut h = TestHarness::with_size(120, 24);
-    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
-    let path = h.write_file(name, "");
-    h.fake_duck.seed(&path, sql).expect("the database seeds");
+    let (mut h, path) = seeded_duck(name, sql);
     h.open_file(&path);
     h.settle();
     h.snapshot();
     h
+}
+
+/// A harness 120 columns wide rooted at `/test`, where the database `name`
+/// holds what `sql` makes, with the database's path.
+fn seeded_duck(name: &str, sql: &str) -> (TestHarness, PathBuf) {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    let path = h.write_file(name, "");
+    h.fake_duck.seed(&path, sql).expect("the database seeds");
+    (h, path)
 }
 
 /// The source of a view over the `main.sales` table of `stoat.duckdb`.
@@ -2193,6 +2200,36 @@ fn the_frame_label_of_a_relation_names_its_file_and_relation() {
         table::frame_label(focused_table(&h), false, false),
         "duckdb \u{b7} stoat.duckdb \u{203a} main.sales",
     );
+}
+
+/// A relation's run takes the time from the pump that starts it to the pump
+/// that takes in its end, which its strip reads after the count.
+#[test]
+fn a_relation_run_reports_the_time_it_took() {
+    let (mut h, path) = seeded_duck("stoat.duckdb", SALES_SQL);
+    h.hold_blocking();
+    h.open_file(&path);
+    h.settle();
+    h.advance_clock(Duration::from_millis(3));
+    h.run_held_blocking();
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (table.took, relation::run_time_text(table)),
+        (
+            Some(Duration::from_millis(3)),
+            Some("\u{b7} 3 ms".to_string())
+        ),
+    );
+}
+
+/// A file's table shows no run time.
+#[test]
+fn a_file_table_reports_no_run_time() {
+    let h = sales_table(24);
+
+    assert_eq!(relation::run_time_text(focused_table(&h)), None);
 }
 
 /// The paths of the focused table's tree rows.

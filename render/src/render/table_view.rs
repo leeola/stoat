@@ -31,8 +31,8 @@ use stoat_state::{
     },
     pane::Pane,
     table::{
-        self, FrameKind, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus, TableLayout,
-        TableRegions, TableResult, TableState,
+        self, relation, FrameKind, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus,
+        TableLayout, TableRegions, TableResult, TableState,
     },
     theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
     theme_colors::ResolvedChrome,
@@ -1598,13 +1598,13 @@ fn paint_view_px(
 ///
 /// The pieces stand 6 px apart, and the last ends 8 px inside the frame. The
 /// Capability Strip comes first from the right, as many of its words as the
-/// cell form fit, by [`paint_capabilities_px`]. Its `edit` is lit when
-/// `state` is `editable`. Left of it the count of
-/// `state`'s rows draws at the Caption size in `ui.table.count`, with its notes
-/// in the `ui.table.cell.mixed` foreground, between two rules in
-/// `ui.table.strip.rule`. A rule is 1 px wide and 12 px tall, 6 px under the
-/// strip's top. The count and its rules draw only when the cell form fit the
-/// count, as `strip` says.
+/// cell form fit, by [`paint_capabilities_px`]. Its `edit` is lit when `state`
+/// is `editable`. Left of it the count of `state`'s rows draws at the Caption
+/// size in `ui.table.count`, with its notes in the `ui.table.cell.mixed`
+/// foreground and a relation's run time 6 px after them at the Small size in
+/// `ui.text.muted`, between two rules in `ui.table.strip.rule`. A rule is 1 px
+/// wide and 12 px tall, 6 px under the strip's top. The count and its rules
+/// draw only when the cell form fit the count, as `strip` says.
 ///
 /// The hint ends 6 px left of the pieces, at the Small size in
 /// `ui.table.chip.close`'s foreground. It keeps as many chars as fit from px
@@ -1665,14 +1665,22 @@ fn paint_strip_end_px(
 
     if strip.row_count < strip.capabilities {
         let (count, notes) = table::count_text(state);
+        let time = relation::run_time_text(state);
         let (count_style, notes_style) = count_styles(theme);
-        let scale = theme.type_scale(TypeRole::Caption);
+        let (scale, small) = (
+            theme.type_scale(TypeRole::Caption),
+            theme.type_scale(TypeRole::Small),
+        );
         let counted = count.chars().count();
+        let count_px = advance_px(counted + notes.chars().count(), scale);
+        let time_px = time
+            .as_ref()
+            .map_or(0, |time| gap + advance_px(time.chars().count(), small));
 
         let right_rule = pen.saturating_sub(m.px(1));
         let start = right_rule
             .saturating_sub(gap)
-            .saturating_sub(advance_px(counted + notes.chars().count(), scale));
+            .saturating_sub(count_px + time_px);
         let left_rule = start.saturating_sub(gap).saturating_sub(m.px(1));
         if let Some(color) = rule {
             for x in [left_rule, right_rule] {
@@ -1686,6 +1694,11 @@ fn paint_strip_end_px(
         if !notes.is_empty() {
             let col = col.saturating_add(text_run::advance_sixteenths(counted, scale));
             strip_run(col, &notes, fg(notes_style), scale).render(anchor, buf, scene);
+        }
+        if let Some(time) = &time {
+            let col = m.px_cols(start + count_px + gap);
+            let muted = fg(theme.get(scope::UI_TEXT_MUTED));
+            strip_run(col, time, muted, small).render(anchor, buf, scene);
         }
         pen = left_rule.saturating_sub(gap);
     }
@@ -3297,9 +3310,10 @@ fn paint_chips(
 /// The pieces stand one cell apart, and one cell in from the right end. Each
 /// entry of the Capability Strip comes first, then a rule in
 /// `ui.table.strip.rule`, then the count in `ui.table.count` with its notes in
-/// the `ui.table.cell.mixed` foreground. A piece that does not fit leaves off
-/// itself and every piece left of it, and a strip with no count answers the
-/// Capability Strip's column for both.
+/// the `ui.table.cell.mixed` foreground and a relation's run time after them
+/// in `ui.text.muted`. A piece that does not fit leaves off itself and every
+/// piece left of it, and a strip with no count answers the Capability Strip's
+/// column for both.
 ///
 /// The Capability Strip's `edit` entry is lit when `state` is `editable`.
 fn paint_strip_end(
@@ -3346,17 +3360,22 @@ fn paint_strip_end(
     if count.is_empty() {
         return (start, start, entries);
     }
+    let time = relation::run_time_text(state).map_or_else(String::new, |time| format!(" {time}"));
     let Some(line) = fit(start, 1) else {
         return (start, start, entries);
     };
-    let width = cell_count(&count) + cell_count(&notes);
+    let width = cell_count(&count) + cell_count(&notes) + cell_count(&time);
     let Some(at) = fit(line, width) else {
         return (start, start, entries);
     };
+
     chrome::vline(buf, line, y, 1, rule, scene);
     let (count_style, notes_style) = count_styles(theme);
+    let after = at + cell_count(&count);
     text::write_str(buf, at, y, &count, count_style);
-    text::write_str(buf, at + cell_count(&count), y, &notes, notes_style);
+    text::write_str(buf, after, y, &notes, notes_style);
+    let muted = theme.get(scope::UI_TEXT_MUTED);
+    text::write_str(buf, after + cell_count(&notes), y, &time, muted);
     (at, start, entries)
 }
 

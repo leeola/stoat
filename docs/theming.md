@@ -365,7 +365,9 @@ The typed UI scopes, by group (syntax scopes are open-ended):
 - `ui.table.count` -- the count of the rows a table view's last run kept, such
   as `3 of 10 rows`, near the right end of its chip strip, as its foreground.
   A theme that leaves it unset draws the count in `ui.text.muted`, and
-  default_dark draws it in its muted text.
+  default_dark draws it in its muted text. A view of a DuckDB relation follows
+  the count with how long its last run took, such as `· 3 ms`, in
+  `ui.text.muted`.
 - `ui.table.strip.rule` -- the rules that part a table view's row count from
   the rest of its chip strip, the hairline ring around each Capability Strip
   entry its source cannot do, and the hairline under its header, as their

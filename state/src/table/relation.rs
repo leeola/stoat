@@ -10,10 +10,10 @@ use crate::{
     host::{DuckError, RelationInfo},
     pane::{PaneId, View},
     paths,
-    table::{self, TableId, TableSource},
+    table::{self, TableId, TableSource, TableState},
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 /// A table or view of a DuckDB database, by its schema and its name, which a
 /// table view over the database reads.
@@ -110,6 +110,19 @@ pub fn show_relation(
     id
 }
 
+/// How long `table`'s last run took, as a relation's chip strip reads it after
+/// its count, such as `· 3 ms`.
+///
+/// Under a second the time reads whole milliseconds, and from a second up it
+/// reads seconds with their tenth, cut rather than rounded. A file's table
+/// shows no time, so it answers [`None`], as it does before a run ends.
+pub fn run_time_text(table: &TableState) -> Option<String> {
+    match table.source {
+        TableSource::File { .. } => None,
+        TableSource::Database { .. } => table.took.map(time_text),
+    }
+}
+
 /// What a table's status row says of the relation its last run read, such as
 /// `7 cols · 60 rows · imported from sales.csv`.
 ///
@@ -130,6 +143,14 @@ pub(super) fn facts(relation: Option<&RelationInfo>) -> String {
     parts.join(" \u{b7} ")
 }
 
+/// The text [`run_time_text`] gives a run that took `took`.
+fn time_text(took: Duration) -> String {
+    match took.as_millis() {
+        millis @ 0..1000 => format!("\u{b7} {millis} ms"),
+        _ => format!("\u{b7} {}.{} s", took.as_secs(), took.subsec_millis() / 100),
+    }
+}
+
 /// The words after `cannot open` and the file's name in the status of a
 /// database that does not open.
 fn open_failure(error: &DuckError) -> String {
@@ -137,5 +158,28 @@ fn open_failure(error: &DuckError) -> String {
         DuckError::Missing { .. } => "no database file".to_string(),
         DuckError::Open { reason, .. } | DuckError::Sql { reason } => reason.clone(),
         DuckError::Interrupted => "interrupted".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::time_text;
+    use std::time::Duration;
+
+    #[test]
+    fn a_run_time_reads_milliseconds_then_tenths_of_a_second() {
+        let texts = [0, 3, 999, 1000, 1250, 61_000].map(|ms| time_text(Duration::from_millis(ms)));
+
+        assert_eq!(
+            texts,
+            [
+                "\u{b7} 0 ms",
+                "\u{b7} 3 ms",
+                "\u{b7} 999 ms",
+                "\u{b7} 1.0 s",
+                "\u{b7} 1.2 s",
+                "\u{b7} 61.0 s",
+            ],
+        );
     }
 }

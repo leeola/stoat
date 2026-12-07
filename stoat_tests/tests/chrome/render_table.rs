@@ -2101,6 +2101,41 @@ fn the_strip_of_a_relation_leaves_edit_unlit() {
     assert_eq!(lit, [" sort ", " filter ", " group ", " join "]);
 }
 
+/// A relation's strip reads how long its run took after its count, one cell
+/// past the count's noun in cells, and 6 px past the count at the Small size
+/// in the muted gray in pixels.
+#[test]
+fn the_strip_of_a_relation_shows_the_run_time() {
+    let cells = duck_in_cells(SALES_SQL);
+    let themed = themed(
+        TestHarness::with_size(120, 24),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    let h = shown_duck(pixel_stoatty(themed), SALES_SQL);
+    let [top, right, _, _] = frame_inner(&h);
+    let (runs, _) = strip_end(&h, top + 4 + 18 + 4 + 1);
+
+    let time = "\u{b7} 0 ms";
+    let counted = sized_px(&h, TypeRole::Caption, "10 rows");
+    let timed = 6 + sized_px(&h, TypeRole::Small, time);
+    let count = right - 8 - capabilities_px(&h) - 7 - 6 - timed - counted;
+    assert_eq!(
+        (rows(&cells, 3).pop(), &runs[1..3]),
+        (
+            Some(
+                "  chips and the column menu write into the query \u{b7} edits re-de\u{2026} \
+                 10 rows \u{b7} 0 ms \u{2502}  sort   filter   group   join   edit"
+                    .to_string()
+            ),
+            &[
+                sized_run(&h, TypeRole::Caption, count, GRAY, "10 rows"),
+                sized_run(&h, TypeRole::Small, count + counted + 6, MUTED, time),
+            ][..],
+        ),
+    );
+}
+
 /// A relation's tab reads its qualified name in one color, since no file's
 /// extension tints a suffix of it.
 #[test]
@@ -5370,7 +5405,8 @@ fn frame_inner(h: &TestHarness) -> [i32; 4] {
         .into_iter()
         .filter_map(|(nudge, command)| match command {
             Command::Panel(ring)
-                if ring.style == BorderStyle::Dashed || ring.border == QUERY_RING =>
+                if ring.style == BorderStyle::Dashed
+                    || [QUERY_RING, DUCK_RING].contains(&ring.border) =>
             {
                 Some(outer(&ring, nudge))
             },

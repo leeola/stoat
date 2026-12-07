@@ -50,7 +50,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
@@ -829,6 +829,14 @@ pub struct TableState {
     /// columns, its rows, and its comment, `None` for a file and before the
     /// first run.
     pub relation: Option<RelationInfo>,
+    /// How long the last run that ended took, from the pump that started it
+    /// to the pump that took in its end, which a relation's chip strip shows
+    /// after its count.
+    ///
+    /// A run that is reading keeps the time of the run before. So does a run
+    /// that is refused, since the count beside the time stays the earlier
+    /// run's.
+    pub took: Option<Duration>,
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
@@ -871,6 +879,9 @@ pub struct TableState {
     pub hidden: Vec<String>,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
+    /// When the pump started the run that has not yet ended, which
+    /// [`Self::took`] counts from.
+    started: Option<Instant>,
     /// The source and query versions that [`Self::debounce`] waits to run.
     wanted: Option<(u64, u64)>,
     /// The timer a change waits out before its run starts.
@@ -923,6 +934,7 @@ impl TableState {
             strip_hits: Vec::new(),
             doc: None,
             relation: None,
+            took: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame,
@@ -936,6 +948,7 @@ impl TableState {
             cell_edit: None,
             hidden: Vec::new(),
             ran: None,
+            started: None,
             wanted: None,
             debounce: Pending::default(),
             query_read: None,
@@ -1572,6 +1585,7 @@ impl TableState {
             query,
             sources: context.sources(&self.source),
         };
+        self.started = Some(executor.now());
         self.pending = Some(PendingRun::start(executor, job, redraw));
         self.ran = Some(versions);
         self.result.running = true;
@@ -1599,6 +1613,21 @@ impl TableState {
                     return took;
                 },
             }
+        }
+    }
+
+    /// Set [`Self::took`] from the run's start to `now` once the run has ended
+    /// in a `Done`, which leaves a summary and no diagnostics.
+    ///
+    /// A refused run leaves the summary of the run before and its
+    /// diagnostics, so its time is not taken.
+    fn settle_time(&mut self, now: Instant) {
+        let result = &self.result;
+        if result.running || result.summary.is_none() || !result.diagnostics.is_empty() {
+            return;
+        }
+        if let Some(started) = self.started.take() {
+            self.took = Some(now.saturating_duration_since(started));
         }
     }
 
@@ -2639,6 +2668,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         mark_query_clean(query.as_ref());
         if table.drain(query.as_ref()) {
             moved = true;
+            table.settle_time(executor.now());
             // A run sends its rows in batches, so the cursor waits for the run
             // to end before a shorter result pulls it in.
             if !table.result.running {
@@ -3340,6 +3370,7 @@ mod tests {
             atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
         },
+        time::{Duration, Instant},
     };
     use stoat_kit::{
         chip,
@@ -4025,6 +4056,31 @@ mod tests {
                 expected("duckdb", "no tables", None, FrameKind::Duck),
             ],
         );
+    }
+
+    /// A run's time runs from its start to the pump that takes in its `Done`,
+    /// and a run refused after it keeps that time beside the count it kept.
+    #[test]
+    fn a_refused_run_keeps_the_time_of_the_run_before() {
+        let mut table = unloaded_relation(None);
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        table.result.summary = Some(Summary {
+            rows: 10,
+            scanned: 10,
+            total: None,
+            notes: Vec::new(),
+            into: None,
+        });
+        table.started = Some(start);
+        table.settle_time(start + ms(3));
+        let done = table.took;
+
+        table.started = Some(start + ms(5));
+        let refusal = Diagnostic::new(Code::Source, Span::new(0, 0), "no relation main.sales");
+        table.result.diagnostics = vec![refusal];
+        table.settle_time(start + ms(9));
+
+        assert_eq!((done, table.took), (Some(ms(3)), Some(ms(3))));
     }
 
     /// A run that keeps no rows sends the columns its rows would have had
