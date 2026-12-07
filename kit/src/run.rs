@@ -562,6 +562,11 @@ fn step_refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
             step.span,
             format!("the engine does not run `{keyword}` steps"),
         )),
+        Op::Into { .. } => Some(Diagnostic::new(
+            Code::Unsupported,
+            step.span,
+            "the engine does not run `into` steps",
+        )),
         Op::Group { steps, .. } => step_refusal(steps),
         Op::Join { right, .. } => source_refusal(right),
         _ => None,
@@ -624,7 +629,7 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
         },
         // `run` refuses a plan that holds such a step before it builds any
         // stage.
-        Op::Unsupported(_) => rows,
+        Op::Into { .. } | Op::Unsupported(_) => rows,
     }
 }
 
@@ -2361,6 +2366,14 @@ mod tests {
                 refusal(18),
                 refusal(19),
             ]
+        );
+    }
+
+    #[test]
+    fn a_run_refuses_an_into_step_before_any_row() {
+        assert_eq!(
+            outline(&events("take 1\ninto out", json_doc(ORDERS))),
+            ["error the engine does not run `into` steps"],
         );
     }
 

@@ -14,7 +14,7 @@ use crate::{
     span::Span,
     syntax::ast::{
         self, BinaryOp, ExprKind, Item, JoinOn, Lit, MetaField, Opt, Query, SegmentKind, Source,
-        SourceKind, Step, StepKind, UnaryOp,
+        SourceKind, Step, StepKind, Target, UnaryOp,
     },
     value::Value,
 };
@@ -168,6 +168,15 @@ pub enum Op {
         side: JoinSide,
         on: JoinCond,
     },
+    /// Hands the rows that reach it to `sink`, which a run never writes.
+    ///
+    /// A plan holds it only as the last of its own steps, never in a nested
+    /// source's plan or among a group's steps, since an `into` writes a whole
+    /// query's result.
+    Into {
+        sink: Sink,
+        mode: IntoMode,
+    },
     /// A step the engine cannot run yet, by its keyword. The run reports it
     /// rather than reading past it.
     Unsupported(&'static str),
@@ -178,6 +187,36 @@ pub enum Op {
 pub struct SortKey {
     pub expr: Expr,
     pub descending: bool,
+}
+
+/// Where an `into` writes the rows that reach it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sink {
+    /// A table of a database.
+    Table(TableName),
+    /// A file, by the path the query gives in quotes.
+    File(Arc<str>),
+}
+
+/// The name of the table an `into` writes.
+///
+/// `schema` is `None` for a bare name, which the database's default schema
+/// takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableName {
+    pub schema: Option<Arc<str>>,
+    pub name: Arc<str>,
+}
+
+/// How an `into` treats a target that already exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntoMode {
+    /// Refuses a target that exists, the mode of an `into` with no `mode:`.
+    Create,
+    /// Overwrites the target.
+    Replace,
+    /// Adds the rows to the target.
+    Append,
 }
 
 /// How far each `..` of an `at` path walks, as its `depth:` and `nested:`
@@ -415,8 +454,8 @@ enum Shape {
 /// Lowers `query` to a plan that reads from the relation `catalog` resolves.
 ///
 /// Every problem found is reported, not only the first, and the query is
-/// refused when any of them is an error. A step the engine cannot run yet
-/// lowers to [`Op::Unsupported`] with no diagnostic, so the run names it.
+/// refused when any of them is an error. A mutation step lowers to
+/// [`Op::Unsupported`] with no diagnostic, so the run reports it.
 pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
         alias: None,
@@ -451,6 +490,7 @@ impl Lowerer {
     fn query(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<Plan> {
         let scope = self.lets.len();
         for binding in &query.lets {
+            self.refuse_sinks(&binding.query, "a `let` binding");
             let bound = self.query(&binding.query, catalog);
             self.lets.push((binding.name.name.clone(), bound));
         }
@@ -535,6 +575,7 @@ impl Lowerer {
             SourceKind::File(path) => (SourceName::File(path), path.clone()),
             SourceKind::Query(inner) => {
                 self.refuse_options(&options, "a query in parentheses");
+                self.refuse_sinks(inner, "a query in parentheses");
                 return self
                     .query(inner, catalog)
                     .map(|plan| PlanSource::Plan(Box::new(plan)));
@@ -640,6 +681,12 @@ impl Lowerer {
                 steps: self.group_steps(pipeline, catalog),
             },
             StepKind::Aggregate(tuple) => Op::Aggregate(self.aggregate(&tuple.items)),
+            StepKind::Into(target) => {
+                return Some(PlanStep {
+                    op: self.sink(target, &step.options, step.span),
+                    span: step.span,
+                });
+            },
             _ => {
                 return Some(PlanStep {
                     op: Op::Unsupported(keyword),
@@ -807,6 +854,59 @@ impl Lowerer {
         side
     }
 
+    /// Lowers an `into` to the sink of `target` and the mode its `mode:`
+    /// option sets, reporting any other option or word.
+    ///
+    /// A name of more than two parts is reported at the step's `span` and
+    /// lowers by its last two.
+    fn sink(&mut self, target: &Target, options: &[Opt], span: Span) -> Op {
+        let mut mode = IntoMode::Create;
+        for option in options {
+            match (option.name.name.as_str(), bare_word(&option.value)) {
+                ("mode", Some("create")) => mode = IntoMode::Create,
+                ("mode", Some("replace")) => mode = IntoMode::Replace,
+                ("mode", Some("append")) => mode = IntoMode::Append,
+                ("mode", _) => {
+                    self.error(
+                        Code::Arg,
+                        option.span,
+                        "`mode` takes `create`, `replace`, or `append`",
+                    );
+                },
+                (name, _) => {
+                    self.error(
+                        Code::Arg,
+                        option.span,
+                        format!("`into` takes no option `{name}`"),
+                    );
+                },
+            }
+        }
+
+        let sink = match target {
+            Target::File(path) => Sink::File(Arc::from(path.as_str())),
+            Target::Name(idents) => {
+                if !(1..=2).contains(&idents.len()) {
+                    self.error(
+                        Code::Arg,
+                        span,
+                        "`into` takes a table name or `schema.name`, or a file path in quotes",
+                    );
+                }
+                let mut parts = idents
+                    .iter()
+                    .rev()
+                    .map(|ident| Arc::from(ident.name.as_str()));
+                let name = parts.next().unwrap_or_default();
+                Sink::Table(TableName {
+                    schema: parts.next(),
+                    name,
+                })
+            },
+        };
+        Op::Into { sink, mode }
+    }
+
     /// Lowers a join's condition, to key pairs for `(==field)` or for
     /// equalities between a path under each side's name, and else to an
     /// expression over the joined record.
@@ -862,6 +962,7 @@ impl Lowerer {
     /// The steps of a `group`, which run over each group's records, so its
     /// query takes no `from` and no `let`.
     fn group_steps(&mut self, query: &Query, catalog: &dyn Catalog) -> Vec<PlanStep> {
+        self.refuse_sinks(query, "a `group`");
         for binding in &query.lets {
             self.error(
                 Code::Order,
@@ -884,6 +985,20 @@ impl Lowerer {
             .collect();
         check_order(query, None, &mut self.diagnostics);
         steps
+    }
+
+    /// Reports each `into` among the steps of `query`, a query that stands in
+    /// `place` within another, since an `into` writes a whole query's result.
+    fn refuse_sinks(&mut self, query: &Query, place: &str) {
+        for step in &query.steps {
+            if matches!(step.kind, StepKind::Into(_)) {
+                self.error(
+                    Code::Order,
+                    step.span,
+                    format!("`into` writes a whole query's result, so it cannot stand in {place}"),
+                );
+            }
+        }
     }
 
     fn take(&mut self, expr: &ast::Expr, span: Span) -> Op {
@@ -1189,8 +1304,12 @@ fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
                         .filter(|name| !keys.iter().any(|key| key.name == *name)),
                 );
             },
-            Op::Filter(_) | Op::Sort(_) | Op::Take { .. } | Op::Flatten(_) | Op::Unsupported(_) => {
-            },
+            Op::Filter(_)
+            | Op::Sort(_)
+            | Op::Take { .. }
+            | Op::Flatten(_)
+            | Op::Into { .. }
+            | Op::Unsupported(_) => {},
         }
     }
     fields
@@ -1198,15 +1317,19 @@ fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
 
 /// Reports each step that stands where its kind cannot run.
 ///
-/// A read after a mutation or after `into` is `E-order`. A mutation after
-/// `group`, `aggregate`, or `join`, which leave rows with no single origin to
-/// write to, is `E-provenance`, and so is any mutation over a source whose
-/// rows such a step regrouped, `source_regrouping` the step's keyword. An
-/// `insert` right after a `filter` is `E-insert-filter`, since the filter
-/// would do nothing. A `set`, `unset`, or `rename` of a field an earlier
-/// `derive` made is `E-derived`.
+/// A read after a mutation or after `into` is `E-order`, and so is any other
+/// step after `into`, which ends the query. A step that does not parse is
+/// left to its own diagnostic.
+///
+/// A mutation after `group`, `aggregate`, or `join`, which leave rows with no
+/// single origin to write to, is `E-provenance`, and so is any mutation over
+/// a source whose rows such a step regrouped, `source_regrouping` the step's
+/// keyword. An `insert` right after a `filter` is `E-insert-filter`, since
+/// the filter would do nothing. A `set`, `unset`, or `rename` of a field an
+/// earlier `derive` made is `E-derived`.
 fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut Vec<Diagnostic>) {
     let mut writer: Option<&str> = None;
+    let mut sunk = false;
     let mut regrouped = source_regrouping.map(|keyword| ("the source's ", keyword));
     let mut derived: HashSet<&str> = HashSet::new();
     let mut previous: Option<&StepKind> = None;
@@ -1223,6 +1346,12 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
             refuse(
                 Code::Order,
                 format!("`{keyword}` reads, so it cannot follow `{writer}`"),
+            );
+        }
+        if sunk && !is_read(&step.kind) && !matches!(step.kind, StepKind::Error) {
+            refuse(
+                Code::Order,
+                format!("`{keyword}` cannot follow `into`, which ends the query"),
             );
         }
         if is_mutation(&step.kind) {
@@ -1258,7 +1387,10 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
             StepKind::Group { .. } | StepKind::Aggregate(_) | StepKind::Join { .. } => {
                 regrouped = Some(("", keyword));
             },
-            StepKind::Into(_) => writer = Some(keyword),
+            StepKind::Into(_) => {
+                writer = Some(keyword);
+                sunk = true;
+            },
             StepKind::Derive(tuple) => derived.extend(
                 tuple
                     .items
@@ -1672,6 +1804,17 @@ mod tests {
             })
     }
 
+    /// The code and message of each diagnostic that refuses `text`, as
+    /// `code: message`.
+    fn refusals(text: &str) -> Vec<String> {
+        planned(text, &shelf())
+            .err()
+            .into_iter()
+            .flatten()
+            .map(|diagnostic| format!("{}: {}", diagnostic.code.as_str(), diagnostic.message))
+            .collect()
+    }
+
     fn ops(text: &str) -> Vec<Op> {
         planned(text, &shelf())
             .expect("the text plans")
@@ -1949,6 +2092,16 @@ mod tests {
             ),
             ("set {a = 1}\nfilter a", &[Code::Order]),
             ("into out\nfilter a", &[Code::Order]),
+            ("into a\ninto b", &[Code::Order]),
+            ("into a\ndelete", &[Code::Order]),
+            ("let a = (from sales | into x)\nfrom a", &[Code::Order]),
+            ("from (from sales | into x)", &[Code::Order]),
+            ("group {rep} (into x)", &[Code::Order]),
+            (
+                "join r = (from sales | into x) (r.id == id)",
+                &[Code::Order],
+            ),
+            ("filter qty > 1\ninto out", &[]),
             ("filter a\ninsert {a = 1}", &[Code::InsertFilter]),
             ("derive {x = a}\nset {x = 1}", &[Code::Derived]),
             ("derive {x = a}\nunset {x}", &[Code::Derived]),
@@ -1957,6 +2110,43 @@ mod tests {
         ] {
             assert_eq!(codes(text), expected, "{text:?}");
         }
+    }
+
+    /// The refusal of an `into` in a query nested in another says where the
+    /// `into` stands.
+    #[test]
+    fn a_nested_into_names_its_place() {
+        let refused = |place: &str| {
+            [format!(
+                "E-order: `into` writes a whole query's result, so it cannot stand in {place}"
+            )]
+        };
+
+        assert_eq!(
+            [
+                refusals("let a = (from sales | into x)\nfrom a"),
+                refusals("from (from sales | into x)"),
+                refusals("group {rep} (into x)"),
+            ],
+            [
+                refused("a `let` binding"),
+                refused("a query in parentheses"),
+                refused("a `group`"),
+            ],
+        );
+    }
+
+    /// A step after `into` that reads nothing is refused as following the end
+    /// of the query, and one that does not parse has only its own diagnostic.
+    #[test]
+    fn a_step_after_into_is_refused() {
+        assert_eq!(
+            [refusals("into a\ndelete"), refusals("into a\nbogus")],
+            [
+                ["E-order: `delete` cannot follow `into`, which ends the query"],
+                ["E-syntax: this step does not parse"],
+            ],
+        );
     }
 
     /// A mutation after a step that left rows with no single origin names that
@@ -2050,6 +2240,53 @@ mod tests {
         }
     }
 
+    /// A bare name leaves the schema to the database, and an `into` with no
+    /// `mode` creates its target.
+    #[test]
+    fn into_lowers_its_target_and_mode() {
+        let created =
+            "Into { sink: Table(TableName { schema: None, name: \"out\" }), mode: Create }";
+        let lowered: Vec<String> = [
+            "into out",
+            "into mode:replace main.out",
+            "into mode:append \"out.csv\"",
+            "into mode:create out",
+        ]
+        .iter()
+        .flat_map(|text| ops(text))
+        .map(|op| format!("{op:?}"))
+        .collect();
+
+        assert_eq!(
+            lowered,
+            [
+                created,
+                "Into { sink: Table(TableName { schema: Some(\"main\"), name: \"out\" }), mode: \
+                 Replace }",
+                "Into { sink: File(\"out.csv\"), mode: Append }",
+                created,
+            ],
+        );
+    }
+
+    /// `mode` takes one of its three words, `into` takes no other option, and
+    /// a table name has at most two parts.
+    #[test]
+    fn into_options_and_names_are_checked() {
+        assert_eq!(
+            [
+                refusals("into mode:upsert out"),
+                refusals("into many:true out"),
+                refusals("into a.b.c"),
+            ],
+            [
+                ["E-arg: `mode` takes `create`, `replace`, or `append`"],
+                ["E-arg: `into` takes no option `many`"],
+                ["E-arg: `into` takes a table name or `schema.name`, or a file path in quotes"],
+            ],
+        );
+    }
+
     #[test]
     fn sorts_and_fields_name_what_they_read() {
         let ops = ops("sort {-revenue, date}\nselect {order_id, b.c}\nderive {x = qty * 2}");
@@ -2128,6 +2365,7 @@ mod tests {
                 fields("group {a} (take 1)"),
                 fields("from (from grid | select {b})\nderive {c = qty}"),
                 fields("join r = sales (==qty)"),
+                fields("into out"),
             ],
             [
                 vec!["a", "b"],
@@ -2141,6 +2379,7 @@ mod tests {
                 vec!["a", "b"],
                 vec!["b", "c"],
                 vec!["left", "r"],
+                vec!["a", "b"],
             ],
         );
     }
