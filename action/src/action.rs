@@ -83,7 +83,7 @@ pub trait Action: Debug + Send + 'static {
 /// options in chain order are `priority`, `palette_visible`, `aliases`,
 /// `command_name`, and `params`.
 macro_rules! define_action_def {
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -93,7 +93,7 @@ macro_rules! define_action_def {
             $crate::ActionPriority::Normal
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -104,7 +104,7 @@ macro_rules! define_action_def {
             palette_visible = true
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, palette_visible = $visible:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, palette_visible = $visible:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -116,7 +116,7 @@ macro_rules! define_action_def {
             aliases = &[]
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, aliases = $aliases:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, aliases = $aliases:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -128,7 +128,7 @@ macro_rules! define_action_def {
             aliases = $aliases
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, command_name = $command:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, command_name = $command:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -141,7 +141,7 @@ macro_rules! define_action_def {
             command_name_opt = Some($command)
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, aliases = $aliases:expr_2021, command_name = $command:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, aliases = $aliases:expr, command_name = $command:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -154,7 +154,7 @@ macro_rules! define_action_def {
             command_name_opt = Some($command)
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, params = $params:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, params = $params:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -168,7 +168,7 @@ macro_rules! define_action_def {
             params = $params
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, command_name = $command:expr_2021, params = $params:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, command_name = $command:expr, params = $params:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -182,7 +182,7 @@ macro_rules! define_action_def {
             params = $params
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, aliases = $aliases:expr_2021, params = $params:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, aliases = $aliases:expr, params = $params:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -196,7 +196,7 @@ macro_rules! define_action_def {
             params = $params
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, palette_visible = $visible:expr_2021, params = $params:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, palette_visible = $visible:expr, params = $params:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -210,7 +210,7 @@ macro_rules! define_action_def {
             params = $params
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, aliases = $aliases:expr_2021, command_name = $command:expr_2021, params = $params:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, aliases = $aliases:expr, command_name = $command:expr, params = $params:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -224,7 +224,7 @@ macro_rules! define_action_def {
             params = $params
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, palette_visible = $visible:expr_2021, aliases = $aliases:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, palette_visible = $visible:expr, aliases = $aliases:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -237,7 +237,7 @@ macro_rules! define_action_def {
             command_name_opt = None
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, palette_visible = $visible:expr_2021, aliases = $aliases:expr_2021, command_name_opt = $command:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, palette_visible = $visible:expr, aliases = $aliases:expr, command_name_opt = $command:expr) => {
         $crate::action::define_action_def!(
             $def,
             $name,
@@ -251,7 +251,7 @@ macro_rules! define_action_def {
             params = &[]
         );
     };
-    ($def:ident, $name:expr_2021, $kind:expr_2021, $short:expr_2021, $long:expr_2021, $priority:expr_2021, palette_visible = $visible:expr_2021, aliases = $aliases:expr_2021, command_name_opt = $command:expr_2021, params = $params:expr_2021) => {
+    ($def:ident, $name:expr, $kind:expr, $short:expr, $long:expr, $priority:expr, palette_visible = $visible:expr, aliases = $aliases:expr, command_name_opt = $command:expr, params = $params:expr) => {
         #[derive(Debug)]
         pub struct $def;
 
