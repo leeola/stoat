@@ -25,8 +25,8 @@ use stoat::{
     table::{
         self,
         relation::{self, RelationRef},
-        write, CellEdit, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout, TableResult,
-        TableSource, TableState,
+        write, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
+        TableResult, TableSource, TableState,
     },
     test_fixture::{
         mouse_event,
@@ -4357,4 +4357,167 @@ fn escape_takes_the_import_notice_down_for_good() {
         (dismissed, opens_with_notice(&mut h, &path)),
         ((false, TableFocus::Grid), false),
     );
+}
+
+/// A [`duck_table`] over the `main.orders` of [`ORDERS_SQL`], whose STRUCT,
+/// list of STRUCTs, and JSON columns are nested.
+fn orders_table() -> TestHarness {
+    duck_table("stoat.duckdb", ORDERS_SQL)
+}
+
+/// The focused table's open row, where its cursor stands, and its cursor, after
+/// `keys`.
+fn row_detail_after(h: &mut TestHarness, keys: &str) -> (Option<usize>, GridSpot, (usize, usize)) {
+    h.type_keys(keys);
+    let table = focused_table(h);
+    (table.open_row, table.spot, table.cursor)
+}
+
+/// `h` on the first column of a relation with a nested column puts the cursor
+/// on the row numbers, which the keymap reads as `table_spot`, and `j` there
+/// walks rows without leaving them.
+#[test]
+fn h_on_the_first_column_steps_onto_the_row_numbers() {
+    let mut h = orders_table();
+    h.type_keys("h");
+    let stepped = {
+        let table = focused_table(&h);
+        (table.spot, table.cursor, predicate(&h, "table_spot"))
+    };
+    h.type_keys("j");
+    let walked = (focused_table(&h).spot, focused_table(&h).cursor);
+
+    assert_eq!(
+        (stepped, walked),
+        (
+            (
+                GridSpot::Lead,
+                (0, 0),
+                Some(StateValue::String("lead".into())),
+            ),
+            (GridSpot::Lead, (1, 0)),
+        ),
+    );
+}
+
+/// A relation with no nested column has no row to open, so `h` on its first
+/// column keeps the cursor on the cell.
+#[test]
+fn a_relation_with_no_nested_column_has_no_row_number_spot() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+
+    assert_eq!(
+        row_detail_after(&mut h, "h"),
+        (None, GridSpot::Cell, (0, 0))
+    );
+}
+
+/// `l` on the row numbers opens the cursor's row and `h` closes it. `l` on the
+/// open row's number puts the cursor on the first column and leaves the row
+/// open.
+#[test]
+fn l_on_the_row_numbers_opens_the_row_and_h_closes_it() {
+    let mut h = orders_table();
+
+    assert_eq!(
+        [
+            row_detail_after(&mut h, "h l"),
+            row_detail_after(&mut h, "h"),
+            row_detail_after(&mut h, "l l"),
+        ],
+        [
+            (Some(0), GridSpot::Lead, (0, 0)),
+            (None, GridSpot::Lead, (0, 0)),
+            (Some(0), GridSpot::Cell, (0, 0)),
+        ],
+    );
+}
+
+/// Enter on the row numbers opens the cursor's row.
+#[test]
+fn enter_on_the_row_numbers_opens_the_row() {
+    let mut h = orders_table();
+
+    assert_eq!(
+        row_detail_after(&mut h, "h Enter"),
+        (Some(0), GridSpot::Lead, (0, 0))
+    );
+}
+
+/// Enter on the row numbers opens the row while the query previews a write,
+/// and the write waits for an Enter on a cell.
+#[test]
+fn enter_on_the_row_numbers_opens_the_row_while_a_write_is_pending() {
+    let mut h = orders_table();
+    sales_query(&mut h, "into copy");
+    h.settle();
+    let opened = row_detail_after(&mut h, "h Enter");
+    let unwritten = row_counts(&h, WORKSPACE_DATABASE);
+    h.type_keys("l Enter");
+    h.settle();
+
+    assert_eq!(
+        (opened, unwritten, row_counts(&h, WORKSPACE_DATABASE)),
+        (
+            (Some(0), GridSpot::Lead, (0, 0)),
+            vec![("main.orders".to_string(), Some(3))],
+            vec![
+                ("main.orders".to_string(), Some(3)),
+                ("main.copy".to_string(), Some(3)),
+            ],
+        ),
+    );
+}
+
+/// `h` on the number of a row other than the open one leaves the open row
+/// open, since `h` closes only the cursor's own row.
+#[test]
+fn h_on_another_rows_number_keeps_the_open_row() {
+    let mut h = orders_table();
+
+    assert_eq!(
+        row_detail_after(&mut h, "h l j h"),
+        (Some(0), GridSpot::Lead, (1, 0))
+    );
+}
+
+/// Opening a row closes the row open before it, since one row shows its
+/// details at a time. `G` keeps the cursor on the row numbers.
+#[test]
+fn opening_a_row_closes_the_other() {
+    let mut h = orders_table();
+
+    assert_eq!(
+        row_detail_after(&mut h, "h l G l"),
+        (Some(2), GridSpot::Lead, (2, 0))
+    );
+}
+
+/// A row whose nested cells are all null has nothing to open, so `l` on its
+/// number puts the cursor on its first column.
+#[test]
+fn a_row_of_null_nested_cells_does_not_open() {
+    let mut h = duck_table(
+        "stoat.duckdb",
+        &format!("{ORDERS_SQL} INSERT INTO orders VALUES (10240, NULL, NULL, NULL, NULL, 1.00);"),
+    );
+    let expands: Vec<bool> = (0..4).map(|row| focused_table(&h).expands(row)).collect();
+
+    assert_eq!(
+        (expands, row_detail_after(&mut h, "G h l")),
+        (
+            vec![true, true, true, false],
+            (None, GridSpot::Cell, (3, 0))
+        ),
+    );
+}
+
+/// The open row closes when a finished run's result no longer holds it.
+#[test]
+fn an_open_row_closes_when_a_run_drops_it() {
+    let mut h = orders_table();
+    let opened = row_detail_after(&mut h, "G h l").0;
+    sales_query(&mut h, "filter order_id == 10245");
+
+    assert_eq!((opened, focused_table(&h).open_row), (Some(2), None));
 }

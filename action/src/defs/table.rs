@@ -210,6 +210,29 @@ define_action!(
 );
 
 define_action!(
+    TableRowOpenDef,
+    TableRowOpen,
+    "TableRowOpen",
+    ActionKind::TableRowOpen,
+    "open the table row's details",
+    "On the row numbers of the focused table view, open the cursor row's \
+     nested values as rows under it, or move to the first column when the row \
+     is open already or holds no nested value.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    TableRowCloseDef,
+    TableRowClose,
+    "TableRowClose",
+    ActionKind::TableRowClose,
+    "close the table row's details",
+    "On the row numbers or on a detail row of the focused table view, close \
+     the open row's detail rows and keep the cursor on that row's number.",
+    ActionPriority::Rare
+);
+
+define_action!(
     TableSortDef,
     TableSort,
     "TableSort",

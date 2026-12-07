@@ -543,6 +543,9 @@ pub struct EngineType {
     /// The value's DuckDB type as a table's header writes it, from
     /// [`DuckType::tag`].
     pub tag: String,
+    /// The value's DuckDB type, which says whether a row opens into the
+    /// values it holds.
+    pub ty: DuckType,
 }
 
 /// What a table's runs have sent, which the grid draws.
@@ -584,6 +587,12 @@ pub struct TableResult {
     /// A result of fewer than two rows has none, since a lone value repeats
     /// nothing whatever the column holds.
     pub keys: Vec<bool>,
+    /// Whether each of [`Self::columns`] holds a value of a type
+    /// [`DuckType::nested`] reads as nested, such as a STRUCT or a JSON value,
+    /// which its row opens into.
+    ///
+    /// A file's table has none, since no engine typed its values.
+    pub nested: Vec<bool>,
     /// What the last run that finished counted.
     pub summary: Option<Summary>,
     /// Why the last run could not read its document or run its query.
@@ -732,6 +741,17 @@ pub struct ColumnMenu {
     pub distinct: usize,
 }
 
+/// Where the grid's cursor stands in its row, on a cell or on the row's
+/// number, where a row with a nested value opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridSpot {
+    #[default]
+    Cell,
+    /// The row numbers, which a step left from the first column of a result
+    /// with a nested column reaches.
+    Lead,
+}
+
 /// How a table view lays its rows out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableLayout {
@@ -832,6 +852,19 @@ pub struct TableState {
     /// The cell the cursor stands on, its row and its column in
     /// [`Self::result`].
     pub cursor: (usize, usize),
+    /// Whether the cursor stands on its cell or on its row's number.
+    ///
+    /// A move to a column takes it back to the cell, and a step of rows keeps
+    /// it where it is.
+    pub spot: GridSpot,
+    /// The result row whose nested values show as detail rows under it.
+    ///
+    /// One row is open at a time. The index outlives a run, as the tree's open
+    /// paths do, and closes when a finished run holds no nested value at it.
+    ///
+    /// See also:
+    /// - [`Self::open`] for the row while the result holds it.
+    pub open_row: Option<usize>,
     /// The byte of the source's text whose cell the cursor moves to once the
     /// run over the source's current text ends.
     ///
@@ -989,6 +1022,8 @@ impl TableState {
             chips: Vec::new(),
             result: TableResult::default(),
             cursor: (0, 0),
+            spot: GridSpot::Cell,
+            open_row: None,
             seek: None,
             scroll: (0, 0),
             viewport: (0, 0),
@@ -1028,17 +1063,29 @@ impl TableState {
     /// A step past the result's first or last row or column stops there. Under
     /// the tree layout the cursor steps through the tree's rows, and a step of
     /// columns does nothing.
+    ///
+    /// A step left from the first column of a result with a nested column
+    /// puts the cursor on its row's number, where a step of rows keeps it and
+    /// a step of columns does nothing.
     pub fn move_cursor(&mut self, rows: isize, columns: isize) {
         if self.layout == TableLayout::Tree {
             self.tree_cursor = self.tree_cursor.saturating_add_signed(rows);
             self.clamp_tree();
             return;
         }
+        if self.spot == GridSpot::Lead && columns != 0 {
+            return;
+        }
+
         let (row, column) = self.cursor;
-        self.cursor_to(
-            Some(row.saturating_add_signed(rows)),
-            Some(column.saturating_add_signed(columns)),
-        );
+        if columns < 0 && column == 0 && self.result.nested.contains(&true) {
+            self.spot = GridSpot::Lead;
+        }
+        let column = match self.spot {
+            GridSpot::Cell => Some(column.saturating_add_signed(columns)),
+            GridSpot::Lead => None,
+        };
+        self.cursor_to(Some(row.saturating_add_signed(rows)), column);
     }
 
     /// Put the cursor on `row` and `column`, keeping the cursor's own row or
@@ -1046,11 +1093,17 @@ impl TableState {
     ///
     /// A row or column past the result's last stops on the last. Under the tree
     /// layout `row` is a row of the tree, and `column` does nothing.
+    ///
+    /// A `column` puts a cursor on the row numbers back on a cell, and with
+    /// none it stays on the row numbers.
     pub fn cursor_to(&mut self, row: Option<usize>, column: Option<usize>) {
         if self.layout == TableLayout::Tree {
             self.tree_cursor = row.unwrap_or(self.tree_cursor);
             self.clamp_tree();
             return;
+        }
+        if column.is_some() {
+            self.spot = GridSpot::Cell;
         }
         self.cursor = (
             row.unwrap_or(self.cursor.0),
@@ -1161,11 +1214,13 @@ impl TableState {
     /// flipped.
     ///
     /// Only a JSON or NDJSON source has a tree, so a CSV, a TSV, and a
-    /// database's relation keep their grid.
+    /// database's relation keep their grid. A flip puts the grid's cursor on
+    /// its cell, since the tree has no row numbers to stand on.
     pub fn toggle_layout(&mut self) -> bool {
         if !self.source.structured() {
             return false;
         }
+        self.spot = GridSpot::Cell;
         self.layout = match self.layout {
             TableLayout::Grid => TableLayout::Tree,
             TableLayout::Tree => TableLayout::Grid,
@@ -1228,6 +1283,56 @@ impl TableState {
         if let Some(parent) = parent {
             self.tree_cursor = parent;
             self.clamp_tree();
+        }
+    }
+
+    /// Whether result row `row` opens into detail rows, as a row does that
+    /// holds a value other than null in one of the result's nested columns.
+    ///
+    /// A row past the result's last opens into none.
+    pub fn expands(&self, row: usize) -> bool {
+        let Some(row) = self.result.rows.get(row) else {
+            return false;
+        };
+        self.result
+            .columns
+            .iter()
+            .zip(&self.result.nested)
+            .filter(|&(_, &nested)| nested)
+            .any(|(column, _)| {
+                shape::cell(row, column).is_some_and(|value| value.kind() != Kind::Null)
+            })
+    }
+
+    /// The open row while the result holds it.
+    ///
+    /// [`Self::open_row`] outlives a run, so a result too short to hold the row
+    /// answers `None`.
+    pub fn open(&self) -> Option<usize> {
+        self.open_row.filter(|&row| row < self.result.rows.len())
+    }
+
+    /// Open the detail rows of the cursor's row from the row numbers, or put
+    /// the cursor on the first column.
+    ///
+    /// The row opens when the cursor stands on its number, it is not open
+    /// already, and it [`Self::expands`], which closes any other open row.
+    /// Otherwise the cursor moves to the row's first cell.
+    pub fn open_detail(&mut self) {
+        let row = self.cursor.0;
+        if self.spot == GridSpot::Lead && self.open() != Some(row) && self.expands(row) {
+            self.open_row = Some(row);
+            return;
+        }
+        self.cursor_to(None, Some(0));
+    }
+
+    /// Close the open row when the cursor stands on it, and leave the cursor
+    /// on its number.
+    pub fn close_detail(&mut self) {
+        if self.open_row == Some(self.cursor.0) {
+            self.open_row = None;
+            self.spot = GridSpot::Lead;
         }
     }
 
@@ -1760,9 +1865,13 @@ impl TableState {
                 self.result.engine = pushed
                     .types
                     .iter()
-                    .map(|(path, text)| EngineType {
-                        path: path.clone(),
-                        tag: DuckType::parse(text).tag(),
+                    .map(|(path, text)| {
+                        let ty = DuckType::parse(text);
+                        EngineType {
+                            path: path.clone(),
+                            tag: ty.tag(),
+                            ty,
+                        }
                     })
                     .collect();
                 if pushed.whole {
@@ -1786,6 +1895,9 @@ impl TableState {
                 self.clear_once();
                 self.result.summary = Some(summary);
                 self.result.running = false;
+                if self.open_row.is_some_and(|row| !self.expands(row)) {
+                    self.open_row = None;
+                }
             },
             TableMsg::Event(Event::Error(error)) => {
                 self.publish_current(query, slice::from_ref(&error));
@@ -1826,7 +1938,22 @@ impl TableState {
     /// Measure each of the result's columns as wide as its name with the marks
     /// the chips put after it and its Type Tag, or its widest cell, and again
     /// with its engine type as its only tag, for the pixel grid.
+    ///
+    /// Each column's [`TableResult::nested`] is read here too, from the engine
+    /// type at its path, since every change of the columns measures them again.
     fn fit_widths(&mut self) {
+        self.result.nested = self
+            .result
+            .columns
+            .iter()
+            .map(|column| {
+                self.result
+                    .engine
+                    .iter()
+                    .find(|engine| engine.path == column.path)
+                    .is_some_and(|engine| engine.ty.nested())
+            })
+            .collect();
         let (widths, pixel_widths) = {
             let (columns, rows) = (&self.result.columns, &self.result.rows);
             let tags: Vec<_> = columns
@@ -3646,7 +3773,7 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         editor_state::EditorId,
         host::{
-            duckdb::{ColumnInfo, RelationKind},
+            duckdb::{types::DuckType, ColumnInfo, RelationKind},
             Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost, RelationInfo,
         },
         test_fixture::{render_job_list::M1, table::ORDERS_JSON},
@@ -4070,6 +4197,7 @@ mod tests {
                 [EngineType {
                     path: customer,
                     tag: "STRUCT(tier)".to_string(),
+                    ty: DuckType::Struct(vec![("tier".to_string(), DuckType::Varchar)]),
                 }]
                 .as_slice(),
             ),

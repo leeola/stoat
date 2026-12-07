@@ -210,6 +210,18 @@ pub(super) fn collapse(stoat: &mut Stoat) -> UpdateEffect {
     on_focused_table(stoat, TableState::collapse)
 }
 
+/// Open the detail rows of the row whose number the focused table's cursor
+/// stands on, or put the cursor on the row's first cell.
+pub(super) fn open_row(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, TableState::open_detail)
+}
+
+/// Close the focused table's open row when its cursor stands on that row, and
+/// leave the cursor on the row's number.
+pub(super) fn close_row(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, TableState::close_detail)
+}
+
 /// Turn the sort on the focused table's cursor column one step, from none to
 /// ascending, to descending, and to none again, in the table's query.
 pub(super) fn sort(stoat: &mut Stoat) -> UpdateEffect {

@@ -837,6 +837,8 @@ on init {
 #                  grid, query, or menu, absent with no table focused
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
+#   table_spot     where the focused table view's grid cursor stands, cell or
+#                  lead (its row's number), absent with no table focused
 #   table_pending  the focused table view's query previews a write into a
 #                  table and no write of it is going, which Enter applies
 #   table_notice   the focused table view shows its Import Notice, which
@@ -1783,7 +1785,7 @@ on key {
         m -> TableColumnMenu() "column menu";
         Enter -> TableCellEdit() "edit cell";
     }
-    view == table && table_focus == grid && table_pending && mode == normal {
+    view == table && table_focus == grid && table_pending && table_spot == cell && mode == normal {
         Enter -> TableApply() "apply";
     }
     view == table && table_focus == grid && table_layout == tree && mode == normal {
@@ -1795,6 +1797,13 @@ on key {
     }
     view == table && table_focus == grid && table_notice && mode == normal {
         Escape -> TableNoticeClose() "stay raw";
+    }
+    view == table && table_focus == grid && table_spot == lead && mode == normal {
+        l -> TableRowOpen() "open row";
+        Right -> TableRowOpen() "open row";
+        Enter -> TableRowOpen() "open row";
+        h -> TableRowClose() "close row";
+        Left -> TableRowClose() "close row";
     }
     view == table && table_focus == menu && mode == normal {
         j -> TableMenuNext();

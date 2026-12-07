@@ -587,6 +587,8 @@ action_kinds! {
     TableToggleLayout,
     TableExpand,
     TableCollapse,
+    TableRowOpen,
+    TableRowClose,
     TableSort,
     TableFilterValue,
     TableFilterOut,

@@ -4797,18 +4797,20 @@ mod tests {
 
     /// Enter in a table's grid applies a pending write in either layout, and
     /// with none it keeps the cell editor in the grid layout and the open in
-    /// the tree layout.
+    /// the tree layout. On the row numbers it opens the row, a pending write
+    /// or not.
     #[test]
     fn enter_applies_a_pending_write_in_the_grid() {
         let config = parse_config(DEFAULT_KEYMAP);
         let keymap = Keymap::compile(&config);
-        let enter = |layout: &str, pending: bool| {
+        let enter = |layout: &str, pending: bool, spot: &str| {
             let grid = TestState::new()
                 .set("mode", StateValue::String("normal".into()))
                 .set("view", StateValue::String("table".into()))
                 .set("table_focus", StateValue::String("grid".into()))
                 .set("table_layout", StateValue::String(layout.into()))
-                .set("table_pending", StateValue::Bool(pending));
+                .set("table_pending", StateValue::Bool(pending))
+                .set("table_spot", StateValue::String(spot.into()));
             keymap
                 .lookup(&grid, &key_event(KeyCode::Enter, KeyModifiers::NONE))
                 .expect("Enter is bound in the grid")
@@ -4819,16 +4821,18 @@ mod tests {
 
         assert_eq!(
             [
-                enter("grid", true),
-                enter("tree", true),
-                enter("grid", false),
-                enter("tree", false),
+                enter("grid", true, "cell"),
+                enter("tree", true, "cell"),
+                enter("grid", false, "cell"),
+                enter("tree", false, "cell"),
+                enter("grid", true, "lead"),
             ],
             [
                 ["TableApply"],
                 ["TableApply"],
                 ["TableCellEdit"],
                 ["TableExpand"],
+                ["TableRowOpen"],
             ],
         );
     }

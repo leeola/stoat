@@ -9,7 +9,7 @@ use crate::{
     lsp::{registry::LspRegistry, LspSymbolKind},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    table::{TableFocus, TableLayout, TableState},
+    table::{GridSpot, TableFocus, TableLayout, TableState},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -58,6 +58,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "tabular",
     "table_focus",
     "table_layout",
+    "table_spot",
     "table_pending",
     "table_notice",
 ];
@@ -97,6 +98,10 @@ pub struct Flags {
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
     /// table focused. See [`TableState::layout`].
     pub(crate) table_layout: Option<&'static str>,
+    /// Where the focused table view's grid cursor stands, `cell` or `lead`
+    /// for its row's number, or `None` with no table focused. See
+    /// [`TableState::spot`].
+    pub(crate) table_spot: Option<&'static str>,
     /// Whether the focused table view has a pending write and no write of it
     /// is going, which `Enter` in the grid applies. See
     /// [`TableState::pending_into`] and [`TableState::writing`].
@@ -178,6 +183,10 @@ impl Flags {
             table_layout: ws.focused_table().map(|table| match table.layout {
                 TableLayout::Grid => "grid",
                 TableLayout::Tree => "tree",
+            }),
+            table_spot: ws.focused_table().map(|table| match table.spot {
+                GridSpot::Cell => "cell",
+                GridSpot::Lead => "lead",
             }),
             table_pending: ws
                 .focused_table()
@@ -261,6 +270,9 @@ pub struct StoatKeymapState<'a> {
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
     /// focused, so a bare `table_layout` reads false.
     table_layout: Option<StateValue>,
+    /// Where the focused table view's grid cursor stands, `cell` or `lead`.
+    /// Absent with no table focused, so a bare `table_spot` reads false.
+    table_spot: Option<StateValue>,
     /// Whether the focused table view has a pending write and no write of it
     /// is going.
     table_pending: StateValue,
@@ -375,6 +387,7 @@ impl<'a> StoatKeymapState<'a> {
             table_layout: flags
                 .table_layout
                 .map(|layout| StateValue::String(layout.into())),
+            table_spot: flags.table_spot.map(|spot| StateValue::String(spot.into())),
             table_pending: StateValue::Bool(flags.table_pending),
             table_notice: StateValue::Bool(flags.table_notice),
             panes: StateValue::Number(f64::from(flags.panes)),
@@ -529,6 +542,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "trail" => self.trail.as_ref(),
             "table_focus" => self.table_focus.as_ref(),
             "table_layout" => self.table_layout.as_ref(),
+            "table_spot" => self.table_spot.as_ref(),
             "table_pending" => Some(&self.table_pending),
             "table_notice" => Some(&self.table_notice),
             "panes" => Some(&self.panes),

@@ -1133,6 +1133,22 @@ fn the_cursor_row_and_column_header_are_filled() {
     );
 }
 
+/// A cursor on the row numbers fills its row from the gutter to the frame,
+/// and neither the cell nor the header of the column it left.
+#[test]
+fn the_cursor_on_the_row_numbers_fills_no_cell() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    let mut h = shown_duck(themed(h, &cursor_theme(), "marked"), ORDERS_SQL);
+    h.type_keys("h");
+    h.snapshot();
+
+    assert_eq!(
+        (runs_of(&h, ROW_CURSOR), runs_of(&h, COLUMN_CURSOR)),
+        (vec![(4, 1..119)], Vec::new()),
+    );
+}
+
 /// A tree cursor on a row no Path Column reads, as a record's own row or its
 /// `customer` record's, fills that row alone from the gutter to the frame, and
 /// `j j j` moves the fill from the first record down to its `customer`.
@@ -2426,7 +2442,7 @@ fn a_nested_cell_reads_its_preview() {
         (parts(&row), inks.map(|(x, _)| ink(&h, x, 4))),
         (
             vec![
-                "1",
+                "\u{25b8} 1",
                 "10245",
                 "{name: \"Rue\", tier: \"gold\", \u{2026}}",
                 "[{\u{2026}}]",
@@ -2435,6 +2451,32 @@ fn a_nested_cell_reads_its_preview() {
                 "118.00",
             ],
             inks.map(|(_, name)| scope_fg(&h, name)),
+        ),
+    );
+}
+
+/// A row with a nested value leads its number with U+25B8, and with U+25BE
+/// once `h l` opens it. The cell grid writes the mark in the gutter's first
+/// cell, and the pixel grid draws it in the number's run, which still ends 26
+/// px into the frame.
+///
+/// A harness draws the Small size at a full cell, where the mark, its space,
+/// and a digit would start left of the frame's inner left, so the pixel run
+/// leaves the space out.
+#[test]
+fn a_row_with_a_nested_cell_leads_with_its_expander() {
+    let mut cells = duck_in_cells(ORDERS_SQL);
+    let closed = [4, 5].map(|y| field(&cells, y, 1..4));
+    cells.type_keys("h l");
+    cells.snapshot();
+    let pixels = duck_in_pixels(ORDERS_SQL);
+
+    assert_eq!(
+        (closed, field(&cells, 4, 1..4), lead_runs(&pixels, 0)),
+        (
+            ["\u{25b8} 1".to_string(), "\u{25b8} 2".to_string()],
+            "\u{25be} 1".to_string(),
+            row_number(&pixels, "\u{25b8}1"),
         ),
     );
 }
@@ -5050,6 +5092,18 @@ fn the_cursor_row_fills_eighteen_px_and_the_cell_its_padded_column() {
     );
 }
 
+/// A pixel grid's cursor on the row numbers fills its row across the frame
+/// and no cell of the column it left.
+#[test]
+fn the_pixel_cursor_on_the_row_numbers_fills_the_row_alone() {
+    let h = themed(TestHarness::with_size(120, 24), &cursor_theme(), "marked");
+    let mut h = shown_duck(pixel_stoatty(h), ORDERS_SQL);
+    h.type_keys("h");
+    h.snapshot();
+
+    assert_eq!(cursor_bars(&h), vec![cursor_row(&h, 0)]);
+}
+
 /// A split leaves the pixel grid in the pane above and moves the focus to a
 /// grid of its own below. Only the grid below fills its cursor's row and cell,
 /// though the pane above draws its colors unfaded.
@@ -6288,12 +6342,13 @@ fn lead_runs(h: &TestHarness, row: u16) -> Vec<LeadRun> {
         .collect()
 }
 
-/// The lead of a pixel grid row whose number reads `text`, one run at the
-/// Small size in `ui.table.row.number`, its right end 26 px into the frame.
+/// The lead of a pixel grid row whose number, with any mark before it, reads
+/// `text`, one run at the Small size in `ui.table.row.number`, its right end 26
+/// px into the frame.
 fn row_number(h: &TestHarness, text: &str) -> Vec<LeadRun> {
     let [.., left] = frame_inner(h);
     let small = h.stoat.theme.type_scale(TypeRole::Small);
-    let advance = text_run::advance_sixteenths(text.len(), small);
+    let advance = text_run::advance_sixteenths(text.chars().count(), small);
     let col = px_col(left + 26) - i16::try_from(advance).expect("a run on screen");
     vec![(col, ROW_NUMBER, small, false, text.to_string())]
 }

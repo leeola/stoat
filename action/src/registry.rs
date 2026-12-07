@@ -161,8 +161,9 @@ use crate::{
             TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
             TableFormatQuery, TableImport, TableLastColumn, TableLastRow, TableLeft,
             TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
-            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRun,
-            TableSort, TableToggleLayout, TableUndoQuery, TableUp, TableView,
+            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
+            TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
+            TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1116,6 +1117,8 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableToggleLayout::DEF, |_| Ok(Box::new(TableToggleLayout)));
     add(TableExpand::DEF, |_| Ok(Box::new(TableExpand)));
     add(TableCollapse::DEF, |_| Ok(Box::new(TableCollapse)));
+    add(TableRowOpen::DEF, |_| Ok(Box::new(TableRowOpen)));
+    add(TableRowClose::DEF, |_| Ok(Box::new(TableRowClose)));
     add(TableSort::DEF, |_| Ok(Box::new(TableSort)));
     add(TableFilterValue::DEF, |_| Ok(Box::new(TableFilterValue)));
     add(TableFilterOut::DEF, |_| Ok(Box::new(TableFilterOut)));
@@ -1879,6 +1882,8 @@ mod tests {
         "TableToggleLayout",
         "TableExpand",
         "TableCollapse",
+        "TableRowOpen",
+        "TableRowClose",
         "TableSort",
         "TableFilterValue",
         "TableFilterOut",
@@ -2671,7 +2676,8 @@ mod tests {
         // + 1 TableApply.
         // + 1 TableImport.
         // + 1 TableNoticeClose.
-        assert_eq!(all().count(), 589);
+        // + 2 table row details.
+        assert_eq!(all().count(), 591);
     }
 
     #[test]

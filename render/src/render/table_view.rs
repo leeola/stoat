@@ -31,7 +31,7 @@ use stoat_state::{
     },
     pane::Pane,
     table::{
-        self, relation, FrameKind, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus,
+        self, relation, FrameKind, GridSpot, MenuEntry, PlacedRow, StripHit, TableBox, TableFocus,
         TableLayout, TableRegions, TableResult, TableState,
     },
     theme::{scope, Theme, TypeRole, FULL_CELL_SCALE},
@@ -918,6 +918,10 @@ pub(crate) fn render_table(
 /// switch go into `strip_hits` by the cells they take.
 ///
 /// The strip's Capability Strip lights `edit` when `state` is `editable`.
+///
+/// A body row with a nested value writes the triangle of its [`row_mark`] in
+/// the gutter's first cell, which the gutter keeps blank before the widest
+/// number.
 #[allow(clippy::too_many_arguments)]
 fn paint_regions(
     menu_area: Option<Rect>,
@@ -979,6 +983,9 @@ fn paint_regions(
         let ordinal = u32::try_from(index + 1).unwrap_or(u32::MAX);
         let x = regions.body.x;
         paint::render_side_num(buf, &mut number, x, y, ordinal, numbers, number_width);
+        if let Some(mark) = row_mark(state, index).and_then(|mark| mark.chars().next()) {
+            text::write_cell(buf, x, y, mark, numbers);
+        }
 
         for placed in columns {
             let column = &result.columns[placed.index];
@@ -2041,6 +2048,10 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// style of its role, the first 6 px inside the column and each next where the
 /// one before it ends.
 ///
+/// A row with a nested value leads its number with the mark [`row_mark`] gives
+/// it in the same run. Where that run would start left of the frame's inner
+/// left, the mark's space is left out.
+///
 /// A `grid_focused` grid's Column Menu draws over the rows last, by
 /// [`paint_menu_px`].
 ///
@@ -2096,17 +2107,17 @@ fn paint_grid_px(
     let number_scale = theme.type_scale(TypeRole::Small);
     let lead_end = look.inner()[0] + m.px(TableBox::LEAD_PX);
     let number_end = m.px_cols(lead_end - m.px(ROW_NUMBER_PAD_PX));
-    let mut digits = String::new();
+    let number_room = number_end.saturating_sub(m.px_cols(look.inner()[0]));
+    let mut number = String::new();
 
     let editing = state.cell_edit.as_ref().map(|edit| (edit.row, edit.column));
     let shown = result.rows.iter().enumerate().skip(state.scroll.0);
     for (placed, (index, row)) in body.zip(shown) {
         let anchor = placer.line(m, area, placed.line, scene);
-        digits.clear();
-        write!(digits, "{}", index + 1).expect("writing to a String is infallible");
-        let advance = text_run::advance_sixteenths(digits.len(), number_scale);
+        let mark = row_mark(state, index);
+        let advance = write_lead_number(&mut number, mark, index + 1, number_room, number_scale);
         let col = number_end.saturating_sub(advance);
-        grid_run(col, &digits, number_color, number_style, number_scale).render(anchor, buf, scene);
+        grid_run(col, &number, number_color, number_style, number_scale).render(anchor, buf, scene);
 
         for px in columns {
             if editing == Some((index, px.index)) {
@@ -2139,6 +2150,33 @@ fn paint_grid_px(
     }
 }
 
+/// Write row number `ordinal` after its `mark` into `text`, and answer the
+/// run's advance at `scale`.
+///
+/// The mark's space is left out when the run would be wider than `room`, the
+/// sixteenths from the frame's inner left to the number's end, so a long
+/// number keeps its mark inside the frame.
+fn write_lead_number(
+    text: &mut String,
+    mark: Option<&str>,
+    ordinal: usize,
+    room: u16,
+    scale: u16,
+) -> u16 {
+    text.clear();
+    text.push_str(mark.unwrap_or_default());
+    write!(text, "{ordinal}").expect("writing to a String is infallible");
+    let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+
+    match mark {
+        Some(mark) if advance > room => {
+            text.replace_range(..mark.len(), mark.trim_end());
+            text_run::advance_sixteenths(text.chars().count(), scale)
+        },
+        _ => advance,
+    }
+}
+
 /// Fill the cursor's body row of `state`'s pixel grid across `scratch`'s frame
 /// in `ui.table.row.cursor`'s background, then the cursor's cell across its
 /// column of `columns`, pads included, in `ui.table.column.cursor`'s, where
@@ -2146,7 +2184,7 @@ fn paint_grid_px(
 ///
 /// The cell's bar goes out after the row's, so the cell's color draws over the
 /// row's. Each color fades as the pane's colors do, and a background with no
-/// RGB value draws no bar.
+/// RGB value draws no bar. A cursor on its row's number fills the row alone.
 #[allow(clippy::too_many_arguments)]
 fn paint_cursor_px(
     scratch: &Scratch<'_>,
@@ -2176,6 +2214,7 @@ fn paint_cursor_px(
     );
     let cell = columns
         .iter()
+        .filter(|_| state.spot == GridSpot::Cell)
         .find(|px| px.index == state.cursor.1)
         .map(|px| {
             let x = m.px_cols(px.left);
@@ -4185,6 +4224,8 @@ fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<P
 
 /// Fill the cursor's row with the row cursor's background, and the cursor's
 /// own cell with the column cursor's, where the grid shows them.
+///
+/// A cursor on its row's number fills the row alone.
 fn paint_cursor(
     state: &TableState,
     columns: &[Placed],
@@ -4199,6 +4240,9 @@ fn paint_cursor(
 
     let row_bg = theme.get(scope::UI_TABLE_ROW_CURSOR).bg;
     fill(buf, regions.body.left()..regions.body.right(), y, row_bg);
+    if state.spot == GridSpot::Lead {
+        return;
+    }
     if let Some(placed) = columns.iter().find(|placed| placed.index == state.cursor.1) {
         let column_bg = theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg;
         fill(buf, placed.slot(), y, column_bg);
@@ -4236,7 +4280,8 @@ fn fill(buf: &mut Buffer, xs: Range<u16>, y: u16, bg: Option<Color>) {
 /// A column a Filter Chip tests carries [`FILTER_MARK`] after its name in the
 /// filter chip's foreground, and one a Sort Chip orders by carries the sort's
 /// arrow in the sort chip's. In a `focused` pane the cursor's column fills
-/// with the column cursor's background, its name, marks, and tag on it.
+/// with the column cursor's background, its name, marks, and tag on it, unless
+/// the cursor stands on its row's number.
 fn paint_header(
     state: &TableState,
     columns: &[Placed],
@@ -4256,7 +4301,7 @@ fn paint_header(
     let cursor_bg = theme
         .get(scope::UI_TABLE_COLUMN_CURSOR)
         .bg
-        .filter(|_| focused);
+        .filter(|_| focused && state.spot == GridSpot::Cell);
     let scale = theme.type_scale(TypeRole::Small);
     let previews = state.previews();
     for placed in columns {
@@ -4371,6 +4416,16 @@ fn row_number_style(theme: &Theme) -> Style {
         .patch(theme.get(scope::UI_TABLE_ROW_NUMBER))
 }
 
+/// The mark before the number of `state`'s result row `row`, [`TREE_OPEN`]
+/// while the row is open and [`TREE_CLOSED`] while it has a nested value to
+/// open, as the StructTable board leads such a row.
+fn row_mark(state: &TableState, row: usize) -> Option<&'static str> {
+    if state.open() == Some(row) {
+        return Some(TREE_OPEN);
+    }
+    state.expands(row).then_some(TREE_CLOSED)
+}
+
 /// The style a table's editors fall back to, `ui.text` on the background of
 /// `ui.table.query`, or on none where the scope sets none.
 fn query_style(theme: &Theme) -> Style {
@@ -4442,13 +4497,14 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_edges, placed_px};
+    use super::{frame_edges, placed_px, write_lead_number, ROW_NUMBER_PAD_PX, TREE_CLOSED};
     use ratatui::layout::Rect;
     use std::borrow::Cow;
     use stoat_state::{
         picker::RowMetrics,
         table::TableBox,
         test_fixture::render_job_list::{M1, M2},
+        theme::FULL_CELL_SCALE,
     };
     use stoat_widgets::text_run;
     use stoatty_protocol::command::Edge;
@@ -4500,6 +4556,36 @@ mod tests {
                 [column.fit("price"), column.fit("prices")].map(Cow::into_owned),
             ),
             (72, 73, ["price", "pric\u{2026}"].map(String::from)),
+        );
+    }
+
+    /// At ermine's Small scale 208 a one-digit row number keeps the space
+    /// after its mark in the 26 px before the number's end on a 9 px cell. A
+    /// two-digit number there, and a one-digit number at a full cell as a
+    /// harness draws it, leave the space out.
+    #[test]
+    fn a_long_row_number_leaves_out_its_marks_space() {
+        let room = M1.cols(TableBox::LEAD_PX - ROW_NUMBER_PAD_PX);
+        let lead = |mark, ordinal, scale| {
+            let mut text = String::new();
+            let advance = write_lead_number(&mut text, mark, ordinal, room, scale);
+            (text, advance)
+        };
+
+        assert_eq!(
+            [
+                lead(Some(TREE_CLOSED), 1, 208),
+                lead(Some(TREE_CLOSED), 10, 208),
+                lead(Some(TREE_CLOSED), 1, FULL_CELL_SCALE),
+                lead(None, 10, 208),
+            ],
+            [
+                ("\u{25b8} 1", 39),
+                ("\u{25b8}10", 39),
+                ("\u{25b8}1", 32),
+                ("10", 26),
+            ]
+            .map(|(text, advance)| (text.to_string(), advance)),
         );
     }
 }

@@ -214,6 +214,23 @@ impl DuckType {
         }
     }
 
+    /// Whether a value of this type holds values a table row opens into, as a
+    /// STRUCT, a MAP, or a JSON value does, or a list or an array of any of
+    /// those or of lists.
+    ///
+    /// A list of scalars is not nested, since a grid cell's preview shows it
+    /// whole.
+    pub fn nested(&self) -> bool {
+        match self {
+            Self::Struct(_) | Self::Map(..) | Self::Json => true,
+            Self::List(element) | Self::Array(element, _) => matches!(
+                **element,
+                Self::Struct(_) | Self::Map(..) | Self::Json | Self::List(_) | Self::Array(..)
+            ),
+            _ => false,
+        }
+    }
+
     /// This type as a table's header writes it after a column's name.
     ///
     /// DuckDB's text for a nested type spells the type of every part, which a
@@ -444,6 +461,21 @@ mod tests {
         "INTEGER)",
     ];
 
+    /// Column types of a relation, nested and not, as a table's header tags
+    /// them and its rows open them.
+    const TAG_TEXTS: [&str; 10] = [
+        r#"STRUCT("name" VARCHAR, tier VARCHAR, since VARCHAR)"#,
+        "STRUCT(sku VARCHAR, qty INTEGER)[]",
+        "VARCHAR[]",
+        "JSON",
+        "DECIMAL(10,2)",
+        "MAP(VARCHAR, STRUCT(a INTEGER))",
+        "INTEGER[3]",
+        "STRUCT(a INTEGER)[][]",
+        "TIMESTAMP WITH TIME ZONE",
+        "UUID",
+    ];
+
     fn list(element: DuckType) -> DuckType {
         List(Box::new(element))
     }
@@ -526,21 +558,8 @@ mod tests {
 
     #[test]
     fn a_nested_type_tags_in_the_short_form() {
-        let texts = [
-            r#"STRUCT("name" VARCHAR, tier VARCHAR, since VARCHAR)"#,
-            "STRUCT(sku VARCHAR, qty INTEGER)[]",
-            "VARCHAR[]",
-            "JSON",
-            "DECIMAL(10,2)",
-            "MAP(VARCHAR, STRUCT(a INTEGER))",
-            "INTEGER[3]",
-            "STRUCT(a INTEGER)[][]",
-            "TIMESTAMP WITH TIME ZONE",
-            "UUID",
-        ];
-
         assert_eq!(
-            texts.map(|text| DuckType::parse(text).tag()),
+            TAG_TEXTS.map(|text| DuckType::parse(text).tag()),
             [
                 "STRUCT(name, tier, since)",
                 "STRUCT[]",
@@ -553,6 +572,16 @@ mod tests {
                 "TIMESTAMP WITH TIME ZONE",
                 "UUID",
             ]
+        );
+    }
+
+    /// A STRUCT, a MAP, and a JSON value are nested, and so is a list or an
+    /// array of any of them or of lists, while a list of scalars is not.
+    #[test]
+    fn a_scalar_list_is_not_nested() {
+        assert_eq!(
+            TAG_TEXTS.map(|text| DuckType::parse(text).nested()),
+            [true, true, false, true, false, true, false, true, false, false],
         );
     }
 }

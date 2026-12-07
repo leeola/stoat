@@ -726,6 +726,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableToggleLayout => table::toggle_layout(stoat),
         ActionKind::TableExpand => table::expand(stoat),
         ActionKind::TableCollapse => table::collapse(stoat),
+        ActionKind::TableRowOpen => table::open_row(stoat),
+        ActionKind::TableRowClose => table::close_row(stoat),
         ActionKind::TableSort => table::sort(stoat),
         ActionKind::TableFilterValue => table::filter(stoat, false),
         ActionKind::TableFilterOut => table::filter(stoat, true),
