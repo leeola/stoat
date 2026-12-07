@@ -837,6 +837,8 @@ on init {
 #                  grid, query, or menu, absent with no table focused
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
+#   table_pending  the focused table view's query previews a write into a
+#                  table and no write of it is going, which Enter applies
 #   pair           exactly two split panes show two different files
 #   git            the workspace root is inside a git repository
 #   walkthrough    a walkthrough tour is open
@@ -1778,6 +1780,9 @@ on key {
         U -> TableRedoQuery() "redo";
         m -> TableColumnMenu() "column menu";
         Enter -> TableCellEdit() "edit cell";
+    }
+    view == table && table_focus == grid && table_pending && mode == normal {
+        Enter -> TableApply() "apply";
     }
     view == table && table_focus == grid && table_layout == tree && mode == normal {
         l -> TableExpand() "open";

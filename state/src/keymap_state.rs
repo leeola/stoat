@@ -58,6 +58,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "tabular",
     "table_focus",
     "table_layout",
+    "table_pending",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -95,6 +96,10 @@ pub struct Flags {
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
     /// table focused. See [`TableState::layout`].
     pub(crate) table_layout: Option<&'static str>,
+    /// Whether the focused table view has a pending write and no write of it
+    /// is going, which `Enter` in the grid applies. See
+    /// [`TableState::pending_into`] and [`TableState::writing`].
+    pub(crate) table_pending: bool,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
     /// Whether the focused pane is detached into its own window.
@@ -170,6 +175,9 @@ impl Flags {
                 TableLayout::Grid => "grid",
                 TableLayout::Tree => "tree",
             }),
+            table_pending: ws
+                .focused_table()
+                .is_some_and(|table| table.pending_into().is_some() && !table.writing()),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             detached: matches!(focused.placement, Placement::Window(_)),
             floating: ws.panes.is_floating(ws.panes.focus()),
@@ -248,6 +256,9 @@ pub struct StoatKeymapState<'a> {
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
     /// focused, so a bare `table_layout` reads false.
     table_layout: Option<StateValue>,
+    /// Whether the focused table view has a pending write and no write of it
+    /// is going.
+    table_pending: StateValue,
     /// The number of split panes in the active tab.
     panes: StateValue,
     /// Whether the focused pane is detached into its own window.
@@ -357,6 +368,7 @@ impl<'a> StoatKeymapState<'a> {
             table_layout: flags
                 .table_layout
                 .map(|layout| StateValue::String(layout.into())),
+            table_pending: StateValue::Bool(flags.table_pending),
             panes: StateValue::Number(f64::from(flags.panes)),
             detached: StateValue::Bool(flags.detached),
             floating: StateValue::Bool(flags.floating),
@@ -509,6 +521,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "trail" => self.trail.as_ref(),
             "table_focus" => self.table_focus.as_ref(),
             "table_layout" => self.table_layout.as_ref(),
+            "table_pending" => Some(&self.table_pending),
             "panes" => Some(&self.panes),
             "detached" => Some(&self.detached),
             "floating" => Some(&self.floating),

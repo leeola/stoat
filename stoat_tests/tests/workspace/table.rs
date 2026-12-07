@@ -3858,3 +3858,87 @@ fn apply_writes_each_field_under_its_own_name() {
         [["sku", "unit price", "qty"], ["sku", "qty", "unit price"]],
     );
 }
+
+/// Enter in the grid applies the write the query previews, so the pane shows
+/// the written table.
+#[test]
+fn enter_in_the_grid_applies_a_pending_write() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, "into rev");
+    h.type_keys("Enter");
+
+    assert_eq!(
+        (
+            focused_table(&h).name.as_str(),
+            h.stoat.pending_message.as_deref(),
+        ),
+        ("main.rev", Some("wrote main.rev \u{b7} 10 rows")),
+    );
+}
+
+/// A relation's view whose query writes nothing stays read only under Enter,
+/// and the key starts no job.
+#[test]
+fn enter_on_a_relation_with_no_into_is_still_read_only() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    let calls = h.blocking_calls();
+    h.type_keys("Enter");
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            h.blocking_calls() - calls,
+        ),
+        (Some("read only: duckdb table"), 0),
+    );
+}
+
+/// A relation's view whose query ends in `into` applies the write under Enter
+/// in place of the read-only refusal.
+#[test]
+fn enter_on_a_relation_that_ends_in_into_applies() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    sales_query(&mut h, "into copy");
+    h.type_keys("Enter");
+
+    assert_eq!(
+        (
+            row_counts(&h, WORKSPACE_DATABASE),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            vec![
+                ("main.sales".to_string(), Some(10)),
+                ("main.copy".to_string(), Some(10)),
+            ],
+            Some("wrote main.copy"),
+        ),
+    );
+}
+
+/// A csv's view whose query writes nothing keeps Enter for the cell editor.
+#[test]
+fn enter_on_a_csv_with_no_into_still_opens_the_cell_editor() {
+    assert_eq!(
+        enter_on_grid(rooted_sales_table()),
+        (None, TableFocus::Cell, true),
+    );
+}
+
+/// The keymap's `table_pending` holds while the query previews a write and
+/// no write of it is going, so it drops once Enter starts the write.
+#[test]
+fn table_pending_holds_until_a_write_starts() {
+    let mut h = rooted_sales_table();
+    let blank = predicate(&h, "table_pending");
+    sales_query(&mut h, "into rev");
+    let previewed = predicate(&h, "table_pending");
+    h.hold_blocking();
+    h.type_keys("Enter");
+    let writing = predicate(&h, "table_pending");
+
+    assert_eq!(
+        [blank, previewed, writing],
+        [false, true, false].map(|pending| Some(StateValue::Bool(pending))),
+    );
+}

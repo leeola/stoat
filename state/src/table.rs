@@ -1212,6 +1212,14 @@ impl TableState {
         self.result.summary.as_ref()?.into.as_ref()
     }
 
+    /// Whether a write that [`write::apply`] started has yet to land.
+    ///
+    /// [`Self::pending_into`] still answers while the write runs, so a caller
+    /// that offers to start a write checks this too.
+    pub fn writing(&self) -> bool {
+        self.write.is_some()
+    }
+
     /// The editor that takes the pane's editor keys and holds its mode, the
     /// query's while the query holds the focus and the cell editor's while it
     /// does.

@@ -4774,6 +4774,44 @@ mod tests {
         );
     }
 
+    /// Enter in a table's grid applies a pending write in either layout, and
+    /// with none it keeps the cell editor in the grid layout and the open in
+    /// the tree layout.
+    #[test]
+    fn enter_applies_a_pending_write_in_the_grid() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+        let enter = |layout: &str, pending: bool| {
+            let grid = TestState::new()
+                .set("mode", StateValue::String("normal".into()))
+                .set("view", StateValue::String("table".into()))
+                .set("table_focus", StateValue::String("grid".into()))
+                .set("table_layout", StateValue::String(layout.into()))
+                .set("table_pending", StateValue::Bool(pending));
+            keymap
+                .lookup(&grid, &key_event(KeyCode::Enter, KeyModifiers::NONE))
+                .expect("Enter is bound in the grid")
+                .iter()
+                .map(|action| action.name.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [
+                enter("grid", true),
+                enter("tree", true),
+                enter("grid", false),
+                enter("tree", false),
+            ],
+            [
+                ["TableApply"],
+                ["TableApply"],
+                ["TableCellEdit"],
+                ["TableExpand"],
+            ],
+        );
+    }
+
     #[test]
     fn the_git_chord_binds_its_mode_toggles() {
         let config = parse_config(DEFAULT_KEYMAP);
