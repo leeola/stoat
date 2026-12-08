@@ -21,7 +21,7 @@ use std::{path::Path, time::Duration};
 /// It names the relation without holding the database open, so a view over it
 /// outlives the open that listed it, and a run that finds the relation gone
 /// says so by this name.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RelationRef {
     pub schema: String,
     pub name: String,

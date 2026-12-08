@@ -19,7 +19,10 @@ use crate::{
     },
 };
 use ratatui::layout::Rect;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 /// The catalog panel's width at the boards' pixels.
 pub const PANEL_PX: u16 = 230;
@@ -44,6 +47,8 @@ pub enum CatalogKind {
     Schema,
     Table,
     View,
+    /// A table or a view in [`Catalog::created`], whose label ends in `new`.
+    Created,
 }
 
 /// One row of a catalog panel.
@@ -80,6 +85,12 @@ pub struct Catalog {
     /// Read once when the catalog attaches, so a keymap reloaded later shows
     /// in the foot of the next database opened.
     pub hints: Vec<(String, String)>,
+    /// The relations that writes landing from the catalog's view made, whose
+    /// rows' labels end in `new` until the catalog goes with its view.
+    ///
+    /// Only this session's writes fill it, so a relation another program made
+    /// between two reads of the database reads as any other.
+    pub created: BTreeSet<RelationRef>,
 }
 
 impl Catalog {
@@ -106,15 +117,20 @@ impl Catalog {
 }
 
 /// The catalog rows of the database file at `database`, which holds
-/// `relations`.
+/// `relations`, of which this session's writes made `created`.
 ///
 /// The database's row comes first, named by its file's name. Each schema's row
 /// follows with its relations' rows under it, the schema `main` first and the
 /// others by name. Inside a schema the tables come by name, then the views by
 /// name, so a view never stands among the tables whatever order the database
 /// created them in. A table's label counts its rows, and reads `table` alone
-/// when the count is unknown.
-pub fn rows_of(database: &Path, relations: &[RelationInfo]) -> Vec<CatalogRow> {
+/// when the count is unknown. The row of a relation in `created` is
+/// [`CatalogKind::Created`], and its label ends in ` · new`.
+pub fn rows_of(
+    database: &Path,
+    relations: &[RelationInfo],
+    created: &BTreeSet<RelationRef>,
+) -> Vec<CatalogRow> {
     let mut sorted: Vec<&RelationInfo> = relations.iter().collect();
     sorted.sort_by_key(|&info| order_key(info));
 
@@ -135,9 +151,29 @@ pub fn rows_of(database: &Path, relations: &[RelationInfo]) -> Vec<CatalogRow> {
                 relation: None,
             });
         }
-        rows.push(relation_row(info));
+        rows.push(relation_row(info, created));
     }
     rows
+}
+
+/// Read the relations of the database file at `database` again, and rebuild
+/// from them the rows of every catalog over that file among the active
+/// workspace's tables, each keeping its selection.
+///
+/// The read is one catalog query on the calling thread, as [`attach`]'s is. A
+/// database that does not open or does not list its relations leaves every
+/// catalog's rows as they were.
+pub(super) fn reread(stoat: &mut Stoat, database: &Path) {
+    let Ok(relations) = relation::relations_of(stoat, database) else {
+        return;
+    };
+    for (_, table) in &mut stoat.active_workspace_mut().tables {
+        if let Some(catalog) = &mut table.catalog
+            && catalog.database == database
+        {
+            refresh(catalog, &relations);
+        }
+    }
 }
 
 /// Give table view `id`, a view of a relation of the database file at
@@ -155,12 +191,14 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
         return;
     };
 
+    let created = BTreeSet::new();
     let mut catalog = Catalog {
         database: database.to_path_buf(),
-        rows: rows_of(database, &relations),
+        rows: rows_of(database, &relations, &created),
         selected: 0,
         shown: false,
         hints,
+        created,
     };
     let viewed = match &table.source {
         TableSource::Database { relation, .. } => relation.as_ref(),
@@ -220,9 +258,31 @@ fn order_key(info: &RelationInfo) -> (bool, &str, bool, &str) {
     )
 }
 
-/// The catalog row of the table or view `info`.
-fn relation_row(info: &RelationInfo) -> CatalogRow {
-    let (kind, label) = match info.kind {
+/// Rebuild `catalog`'s rows from `relations`, keeping the selection on the
+/// row of the relation it was on, or on the same index, cut to the last row,
+/// when no row lists that relation.
+fn refresh(catalog: &mut Catalog, relations: &[RelationInfo]) {
+    let selected = catalog
+        .rows
+        .get(catalog.selected)
+        .and_then(|row| row.relation.clone());
+    catalog.rows = rows_of(&catalog.database, relations, &catalog.created);
+
+    let cut = catalog.selected.min(catalog.rows.len().saturating_sub(1));
+    catalog.selected = selected
+        .and_then(|relation| {
+            catalog
+                .rows
+                .iter()
+                .position(|row| row.relation.as_ref() == Some(&relation))
+        })
+        .unwrap_or(cut);
+}
+
+/// The catalog row of the table or view `info`, marked new when `created`
+/// holds it.
+fn relation_row(info: &RelationInfo, created: &BTreeSet<RelationRef>) -> CatalogRow {
+    let (kind, mut label) = match info.kind {
         RelationKind::Table => {
             let count = info.rows.and_then(|rows| usize::try_from(rows).ok());
             let label = count.map_or_else(
@@ -233,25 +293,34 @@ fn relation_row(info: &RelationInfo) -> CatalogRow {
         },
         RelationKind::View => (CatalogKind::View, "view".to_string()),
     };
+    let relation = RelationRef {
+        schema: info.schema.clone(),
+        name: info.name.clone(),
+    };
+
+    let kind = match created.contains(&relation) {
+        true => {
+            label.push_str(" \u{b7} new");
+            CatalogKind::Created
+        },
+        false => kind,
+    };
     CatalogRow {
         kind,
         name: info.name.clone(),
         label,
-        relation: Some(RelationRef {
-            schema: info.schema.clone(),
-            name: info.name.clone(),
-        }),
+        relation: Some(relation),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogKind, CatalogRow, rows_of};
+    use super::{Catalog, CatalogKind, CatalogRow, refresh, rows_of};
     use crate::{
         host::{RelationInfo, duckdb::RelationKind},
         table::relation::RelationRef,
     };
-    use std::path::Path;
+    use std::{collections::BTreeSet, path::Path};
 
     /// A relation `schema.name` of `kind` holding `rows` rows, with no columns
     /// and no comment.
@@ -295,7 +364,7 @@ mod tests {
         ];
 
         assert_eq!(
-            rows_of(Path::new("/w/stoat.duckdb"), &relations),
+            rows_of(Path::new("/w/stoat.duckdb"), &relations, &BTreeSet::new()),
             [
                 row(CatalogKind::Database, "stoat.duckdb", "db", None),
                 row(CatalogKind::Schema, "main", "schema", None),
@@ -313,5 +382,31 @@ mod tests {
                 ),
             ],
         );
+    }
+
+    /// A refresh keeps the selection on its relation's row wherever the new
+    /// rows put it. With the relation gone, the selection keeps its index, cut
+    /// to the last row.
+    #[test]
+    fn refresh_keeps_the_selection_on_its_relation() {
+        let (reps, sales, orders) = (
+            info("main", "reps", RelationKind::Table, Some(6)),
+            info("main", "sales", RelationKind::Table, Some(10)),
+            info("main", "orders", RelationKind::Table, Some(4)),
+        );
+        let database = Path::new("/w/stoat.duckdb");
+        let mut catalog = Catalog {
+            database: database.to_path_buf(),
+            rows: rows_of(database, &[reps.clone(), sales.clone()], &BTreeSet::new()),
+            selected: 3,
+            shown: false,
+            hints: Vec::new(),
+            created: BTreeSet::new(),
+        };
+        refresh(&mut catalog, &[orders, reps.clone(), sales]);
+        let moved = catalog.selected;
+        refresh(&mut catalog, &[reps]);
+
+        assert_eq!([moved, catalog.selected], [4, 2]);
     }
 }

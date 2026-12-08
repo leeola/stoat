@@ -15,10 +15,10 @@ use crate::{
         Database, DuckHost,
         duckdb::{self, TableWrite, WriteError},
     },
-    pane::View,
+    pane::{PaneId, View},
     paths,
     table::{
-        self, SourceFormat, TableId, TableSource, TableState, WORKSPACE_DATABASE,
+        self, SourceFormat, TableId, TableSource, TableState, WORKSPACE_DATABASE, catalog,
         relation::{self, RelationRef},
     },
     workspace::Workspace,
@@ -371,7 +371,10 @@ pub fn table_name(file_name: &str) -> String {
 ///
 /// The written table replaces the writing view in the pane that shows it,
 /// and every other table view that is not parked and whose run reads the
-/// database runs again. A refused apply marks the `into` step and stays
+/// database runs again. The written table takes the writing view's catalog
+/// with the written relation selected, marked new when the write made it,
+/// and every catalog over the database reads its rows again. A refused apply
+/// marks the `into` step and stays
 /// pending, so another apply tries it again. A refused import leaves the view
 /// as it was.
 pub(super) fn land(stoat: &mut Stoat) -> bool {
@@ -535,31 +538,25 @@ fn take_ended(ws: &mut Workspace) -> Vec<(TableId, PendingWrite, Option<WriteEnd
 /// which its Frame Label ends in.
 fn wrote(stoat: &mut Stoat, id: TableId, write: &PendingWrite, rows: Option<u64>) {
     let ws = stoat.active_workspace_mut();
-    let workspace_database = ws.git_root.join(WORKSPACE_DATABASE);
-    for (other, table) in &mut ws.tables {
-        if other != id
-            && !table.parked
-            && reads(&table.source, &write.database, &workspace_database)
-        {
-            table.run_again();
-        }
-    }
+    rerun_over(ws, &write.database, Some(id));
 
     let pane = ws
         .panes
         .all_panes()
         .find(|(_, pane)| matches!(pane.view, View::Table(shown) if shown == id))
         .map(|(pane, _)| pane);
-    if let Some(pane) = pane {
-        let relation = RelationRef {
-            schema: write.table.schema_name().to_string(),
-            name: write.table.name.to_string(),
-        };
-        let shown = relation::show_relation(stoat, pane, &write.database, Some(relation));
-        if write.makes_table {
-            let now = stoat.executor.system_now();
-            stoat.active_workspace_mut().tables[shown].created = Some(now);
-        }
+    let relation = RelationRef {
+        schema: write.table.schema_name().to_string(),
+        name: write.table.name.to_string(),
+    };
+    let shown = pane.map(|pane| show_written(stoat, id, pane, write, &relation));
+
+    catalog::reread(stoat, &write.database);
+    let carried = shown
+        .and_then(|shown| stoat.active_workspace_mut().tables.get_mut(shown))
+        .and_then(|table| table.catalog.as_mut());
+    if let Some(catalog) = carried {
+        catalog.select(Some(&relation));
     }
 
     let wrote = match &write.kind {
@@ -570,6 +567,54 @@ fn wrote(stoat: &mut Stoat, id: TableId, write: &PendingWrite, rows: Option<u64>
         Some(rows) => format!("{wrote} \u{b7} {}", rows_text(rows)),
         None => wrote,
     });
+}
+
+/// Show `relation`, which `write` wrote, in pane `pane` in place of table `id`,
+/// the view the write started from, and answer the shown table's id.
+///
+/// The shown table takes `id`'s catalog. A write that makes its table gives
+/// the shown table the time of the write and marks the relation new in that
+/// catalog.
+fn show_written(
+    stoat: &mut Stoat,
+    id: TableId,
+    pane: PaneId,
+    write: &PendingWrite,
+    relation: &RelationRef,
+) -> TableId {
+    // `show_relation` disposes of the table it replaces, so the catalog comes
+    // off it first.
+    let catalog = stoat
+        .active_workspace_mut()
+        .tables
+        .get_mut(id)
+        .and_then(|table| table.catalog.take());
+    let shown = relation::show_relation(stoat, pane, &write.database, Some(relation.clone()));
+
+    let made = write.makes_table.then(|| stoat.executor.system_now());
+    let table = &mut stoat.active_workspace_mut().tables[shown];
+    table.catalog = catalog;
+    if let Some(now) = made {
+        table.created = Some(now);
+        if let Some(catalog) = &mut table.catalog {
+            catalog.created.insert(relation.clone());
+        }
+    }
+    shown
+}
+
+/// Run again every table of `ws` but `except` that is not parked and whose
+/// run reads the database at `database`, which a write there gave new data.
+fn rerun_over(ws: &mut Workspace, database: &Path, except: Option<TableId>) {
+    let workspace_database = ws.git_root.join(WORKSPACE_DATABASE);
+    for (other, table) in &mut ws.tables {
+        if Some(other) != except
+            && !table.parked
+            && reads(&table.source, database, &workspace_database)
+        {
+            table.run_again();
+        }
+    }
 }
 
 /// Whether a run of a table over `source` reads the database at `database`.

@@ -2217,39 +2217,18 @@ fn a_duckdb_file_the_host_cannot_open_keeps_the_pane() {
 #[test]
 fn a_database_file_opens_with_its_catalog() {
     let h = catalog_table("stoat.duckdb", &catalog_sql());
-    let row = |kind, name: &str, label: &str, schema: Option<&str>| CatalogRow {
-        kind,
-        name: name.to_string(),
-        label: label.to_string(),
-        relation: schema.map(|schema| RelationRef {
-            schema: schema.to_string(),
-            name: name.to_string(),
-        }),
-    };
 
     assert_eq!(
         focused_table(&h).catalog,
         Some(Catalog {
             database: PathBuf::from("/test/stoat.duckdb"),
-            rows: vec![
-                row(CatalogKind::Database, "stoat.duckdb", "db", None),
-                row(CatalogKind::Schema, "main", "schema", None),
-                row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
-                row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
-                row(CatalogKind::View, "rev_by_rep", "view", Some("main")),
-                row(CatalogKind::Schema, "staging", "schema", None),
-                row(
-                    CatalogKind::Table,
-                    "returns_raw",
-                    "table \u{b7} 2",
-                    Some("staging")
-                ),
-            ],
+            rows: catalog_sql_rows(),
             selected: 3,
             shown: true,
             hints: [("Tab", "grid"), ("Ret", "open")]
                 .map(|(key, label)| (key.to_string(), label.to_string()))
                 .to_vec(),
+            created: BTreeSet::new(),
         }),
     );
 }
@@ -2400,6 +2379,178 @@ fn catalog_selected(h: &TestHarness) -> usize {
         .as_ref()
         .expect("a catalog")
         .selected
+}
+
+/// An apply from a catalog view keeps the panel on the table it made, which
+/// the panel lists among the database's tables, with `new` after its count,
+/// and selects.
+#[test]
+fn an_apply_from_a_catalog_view_keeps_the_panel_and_marks_the_table() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    sales_query(&mut h, "filter region == \"west\"\ninto west_sales");
+    h.type_keys("Enter");
+    h.settle();
+    let table = focused_table(&h);
+    let catalog = table.catalog.as_ref().expect("the carried catalog");
+    let mut rows = catalog_sql_rows();
+    rows.insert(
+        4,
+        catalog_row(
+            CatalogKind::Created,
+            "west_sales",
+            "table \u{b7} 3 \u{b7} new",
+            Some("main"),
+        ),
+    );
+
+    assert_eq!(
+        (table.name.as_str(), catalog.selected, &catalog.rows),
+        ("main.west_sales", 4, &rows),
+    );
+}
+
+/// An append adds to a table that stood, so the panel the written table keeps
+/// marks nothing new and reads the table's count again, its row selected.
+#[test]
+fn an_append_from_a_catalog_view_marks_nothing() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    sales_query(&mut h, "into mode:append sales");
+    h.type_keys("Enter");
+    h.settle();
+    let catalog = focused_table(&h)
+        .catalog
+        .as_ref()
+        .expect("the carried catalog");
+    let mut rows = catalog_sql_rows();
+    rows[3] = catalog_row(CatalogKind::Table, "sales", "table \u{b7} 20", Some("main"));
+
+    assert_eq!(
+        (catalog.selected, &catalog.rows, &catalog.created),
+        (3, &rows, &BTreeSet::new()),
+    );
+}
+
+/// An import lands its table in place of a file's table, which holds no
+/// catalog, so the imported table shows no catalog panel.
+#[test]
+fn an_import_from_a_file_table_shows_no_panel() {
+    let mut h = rooted_sales_table();
+    h.type_keys("space T i");
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!((table.name.as_str(), &table.catalog), ("main.sales", &None));
+}
+
+/// A write lists its table in every other catalog over the database, unmarked,
+/// since only the catalog the write landed from marks what it made. A split of
+/// a catalog view holds no catalog, so the second pane opens the file again.
+#[test]
+fn a_write_refreshes_another_view_of_the_same_database() {
+    let (mut h, path) = seeded_duck("stoat.duckdb", &catalog_sql());
+    h.open_file(&path);
+    h.settle();
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.open_file(&path);
+    h.settle();
+    let other = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("the second view");
+    h.stoat.active_workspace_mut().panes.focus_prev();
+    sales_query(&mut h, "filter region == \"west\"\ninto west_sales");
+    h.type_keys("Enter");
+    h.settle();
+    let mut rows = catalog_sql_rows();
+    rows.insert(
+        4,
+        catalog_row(
+            CatalogKind::Table,
+            "west_sales",
+            "table \u{b7} 3",
+            Some("main"),
+        ),
+    );
+
+    assert_eq!(
+        h.stoat.active_workspace().tables[other]
+            .catalog
+            .as_ref()
+            .map(|catalog| &catalog.rows),
+        Some(&rows),
+    );
+}
+
+/// A write reads again only the catalogs over its own database, so the view
+/// of another database keeps its rows.
+#[test]
+fn a_write_leaves_the_catalog_of_another_database() {
+    let (mut h, path) = seeded_duck("stoat.duckdb", &catalog_sql());
+    let shop = h.write_file("shop.duckdb", "");
+    h.fake_duck
+        .seed(&shop, SALES_SQL)
+        .expect("the database seeds");
+    h.open_file(&path);
+    h.settle();
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.open_file(&shop);
+    h.settle();
+    let rows = |h: &TestHarness| {
+        let table = h.stoat.active_workspace().focused_table();
+        table.and_then(|table| table.catalog.as_ref().map(|catalog| catalog.rows.clone()))
+    };
+    let before = rows(&h);
+    h.stoat.active_workspace_mut().panes.focus_prev();
+    sales_query(&mut h, "filter region == \"west\"\ninto west_sales");
+    h.type_keys("Enter");
+    h.settle();
+    h.stoat.active_workspace_mut().panes.focus_next();
+
+    assert_eq!(
+        (focused_table(&h).name.as_str(), before.clone(), rows(&h)),
+        (
+            "main.sales",
+            Some(vec![
+                catalog_row(CatalogKind::Database, "shop.duckdb", "db", None),
+                catalog_row(CatalogKind::Schema, "main", "schema", None),
+                catalog_row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+            ]),
+            before,
+        ),
+    );
+}
+
+/// A catalog row of `kind` reading `name` then `label`, standing for the
+/// relation `schema.name` when `schema` is given.
+fn catalog_row(kind: CatalogKind, name: &str, label: &str, schema: Option<&str>) -> CatalogRow {
+    CatalogRow {
+        kind,
+        name: name.to_string(),
+        label: label.to_string(),
+        relation: schema.map(|schema| RelationRef {
+            schema: schema.to_string(),
+            name: name.to_string(),
+        }),
+    }
+}
+
+/// The catalog rows of [`catalog_sql`]'s database, opened as `stoat.duckdb`.
+fn catalog_sql_rows() -> Vec<CatalogRow> {
+    vec![
+        catalog_row(CatalogKind::Database, "stoat.duckdb", "db", None),
+        catalog_row(CatalogKind::Schema, "main", "schema", None),
+        catalog_row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
+        catalog_row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+        catalog_row(CatalogKind::View, "rev_by_rep", "view", Some("main")),
+        catalog_row(CatalogKind::Schema, "staging", "schema", None),
+        catalog_row(
+            CatalogKind::Table,
+            "returns_raw",
+            "table \u{b7} 2",
+            Some("staging"),
+        ),
+    ]
 }
 
 /// A database that holds a schema but no table or view opens under its file's

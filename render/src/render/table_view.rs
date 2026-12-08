@@ -1043,6 +1043,8 @@ struct CatalogColors {
     schema: Option<Color>,
     table: Option<Color>,
     view: Option<Color>,
+    /// The name of a relation that a write from the catalog's view made.
+    created: Option<Color>,
     label: Option<Color>,
     /// The background of the selected row.
     selected: Option<Color>,
@@ -1057,11 +1059,12 @@ struct CatalogColors {
 impl CatalogColors {
     /// The colors of `theme`.
     ///
-    /// A database's and a view's name fall back to `ui.text`, and so does a
-    /// key of the foot. A label reads `ui.text.disabled` where the theme sets
-    /// that scope itself, since a theme that leaves it out would hand it
-    /// `ui.text`, and `ui.text.muted` elsewhere. The foot's rule reads
-    /// `ui.divider`, or `ui.border.inactive` where that is unset.
+    /// A database's, a view's, and a created relation's name fall back to
+    /// `ui.text`, and so does a key of the foot. A label reads
+    /// `ui.text.disabled` where the theme sets that scope itself, since a theme
+    /// that leaves it out would hand it `ui.text`, and `ui.text.muted`
+    /// elsewhere. The foot's rule reads `ui.divider`, or `ui.border.inactive`
+    /// where that is unset.
     fn of(theme: &Theme) -> CatalogColors {
         let color = |style: Option<Style>| style.and_then(|style| style.fg);
         let plain = color(theme.try_get(scope::UI_TEXT));
@@ -1071,6 +1074,7 @@ impl CatalogColors {
             schema: or_plain(scope::UI_TEXT_MUTED),
             table: plain,
             view: or_plain(scope::UI_TABLE_CATALOG_VIEW),
+            created: or_plain(scope::UI_TABLE_CATALOG_CREATED),
             label: color(theme.try_get_own(scope::UI_TEXT_DISABLED))
                 .or_else(|| color(theme.try_get(scope::UI_TEXT_MUTED))),
             selected: theme.get(scope::UI_SELECTION).bg,
@@ -1097,6 +1101,7 @@ impl CatalogColors {
             CatalogKind::Schema => self.schema,
             CatalogKind::Table => self.table,
             CatalogKind::View => self.view,
+            CatalogKind::Created => self.created,
         }
     }
 }
@@ -1350,7 +1355,7 @@ fn catalog_indent(kind: CatalogKind) -> (u16, u16) {
     match kind {
         CatalogKind::Database => (1, 8),
         CatalogKind::Schema => (2, 20),
-        CatalogKind::Table | CatalogKind::View => (4, 32),
+        CatalogKind::Table | CatalogKind::View | CatalogKind::Created => (4, 32),
     }
 }
 

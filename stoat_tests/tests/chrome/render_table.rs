@@ -18,7 +18,9 @@ use stoat::{
     pane::View,
     render::TypeScale,
     table::{
-        CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout, catalog::Catalog, write,
+        CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout,
+        catalog::{Catalog, CatalogKind},
+        write,
     },
     test_fixture::{
         mouse_event,
@@ -2433,6 +2435,24 @@ fn a_catalog_label_falls_back_to_muted_text() {
             ink(&h, area.x + 9, area.y + 2),
         ),
         (None, scope_fg(&h, "ui.text.muted")),
+    );
+}
+
+/// A catalog row marked new draws its name in `ui.table.catalog.created`.
+#[test]
+fn a_created_table_draws_in_the_created_color() {
+    let mut h = catalog_in_cells_at(120);
+    if let Some(catalog) = focused_catalog(&mut h) {
+        catalog.rows[2].kind = CatalogKind::Created;
+    }
+    h.snapshot();
+    let area = focused_area(&h);
+
+    assert_eq!(
+        (area.x + 4..area.x + 8)
+            .map(|x| ink(&h, x, area.y + 2))
+            .collect::<Vec<_>>(),
+        vec![scope_fg(&h, "ui.table.catalog.created"); 4],
     );
 }
 
