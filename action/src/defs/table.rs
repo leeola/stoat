@@ -492,6 +492,21 @@ define_action!(
 );
 
 define_action!(
+    TableCatalogNewDef,
+    TableCatalogNew,
+    "TableCatalogNew",
+    ActionKind::TableCatalogNew,
+    "name a table for the query's rows",
+    "Open a one-line prompt for the name of a new table, and on Enter add a \
+     step writing the focused table view's rows into a table of that name \
+     to the end of its query, as one undo step. The grid then takes the \
+     keys, where Enter applies the write. A blank name adds nothing, and a \
+     name the query checker refuses keeps the prompt and says why.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
     TableApplyDef,
     TableApply,
     "TableApply",

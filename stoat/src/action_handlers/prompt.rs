@@ -26,6 +26,9 @@ pub(crate) fn submit_prompt_input(stoat: &mut Stoat) -> UpdateEffect {
     if super::lsp::rename_input_submit(stoat) {
         return UpdateEffect::Redraw;
     }
+    if super::table::table_name_submit(stoat) {
+        return UpdateEffect::Redraw;
+    }
     if let Some(effect) = crate::symbol_finder::symbol_finder_submit(stoat) {
         return effect;
     }
@@ -150,6 +153,9 @@ pub(super) fn cancel_prompt_input(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::Redraw;
     }
     if super::lsp::rename_input_cancel(stoat) {
+        return UpdateEffect::Redraw;
+    }
+    if super::table::table_name_cancel(stoat) {
         return UpdateEffect::Redraw;
     }
     if let Some(effect) = crate::symbol_finder::symbol_finder_cancel(stoat) {

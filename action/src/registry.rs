@@ -157,9 +157,9 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableAddColumn, TableApply, TableCatalogImport, TableCatalogNext, TableCatalogOpen,
-            TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse,
-            TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
+            TableAddColumn, TableApply, TableCatalogImport, TableCatalogNew, TableCatalogNext,
+            TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit,
+            TableCollapse, TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
             TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusCatalog, TableFocusGrid,
             TableFocusQuery, TableFormatQuery, TableImport, TableLastColumn, TableLastRow,
             TableLeft, TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev,
@@ -1140,6 +1140,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableCatalogImport::DEF, |_| {
         Ok(Box::new(TableCatalogImport))
     });
+    add(TableCatalogNew::DEF, |_| Ok(Box::new(TableCatalogNew)));
     add(TableApply::DEF, |_| Ok(Box::new(TableApply)));
     add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(TableNoticeClose::DEF, |_| Ok(Box::new(TableNoticeClose)));
@@ -1911,6 +1912,7 @@ mod tests {
         "TableCatalogPrev",
         "TableCatalogOpen",
         "TableCatalogImport",
+        "TableCatalogNew",
         "TableApply",
         "TableImport",
         "TableNoticeClose",
@@ -2693,8 +2695,8 @@ mod tests {
         // + 1 TableNoticeClose.
         // + 2 table row details.
         // + 1 TableAddColumn.
-        // + 5 table catalog keys.
-        assert_eq!(all().count(), 597);
+        // + 6 table catalog keys.
+        assert_eq!(all().count(), 598);
     }
 
     #[test]

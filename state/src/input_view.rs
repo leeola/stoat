@@ -55,6 +55,7 @@ pub enum SubmitTarget {
     PaneFinder,
     DiagnosticsPicker,
     RenameSymbol,
+    TableName,
     Search,
     CodeSearch,
     SplitSelection,

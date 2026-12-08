@@ -4807,6 +4807,7 @@ mod tests {
                 binding("Up", "TableCatalogPrev", None),
                 binding("Ret", "TableCatalogOpen", Some("open")),
                 binding("i", "TableCatalogImport", Some("import csv")),
+                binding("n", "TableCatalogNew", Some("new table")),
                 binding("q", "TableView", None),
             ],
         );

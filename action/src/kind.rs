@@ -607,6 +607,7 @@ action_kinds! {
     TableCatalogPrev,
     TableCatalogOpen,
     TableCatalogImport,
+    TableCatalogNew,
     TableApply,
     TableImport,
     TableNoticeClose,

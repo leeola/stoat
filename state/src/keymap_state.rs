@@ -905,6 +905,7 @@ pub enum ActiveModal {
     RunBlock,
     Help,
     Rename,
+    TableName,
     Search,
     SplitSelection,
     FilterSelections,
@@ -938,6 +939,7 @@ impl ActiveModal {
             Self::RunBlock => "run_block",
             Self::Help => "help",
             Self::Rename => "rename",
+            Self::TableName => "table_name",
             Self::Search => "isearch",
             Self::SplitSelection => "split_selection",
             Self::FilterSelections => "filter_selections",
@@ -972,6 +974,7 @@ impl ActiveModal {
             | Self::GitStatus
             | Self::JobGlance
             | Self::Rename
+            | Self::TableName
             | Self::Search
             | Self::SplitSelection
             | Self::FilterSelections
@@ -984,12 +987,14 @@ impl ActiveModal {
     ///
     /// False only for the transient text inputs, which never claim the editor
     /// area as a box. Search and SplitSelection draw in the focused pane's
-    /// status bar, Rename draws a popup beside the cursor, and only
-    /// FilterSelections and ShellInput do not paint.
+    /// status bar, Rename draws a popup beside the cursor, TableName draws one
+    /// over the catalog panel, and only FilterSelections and ShellInput do not
+    /// paint.
     pub fn hides_minimap(self) -> bool {
         !matches!(
             self,
             Self::Rename
+                | Self::TableName
                 | Self::Search
                 | Self::SplitSelection
                 | Self::FilterSelections
@@ -1011,14 +1016,15 @@ impl ActiveModal {
     /// Whether the frame paints this modal as its own centered box.
     ///
     /// False for the transient text inputs. Search and SplitSelection render in
-    /// the focused pane's status bar and Rename in the popup section beside the
-    /// cursor, while only FilterSelections and ShellInput do not paint. All of
-    /// them leave the frame free to paint the key-hints box over the editor
-    /// behind them.
+    /// the focused pane's status bar, Rename in the popup section beside the
+    /// cursor, and TableName in the same section over the catalog panel, while
+    /// only FilterSelections and ShellInput do not paint. All of them leave the
+    /// frame free to paint the key-hints box over the editor behind them.
     pub fn paints_own_box(self) -> bool {
         !matches!(
             self,
             Self::Rename
+                | Self::TableName
                 | Self::Search
                 | Self::SplitSelection
                 | Self::FilterSelections
@@ -1139,6 +1145,8 @@ pub fn active_modal(stoat: &Stoat) -> Option<ActiveModal> {
         Some(ActiveModal::Help)
     } else if stoat.rename_input.is_some() {
         Some(ActiveModal::Rename)
+    } else if stoat.table_name_input.is_some() {
+        Some(ActiveModal::TableName)
     } else if stoat.search_input.is_some() {
         Some(ActiveModal::Search)
     } else if stoat.split_selection_input.is_some() {
@@ -1191,6 +1199,7 @@ fn open_modal_count(stoat: &Stoat) -> usize {
         stoat.command_palette.is_some(),
         stoat.help.is_some(),
         stoat.rename_input.is_some(),
+        stoat.table_name_input.is_some(),
         stoat.search_input.is_some(),
         stoat.split_selection_input.is_some(),
         stoat.filter_selections_input.is_some(),
@@ -1441,7 +1450,7 @@ mod tests {
     use stoat_config::Value;
 
     /// Every variant, in the canonical order [`active_modal`] resolves them.
-    const ALL_MODALS: [ActiveModal; 24] = [
+    const ALL_MODALS: [ActiveModal; 25] = [
         ActiveModal::QuitConfirm,
         ActiveModal::CheckoutConfirm,
         ActiveModal::CommitPreview,
@@ -1462,6 +1471,7 @@ mod tests {
         ActiveModal::RunBlock,
         ActiveModal::Help,
         ActiveModal::Rename,
+        ActiveModal::TableName,
         ActiveModal::Search,
         ActiveModal::SplitSelection,
         ActiveModal::FilterSelections,
@@ -1499,6 +1509,7 @@ mod tests {
                 "run_block",
                 "help",
                 "rename",
+                "table_name",
                 "isearch",
                 "split_selection",
                 "filter_selections",

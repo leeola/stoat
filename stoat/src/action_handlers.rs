@@ -746,6 +746,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableCatalogPrev => table::catalog_step(stoat, false),
         ActionKind::TableCatalogOpen => table::catalog_open(stoat),
         ActionKind::TableCatalogImport => table::catalog_import(stoat),
+        ActionKind::TableCatalogNew => table::catalog_new(stoat),
         ActionKind::TableApply => table::apply(stoat),
         ActionKind::TableImport => table::import(stoat),
         ActionKind::TableNoticeClose => table::close_notice(stoat),
@@ -1507,6 +1508,9 @@ pub fn close_topmost_modal(stoat: &mut Stoat) -> bool {
         ActiveModal::Help => help::close_help(stoat),
         ActiveModal::Rename => {
             lsp::rename_input_cancel(stoat);
+        },
+        ActiveModal::TableName => {
+            table::table_name_cancel(stoat);
         },
         ActiveModal::Search => {
             search::search_cancel(stoat);

@@ -54,6 +54,7 @@ pub(crate) mod signature_help;
 pub mod symbol_finder;
 pub mod symbol_picker;
 pub(crate) mod table;
+pub(crate) mod table_name_input;
 pub(crate) mod table_view;
 pub mod term_pane;
 #[cfg(any(test, feature = "test-support"))]
@@ -2057,6 +2058,7 @@ pub fn frame(
     overlaid |= completion::render_completion(stoat, buf, &mut *scene);
     overlaid |= code_action::render_code_action(stoat, buf, &mut *scene);
     overlaid |= rename_input::render_rename_input(stoat, buf, &mut *scene);
+    overlaid |= table_name_input::render_table_name_input(stoat, buf, &mut *scene);
     overlaid |= symbol_picker::render_symbol_picker(stoat, buf, &mut *scene);
     // The modals below paint editors of their own, and this is the same set the
     // pane path already rides down FrameCtx. Bound here because the workspace
@@ -2722,12 +2724,14 @@ pub fn frame(
             }
         },
         // The transient text inputs paint no centered box. Search paints in the
-        // focused pane's status bar, Rename in the popup section further down,
-        // and SplitSelection, FilterSelections and ShellInput do not paint yet.
+        // focused pane's status bar, Rename and TableName in the popup section
+        // further down, and SplitSelection, FilterSelections and ShellInput do
+        // not paint yet.
         // All of them leave the key-hints branch below to run exactly as
         // no-modal frames do.
         Some(
             ActiveModal::Rename
+            | ActiveModal::TableName
             | ActiveModal::Search
             | ActiveModal::SplitSelection
             | ActiveModal::FilterSelections

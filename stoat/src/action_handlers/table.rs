@@ -8,7 +8,8 @@ use crate::{
     data_view::{DataKind, Presentation},
     input_view::{InputView, SubmitTarget},
     kit::{
-        chip,
+        check, chip,
+        diag::Severity,
         doc::csv,
         edit::{self, TextEdit},
         shape,
@@ -266,6 +267,79 @@ pub(super) fn catalog_import(stoat: &mut Stoat) -> UpdateEffect {
     let database = catalog.database.clone();
     write::import_file(stoat, id, &file, &database);
     UpdateEffect::Redraw
+}
+
+/// Open the prompt for the name of a new table that the focused table view's
+/// query writes its rows into.
+///
+/// The prompt opens empty in insert mode, and its Enter and Escape are the
+/// keys every one-line prompt shares.
+///
+/// See also:
+/// - [`table_name_submit`] for what Enter does with the name.
+pub(super) fn catalog_new(stoat: &mut Stoat) -> UpdateEffect {
+    if stoat.table_name_input.is_some() || stoat.active_workspace().focused_table().is_none() {
+        return UpdateEffect::None;
+    }
+
+    let executor = stoat.executor.clone();
+    let input = InputView::create(
+        stoat.active_workspace_mut(),
+        executor,
+        SubmitTarget::TableName,
+        "",
+        "insert",
+    );
+    stoat.table_name_input = Some(input);
+    UpdateEffect::Redraw
+}
+
+/// Submit the table name prompt, reporting whether it was open.
+///
+/// A blank name closes the prompt with the query unchanged. A name that the
+/// query checker refuses in the step `into <name>` sets the status to the
+/// first error's message and keeps the prompt for another try. Any other name
+/// closes the prompt, adds the step to the focused table's query as one undo
+/// step, and gives the grid the keys, where Enter applies the write.
+pub(super) fn table_name_submit(stoat: &mut Stoat) -> bool {
+    let Some(input) = stoat.table_name_input.take() else {
+        return false;
+    };
+    let name = input.text(stoat.active_workspace()).trim().to_string();
+    let step = (!name.is_empty()).then(|| format!("into {name}"));
+    if let Some(message) = step.as_deref().and_then(step_error) {
+        stoat.set_status(message);
+        stoat.table_name_input = Some(input);
+        return true;
+    }
+
+    // The prompt's editor holds the focused mode while the prompt is open, so
+    // it goes before the grid takes the keys in normal mode.
+    input.dispose(stoat.active_workspace_mut());
+    if let Some(step) = step {
+        write_query(stoat, |text, query| Ok(edit::add_step(text, query, &step)));
+        focus_grid(stoat);
+    }
+    true
+}
+
+/// The message of the first error the query checker gives `step` as a query
+/// of its own, or `None` when it reads clean.
+fn step_error(step: &str) -> Option<String> {
+    check::check(step)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code.severity() == Severity::Error)
+        .map(|diagnostic| diagnostic.message)
+}
+
+/// Close the table name prompt with the query unchanged, reporting whether it
+/// was open.
+pub(super) fn table_name_cancel(stoat: &mut Stoat) -> bool {
+    let Some(input) = stoat.table_name_input.take() else {
+        return false;
+    };
+    input.dispose(stoat.active_workspace_mut());
+    true
 }
 
 /// Run the focused table's query again on the next pump, reading again the

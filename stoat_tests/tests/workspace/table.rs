@@ -2237,9 +2237,14 @@ fn a_database_file_opens_with_its_catalog() {
             rows: catalog_sql_rows(),
             selected: 3,
             shown: true,
-            hints: [("Tab", "grid"), ("Ret", "open"), ("i", "import csv")]
-                .map(|(key, label)| (key.to_string(), label.to_string()))
-                .to_vec(),
+            hints: [
+                ("Tab", "grid"),
+                ("Ret", "open"),
+                ("i", "import csv"),
+                ("n", "new table"),
+            ]
+            .map(|(key, label)| (key.to_string(), label.to_string()))
+            .to_vec(),
             created: BTreeSet::new(),
             files: Vec::new(),
         }),
@@ -2544,6 +2549,143 @@ fn i_on_a_file_that_does_not_read_says_why() {
             "main.sales",
             Some("returns.csv: /test/returns.csv: injected read failure"),
             before,
+        ),
+    );
+}
+
+/// [`catalog_table`] of [`catalog_sql`]'s database with its catalog panel
+/// holding the keys.
+fn catalog_keys() -> TestHarness {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("Tab Tab");
+    h
+}
+
+/// Open the table name prompt from `h`'s catalog panel and type `name`.
+fn name_a_table(h: &mut TestHarness, name: &str) {
+    h.type_keys("n");
+    h.type_text(name);
+}
+
+/// The `modal` predicate while the table name prompt is open.
+fn table_name_modal() -> Option<StateValue> {
+    Some(StateValue::String("table_name".into()))
+}
+
+/// `n` in the catalog opens the table name prompt, and Enter with a name adds
+/// the step `into <name>` to the query. The grid then holds the keys over the
+/// write's preview, and one `u` takes the step back.
+#[test]
+fn n_in_the_catalog_writes_an_into_step_from_the_prompt() {
+    let mut h = catalog_keys();
+    name_a_table(&mut h, "top_reps");
+    h.type_keys("Enter");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let written = (
+        query_text(&h),
+        focused_table(&h).focus,
+        predicate(&h, "table_pending"),
+    );
+    h.type_keys("u");
+
+    assert_eq!(
+        (written, query_text(&h)),
+        (
+            (
+                "into top_reps".to_string(),
+                TableFocus::Grid,
+                Some(StateValue::Bool(true)),
+            ),
+            String::new(),
+        ),
+    );
+}
+
+/// Enter on a name of only blanks closes the prompt with the query as it was,
+/// and the catalog panel keeps the keys. The prompt's editor goes with it.
+#[test]
+fn a_blank_table_name_writes_nothing() {
+    let mut h = catalog_keys();
+    let editors = h.stoat.active_workspace().editors.len();
+    name_a_table(&mut h, "  ");
+    h.type_keys("Enter");
+    h.settle();
+
+    assert_eq!(
+        (
+            query_text(&h),
+            predicate(&h, "modal"),
+            focused_table(&h).focus,
+            h.stoat.active_workspace().editors.len(),
+        ),
+        (String::new(), None, TableFocus::Catalog, editors),
+    );
+}
+
+/// The `modal` predicate before and after `key` over an open table name
+/// prompt, with the query the key leaves and whether the workspace then holds
+/// as many editors as before the prompt opened.
+fn table_name_closed_by(key: &str) -> (Option<StateValue>, Option<StateValue>, String, bool) {
+    let mut h = catalog_keys();
+    let editors = h.stoat.active_workspace().editors.len();
+    name_a_table(&mut h, "top_reps");
+    let open = predicate(&h, "modal");
+    h.type_keys(key);
+    (
+        open,
+        predicate(&h, "modal"),
+        query_text(&h),
+        h.stoat.active_workspace().editors.len() == editors,
+    )
+}
+
+/// Escape closes the table name prompt with the query as it was, and the
+/// prompt's editor goes with it.
+#[test]
+fn escape_closes_the_table_name_prompt() {
+    assert_eq!(
+        table_name_closed_by("Escape"),
+        (table_name_modal(), None, String::new(), true),
+    );
+}
+
+/// Ctrl-C closes the table name prompt as Escape does, since the prompt binds
+/// no Ctrl-C of its own.
+#[test]
+fn ctrl_c_closes_the_table_name_prompt() {
+    assert_eq!(
+        table_name_closed_by("Ctrl-c"),
+        (table_name_modal(), None, String::new(), true),
+    );
+}
+
+/// A name of three parts makes an `into` step the query checker refuses. The
+/// status reads the checker's message, and the prompt stays open with the name
+/// in it while the query stays as it was.
+#[test]
+fn a_refused_table_name_keeps_the_prompt() {
+    let mut h = catalog_keys();
+    name_a_table(&mut h, "a.b.c");
+    h.type_keys("Enter");
+    h.settle();
+    let kept = h
+        .stoat
+        .table_name_input
+        .as_ref()
+        .map(|input| input.text(h.stoat.active_workspace()));
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            predicate(&h, "modal"),
+            kept.as_deref(),
+            query_text(&h),
+        ),
+        (
+            Some("`into` takes a table name or `schema.name`, or a file path in quotes"),
+            table_name_modal(),
+            Some("a.b.c"),
+            String::new(),
         ),
     );
 }

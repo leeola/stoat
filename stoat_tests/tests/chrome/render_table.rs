@@ -2716,7 +2716,7 @@ fn the_catalog_foot_lists_its_keys_under_a_rule() {
 
     assert_eq!(
         (
-            (y..y + 4)
+            (y..y + 5)
                 .map(|y| field(&h, y, x..x + 26))
                 .collect::<Vec<_>>(),
             [
@@ -2728,7 +2728,9 @@ fn the_catalog_foot_lists_its_keys_under_a_rule() {
                 (12, 2),
                 (16, 2),
                 (1, 3),
-                (3, 3)
+                (3, 3),
+                (1, 4),
+                (3, 4)
             ]
             .map(|(dx, dy)| ink(&h, x + dx, y + dy)),
         ),
@@ -2737,17 +2739,20 @@ fn the_catalog_foot_lists_its_keys_under_a_rule() {
                 " ".repeat(26),
                 format!(" {} ", "\u{2500}".repeat(24)),
                 format!("{:<26}", " Tab grid \u{b7} Ret open \u{b7}"),
-                format!("{:<26}", " i import csv"),
+                format!("{:<26}", " i import csv \u{b7}"),
+                format!("{:<26}", " n new table"),
             ],
-            [rule, rule, key, words, words, key, words, key, words],
+            [
+                rule, rule, key, words, words, key, words, key, words, key, words
+            ],
         ),
     );
 }
 
 /// A catalog panel draws its foot only where the rule and every line of its
 /// keys fit under its rows, and draws none for a keymap that labels none of
-/// its keys. A pane 11 rows high fits the seven rows, the blank line, the
-/// rule, and the two lines of keys, and one 10 rows high fits none of the
+/// its keys. A pane 12 rows high fits the seven rows, the blank line, the
+/// rule, and the three lines of keys, and one 11 rows high fits none of the
 /// foot.
 #[test]
 fn a_catalog_foot_draws_only_where_it_fits() {
@@ -2767,18 +2772,22 @@ fn a_catalog_foot_draws_only_where_it_fits() {
     };
 
     assert_eq!(
-        [foot(11, true), foot(12, true), foot(12, false)],
+        [foot(12, true), foot(13, true), foot(13, false)],
         [
-            (10, vec![String::new(), String::new()]),
+            (11, vec![String::new(), String::new(), String::new()]),
             (
-                11,
+                12,
                 vec![
                     format!(" {}", "\u{2500}".repeat(24)),
                     " Tab grid \u{b7} Ret open \u{b7}".to_string(),
-                    " i import csv".to_string(),
+                    " i import csv \u{b7}".to_string(),
+                    " n new table".to_string(),
                 ],
             ),
-            (11, vec![String::new(), String::new(), String::new()]),
+            (
+                12,
+                vec![String::new(), String::new(), String::new(), String::new()],
+            ),
         ],
     );
 }
@@ -2842,7 +2851,7 @@ fn the_catalog_foot_in_pixels_sits_on_the_board_pitch() {
 
 /// A pixel catalog draws its foot only where the foot's last line ends above
 /// its island's bottom, and draws none for a keymap that labels none of its
-/// keys. The foot's second line ends 175 px under the pane's top. On a
+/// keys. The foot's third line ends 190 px under the pane's top. On a
 /// terminal 11 rows high the island ends 174 px under it, and on one 12 rows
 /// high at 192 px.
 #[test]
@@ -2876,13 +2885,41 @@ fn a_pixel_catalog_foot_draws_only_where_it_fits() {
                     "Ret",
                     " open \u{b7}",
                     "i",
-                    " import csv",
+                    " import csv \u{b7}",
+                    "n",
+                    " new table",
                 ]
                 .map(String::from)
                 .to_vec(),
                 1,
             ),
             (vec![], 0),
+        ],
+    );
+}
+
+/// The table name prompt draws its box titled ` new table ` over the catalog
+/// panel, as wide as the panel and hanging under its first row, which keeps
+/// the database in view. The typed name stands in the box's one row.
+#[test]
+fn the_table_name_prompt_draws_its_titled_box_over_the_panel() {
+    let mut h = catalog_in_cells_at(120);
+    let area = focused_area(&h);
+    let (x, y) = (area.x, area.y);
+    let database = field(&h, y, x..x + 27);
+    h.type_keys("Tab Tab n");
+    h.type_text("top_reps");
+    h.snapshot();
+
+    assert_eq!(
+        (y..y + 4)
+            .map(|y| field(&h, y, x..x + 27))
+            .collect::<Vec<_>>(),
+        [
+            database,
+            format!("\u{250c} new table {}\u{2510} ", "\u{2500}".repeat(13)),
+            format!("\u{2502}{:<24}\u{2502} ", "top_reps"),
+            format!("\u{2514}{}\u{2518} ", "\u{2500}".repeat(24)),
         ],
     );
 }

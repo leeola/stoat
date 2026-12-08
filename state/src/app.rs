@@ -31,6 +31,7 @@ use crate::{
         DuckHost, EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, LocalDuck, LocalEnv, LocalFs,
         LocalGit, LspHost, NoopFsWatcher,
     },
+    input_view::InputView,
     keymap::{Keymap, ResolvedAction, StateValue},
     keymap_state::{self, ActiveModal, PRIMARY_MODES, StoatKeymapState, active_modal},
     lsp::{
@@ -2364,6 +2365,12 @@ pub struct Stoat {
     /// rename request, or `rename_input_cancel` (Escape) which discards.
     pub rename_input: Option<RenameInputState>,
 
+    /// One-line input modal for the name of a table the focused table view's
+    /// query writes its rows into. Opened empty by `n` on the catalog panel.
+    /// A name the query checker accepts becomes an `into` step of the query,
+    /// and a blank one or Escape closes the modal with the query unchanged.
+    pub table_name_input: Option<InputView>,
+
     /// In-flight `textDocument/rename` request issued after the user
     /// submits the rename input. Polled by
     /// `pump_lsp_rename`; on `Ready(Some(edit))`
@@ -3167,6 +3174,7 @@ impl Stoat {
             pending_code_action_resolve: StampedPending::default(),
             pending_prepare_rename: Pending::default(),
             rename_input: None,
+            table_name_input: None,
             pending_rename: StampedPending::default(),
             pending_symbol_picker_request: Pending::default(),
             pending_symbol_picker: None,
@@ -5332,6 +5340,7 @@ impl Stoat {
             },
             ActiveModal::Help => &self.help.as_ref()?.input,
             ActiveModal::Rename => &self.rename_input.as_ref()?.input,
+            ActiveModal::TableName => self.table_name_input.as_ref()?,
             ActiveModal::Search => &self.search_input.as_ref()?.input,
             ActiveModal::SplitSelection => &self.split_selection_input.as_ref()?.input,
             ActiveModal::FilterSelections => &self.filter_selections_input.as_ref()?.input,

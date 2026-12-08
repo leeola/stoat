@@ -595,6 +595,7 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
         // The bottom-line prompts leave the editor visible, so the pointer
         // stays the editor's.
         ActiveModal::Rename
+        | ActiveModal::TableName
         | ActiveModal::Search
         | ActiveModal::SplitSelection
         | ActiveModal::FilterSelections
