@@ -311,6 +311,22 @@ const CATALOG_LABEL_GAP_PX: u16 = 6;
 /// stops, 8 px short of the panel's right side.
 const CATALOG_TEXT_END_PX: u16 = catalog::PANEL_PX - 8;
 
+/// The board px between a pixel catalog panel's last row and the rule over
+/// its foot, the foot's top margin.
+const CATALOG_FOOT_MARGIN_PX: u16 = 8;
+
+/// The board px that a pixel catalog panel's foot stands inside each side of
+/// the panel, its rule and its text alike.
+const CATALOG_FOOT_INSET_PX: u16 = 8;
+
+/// The board px between the rule over a pixel catalog panel's foot and the
+/// top of the foot's first line, the foot's top pad.
+const CATALOG_FOOT_PAD_PX: u16 = 6;
+
+/// The board px of each line of a pixel catalog panel's foot, the foot's line
+/// height.
+const CATALOG_FOOT_LINE_PX: u16 = 15;
+
 /// The accent along the left of a cell grid's detail block.
 const DETAIL_ACCENT: char = '\u{258e}';
 
@@ -902,6 +918,8 @@ impl QueryGutter {
 /// The paint keeps the [`TableBox`] it laid the table out in, or none in
 /// cells, the edges of the grid columns it showed, and the edges of the chip
 /// strip's close marks and view switch on `state`, which a press maps through.
+/// It marks on the catalog whether the panel shows, and a panel that does not
+/// show hands the keys it held to the grid.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
@@ -911,6 +929,14 @@ pub(crate) fn render_table(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
+    let shown = catalog::split(pane.area, state).is_some();
+    if let Some(catalog) = &mut state.catalog {
+        catalog.shown = shown;
+    }
+    if !shown && state.focus == TableFocus::Catalog {
+        state.focus = TableFocus::Grid;
+    }
+
     let query_lines = ctx.buffers.get(state.query_buffer).map_or(1, |query| {
         let query = query.read().expect("buffer poisoned");
         query.rope().max_point().row + 1
@@ -921,7 +947,7 @@ pub(crate) fn render_table(
             let (area, reach) = match (&split, catalog::split(pane.area, state), &state.catalog) {
                 (Some(split), ..) => (split.grid, split.reach[1]),
                 (None, Some((panel, view)), Some(catalog)) => {
-                    paint_catalog(panel, catalog, frame, buf);
+                    paint_catalog(panel, catalog, frame, buf, scene);
                     let [top, right, bottom, _] = pane::island_reach(pane.area, frame, m);
                     (view, [top, right, bottom, 0])
                 },
@@ -936,7 +962,7 @@ pub(crate) fn render_table(
         None => {
             let area = match (catalog::split(pane.area, state), &state.catalog) {
                 (Some((panel, view)), Some(catalog)) => {
-                    paint_catalog(panel, catalog, frame, buf);
+                    paint_catalog(panel, catalog, frame, buf, scene);
                     view
                 },
                 _ => pane.area,
@@ -1020,15 +1046,22 @@ struct CatalogColors {
     label: Option<Color>,
     /// The background of the selected row.
     selected: Option<Color>,
+    /// The keys that the panel's foot lists.
+    key: Option<Color>,
+    /// The words after each key in the panel's foot.
+    foot: Option<Color>,
+    /// The rule over the panel's foot.
+    rule: Option<Color>,
 }
 
 impl CatalogColors {
     /// The colors of `theme`.
     ///
-    /// A database's and a view's name fall back to `ui.text`. A label reads
-    /// `ui.text.disabled` where the theme sets that scope itself, since a
-    /// theme that leaves it out would hand it `ui.text`, and `ui.text.muted`
-    /// elsewhere.
+    /// A database's and a view's name fall back to `ui.text`, and so does a
+    /// key of the foot. A label reads `ui.text.disabled` where the theme sets
+    /// that scope itself, since a theme that leaves it out would hand it
+    /// `ui.text`, and `ui.text.muted` elsewhere. The foot's rule reads
+    /// `ui.divider`, or `ui.border.inactive` where that is unset.
     fn of(theme: &Theme) -> CatalogColors {
         let color = |style: Option<Style>| style.and_then(|style| style.fg);
         let plain = color(theme.try_get(scope::UI_TEXT));
@@ -1041,6 +1074,19 @@ impl CatalogColors {
             label: color(theme.try_get_own(scope::UI_TEXT_DISABLED))
                 .or_else(|| color(theme.try_get(scope::UI_TEXT_MUTED))),
             selected: theme.get(scope::UI_SELECTION).bg,
+            key: or_plain(scope::UI_TABLE_CATALOG_KEY),
+            foot: or_plain(scope::UI_TEXT_MUTED),
+            rule: color(theme.try_get(scope::UI_DIVIDER))
+                .or_else(|| color(theme.try_get(scope::UI_BORDER_INACTIVE))),
+        }
+    }
+
+    /// The color of a text of the panel's foot, a key's or the words after
+    /// it.
+    fn foot_text(&self, key: bool) -> Option<Color> {
+        match key {
+            true => self.key,
+            false => self.foot,
         }
     }
 
@@ -1056,13 +1102,25 @@ impl CatalogColors {
 }
 
 /// Paint `catalog`'s rows into the cells `area` of its panel, one a line from
-/// the top, and lay the window ground in the column after the panel.
+/// the top, then its foot, and lay the window ground in the column after the
+/// panel.
 ///
 /// A row indents 1 cell for the database, 2 for a schema, and 4 for a table or
 /// a view, then reads its name, cut to the panel, and its label one cell after
 /// the name. The selected row fills with the `ui.selection` background across
 /// the panel. Rows past the panel's bottom do not draw.
-fn paint_catalog(area: Rect, catalog: &Catalog, frame: FrameCtx<'_>, buf: &mut Buffer) {
+///
+/// The foot stands a blank line under the rows. A rule inset a cell from each
+/// side comes first, then the hints of [`Catalog::hints`] as [`foot_lines`]
+/// wraps them to the panel's width less two cells, from the second cell. A
+/// foot that does not fit under the rows does not draw.
+fn paint_catalog(
+    area: Rect,
+    catalog: &Catalog,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
     let theme = frame.theme;
     let ground = Rect {
         x: area.right(),
@@ -1086,6 +1144,27 @@ fn paint_catalog(area: Rect, catalog: &Catalog, frame: FrameCtx<'_>, buf: &mut B
         let label_x = x.saturating_add(cell_count(&name)).saturating_add(1);
         text::write_str_clipped(buf, label_x, y, &row.label, fg_only(colors.label), end);
     }
+
+    let inner = area.width.saturating_sub(2);
+    let lines = foot_lines(&catalog.hints, usize::from(inner));
+    let rows = u16::try_from(catalog.rows.len()).unwrap_or(u16::MAX);
+    let foot = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    if lines.is_empty() || rows.saturating_add(foot) > area.height {
+        return;
+    }
+
+    let rule = area.y + rows + 1;
+    chrome::hline(buf, area.x + 1, rule, inner, fg_only(colors.rule), scene);
+    for (line, y) in lines.iter().zip(rule + 1..) {
+        let mut x = area.x + 1;
+        for (text, key) in line {
+            let style = fg_only(colors.foot_text(*key));
+            text::write_str_clipped(buf, x, y, text, style, end.saturating_sub(1));
+            x = x.saturating_add(cell_count(text));
+        }
+    }
 }
 
 /// Draw `catalog`'s rows on the catalog panel's island of `split`, at the
@@ -1099,6 +1178,12 @@ fn paint_catalog(area: Rect, catalog: &Catalog, frame: FrameCtx<'_>, buf: &mut B
 /// short of the island's right side, cut to what fits. The selected row fills
 /// one bar across the island in the `ui.selection` background, with square
 /// corners. A row whose 18 px would pass the island's bottom does not draw.
+///
+/// The foot's rule stands 8 px under the last row and 8 px inside each side of
+/// the island, 1 px tall. Its hints follow at the Small size from 8 px in, as
+/// [`foot_lines`] wraps them within the rows' text room, on lines 15 px apart
+/// from 6 px under the rule. A foot that would pass the island's bottom does
+/// not draw.
 ///
 /// The colors fade by the pane's fade, which `focused` sets, as the pixel
 /// grid's colors do.
@@ -1179,7 +1264,84 @@ fn paint_catalog_px(
         }
         y += row_px;
     }
+
+    let foot_col = signed_cols(&m, left + i64::from(m.px(CATALOG_FOOT_INSET_PX)));
+    let lines = foot_lines(
+        &catalog.hints,
+        pixel_rows::chars_within(room(foot_col), small),
+    );
+    let rule_top = y + m.px(CATALOG_FOOT_MARGIN_PX);
+    let first = rule_top + m.px(1) + m.px(CATALOG_FOOT_PAD_PX);
+    let pitch = m.px(CATALOG_FOOT_LINE_PX);
+    let foot_bottom = u32::try_from(lines.len()).map_or(u32::MAX, |count| {
+        first.saturating_add(pitch.saturating_mul(count))
+    });
+    if !lines.is_empty() && i64::from(foot_bottom) <= bottom {
+        let rule = PixelBar {
+            x: foot_col,
+            y: rule_top,
+            width: m.px_cols(m.px(catalog::PANEL_PX - 2 * CATALOG_FOOT_INSET_PX)),
+            height: m.rows16(1),
+            color: ink(colors.rule),
+            radius: 0,
+            corners: 0,
+        };
+        pixel_rows::bar(&mut placer, &m, area, &rule, buf, scene);
+
+        // A run centers on its cell row, so each line's run anchors where the
+        // row's center meets the center of the line's pitch.
+        let row = u32::from(m.cell[1]);
+        for (line, top) in lines
+            .iter()
+            .zip(iter::successors(Some(first), |top| Some(top + pitch)))
+        {
+            let anchor = placer.line(&m, area, (top + pitch / 2).saturating_sub(row / 2), scene);
+            let mut chars = 0;
+            for (text, key) in line {
+                let col =
+                    i32::from(foot_col) + i32::from(text_run::advance_sixteenths(chars, small));
+                TextRun {
+                    col: i16::try_from(col).unwrap_or(i16::MAX),
+                    ..strip_run(0, text, ink(colors.foot_text(*key)), small)
+                }
+                .render(anchor, buf, scene);
+                chars += text.chars().count();
+            }
+        }
+    }
     placer.end(scene);
+}
+
+/// The lines of a catalog panel's foot, each a list of texts with whether the
+/// text is a key, wrapped by whole hint at `room` chars.
+///
+/// Each hint reads its key, a space, and its label, and the hints join with
+/// ` · `. A line that breaks keeps the ` ·` after its last hint, and a hint
+/// wider than `room` stands on a line of its own.
+fn foot_lines(hints: &[(String, String)], room: usize) -> Vec<Vec<(String, bool)>> {
+    let mut lines: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut width = 0;
+    for (index, (key, label)) in hints.iter().enumerate() {
+        let words = match index + 1 < hints.len() {
+            true => format!(" {label} \u{b7}"),
+            false => format!(" {label}"),
+        };
+        let chars = key.chars().count() + words.chars().count();
+        match lines.last_mut() {
+            Some(line) if width + 1 + chars <= room => {
+                if let Some((last, _)) = line.last_mut() {
+                    last.push(' ');
+                }
+                line.extend([(key.clone(), true), (words, false)]);
+                width += 1 + chars;
+            },
+            _ => {
+                lines.push(vec![(key.clone(), true), (words, false)]);
+                width = chars;
+            },
+        }
+    }
+    lines
 }
 
 /// How far a catalog row of `kind` indents its name, in cells and in the
@@ -5062,7 +5224,9 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ROW_NUMBER_PAD_PX, TREE_CLOSED, frame_edges, placed_px, write_lead_number};
+    use super::{
+        ROW_NUMBER_PAD_PX, TREE_CLOSED, foot_lines, frame_edges, placed_px, write_lead_number,
+    };
     use ratatui::layout::Rect;
     use std::borrow::Cow;
     use stoat_state::{
@@ -5073,6 +5237,50 @@ mod tests {
     };
     use stoat_widgets::text_run;
     use stoatty_protocol::command::Edge;
+
+    /// A catalog foot wraps by whole hint. At 30 chars the three hints fill
+    /// one line, at 29 the third breaks to a line of its own, and the line
+    /// before the break keeps the ` ·` after its last hint. A hint wider than
+    /// the room stands on a line of its own.
+    #[test]
+    fn foot_lines_wrap_by_whole_hint() {
+        let hints = [("Tab", "grid"), ("Ret", "open"), ("i", "import")]
+            .map(|(key, label)| (key.to_string(), label.to_string()));
+        let line = |texts: &[(&str, bool)]| -> Vec<(String, bool)> {
+            texts
+                .iter()
+                .map(|&(text, key)| (text.to_string(), key))
+                .collect()
+        };
+        let (tab, ret, import) = (("Tab", true), ("Ret", true), ("i", true));
+
+        assert_eq!(
+            [
+                foot_lines(&hints, 30),
+                foot_lines(&hints, 29),
+                foot_lines(&hints, 4),
+            ],
+            [
+                vec![line(&[
+                    tab,
+                    (" grid \u{b7} ", false),
+                    ret,
+                    (" open \u{b7} ", false),
+                    import,
+                    (" import", false),
+                ])],
+                vec![
+                    line(&[tab, (" grid \u{b7} ", false), ret, (" open \u{b7}", false)]),
+                    line(&[import, (" import", false)]),
+                ],
+                vec![
+                    line(&[tab, (" grid \u{b7}", false)]),
+                    line(&[ret, (" open \u{b7}", false)]),
+                    line(&[import, (" import", false)]),
+                ],
+            ],
+        );
+    }
 
     /// A pixel table's ring stands at the board's margins inside the Island at
     /// any scale, and outside the pane's cells where the Island reaches past a

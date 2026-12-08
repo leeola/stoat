@@ -197,6 +197,7 @@ theme default_dark {
     ui.table.view.off       = { fg: dim, bg: subtle };
     ui.table.catalog.database.fg = accent;
     ui.table.catalog.view.fg     = special;
+    ui.table.catalog.key.fg      = accent;
 
     ui.diagnostic.error.fg   = danger;
     ui.diagnostic.warning.fg = warning;
@@ -511,6 +512,7 @@ theme ermine_night inherits default_dark {
     ui.table.view.off       = { fg: dark_gray, bg: hover };
     ui.table.catalog.database.fg = cyan;
     ui.table.catalog.view.fg     = magenta;
+    ui.table.catalog.key.fg      = cyan;
 
     ui.preview.chip = { fg: special, bg: tint_special };
 
@@ -840,9 +842,11 @@ on init {
 #   tabular        the focused file has a data extension (csv, tsv, json,
 #                  jsonc, json5, ndjson, jsonl, ron, yaml, yml)
 #   table_focus    the part of the focused table view that takes the keys,
-#                  grid, query, or menu, absent with no table focused
+#                  grid, query, menu, cell, or catalog, absent with no table
+#                  focused
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
+#   table_catalog  the focused table view draws its catalog panel
 #   table_spot     where the focused table view's grid cursor stands, cell,
 #                  lead (its row's number), or detail (a detail row of the
 #                  open row), absent with no table focused
@@ -1829,6 +1833,22 @@ on key {
     view == table && table_focus == query && mode == normal {
         Escape -> TableFocusGrid() "grid";
         Tab -> TableFocusGrid() "grid";
+    }
+    view == table && table_focus == query && table_catalog && mode == normal {
+        Tab -> TableFocusCatalog() "catalog";
+    }
+    # The catalog panel's foot lists the labeled bindings of this block in
+    # their order here. The modal guard keeps the panel's keys from running
+    # under a confirm that opens over the panel.
+    !modal && view == table && table_focus == catalog && mode == normal {
+        Tab -> TableFocusGrid() "grid";
+        Escape -> TableFocusGrid();
+        j -> TableCatalogNext();
+        Down -> TableCatalogNext();
+        k -> TableCatalogPrev();
+        Up -> TableCatalogPrev();
+        Enter -> TableCatalogOpen() "open";
+        q -> TableView();
     }
     view == table && table_focus == cell && mode == insert {
         Escape -> TableCellCancel() "cancel";

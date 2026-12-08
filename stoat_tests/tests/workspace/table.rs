@@ -37,8 +37,8 @@ use stoat::{
     test_harness::{self, TestHarness},
 };
 use stoat_action::{
-    GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableDown, TableRedoQuery,
-    TableView, ToggleDataView,
+    GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableDown, TableFocusCatalog,
+    TableRedoQuery, TableView, ToggleDataView,
 };
 use stoat_config::DataOpen;
 
@@ -2212,7 +2212,8 @@ fn a_duckdb_file_the_host_cannot_open_keeps_the_pane() {
 }
 
 /// A database file opens with the catalog of its schemas, tables, and views,
-/// the row of the relation its view shows selected.
+/// the row of the relation its view shows selected. Its 120 cell pane shows
+/// the panel, whose foot lists the labeled keys of the panel's key block.
 #[test]
 fn a_database_file_opens_with_its_catalog() {
     let h = catalog_table("stoat.duckdb", &catalog_sql());
@@ -2245,6 +2246,10 @@ fn a_database_file_opens_with_its_catalog() {
                 ),
             ],
             selected: 3,
+            shown: true,
+            hints: [("Tab", "grid"), ("Ret", "open")]
+                .map(|(key, label)| (key.to_string(), label.to_string()))
+                .to_vec(),
         }),
     );
 }
@@ -2256,6 +2261,145 @@ fn the_tab_of_a_catalog_view_reads_the_database_file() {
     let h = catalog_table("stoat.duckdb", &catalog_sql());
 
     assert_eq!(h.stoat.active_workspace().tab_title(0), "stoat.duckdb");
+}
+
+/// `Tab` in a catalog view's grid gives its query the keys, in the query it
+/// gives the catalog panel the keys, and in the panel it gives the grid them
+/// back.
+#[test]
+fn tab_cycles_grid_query_and_catalog() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+
+    assert_eq!(
+        focuses_after_tabs(&mut h, 3),
+        focus_values(&["query", "catalog", "grid"]),
+    );
+}
+
+/// `Tab` in the query of a file's table gives the grid the keys back, since
+/// the view draws no catalog panel.
+#[test]
+fn tab_from_the_query_of_a_file_table_returns_to_the_grid() {
+    let mut h = sales_table(24);
+
+    assert_eq!(
+        focuses_after_tabs(&mut h, 2),
+        focus_values(&["query", "grid"]),
+    );
+}
+
+/// `TableFocusCatalog` leaves the keys in the query of a view that draws no
+/// catalog panel, a file's table with no catalog and a database's view in a
+/// pane too narrow for its panel alike.
+#[test]
+fn focusing_a_catalog_that_does_not_show_keeps_the_query_focused() {
+    let focus = |mut h: TestHarness| {
+        h.type_keys("Tab");
+        action_handlers::dispatch(&mut h.stoat, &TableFocusCatalog);
+        focused_table(&h).focus
+    };
+    let mut narrow = catalog_table("stoat.duckdb", &catalog_sql());
+    narrow.resize(79, 24);
+
+    assert_eq!(
+        [focus(sales_table(24)), focus(narrow)],
+        [TableFocus::Query; 2]
+    );
+}
+
+/// `k` and `j` in the catalog panel step its selection a row at a time and
+/// stop on its first and last rows. From the open relation's row, the
+/// fourth, four `k` stop on the database's row, and eight `j` then stop on
+/// the seventh row.
+#[test]
+fn j_and_k_move_the_catalog_selection_and_stop_at_its_ends() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("Tab Tab k k k k");
+    let first = catalog_selected(&h);
+    h.type_keys("j j j j j j j j");
+
+    assert_eq!([first, catalog_selected(&h)], [0, 6]);
+}
+
+/// `Enter` on a relation's catalog row shows that relation in the pane with
+/// an empty query. The catalog moves onto the view that shows it, with that
+/// row selected and the keys still in the panel, so the tab keeps the
+/// database file's name.
+#[test]
+fn enter_in_the_catalog_shows_the_relation_and_keeps_the_panel() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("Tab Tab j");
+    let catalog = focused_table(&h).catalog.clone();
+    h.type_keys("Enter");
+    h.settle();
+    let table = focused_table(&h);
+
+    assert_eq!(
+        (
+            table.name.as_str(),
+            names(&table.result),
+            query_text(&h),
+            &table.catalog,
+            table.focus,
+            h.stoat.active_workspace().tab_title(0),
+        ),
+        (
+            "main.rev_by_rep",
+            vec!["rep", "revenue"],
+            String::new(),
+            &catalog,
+            TableFocus::Catalog,
+            "stoat.duckdb".to_string(),
+        ),
+    );
+}
+
+/// `Enter` on a schema's catalog row shows no relation, so the view, its
+/// catalog, and the panel's hold on the keys stay as they were.
+#[test]
+fn enter_on_a_schema_row_changes_nothing() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("Tab Tab k k");
+    let shown = |h: &TestHarness| {
+        let table = focused_table(h);
+        (
+            h.stoat.active_workspace().focused_table_id(),
+            table.catalog.clone(),
+            table.focus,
+        )
+    };
+    let before = shown(&h);
+    h.type_keys("Enter");
+    h.settle();
+
+    assert_eq!(shown(&h), before);
+}
+
+/// The `table_focus` predicate after each of `tabs` presses of `Tab` in `h`.
+fn focuses_after_tabs(h: &mut TestHarness, tabs: usize) -> Vec<Option<StateValue>> {
+    (0..tabs)
+        .map(|_| {
+            h.type_keys("Tab");
+            predicate(h, "table_focus")
+        })
+        .collect()
+}
+
+/// The `table_focus` predicate values of `focuses`.
+fn focus_values(focuses: &[&str]) -> Vec<Option<StateValue>> {
+    focuses
+        .iter()
+        .map(|focus| Some(StateValue::String((*focus).into())))
+        .collect()
+}
+
+/// The index of the selected row of the focused table's catalog.
+fn catalog_selected(h: &TestHarness) -> usize {
+    focused_table(h)
+        .catalog
+        .as_ref()
+        .expect("a catalog")
+        .selected
 }
 
 /// A database that holds a schema but no table or view opens under its file's

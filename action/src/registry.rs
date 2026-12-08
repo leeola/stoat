@@ -157,9 +157,10 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableAddColumn, TableApply, TableCellCancel, TableCellCommit, TableCellEdit,
-            TableCollapse, TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
-            TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusGrid, TableFocusQuery,
+            TableAddColumn, TableApply, TableCatalogNext, TableCatalogOpen, TableCatalogPrev,
+            TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse, TableColumnMenu,
+            TableDown, TableEditQuery, TableExpand, TableFilterOut, TableFilterValue,
+            TableFirstColumn, TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
             TableFormatQuery, TableImport, TableLastColumn, TableLastRow, TableLeft,
             TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
             TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
@@ -1132,6 +1133,10 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableMenuClose::DEF, |_| Ok(Box::new(TableMenuClose)));
     add(TableMenuAccept::DEF, |_| Ok(Box::new(TableMenuAccept)));
     add(TableFormatQuery::DEF, |_| Ok(Box::new(TableFormatQuery)));
+    add(TableFocusCatalog::DEF, |_| Ok(Box::new(TableFocusCatalog)));
+    add(TableCatalogNext::DEF, |_| Ok(Box::new(TableCatalogNext)));
+    add(TableCatalogPrev::DEF, |_| Ok(Box::new(TableCatalogPrev)));
+    add(TableCatalogOpen::DEF, |_| Ok(Box::new(TableCatalogOpen)));
     add(TableApply::DEF, |_| Ok(Box::new(TableApply)));
     add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(TableNoticeClose::DEF, |_| Ok(Box::new(TableNoticeClose)));
@@ -1898,6 +1903,10 @@ mod tests {
         "TableMenuClose",
         "TableMenuAccept",
         "TableFormatQuery",
+        "TableFocusCatalog",
+        "TableCatalogNext",
+        "TableCatalogPrev",
+        "TableCatalogOpen",
         "TableApply",
         "TableImport",
         "TableNoticeClose",
@@ -2680,7 +2689,8 @@ mod tests {
         // + 1 TableNoticeClose.
         // + 2 table row details.
         // + 1 TableAddColumn.
-        assert_eq!(all().count(), 592);
+        // + 4 table catalog keys.
+        assert_eq!(all().count(), 596);
     }
 
     #[test]

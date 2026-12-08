@@ -4774,6 +4774,68 @@ mod tests {
         );
     }
 
+    /// The default config's catalog block binds the panel's keys in its
+    /// order, `Tab` and `Ret` with the labels the panel's foot lists.
+    #[test]
+    fn the_catalog_block_binds_its_keys() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let state = TestState::new()
+            .set("mode", StateValue::String("normal".into()))
+            .set("view", StateValue::String("table".into()))
+            .set("table_focus", StateValue::String("catalog".into()));
+        let scoped: Vec<_> = keymap
+            .scoped_bindings(&state, "table_focus", "catalog")
+            .into_iter()
+            .map(|(key, actions, label)| (key, action_calls(actions), label.map(str::to_owned)))
+            .collect();
+        let binding = |key: &str, action: &str, label: Option<&str>| {
+            (
+                key.to_string(),
+                vec![(action.to_string(), Vec::<Value>::new())],
+                label.map(str::to_owned),
+            )
+        };
+
+        assert_eq!(
+            scoped,
+            [
+                binding("Tab", "TableFocusGrid", Some("grid")),
+                binding("Esc", "TableFocusGrid", None),
+                binding("j", "TableCatalogNext", None),
+                binding("Dn", "TableCatalogNext", None),
+                binding("k", "TableCatalogPrev", None),
+                binding("Up", "TableCatalogPrev", None),
+                binding("Ret", "TableCatalogOpen", Some("open")),
+                binding("q", "TableView", None),
+            ],
+        );
+    }
+
+    /// `Tab` in a table's query gives the catalog panel the keys while the
+    /// view draws one, and gives the grid them back otherwise.
+    #[test]
+    fn tab_in_the_query_goes_to_the_catalog_only_with_a_panel() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let tab = |catalog: bool| {
+            let state = TestState::new()
+                .set("mode", StateValue::String("normal".into()))
+                .set("view", StateValue::String("table".into()))
+                .set("table_focus", StateValue::String("query".into()))
+                .set("table_catalog", StateValue::Bool(catalog));
+            keymap
+                .lookup(&state, &key_event(KeyCode::Tab, KeyModifiers::NONE))
+                .expect("Tab is bound in the query")
+                .iter()
+                .map(|action| action.name.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [tab(true), tab(false)],
+            [["TableFocusCatalog"], ["TableFocusGrid"]],
+        );
+    }
+
     #[test]
     fn space_data_binds_i_to_the_import() {
         let config = parse_config(DEFAULT_KEYMAP);

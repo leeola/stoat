@@ -688,7 +688,7 @@ pub struct TableStatus {
 }
 
 /// Which part of a table view takes the keys, its grid, its query, its Column
-/// Menu, or the editor over one of its cells.
+/// Menu, the editor over one of its cells, or its catalog panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableFocus {
     Grid,
@@ -701,6 +701,8 @@ pub enum TableFocus {
     /// The one-line editor of [`TableState::cell_edit`], whose keys and mode
     /// are its own as the query's are.
     Cell,
+    /// The catalog panel's rows take the keys.
+    Catalog,
 }
 
 /// A one-line editor open over a grid cell of an editable CSV or TSV table,
@@ -1045,7 +1047,7 @@ pub struct TableState {
     /// column also forgets that it was hidden.
     pub hidden: Vec<String>,
     /// The catalog panel this view shows at its left, held by a view a
-    /// `.duckdb` file opened.
+    /// `.duckdb` file opened and by each view that a row of the panel shows.
     pub catalog: Option<Catalog>,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
@@ -1597,13 +1599,13 @@ impl TableState {
     /// query's while the query holds the focus and the cell editor's while it
     /// does.
     ///
-    /// The grid and the Column Menu take no editor keys, so they answer
-    /// `None`.
+    /// The grid, the Column Menu, and the catalog panel take no editor keys,
+    /// so they answer `None`.
     pub fn focused_editor(&self) -> Option<EditorId> {
         match self.focus {
             TableFocus::Query => Some(self.query_editor),
             TableFocus::Cell => self.cell_edit.as_ref().map(|edit| edit.input.editor_id),
-            TableFocus::Grid | TableFocus::Menu => None,
+            TableFocus::Grid | TableFocus::Menu | TableFocus::Catalog => None,
         }
     }
 

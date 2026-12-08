@@ -18,7 +18,7 @@ use crate::{
     pane::{FocusTarget, View},
     table::{
         self, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout, TableSource,
-        TableState, write,
+        TableState, relation, write,
     },
 };
 
@@ -167,6 +167,69 @@ pub(crate) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
     stoat.set_focused_mode("normal".to_string());
     if let Some(table) = stoat.active_workspace_mut().focused_table_mut() {
         table.focus = TableFocus::Grid;
+    }
+    UpdateEffect::Redraw
+}
+
+/// Leave the focused table's query in normal mode and give its catalog panel
+/// the keys.
+///
+/// A table with no catalog, or one whose pane draws no panel, keeps its focus.
+pub(super) fn focus_catalog(stoat: &mut Stoat) -> UpdateEffect {
+    let shown = stoat
+        .active_workspace()
+        .focused_table()
+        .and_then(|table| table.catalog.as_ref())
+        .is_some_and(|catalog| catalog.shown);
+    if !shown {
+        return UpdateEffect::None;
+    }
+
+    stoat.set_focused_mode("normal".to_string());
+    if let Some(table) = stoat.active_workspace_mut().focused_table_mut() {
+        table.focus = TableFocus::Catalog;
+    }
+    UpdateEffect::Redraw
+}
+
+/// Select the focused table's next catalog row, or its previous one when
+/// `down` is unset.
+pub(super) fn catalog_step(stoat: &mut Stoat, down: bool) -> UpdateEffect {
+    on_focused_table(stoat, |table| {
+        if let Some(catalog) = &mut table.catalog {
+            catalog.step(down);
+        }
+    })
+}
+
+/// Show the relation of the focused table's selected catalog row in its pane,
+/// and keep the catalog and its keys on the table that shows it.
+///
+/// A database's or a schema's row stands for no relation, so it shows nothing.
+pub(super) fn catalog_open(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let target = ws.panes.focus();
+    let Some(table) = ws.focused_table_mut() else {
+        return UpdateEffect::None;
+    };
+    let Some(selected) = table
+        .catalog
+        .as_ref()
+        .and_then(|catalog| catalog.rows.get(catalog.selected))
+        .and_then(|row| row.relation.clone())
+    else {
+        return UpdateEffect::None;
+    };
+    // The table goes when `show_relation` replaces it, so the catalog comes
+    // off it first.
+    let Some(catalog) = table.catalog.take() else {
+        return UpdateEffect::None;
+    };
+
+    let id = relation::show_relation(stoat, target, &catalog.database, Some(selected));
+    if let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) {
+        table.catalog = Some(catalog);
+        table.focus = TableFocus::Catalog;
     }
     UpdateEffect::Redraw
 }

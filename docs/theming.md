@@ -413,6 +413,11 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   `ui.text.muted` when that is unset, and the selected row fills with the
   `ui.selection` background. default_dark draws the database in its accent
   and views in its special color.
+- `ui.table.catalog.key` -- the foreground of each key the foot of the
+  catalog panel lists under its rows. A theme that leaves it unset draws the
+  keys in `ui.text`. The words after each key read in `ui.text.muted`, and the
+  rule over the foot in `ui.divider`, or in `ui.border.inactive` when that is
+  unset. default_dark draws the keys in its accent.
 - `ui.pane_picker.badge` -- the digit badge the Pane Picker draws on each
   pane it reaches: the background is the fill, and the foreground is the
   digit and the border. A theme that leaves it unset fills the badge with the

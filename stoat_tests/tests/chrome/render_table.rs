@@ -5,7 +5,7 @@ use ratatui::{
     style::{Color, Modifier},
 };
 use std::{
-    ops::Range,
+    ops::{Range, RangeBounds},
     path::{Path, PathBuf},
 };
 use stoat::{
@@ -17,7 +17,9 @@ use stoat::{
     event_loop,
     pane::View,
     render::TypeScale,
-    table::{CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout, write},
+    table::{
+        CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout, catalog::Catalog, write,
+    },
     test_fixture::{
         mouse_event,
         render_job_list::M1,
@@ -2520,7 +2522,7 @@ fn catalog_rows_stop_at_the_island_bottom() {
         "ermine_night",
     );
     let h = shown_catalog(pixel_stoatty(h), &catalog_sql());
-    let texts: Vec<String> = catalog_marks(&h)
+    let texts: Vec<String> = catalog_marks(&h, ..)
         .0
         .into_iter()
         .map(|(_, run)| run.3)
@@ -2600,7 +2602,10 @@ fn catalog_rows_sit_on_an_18_px_pitch_at_the_board_indents() {
     };
 
     assert_eq!(
-        [catalog_marks(&h).0, catalog_marks(&banded).0],
+        [
+            catalog_marks(&h, catalog_rows(&h)).0,
+            catalog_marks(&banded, catalog_rows(&banded)).0,
+        ],
         [runs(&h, 4), runs(&banded, 0)],
     );
 }
@@ -2617,9 +2622,225 @@ fn the_selected_catalog_row_is_one_bar_across_the_panel() {
     let top = i32::from(area.y) * 18 + 4 + 3 * 18;
 
     assert_eq!(
-        catalog_marks(&h).1,
+        catalog_marks(&h, catalog_rows(&h)).1,
         [(left, M1.px_cols(230), top, M1.rows16(18), selected, 0)],
     );
+}
+
+/// A catalog panel's foot stands a blank line under its rows. A rule runs a
+/// cell inside each side of the panel in `ui.divider`, and the line under it
+/// lists the panel's labeled keys from the second cell, each key in
+/// `ui.table.catalog.key` and the words after it in `ui.text.muted`.
+#[test]
+fn the_catalog_foot_lists_its_keys_under_a_rule() {
+    let h = catalog_in_cells_at(120);
+    let area = focused_area(&h);
+    let (x, y) = (area.x, area.y + 7);
+    let (rule, key, words) = (
+        scope_fg(&h, "ui.divider"),
+        scope_fg(&h, "ui.table.catalog.key"),
+        scope_fg(&h, "ui.text.muted"),
+    );
+
+    assert_eq!(
+        (
+            (y..y + 3)
+                .map(|y| field(&h, y, x..x + 26))
+                .collect::<Vec<_>>(),
+            [(1, 1), (24, 1), (1, 2), (5, 2), (9, 2), (12, 2), (16, 2)].map(|(dx, dy)| ink(
+                &h,
+                x + dx,
+                y + dy
+            )),
+        ),
+        (
+            vec![
+                " ".repeat(26),
+                format!(" {} ", "\u{2500}".repeat(24)),
+                format!("{:<26}", " Tab grid \u{b7} Ret open"),
+            ],
+            [rule, rule, key, words, words, key, words],
+        ),
+    );
+}
+
+/// A catalog panel draws its foot only where the rule and every line of its
+/// keys fit under its rows, and draws none for a keymap that labels none of
+/// its keys. A pane 10 rows high fits the seven rows, the blank line, the
+/// rule, and the line of keys, and one 9 rows high fits none of the foot.
+#[test]
+fn a_catalog_foot_draws_only_where_it_fits() {
+    let foot = |rows: u16, hints: bool| {
+        let mut h = TestHarness::with_size(120, rows);
+        h.stoat.stoatty = false;
+        let mut h = shown_catalog(h, &catalog_sql());
+        if !hints && let Some(catalog) = focused_catalog(&mut h) {
+            catalog.hints.clear();
+        }
+        h.snapshot();
+        let area = focused_area(&h);
+        let lines = (area.y + 8..area.bottom())
+            .map(|y| field(&h, y, area.x..area.x + 26).trim_end().to_string())
+            .collect::<Vec<_>>();
+        (area.height, lines)
+    };
+
+    assert_eq!(
+        [foot(10, true), foot(11, true), foot(11, false)],
+        [
+            (9, vec![String::new()]),
+            (
+                10,
+                vec![
+                    format!(" {}", "\u{2500}".repeat(24)),
+                    " Tab grid \u{b7} Ret open".to_string(),
+                ],
+            ),
+            (10, vec![String::new(), String::new()]),
+        ],
+    );
+}
+
+/// A pixel catalog's foot rules a 1 px line 8 px under its last row, 8 px
+/// inside each side of its island, in `ui.divider`. The keys follow at the
+/// Small size from 8 px in, wrapped by whole hint, on lines 15 px apart from
+/// 6 px under the rule, each run centered on its line. Four hints wrap after
+/// the second, whose ` \u{b7}` ends the first line.
+#[test]
+fn the_catalog_foot_in_pixels_sits_on_the_board_pitch() {
+    let mut h = catalog_in_pixels(120);
+    if let Some(catalog) = focused_catalog(&mut h) {
+        catalog.hints = [
+            ("Tab", "grid"),
+            ("Ret", "open"),
+            ("i", "import"),
+            ("d", "drop"),
+        ]
+        .map(|(key, label)| (key.to_string(), label.to_string()))
+        .to_vec();
+    }
+    h.snapshot();
+    let left = i32::from(focused_area(&h).x) * 9 - 1 + 8;
+    let rule_top = catalog_rows(&h).end + 8;
+    let rgb = |name| style_rgb(Some(scope_fg(&h, name))).expect("an RGB color");
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let line = |top: i32, texts: [&str; 4]| {
+        let mut chars = 0;
+        texts
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let advance = text_run::advance_sixteenths(chars, small);
+                let col = px_col(left) + i16::try_from(advance).expect("a col in the panel");
+                chars += text.chars().count();
+                let scope = ["ui.table.catalog.key", "ui.text.muted"][index % 2];
+                (top, (col, small, rgb(scope), text.to_string()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let runs = [
+        line(
+            rule_top + 5,
+            ["Tab", " grid \u{b7} ", "Ret", " open \u{b7}"],
+        ),
+        line(rule_top + 20, ["i", " import \u{b7} ", "d", " drop"]),
+    ]
+    .concat();
+    let bar = (
+        px_col(left),
+        M1.px_cols(214),
+        rule_top,
+        M1.rows16(1),
+        rgb("ui.divider"),
+        0,
+    );
+
+    assert_eq!(catalog_marks(&h, catalog_rows(&h).end..), (runs, vec![bar]));
+}
+
+/// A pixel catalog draws its foot only where the foot's last line ends above
+/// its island's bottom, and draws none for a keymap that labels none of its
+/// keys. The foot's line ends 160 px under the pane's top. On a terminal 10
+/// rows high the island ends 156 px under it, and on one 11 rows high at
+/// 174 px.
+#[test]
+fn a_pixel_catalog_foot_draws_only_where_it_fits() {
+    let foot = |height: u16, hints: bool| {
+        let h = themed(
+            TestHarness::with_size(120, height),
+            DEFAULT_KEYMAP,
+            "ermine_night",
+        );
+        let mut h = shown_catalog(pixel_stoatty(h), &catalog_sql());
+        if !hints && let Some(catalog) = focused_catalog(&mut h) {
+            catalog.hints.clear();
+        }
+        h.snapshot();
+        let (runs, bars) = catalog_marks(&h, catalog_rows(&h).end..);
+        (
+            runs.into_iter().map(|(_, run)| run.3).collect::<Vec<_>>(),
+            bars.len(),
+        )
+    };
+
+    assert_eq!(
+        [foot(10, true), foot(11, true), foot(11, false)],
+        [
+            (vec![], 0),
+            (
+                ["Tab", " grid \u{b7} ", "Ret", " open"]
+                    .map(String::from)
+                    .to_vec(),
+                1,
+            ),
+            (vec![], 0),
+        ],
+    );
+}
+
+/// A pane that narrows past the catalog panel's 80 cells draws no panel, so a
+/// panel that held the keys hands them to the grid, and `Tab` in the query
+/// then goes back to the grid.
+#[test]
+fn a_pane_too_narrow_for_the_panel_returns_the_keys_to_the_grid() {
+    let state = |h: &TestHarness| {
+        let table = h.stoat.active_workspace().focused_table().expect("a table");
+        (
+            table.focus,
+            table.catalog.as_ref().map(|catalog| catalog.shown),
+        )
+    };
+    let mut h = catalog_in_cells_at(120);
+    h.type_keys("Tab Tab");
+    let held = state(&h);
+    h.resize(79, 24);
+    let narrowed = state(&h);
+    h.type_keys("Tab Tab");
+
+    assert_eq!(
+        [held, narrowed, state(&h)],
+        [
+            (TableFocus::Catalog, Some(true)),
+            (TableFocus::Grid, Some(false)),
+            (TableFocus::Grid, Some(false)),
+        ],
+    );
+}
+
+/// The screen px rows from the top of `h`'s focused pane down to where the
+/// seven rows of [`catalog_sql`]'s catalog end in a pixel island whose rows
+/// start 4 px under the pane's top, above where the panel's foot stands.
+fn catalog_rows(h: &TestHarness) -> Range<i32> {
+    let top = i32::from(focused_area(h).y) * 18;
+    top..top + 4 + 7 * 18
+}
+
+/// The catalog of `h`'s focused table view.
+fn focused_catalog(h: &mut TestHarness) -> Option<&mut Catalog> {
+    h.stoat
+        .active_workspace_mut()
+        .focused_table_mut()
+        .and_then(|table| table.catalog.as_mut())
 }
 
 /// The Table Frame of a pixel table beside its catalog stands 6 px inside the
@@ -2701,21 +2922,25 @@ fn islands(h: &TestHarness) -> Vec<(Rect, [Edge; 4])> {
         .collect()
 }
 
-/// The text runs, each with its px top, and the bars that `h` draws on the
-/// rows of its focused pane left of its 26th column, where only a pixel
-/// catalog panel draws.
-fn catalog_marks(h: &TestHarness) -> (Vec<(i32, StripRun)>, Vec<StripBar>) {
+/// The text runs, each with its px top, and the bars that `h` draws with their
+/// tops on the screen px rows `rows` of its focused pane, left of its 26th
+/// column, where only a pixel catalog panel draws.
+fn catalog_marks(
+    h: &TestHarness,
+    rows: impl RangeBounds<i32>,
+) -> (Vec<(i32, StripRun)>, Vec<StripBar>) {
     let area = focused_area(h);
     let end = px_col((i32::from(area.x) + 25) * 9);
-    let rows = i32::from(area.y) * 18..i32::from(area.bottom()) * 18;
+    let pane = i32::from(area.y) * 18..i32::from(area.bottom()) * 18;
+    let within = |top: i32| pane.contains(&top) && rows.contains(&top);
     let (mut runs, mut bars) = (vec![], vec![]);
     for (nudge, command) in placed(h) {
         match command {
-            Command::TextRun(run) if run.col < end && rows.contains(&px_top(run.row, nudge)) => {
+            Command::TextRun(run) if run.col < end && within(px_top(run.row, nudge)) => {
                 let top = px_top(run.row, nudge);
                 runs.push((top, (run.col, run.scale, run.color, run.text)));
             },
-            Command::Bar(bar) if bar.x < end && rows.contains(&px_top(bar.y, nudge)) => {
+            Command::Bar(bar) if bar.x < end && within(px_top(bar.y, nudge)) => {
                 let top = px_top(bar.y, nudge);
                 bars.push((bar.x, bar.width, top, bar.height, bar.color, bar.radius));
             },

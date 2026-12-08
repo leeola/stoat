@@ -10,6 +10,8 @@ use crate::{
     app::Stoat,
     cell_text,
     host::{RelationInfo, duckdb::RelationKind},
+    keymap::Keymap,
+    keymap_state::{Flags, StoatKeymapState},
     paths,
     table::{
         TableId, TableSource, TableState,
@@ -66,6 +68,18 @@ pub struct Catalog {
     pub rows: Vec<CatalogRow>,
     /// The index in [`Self::rows`] of the selected row.
     pub selected: usize,
+    /// Whether the view's pane draws the panel, which a pane narrower than
+    /// [`PANE_CELLS_MIN`] does not.
+    ///
+    /// The paint writes it each frame, and the keys read it, so `Tab` reaches
+    /// the panel only while it shows.
+    pub shown: bool,
+    /// The key and the label of each labeled binding of the panel's key
+    /// block, in keymap order, which the panel's foot lists.
+    ///
+    /// Read once when the catalog attaches, so a keymap reloaded later shows
+    /// in the foot of the next database opened.
+    pub hints: Vec<(String, String)>,
 }
 
 impl Catalog {
@@ -79,6 +93,15 @@ impl Catalog {
                     .position(|row| row.relation.as_ref() == Some(relation))
             })
             .unwrap_or(0);
+    }
+
+    /// Select the row under the selected one, or the row over it when `down`
+    /// is unset, stopping on the first and the last row.
+    pub fn step(&mut self, down: bool) {
+        self.selected = match down {
+            true => (self.selected + 1).min(self.rows.len().saturating_sub(1)),
+            false => self.selected.saturating_sub(1),
+        };
     }
 }
 
@@ -127,6 +150,7 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
     let Ok(relations) = relation::relations_of(stoat, database) else {
         return;
     };
+    let hints = hints(&stoat.keymap);
     let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) else {
         return;
     };
@@ -135,12 +159,14 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
         database: database.to_path_buf(),
         rows: rows_of(database, &relations),
         selected: 0,
+        shown: false,
+        hints,
     };
-    let shown = match &table.source {
+    let viewed = match &table.source {
         TableSource::Database { relation, .. } => relation.as_ref(),
         _ => None,
     };
-    catalog.select(shown);
+    catalog.select(viewed);
     table.catalog = Some(catalog);
 }
 
@@ -166,6 +192,21 @@ pub fn split(area: Rect, table: &TableState) -> Option<(Rect, Rect)> {
         ..area
     };
     Some((panel, view))
+}
+
+/// The key and the label of each labeled binding of the catalog panel's key
+/// block in `keymap`, in keymap order.
+fn hints(keymap: &Keymap) -> Vec<(String, String)> {
+    let flags = Flags {
+        table_focus: Some("catalog"),
+        ..Flags::default()
+    };
+    let state = StoatKeymapState::with_flags("normal", flags).with_view(Some("table"));
+    keymap
+        .scoped_bindings(&state, "table_focus", "catalog")
+        .into_iter()
+        .filter_map(|(key, _, label)| Some((key, label?.to_owned())))
+        .collect()
 }
 
 /// The key [`rows_of`] sorts relations by, which puts the schema `main` first

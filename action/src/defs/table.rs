@@ -427,6 +427,56 @@ define_action!(
 );
 
 define_action!(
+    TableFocusCatalogDef,
+    TableFocusCatalog,
+    "TableFocusCatalog",
+    ActionKind::TableFocusCatalog,
+    "focus the table's catalog",
+    "Give the focused table view's catalog panel the keys, leaving its Query \
+     Editor in normal mode. A view whose pane draws no catalog panel keeps \
+     its keys where they are.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
+    TableCatalogNextDef,
+    TableCatalogNext,
+    "TableCatalogNext",
+    ActionKind::TableCatalogNext,
+    "select the next catalog row",
+    "Select the row under the selected one in the focused table view's \
+     catalog panel, stopping on the last row.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
+    TableCatalogPrevDef,
+    TableCatalogPrev,
+    "TableCatalogPrev",
+    ActionKind::TableCatalogPrev,
+    "select the previous catalog row",
+    "Select the row over the selected one in the focused table view's \
+     catalog panel, stopping on the first row.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
+    TableCatalogOpenDef,
+    TableCatalogOpen,
+    "TableCatalogOpen",
+    ActionKind::TableCatalogOpen,
+    "show the selected relation",
+    "Show the table or view of the focused table view's selected catalog row \
+     in its pane with an empty query, keeping the catalog panel and its keys. \
+     The row of a database or a schema shows nothing.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
     TableApplyDef,
     TableApply,
     "TableApply",

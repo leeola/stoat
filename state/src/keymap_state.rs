@@ -61,6 +61,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "table_spot",
     "table_pending",
     "table_notice",
+    "table_catalog",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -92,7 +93,7 @@ pub struct Flags {
     /// trail. See [`Workspace::trail`].
     pub(crate) trail: Option<&'static str>,
     /// Which part of the focused table view takes the keys, `grid`, `query`,
-    /// `menu`, or `cell`, or `None` with no table focused. See
+    /// `menu`, `cell`, or `catalog`, or `None` with no table focused. See
     /// [`TableState::focus`].
     pub(crate) table_focus: Option<&'static str>,
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
@@ -109,6 +110,9 @@ pub struct Flags {
     /// Whether the focused table view shows its Import Notice, which Escape in
     /// the grid takes down. See [`TableState::notice`].
     pub(crate) table_notice: bool,
+    /// Whether the focused table view draws its catalog panel, which `Tab` in
+    /// the query reaches. See [`TableState::catalog`].
+    pub(crate) table_catalog: bool,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
     /// Whether the focused pane is detached into its own window.
@@ -179,6 +183,7 @@ impl Flags {
                 TableFocus::Query => "query",
                 TableFocus::Menu => "menu",
                 TableFocus::Cell => "cell",
+                TableFocus::Catalog => "catalog",
             }),
             table_layout: ws.focused_table().map(|table| match table.layout {
                 TableLayout::Grid => "grid",
@@ -193,6 +198,9 @@ impl Flags {
                 .focused_table()
                 .is_some_and(|table| table.pending_into().is_some() && !table.writing()),
             table_notice: ws.focused_table().is_some_and(|table| table.notice),
+            table_catalog: ws
+                .focused_table()
+                .is_some_and(|table| table.catalog.as_ref().is_some_and(|catalog| catalog.shown)),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             detached: matches!(focused.placement, Placement::Window(_)),
             floating: ws.panes.is_floating(ws.panes.focus()),
@@ -265,8 +273,8 @@ pub struct StoatKeymapState<'a> {
     /// so a bare `trail` reads false.
     trail: Option<StateValue>,
     /// Which part of the focused table view takes the keys, `grid`, `query`,
-    /// `menu`, or `cell`. Absent with no table focused, so a bare `table_focus`
-    /// reads false.
+    /// `menu`, `cell`, or `catalog`. Absent with no table focused, so a bare
+    /// `table_focus` reads false.
     table_focus: Option<StateValue>,
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
     /// focused, so a bare `table_layout` reads false.
@@ -280,6 +288,8 @@ pub struct StoatKeymapState<'a> {
     table_pending: StateValue,
     /// Whether the focused table view shows its Import Notice.
     table_notice: StateValue,
+    /// Whether the focused table view draws its catalog panel.
+    table_catalog: StateValue,
     /// The number of split panes in the active tab.
     panes: StateValue,
     /// Whether the focused pane is detached into its own window.
@@ -392,6 +402,7 @@ impl<'a> StoatKeymapState<'a> {
             table_spot: flags.table_spot.map(|spot| StateValue::String(spot.into())),
             table_pending: StateValue::Bool(flags.table_pending),
             table_notice: StateValue::Bool(flags.table_notice),
+            table_catalog: StateValue::Bool(flags.table_catalog),
             panes: StateValue::Number(f64::from(flags.panes)),
             detached: StateValue::Bool(flags.detached),
             floating: StateValue::Bool(flags.floating),
@@ -547,6 +558,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "table_spot" => self.table_spot.as_ref(),
             "table_pending" => Some(&self.table_pending),
             "table_notice" => Some(&self.table_notice),
+            "table_catalog" => Some(&self.table_catalog),
             "panes" => Some(&self.panes),
             "detached" => Some(&self.detached),
             "floating" => Some(&self.floating),
