@@ -66,7 +66,7 @@ use crate::{
     session_log::SessionLog,
     ssh,
     symbol_finder::SymbolFinder,
-    table::TableState,
+    table::{TableState, catalog::TableDrop},
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
     theme_colors::{self, ResolvedChrome},
@@ -1187,6 +1187,9 @@ pub struct Stoat {
     /// The confirm that asks before a blame checkout stashes the working
     /// tree's changes, or `None` while it is closed.
     pub checkout_confirm: Option<CheckoutConfirm>,
+    /// The confirm that asks before the catalog panel's `d` drops a table or a
+    /// view from its database, or `None` while it is closed.
+    pub table_drop: Option<TableDrop>,
     /// Confirmation modal shown when [`stoat_action::QuitAll`] fires
     /// with at least one dirty buffer in any workspace. `Some` while
     /// the user is being prompted to discard or cancel; cleared on
@@ -2934,6 +2937,7 @@ impl Stoat {
             job_submit: false,
             commit_preview: None,
             checkout_confirm: None,
+            table_drop: None,
             quit_all_confirm: None,
             jumplist_picker: None,
             walkthrough_picker: None,
@@ -5352,6 +5356,7 @@ impl Stoat {
             ActiveModal::PaneFinder => &self.pane_finder.as_ref()?.picker.input,
             ActiveModal::QuitConfirm
             | ActiveModal::CheckoutConfirm
+            | ActiveModal::TableDrop
             | ActiveModal::CommitPreview
             | ActiveModal::GitStatus
             | ActiveModal::JobGlance => return None,

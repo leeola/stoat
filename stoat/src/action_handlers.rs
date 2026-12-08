@@ -72,6 +72,7 @@ use crate::{
         SiblingDir,
     },
     search_state::RegexSelectKind,
+    table::catalog,
     workspace::diff::WorktreeBase,
 };
 pub use commits::{pump_commits, respawn_commits_panes};
@@ -747,6 +748,18 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableCatalogOpen => table::catalog_open(stoat),
         ActionKind::TableCatalogImport => table::catalog_import(stoat),
         ActionKind::TableCatalogNew => table::catalog_new(stoat),
+        ActionKind::TableCatalogDrop => {
+            catalog::open_drop(stoat);
+            UpdateEffect::Redraw
+        },
+        ActionKind::TableDropAccept => {
+            catalog::accept_drop(stoat);
+            UpdateEffect::Redraw
+        },
+        ActionKind::TableDropCancel => {
+            catalog::cancel_drop(stoat);
+            UpdateEffect::Redraw
+        },
         ActionKind::TableApply => table::apply(stoat),
         ActionKind::TableImport => table::import(stoat),
         ActionKind::TableNoticeClose => table::close_notice(stoat),
@@ -1458,6 +1471,7 @@ pub fn close_topmost_modal(stoat: &mut Stoat) -> bool {
         // The preview behind the confirm closes with it. A caller that opens
         // another modal next closes one modal and expects none to stay.
         ActiveModal::CheckoutConfirm => stoat.checkout_confirm = None,
+        ActiveModal::TableDrop => catalog::cancel_drop(stoat),
         ActiveModal::CommitPreview => stoat.commit_preview = None,
         ActiveModal::GitStatus => stoat.git_status = None,
         ActiveModal::JobGlance => stoat.job_glance = None,

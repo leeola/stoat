@@ -2730,7 +2730,9 @@ fn the_catalog_foot_lists_its_keys_under_a_rule() {
                 (1, 3),
                 (3, 3),
                 (1, 4),
-                (3, 4)
+                (3, 4),
+                (15, 4),
+                (17, 4)
             ]
             .map(|(dx, dy)| ink(&h, x + dx, y + dy)),
         ),
@@ -2740,10 +2742,10 @@ fn the_catalog_foot_lists_its_keys_under_a_rule() {
                 format!(" {} ", "\u{2500}".repeat(24)),
                 format!("{:<26}", " Tab grid \u{b7} Ret open \u{b7}"),
                 format!("{:<26}", " i import csv \u{b7}"),
-                format!("{:<26}", " n new table"),
+                format!("{:<26}", " n new table \u{b7} d drop"),
             ],
             [
-                rule, rule, key, words, words, key, words, key, words, key, words
+                rule, rule, key, words, words, key, words, key, words, key, words, key, words
             ],
         ),
     );
@@ -2781,7 +2783,7 @@ fn a_catalog_foot_draws_only_where_it_fits() {
                     format!(" {}", "\u{2500}".repeat(24)),
                     " Tab grid \u{b7} Ret open \u{b7}".to_string(),
                     " i import csv \u{b7}".to_string(),
-                    " n new table".to_string(),
+                    " n new table \u{b7} d drop".to_string(),
                 ],
             ),
             (
@@ -2887,7 +2889,9 @@ fn a_pixel_catalog_foot_draws_only_where_it_fits() {
                     "i",
                     " import csv \u{b7}",
                     "n",
-                    " new table",
+                    " new table \u{b7} ",
+                    "d",
+                    " drop",
                 ]
                 .map(String::from)
                 .to_vec(),
@@ -2921,6 +2925,63 @@ fn the_table_name_prompt_draws_its_titled_box_over_the_panel() {
             format!("\u{2502}{:<24}\u{2502} ", "top_reps"),
             format!("\u{2514}{}\u{2518} ", "\u{2500}".repeat(24)),
         ],
+    );
+}
+
+/// The drop confirm draws its box over the middle of the frame, 56 cells wide
+/// and 6 rows high. It shows the table's kind and its name, counts its rows
+/// beside the database file's name, and lists its keys on its last row.
+#[test]
+fn the_drop_confirm_names_the_relation_and_lists_its_keys() {
+    let mut h = catalog_in_cells_at(120);
+    h.type_keys("Tab Tab d");
+    h.snapshot();
+    let side = |text: &str| format!("\u{2502} {text:<52} \u{2502}");
+    let edge = |left: char, right: char| format!("{left}{}{right}", "\u{2500}".repeat(54));
+
+    assert_eq!(
+        (9..15).map(|y| field(&h, y, 32..88)).collect::<Vec<_>>(),
+        [
+            edge('\u{250c}', '\u{2510}'),
+            side("drop table main.sales?"),
+            side("10 rows \u{b7} stoat.duckdb"),
+            side(""),
+            side("Ret drop  Esc cancel"),
+            edge('\u{2514}', '\u{2518}'),
+        ],
+    );
+}
+
+/// The drop confirm's docked hints box waits for the hints toggle, since the
+/// confirm's last row lists its keys. Turned on, the box lists the confirm's
+/// keys.
+#[test]
+fn the_drop_confirm_lists_its_keys_in_the_hints_box_on_request() {
+    let mut h = catalog_in_cells_at(120);
+    h.type_keys("Tab Tab d");
+    h.snapshot();
+    let listed = |h: &TestHarness| {
+        h.stoat.hints_cache.as_ref().map(|cache| {
+            cache
+                .rows
+                .iter()
+                .map(|row| (row.keys.clone(), row.action.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let hidden = listed(&h);
+    h.stoat.key_hints_visible = true;
+    h.snapshot();
+
+    assert_eq!(
+        (hidden, listed(&h)),
+        (
+            None,
+            Some(vec![
+                ("Ret".to_string(), "drop".to_string()),
+                ("Esc".to_string(), "cancel".to_string()),
+            ]),
+        ),
     );
 }
 

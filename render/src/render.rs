@@ -54,6 +54,7 @@ pub(crate) mod signature_help;
 pub mod symbol_finder;
 pub mod symbol_picker;
 pub(crate) mod table;
+pub(crate) mod table_drop;
 pub(crate) mod table_name_input;
 pub(crate) mod table_view;
 pub mod term_pane;
@@ -120,7 +121,7 @@ use stoat_state::{
     rebase::{ActiveRebase, RebasePause, RebaseState},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::{self, StatusPrompt},
-    table::{TableId, TableState},
+    table::{TableId, TableState, catalog},
     term_session::{TermId, TermSession},
     toggle::{self, Toggle, ToggleStates},
     workspace::{
@@ -2109,6 +2110,7 @@ pub fn frame(
                     mode,
                     "quit_confirm",
                     None,
+                    None,
                     Some("quit"),
                     on_request,
                     toggles,
@@ -2149,7 +2151,32 @@ pub fn frame(
                         mode,
                         "checkout_confirm",
                         None,
+                        None,
                         Some("check out"),
+                        on_request,
+                        toggles,
+                        &stoat.theme,
+                        full,
+                        status_rows,
+                        chrome_bands,
+                        buf,
+                        &mut *scene,
+                    );
+                }
+            }
+        },
+        Some(ActiveModal::TableDrop) => {
+            if let Some(confirm) = &stoat.table_drop {
+                table_drop::render_table_drop(confirm, &stoat.theme, full, buf, &mut *scene);
+                if modal_hints {
+                    cached_modal_hints(
+                        &mut stoat.hints_cache,
+                        &stoat.keymap,
+                        mode,
+                        catalog::DROP_MODAL,
+                        None,
+                        Some("table"),
+                        Some("drop"),
                         on_request,
                         toggles,
                         &stoat.theme,
@@ -2181,6 +2208,7 @@ pub fn frame(
                         mode,
                         "commit_preview",
                         None,
+                        None,
                         Some("preview"),
                         on_request,
                         toggles,
@@ -2211,6 +2239,7 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "workspace_picker",
+                        None,
                         None,
                         Some("picker"),
                         on_request,
@@ -2251,6 +2280,7 @@ pub fn frame(
                         mode,
                         "git_status",
                         None,
+                        None,
                         Some("status"),
                         on_request,
                         toggles,
@@ -2289,6 +2319,7 @@ pub fn frame(
                         mode,
                         "job_glance",
                         None,
+                        None,
                         Some("glance"),
                         on_request,
                         toggles,
@@ -2311,6 +2342,7 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "job_list",
+                        None,
                         None,
                         Some("jobs"),
                         on_request,
@@ -2348,6 +2380,7 @@ pub fn frame(
                         "jumplist",
                         None,
                         None,
+                        None,
                         on_request,
                         toggles,
                         &stoat.theme,
@@ -2383,6 +2416,7 @@ pub fn frame(
                         "walkthrough_picker",
                         None,
                         None,
+                        None,
                         on_request,
                         toggles,
                         &stoat.theme,
@@ -2416,6 +2450,7 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "pane_finder",
+                        None,
                         None,
                         None,
                         on_request,
@@ -2455,6 +2490,7 @@ pub fn frame(
                         "diagnostics",
                         None,
                         None,
+                        None,
                         on_request,
                         toggles,
                         &stoat.theme,
@@ -2489,6 +2525,7 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "commit_picker",
+                        None,
                         None,
                         None,
                         on_request,
@@ -2526,6 +2563,7 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "location",
+                        None,
                         None,
                         Some("locations"),
                         on_request,
@@ -2567,6 +2605,7 @@ pub fn frame(
                         "finder",
                         Some(finder.scope().context_name()),
                         None,
+                        None,
                         on_request,
                         toggles,
                         &stoat.theme,
@@ -2602,6 +2641,7 @@ pub fn frame(
                         "symbols",
                         None,
                         None,
+                        None,
                         on_request,
                         toggles,
                         &stoat.theme,
@@ -2635,6 +2675,7 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "code_search",
+                        None,
                         None,
                         None,
                         on_request,
@@ -2678,6 +2719,7 @@ pub fn frame(
                         hints_name,
                         None,
                         None,
+                        None,
                         on_request,
                         toggles,
                         &stoat.theme,
@@ -2709,6 +2751,7 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "help",
+                        None,
                         None,
                         None,
                         on_request,
@@ -3309,9 +3352,9 @@ pub fn pending_chord_hints(stoat: &Stoat) -> Option<ChordHints> {
         })
 }
 
-/// Paint a modal's hint box, reusing `cache` when its mode, modal, and scope
-/// are unchanged so the scoped keymap walk and regrouping run only on a key
-/// miss.
+/// Paint a modal's hint box, reusing `cache` when its mode, modal, scope, and
+/// view are unchanged so the scoped keymap walk and regrouping run only on a
+/// key miss.
 ///
 /// `modal` names the keymap scope to walk, which is the modal's name in
 /// config. It also titles the box unless `title` overrides it, for the modals
@@ -3320,6 +3363,9 @@ pub fn pending_chord_hints(stoat: &Stoat) -> Option<ChordHints> {
 /// `scope` is the file finder's scope, so the box shows the bindings that
 /// hold in it, such as Tab in the buffer picker. Every other modal passes
 /// `None`.
+///
+/// `view` is the `view` predicate of a modal whose key block holds only over
+/// one view, `table` for the drop confirm. Every other modal passes `None`.
 ///
 /// `on_request` is whether the modal's box waits for the hints toggle. Only
 /// that box names the toggle's key in its footer, because the toggle hides no
@@ -3332,6 +3378,7 @@ fn cached_modal_hints(
     mode: &str,
     modal: &'static str,
     scope: Option<&str>,
+    view: Option<&str>,
     title: Option<&str>,
     on_request: bool,
     toggles: ToggleStates,
@@ -3344,7 +3391,7 @@ fn cached_modal_hints(
 ) {
     let key = hints_cache_key(
         mode,
-        None,
+        view,
         None,
         &Flags::default(),
         None,
@@ -3356,6 +3403,7 @@ fn cached_modal_hints(
     );
     if cache.as_ref().map(|c| c.key) != Some(key) {
         let state = StoatKeymapState::with_flags(mode, Flags::default())
+            .with_view(view)
             .with_modal(modal)
             .with_scope(scope);
         let raw = keymap.scoped_bindings(&state, "modal", modal);

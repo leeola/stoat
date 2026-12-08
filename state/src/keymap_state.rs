@@ -887,6 +887,7 @@ pub fn view_predicate(ws: &Workspace) -> Option<&'static str> {
 pub enum ActiveModal {
     QuitConfirm,
     CheckoutConfirm,
+    TableDrop,
     CommitPreview,
     WorkspacePicker,
     GitStatus,
@@ -921,6 +922,7 @@ impl ActiveModal {
         match self {
             Self::QuitConfirm => "quit_confirm",
             Self::CheckoutConfirm => "checkout_confirm",
+            Self::TableDrop => "table_drop",
             Self::CommitPreview => "commit_preview",
             Self::WorkspacePicker => "workspace_picker",
             Self::GitStatus => "git_status",
@@ -970,6 +972,7 @@ impl ActiveModal {
             Self::WalkthroughPicker => Some("walkthroughs"),
             Self::QuitConfirm
             | Self::CheckoutConfirm
+            | Self::TableDrop
             | Self::CommitPreview
             | Self::GitStatus
             | Self::JobGlance
@@ -1047,8 +1050,8 @@ impl ActiveModal {
     ///
     /// Every filter modal, the Commit Preview, and the git status modal end in
     /// a key line of their own keys, and the box repeats those keys over the
-    /// modal's lower right. The checkout confirm lists its keys in its last
-    /// row.
+    /// modal's lower right. The checkout confirm and the drop confirm list
+    /// their keys in their last rows.
     pub fn hints_on_request(self) -> bool {
         matches!(
             self,
@@ -1069,6 +1072,7 @@ impl ActiveModal {
                 | Self::JobGlance
                 | Self::JobList
                 | Self::CheckoutConfirm
+                | Self::TableDrop
                 | Self::CommitPreview
         )
     }
@@ -1108,6 +1112,8 @@ pub fn active_modal(stoat: &Stoat) -> Option<ActiveModal> {
         Some(ActiveModal::QuitConfirm)
     } else if stoat.checkout_confirm.is_some() {
         Some(ActiveModal::CheckoutConfirm)
+    } else if stoat.table_drop.is_some() {
+        Some(ActiveModal::TableDrop)
     } else if stoat.commit_preview.is_some() {
         Some(ActiveModal::CommitPreview)
     } else if stoat.workspace_picker.is_some() {
@@ -1182,6 +1188,7 @@ fn open_modal_count(stoat: &Stoat) -> usize {
     [
         stoat.quit_all_confirm.is_some(),
         stoat.checkout_confirm.is_some(),
+        stoat.table_drop.is_some(),
         stoat.commit_preview.is_some(),
         stoat.workspace_picker.is_some(),
         stoat.git_status.is_some(),
@@ -1450,9 +1457,10 @@ mod tests {
     use stoat_config::Value;
 
     /// Every variant, in the canonical order [`active_modal`] resolves them.
-    const ALL_MODALS: [ActiveModal; 25] = [
+    const ALL_MODALS: [ActiveModal; 26] = [
         ActiveModal::QuitConfirm,
         ActiveModal::CheckoutConfirm,
+        ActiveModal::TableDrop,
         ActiveModal::CommitPreview,
         ActiveModal::WorkspacePicker,
         ActiveModal::GitStatus,
@@ -1491,6 +1499,7 @@ mod tests {
             [
                 "quit_confirm",
                 "checkout_confirm",
+                "table_drop",
                 "commit_preview",
                 "workspace_picker",
                 "git_status",
@@ -1523,6 +1532,7 @@ mod tests {
         let boxed = [
             "quit_confirm",
             "checkout_confirm",
+            "table_drop",
             "commit_preview",
             "workspace_picker",
             "git_status",

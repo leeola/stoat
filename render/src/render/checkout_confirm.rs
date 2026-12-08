@@ -140,7 +140,7 @@ fn file_line(confirm: &CheckoutConfirm, theme: &Theme) -> Vec<(String, Style)> {
 }
 
 /// The keys of `hints`, each key in the key label color and its word muted.
-fn hint_parts(hints: &[(String, String)], theme: &Theme) -> Vec<(String, Style)> {
+pub(super) fn hint_parts(hints: &[(String, String)], theme: &Theme) -> Vec<(String, Style)> {
     let muted = theme.get(scope::UI_TEXT_MUTED);
     let mut parts = Vec::new();
     for (index, (key, label)) in hints.iter().enumerate() {
@@ -154,7 +154,7 @@ fn hint_parts(hints: &[(String, String)], theme: &Theme) -> Vec<(String, Style)>
 }
 
 /// Write `parts` as cells along row `y` from `x`, cut at `end`.
-fn paint_cells(buf: &mut Buffer, x: u16, y: u16, end: u16, parts: &[(String, Style)]) {
+pub(super) fn paint_cells(buf: &mut Buffer, x: u16, y: u16, end: u16, parts: &[(String, Style)]) {
     let mut col = x;
     for (part, style) in parts {
         text::write_str_clipped(buf, col, y, part, *style, end);
@@ -164,7 +164,7 @@ fn paint_cells(buf: &mut Buffer, x: u16, y: u16, end: u16, parts: &[(String, Sty
 
 /// Draw `parts` as runs at the caption scale along row `y` from cell `x`, each
 /// on the box's `bg`.
-fn paint_runs(
+pub(super) fn paint_runs(
     parts: &[(String, Style)],
     x: u16,
     y: u16,

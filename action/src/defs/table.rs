@@ -507,6 +507,45 @@ define_action!(
 );
 
 define_action!(
+    TableCatalogDropDef,
+    TableCatalogDrop,
+    "TableCatalogDrop",
+    ActionKind::TableCatalogDrop,
+    "drop the selected table or view",
+    "Open a confirm that shows the name of the table or view of the focused \
+     table view's selected catalog row, its count of rows, and its database, \
+     before the relation drops. Any other row opens nothing and says why.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
+    TableDropAcceptDef,
+    TableDropAccept,
+    "TableDropAccept",
+    ActionKind::TableDropAccept,
+    "drop the relation",
+    "Drop the drop confirm's table or view from its database. The \
+     catalogs over the database list it no more, and every table view that \
+     reads the database runs again. A view that showed the dropped relation \
+     shows the database's first remaining one. A drop the database refuses \
+     changes nothing and says why.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
+    TableDropCancelDef,
+    TableDropCancel,
+    "TableDropCancel",
+    ActionKind::TableDropCancel,
+    "cancel the drop",
+    "Close the drop confirm with nothing dropped.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
     TableApplyDef,
     TableApply,
     "TableApply",

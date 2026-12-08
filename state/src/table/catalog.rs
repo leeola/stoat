@@ -12,10 +12,11 @@ use crate::{
     cell_text,
     host::{RelationInfo, duckdb::RelationKind},
     keymap::Keymap,
-    keymap_state::{Flags, StoatKeymapState},
+    keymap_state::{self, Flags, StoatKeymapState},
+    pane::View,
     paths,
     table::{
-        self, SourceFormat, TableId, TableSource, TableState,
+        self, SourceFormat, TableFocus, TableId, TableSource, TableState,
         relation::{self, RelationRef},
         write,
     },
@@ -27,6 +28,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use stoat_kit::sql;
 
 /// The catalog panel's width at the boards' pixels.
 pub const PANEL_PX: u16 = 230;
@@ -40,9 +42,16 @@ pub const PANEL_CELLS: u16 = 26;
 /// usable grid.
 pub const PANE_CELLS_MIN: u16 = 80;
 
+/// The `modal` predicate value of the drop confirm, which its key block
+/// matches.
+pub const DROP_MODAL: &str = "table_drop";
+
 /// The schema DuckDB creates every database with, which the catalog lists
 /// first.
 const MAIN_SCHEMA: &str = "main";
+
+/// The status of a drop from a catalog row that stands for no relation.
+const NOT_A_RELATION_ROW: &str = "drop takes a table or a view";
 
 /// What a catalog row stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +78,11 @@ pub struct CatalogRow {
     pub label: String,
     /// The relation a table's or a view's row stands for.
     pub relation: Option<RelationRef>,
+    /// How many rows a table's row counts in its label.
+    ///
+    /// `None` for a view, whose rows only a run of its query counts, for a
+    /// table whose count is unknown, and for a row that stands for no table.
+    pub rows: Option<u64>,
     /// The absolute path of the file a file's row stands for.
     pub file: Option<PathBuf>,
 }
@@ -134,6 +148,54 @@ impl Catalog {
     }
 }
 
+/// A drop of a table or a view that waits on the reader's word, open over the
+/// panes as a modal.
+///
+/// A drop takes the relation's rows with it and no undo brings them back, so
+/// the catalog's `d` first shows the relation's name, how many rows it holds,
+/// and the database it leaves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableDrop {
+    /// The table view whose catalog panel opened the confirm.
+    pub table: TableId,
+    /// The database file that holds the relation.
+    pub database: PathBuf,
+    pub relation: RelationRef,
+    /// Whether the relation is a view, which drops by `DROP VIEW`.
+    pub view: bool,
+    /// The table's count of rows from its catalog row, `None` for a view and
+    /// for a table whose count is unknown.
+    pub rows: Option<u64>,
+    /// The labeled keys of the confirm's key block, as its last row lists them.
+    pub hints: Vec<(String, String)>,
+}
+
+impl TableDrop {
+    /// The confirm's first row, such as `drop table main.sales?`.
+    pub fn heading(&self) -> String {
+        let kind = match self.view {
+            true => "view",
+            false => "table",
+        };
+        format!("drop {kind} {}?", self.relation.qualified())
+    }
+
+    /// The confirm's second row, the table's count of rows and the database
+    /// file's name, such as `10 rows · stoat.duckdb`.
+    ///
+    /// A view and a table whose count is unknown read the file's name alone.
+    pub fn body(&self) -> String {
+        let name = paths::display_name(&self.database);
+        match self.rows {
+            Some(rows) => {
+                let rows = table::counted(usize::try_from(rows).unwrap_or(usize::MAX), "row");
+                format!("{rows} \u{b7} {name}")
+            },
+            None => name,
+        }
+    }
+}
+
 /// The catalog rows of the database file at `database`, which holds
 /// `relations`, of which this session's writes made `created`.
 ///
@@ -157,6 +219,7 @@ pub fn rows_of(
         name: paths::display_name(database),
         label: "db".to_string(),
         relation: None,
+        rows: None,
         file: None,
     }];
     let mut schema = None;
@@ -168,6 +231,7 @@ pub fn rows_of(
                 name: info.schema.clone(),
                 label: "schema".to_string(),
                 relation: None,
+                rows: None,
                 file: None,
             });
         }
@@ -317,6 +381,93 @@ pub fn split(area: Rect, table: &TableState) -> Option<(Rect, Rect)> {
     Some((panel, view))
 }
 
+/// Open the drop confirm over the relation of the focused table view's
+/// selected catalog row, or set a status that says why none opens.
+///
+/// Only the row of a table or a view opens it. An open modal keeps it closed,
+/// since stoat shows one modal at a time.
+///
+/// See also:
+/// - [`accept_drop`] for what the confirm's Enter does.
+pub fn open_drop(stoat: &mut Stoat) {
+    if keymap_state::active_modal(stoat).is_some() {
+        return;
+    }
+    let ws = stoat.active_workspace();
+    let Some(table) = ws.focused_table_id() else {
+        return;
+    };
+    let Some(catalog) = &ws.tables[table].catalog else {
+        return;
+    };
+    let Some(row) = catalog.rows.get(catalog.selected) else {
+        return;
+    };
+
+    let Some(relation) = row.relation.clone() else {
+        stoat.set_status(NOT_A_RELATION_ROW);
+        return;
+    };
+    let confirm = TableDrop {
+        table,
+        database: catalog.database.clone(),
+        relation,
+        view: row.kind == CatalogKind::View,
+        rows: row.rows,
+        hints: drop_hints(&stoat.keymap),
+    };
+    stoat.table_drop = Some(confirm);
+}
+
+/// Close the drop confirm with nothing dropped.
+pub fn cancel_drop(stoat: &mut Stoat) {
+    stoat.table_drop = None;
+}
+
+/// Drop the open drop confirm's relation from its database, and close the
+/// confirm.
+///
+/// The drop runs on the calling thread, one statement, as the catalog's reads
+/// do. A drop the database refuses sets the status to its error and changes
+/// nothing else. It goes with no `CASCADE`, so the database refuses a table
+/// that another table's foreign key points at.
+///
+/// A drop that lands reads every catalog over the database again, runs again
+/// every table view that reads the database, and says what it dropped in the
+/// status. When the confirm's view showed the dropped relation, the view moves
+/// to the database's first remaining relation, or to the database alone when
+/// none remains, keeping its catalog and the panel's hold on the keys.
+pub fn accept_drop(stoat: &mut Stoat) {
+    let Some(confirm) = stoat.table_drop.take() else {
+        return;
+    };
+    let name = confirm.relation.qualified();
+    let statement = drop_statement(&confirm.relation, confirm.view);
+    let dropped = stoat
+        .duck_host
+        .open(&confirm.database, false)
+        .and_then(|database| database.execute(&[statement.as_str()]));
+    if let Err(error) = dropped {
+        stoat.set_status(format!("cannot drop {name}: {error}"));
+        return;
+    }
+
+    let showed = stoat
+        .active_workspace()
+        .tables
+        .get(confirm.table)
+        .is_some_and(|table| match &table.source {
+            TableSource::Database { relation, .. } => relation.as_ref() == Some(&confirm.relation),
+            _ => false,
+        });
+    if showed {
+        show_first(stoat, confirm.table, &confirm.database);
+    }
+    reread(stoat, &confirm.database);
+    write::rerun_over(stoat.active_workspace_mut(), &confirm.database, None);
+    stoat.set_status(format!("dropped {name}"));
+}
+
 /// The key and the label of each labeled binding of the catalog panel's key
 /// block in `keymap`, in keymap order.
 fn hints(keymap: &Keymap) -> Vec<(String, String)> {
@@ -330,6 +481,71 @@ fn hints(keymap: &Keymap) -> Vec<(String, String)> {
         .into_iter()
         .filter_map(|(key, _, label)| Some((key, label?.to_owned())))
         .collect()
+}
+
+/// The key and the label of each labeled binding of the drop confirm's key
+/// block in `keymap`, in keymap order.
+///
+/// The block holds only over a table view, so the bindings resolve against
+/// the `table` view as well as the confirm's modal.
+fn drop_hints(keymap: &Keymap) -> Vec<(String, String)> {
+    let state = StoatKeymapState::with_flags("normal", Flags::default())
+        .with_view(Some("table"))
+        .with_modal(DROP_MODAL);
+    keymap
+        .scoped_bindings(&state, "modal", DROP_MODAL)
+        .into_iter()
+        .filter_map(|(key, _, label)| Some((key, label?.to_owned())))
+        .collect()
+}
+
+/// The statement that drops `relation`, a view when `view` is set and a table
+/// otherwise.
+///
+/// The schema and the name are each quoted as an identifier, so one that
+/// holds a dot, a space, or a double quote still reads as one identifier.
+fn drop_statement(relation: &RelationRef, view: bool) -> String {
+    let kind = match view {
+        true => "VIEW",
+        false => "TABLE",
+    };
+    format!(
+        "DROP {kind} {}.{}",
+        sql::quote_ident(&relation.schema),
+        sql::quote_ident(&relation.name)
+    )
+}
+
+/// Show the first relation of the database at `database`, or the database
+/// alone when it holds none, in the pane that shows table `id`, in place of
+/// `id`.
+///
+/// The shown table takes `id`'s catalog, and its panel keeps the keys.
+fn show_first(stoat: &mut Stoat, id: TableId, database: &Path) {
+    let ws = stoat.active_workspace_mut();
+    let Some(pane) = ws
+        .panes
+        .all_panes()
+        .find(|(_, pane)| matches!(pane.view, View::Table(shown) if shown == id))
+        .map(|(pane, _)| pane)
+    else {
+        return;
+    };
+    // `show_relation` disposes of the table it replaces, so the catalog comes
+    // off it first.
+    let catalog = ws.tables.get_mut(id).and_then(|table| table.catalog.take());
+
+    let first = relation::relations_of(stoat, database)
+        .ok()
+        .and_then(|relations| relations.into_iter().next())
+        .map(|info| RelationRef {
+            schema: info.schema,
+            name: info.name,
+        });
+    let shown = relation::show_relation(stoat, pane, database, first);
+    let table = &mut stoat.active_workspace_mut().tables[shown];
+    table.catalog = catalog;
+    table.focus = TableFocus::Catalog;
 }
 
 /// The key [`rows_of`] sorts relations by, which puts the schema `main` first
@@ -404,6 +620,7 @@ fn push_files(rows: &mut Vec<CatalogRow>, files: &[PathBuf], root: &Path) {
         name: "files".to_string(),
         label: "raw".to_string(),
         relation: None,
+        rows: None,
         file: None,
     });
     rows.extend(files.iter().map(|file| {
@@ -413,6 +630,7 @@ fn push_files(rows: &mut Vec<CatalogRow>, files: &[PathBuf], root: &Path) {
             name: paths::display_relative_with_home(file, root, None),
             label: format!("{extension} \u{b7} not imported"),
             relation: None,
+            rows: None,
             file: Some(file.clone()),
         }
     }));
@@ -488,16 +706,20 @@ fn relation_row(info: &RelationInfo, created: &BTreeSet<RelationRef>) -> Catalog
         name: info.name.clone(),
         label,
         relation: Some(relation),
+        rows: info.rows,
         file: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalog, CatalogKind, CatalogRow, list, raw_files, refresh, rows_of};
+    use super::{
+        Catalog, CatalogKind, CatalogRow, TableDrop, drop_statement, list, raw_files, refresh,
+        rows_of,
+    };
     use crate::{
         host::{RelationInfo, duckdb::RelationKind},
-        table::relation::RelationRef,
+        table::{TableId, relation::RelationRef},
     };
     use std::{
         collections::BTreeSet,
@@ -528,7 +750,17 @@ mod tests {
                 schema: schema.to_string(),
                 name: name.to_string(),
             }),
+            rows: None,
             file: None,
+        }
+    }
+
+    /// The catalog row of the table `schema.name` holding `rows` rows.
+    fn table_row(name: &str, rows: u64, schema: &str) -> CatalogRow {
+        let label = format!("table \u{b7} {rows}");
+        CatalogRow {
+            rows: Some(rows),
+            ..row(CatalogKind::Table, name, &label, Some(schema))
         }
     }
 
@@ -551,18 +783,13 @@ mod tests {
             [
                 row(CatalogKind::Database, "stoat.duckdb", "db", None),
                 row(CatalogKind::Schema, "main", "schema", None),
-                row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
-                row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+                table_row("reps", 6, "main"),
+                table_row("sales", 10, "main"),
                 row(CatalogKind::View, "rev_by_rep", "view", Some("main")),
                 row(CatalogKind::Schema, "crm", "schema", None),
                 row(CatalogKind::Table, "leads", "table", Some("crm")),
                 row(CatalogKind::Schema, "staging", "schema", None),
-                row(
-                    CatalogKind::Table,
-                    "returns_raw",
-                    "table \u{b7} 2",
-                    Some("staging")
-                ),
+                table_row("returns_raw", 2, "staging"),
             ],
         );
     }
@@ -667,7 +894,7 @@ mod tests {
                 vec![
                     row(CatalogKind::Database, "stoat.duckdb", "db", None),
                     row(CatalogKind::Schema, "main", "schema", None),
-                    row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
+                    table_row("reps", 6, "main"),
                     row(CatalogKind::Files, "files", "raw", None),
                     file_row("a.csv"),
                     file_row("b.csv"),
@@ -709,8 +936,8 @@ mod tests {
                 vec![
                     row(CatalogKind::Database, "stoat.duckdb", "db", None),
                     row(CatalogKind::Schema, "main", "schema", None),
-                    row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
-                    row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+                    table_row("reps", 6, "main"),
+                    table_row("sales", 10, "main"),
                     row(CatalogKind::Files, "files", "raw", None),
                     CatalogRow {
                         file: Some(root.join("a.csv")),
@@ -718,6 +945,63 @@ mod tests {
                     },
                 ],
             ),
+        );
+    }
+
+    /// A drop quotes the schema and the name each as an identifier, doubling
+    /// a double quote inside one, and drops a view by `DROP VIEW`.
+    #[test]
+    fn drop_statement_quotes_each_part() {
+        let relation = |schema: &str, name: &str| RelationRef {
+            schema: schema.to_string(),
+            name: name.to_string(),
+        };
+
+        assert_eq!(
+            [
+                drop_statement(&relation("main", "sales"), false),
+                drop_statement(&relation("my \"s\"", "a.b"), true),
+            ],
+            [
+                "DROP TABLE \"main\".\"sales\"",
+                "DROP VIEW \"my \"\"s\"\"\".\"a.b\"",
+            ],
+        );
+    }
+
+    /// The confirm reads the relation's kind and its qualified name, then
+    /// counts a table's rows, in the singular for one, ahead of the database
+    /// file's name. A view and a table whose count is unknown read the name
+    /// alone.
+    #[test]
+    fn the_drop_confirm_reads_the_relation_and_its_count() {
+        let confirm = |view: bool, rows: Option<u64>| TableDrop {
+            table: TableId::default(),
+            database: PathBuf::from("/w/stoat.duckdb"),
+            relation: RelationRef {
+                schema: "main".to_string(),
+                name: "sales".to_string(),
+            },
+            view,
+            rows,
+            hints: Vec::new(),
+        };
+        let read = |confirm: TableDrop| (confirm.heading(), confirm.body());
+
+        assert_eq!(
+            [
+                read(confirm(false, Some(1_024))),
+                read(confirm(false, Some(1))),
+                read(confirm(false, None)),
+                read(confirm(true, None)),
+            ],
+            [
+                ("drop table main.sales?", "1,024 rows \u{b7} stoat.duckdb"),
+                ("drop table main.sales?", "1 row \u{b7} stoat.duckdb"),
+                ("drop table main.sales?", "stoat.duckdb"),
+                ("drop view main.sales?", "stoat.duckdb"),
+            ]
+            .map(|(heading, body)| (heading.to_string(), body.to_string())),
         );
     }
 }

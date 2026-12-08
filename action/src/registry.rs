@@ -157,15 +157,16 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableAddColumn, TableApply, TableCatalogImport, TableCatalogNew, TableCatalogNext,
-            TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit,
-            TableCollapse, TableColumnMenu, TableDown, TableEditQuery, TableExpand, TableFilterOut,
-            TableFilterValue, TableFirstColumn, TableFirstRow, TableFocusCatalog, TableFocusGrid,
-            TableFocusQuery, TableFormatQuery, TableImport, TableLastColumn, TableLastRow,
-            TableLeft, TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev,
-            TableNoticeClose, TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip,
-            TableRight, TableRowClose, TableRowOpen, TableRun, TableSort, TableToggleLayout,
-            TableUndoQuery, TableUp, TableView,
+            TableAddColumn, TableApply, TableCatalogDrop, TableCatalogImport, TableCatalogNew,
+            TableCatalogNext, TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit,
+            TableCellEdit, TableCollapse, TableColumnMenu, TableDown, TableDropAccept,
+            TableDropCancel, TableEditQuery, TableExpand, TableFilterOut, TableFilterValue,
+            TableFirstColumn, TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
+            TableFormatQuery, TableImport, TableLastColumn, TableLastRow, TableLeft,
+            TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
+            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
+            TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
+            TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1141,6 +1142,9 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
         Ok(Box::new(TableCatalogImport))
     });
     add(TableCatalogNew::DEF, |_| Ok(Box::new(TableCatalogNew)));
+    add(TableCatalogDrop::DEF, |_| Ok(Box::new(TableCatalogDrop)));
+    add(TableDropAccept::DEF, |_| Ok(Box::new(TableDropAccept)));
+    add(TableDropCancel::DEF, |_| Ok(Box::new(TableDropCancel)));
     add(TableApply::DEF, |_| Ok(Box::new(TableApply)));
     add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(TableNoticeClose::DEF, |_| Ok(Box::new(TableNoticeClose)));
@@ -1913,6 +1917,9 @@ mod tests {
         "TableCatalogOpen",
         "TableCatalogImport",
         "TableCatalogNew",
+        "TableCatalogDrop",
+        "TableDropAccept",
+        "TableDropCancel",
         "TableApply",
         "TableImport",
         "TableNoticeClose",
@@ -2695,8 +2702,9 @@ mod tests {
         // + 1 TableNoticeClose.
         // + 2 table row details.
         // + 1 TableAddColumn.
-        // + 6 table catalog keys.
-        assert_eq!(all().count(), 598);
+        // + 7 table catalog keys.
+        // + 2 TableDropAccept/TableDropCancel.
+        assert_eq!(all().count(), 601);
     }
 
     #[test]

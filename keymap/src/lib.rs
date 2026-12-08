@@ -4808,7 +4808,44 @@ mod tests {
                 binding("Ret", "TableCatalogOpen", Some("open")),
                 binding("i", "TableCatalogImport", Some("import csv")),
                 binding("n", "TableCatalogNew", Some("new table")),
+                binding("d", "TableCatalogDrop", Some("drop")),
                 binding("q", "TableView", None),
+            ],
+        );
+    }
+
+    /// The drop confirm opens over the catalog panel, whose block the modal
+    /// guard then sets aside. The confirm's block takes `Enter` and `Escape`,
+    /// and the panel's `j` binds nothing under it.
+    #[test]
+    fn the_drop_confirm_takes_enter_and_escape_from_the_catalog() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let state = TestState::new()
+            .set("mode", StateValue::String("normal".into()))
+            .set("view", StateValue::String("table".into()))
+            .set("table_focus", StateValue::String("catalog".into()))
+            .set("modal", StateValue::String("table_drop".into()));
+        let names = |code: KeyCode| {
+            keymap
+                .lookup(&state, &key_event(code, KeyModifiers::NONE))
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .map(|action| action.name.clone())
+                        .collect::<Vec<_>>()
+                })
+        };
+
+        assert_eq!(
+            [
+                names(KeyCode::Enter),
+                names(KeyCode::Esc),
+                names(KeyCode::Char('j')),
+            ],
+            [
+                Some(vec!["TableDropAccept".to_string()]),
+                Some(vec!["TableDropCancel".to_string()]),
+                None,
             ],
         );
     }

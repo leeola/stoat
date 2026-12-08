@@ -27,7 +27,7 @@ use stoat::{
     table::{
         self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
         TableResult, TableSource, TableState,
-        catalog::{Catalog, CatalogKind, CatalogRow},
+        catalog::{Catalog, CatalogKind, CatalogRow, TableDrop},
         relation::{self, RelationRef},
         write,
     },
@@ -38,8 +38,8 @@ use stoat::{
     test_harness::{self, TestHarness},
 };
 use stoat_action::{
-    GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableDown, TableFocusCatalog,
-    TableRedoQuery, TableView, ToggleDataView,
+    GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown,
+    TableDropAccept, TableFocusCatalog, TableRedoQuery, TableView, ToggleDataView,
 };
 use stoat_config::DataOpen;
 
@@ -2242,6 +2242,7 @@ fn a_database_file_opens_with_its_catalog() {
                 ("Ret", "open"),
                 ("i", "import csv"),
                 ("n", "new table"),
+                ("d", "drop"),
             ]
             .map(|(key, label)| (key.to_string(), label.to_string()))
             .to_vec(),
@@ -2441,7 +2442,10 @@ fn i_in_the_catalog_imports_the_selected_file() {
     let returns = "table \u{b7} 2 \u{b7} new";
     rows.insert(
         3,
-        catalog_row(CatalogKind::Created, "returns", returns, Some("main")),
+        CatalogRow {
+            rows: Some(2),
+            ..catalog_row(CatalogKind::Created, "returns", returns, Some("main"))
+        },
     );
     let comment = |file: &str| Some(format!("imported from {file}"));
 
@@ -2690,6 +2694,348 @@ fn a_refused_table_name_keeps_the_prompt() {
     );
 }
 
+/// The `modal` predicate while the drop confirm is open.
+fn drop_modal() -> Option<StateValue> {
+    Some(StateValue::String("table_drop".into()))
+}
+
+/// The relation `schema.name`.
+fn relation_ref(schema: &str, name: &str) -> RelationRef {
+    RelationRef {
+        schema: schema.to_string(),
+        name: name.to_string(),
+    }
+}
+
+/// `d` on a table's catalog row opens the drop confirm over the view. It
+/// holds the table, its count of rows, and its database, and lists the
+/// confirm's keys.
+#[test]
+fn d_opens_a_confirm_that_names_the_relation() {
+    let mut h = catalog_keys();
+    let table = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("the view");
+    h.type_keys("d");
+
+    assert_eq!(
+        (h.stoat.table_drop.clone(), predicate(&h, "modal")),
+        (
+            Some(TableDrop {
+                table,
+                database: PathBuf::from("/test/stoat.duckdb"),
+                relation: relation_ref("main", "sales"),
+                view: false,
+                rows: Some(10),
+                hints: [("Ret", "drop"), ("Esc", "cancel")]
+                    .map(|(key, label)| (key.to_string(), label.to_string()))
+                    .to_vec(),
+            }),
+            drop_modal(),
+        ),
+    );
+}
+
+/// Enter in the drop confirm drops the table from the database and closes the
+/// confirm. The catalog lists neither the table nor its schema, which held
+/// only it, the view keeps its relation, and the status says what dropped.
+#[test]
+fn enter_in_the_drop_confirm_drops_the_table_and_refreshes() {
+    let mut h = catalog_keys();
+    h.type_keys("j j j d Enter");
+    h.settle();
+    let table = focused_table(&h);
+    let mut rows = catalog_sql_rows();
+    rows.truncate(5);
+
+    assert_eq!(
+        (
+            row_counts(&h, "/test/stoat.duckdb"),
+            table.catalog.as_ref().map(|catalog| &catalog.rows),
+            table.name.as_str(),
+            predicate(&h, "modal"),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            vec![
+                ("main.sales".to_string(), Some(10)),
+                ("main.reps".to_string(), Some(6)),
+                ("main.rev_by_rep".to_string(), None),
+            ],
+            Some(&rows),
+            "main.sales",
+            None,
+            Some("dropped staging.returns_raw"),
+        ),
+    );
+}
+
+/// A drop of the relation the view shows moves the view to the database's
+/// first remaining relation, with the catalog and the panel's hold on the
+/// keys. A drop of the last one leaves a view of the database alone.
+#[test]
+fn dropping_the_shown_relation_shows_the_first_remaining_one() {
+    let mut h = catalog_table(
+        "stoat.duckdb",
+        "CREATE TABLE b (x INTEGER); CREATE TABLE a (x INTEGER);",
+    );
+    h.type_keys("Tab Tab d Enter");
+    h.settle();
+    let shown = |h: &TestHarness| {
+        let table = focused_table(h);
+        let rows = table.catalog.as_ref().map(|catalog| catalog.rows.clone());
+        (table.source.clone(), table.focus, rows)
+    };
+    let first = shown(&h);
+    h.type_keys("d Enter");
+    h.settle();
+    let source = |relation: Option<RelationRef>| TableSource::Database {
+        path: PathBuf::from("/test/stoat.duckdb"),
+        relation,
+    };
+    let database = catalog_row(CatalogKind::Database, "stoat.duckdb", "db", None);
+
+    assert_eq!(
+        (first, shown(&h), h.stoat.pending_message.as_deref()),
+        (
+            (
+                source(Some(relation_ref("main", "a"))),
+                TableFocus::Catalog,
+                Some(vec![
+                    database.clone(),
+                    catalog_row(CatalogKind::Schema, "main", "schema", None),
+                    table_row("a", 0, "main"),
+                ]),
+            ),
+            (source(None), TableFocus::Catalog, Some(vec![database])),
+            Some("dropped main.a"),
+        ),
+    );
+}
+
+/// A drop the database refuses, of a table another table's foreign key points
+/// at, sets the status to the database's error. The table stays in the
+/// database and in the catalog.
+#[test]
+fn a_refused_drop_reports_the_error_and_keeps_the_table() {
+    let mut h = catalog_table(
+        "stoat.duckdb",
+        "CREATE TABLE p (id INTEGER PRIMARY KEY); \
+         CREATE TABLE c (pid INTEGER REFERENCES p (id));",
+    );
+    h.type_keys("Tab Tab");
+    let rows = focused_table(&h)
+        .catalog
+        .as_ref()
+        .map(|catalog| catalog.rows.clone());
+    h.type_keys("d Enter");
+    h.settle();
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            focused_table(&h)
+                .catalog
+                .as_ref()
+                .map(|catalog| catalog.rows.clone()),
+            row_counts(&h, "/test/stoat.duckdb"),
+        ),
+        (
+            Some(
+                "cannot drop main.p: Catalog Error: Could not drop the table because this \
+                 table is main key table of the table \"c\""
+            ),
+            rows,
+            vec![
+                ("main.p".to_string(), Some(0)),
+                ("main.c".to_string(), Some(0)),
+            ],
+        ),
+    );
+}
+
+/// A drop of a table that a view reads leaves the view listed, as the
+/// database still lists it. The view showed the table, so it moves to the
+/// first remaining relation.
+#[test]
+fn dropping_a_table_a_view_reads_keeps_the_view_listed() {
+    let mut h = catalog_keys();
+    h.type_keys("d Enter");
+    h.settle();
+    let table = focused_table(&h);
+    let mut rows = catalog_sql_rows();
+    rows.remove(3);
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            table.catalog.as_ref().map(|catalog| &catalog.rows),
+            table.name.as_str(),
+        ),
+        (Some("dropped main.sales"), Some(&rows), "main.reps"),
+    );
+}
+
+/// A drop runs again every table view over its database and reads every
+/// catalog over it again. Another view of the dropped table then refuses its
+/// run, as a view of a missing relation does, and its catalog lists the table
+/// no more.
+#[test]
+fn a_drop_runs_again_every_view_of_the_database() {
+    let (mut h, path) = seeded_duck("stoat.duckdb", &catalog_sql());
+    h.open_file(&path);
+    h.settle();
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.open_file(&path);
+    h.settle();
+    let other = h
+        .stoat
+        .active_workspace()
+        .focused_table_id()
+        .expect("the second view");
+    h.stoat.active_workspace_mut().panes.focus_prev();
+    action_handlers::dispatch(&mut h.stoat, &TableCatalogDrop);
+    action_handlers::dispatch(&mut h.stoat, &TableDropAccept);
+    h.settle();
+    let table = &h.stoat.active_workspace().tables[other];
+    let diagnostics: Vec<(&str, &str)> = table
+        .result
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.message.as_str()))
+        .collect();
+    let mut rows = catalog_sql_rows();
+    rows.remove(3);
+
+    assert_eq!(
+        (
+            diagnostics,
+            table.catalog.as_ref().map(|catalog| &catalog.rows),
+        ),
+        (
+            vec![("E-source", "stoat.duckdb: no relation main.sales")],
+            Some(&rows),
+        ),
+    );
+}
+
+/// `d` on a view's row opens a confirm of the view with no count, and Enter
+/// drops the view, leaving the tables it read.
+#[test]
+fn d_on_a_view_row_drops_the_view() {
+    let mut h = catalog_keys();
+    h.type_keys("j d");
+    let confirm = h.stoat.table_drop.as_ref().map(|confirm| {
+        (
+            confirm.view,
+            confirm.rows,
+            confirm.heading(),
+            confirm.body(),
+        )
+    });
+    h.type_keys("Enter");
+    h.settle();
+
+    assert_eq!(
+        (
+            confirm,
+            row_counts(&h, "/test/stoat.duckdb"),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            Some((
+                true,
+                None,
+                "drop view main.rev_by_rep?".to_string(),
+                "stoat.duckdb".to_string(),
+            )),
+            vec![
+                ("main.sales".to_string(), Some(10)),
+                ("main.reps".to_string(), Some(6)),
+                ("staging.returns_raw".to_string(), Some(2)),
+            ],
+            Some("dropped main.rev_by_rep"),
+        ),
+    );
+}
+
+/// The `modal` predicate before and after `key` over an open drop confirm,
+/// and whether the view, its catalog, its focus, and the database then stand
+/// as they did before the confirm opened.
+fn drop_closed_by(key: &str) -> (Option<StateValue>, Option<StateValue>, bool) {
+    let mut h = catalog_keys();
+    let shown = |h: &TestHarness| {
+        let table = focused_table(h);
+        (
+            h.stoat.active_workspace().focused_table_id(),
+            table.catalog.clone(),
+            table.focus,
+            row_counts(h, "/test/stoat.duckdb"),
+        )
+    };
+    let before = shown(&h);
+    h.type_keys("d");
+    let open = predicate(&h, "modal");
+    h.type_keys(key);
+    h.settle();
+    (open, predicate(&h, "modal"), shown(&h) == before)
+}
+
+/// Escape closes the drop confirm with nothing dropped, and the panel keeps
+/// the keys.
+#[test]
+fn escape_cancels_the_drop() {
+    assert_eq!(drop_closed_by("Escape"), (drop_modal(), None, true));
+}
+
+/// Ctrl-C closes the drop confirm as Escape does, since the confirm binds no
+/// Ctrl-C of its own.
+#[test]
+fn ctrl_c_cancels_the_drop() {
+    assert_eq!(drop_closed_by("Ctrl-c"), (drop_modal(), None, true));
+}
+
+/// `d` on a row that stands for no relation opens no confirm. The status says
+/// why, and the catalog and the database stay as they were.
+#[test]
+fn d_on_a_schema_row_refuses() {
+    let mut h = catalog_keys();
+    h.type_keys("k k");
+    let shown = |h: &TestHarness| {
+        (
+            focused_table(h).catalog.clone(),
+            row_counts(h, "/test/stoat.duckdb"),
+        )
+    };
+    let before = shown(&h);
+    h.type_keys("d");
+
+    assert_eq!(
+        (
+            h.stoat.table_drop.clone(),
+            h.stoat.pending_message.as_deref(),
+            shown(&h),
+        ),
+        (None, Some("drop takes a table or a view"), before),
+    );
+}
+
+/// A drop under an open modal opens no confirm, since stoat shows one modal
+/// at a time. The table name prompt keeps the keys.
+#[test]
+fn a_drop_under_an_open_modal_opens_no_confirm() {
+    let mut h = catalog_keys();
+    h.type_keys("n");
+    action_handlers::dispatch(&mut h.stoat, &TableCatalogDrop);
+
+    assert_eq!(
+        (h.stoat.table_drop.clone(), predicate(&h, "modal")),
+        (None, table_name_modal()),
+    );
+}
+
 /// The `table_focus` predicate after each of `tabs` presses of `Tab` in `h`.
 fn focuses_after_tabs(h: &mut TestHarness, tabs: usize) -> Vec<Option<StateValue>> {
     (0..tabs)
@@ -2729,14 +3075,13 @@ fn an_apply_from_a_catalog_view_keeps_the_panel_and_marks_the_table() {
     let table = focused_table(&h);
     let catalog = table.catalog.as_ref().expect("the carried catalog");
     let mut rows = catalog_sql_rows();
+    let west_sales = "table \u{b7} 3 \u{b7} new";
     rows.insert(
         4,
-        catalog_row(
-            CatalogKind::Created,
-            "west_sales",
-            "table \u{b7} 3 \u{b7} new",
-            Some("main"),
-        ),
+        CatalogRow {
+            rows: Some(3),
+            ..catalog_row(CatalogKind::Created, "west_sales", west_sales, Some("main"))
+        },
     );
 
     assert_eq!(
@@ -2758,7 +3103,7 @@ fn an_append_from_a_catalog_view_marks_nothing() {
         .as_ref()
         .expect("the carried catalog");
     let mut rows = catalog_sql_rows();
-    rows[3] = catalog_row(CatalogKind::Table, "sales", "table \u{b7} 20", Some("main"));
+    rows[3] = table_row("sales", 20, "main");
 
     assert_eq!(
         (catalog.selected, &catalog.rows, &catalog.created),
@@ -2799,15 +3144,7 @@ fn a_write_refreshes_another_view_of_the_same_database() {
     h.type_keys("Enter");
     h.settle();
     let mut rows = catalog_sql_rows();
-    rows.insert(
-        4,
-        catalog_row(
-            CatalogKind::Table,
-            "west_sales",
-            "table \u{b7} 3",
-            Some("main"),
-        ),
-    );
+    rows.insert(4, table_row("west_sales", 3, "main"));
 
     assert_eq!(
         h.stoat.active_workspace().tables[other]
@@ -2881,15 +3218,7 @@ fn an_import_takes_its_file_out_of_the_catalog() {
     h.type_keys("space T i");
     h.settle();
     let mut rows = catalog_sql_rows();
-    rows.insert(
-        3,
-        catalog_row(
-            CatalogKind::Table,
-            "returns",
-            "table \u{b7} 2",
-            Some("main"),
-        ),
-    );
+    rows.insert(3, table_row("returns", 2, "main"));
 
     assert_eq!(
         (before, catalog_files(&h)),
@@ -2959,7 +3288,7 @@ fn a_write_leaves_the_catalog_of_another_database() {
             Some(vec![
                 catalog_row(CatalogKind::Database, "shop.duckdb", "db", None),
                 catalog_row(CatalogKind::Schema, "main", "schema", None),
-                catalog_row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+                table_row("sales", 10, "main"),
             ]),
             before,
         ),
@@ -2977,7 +3306,17 @@ fn catalog_row(kind: CatalogKind, name: &str, label: &str, schema: Option<&str>)
             schema: schema.to_string(),
             name: name.to_string(),
         }),
+        rows: None,
         file: None,
+    }
+}
+
+/// The catalog row of the table `schema.name` holding `rows` rows.
+fn table_row(name: &str, rows: u64, schema: &str) -> CatalogRow {
+    let label = format!("table \u{b7} {rows}");
+    CatalogRow {
+        rows: Some(rows),
+        ..catalog_row(CatalogKind::Table, name, &label, Some(schema))
     }
 }
 
@@ -2986,16 +3325,11 @@ fn catalog_sql_rows() -> Vec<CatalogRow> {
     vec![
         catalog_row(CatalogKind::Database, "stoat.duckdb", "db", None),
         catalog_row(CatalogKind::Schema, "main", "schema", None),
-        catalog_row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
-        catalog_row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+        table_row("reps", 6, "main"),
+        table_row("sales", 10, "main"),
         catalog_row(CatalogKind::View, "rev_by_rep", "view", Some("main")),
         catalog_row(CatalogKind::Schema, "staging", "schema", None),
-        catalog_row(
-            CatalogKind::Table,
-            "returns_raw",
-            "table \u{b7} 2",
-            Some("staging"),
-        ),
+        table_row("returns_raw", 2, "staging"),
     ]
 }
 

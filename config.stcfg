@@ -979,6 +979,14 @@ on key {
         Enter -> CheckoutConfirmAccept() "stash and check out";
         Escape -> CheckoutConfirmCancel() "cancel";
     }
+    # The drop confirm lists the labeled bindings of this block in its last
+    # row, in this order. It opens over a table view whose catalog panel holds
+    # the keys, so the view and mode predicates rank its keys over every table
+    # block that still holds under it.
+    modal == table_drop && view == table && mode == normal {
+        Enter -> TableDropAccept() "drop";
+        Escape -> TableDropCancel() "cancel";
+    }
     # The panel opens over a view whose keys rank by two predicates, such as
     # the conflict view's `view == conflict && mode == normal`. The mode
     # predicate ranks the panel's keys level with them, and a tie goes to the
@@ -1854,6 +1862,7 @@ on key {
         Enter -> TableCatalogOpen() "open";
         i -> TableCatalogImport() "import csv";
         n -> TableCatalogNew() "new table";
+        d -> TableCatalogDrop() "drop";
         q -> TableView();
     }
     view == table && table_focus == cell && mode == insert {

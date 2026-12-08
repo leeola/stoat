@@ -695,7 +695,7 @@ fn show_written(
 
 /// Run again every table of `ws` but `except` that is not parked and whose
 /// run reads the database at `database`, which a write there gave new data.
-fn rerun_over(ws: &mut Workspace, database: &Path, except: Option<TableId>) {
+pub(super) fn rerun_over(ws: &mut Workspace, database: &Path, except: Option<TableId>) {
     let workspace_database = ws.git_root.join(WORKSPACE_DATABASE);
     for (other, table) in &mut ws.tables {
         if Some(other) != except
