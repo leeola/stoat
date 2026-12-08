@@ -44,7 +44,8 @@ pub enum Code {
     /// `E-shape`: a table would lose its uniform columns, through a filtered
     /// `unset` or `rename`, or an `insert` with an unknown column.
     Shape,
-    /// `E-type`: a value does not fit a typed column.
+    /// `E-type`: a value does not fit a typed column, or a path reads a field
+    /// of a value that is no record.
     Type,
     /// `E-insert-filter`: an `insert` directly follows a `filter` at the same
     /// level.

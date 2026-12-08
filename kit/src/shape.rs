@@ -770,7 +770,7 @@ fn of_many_types(kinds: &KindCounts) -> bool {
 
 /// The name a tree gives the values of `kind`, `number` for the three number
 /// kinds and the JSON names for the rest.
-fn type_name(kind: Kind) -> &'static str {
+pub(crate) fn type_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Null => "null",
         Kind::Bool => "boolean",

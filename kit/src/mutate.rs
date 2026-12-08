@@ -2,8 +2,9 @@
 //! from.
 //!
 //! A mutation never prints a file anew. Each write replaces the bytes of one
-//! value, so comments, key order, quoting, indentation, and the spelling of
-//! every untouched number stay as they were.
+//! value, or adds keys to one record in the style of its last entry, so
+//! comments, key order, quoting, indentation, and the spelling of every
+//! untouched number stay as they were.
 
 use crate::{
     diag::{Code, Diagnostic},
@@ -11,20 +12,24 @@ use crate::{
     edit::TextEdit,
     eval::{self, Notes},
     plan::SetField,
+    shape,
     source::Row,
     span::Span,
-    value::{Kind, Scalar, Value},
+    style,
+    value::{Kind, Record, Scalar, Value},
 };
 use std::{
     cmp::Reverse,
+    collections::{HashMap, HashSet},
     fmt::{self, Write as _},
+    iter,
     sync::Arc,
 };
 
-/// A change to one value of a file.
+/// A change to one value of a file, or the keys it adds to one record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Write {
-    /// The value written over.
+    /// The value written over, or the record that gains keys.
     pub node: NodeId,
     /// The record the step's row came from, which holds the value.
     pub record: NodeId,
@@ -37,8 +42,8 @@ pub struct Write {
 
 /// What one run of a mutation would change in the text of one file.
 ///
-/// It holds a write for each value that changes, and the run applies none
-/// of them.
+/// It holds a write for each value that changes and for each record that
+/// gains keys, and the run applies none of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteSet {
     /// The name of the file the writes are for.
@@ -70,14 +75,52 @@ impl WriteSet {
     }
 
     /// The edits of every write, in range order, which never overlap.
+    ///
+    /// A value with no text, the gap a reader leaves for a missing value,
+    /// starts where the keys added after it do. Its edit comes first, as its
+    /// text reads first.
     pub fn text_edits(&self) -> Vec<TextEdit> {
-        let mut edits: Vec<TextEdit> = self
+        let mut edits: Vec<(bool, &TextEdit)> = self
             .writes
             .iter()
-            .flat_map(|write| write.edits.iter().cloned())
+            .flat_map(|write| {
+                let adds = write.was.is_none();
+                write.edits.iter().map(move |edit| (adds, edit))
+            })
             .collect();
-        edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
-        edits
+        edits.sort_by_key(|(adds, edit)| (edit.range.start, edit.range.end, *adds));
+        edits.into_iter().map(|(_, edit)| edit.clone()).collect()
+    }
+}
+
+/// The keys a `set` adds to one record of a file, which make one write.
+struct Add {
+    /// The record that gains the keys.
+    parent: NodeRef,
+    /// The place of the keys' write among the writes of the set.
+    write: usize,
+    /// Each key with the text of its value, in the order the rows reach them.
+    entries: Vec<(String, String)>,
+}
+
+impl Add {
+    /// Queues `key` with the text of its value, or answers `false` when the
+    /// record gains `key` already.
+    fn push(&mut self, key: &str, text: String) -> bool {
+        if self.entries.iter().any(|(name, _)| name == key) {
+            return false;
+        }
+        self.entries.push((key.to_string(), text));
+        true
+    }
+
+    /// The path of a key the record gains when `written` holds the record or
+    /// a record around it, whose new text would cover the key.
+    fn overlapped(&self, written: &HashSet<NodeId>) -> Option<String> {
+        let (key, _) = self.entries.first()?;
+        iter::successors(Some(self.parent.clone()), NodeRef::parent)
+            .any(|node| written.contains(&node.id()))
+            .then(|| key_path(&self.parent, key))
     }
 }
 
@@ -117,10 +160,15 @@ pub fn spell(value: &Value, format: Format) -> String {
 /// `set {a = b, b = a}` swaps the two. A missing value writes nothing, and so
 /// does one whose spelling is the text already there.
 ///
-/// A row that came from no record of a file, a record of a table file, and a
-/// field the record lacks are `E-unsupported`. Two writes to one value, or to
-/// a value and one it holds, are `E-conflict`, unchanged values included.
-/// Each refusal marks `step`.
+/// A field the record lacks goes in as a new key of the record its path
+/// reaches, in the style of that record's last entry, with a new record for
+/// each later key of the path. The new keys of one record make one write. A
+/// path through a value that is no record is `E-type`.
+///
+/// A row that came from no record of a file and a record of a table file
+/// are `E-unsupported`. Two writes to one value, or to a value and one it
+/// holds, are `E-conflict`, unchanged values included, and a new key counts
+/// as a value its record holds. Each refusal marks `step`.
 pub(crate) fn write_set(
     source: &str,
     rows: &[Row],
@@ -129,6 +177,8 @@ pub(crate) fn write_set(
 ) -> Result<WriteSet, Diagnostic> {
     let mut writes = Vec::new();
     let mut hits = Vec::new();
+    let mut adds: Vec<Add> = Vec::new();
+    let mut added: HashMap<NodeId, usize> = HashMap::new();
     let mut notes = Notes::default();
     for row in rows {
         let Some(origin) = &row.origin else {
@@ -152,17 +202,32 @@ pub(crate) fn write_set(
             let Some(value) = eval::eval(&field.expr, row, &mut notes) else {
                 continue;
             };
-            // FIXME: A write of a field the record lacks adds no key.
-            let Some(target) = field
-                .path
-                .iter()
-                .try_fold(origin.clone(), |node, key| node.child(key))
-            else {
-                return Err(Diagnostic::new(
-                    Code::Unsupported,
-                    step,
-                    "`set` writes only a field the record holds",
-                ));
+            let target = match reach(origin, &field.path) {
+                Ok(target) => target,
+                Err((parent, index)) if parent.kind() == Kind::Record => {
+                    let at = *added.entry(parent.id()).or_insert_with(|| {
+                        writes.push(Write {
+                            node: parent.id(),
+                            record: origin.id(),
+                            was: None,
+                            edits: Vec::new(),
+                        });
+                        adds.push(Add {
+                            parent: parent.clone(),
+                            write: writes.len() - 1,
+                            entries: Vec::new(),
+                        });
+                        adds.len() - 1
+                    });
+
+                    let key = &field.path[index];
+                    let value = nested(value, &field.path[index + 1..]);
+                    if !adds[at].push(key, spell(&value, format)) {
+                        return Err(conflict(step, &key_path(&parent, key)));
+                    }
+                    continue;
+                },
+                Err((node, index)) => return Err(no_field(step, &field.path, index, &node)),
             };
 
             let text = spell(&value, format);
@@ -182,12 +247,9 @@ pub(crate) fn write_set(
     }
 
     if let Some(hit) = overlap(&mut hits) {
-        return Err(Diagnostic::new(
-            Code::Conflict,
-            step,
-            format!("two writes hit {}", hit.path()),
-        ));
+        return Err(conflict(step, &hit.path()));
     }
+    fill(&mut writes, adds, &hits, step)?;
     Ok(WriteSet {
         source: Arc::from(source),
         revision: rows
@@ -287,6 +349,87 @@ fn overlap(hits: &mut [NodeRef]) -> Option<&NodeRef> {
         previous = Some(span);
     }
     None
+}
+
+/// Puts in the write of each of `adds` the edits that add the record's keys.
+///
+/// One of `hits` that is the record or a record around it is `E-conflict`,
+/// since the text it writes covers the record's new keys.
+fn fill(
+    writes: &mut [Write],
+    adds: Vec<Add>,
+    hits: &[NodeRef],
+    step: Span,
+) -> Result<(), Diagnostic> {
+    let written: HashSet<NodeId> = hits.iter().map(NodeRef::id).collect();
+
+    for add in adds {
+        if let Some(path) = add.overlapped(&written) {
+            return Err(conflict(step, &path));
+        }
+        writes[add.write].edits =
+            style::insert_keys(&add.parent, &add.entries).ok_or_else(|| {
+                Diagnostic::new(
+                    Code::Unsupported,
+                    step,
+                    "`set` adds a key only to a record in brackets",
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// The node `path` reaches from `origin`, or else the last node it reaches
+/// and the index of the key that node lacks.
+fn reach(origin: &NodeRef, path: &[Arc<str>]) -> Result<NodeRef, (NodeRef, usize)> {
+    path.iter()
+        .enumerate()
+        .try_fold(origin.clone(), |node, (index, key)| {
+            node.child(key).ok_or((node, index))
+        })
+}
+
+/// `value` inside a record for each of `keys`, the first key outermost.
+fn nested(value: Value, keys: &[Arc<str>]) -> Value {
+    keys.iter().rev().fold(value, |inner, key| {
+        Value::Record(Arc::new(Record::new(vec![(Arc::clone(key), inner)])))
+    })
+}
+
+/// The `E-type` at `step` of the field `path`, whose first `index` keys
+/// reach `node`, a value that is no record and so has no field
+/// `path[index]`.
+fn no_field(step: Span, path: &[Arc<str>], index: usize, node: &NodeRef) -> Diagnostic {
+    let kind = shape::type_name(node.kind());
+    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    Diagnostic::new(
+        Code::Type,
+        step,
+        format!(
+            "`{}` holds {article} {kind}, which has no field `{}`",
+            shape::name(&path[..index]),
+            path[index]
+        ),
+    )
+}
+
+/// The path [`NodeRef::path`] gives the field `key` of `parent`, which the
+/// file does not hold yet.
+fn key_path(parent: &NodeRef, key: &str) -> String {
+    if shape::is_plain(key) {
+        format!("{}.{key}", parent.path())
+    } else {
+        format!("{}.`{key}`", parent.path())
+    }
+}
+
+/// The `E-conflict` at `step` of two writes that hit the value at `path`.
+fn conflict(step: Span, path: &str) -> Diagnostic {
+    Diagnostic::new(Code::Conflict, step, format!("two writes hit {path}"))
 }
 
 #[cfg(test)]

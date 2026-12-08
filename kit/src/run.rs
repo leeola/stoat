@@ -1492,6 +1492,22 @@ mod tests {
         Span::new(start, text.len())
     }
 
+    /// [`ORDERS`] with the edits of the `set` that ends `text` applied.
+    fn set_applied(text: &str) -> String {
+        let (_, summary) = ran(text, json_doc(ORDERS));
+        applied(ORDERS, &summary.write.expect("the set writes"))
+    }
+
+    /// `text` with the edits of `write` spliced in from the last to the
+    /// first, so the ranges of the edits before each one still hold.
+    fn applied(text: &str, write: &WriteSet) -> String {
+        let mut edited = text.to_string();
+        for edit in write.text_edits().iter().rev() {
+            edited.replace_range(edit.range.clone(), &edit.text);
+        }
+        edited
+    }
+
     /// Each event in brief, a batch by its row count.
     fn outline(events: &[Event]) -> Vec<String> {
         events
@@ -2771,9 +2787,177 @@ mod tests {
         );
     }
 
+    /// A field the record lacks goes in after the record's last entry,
+    /// spelled as that entry is, as a write of no earlier text.
+    #[test]
+    fn a_set_writes_a_key_the_record_lacks() {
+        let doc = json_doc(ORDERS);
+        let (_, summary) = ran(
+            "filter order_id == 10242\nset {coupon = \"X\"}",
+            Arc::clone(&doc),
+        );
+        let record = doc.record(1).expect("the record").id();
+        let at = ORDERS.find("\"59.00\"").expect("the total") + 7;
+        let write = summary.write.expect("the set writes");
+
+        assert_eq!(
+            write.writes,
+            [Write {
+                node: record,
+                record,
+                was: None,
+                edits: vec![TextEdit {
+                    range: at..at,
+                    text: ", \"coupon\": \"X\"".to_string(),
+                }],
+            }]
+        );
+        assert_eq!(
+            applied(ORDERS, &write),
+            ORDERS.replace(
+                "\"total\": \"59.00\"}",
+                "\"total\": \"59.00\", \"coupon\": \"X\"}"
+            )
+        );
+    }
+
+    /// Each key of the path after the last one the file holds becomes a new
+    /// record, one inside the next, in the record the path reaches.
+    #[test]
+    fn a_set_creates_missing_parent_records() {
+        assert_eq!(
+            [
+                set_applied("filter order_id == 10242\nset {customer.address.city = \"Oslo\"}"),
+                set_applied("filter order_id == 10242\nset {meta.source.kind = \"web\"}"),
+            ],
+            [
+                ORDERS.replace(
+                    "\"tier\": \"silver\"}",
+                    "\"tier\": \"silver\", \"address\": {\"city\": \"Oslo\"}}"
+                ),
+                ORDERS.replace(
+                    "\"total\": \"59.00\"}",
+                    "\"total\": \"59.00\", \"meta\": {\"source\": {\"kind\": \"web\"}}}"
+                ),
+            ]
+        );
+    }
+
+    /// A path through a value that is no record is a type error that tells
+    /// how far the path reached and what it found there.
+    #[test]
+    fn a_set_through_a_scalar_is_a_type_error() {
+        for (doc, text, message) in [
+            (
+                ORDERS,
+                "filter order_id == 10242\nset {status.code = 1}",
+                "`status` holds a string, which has no field `code`",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10242\nset {customer.name.first = \"L\"}",
+                "`customer.name` holds a string, which has no field `first`",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10242\nset {items.sku = \"x\"}",
+                "`items` holds an array, which has no field `sku`",
+            ),
+            (
+                "[1]",
+                "set {a = 1}",
+                "`this` holds a number, which has no field `a`",
+            ),
+        ] {
+            assert_eq!(
+                refused(text, json_doc(doc)),
+                Diagnostic::new(Code::Type, last_line(text), message),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// The new keys of one record make one write of one edit.
+    #[test]
+    fn two_new_keys_of_one_record_share_an_edit() {
+        let doc = json_doc(ORDERS);
+        let (_, summary) = ran(
+            "filter order_id == 10242\nset {coupon = \"X\", vip = true}",
+            Arc::clone(&doc),
+        );
+        let record = doc.record(1).expect("the record").id();
+        let at = ORDERS.find("\"59.00\"").expect("the total") + 7;
+
+        assert_eq!(
+            summary.write.expect("the set writes").writes,
+            [Write {
+                node: record,
+                record,
+                was: None,
+                edits: vec![TextEdit {
+                    range: at..at,
+                    text: ", \"coupon\": \"X\", \"vip\": true".to_string(),
+                }],
+            }]
+        );
+    }
+
+    /// A value the reader left a gap for reads before a key added after it,
+    /// whichever the `set` writes first.
+    #[test]
+    fn a_gap_value_reads_before_a_key_added_after_it() {
+        let text = "[{ \"status\": }]";
+        let edited = |query: &str| {
+            let (_, summary) = ran(query, json_doc(text));
+            applied(text, &summary.write.expect("the set writes"))
+        };
+
+        assert_eq!(
+            [
+                edited("set {vip = true, status = 1}"),
+                edited("set {status = 1, vip = true}"),
+            ],
+            [
+                "[{ \"status\": 1, \"vip\": true}]",
+                "[{ \"status\": 1, \"vip\": true}]",
+            ]
+        );
+    }
+
+    /// A record's new keys take their place among the writes where its row
+    /// reached the step, as a write of the record that gains them, from the
+    /// record of the row.
+    #[test]
+    fn new_keys_keep_their_rows_place_among_the_writes() {
+        let doc = json_doc(ORDERS);
+        let (_, summary) = ran(
+            "filter status == \"paid\"\nset many:true {customer.rush = true, coupon = \"Y\"}",
+            Arc::clone(&doc),
+        );
+        let record = |index| doc.record(index).expect("the record");
+        let field = |index, name| record(index).child(name).expect("the field").id();
+
+        assert_eq!(
+            summary
+                .write
+                .expect("the set writes")
+                .writes
+                .iter()
+                .map(|write| (write.node, write.record))
+                .collect::<Vec<_>>(),
+            [
+                (field(0, "customer"), record(0).id()),
+                (field(0, "coupon"), record(0).id()),
+                (field(2, "customer"), record(2).id()),
+                (field(2, "coupon"), record(2).id()),
+            ]
+        );
+    }
+
     /// Two writes of one value conflict even when neither changes it or the
     /// value is a gap the reader filled, and so do a write of a record and
-    /// one of a value inside it.
+    /// one of a value inside it. A new key is a value of its record, in
+    /// whichever order the writes come.
     #[test]
     fn two_writes_to_one_value_conflict() {
         for (doc, text, path) in [
@@ -2781,6 +2965,31 @@ mod tests {
                 ORDERS,
                 "flatten items\nset many:true {status = \"x\"}",
                 "$[0].status",
+            ),
+            (
+                ORDERS,
+                "flatten items\nset many:true {vip = true}",
+                "$[0].vip",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10242\nset {coupon = \"X\", coupon = \"Y\"}",
+                "$[1].coupon",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10242\nset {`rush hour` = 1, `rush hour` = 2}",
+                "$[1].`rush hour`",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10242\nset {customer.vip = true, customer = 1}",
+                "$[1].customer.vip",
+            ),
+            (
+                "[{\"a\": {\"b\": {\"c\": 1}}}]",
+                "set {a = 1, a.b.d = 2}",
+                "$[0].a.b.d",
             ),
             (
                 ORDERS,
@@ -2810,11 +3019,10 @@ mod tests {
         }
     }
 
-    /// A field the record lacks, a record of a table file, and a row of a
-    /// table a SQL engine holds are writes the engine does not make.
+    /// A record of a table file and a row of a table a SQL engine holds are
+    /// writes the engine does not make.
     #[test]
     fn a_set_refuses_a_write_the_engine_cannot_make() {
-        let lacked = "filter order_id == 10241\nset {nope = 1}";
         let table = "filter order_id == 10244\nset {qty = 4}";
         let sql = "from t\nset many:true {name = \"x\"}";
         let (_, events) = over_canned(sql, two_rows(), Vec::new());
@@ -2823,17 +3031,8 @@ mod tests {
         };
 
         assert_eq!(
+            [refused(table, csv_doc(SALES)), sql_error.clone()],
             [
-                refused(lacked, json_doc(ORDERS)),
-                refused(table, csv_doc(SALES)),
-                sql_error.clone(),
-            ],
-            [
-                Diagnostic::new(
-                    Code::Unsupported,
-                    last_line(lacked),
-                    "`set` writes only a field the record holds",
-                ),
                 Diagnostic::new(
                     Code::Unsupported,
                     last_line(table),
