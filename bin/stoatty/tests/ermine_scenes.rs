@@ -4460,6 +4460,83 @@ fn a_duckdb_table_draws_its_frame_tags_and_capabilities() {
     expect_checks(&duck, &mut home, &checks, "duck_table");
 }
 
+/// A nested DuckDB table previews its nested cells in the tree's colors, and
+/// its open row draws a detail block with the cursor on one of its rows.
+///
+/// The keys open order 10243, the second row, from its row number, and move
+/// down to the block's `tier` row. The body's first row starts at y 114 on an
+/// 18 px pitch, so row 1 runs from y 114 and the open row from y 132. The
+/// block runs from y 150 to 352, a 2 px pad, eleven detail rows from y 152,
+/// and a 2 px pad, and row 3 starts at y 354 past a 2 px gap. The `name` row
+/// runs from y 170 and the `tier` row from y 188.
+///
+/// The block's fill and the cursor's fill count by their exact colors, since
+/// the block's color lies within [`near`] of the pane's. Text counts by
+/// nearness to its color. A detail name starts 44 px into the frame, at x 59,
+/// and a value 280 px in, at x 295, where `+ column` follows the value of the
+/// cursor's row alone.
+///
+/// `+ column` draws at the Small size, where few pixels take the info color
+/// whole, so it counts by hue, as a pixel whose green and blue each pass its
+/// red by more than 40. The green of a value never reaches that blue.
+#[test]
+fn a_nested_duckdb_table_draws_its_previews_and_its_open_row() {
+    let mut home = support::scratch_home();
+    let shot = table_frame(
+        home.path(),
+        "duck-nested",
+        "stoat.duckdb",
+        "jhl<Settle>jjj<Settle>",
+    );
+    let near_count =
+        |rect: PixelRect, color: [u8; 3]| pixels_where(&shot, rect, |pixel| near(pixel, color));
+    let info_ink = |rect: PixelRect| {
+        pixels_where(&shot, rect, |[r, g, b]| {
+            g > r.saturating_add(40) && b > r.saturating_add(40)
+        })
+    };
+    let row_1 = (49, 114, 1370, 18);
+
+    let checks = [
+        (
+            "the block's accent",
+            pixels_of(&shot, (15, 150, 2, 202), INFO) == 404,
+        ),
+        (
+            "the block's fill over its pad and first two rows",
+            pixels_of(&shot, (900, 150, 500, 38), HATCH) == 19000,
+        ),
+        (
+            "the cursor's detail row",
+            pixels_of(&shot, (900, 188, 500, 18), TABLE_CURSOR_ROW) == 9000,
+        ),
+        (
+            "the gap under the block",
+            pixels_of(&shot, (17, 352, 1400, 2), BASE) == 2800,
+        ),
+        (
+            "row 3's preview under the gap",
+            near_count((49, 354, 1370, 18), SUCCESS) > 20,
+        ),
+        ("row 1's preview keys", near_count(row_1, ACCENT) > 20),
+        ("row 1's preview strings", near_count(row_1, SUCCESS) > 20),
+        ("row 1's preview marks", near_count(row_1, MUTED) > 20),
+        (
+            "the detail names",
+            near_count((59, 152, 110, 18), ACCENT) > 20,
+        ),
+        (
+            "+ column on the cursor's row",
+            info_ink((295, 188, 600, 18)) > 20,
+        ),
+        (
+            "no + column on the name row",
+            info_ink((295, 170, 600, 18)) == 0,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "duck_nested");
+}
+
 /// The csv of the `duck-table` fixture opens raw, with its Import Notice in a
 /// raised box at the ring's lower right, and Escape takes the box down.
 ///
