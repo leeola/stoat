@@ -566,6 +566,15 @@ const DUCK_NESTED_STATEMENTS: [&str; 3] = [
     "COMMENT ON TABLE orders IS 'imported from orders.ndjson'",
 ];
 
+/// The csv the `duck-catalog` fixture commits beside `data/sales.csv`, two
+/// returns that no table was imported from, so the database's catalog lists
+/// it as a raw file.
+const DUCK_CATALOG_RETURNS_CSV: &str = "\
+order_id,reason
+10241,size
+10246,broken
+";
+
 /// `src/chrome.rs` of the `blame` fixture at Lee's first commit.
 ///
 /// The file holds the `modal_box` and `zoomed` functions that the BlameView
@@ -883,6 +892,13 @@ pub enum FixtureError {
 ///   `main.orders` table holds those orders in a STRUCT, a list of STRUCTs, a list, and a JSON
 ///   column, with the comment `imported from orders.ndjson`. The table is the database's one
 ///   relation, so the database opens on it.
+/// - `duck-catalog`: one commit of the `data-view` fixture's `data/sales.csv` and of
+///   `data/returns.csv`, two returns that no table was imported from, then an untracked
+///   `stoat.duckdb`, written as `duck-table` writes its own. Its schema `main` holds the `sales`
+///   table of `duck-table`, a `reps` table of six reps, and the view `rev_by_rep` of each rep's
+///   revenue, and its schema `staging` holds the empty table `returns_raw`. The database opens on
+///   `main.reps`, the relation it lists first once read back from its file, with its catalog beside
+///   it, which lists `data/returns.csv` as its one raw file.
 /// - `walkthrough`: a four-file cargo crate committed with a six-stop tour under
 ///   `.stoat/walkthroughs/tour.json`, so the walkthrough player opens on real code. The tour covers
 ///   a one-line focus, a many-line focus, a step that glides more than a screen, several
@@ -946,6 +962,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "data-view" => materialize_data_view(dest),
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
+        "duck-catalog" => materialize_duck_catalog(dest),
         "walkthrough" => walkthrough::tour::materialize(dest),
         "walkthrough-marks" => walkthrough::marks::materialize(dest),
         "walkthrough-card" => walkthrough::card::materialize(dest),
@@ -1250,6 +1267,52 @@ fn materialize_duck_nested(dest: &Path) -> Result<(), FixtureError> {
         .open(&dest.join("stoat.duckdb"), true)
         .context(DuckSnafu)?;
     database.execute(&DUCK_NESTED_STATEMENTS).context(DuckSnafu)
+}
+
+/// Commit the sales csv and the returns csv, then build `stoat.duckdb` beside
+/// them from [`catalog_statements`], untracked.
+///
+/// The database file is closed by the time this returns, so a later open of it
+/// starts a DuckDB instance of its own.
+fn materialize_duck_catalog(dest: &Path) -> Result<(), FixtureError> {
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit_bytes(
+        "initial commit",
+        &[
+            ("data/sales.csv", DATA_VIEW_SALES_CSV.as_bytes()),
+            ("data/returns.csv", DUCK_CATALOG_RETURNS_CSV.as_bytes()),
+        ],
+    )?;
+
+    let database = LocalDuck::new()
+        .open(&dest.join("stoat.duckdb"), true)
+        .context(DuckSnafu)?;
+    let statements = catalog_statements();
+    let statements: Vec<&str> = statements.iter().map(String::as_str).collect();
+    database.execute(&statements).context(DuckSnafu)
+}
+
+/// The SQL that builds the `duck-catalog` fixture's database, whose catalog
+/// lists two schemas, tables, and a view, as board TableDb draws it.
+///
+/// The schema `main` holds [`sales_statements`]'s `sales` table, a `reps`
+/// table of six reps, and the view `rev_by_rep` of each rep's revenue. The
+/// schema `staging` holds the empty table `returns_raw`.
+fn catalog_statements() -> Vec<String> {
+    let mut statements = sales_statements();
+    statements.extend(
+        [
+            "CREATE TABLE reps (id VARCHAR, name VARCHAR, team VARCHAR)",
+            "INSERT INTO reps VALUES ('ada', 'Ada', 'north'), ('rue', 'Rue', 'west'), \
+             ('mo', 'Mo', 'south'), ('sol', 'Sol', 'west'), ('lin', 'Lin', 'north'), \
+             ('kai', 'Kai', 'south')",
+            "CREATE VIEW rev_by_rep AS SELECT rep, sum(revenue) AS revenue FROM sales GROUP BY rep",
+            "CREATE SCHEMA staging",
+            "CREATE TABLE staging.returns_raw (order_id BIGINT, reason VARCHAR)",
+        ]
+        .map(String::from),
+    );
+    statements
 }
 
 /// Builder over a real git2 repository, modeled on the `TestRepo` helper used
@@ -1990,6 +2053,50 @@ mod tests {
                     comment: Some("imported from orders.ndjson".to_string()),
                 }],
                 vec!["orders.ndjson".to_string()],
+            ),
+        );
+    }
+
+    /// The database lists two tables and a view in `main`, then the empty
+    /// table of `staging`. Read back from its file, DuckDB lists a schema's
+    /// tables by name and then its views, whatever order the fixture made them
+    /// in, so `reps` comes before `sales`. The commit holds the two csv files
+    /// alone, and only `sales` carries an import comment, so `data/returns.csv`
+    /// is the catalog's one raw file.
+    #[test]
+    fn duck_catalog_holds_its_relations_and_one_raw_file() {
+        let (relations, files) = database_fixture("duck-catalog");
+        let relations: Vec<_> = relations
+            .iter()
+            .map(|info| {
+                (
+                    info.schema.as_str(),
+                    info.name.as_str(),
+                    info.kind,
+                    info.rows,
+                    info.comment.as_deref(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            (relations, files),
+            (
+                vec![
+                    ("main", "reps", RelationKind::Table, Some(6), None),
+                    (
+                        "main",
+                        "sales",
+                        RelationKind::Table,
+                        Some(59),
+                        Some("imported from data/sales.csv"),
+                    ),
+                    ("main", "rev_by_rep", RelationKind::View, None, None),
+                    ("staging", "returns_raw", RelationKind::Table, Some(0), None),
+                ],
+                ["data/returns.csv", "data/sales.csv"]
+                    .map(String::from)
+                    .to_vec(),
             ),
         );
     }

@@ -77,6 +77,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "a stoat.duckdb whose orders table holds STRUCT, list, and JSON columns",
     ),
     (
+        "duck-catalog",
+        "a stoat.duckdb with two tables, a view, a second schema, and a csv not yet imported",
+    ),
+    (
         "walkthrough",
         "a four-file crate with a six-stop tour for the walkthrough player",
     ),
