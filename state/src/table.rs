@@ -286,7 +286,7 @@ impl TableRegions {
 /// The TableRaw board stacks the Query Editor, the chip strip, the header, and
 /// the body rows at heights that are not whole cells, so none of them stands on
 /// the cell grid. The box holds each region's top in physical px from the
-/// top-left corner of the pane's area, with each board px scaled by
+/// top-left corner of [`Self::area`], with each board px scaled by
 /// [`RowMetrics::px`].
 ///
 /// See also:
@@ -294,7 +294,8 @@ impl TableRegions {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TableBox {
     pub metrics: RowMetrics,
-    /// The pane's area the box lays out in.
+    /// The cells the box lays out in, the pane's area, or the part of it after
+    /// a catalog panel.
     pub area: Rect,
     /// The frame's left, top, width, and height in physical px from the area's
     /// top-left cell corner, its 1 px border included.
@@ -869,8 +870,9 @@ pub enum StripHit {
 /// table out in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TablePoint {
-    /// Physical px from the top-left corner of the pane's area, on a table
-    /// painted at the boards' pixel sizes.
+    /// Physical px from the top-left corner of the cells that the last paint
+    /// laid the table out in, [`TableBox::area`], on a table painted at the
+    /// boards' pixel sizes.
     Px(u32, u32),
     /// A screen cell, on a table painted in the cells of the regions.
     Cell(u16, u16, TableRegions),

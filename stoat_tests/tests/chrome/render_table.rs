@@ -297,6 +297,18 @@ fn catalog_in_cells_at(width: u16) -> TestHarness {
     shown_catalog(h, &catalog_sql())
 }
 
+/// [`shown_catalog`] of [`catalog_sql`]'s database on a terminal `width` cells
+/// wide and 24 high under ermine_night, on a stoatty that reads pixel rows and
+/// inks at a 9 by 18 px cell and the scale 1.
+fn catalog_in_pixels(width: u16) -> TestHarness {
+    let h = themed(
+        TestHarness::with_size(width, 24),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    shown_catalog(pixel_stoatty(h), &catalog_sql())
+}
+
 /// [`shown_duck`] at 120 by 24 with no stoatty scene, as [`shown_in_cells`]
 /// shows a file.
 fn duck_in_cells(sql: &str) -> TestHarness {
@@ -2448,6 +2460,269 @@ fn a_press_on_the_catalog_panel_moves_no_cursor() {
     press(&mut h, area.x + 10, area.y + 6);
 
     assert_eq!(press_state(&h), ((0, 0), None, TableFocus::Grid, "normal"));
+}
+
+/// A pixel table beside its catalog stands on two islands, each with the
+/// sides of the island the view draws alone but where the two face.
+///
+/// The panel's island owns the pane's first 25 columns and reaches 4 px past
+/// them, so it ends 230 px from its left side, 1 px into the window margin.
+/// The grid's island owns the columns from the 27th and reaches 6 px back, so
+/// the two stand 8 px apart. The two columns between them show the window
+/// ground.
+#[test]
+fn the_catalog_panel_is_its_own_island_230_px_wide() {
+    let h = catalog_in_pixels(120);
+    let area = focused_area(&h);
+    let alone = islands(&duck_in_pixels(&catalog_sql()));
+    let [(_, [top, right, bottom, left])] = alone[..] else {
+        panic!("one island under the view alone, not {alone:?}");
+    };
+    let grid = Rect {
+        x: area.x + 27,
+        width: area.width - 27,
+        ..area
+    };
+    let buf = h.rendered_buffer();
+    let between: Vec<_> = (area.y..area.bottom())
+        .flat_map(|y| [25, 26].map(|x| Some(buf[(area.x + x, y)].bg)))
+        .collect();
+    let ground = h.stoat.theme.get("ui.surface.ground").bg;
+
+    assert_eq!(
+        (islands(&h), between),
+        (
+            vec![
+                (
+                    Rect { width: 25, ..area },
+                    [top, Edge::Outset(4), bottom, left]
+                ),
+                (grid, [top, right, bottom, Edge::Outset(6)]),
+            ],
+            vec![ground; 2 * usize::from(area.height)],
+        ),
+    );
+}
+
+/// A pixel catalog draws only the rows whose 18 px fit above its island's
+/// bottom.
+///
+/// On a terminal 8 rows high the pane takes 6, 108 px, and its island reaches
+/// 12 px down into the status band, so it ends 120 px under the pane's top.
+/// The sixth row ends 112 px under it and the seventh would end at 130 px, so
+/// the panel lists the rows down to `staging`, and `returns_raw` draws
+/// nowhere.
+#[test]
+fn catalog_rows_stop_at_the_island_bottom() {
+    let h = themed(
+        TestHarness::with_size(120, 8),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    let h = shown_catalog(pixel_stoatty(h), &catalog_sql());
+    let texts: Vec<String> = catalog_marks(&h)
+        .0
+        .into_iter()
+        .map(|(_, run)| run.3)
+        .collect();
+    let cut = placed(&h)
+        .into_iter()
+        .any(|(_, command)| matches!(command, Command::TextRun(run) if run.text == "returns_raw"));
+
+    assert_eq!(
+        (focused_area(&h).height, cut, texts),
+        (
+            6,
+            false,
+            [
+                "stoat.duckdb",
+                "db",
+                "main",
+                "schema",
+                "reps",
+                "table \u{b7} 6",
+                "sales",
+                "table \u{b7} 10",
+                "rev_by_rep",
+                "view",
+                "staging",
+                "schema",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ),
+    );
+}
+
+/// A pixel catalog draws a row every 18 px from 4 px under its island's top,
+/// the name at the Caption size 8, 20, or 32 px into the island by what the
+/// row stands for, and the label at the Small size 6 px after the name.
+///
+/// The island's left stands 1 px into the window margin. With no tab bar its
+/// top is the pane's, so the first row's top stands 4 px under the pane's.
+/// Under a shown tab bar the island reaches 4 px up into the bar's band, so
+/// the first row's top is the pane's.
+#[test]
+fn catalog_rows_sit_on_an_18_px_pitch_at_the_board_indents() {
+    let mut banded = themed(
+        TestHarness::with_size(120, 24),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    );
+    banded.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+    let banded = shown_catalog(pixel_stoatty(banded), &catalog_sql());
+    let h = catalog_in_pixels(120);
+    let rows = [
+        (8, "stoat.duckdb", "db", "ui.table.catalog.database"),
+        (20, "main", "schema", "ui.text.muted"),
+        (32, "reps", "table \u{b7} 6", "ui.text"),
+        (32, "sales", "table \u{b7} 10", "ui.text"),
+        (32, "rev_by_rep", "view", "ui.table.catalog.view"),
+        (20, "staging", "schema", "ui.text.muted"),
+        (32, "returns_raw", "table \u{b7} 2", "ui.text"),
+    ];
+    let runs = |h: &TestHarness, below: i32| {
+        let area = focused_area(h);
+        let left = i32::from(area.x) * 9 - 1;
+        let rgb = |name| style_rgb(Some(scope_fg(h, name))).expect("an RGB color");
+        let small = h.stoat.theme.type_scale(TypeRole::Small);
+        let tops = (i32::from(area.y) * 18 + below..).step_by(18);
+        rows.iter()
+            .zip(tops)
+            .flat_map(|(&(indent, name, sub, scope), y)| {
+                let name = sized_run(h, TypeRole::Caption, left + indent, rgb(scope), name);
+                let advance = text_run::advance_sixteenths(name.3.chars().count(), name.1);
+                let col = name.0 + i16::try_from(advance + M1.cols(6)).expect("a label col");
+                let label = (col, small, rgb("ui.text.disabled"), sub.to_string());
+                [(y, name), (y, label)]
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [catalog_marks(&h).0, catalog_marks(&banded).0],
+        [runs(&h, 4), runs(&banded, 0)],
+    );
+}
+
+/// The selected row of a pixel catalog, the shown relation's, fills one bar
+/// across its island, 230 px wide from the island's left and 18 px tall, in
+/// the `ui.selection` background with square corners.
+#[test]
+fn the_selected_catalog_row_is_one_bar_across_the_panel() {
+    let h = catalog_in_pixels(120);
+    let area = focused_area(&h);
+    let selected = style_rgb(h.stoat.theme.get("ui.selection").bg).expect("an RGB selection");
+    let left = px_col(i32::from(area.x) * 9 - 1);
+    let top = i32::from(area.y) * 18 + 4 + 3 * 18;
+
+    assert_eq!(
+        catalog_marks(&h).1,
+        [(left, M1.px_cols(230), top, M1.rows16(18), selected, 0)],
+    );
+}
+
+/// The Table Frame of a pixel table beside its catalog stands 6 px inside the
+/// grid's island, which reaches 6 px before the grid's first column, so the
+/// ring's left runs on that column's left edge. Its other sides stand where
+/// they stand under the view alone.
+#[test]
+fn the_table_frame_stands_inside_the_grid_island() {
+    let h = catalog_in_pixels(120);
+    let area = focused_area(&h);
+    let [top, right, bottom, _] = frame_inner(&duck_in_pixels(&catalog_sql()));
+
+    assert_eq!(
+        frame_inner(&h),
+        [top, right, bottom, (i32::from(area.x) + 27) * 9 + 1],
+    );
+}
+
+/// A terminal that is not stoatty draws a database file's view with its
+/// catalog in the pane's first 26 columns of cells, and declares no island.
+#[test]
+fn a_cell_terminal_keeps_the_cell_catalog() {
+    let mut h = pixel_stoatty(themed(
+        TestHarness::with_size(120, 24),
+        DEFAULT_KEYMAP,
+        "ermine_night",
+    ));
+    h.stoat.stoatty = false;
+    let h = shown_catalog(h, &catalog_sql());
+    let area = focused_area(&h);
+
+    assert_eq!(
+        (islands(&h), field(&h, area.y, area.x..area.x + 26)),
+        (vec![], format!("{:<26}", " stoat.duckdb db")),
+    );
+}
+
+/// A press with no pool report on a pixel table beside its catalog maps the
+/// middle of its cell from the grid's first column, so a press on a cell of
+/// the grid moves the cursor there. A press on the panel then lands on no row.
+#[test]
+fn a_pixel_press_beside_the_catalog_maps_from_the_grid() {
+    let mut h = catalog_in_pixels(120);
+    let area = focused_area(&h);
+    let line = grid_line(&h, 1, Some(2));
+    let (col, ..) = grid_runs(&h, line)
+        .into_iter()
+        .find(|run| run.3 == "south")
+        .expect("a run of south on the third row");
+    let x = u16::try_from((i32::from(col) * 9 / 16 + 4) / 9).expect("a cell on screen");
+    let y = (area.y..area.bottom())
+        .find(|row| (line..line + 18).contains(&(i32::from(*row) * 18 + 9)))
+        .expect("a cell whose middle lies on the third row");
+
+    press(&mut h, x, y);
+    let on_grid = press_state(&h).0;
+    press(&mut h, area.x + 10, y);
+
+    assert_eq!([on_grid, press_state(&h).0], [(2, 2), (2, 2)]);
+}
+
+/// The rect and the sides of each island over the rows of `h`'s focused pane,
+/// a backdrop panel in the editor surface's fill, in the order they go out.
+fn islands(h: &TestHarness) -> Vec<(Rect, [Edge; 4])> {
+    let area = focused_area(h);
+    placed(h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Panel(panel)
+                if panel.backdrop
+                    && panel.fill == Some(SURFACE)
+                    && (panel.top, panel.height) == (area.y, area.height) =>
+            {
+                let rect = Rect::new(panel.left, panel.top, panel.width, panel.height);
+                Some((rect, panel.edges))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text runs, each with its px top, and the bars that `h` draws on the
+/// rows of its focused pane left of its 26th column, where only a pixel
+/// catalog panel draws.
+fn catalog_marks(h: &TestHarness) -> (Vec<(i32, StripRun)>, Vec<StripBar>) {
+    let area = focused_area(h);
+    let end = px_col((i32::from(area.x) + 25) * 9);
+    let rows = i32::from(area.y) * 18..i32::from(area.bottom()) * 18;
+    let (mut runs, mut bars) = (vec![], vec![]);
+    for (nudge, command) in placed(h) {
+        match command {
+            Command::TextRun(run) if run.col < end && rows.contains(&px_top(run.row, nudge)) => {
+                let top = px_top(run.row, nudge);
+                runs.push((top, (run.col, run.scale, run.color, run.text)));
+            },
+            Command::Bar(bar) if bar.x < end && rows.contains(&px_top(bar.y, nudge)) => {
+                let top = px_top(bar.y, nudge);
+                bars.push((bar.x, bar.width, top, bar.height, bar.color, bar.radius));
+            },
+            _ => {},
+        }
+    }
+    (runs, bars)
 }
 
 /// The header of a relation whose rows came straight from DuckDB follows each

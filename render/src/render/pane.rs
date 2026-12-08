@@ -55,7 +55,7 @@ use stoat_state::{
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
-    table::{self, FrameKind, TableId, TableState, TableStatus},
+    table::{self, FrameKind, TableId, TableState, TableStatus, catalog},
     term_session::{TermId, TermSession},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors,
@@ -111,6 +111,13 @@ const TAB_PILL_OUTSET: u8 = 2;
 /// side, and between two sibling islands.
 const ISLAND_SPACING: u8 = 8;
 
+/// The fewest columns that the grid's island of a table pane split beside its
+/// catalog panel keeps.
+///
+/// A pane whose grid would keep fewer draws one island, with the catalog panel
+/// in cells.
+const SPLIT_GRID_CELLS_MIN: u16 = 40;
+
 /// The corner radius of a read-only editor's dashed ring, which the ReadOnly
 /// board draws as a 2 px curve whatever radius the islands take.
 pub const READ_ONLY_RING_RADIUS: u8 = 2;
@@ -147,7 +154,17 @@ pub(crate) fn render_pane(
     // first.
     crate::render::clear_surface(content_area, buf, theme);
     if frame.islands && scene.live() {
-        render_island(content_area, frame, scene);
+        let split = match pane.view {
+            View::Table(id) => tables
+                .get(id)
+                .zip(table_view::pixel_metrics(frame, scene))
+                .and_then(|(state, m)| catalog_islands(content_area, state, frame, m)),
+            _ => None,
+        };
+        match split {
+            Some(split) => render_split_islands(&split, frame, buf, scene),
+            None => render_island(content_area, frame, scene),
+        }
     }
 
     match &pane.view {
@@ -569,13 +586,18 @@ pub(crate) fn head_reserve(px: u16, metrics: Option<RowMetrics>) -> (u16, u16) {
 pub(crate) fn render_island(content_area: Rect, frame: FrameCtx<'_>, scene: &mut ApcScene) {
     let theme = frame.theme;
     let role = theme.panel(PanelRole::Island);
-    let shadow = match frame.float_island {
-        Some(_) => PanelShadow::None_,
-        None => role.shadow,
-    };
     let edges = island_edges(content_area, frame, role.inset_x);
-    if let Some(panel) = island_panel(edges, theme, shadow) {
+    if let Some(panel) = island_panel(edges, theme, island_shadow(frame)) {
         panel.draw_components(content_area, scene);
+    }
+}
+
+/// The shadow of a pane's island, the island role's, or none for a floating
+/// pane, whose plate casts the box's.
+fn island_shadow(frame: FrameCtx<'_>) -> PanelShadow {
+    match frame.float_island {
+        Some(_) => PanelShadow::None_,
+        None => frame.theme.panel(PanelRole::Island).shadow,
     }
 }
 
@@ -677,19 +699,30 @@ fn island_edges(area: Rect, frame: FrameCtx<'_>, inset_x: u8) -> [Edge; 4] {
 /// `area` at the cell and the scale of `m`, top, right, bottom, then left, or
 /// four zeros for a frame that draws no Island.
 ///
-/// A side inset into the area reaches a negative distance. A margin side
-/// crosses the cell beside the area and stops its px short of the far side,
-/// and a gap side crosses half of that, rounded down at the top and the left
-/// and up at the bottom and the right, as the terminal resolves the edges of
-/// the Island that [`island_edges`] sets.
+/// The sides reach as the terminal resolves the edges that [`island_edges`]
+/// sets, which [`reach_of`] counts.
 pub(crate) fn island_reach(area: Rect, frame: FrameCtx<'_>, m: RowMetrics) -> [i32; 4] {
+    live_island_edges(area, frame).map_or([0; 4], |edges| reach_of(edges, m))
+}
+
+/// The sides of the Island over `area` as [`island_edges`] sets them, or
+/// `None` for a frame that draws no Island.
+fn live_island_edges(area: Rect, frame: FrameCtx<'_>) -> Option<[Edge; 4]> {
     let theme = frame.theme;
     let role = theme.panel(PanelRole::Island);
     let edges = island_edges(area, frame, role.inset_x);
-    if !frame.islands || island_panel(edges, theme, role.shadow).is_none() {
-        return [0; 4];
-    }
+    (frame.islands && island_panel(edges, theme, role.shadow).is_some()).then_some(edges)
+}
 
+/// The physical px that each side of a box whose sides stand as `edges` set
+/// them reaches outside its cells, at the cell and the scale of `m`, top,
+/// right, bottom, then left.
+///
+/// A side inset into the cells reaches a negative distance. A margin side
+/// crosses the cell beside the box and stops its px short of the far side,
+/// and a gap side crosses half of that, rounded down at the top and the left
+/// and up at the bottom and the right, as the terminal resolves the edges.
+fn reach_of(edges: [Edge; 4], m: RowMetrics) -> [i32; 4] {
     let [width, height] = m.cell.map(i32::from);
     array::from_fn(|side| {
         let edge = edges[side];
@@ -706,6 +739,132 @@ pub(crate) fn island_reach(area: Rect, frame: FrameCtx<'_>, m: RowMetrics) -> [i
             Edge::Gap(_) => (across + 1).div_euclid(2),
         }
     })
+}
+
+/// The two islands of a table pane that draws its catalog panel at the
+/// boards' pixels, the panel's at the pane's left and the grid's after it.
+///
+/// The TableDb board sets the panel a fixed width from the pane island's left
+/// and the grid a fixed gap after it, and neither side falls on the cell grid.
+/// So each island owns the whole columns on its side of the gap, and reaches
+/// the rest of the way to its side with an [`Edge::Outset`]. The one or two
+/// columns between the two belong to neither, and show the window ground.
+pub(crate) struct SplitIslands {
+    pub(crate) panel: Rect,
+    pub(crate) grid: Rect,
+    /// The sides of the panel's island, then of the grid's, in [`Edge`] order.
+    edges: [[Edge; 4]; 2],
+    /// The physical px that each side of the panel's island, then of the
+    /// grid's, stands outside its rect, as [`island_reach`] counts them.
+    pub(crate) reach: [[i32; 4]; 2],
+}
+
+/// The islands of a table pane over `area` that draws the catalog panel of
+/// `state` at the boards' pixels, at the cell and the scale of `m`.
+///
+/// `None` for a table with no catalog and for a pane too narrow for the panel,
+/// as [`catalog::split`] decides, and wherever [`split_islands`] answers
+/// `None`. The pane then draws one island.
+pub(crate) fn catalog_islands(
+    area: Rect,
+    state: &TableState,
+    frame: FrameCtx<'_>,
+    m: RowMetrics,
+) -> Option<SplitIslands> {
+    catalog::split(area, state)?;
+    split_islands(area, frame, m, catalog::PANEL_PX, ISLAND_SPACING.into())
+}
+
+/// The islands of a pane over `area` whose panel stands `panel_px` logical px
+/// wide from the pane island's left, `gap_px` short of the grid's island, at
+/// the cell and the scale of `m`.
+///
+/// Each island keeps the pane island's other three sides. `None` for a frame
+/// that draws no Island, and for a split that leaves the grid fewer than
+/// [`SPLIT_GRID_CELLS_MIN`] columns.
+fn split_islands(
+    area: Rect,
+    frame: FrameCtx<'_>,
+    m: RowMetrics,
+    panel_px: u16,
+    gap_px: u16,
+) -> Option<SplitIslands> {
+    split_of(area, live_island_edges(area, frame)?, m, panel_px, gap_px)
+}
+
+/// [`split_islands`] of a pane island whose sides stand as `edges` set them.
+fn split_of(
+    area: Rect,
+    edges: [Edge; 4],
+    m: RowMetrics,
+    panel_px: u16,
+    gap_px: u16,
+) -> Option<SplitIslands> {
+    let cell = i64::from(m.cell[0]);
+    let panel_right = i64::from(m.px(panel_px)) - i64::from(reach_of(edges, m)[3]);
+    let grid_left = panel_right + i64::from(m.px(gap_px));
+
+    let panel_cells = u16::try_from(panel_right.div_euclid(cell))
+        .ok()
+        .filter(|&cells| cells > 0)?;
+    let grid_skip = u16::try_from((grid_left + cell - 1).div_euclid(cell)).ok()?;
+    let grid_cells = area
+        .width
+        .checked_sub(grid_skip)
+        .filter(|&cells| cells >= SPLIT_GRID_CELLS_MIN)?;
+
+    let mut panel_edges = edges;
+    panel_edges[1] = outset_of(panel_right - i64::from(panel_cells) * cell, m);
+    let mut grid_edges = edges;
+    grid_edges[3] = outset_of(i64::from(grid_skip) * cell - grid_left, m);
+
+    Some(SplitIslands {
+        panel: Rect {
+            width: panel_cells,
+            ..area
+        },
+        grid: Rect {
+            x: area.x + grid_skip,
+            width: grid_cells,
+            ..area
+        },
+        edges: [panel_edges, grid_edges],
+        reach: [reach_of(panel_edges, m), reach_of(grid_edges, m)],
+    })
+}
+
+/// The outset edge whose logical px come nearest `px` physical px at the scale
+/// of `m`.
+fn outset_of(px: i64, m: RowMetrics) -> Edge {
+    let logical = (px as f32 / m.scale).round();
+    Edge::Outset(logical.clamp(0.0, f32::from(u8::MAX)) as u8)
+}
+
+/// Declare the islands that `split` lays out, the catalog panel's and the
+/// grid's, and lay the window ground in the columns between them.
+///
+/// Each island is the halo that [`render_island`] declares over a whole pane,
+/// with the sides that `split` gives it.
+fn render_split_islands(
+    split: &SplitIslands,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let theme = frame.theme;
+    let shadow = island_shadow(frame);
+    for (area, edges) in [split.panel, split.grid].into_iter().zip(split.edges) {
+        if let Some(panel) = island_panel(edges, theme, shadow) {
+            panel.draw_components(area, scene);
+        }
+    }
+
+    let between = Rect {
+        x: split.panel.right(),
+        width: split.grid.x - split.panel.right(),
+        ..split.panel
+    };
+    crate::render::clear_themed(between, buf, theme);
 }
 
 /// Declare the island halo of the single minimap `band`.
@@ -4498,7 +4657,7 @@ mod tests {
         DiffMetrics, byte_size, conflict_chip_text, data_chip_panel, diff_base_lead,
         focused_staged_label, head_reserve, kind_tag_panel, merge_facts, metrics_half, muted_tint,
         paint_status_fallback, read_only_note, repo_segments, resolve_rich_segments, split_halves,
-        split_thirds, status_filename, status_message_style, tab_mark,
+        split_of, split_thirds, status_filename, status_message_style, tab_mark,
     };
     use crate::render::pixel_rows::RowMetrics;
     use ratatui::{buffer::Buffer, layout::Rect};
@@ -4540,6 +4699,58 @@ mod tests {
                 head_reserve(27, at([18, 36], 2.0)),
             ],
             [(0, 0), (0, 1), (27, 2), (36, 2), (27, 2)],
+        );
+    }
+
+    /// A table pane split beside its catalog panel gives each island the whole
+    /// columns on its side of the 8 px gap, and an outset for the rest.
+    ///
+    /// In a lone pane at x 1 with a 9 by 18 cell, the island's left reaches 1
+    /// px into the margin, so the panel's 230 px end 229 px in, 4 px past its
+    /// 25 columns, and the grid's island starts at 237 px, 6 px before its
+    /// first column, the 27th. At the scale 2 and an 18 by 36 cell the
+    /// remainders double, and the outsets keep their logical 4 and 6 px. A 60
+    /// column pane would leave the grid 33 columns, too few to split.
+    #[test]
+    fn split_islands_leave_whole_columns_to_each_part() {
+        let pane = [
+            Edge::Inset(0),
+            Edge::Margin(8),
+            Edge::Inset(0),
+            Edge::Margin(8),
+        ];
+        let split = |width, cell, scale| {
+            let area = Rect::new(1, 2, width, 30);
+            split_of(area, pane, RowMetrics { cell, scale }, 230, 8)
+                .map(|split| (split.panel, split.grid, split.edges, split.reach))
+        };
+        let (panel, grid) = (Rect::new(1, 2, 25, 30), Rect::new(28, 2, 123, 30));
+        let edges = [
+            [
+                Edge::Inset(0),
+                Edge::Outset(4),
+                Edge::Inset(0),
+                Edge::Margin(8),
+            ],
+            [
+                Edge::Inset(0),
+                Edge::Margin(8),
+                Edge::Inset(0),
+                Edge::Outset(6),
+            ],
+        ];
+
+        assert_eq!(
+            [
+                split(150, [9, 18], 1.0),
+                split(150, [18, 36], 2.0),
+                split(60, [9, 18], 1.0),
+            ],
+            [
+                Some((panel, grid, edges, [[0, 4, 0, 1], [0, 1, 0, 6]])),
+                Some((panel, grid, edges, [[0, 8, 0, 2], [0, 2, 0, 12]])),
+                None,
+            ],
         );
     }
 

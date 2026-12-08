@@ -4,7 +4,9 @@
 use crate::render::{
     self, FrameCtx, TypeScale,
     chrome::{self, LabeledRing},
-    cursor_popup, editor, paint, pane, picker,
+    cursor_popup, editor, paint,
+    pane::{self, SplitIslands},
+    picker,
     pixel_rows::{self, PixelBar, Placer, RowMetrics, RunsAt},
     popout, text,
     undercurl::UndercurlBatch,
@@ -294,6 +296,20 @@ const DETAIL_SPACE_PX: u16 = 8;
 
 /// The board px of the accent along the left of a pixel table's detail block.
 const DETAIL_ACCENT_PX: u16 = 2;
+
+/// The board px over a pixel catalog panel's first row, which the TableDb
+/// board pads by `padding: 4px 0`.
+const CATALOG_PAD_PX: u16 = 4;
+
+/// The board px of a pixel catalog row.
+const CATALOG_ROW_PX: u16 = 18;
+
+/// The board px between a pixel catalog row's name and its label.
+const CATALOG_LABEL_GAP_PX: u16 = 6;
+
+/// The board px from a pixel catalog panel's left side where its rows' text
+/// stops, 8 px short of the panel's right side.
+const CATALOG_TEXT_END_PX: u16 = catalog::PANEL_PX - 8;
 
 /// The accent along the left of a cell grid's detail block.
 const DETAIL_ACCENT: char = '\u{258e}';
@@ -615,8 +631,8 @@ impl Scratch<'_> {
 /// Where a pixel table's frame draws in its pane.
 ///
 /// The ring stands at the board's margins inside the Island, whose sides reach
-/// `reach` px past the pane, and the label's box and line go out through the
-/// placer of the surface's lines.
+/// `reach` px past the area of `look`, and the label's box and line go out
+/// through the placer of the surface's lines.
 struct FramePixels<'a> {
     look: &'a TableBox,
     reach: [i32; 4],
@@ -875,9 +891,13 @@ impl QueryGutter {
 /// leaves the Type Tags out. Every other terminal lays the regions out in
 /// cells, as [`table::regions`] does.
 ///
-/// In cells a view that holds a database's catalog draws it as a panel at the
-/// pane's left, where [`catalog::split`] places it, and lays the table out in
-/// the cells after it. The pixel surface draws the table alone.
+/// A view that holds a database's catalog draws it as a panel at the pane's
+/// left and lays the table out after it. Under a live Island the pixel surface
+/// stands the panel on an island of its own, 230 px wide and 8 px from the
+/// grid's, as [`pane::catalog_islands`] lays the two out, and draws its rows
+/// by [`paint_catalog_px`]. Every other terminal draws the panel in the cells
+/// where [`catalog::split`] places it, and lays the table out in the cells
+/// after it.
 ///
 /// The paint keeps the [`TableBox`] it laid the table out in, or none in
 /// cells, the edges of the grid columns it showed, and the edges of the chip
@@ -895,15 +915,24 @@ pub(crate) fn render_table(
         let query = query.read().expect("buffer poisoned");
         query.rope().max_point().row + 1
     });
-    let look = pixel_rows::row_metrics_of(frame.theme, scene)
-        .filter(|_| scene.inks() && frame.backdrop_panels)
-        .map(|metrics| {
-            let reach = pane::island_reach(pane.area, frame, metrics);
-            (TableBox::of(metrics, pane.area, reach, query_lines), reach)
-        });
-
-    match look {
-        Some(look) => paint_surface(&look, focused, state, ctx, frame, buf, scene),
+    match pixel_metrics(frame, scene) {
+        Some(m) => {
+            let split = pane::catalog_islands(pane.area, state, frame, m);
+            let (area, reach) = match (&split, catalog::split(pane.area, state), &state.catalog) {
+                (Some(split), ..) => (split.grid, split.reach[1]),
+                (None, Some((panel, view)), Some(catalog)) => {
+                    paint_catalog(panel, catalog, frame, buf);
+                    let [top, right, bottom, _] = pane::island_reach(pane.area, frame, m);
+                    (view, [top, right, bottom, 0])
+                },
+                _ => (pane.area, pane::island_reach(pane.area, frame, m)),
+            };
+            let look = (TableBox::of(m, area, reach, query_lines), reach);
+            paint_surface(&look, focused, state, ctx, frame, buf, scene);
+            if let (Some(split), Some(catalog)) = (&split, &state.catalog) {
+                paint_catalog_px(split, m, catalog, focused, frame, buf, scene);
+            }
+        },
         None => {
             let area = match (catalog::split(pane.area, state), &state.catalog) {
                 (Some((panel, view)), Some(catalog)) => {
@@ -973,6 +1002,59 @@ pub(crate) fn render_table(
     }
 }
 
+/// The cell and the scale that a table draws its pixel surface by on the
+/// terminal of `scene`, or `None` where the table keeps the cell form.
+///
+/// The surface needs the pixel rows of [`pixel_rows::row_metrics_of`], inks,
+/// and backdrop panels.
+pub(crate) fn pixel_metrics(frame: FrameCtx<'_>, scene: &ApcScene) -> Option<RowMetrics> {
+    pixel_rows::row_metrics_of(frame.theme, scene).filter(|_| scene.inks() && frame.backdrop_panels)
+}
+
+/// The colors that a catalog panel draws its rows in.
+struct CatalogColors {
+    database: Option<Color>,
+    schema: Option<Color>,
+    table: Option<Color>,
+    view: Option<Color>,
+    label: Option<Color>,
+    /// The background of the selected row.
+    selected: Option<Color>,
+}
+
+impl CatalogColors {
+    /// The colors of `theme`.
+    ///
+    /// A database's and a view's name fall back to `ui.text`. A label reads
+    /// `ui.text.disabled` where the theme sets that scope itself, since a
+    /// theme that leaves it out would hand it `ui.text`, and `ui.text.muted`
+    /// elsewhere.
+    fn of(theme: &Theme) -> CatalogColors {
+        let color = |style: Option<Style>| style.and_then(|style| style.fg);
+        let plain = color(theme.try_get(scope::UI_TEXT));
+        let or_plain = |name: &str| color(theme.try_get(name)).or(plain);
+        CatalogColors {
+            database: or_plain(scope::UI_TABLE_CATALOG_DATABASE),
+            schema: or_plain(scope::UI_TEXT_MUTED),
+            table: plain,
+            view: or_plain(scope::UI_TABLE_CATALOG_VIEW),
+            label: color(theme.try_get_own(scope::UI_TEXT_DISABLED))
+                .or_else(|| color(theme.try_get(scope::UI_TEXT_MUTED))),
+            selected: theme.get(scope::UI_SELECTION).bg,
+        }
+    }
+
+    /// The color of the name of a row of `kind`.
+    fn name(&self, kind: CatalogKind) -> Option<Color> {
+        match kind {
+            CatalogKind::Database => self.database,
+            CatalogKind::Schema => self.schema,
+            CatalogKind::Table => self.table,
+            CatalogKind::View => self.view,
+        }
+    }
+}
+
 /// Paint `catalog`'s rows into the cells `area` of its panel, one a line from
 /// the top, and lay the window ground in the column after the panel.
 ///
@@ -989,31 +1071,132 @@ fn paint_catalog(area: Rect, catalog: &Catalog, frame: FrameCtx<'_>, buf: &mut B
     };
     render::clear_themed(ground, buf, theme);
 
-    let color = |style: Option<Style>| style.and_then(|style| style.fg);
-    let plain = color(theme.try_get(scope::UI_TEXT));
-    let or_plain = |name: &str| color(theme.try_get(name)).or(plain);
-    let label = color(theme.try_get_own(scope::UI_TEXT_DISABLED))
-        .or_else(|| color(theme.try_get(scope::UI_TEXT_MUTED)));
-    let selected = theme.get(scope::UI_SELECTION).bg;
-
+    let colors = CatalogColors::of(theme);
     let end = area.right();
     let lines = area.top()..area.bottom();
     for ((index, row), y) in catalog.rows.iter().enumerate().zip(lines) {
         if index == catalog.selected {
-            fill(buf, area.left()..end, y, selected);
+            fill(buf, area.left()..end, y, colors.selected);
         }
-        let (indent, name_fg) = match row.kind {
-            CatalogKind::Database => (1, or_plain(scope::UI_TABLE_CATALOG_DATABASE)),
-            CatalogKind::Schema => (2, or_plain(scope::UI_TEXT_MUTED)),
-            CatalogKind::Table => (4, plain),
-            CatalogKind::View => (4, or_plain(scope::UI_TABLE_CATALOG_VIEW)),
-        };
+        let (indent, _) = catalog_indent(row.kind);
         let x = area.x.saturating_add(indent).min(end);
         let name = fitted(&row.name, usize::from(end - x));
-        text::write_str_clipped(buf, x, y, &name, fg_only(name_fg), end);
+        let name_style = fg_only(colors.name(row.kind));
+        text::write_str_clipped(buf, x, y, &name, name_style, end);
         let label_x = x.saturating_add(cell_count(&name)).saturating_add(1);
-        text::write_str_clipped(buf, label_x, y, &row.label, fg_only(label), end);
+        text::write_str_clipped(buf, label_x, y, &row.label, fg_only(colors.label), end);
     }
+}
+
+/// Draw `catalog`'s rows on the catalog panel's island of `split`, at the
+/// TableDb board's pixels with the cell and the scale of `m`.
+///
+/// The first row's top stands 4 px under the island's top, or at the panel's
+/// first cell row where the island reaches further above it, and each row
+/// takes 18 px. A row's name starts 8 px into the island for the database, 20
+/// px for a schema, and 32 px for a table or a view, at the Caption size, and
+/// its label follows 6 px after the name at the Small size. Both stop 8 px
+/// short of the island's right side, cut to what fits. The selected row fills
+/// one bar across the island in the `ui.selection` background, with square
+/// corners. A row whose 18 px would pass the island's bottom does not draw.
+///
+/// The colors fade by the pane's fade, which `focused` sets, as the pixel
+/// grid's colors do.
+fn paint_catalog_px(
+    split: &SplitIslands,
+    m: RowMetrics,
+    catalog: &Catalog,
+    focused: bool,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let theme = frame.theme;
+    let area = split.panel;
+    let colors = CatalogColors::of(theme);
+    let surface = paint::style_rgb(theme.get(scope::UI_BACKGROUND).bg);
+    let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
+    let fade = frame.pane_dim(focused);
+    let faded = |rgb: [u8; 3]| surface.map_or(rgb, |surface| paint::dim_rgb(rgb, surface, fade));
+    let ink = |color: Option<Color>| faded(paint::style_rgb(color).unwrap_or(fallback));
+
+    // The px below count from the panel's left cell edge. The island's left
+    // side stands `reach_left` px outside that edge.
+    let [reach_top, _, reach_bottom, reach_left] = split.reach[0].map(i64::from);
+    let left = -reach_left;
+    let end = signed_cols(&m, left + i64::from(m.px(CATALOG_TEXT_END_PX)));
+    let room = |col: i16| u16::try_from(i32::from(end) - i32::from(col)).unwrap_or(0);
+    let bottom = i64::from(area.height) * i64::from(m.cell[1]) + reach_bottom;
+    let row_px = m.px(CATALOG_ROW_PX);
+    let (caption, small) = (
+        theme.type_scale(TypeRole::Caption),
+        theme.type_scale(TypeRole::Small),
+    );
+
+    let mut placer = Placer::default();
+    let mut y = u32::try_from(i64::from(m.px(CATALOG_PAD_PX)) - reach_top).unwrap_or(0);
+    for (index, row) in catalog.rows.iter().enumerate() {
+        if i64::from(y + row_px) > bottom {
+            break;
+        }
+        if index == catalog.selected
+            && let Some(rgb) = paint::style_rgb(colors.selected)
+        {
+            let selected = PixelBar {
+                x: signed_cols(&m, left),
+                y,
+                width: m.px_cols(m.px(catalog::PANEL_PX)),
+                height: m.px_rows16(row_px),
+                color: faded(rgb),
+                radius: 0,
+                corners: 0,
+            };
+            pixel_rows::bar(&mut placer, &m, area, &selected, buf, scene);
+        }
+
+        let (_, indent) = catalog_indent(row.kind);
+        let name_col = signed_cols(&m, left + i64::from(m.px(indent)));
+        let name = fitted(&row.name, pixel_rows::chars_within(room(name_col), caption));
+        let label_col = i32::from(name_col)
+            + i32::from(text_run::advance_sixteenths(name.chars().count(), caption))
+            + i32::from(m.cols(CATALOG_LABEL_GAP_PX));
+        let label_col = i16::try_from(label_col).unwrap_or(i16::MAX);
+        let label = fitted(&row.label, pixel_rows::chars_within(room(label_col), small));
+
+        let anchor = placer.line(&m, area, y, scene);
+        let runs = [
+            (name_col, name, ink(colors.name(row.kind)), caption),
+            (label_col, label, ink(colors.label), small),
+        ];
+        for (col, text, color, scale) in runs {
+            if !text.is_empty() {
+                TextRun {
+                    col,
+                    ..strip_run(0, &text, color, scale)
+                }
+                .render(anchor, buf, scene);
+            }
+        }
+        y += row_px;
+    }
+    placer.end(scene);
+}
+
+/// How far a catalog row of `kind` indents its name, in cells and in the
+/// TableDb board's px.
+fn catalog_indent(kind: CatalogKind) -> (u16, u16) {
+    match kind {
+        CatalogKind::Database => (1, 8),
+        CatalogKind::Schema => (2, 20),
+        CatalogKind::Table | CatalogKind::View => (4, 32),
+    }
+}
+
+/// The sixteenths of a cell's width nearest `px` physical px from a cell's
+/// left edge, negative for a px left of the edge.
+fn signed_cols(m: &RowMetrics, px: i64) -> i16 {
+    let width = i64::from(m.cell[0]);
+    i16::try_from((px * 16 + width / 2).div_euclid(width)).unwrap_or(i16::MAX)
 }
 
 /// A style that sets the foreground `color` and leaves the background and
@@ -1376,7 +1559,7 @@ fn reads_gzip(state: &TableState, buffers: &BufferRegistry) -> bool {
 /// in `ui.table.strip.rule` the header.
 ///
 /// The frame goes out after the regions, its ring at the board's margins
-/// inside the Island, whose sides reach `reach` px past the pane. Its label
+/// inside the Island, whose sides reach `reach` px past `look`'s area. Its label
 /// then stays over the regions, as the boards stack it. The rings of the
 /// Capability Strip's unlit words follow the frame, since stoatty hides a
 /// panel inside the box of any later panel, and the frame's ring is one. The
@@ -4300,12 +4483,12 @@ fn paint_frame(
     paint_label(pixels.look, &spec, scale, pixels.placer, buf, scene);
 }
 
-/// Where a pixel table's ring stands from its pane's outer cells, top, right,
-/// bottom, then left.
+/// Where a pixel table's ring stands from the outer cells of `look`'s area,
+/// top, right, bottom, then left.
 ///
 /// The ring stands at the board's margins inside the Island, whose sides stand
-/// `reach` physical px outside the pane, so a side whose reach passes its
-/// margin stands outside the pane's cells.
+/// `reach` physical px outside the area, so a side whose reach passes its
+/// margin stands outside the area's cells.
 fn frame_edges(look: &TableBox, reach: [i32; 4]) -> [Edge; 4] {
     array::from_fn(|side| {
         let reach = (reach[side] as f32 / look.metrics.scale).round() as i32;

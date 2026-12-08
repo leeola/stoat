@@ -2149,10 +2149,11 @@ pub(crate) fn scroll_view_at(
 ///
 /// A table at the boards' pixels maps the pixel that its pane's pool reports
 /// through the box its paint stored. With no report it maps the middle of the
-/// pressed cell, as a Run pane does. A table in cells maps the cell through
-/// its regions, which stand after its catalog panel when it draws one. Any
-/// other gesture, and a press that lands on no row, header, or strip piece,
-/// such as one on the catalog panel, is not consumed.
+/// pressed cell, counted from the box's area, as a Run pane does. A table in
+/// cells maps the cell through its regions. The box and the regions both stand
+/// after the catalog panel when the pane draws one. Any other gesture, and a
+/// press that lands on no row, header, or strip piece, such as one on the
+/// catalog panel, is not consumed.
 fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, row: u16) -> bool {
     if kind != MouseEventKind::Down(MouseButton::Left) {
         return false;
@@ -2174,11 +2175,17 @@ fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, ro
     let point = match table.pixel_box {
         Some(look) => {
             let [width, height] = look.metrics.cell.map(u32::from);
-            let middle = (
-                u32::from(col) * width + width / 2,
-                u32::from(row) * height + height / 2,
-            );
-            let (x, y) = pixel.unwrap_or(middle);
+            let middle = || {
+                let col = (area.x + col).checked_sub(look.area.x)?;
+                let row = (area.y + row).checked_sub(look.area.y)?;
+                Some((
+                    u32::from(col) * width + width / 2,
+                    u32::from(row) * height + height / 2,
+                ))
+            };
+            let Some((x, y)) = pixel.or_else(middle) else {
+                return false;
+            };
             TablePoint::Px(x, y)
         },
         None => {

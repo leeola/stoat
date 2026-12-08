@@ -4404,8 +4404,15 @@ fn a_csv_opens_as_the_table_grid() {
 ///
 /// The csv whose rows the relation holds opens as a table with a dashed ring,
 /// a label of another color, no tag, and five lit words, so the scene reads
-/// that table beside the relation's. Both stand where the raw table scene
-/// measures its frame, the border from (14, 40) to (1425, 869).
+/// that table beside the relation's. The csv's frame stands where the raw
+/// table scene measures it, the border from (14, 40) to (1425, 869). The
+/// relation's view lists its database's catalog on an island of its own at
+/// the pane's left, so its border runs from x 252 instead, 238 px right.
+///
+/// On y 400, under the catalog's rows, the catalog's island fills 230 px of
+/// the surface from x 8, 1 px into the window margin. The window ground shows
+/// in the margin's 8 px before it and in the 8 px after it, where the grid's
+/// island starts 6 px before the frame's border.
 ///
 /// The label and the tags are thin text, so they count by nearness to their
 /// colors. The tags count against the csv header's count over the same
@@ -4423,14 +4430,14 @@ fn a_duckdb_table_draws_its_frame_tags_and_capabilities() {
     let near_count = |shot: &Snapshot, rect: PixelRect, color: [u8; 3]| {
         pixels_where(shot, rect, |pixel| near(pixel, color))
     };
-    let (label, header) = ((1100, 33, 314, 13), (48, 94, 1370, 18));
+    let (label, header) = ((1100, 33, 314, 13), (286, 94, 1132, 18));
     let lit = |shot| fill_runs(shot, (700, 74, 720), TINT_INTERNAL);
     let (duck_lit, csv_lit) = (lit(&duck), lit(&csv));
 
     let checks = [
         (
             "the frame's bottom edge is solid",
-            longest_run(&duck, (14, 869, 1412), DUCK_FRAME) >= 1380,
+            longest_run(&duck, (252, 869, 1174), DUCK_FRAME) >= 1142,
         ),
         (
             "the csv's bottom edge is dashed",
@@ -4438,7 +4445,15 @@ fn a_duckdb_table_draws_its_frame_tags_and_capabilities() {
         ),
         (
             "the frame's left edge",
-            near_count(&duck, (14, 60, 1, 700), DUCK_FRAME) == 700,
+            near_count(&duck, (252, 60, 1, 700), DUCK_FRAME) == 700,
+        ),
+        (
+            "the catalog's island",
+            fill_runs(&duck, (0, 400, 252), BASE) == [(8, 230)],
+        ),
+        (
+            "the ground beside the catalog's island",
+            fill_runs(&duck, (0, 400, 252), GROUND) == [(0, 8), (238, 8)],
         ),
         (
             "the label's ink on the top border",
@@ -4470,11 +4485,15 @@ fn a_duckdb_table_draws_its_frame_tags_and_capabilities() {
 /// and a 2 px pad, and row 3 starts at y 354 past a 2 px gap. The `name` row
 /// runs from y 170 and the `tier` row from y 188.
 ///
+/// The view lists its database's catalog on an island of its own at the
+/// pane's left, so the frame's border runs from x 252, and the frame's inside
+/// from x 253, where the block's accent draws.
+///
 /// The block's fill and the cursor's fill count by their exact colors, since
 /// the block's color lies within [`near`] of the pane's. Text counts by
-/// nearness to its color. A detail name starts 44 px into the frame, at x 59,
-/// and a value 280 px in, at x 295, where `+ column` follows the value of the
-/// cursor's row alone.
+/// nearness to its color. A detail name starts 44 px into the frame, at x
+/// 297, and a value 280 px in, at x 533, where `+ column` follows the value
+/// of the cursor's row alone.
 ///
 /// `+ column` draws at the Small size, where few pixels take the info color
 /// whole, so it counts by hue, as a pixel whose green and blue each pass its
@@ -4495,12 +4514,12 @@ fn a_nested_duckdb_table_draws_its_previews_and_its_open_row() {
             g > r.saturating_add(40) && b > r.saturating_add(40)
         })
     };
-    let row_1 = (49, 114, 1370, 18);
+    let row_1 = (287, 114, 1132, 18);
 
     let checks = [
         (
             "the block's accent",
-            pixels_of(&shot, (15, 150, 2, 202), INFO) == 404,
+            pixels_of(&shot, (253, 150, 2, 202), INFO) == 404,
         ),
         (
             "the block's fill over its pad and first two rows",
@@ -4512,26 +4531,26 @@ fn a_nested_duckdb_table_draws_its_previews_and_its_open_row() {
         ),
         (
             "the gap under the block",
-            pixels_of(&shot, (17, 352, 1400, 2), BASE) == 2800,
+            pixels_of(&shot, (255, 352, 1162, 2), BASE) == 2324,
         ),
         (
             "row 3's preview under the gap",
-            near_count((49, 354, 1370, 18), SUCCESS) > 20,
+            near_count((287, 354, 1132, 18), SUCCESS) > 20,
         ),
         ("row 1's preview keys", near_count(row_1, ACCENT) > 20),
         ("row 1's preview strings", near_count(row_1, SUCCESS) > 20),
         ("row 1's preview marks", near_count(row_1, MUTED) > 20),
         (
             "the detail names",
-            near_count((59, 152, 110, 18), ACCENT) > 20,
+            near_count((297, 152, 110, 18), ACCENT) > 20,
         ),
         (
             "+ column on the cursor's row",
-            info_ink((295, 188, 600, 18)) > 20,
+            info_ink((533, 188, 600, 18)) > 20,
         ),
         (
             "no + column on the name row",
-            info_ink((295, 170, 600, 18)) == 0,
+            info_ink((533, 170, 600, 18)) == 0,
         ),
     ];
     expect_checks(&shot, &mut home, &checks, "duck_nested");
