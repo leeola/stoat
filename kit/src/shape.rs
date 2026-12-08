@@ -784,7 +784,7 @@ fn type_name(kind: Kind) -> &'static str {
 }
 
 /// `count` with its thousands grouped by commas, such as `12,000`.
-fn thousands(count: u64) -> String {
+pub(crate) fn thousands(count: u64) -> String {
     let digits = count.to_string();
     let mut text = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.char_indices() {

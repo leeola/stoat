@@ -1,0 +1,408 @@
+//! The edits a mutation step makes to the text of the file its records came
+//! from.
+//!
+//! A mutation never prints a file anew. Each write replaces the bytes of one
+//! value, so comments, key order, quoting, indentation, and the spelling of
+//! every untouched number stay as they were.
+
+use crate::{
+    diag::{Code, Diagnostic},
+    doc::{Format, NodeId, NodeRef, csv, json},
+    edit::TextEdit,
+    eval::{self, Notes},
+    plan::SetField,
+    source::Row,
+    span::Span,
+    value::{Kind, Scalar, Value},
+};
+use std::{
+    cmp::Reverse,
+    fmt::{self, Write as _},
+    sync::Arc,
+};
+
+/// A change to one value of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Write {
+    /// The value written over.
+    pub node: NodeId,
+    /// The record the step's row came from, which holds the value.
+    pub record: NodeId,
+    /// The value's text before the write, or `None` for a value the write
+    /// adds.
+    pub was: Option<String>,
+    /// The edits that make the change, in range order.
+    pub edits: Vec<TextEdit>,
+}
+
+/// What one run of a mutation would change in the text of one file.
+///
+/// It holds a write for each value that changes, and the run applies none
+/// of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteSet {
+    /// The name of the file the writes are for.
+    pub source: Arc<str>,
+    /// The writes, in the order their rows reached the step.
+    pub writes: Vec<Write>,
+}
+
+impl WriteSet {
+    /// The edits of every write, in range order, which never overlap.
+    pub fn text_edits(&self) -> Vec<TextEdit> {
+        let mut edits: Vec<TextEdit> = self
+            .writes
+            .iter()
+            .flat_map(|write| write.edits.iter().cloned())
+            .collect();
+        edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        edits
+    }
+}
+
+/// `value` spelled as the text of a file in `format`, the text a write puts
+/// in place of the value it replaces.
+///
+/// A value read from a file of the same format keeps its spelling, so
+/// `59.00` stays `59.00` and a string keeps its escapes, unless the reader
+/// had to guess at it. In JSON, a number read from any file keeps its text
+/// when that text is a JSON number.
+///
+/// JSON spells any other value on one line. A float is in its shortest
+/// form, and one that is not finite is `null`. A decimal keeps its scale, and
+/// a temporal is its text in a string. A tagged value is its payload, or its
+/// tag in a string when it has none.
+///
+/// A table spells null as an empty cell and any other value as its text,
+/// quoted only when the cell needs quotes.
+pub fn spell(value: &Value, format: Format) -> String {
+    let Format::Delimited(delimiter) = format else {
+        let mut text = String::new();
+        let _ = write_json(&mut text, value, format);
+        return text;
+    };
+
+    match kept_text(value, format) {
+        Some(text) => text.to_string(),
+        None if value.kind() == Kind::Null => String::new(),
+        None => csv::field(&value.to_string(), char::from(delimiter)).into_owned(),
+    }
+}
+
+/// The writes of `fields` into the record each of `rows` came from, a record
+/// of the file `source`.
+///
+/// Every value reads the row as it reached the step, before any write, so
+/// `set {a = b, b = a}` swaps the two. A missing value writes nothing, and so
+/// does one whose spelling is the text already there.
+///
+/// A row that came from no record of a file, a record of a table file, and a
+/// field the record lacks are `E-unsupported`. Two writes to one value, or to
+/// a value and one it holds, are `E-conflict`, unchanged values included.
+/// Each refusal marks `step`.
+pub(crate) fn write_set(
+    source: &str,
+    rows: &[Row],
+    fields: &[SetField],
+    step: Span,
+) -> Result<WriteSet, Diagnostic> {
+    let mut writes = Vec::new();
+    let mut hits = Vec::new();
+    let mut notes = Notes::default();
+    for row in rows {
+        let Some(origin) = &row.origin else {
+            return Err(Diagnostic::new(
+                Code::Unsupported,
+                step,
+                "`set` writes only a record read from a file",
+            ));
+        };
+        let format = origin.doc().format();
+        // FIXME: The engine writes no cell of a CSV or TSV file.
+        if let Format::Delimited(_) = format {
+            return Err(Diagnostic::new(
+                Code::Unsupported,
+                step,
+                "the engine does not run `set` on a table file",
+            ));
+        }
+
+        for field in fields {
+            let Some(value) = eval::eval(&field.expr, row, &mut notes) else {
+                continue;
+            };
+            // FIXME: A write of a field the record lacks adds no key.
+            let Some(target) = field
+                .path
+                .iter()
+                .try_fold(origin.clone(), |node, key| node.child(key))
+            else {
+                return Err(Diagnostic::new(
+                    Code::Unsupported,
+                    step,
+                    "`set` writes only a field the record holds",
+                ));
+            };
+
+            let text = spell(&value, format);
+            if text != target.text() {
+                writes.push(Write {
+                    node: target.id(),
+                    record: origin.id(),
+                    was: Some(target.text().to_string()),
+                    edits: vec![TextEdit {
+                        range: target.span(),
+                        text,
+                    }],
+                });
+            }
+            hits.push(target);
+        }
+    }
+
+    if let Some(hit) = overlap(&mut hits) {
+        return Err(Diagnostic::new(
+            Code::Conflict,
+            step,
+            format!("two writes hit {}", hit.path()),
+        ));
+    }
+    Ok(WriteSet {
+        source: Arc::from(source),
+        writes,
+    })
+}
+
+/// Writes `value` as JSON on one line, a value read from a file as
+/// [`spell`] keeps it in a file in `format`.
+fn write_json(out: &mut String, value: &Value, format: Format) -> fmt::Result {
+    if let Some(text) = kept_text(value, format) {
+        return out.write_str(text);
+    }
+
+    if let Some(scalar) = value.scalar() {
+        return match scalar {
+            Scalar::Null => out.write_str("null"),
+            Scalar::Bool(truth) => write!(out, "{truth}"),
+            Scalar::Int(int) => write!(out, "{int}"),
+            Scalar::Float(float) if float.is_finite() => write!(out, "{float:?}"),
+            Scalar::Float(_) => out.write_str("null"),
+            Scalar::Decimal(decimal) => write!(out, "{decimal}"),
+            Scalar::Str(text) => json::write_string(out, text),
+            Scalar::Temporal(temporal) => write!(out, "\"{temporal}\""),
+        };
+    }
+
+    match value.kind() {
+        Kind::List => {
+            out.write_char('[')?;
+            for (at, child) in value.children().iter().enumerate() {
+                if at > 0 {
+                    out.write_str(", ")?;
+                }
+                write_json(out, child, format)?;
+            }
+            out.write_char(']')
+        },
+        Kind::Record => {
+            out.write_char('{')?;
+            for (at, (name, child)) in value.entries().iter().enumerate() {
+                if at > 0 {
+                    out.write_str(", ")?;
+                }
+                json::write_string(out, name)?;
+                out.write_str(": ")?;
+                write_json(out, child, format)?;
+            }
+            out.write_char('}')
+        },
+        _ => match value.payload() {
+            Some(payload) => write_json(out, &payload, format),
+            None => json::write_string(out, value.tag().unwrap_or_default()),
+        },
+    }
+}
+
+/// The text of the node `value` was read from, when a write into a file in
+/// `format` copies that text as it stands.
+///
+/// A node of a file of the same format keeps its text, unless the reader had
+/// to guess at it. In JSON, so does a number whose text is a JSON number,
+/// which every dialect reads.
+fn kept_text(value: &Value, format: Format) -> Option<&str> {
+    let node = value.origin()?;
+    let same = node.doc().format() == format && !node.recovered();
+    let number = matches!(format, Format::Json(_))
+        && node.kind().is_number()
+        && json::is_number(node.text());
+    (same || number).then(|| node.text())
+}
+
+/// A value two of `hits` write, the inner one when one hit holds another,
+/// or `None` when no two of them overlap.
+///
+/// The nodes of one document nest or stand apart, so in the order of their
+/// starts, outer before inner, a hit overlaps an earlier one exactly when it
+/// starts before the furthest end so far or has the span of the hit before
+/// it.
+fn overlap(hits: &mut [NodeRef]) -> Option<&NodeRef> {
+    hits.sort_by_key(|hit| {
+        let span = hit.span();
+        (span.start, Reverse(span.end))
+    });
+
+    let mut reach = 0;
+    let mut previous = None;
+    for hit in hits.iter() {
+        let span = hit.span();
+        if span.start < reach || previous.as_ref() == Some(&span) {
+            return Some(hit);
+        }
+        reach = reach.max(span.end);
+        previous = Some(span);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Write, WriteSet, spell};
+    use crate::{
+        doc::{
+            Format,
+            json::{self, Dialect},
+        },
+        edit::TextEdit,
+        temporal::Temporal,
+        value::{Record, Tagged, Value},
+    };
+    use rust_decimal::Decimal;
+    use std::sync::Arc;
+
+    const JSON: Format = Format::Json(Dialect::Json);
+
+    /// The elements of the JSON array `text`, read under `dialect`.
+    fn elements(text: &str, dialect: Dialect) -> Vec<Value> {
+        json::read("t.json", Arc::from(text), dialect)
+            .root()
+            .children()
+            .into_iter()
+            .map(Value::Node)
+            .collect()
+    }
+
+    fn text(text: &str) -> Value {
+        Value::Str(Arc::from(text))
+    }
+
+    fn spelled(values: &[Value], format: Format) -> Vec<String> {
+        values.iter().map(|value| spell(value, format)).collect()
+    }
+
+    #[test]
+    fn json_spells_each_kind_on_one_line() {
+        let record = Record::new(vec![
+            (Arc::from("a b"), Value::Int(1)),
+            (
+                Arc::from("c"),
+                Value::List(Arc::from([Value::Bool(true), Value::Null])),
+            ),
+        ]);
+        let tagged = |payload| {
+            Value::Tagged(Arc::new(Tagged {
+                tag: Arc::from("Tucked"),
+                payload,
+            }))
+        };
+        let values = [
+            Value::Null,
+            Value::Bool(false),
+            Value::Int(-7),
+            Value::Float(59.0),
+            Value::Float(f64::NAN),
+            Value::Float(f64::INFINITY),
+            Value::Decimal(Decimal::new(5900, 2)),
+            text("say \"hi\" \\\n\r\t\u{1}"),
+            Value::Temporal(Temporal::parse("2026-10-31").unwrap()),
+            Value::Record(Arc::new(record)),
+            tagged(Some(Value::Int(3))),
+            tagged(None),
+        ];
+
+        assert_eq!(
+            spelled(&values, JSON),
+            [
+                "null".to_string(),
+                "false".to_string(),
+                "-7".to_string(),
+                "59.0".to_string(),
+                "null".to_string(),
+                "null".to_string(),
+                "59.00".to_string(),
+                format!(r#""say \"hi\" \\\n\r\t{u}0001""#, u = "\\u"),
+                "\"2026-10-31\"".to_string(),
+                r#"{"a b": 1, "c": [true, null]}"#.to_string(),
+                "3".to_string(),
+                "\"Tucked\"".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_value_keeps_its_spelling_only_in_its_own_format() {
+        let json = elements(
+            r#"[59.00, "a\tb", {"a":1,  "b":[1,2]}, +.5_0]"#,
+            Dialect::Json,
+        );
+        let json5 = elements("[0x1F]", Dialect::Json5);
+
+        assert_eq!(
+            spelled(&json, JSON),
+            ["59.00", r#""a\tb""#, r#"{"a":1,  "b":[1,2]}"#, "0.5"]
+        );
+        assert_eq!(
+            spelled(&json, Format::Json(Dialect::Ndjson)),
+            ["59.00", r#""a\tb""#, r#"{"a": 1, "b": [1, 2]}"#, "0.5"]
+        );
+        assert_eq!(spelled(&json5, Format::Json(Dialect::Json5)), ["0x1F"]);
+        assert_eq!(spelled(&json5, JSON), ["31"]);
+    }
+
+    #[test]
+    fn a_table_quotes_a_cell_only_when_it_must() {
+        let values = [Value::Null, text("tee, large"), text("bo"), Value::Int(4)];
+
+        assert_eq!(
+            spelled(&values, Format::Delimited(b',')),
+            ["", "\"tee, large\"", "bo", "4"]
+        );
+        assert_eq!(spelled(&[text("a,b")], Format::Delimited(b'\t')), ["a,b"]);
+        assert_eq!(
+            spelled(&elements("[59.00]", Dialect::Json), Format::Delimited(b'.')),
+            ["\"59.00\""]
+        );
+    }
+
+    #[test]
+    fn text_edits_come_in_range_order() {
+        let id = json::read("t.json", Arc::from("1"), Dialect::Json)
+            .root()
+            .id();
+        let edit = |start: usize| TextEdit {
+            range: start..start + 1,
+            text: start.to_string(),
+        };
+        let write = |starts: &[usize]| Write {
+            node: id,
+            record: id,
+            was: None,
+            edits: starts.iter().map(|&start| edit(start)).collect(),
+        };
+        let set = WriteSet {
+            source: Arc::from("t.json"),
+            writes: vec![write(&[9]), write(&[2, 7]), write(&[4])],
+        };
+
+        assert_eq!(set.text_edits(), [edit(2), edit(4), edit(7), edit(9)]);
+    }
+}

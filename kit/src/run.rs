@@ -8,10 +8,12 @@
 use crate::{
     diag::{Code, Diagnostic},
     eval::{self, Fold, Notes},
+    mutate::{self, WriteSet},
     plan::{
         Bounds, Builtin, Expr, Field, IntoMode, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource,
-        PlanStep, Seg, SegKind, Sink, SortKey, TableName,
+        PlanStep, Seg, SegKind, SetField, Sink, SortKey, TableName,
     },
+    shape,
     source::{Relation, Row, SqlError, SqlRelation, SqlResult},
     span::Span,
     sql::{self, Compiled},
@@ -57,14 +59,15 @@ pub enum Event {
     /// revises it.
     Rows(Vec<Row>),
     /// The end of a run that read its rows, with what it counted and the
-    /// write its query's `into` asks for.
+    /// write its query's `into` or `set` asks for.
     Done(Summary),
     /// Why the plan cannot run, sent as the stream's only event, or why a
     /// statement did not read, which ends the stream.
     Error(Diagnostic),
 }
 
-/// What a finished run counted, and the write its query's `into` asks for.
+/// What a finished run counted, and the write its query's `into` or `set`
+/// asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
     /// The rows sent.
@@ -85,6 +88,11 @@ pub struct Summary {
     ///
     /// It is `None` for a query with no `into`.
     pub into: Option<PendingInto>,
+    /// The edits of a query that ends in `set`, which the run only previews
+    /// and the caller applies once the run has ended whole.
+    ///
+    /// It is `None` for a query with no `set`.
+    pub write: Option<WriteSet>,
 }
 
 /// A reason a step skipped a row or gave a null, with the count of rows it
@@ -162,6 +170,9 @@ pub struct Run<'a> {
     /// The write the plan's last step asks for, which [`Event::Done`]
     /// carries.
     into: Option<PendingInto>,
+    /// The edits of the plan's last step, a `set`, once it has read every
+    /// row, which [`Event::Done`] carries.
+    write: Option<WriteSet>,
 }
 
 impl Run<'_> {
@@ -177,8 +188,9 @@ impl Run<'_> {
         Event::Rows(batch)
     }
 
-    /// What the run counted, taking its notes out in step order.
-    fn summary(&self) -> Summary {
+    /// What the run counted, taking its notes and its edits out, the notes
+    /// in step order.
+    fn summary(&mut self) -> Summary {
         let notes = self
             .notes
             .borrow_mut()
@@ -197,6 +209,7 @@ impl Run<'_> {
             total: self.plan.relation().count().filter(|_| !remakes(self.plan)),
             notes,
             into: self.into.clone(),
+            write: self.write.take(),
         }
     }
 }
@@ -228,6 +241,36 @@ impl Iterator for Run<'_> {
                     None => Some(self.deliver(batch)),
                 }
             },
+            Stream::Writing {
+                rows,
+                fields,
+                many,
+                step,
+            } => {
+                let rows: Vec<Row> = rows.collect();
+                if let Some(fault) = self.fault.take() {
+                    return Some(Event::Error(fault));
+                }
+                if rows.len() > 1 && !many {
+                    return Some(Event::Error(Diagnostic {
+                        code: Code::Multi,
+                        span: step,
+                        message: format!(
+                            "{} records match \u{b7} narrow the filter or add many:true",
+                            shape::thousands(rows.len() as u64)
+                        ),
+                        fix: Some("add many:true".to_string()),
+                    }));
+                }
+
+                let source = self.plan.relation().name();
+                match mutate::write_set(source, &rows, fields, step) {
+                    Ok(write) => self.write = Some(write),
+                    Err(refusal) => return Some(Event::Error(refusal)),
+                }
+                self.stream = Stream::Flowing(Box::new(rows.into_iter()));
+                self.next()
+            },
             Stream::Ended => None,
         }
     }
@@ -239,6 +282,14 @@ enum Stream<'a> {
     Refused(Diagnostic),
     /// Rows may remain.
     Flowing(Rows<'a>),
+    /// The rows that reach the plan's last step, a `set` of `fields`, which
+    /// the step reads whole before any of them flows.
+    Writing {
+        rows: Rows<'a>,
+        fields: &'a [SetField],
+        many: bool,
+        step: Span,
+    },
     Ended,
 }
 
@@ -406,14 +457,50 @@ impl JoinState<'_> {
 /// its [`Summary::into`] holds the write for the caller to apply. An `into`
 /// a file, and an `into` anywhere but the query's last step, is a step the
 /// engine cannot run.
+///
+/// A query that ends in `set` reads every row before it sends one, and its
+/// [`Summary::write`] holds the edits that would write the values into the
+/// source's text. More than one row without `many:true` ends the run with
+/// an [`Event::Error`] of [`Code::Multi`] in place of the rows, and a write
+/// the engine refuses ends it with an error of its own. A `set` anywhere but
+/// the query's last step is a step the engine cannot run.
 pub fn run(plan: &Plan) -> Run<'_> {
     let scanned = Rc::new(Cell::new(0));
     let notes = Rc::new(RefCell::new(Vec::new()));
     let fault = Rc::new(RefCell::new(None));
     let pushed = Rc::new(RefCell::new(None));
-    let stream = match outer_refusal(plan) {
-        Some(refusal) => Stream::Refused(refusal),
-        None => Stream::Flowing(pipeline(plan, &scanned, &notes, &fault, Some(&pushed))),
+    let stream = match (outer_refusal(plan), plan.steps.split_last()) {
+        (Some(refusal), _) => Stream::Refused(refusal),
+        (
+            None,
+            Some((
+                PlanStep {
+                    op: Op::Set { fields, many },
+                    span,
+                },
+                before,
+            )),
+        ) => Stream::Writing {
+            rows: pipeline(
+                &plan.source,
+                before,
+                &scanned,
+                &notes,
+                &fault,
+                Some(&pushed),
+            ),
+            fields,
+            many: *many,
+            step: *span,
+        },
+        (None, _) => Stream::Flowing(pipeline(
+            &plan.source,
+            &plan.steps,
+            &scanned,
+            &notes,
+            &fault,
+            Some(&pushed),
+        )),
     };
     Run {
         plan,
@@ -425,6 +512,7 @@ pub fn run(plan: &Plan) -> Run<'_> {
         held: None,
         sent: 0,
         into: pending(plan),
+        write: None,
     }
 }
 
@@ -465,8 +553,8 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
     })
 }
 
-/// The chain of stages that yields `plan`'s rows, a query nested as its
-/// source running first.
+/// The chain of stages that yields the rows of `steps` over `source`, a query
+/// nested as the source running first.
 ///
 /// The source is read on the first pull. A relation that a SQL engine holds
 /// runs the leading steps the engine can run in its statement, and only the
@@ -474,31 +562,29 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
 /// the engine in `pushed` when there is a slot. Each step takes its slot of
 /// `notes` as its stage is built, so a nested source's steps come first.
 fn pipeline<'a>(
-    plan: &'a Plan,
+    source: &'a PlanSource,
+    steps: &'a [PlanStep],
     scanned: &Rc<Cell<u64>>,
     notes: &Ledger,
     fault: &Fault,
     pushed: Option<&PushedSlot>,
 ) -> Rows<'a> {
-    let sql_source = match &plan.source {
+    let sql_source = match source {
         PlanSource::Relation(relation) => relation.sql().map(|engine| (relation, engine)),
         PlanSource::Plan(_) => None,
     };
-    let (source, steps) = match sql_source {
+    let (rows, steps) = match sql_source {
         Some((relation, engine)) => {
-            let compiled = sql::compile(engine.table(), &plan.steps);
-            let rest = &plan.steps[compiled.steps..];
+            let compiled = sql::compile(engine.table(), steps);
+            let rest = &steps[compiled.steps..];
             let report = pushed.map(|slot| (slot, rest.is_empty()));
             let rows = sql_rows(relation.as_ref(), engine, compiled, scanned, fault, report);
             (rows, rest)
         },
-        None => (
-            source_rows(&plan.source, scanned, notes, fault),
-            plan.steps.as_slice(),
-        ),
+        None => (source_rows(source, scanned, notes, fault), steps),
     };
 
-    steps.iter().fold(source, |rows, plan_step| {
+    steps.iter().fold(rows, |rows, plan_step| {
         let step = {
             let mut all = notes.borrow_mut();
             all.push((plan_step.span, Notes::default()));
@@ -538,7 +624,9 @@ fn source_rows<'a>(
                 )
             },
         },
-        PlanSource::Plan(inner) => pipeline(inner, scanned, notes, fault, None),
+        PlanSource::Plan(inner) => {
+            pipeline(&inner.source, &inner.steps, scanned, notes, fault, None)
+        },
     }
 }
 
@@ -625,21 +713,20 @@ fn read_failure(relation: &dyn Relation, error: SqlError) -> Diagnostic {
 }
 
 /// The refusal of `plan` as a run's own plan, whose last step alone may be
-/// an `into`.
+/// an `into` or a `set`.
 ///
 /// An `into` that ends the plan is the write the caller applies once the run
 /// ends, so the run previews the rows of the steps before it. Only an `into`
-/// a table has a write the caller can apply.
+/// a table has a write the caller can apply. A `set` that ends the plan runs
+/// over the rows of the steps before it.
 fn outer_refusal(plan: &Plan) -> Option<Diagnostic> {
-    let Some((
-        PlanStep {
-            op: Op::Into { sink, .. },
-            span,
-        },
-        before,
-    )) = plan.steps.split_last()
-    else {
+    let Some((last, before)) = plan.steps.split_last() else {
         return refusal(plan);
+    };
+    let sink = match &last.op {
+        Op::Into { sink, .. } => sink,
+        Op::Set { .. } => return source_refusal(&plan.source).or_else(|| step_refusal(before)),
+        _ => return refusal(plan),
     };
 
     source_refusal(&plan.source)
@@ -648,7 +735,7 @@ fn outer_refusal(plan: &Plan) -> Option<Diagnostic> {
             // FIXME: The engine writes no file target of into.
             Sink::File(_) => Some(Diagnostic::new(
                 Code::Unsupported,
-                *span,
+                last.span,
                 "the engine does not write `into` a file",
             )),
             Sink::Table(_) => None,
@@ -674,11 +761,17 @@ fn source_refusal(source: &PlanSource) -> Option<Diagnostic> {
 /// own steps and a join's source included.
 fn step_refusal(steps: &[PlanStep]) -> Option<Diagnostic> {
     steps.iter().find_map(|step| match &step.op {
-        // FIXME: The engine runs no mutation step.
+        // FIXME: The engine runs no `unset`, `rename`, `delete`, `insert`, or
+        // `upsert` step, and no `set` chained before another mutation.
         Op::Unsupported(keyword) => Some(Diagnostic::new(
             Code::Unsupported,
             step.span,
             format!("the engine does not run `{keyword}` steps"),
+        )),
+        Op::Set { .. } => Some(Diagnostic::new(
+            Code::Unsupported,
+            step.span,
+            "the engine runs `set` only as a query's last step",
         )),
         Op::Into { .. } => Some(Diagnostic::new(
             Code::Unsupported,
@@ -748,9 +841,10 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
         // A run's last step alone may be an `into`, and the rows that reach it
         // are the rows its write would put in the table.
         Op::Into { .. } => rows,
-        // `run` refuses a plan that holds such a step before it builds any
-        // stage.
-        Op::Unsupported(_) => rows,
+        // `run` sets a `set` that ends the plan aside before it builds the
+        // stages. It refuses a plan with a `set` anywhere else, or with an
+        // unsupported step, before it builds any stage.
+        Op::Set { .. } | Op::Unsupported(_) => rows,
     }
 }
 
@@ -1177,7 +1271,9 @@ mod tests {
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
+        edit::TextEdit,
         fixtures::{CI, ORDERS, REPS, SALES},
+        mutate::{Write, WriteSet},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, Sink, TableName},
         source::{
             Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
@@ -1397,6 +1493,23 @@ mod tests {
         (rows, summary)
     }
 
+    /// The error of `text` run over `doc`, which must be the run's only
+    /// event.
+    fn refused(text: &str, doc: Arc<Doc>) -> Diagnostic {
+        let events = events(text, doc);
+        let [Event::Error(error)] = events.as_slice() else {
+            panic!("{text:?} sends {events:?}");
+        };
+        error.clone()
+    }
+
+    /// The span of the last line of `text`, the step a query of a test ends
+    /// in.
+    fn last_line(text: &str) -> Span {
+        let start = text.rfind('\n').map_or(0, |at| at + 1);
+        Span::new(start, text.len())
+    }
+
     /// Each event in brief, a batch by its row count.
     fn outline(events: &[Event]) -> Vec<String> {
         events
@@ -1575,7 +1688,8 @@ mod tests {
                 scanned: 10,
                 total: Some(10),
                 notes: vec![],
-                into: None
+                into: None,
+                write: None
             },
         );
     }
@@ -1641,7 +1755,8 @@ mod tests {
                 scanned: 2,
                 total: Some(10),
                 notes: vec![],
-                into: None
+                into: None,
+                write: None
             },
         );
     }
@@ -1658,7 +1773,8 @@ mod tests {
                 scanned: 3,
                 total: Some(10),
                 notes: vec![],
-                into: None
+                into: None,
+                write: None
             },
         );
     }
@@ -1772,7 +1888,8 @@ mod tests {
                     scanned: 3,
                     total: None,
                     notes: vec![],
-                    into: None
+                    into: None,
+                    write: None
                 },
                 0
             ),
@@ -1938,7 +2055,8 @@ mod tests {
                 scanned: 5,
                 total: None,
                 notes: vec![],
-                into: None
+                into: None,
+                write: None
             },
         );
     }
@@ -1975,7 +2093,8 @@ mod tests {
                 scanned: 10,
                 total: None,
                 notes: vec![],
-                into: None
+                into: None,
+                write: None
             },
         );
     }
@@ -1994,7 +2113,8 @@ mod tests {
                 scanned: 10,
                 total: None,
                 notes: vec![],
-                into: None
+                into: None,
+                write: None
             },
         );
         assert_eq!(
@@ -2139,7 +2259,8 @@ mod tests {
                 scanned: 2,
                 total: Some(10),
                 notes: vec![],
-                into: None
+                into: None,
+                write: None
             },
         );
     }
@@ -2161,14 +2282,16 @@ mod tests {
                     scanned: 3,
                     total: Some(10),
                     notes: vec![],
-                    into: None
+                    into: None,
+                    write: None
                 },
                 Summary {
                     rows: 1,
                     scanned: 10,
                     total: None,
                     notes: vec![],
-                    into: None
+                    into: None,
+                    write: None
                 },
             ],
         );
@@ -2450,7 +2573,8 @@ mod tests {
                     scanned: 10,
                     total: None,
                     notes: vec![],
-                    into: None
+                    into: None,
+                    write: None
                 }
             ),
         );
@@ -2519,13 +2643,7 @@ mod tests {
             "let a = (from x | delete)\nfrom a",
             "join r = (from x | delete) (==a)",
         ]
-        .map(|text| {
-            let events = events(text, json_doc(ORDERS));
-            let [Event::Error(error)] = events.as_slice() else {
-                panic!("{text:?} sends {events:?}");
-            };
-            error.clone()
-        });
+        .map(|text| refused(text, json_doc(ORDERS)));
         let refusal = |start| {
             Diagnostic::new(
                 Code::Unsupported,
@@ -2545,6 +2663,239 @@ mod tests {
                 refusal(19),
             ]
         );
+    }
+
+    #[test]
+    fn a_set_over_many_records_needs_many() {
+        let text = "filter status == \"paid\"\nset {status = \"shipped\"}";
+
+        assert_eq!(
+            refused(text, json_doc(ORDERS)),
+            Diagnostic {
+                code: Code::Multi,
+                span: Span::new(24, 48),
+                message: "2 records match \u{b7} narrow the filter or add many:true".to_string(),
+                fix: Some("add many:true".to_string()),
+            }
+        );
+        assert_eq!(
+            refused("set {n = 1}", numbers(1200)).message,
+            "1,200 records match \u{b7} narrow the filter or add many:true"
+        );
+    }
+
+    /// Each edit replaces the bytes of one value and nothing else, and the
+    /// rows the `set` reads are the rows it sends.
+    #[test]
+    fn a_set_yields_one_edit_per_changed_value() {
+        let doc = json_doc(ORDERS);
+        let text = "filter status == \"paid\"\nset many:true {status = \"shipped\"}";
+        let (rows, summary) = ran(text, Arc::clone(&doc));
+        let (plain_rows, _) = ran("filter status == \"paid\"", Arc::clone(&doc));
+
+        let written = |index| {
+            let record = doc.record(index).expect("the record");
+            let status = record.child("status").expect("its status");
+            Write {
+                node: status.id(),
+                record: record.id(),
+                was: Some("\"paid\"".to_string()),
+                edits: vec![TextEdit {
+                    range: status.span(),
+                    text: "\"shipped\"".to_string(),
+                }],
+            }
+        };
+        let paid: Vec<TextEdit> = ORDERS
+            .match_indices("\"paid\"")
+            .map(|(at, paid)| TextEdit {
+                range: at..at + paid.len(),
+                text: "\"shipped\"".to_string(),
+            })
+            .collect();
+        let write = summary.write.expect("the set writes");
+
+        assert_eq!(shown(&rows), shown(&plain_rows));
+        assert_eq!(
+            write,
+            WriteSet {
+                source: Arc::from("orders.json"),
+                writes: vec![written(0), written(2)],
+            }
+        );
+        assert_eq!(write.text_edits(), paid);
+    }
+
+    /// Every value reads the record as it was, so two fields swap.
+    #[test]
+    fn a_set_reads_each_record_before_the_change() {
+        let texts = |text: &str| -> Vec<String> {
+            let (_, summary) = ran(text, json_doc(ORDERS));
+            let write = summary.write.expect("the set writes");
+            write
+                .text_edits()
+                .into_iter()
+                .map(|edit| edit.text)
+                .collect()
+        };
+
+        assert_eq!(
+            texts("set many:true {total = order_id}"),
+            ["10241", "10242", "10243"]
+        );
+        assert_eq!(
+            texts("filter order_id == 10241\nset {status = coupon, coupon = status}"),
+            ["\"ERM10\"", "\"paid\""]
+        );
+    }
+
+    #[test]
+    fn a_set_that_matches_nothing_writes_nothing() {
+        let (rows, summary) = ran(
+            "filter status == \"lost\"\nset {status = \"found\"}",
+            json_doc(ORDERS),
+        );
+
+        assert_eq!(
+            (rows.len(), summary.write),
+            (
+                0,
+                Some(WriteSet {
+                    source: Arc::from("orders.json"),
+                    writes: Vec::new(),
+                })
+            )
+        );
+    }
+
+    /// One record needs no option, and a value already spelled as the
+    /// record spells it writes nothing.
+    #[test]
+    fn a_set_of_one_record_needs_no_option() {
+        let text =
+            "filter order_id == 10241\nset {status = \"paid\", total = 52.00d, coupon = \"X\"}";
+        let (rows, summary) = ran(text, json_doc(ORDERS));
+        let at = ORDERS.find("\"ERM10\"").expect("the coupon");
+
+        assert_eq!(column(&rows, "order_id"), ["10241"]);
+        assert_eq!(
+            summary.write.expect("the set writes").text_edits(),
+            [TextEdit {
+                range: at..at + 7,
+                text: "\"X\"".to_string(),
+            }]
+        );
+    }
+
+    /// Two writes of one value conflict even when neither changes it or the
+    /// value is a gap the reader filled, and so do a write of a record and
+    /// one of a value inside it.
+    #[test]
+    fn two_writes_to_one_value_conflict() {
+        for (doc, text, path) in [
+            (
+                ORDERS,
+                "flatten items\nset many:true {status = \"x\"}",
+                "$[0].status",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {status = \"paid\", status = \"paid\"}",
+                "$[0].status",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {customer = 1, customer.tier = 2}",
+                "$[0].customer.tier",
+            ),
+            (
+                "[{\"status\": }]",
+                "set {status = 1, status = 2}",
+                "$[0].status",
+            ),
+        ] {
+            assert_eq!(
+                refused(text, json_doc(doc)),
+                Diagnostic::new(
+                    Code::Conflict,
+                    last_line(text),
+                    format!("two writes hit {path}"),
+                ),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// A field the record lacks, a record of a table file, and a row of a
+    /// table a SQL engine holds are writes the engine does not make.
+    #[test]
+    fn a_set_refuses_a_write_the_engine_cannot_make() {
+        let lacked = "filter order_id == 10241\nset {nope = 1}";
+        let table = "filter order_id == 10244\nset {qty = 4}";
+        let sql = "from t\nset many:true {name = \"x\"}";
+        let (_, events) = over_canned(sql, two_rows(), Vec::new());
+        let [Event::Error(sql_error)] = events.as_slice() else {
+            panic!("{sql:?} sends {events:?}");
+        };
+
+        assert_eq!(
+            [
+                refused(lacked, json_doc(ORDERS)),
+                refused(table, csv_doc(SALES)),
+                sql_error.clone(),
+            ],
+            [
+                Diagnostic::new(
+                    Code::Unsupported,
+                    last_line(lacked),
+                    "`set` writes only a field the record holds",
+                ),
+                Diagnostic::new(
+                    Code::Unsupported,
+                    last_line(table),
+                    "the engine does not run `set` on a table file",
+                ),
+                Diagnostic::new(
+                    Code::Unsupported,
+                    last_line(sql),
+                    "`set` writes only a record read from a file",
+                ),
+            ]
+        );
+    }
+
+    /// A read that fails ends a `set` with the failure in place of a write.
+    #[test]
+    fn a_failed_read_ends_a_set_with_its_failure() {
+        assert_eq!(
+            only_error(
+                "set many:true {name = \"x\"}",
+                SqlError::Interrupted,
+                vec![]
+            ),
+            Diagnostic::new(
+                Code::Source,
+                Span::new(0, 0),
+                "db \u{203a} main.t: interrupted"
+            ),
+        );
+    }
+
+    #[test]
+    fn a_set_before_another_step_is_refused() {
+        let found = [
+            "set {status = \"x\"}\ndelete",
+            "set {status = \"x\"}\nset {total = 1}",
+            "set {status = \"x\"}\ninto out",
+        ]
+        .map(|text| refused(text, json_doc(ORDERS)));
+        let refusal = Diagnostic::new(
+            Code::Unsupported,
+            Span::new(0, 18),
+            "the engine runs `set` only as a query's last step",
+        );
+
+        assert_eq!(found, [refusal.clone(), refusal.clone(), refusal]);
     }
 
     /// A query that ends in `into` a table sends the rows of the query

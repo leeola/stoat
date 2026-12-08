@@ -171,6 +171,14 @@ pub enum Op {
         side: JoinSide,
         on: JoinCond,
     },
+    /// Writes `fields` into each record that reaches it.
+    ///
+    /// A run applies nothing. It ends with the edits that would write the
+    /// values into the source's text. `many` allows more than one record.
+    Set {
+        fields: Vec<SetField>,
+        many: bool,
+    },
     /// Hands the rows that reach it to `sink`, which a run never writes.
     ///
     /// A plan holds it only as the last of its own steps, never in a nested
@@ -288,6 +296,20 @@ pub enum JoinCond {
 #[derive(Clone, Debug)]
 pub struct Field {
     pub name: Arc<str>,
+    pub expr: Expr,
+}
+
+/// One assignment of a `set`, the field it writes and the value it writes
+/// there.
+#[derive(Clone, Debug)]
+pub struct SetField {
+    /// The keys from the record down to the field, empty for `this`, the
+    /// record itself.
+    pub path: Vec<Arc<str>>,
+    /// The path as the query writes it.
+    pub text: Arc<str>,
+    /// The value, which reads the record as the steps before the `set` left
+    /// it.
     pub expr: Expr,
 }
 
@@ -472,8 +494,9 @@ enum Shape {
 /// Lowers `query` to a plan that reads from the relation `catalog` resolves.
 ///
 /// Every problem found is reported, not only the first, and the query is
-/// refused when any of them is an error. A mutation step lowers to
-/// [`Op::Unsupported`] with no diagnostic, so the run reports it.
+/// refused when any of them is an error. A `set` lowers to [`Op::Set`], and
+/// any other mutation step to [`Op::Unsupported`] with no diagnostic, so the
+/// run reports it.
 pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
         alias: None,
@@ -699,6 +722,12 @@ impl Lowerer {
                 steps: self.group_steps(pipeline, catalog),
             },
             StepKind::Aggregate(tuple) => Op::Aggregate(self.aggregate(&tuple.items)),
+            StepKind::Set(tuple) => {
+                return Some(PlanStep {
+                    op: self.set(&tuple.items, &step.options),
+                    span: step.span,
+                });
+            },
             StepKind::Into(target) => {
                 return Some(PlanStep {
                     op: self.sink(target, &step.options, step.span),
@@ -923,6 +952,47 @@ impl Lowerer {
             },
         };
         Op::Into { sink, mode }
+    }
+
+    /// Lowers a `set` to its fields and its `many:` option, reporting any
+    /// other option and any field that is not a path of plain keys.
+    fn set(&mut self, items: &[Item], options: &[Opt]) -> Op {
+        let mut many = false;
+        for option in options {
+            match (option.name.name.as_str(), &option.value.kind) {
+                ("many", ExprKind::Lit(Lit::Bool(value))) => many = *value,
+                ("many", _) => {
+                    self.error(Code::Arg, option.span, "`many` takes `true` or `false`");
+                },
+                (name, _) => {
+                    self.error(
+                        Code::Arg,
+                        option.span,
+                        format!("`set` takes no option `{name}`"),
+                    );
+                },
+            }
+        }
+
+        let mut fields = Vec::with_capacity(items.len());
+        for item in items {
+            let expr = self.expr(&item.value);
+            let written = item
+                .name
+                .as_ref()
+                .map(|name| self.path(name))
+                .and_then(|path| Some((written_keys(&path)?, path.text)));
+            let Some((path, text)) = written else {
+                self.error(
+                    Code::Arg,
+                    item.span,
+                    "`set` writes a field path, such as `set {status = \"paid\"}`",
+                );
+                continue;
+            };
+            fields.push(SetField { path, text, expr });
+        }
+        Op::Set { fields, many }
     }
 
     /// Lowers a join's condition, to key pairs for `(==field)` or for
@@ -1326,6 +1396,7 @@ fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
             | Op::Sort(_)
             | Op::Take { .. }
             | Op::Flatten(_)
+            | Op::Set { .. }
             | Op::Into { .. }
             | Op::Unsupported(_) => {},
         }
@@ -1660,6 +1731,21 @@ fn bare_word(expr: &ast::Expr) -> Option<&str> {
         ] => Some(&ident.name),
         _ => None,
     }
+}
+
+/// The keys of `path` when it reads down from the row through plain fields
+/// alone, the only path a `set` writes.
+fn written_keys(path: &PathExpr) -> Option<Vec<Arc<str>>> {
+    if !matches!(path.root, Root::Row) {
+        return None;
+    }
+    path.segments
+        .iter()
+        .map(|seg| match &seg.kind {
+            SegKind::Field(name) if !seg.descent => Some(Arc::clone(name)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The type an `as` cast names in its first argument.
@@ -2094,6 +2180,10 @@ mod tests {
             ),
             ("join r = sales (r.id == id)\ndelete", &[Code::Provenance]),
             (
+                "join r = sales (r.id == id)\nset {a = 1}",
+                &[Code::Arg, Code::Provenance],
+            ),
+            (
                 "from (from sales | group {rep} (aggregate {n = count this}))\nset {n = 0}",
                 &[Code::Provenance],
             ),
@@ -2130,6 +2220,58 @@ mod tests {
         ] {
             assert_eq!(codes(text), expected, "{text:?}");
         }
+    }
+
+    #[test]
+    fn set_takes_many_and_field_paths() {
+        let path = "E-arg: `set` writes a field path, such as `set {status = \"paid\"}`";
+        let lowered = |text: &str| match ops(text).as_slice() {
+            [Op::Set { fields, many }] => (
+                fields
+                    .iter()
+                    .map(|field| (field.path.join("."), field.text.to_string()))
+                    .collect::<Vec<_>>(),
+                *many,
+            ),
+            other => panic!("{text:?} lowers to {other:?}"),
+        };
+        let field = |path: &str, text: &str| (path.to_string(), text.to_string());
+
+        assert_eq!(
+            [
+                "set many:1 {a = 1}",
+                "set at:0 {a = 1}",
+                "set {1}",
+                "set {a[0] = 1}",
+                "set {..a = 1}",
+            ]
+            .map(refusals),
+            [
+                vec!["E-arg: `many` takes `true` or `false`".to_string()],
+                vec!["E-arg: `set` takes no option `at`".to_string()],
+                vec![path.to_string()],
+                vec![path.to_string()],
+                vec![path.to_string()],
+            ]
+        );
+        assert_eq!(
+            lowered("from s = sales\nset many:true {qty = 1, s.a.b = 2, this = 3}"),
+            (
+                vec![
+                    field("qty", "qty"),
+                    field("a.b", "s.a.b"),
+                    field("", "this")
+                ],
+                true
+            )
+        );
+        assert_eq!(
+            [
+                lowered("set many:false {a = 1}").1,
+                lowered("set {a = 1}").1
+            ],
+            [false, false]
+        );
     }
 
     /// The refusal of an `into` in a query nested in another says where the

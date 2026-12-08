@@ -4459,6 +4459,7 @@ mod tests {
             total: None,
             notes: Vec::new(),
             into,
+            write: None,
         }))
     }
 
@@ -5327,6 +5328,7 @@ mod tests {
             total: None,
             notes: Vec::new(),
             into: None,
+            write: None,
         });
         table.started = Some(start);
         table.settle_time(start + ms(3));
@@ -5403,6 +5405,7 @@ mod tests {
                 total,
                 notes,
                 into: None,
+                write: None,
             });
             count_text(&table)
         };
@@ -5467,6 +5470,7 @@ mod tests {
                 total: None,
                 notes: Vec::new(),
                 into: None,
+                write: None,
             });
             frame_label(&table, false, editable)
         };

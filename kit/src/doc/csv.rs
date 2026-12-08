@@ -5,7 +5,7 @@
 //! string, which a numeric comparison then skips and counts.
 
 use crate::{
-    doc::{Doc, DocBuilder, DocColumn, DocError, check_size},
+    doc::{Doc, DocBuilder, DocColumn, DocError, Format, check_size},
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -118,6 +118,7 @@ pub fn parse(name: &str, text: Arc<str>, options: CsvOptions) -> Result<Arc<Doc>
     let kinds = infer_kinds(names.len(), data);
 
     let mut builder = DocBuilder::new(name, Arc::clone(&text));
+    builder.set_format(Format::Delimited(options.delimiter));
     builder.open_list(None, 0);
     for row in data {
         let record = builder.open_record(None, row.span.start);

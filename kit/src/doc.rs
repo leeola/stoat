@@ -9,7 +9,10 @@
 //! rows of a table.
 
 use crate::{
-    doc::problem::{Level, Problem},
+    doc::{
+        json::Dialect,
+        problem::{Level, Problem},
+    },
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -52,6 +55,7 @@ pub struct Doc {
     lines: Vec<u32>,
     /// What the reader found wrong, in the order of their spans.
     problems: Vec<Problem>,
+    format: Format,
 }
 
 /// The place of a node in its [`Doc`].
@@ -74,6 +78,15 @@ pub struct DocColumn {
     pub name: Arc<str>,
     pub span: Range<usize>,
     pub kind: Kind,
+}
+
+/// The syntax a document's text is written in, which decides how a value
+/// written back into the text is spelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// A table whose cells the byte splits, such as `,` in a CSV file.
+    Delimited(u8),
+    Json(Dialect),
 }
 
 /// Builds a [`Doc`] node by node, in the order a reader meets them in the
@@ -99,6 +112,7 @@ pub struct DocBuilder {
     /// document is still being built.
     lines: Vec<u32>,
     problems: Vec<Problem>,
+    format: Format,
 }
 
 /// A node of a [`Doc`], held with the document so it reads on its own.
@@ -157,6 +171,10 @@ impl Doc {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn format(&self) -> Format {
+        self.format
     }
 
     /// A table's header cells, empty for a format that has no header.
@@ -284,6 +302,7 @@ impl DocBuilder {
             top: None,
             lines,
             problems: Vec::new(),
+            format: Format::Json(Dialect::Json),
         }
     }
 
@@ -376,6 +395,12 @@ impl DocBuilder {
         self.columns = columns;
     }
 
+    /// Sets the syntax of the document's text, which is JSON until a reader
+    /// sets another.
+    pub fn set_format(&mut self, format: Format) {
+        self.format = format;
+    }
+
     /// The finished document.
     ///
     /// A builder that added nothing finishes with a null root, so
@@ -397,6 +422,7 @@ impl DocBuilder {
             columns: self.columns,
             lines: self.lines,
             problems: self.problems,
+            format: self.format,
         })
     }
 
@@ -678,6 +704,11 @@ impl NodeRef {
             }
         }
         path
+    }
+
+    /// The node's place in its document, equal for two refs to one node.
+    pub fn id(&self) -> NodeId {
+        self.id
     }
 
     /// The document the node belongs to.

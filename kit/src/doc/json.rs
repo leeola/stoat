@@ -21,7 +21,7 @@
 
 use crate::{
     doc::{
-        Doc, DocBuilder, NodeId, check_size,
+        Doc, DocBuilder, Format, NodeId, check_size,
         problem::{Fix, Level, Problem, ProblemKind},
     },
     edit::TextEdit,
@@ -205,12 +205,14 @@ pub fn modeline(text: &str) -> Option<Dialect> {
 
 impl<'a> Reader<'a> {
     fn new(name: &str, text: &'a Arc<str>, dialect: Dialect) -> Reader<'a> {
+        let mut builder = DocBuilder::new(name, Arc::clone(text));
+        builder.set_format(Format::Json(dialect));
         Reader {
             text,
             at: 0,
             end: text.len(),
             dialect,
-            builder: DocBuilder::new(name, Arc::clone(text)),
+            builder,
             closers: Vec::new(),
             unterminated: None,
         }
