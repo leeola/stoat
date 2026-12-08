@@ -1329,7 +1329,7 @@ mod tests {
             problem::{Fix, Level, Problem, ProblemKind},
         },
         edit::{self, TextEdit},
-        fixtures::ORDERS,
+        fixtures::{ORDERS, STOAT_JSON},
         value::{Kind, Scalar, Value},
     };
     use std::sync::Arc;
@@ -1340,24 +1340,6 @@ mod tests {
 
 {"order_id": 10242, "status": "refunded", "customer": {"name": "Lin", "tier": "silver"}, "items": [{"sku": "lamp", "qty": 2}], "total": "59.00"} // refunded in full
 {"order_id": 10243, "status": "paid", "customer": {"name": "Kai", "tier": "gold"}, "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}], "coupon": null, "total": 77.50}
-"#;
-
-    /// The settings file of the error board, which breaks JSON nine times and
-    /// holds one comment.
-    const STOAT_JSON: &str = r#"{
-  "name": "stoat",
-  "version": "0.4.0",
-  "features": ["diff", "tables", "ron",],
-  "editor": {
-    "tab_width": 4
-    "line_numbers": "relative",
-    'theme': "ermine_night",
-    wrap: true,
-  },
-  // local overrides
-  "limits": { "max_files": 2_000, "timeout": .5 },
-  "motd": "welcome to
-  "owner": "lee"
 "#;
 
     /// A problem as the line and the column it starts at, its message, and its

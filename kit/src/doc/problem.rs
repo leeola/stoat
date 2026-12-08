@@ -5,7 +5,7 @@
 //! [`Problem`] on the bytes at fault, with the edit that repairs it when one
 //! is known, and the caller decides what a document with problems may show.
 
-use crate::edit::TextEdit;
+use crate::{doc::Doc, edit::TextEdit};
 use std::ops::Range;
 
 /// How much a [`Problem`] matters.
@@ -108,10 +108,95 @@ impl Problem {
     }
 }
 
+/// The edits that repair every problem of `doc` whose fix is safe.
+///
+/// A guess, such as where a missing closer belongs, stays as the text has it.
+/// The edits come in text order, and problems that share an edit, as the
+/// broken rules of one number do, give it once, so the whole list applies
+/// together as one undo step.
+pub fn safe_fixes(doc: &Doc) -> Vec<TextEdit> {
+    let mut edits: Vec<TextEdit> = Vec::new();
+    for fix in doc
+        .problems()
+        .iter()
+        .filter_map(|problem| problem.fix.as_ref())
+    {
+        if fix.safe && edits.last() != Some(&fix.edit) {
+            edits.push(fix.edit.clone());
+        }
+    }
+    edits
+}
+
+/// The note and the fix label that one line of a document shows for
+/// `problems`, the line's problems in text order.
+///
+/// The note joins the messages with `, `. A prefix up to a `: ` that every
+/// message starts with is written once, so a number's two problems read
+/// `number: no _ separators, no leading .`. The label joins the labels of the
+/// fixes with ` · `, each label once, as in `2000 · 0.5`.
+pub fn line_note(problems: &[&Problem]) -> (String, String) {
+    let shared = problems
+        .first()
+        .and_then(|first| first.message.find(": ").map(|at| &first.message[..at + 2]))
+        .filter(|&shared| {
+            problems
+                .iter()
+                .all(|problem| problem.message.starts_with(shared))
+        });
+    let skip = shared.map_or(0, str::len);
+    let messages: Vec<&str> = problems
+        .iter()
+        .map(|problem| &problem.message[skip..])
+        .collect();
+
+    let mut labels: Vec<&str> = Vec::new();
+    for fix in problems.iter().filter_map(|problem| problem.fix.as_ref()) {
+        if !labels.contains(&fix.label.as_str()) {
+            labels.push(&fix.label);
+        }
+    }
+
+    (
+        format!("{}{}", shared.unwrap_or(""), messages.join(", ")),
+        labels.join(" \u{b7} "),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Fix, Level, Problem, ProblemKind};
-    use crate::edit::TextEdit;
+    use super::{Fix, Level, Problem, ProblemKind, line_note, safe_fixes};
+    use crate::{
+        doc::{
+            Doc,
+            json::{self, Dialect},
+        },
+        edit::TextEdit,
+        fixtures::STOAT_JSON,
+    };
+    use std::sync::Arc;
+
+    fn read(text: &str) -> Arc<Doc> {
+        json::read("stoat.json", Arc::from(text), Dialect::Json)
+    }
+
+    /// `text` with `edits` spliced in from the last to the first, so the
+    /// ranges of the edits before each one still hold.
+    fn apply(text: &str, edits: &[TextEdit]) -> String {
+        let mut applied = text.to_string();
+        for edit in edits.iter().rev() {
+            applied.replace_range(edit.range.clone(), &edit.text);
+        }
+        applied
+    }
+
+    /// The problems of `doc` that start on `line`.
+    fn on_line(doc: &Doc, line: u32) -> Vec<&Problem> {
+        doc.problems()
+            .iter()
+            .filter(|problem| doc.position(problem.span.start).0 == line)
+            .collect()
+    }
 
     /// A problem at `level` whose fix is safe as `safe` says, or that has no
     /// fix for `None`.
@@ -140,5 +225,87 @@ mod tests {
         .map(|problem| problem.guessed());
 
         assert_eq!(found, [false, true, true, false]);
+    }
+
+    /// The safe fixes repair the board file's commas, quotes, and numbers,
+    /// and leave its unterminated string and its missing closer, whose fixes
+    /// are guesses, as written.
+    #[test]
+    fn safe_fixes_skip_the_guesses() {
+        const FIXED: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron"],
+  "editor": {
+    "tab_width": 4,
+    "line_numbers": "relative",
+    "theme": "ermine_night",
+    "wrap": true
+  },
+  // local overrides
+  "limits": { "max_files": 2000, "timeout": 0.5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
+        let fixed = apply(STOAT_JSON, &safe_fixes(&read(STOAT_JSON)));
+
+        assert_eq!(
+            fixed.split('\n').collect::<Vec<_>>(),
+            FIXED.split('\n').collect::<Vec<_>>(),
+        );
+    }
+
+    /// The broken rules of one number share the edit that respells it, which
+    /// the list holds once, after the extra comma's edit before it.
+    #[test]
+    fn a_shared_edit_comes_once() {
+        assert_eq!(
+            safe_fixes(&read("[1,, +.5_0]")),
+            [
+                TextEdit {
+                    range: 3..4,
+                    text: String::new(),
+                },
+                TextEdit {
+                    range: 5..10,
+                    text: "0.50".to_string(),
+                },
+            ],
+        );
+    }
+
+    /// A line's messages join after the prefix they all share, and its fix
+    /// labels come once each, a guess's label too. Messages that start apart
+    /// are written whole.
+    #[test]
+    fn a_line_joins_its_notes_and_labels() {
+        let board = read(STOAT_JSON);
+        let mixed = read("[+.5_0,\n \"a\tb\",]");
+        let notes = [
+            (&board, 12),
+            (&board, 9),
+            (&board, 13),
+            (&mixed, 1),
+            (&mixed, 2),
+        ]
+        .map(|(doc, line)| line_note(&on_line(doc, line)));
+
+        assert_eq!(
+            notes,
+            [
+                ("number: no _ separators, no leading .", "2000 \u{b7} 0.5"),
+                ("unquoted key, trailing comma", "quote it \u{b7} remove"),
+                ("unterminated string: closed at end of line", "close \""),
+                (
+                    "number: no leading +, no _ separators, no leading .",
+                    "0.50",
+                ),
+                (
+                    "string: raw control character, trailing comma",
+                    "escape it \u{b7} remove",
+                ),
+            ]
+            .map(|(note, label)| (note.to_string(), label.to_string())),
+        );
     }
 }

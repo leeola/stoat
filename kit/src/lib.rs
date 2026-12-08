@@ -90,4 +90,22 @@ pub(crate) mod fixtures {
   "defaults": {"timeout": 30},
   "jobs": {"test": {"timeout": 45, "steps": [{"meta": {"timeout": 5}}]}, "lint": {}}
 }"#;
+
+    /// The settings file of the error board, which breaks JSON nine times and
+    /// holds one comment.
+    pub(crate) const STOAT_JSON: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron",],
+  "editor": {
+    "tab_width": 4
+    "line_numbers": "relative",
+    'theme': "ermine_night",
+    wrap: true,
+  },
+  // local overrides
+  "limits": { "max_files": 2_000, "timeout": .5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
 }
