@@ -45,8 +45,9 @@ const KINDS: [Kind; 10] = [
 ];
 
 /// The words that read as something other than a field at the start of a
-/// path, which a column name therefore puts in backticks there.
-const RESERVED: [&str; 5] = ["true", "false", "null", "this", "in"];
+/// path, which a column name or a record path therefore puts in backticks
+/// there.
+pub(crate) const RESERVED: [&str; 5] = ["true", "false", "null", "this", "in"];
 
 /// One column of a result, a path read from each row's value.
 #[derive(Clone, Debug, PartialEq, Eq)]

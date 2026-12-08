@@ -18,6 +18,7 @@ use crate::{
         problem::{Level, Problem},
         token::{Token, TokenKind},
     },
+    shape::RESERVED,
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -56,6 +57,9 @@ const OPENED: u8 = 4;
 /// its opening bracket.
 const CLOSED: u8 = 8;
 
+/// The id of a document's root, the first node a builder adds.
+const ROOT: NodeId = NodeId(0);
+
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
 /// A [`DocBuilder`] makes one, and a [`NodeRef`] reads it.
@@ -74,6 +78,10 @@ pub struct Doc {
     /// The tokens of the text in text order, none empty and none overlapping
     /// another, so [`Doc::tokens_in`] finds a range's by binary search.
     tokens: Vec<Token>,
+    /// Whether the default records are the root's children in order, as the
+    /// elements of a root array are, so [`Doc::node_at`] finds the root's
+    /// child at an offset by binary search over them.
+    records_are_children: bool,
     format: Format,
     revision: u64,
 }
@@ -244,7 +252,7 @@ impl Doc {
 
     /// The node the whole text read as.
     pub fn root(self: &Arc<Self>) -> NodeRef {
-        self.node(NodeId(0))
+        self.node(ROOT)
     }
 
     /// The default records, the records a query reads before any `at`, in the
@@ -294,6 +302,32 @@ impl Doc {
             .rposition(|(_, node)| node.span().start <= offset)
             .unwrap_or(0);
         Some((record, field))
+    }
+
+    /// The deepest node whose entry holds byte `offset` of the text, or the
+    /// root where no entry does.
+    ///
+    /// An offset on a key, a colon, or the separator after a value reads the
+    /// entry's node, and one in the blank space between entries reads their
+    /// container. At the end of the text an entry that ends there holds the
+    /// offset too, so a cursor after a file's last byte reads the value it
+    /// follows.
+    ///
+    /// A binary search over the default records finds the root's child when
+    /// the records are the root's children, as a root array's elements are.
+    /// Every other container walks its children up to the offset.
+    pub fn node_at(self: &Arc<Self>, offset: usize) -> NodeRef {
+        let mut id = ROOT;
+        while let Some(child) = self.child_at(id, offset) {
+            id = child;
+        }
+        self.node(id)
+    }
+
+    /// The path of the node [`Doc::node_at`] answers for byte `offset`, such
+    /// as `$[1].status`, which a status row draws for the cursor.
+    pub fn path_at(self: &Arc<Self>, offset: usize) -> String {
+        self.node_at(offset).path()
     }
 
     /// What the reader found wrong in the text, in the order of their spans.
@@ -347,11 +381,43 @@ impl Doc {
         (line, offset(self.text[start..at].chars().count() + 1))
     }
 
+    /// The node at `id` in this document, or `None` for an id past its nodes.
+    ///
+    /// An id holds only a place in its document, so an id from another
+    /// document answers whatever node holds that place here.
+    pub fn get(self: &Arc<Self>, id: NodeId) -> Option<NodeRef> {
+        (index(id) < self.nodes.len()).then(|| self.node(id))
+    }
+
     fn node(self: &Arc<Self>, id: NodeId) -> NodeRef {
         NodeRef {
             doc: Arc::clone(self),
             id,
         }
+    }
+
+    /// The child of `parent` whose entry holds byte `offset`, as
+    /// [`Doc::node_at`] reads it.
+    fn child_at(&self, parent: NodeId, offset: usize) -> Option<NodeId> {
+        let start = |id: NodeId| self.nodes[index(id)].entry_span().start;
+        let child = if parent == ROOT && self.records_are_children {
+            let after = self.records.partition_point(|&id| start(id) <= offset);
+            self.records[..after].last().copied()
+        } else {
+            iter::successors(self.nodes[index(parent)].first_child, |&id| {
+                self.nodes[index(id)].next_sibling
+            })
+            .take_while(|&id| start(id) <= offset)
+            .last()
+        };
+        child.filter(|&id| self.holds(id, offset))
+    }
+
+    /// Whether the entry of `id` holds byte `offset`, the entry's end counting
+    /// as inside only at the end of the text.
+    fn holds(&self, id: NodeId, offset: usize) -> bool {
+        let entry = self.nodes[index(id)].entry_span();
+        entry.contains(&offset) || (offset == entry.end && offset == self.text.len())
     }
 }
 
@@ -532,6 +598,13 @@ impl DocBuilder {
         }
         self.problems
             .sort_by_key(|problem| (problem.span.start, problem.span.end));
+        let records_are_children = {
+            let children = iter::successors(self.nodes[index(ROOT)].first_child, |&id| {
+                self.nodes[index(id)].next_sibling
+            });
+            self.records.iter().copied().eq(children)
+        };
+
         Arc::new(Doc {
             name: self.name,
             text: self.text,
@@ -542,6 +615,7 @@ impl DocBuilder {
             lines: self.lines,
             problems: self.problems,
             tokens: self.tokens,
+            records_are_children,
             format: self.format,
             revision: 0,
         })
@@ -803,10 +877,7 @@ impl NodeRef {
     /// A node with no key starts the entry, and one with no separator ends
     /// it.
     pub fn entry_span(&self) -> Range<usize> {
-        let span = self.span();
-        let start = self.key_span().map_or(span.start, |key| key.start);
-        let end = self.separator().map_or(span.end, |separator| separator.end);
-        start..end
+        self.node().entry_span()
     }
 
     /// The byte of the node's opening bracket, such as the `{` of a JSON
@@ -925,17 +996,8 @@ impl NodeRef {
     /// list element adds `[n]`. A tagged value's payload adds nothing, so the
     /// path reads through a tag as a Kit path does.
     pub fn path(&self) -> String {
-        let mut steps = Vec::new();
-        let mut id = self.id;
-        while let Some(parent) = self.doc.nodes[index(id)].parent {
-            if !matches!(self.doc.nodes[index(parent)].kind, NodeKind::Tagged(_)) {
-                steps.push(id);
-            }
-            id = parent;
-        }
-
         let mut path = String::from("$");
-        for &id in steps.iter().rev() {
+        for id in self.steps_below(ROOT) {
             let node = &self.doc.nodes[index(id)];
             match self.key_of(id) {
                 Some(key) if is_name(key) => {
@@ -955,6 +1017,56 @@ impl NodeRef {
             }
         }
         path
+    }
+
+    /// The path from the node's default record to the node as Kit text, each
+    /// list index widened to `[*]`, such as `items[*].sku`.
+    ///
+    /// A query step on the text reads the same place in every record, as
+    /// `filter customer.tier == "gold"` filters a whole file by one cell. The
+    /// record is the root when the root is the document's one record, and
+    /// else the root's child that holds the node. The record itself and the
+    /// root above the records answer `None`.
+    ///
+    /// A key that is no plain name goes in backticks, as does a first key that
+    /// would read as a literal, `this`, or `in`. A path that starts at a list
+    /// index starts with `this`, since a Kit path cannot start with `[`.
+    pub fn record_path(&self) -> Option<String> {
+        let record = if self.doc.records == [ROOT] {
+            ROOT
+        } else {
+            iter::successors(Some(self.id), |&id| self.doc.nodes[index(id)].parent)
+                .find(|&id| self.doc.nodes[index(id)].parent == Some(ROOT))?
+        };
+        let steps = self.steps_below(record);
+        if steps.is_empty() {
+            return None;
+        }
+
+        let mut path = String::new();
+        for (at, &id) in steps.iter().enumerate() {
+            match self.key_of(id) {
+                Some(key) => {
+                    if at > 0 {
+                        path.push('.');
+                    }
+                    if is_name(key) && !(at == 0 && RESERVED.contains(&key)) {
+                        path.push_str(key);
+                    } else {
+                        path.push('`');
+                        path.push_str(key);
+                        path.push('`');
+                    }
+                },
+                None => {
+                    if at == 0 {
+                        path.push_str("this");
+                    }
+                    path.push_str("[*]");
+                },
+            }
+        }
+        Some(path)
     }
 
     /// The node's place in its document, equal for two refs to one node.
@@ -982,6 +1094,27 @@ impl NodeRef {
         self.doc.nodes[index(id)]
             .key
             .map(|key| &*self.doc.strings[key as usize])
+    }
+
+    /// The nodes a path spells from below `top` down to this node, outermost
+    /// first, or every node below the root when `top` does not hold this one.
+    ///
+    /// A tagged value's payload spells nothing, so a path reads through a tag
+    /// as a Kit path does.
+    fn steps_below(&self, top: NodeId) -> Vec<NodeId> {
+        let mut steps = Vec::new();
+        let mut id = self.id;
+        while id != top {
+            let Some(parent) = self.doc.nodes[index(id)].parent else {
+                break;
+            };
+            if !matches!(self.doc.nodes[index(parent)].kind, NodeKind::Tagged(_)) {
+                steps.push(id);
+            }
+            id = parent;
+        }
+        steps.reverse();
+        steps
     }
 
     fn string(&self, interned: Option<u32>) -> &str {
@@ -1025,6 +1158,18 @@ impl Debug for NodeRef {
             .field("doc", &self.doc.name)
             .field("path", &self.path())
             .finish()
+    }
+}
+
+impl Node {
+    /// The bytes of the node's whole entry, as [`NodeRef::entry_span`]
+    /// describes it.
+    fn entry_span(&self) -> Range<usize> {
+        let start =
+            nonempty(self.key_start, self.key_end).map_or(self.start as usize, |key| key.start);
+        let end = nonempty(self.sep_start, self.sep_end)
+            .map_or(self.end as usize, |separator| separator.end);
+        start..end
     }
 }
 
@@ -1108,9 +1253,13 @@ mod tests {
     use super::{
         Doc, DocBuilder, DocError, NodeId, NodeRef,
         csv::{self, CsvOptions},
+        json::{self, Dialect},
         token::{Token, TokenKind},
     };
-    use crate::value::{Kind, Record, Scalar, Tagged, Value};
+    use crate::{
+        fixtures,
+        value::{Kind, Record, Scalar, Tagged, Value},
+    };
     use std::{
         collections::hash_map::DefaultHasher,
         hash::{Hash, Hasher},
@@ -1522,6 +1671,105 @@ mod tests {
         assert_eq!(
             cells_at("a,b\n1,2,3\n", &["a", "b"]),
             [Some((0, 0)), Some((0, 1))],
+        );
+    }
+
+    fn read(text: &str) -> Arc<Doc> {
+        json::read("t.json", Arc::from(text), Dialect::Json)
+    }
+
+    /// The node of `doc` whose [`NodeRef::path`] is `path`.
+    fn node_of(doc: &Arc<Doc>, path: &str) -> NodeRef {
+        (0..)
+            .map_while(|id| doc.get(NodeId(id)))
+            .find(|node| node.path() == path)
+            .expect("a node at the path")
+    }
+
+    /// A value, a key, a comma, and a record's `{` read their entry's node,
+    /// and the line breaks after `[` and after a record's comma, and the end
+    /// of the text, the root. The end of a text whose last record ends there
+    /// reads that record. A root object with one key has one record and one
+    /// child, and reads down through the child.
+    #[test]
+    fn an_offset_reads_the_deepest_node_and_its_path() {
+        let text = fixtures::ORDERS;
+        let doc = read(text);
+        let at = |needle: &str| text.find(needle).expect("a needle of the text");
+        let lines = "{\"a\": 1}\n{\"b\": 2}";
+        let one_key = "{\"a\": {\"b\": 1}}";
+
+        assert_eq!(
+            [
+                doc.path_at(at("\"refunded\"")),
+                doc.path_at(at("\"tier\"")),
+                doc.path_at(at("52.00},") + "52.00}".len()),
+                doc.path_at(at("{\"order_id\": 10242")),
+                doc.path_at(1),
+                doc.path_at(at("52.00},") + "52.00},".len()),
+                doc.path_at(text.len()),
+                json::read("t.ndjson", Arc::from(lines), Dialect::Ndjson).path_at(lines.len()),
+                read(one_key).path_at(one_key.find('1').expect("the 1")),
+            ],
+            [
+                "$[1].status",
+                "$[0].customer.tier",
+                "$[0]",
+                "$[1]",
+                "$",
+                "$",
+                "$",
+                "$[1]",
+                "$.a.b"
+            ],
+        );
+    }
+
+    /// A key that is no plain name goes in backticks, as does `null` as the
+    /// first key but not `in` after it. A path from a list record starts
+    /// with `this`.
+    #[test]
+    fn a_record_path_widens_its_indexes() {
+        let orders = read(fixtures::ORDERS);
+        let ci = read(fixtures::CI);
+        let odd = read(r#"[{"null": {"in": {"odd key": 1}}}, [[2]]]"#);
+        let record_path = |doc: &Arc<Doc>, path: &str| node_of(doc, path).record_path();
+
+        assert_eq!(
+            [
+                record_path(&orders, "$[0].customer.tier"),
+                record_path(&orders, "$[0].items[1].sku"),
+                record_path(&orders, "$[0]"),
+                record_path(&orders, "$"),
+                record_path(&ci, "$.jobs.test.timeout"),
+                record_path(&odd, "$[0].null.in.`odd key`"),
+                record_path(&odd, "$[1][0][0]"),
+            ],
+            [
+                Some("customer.tier".to_string()),
+                Some("items[*].sku".to_string()),
+                None,
+                None,
+                Some("jobs.test.timeout".to_string()),
+                Some("`null`.in.`odd key`".to_string()),
+                Some("this[*][*]".to_string()),
+            ],
+        );
+    }
+
+    /// `[]` holds one node, so the id of the first order, the second node of
+    /// the orders, is past its nodes.
+    #[test]
+    fn a_node_reads_back_by_its_id() {
+        let orders = read(fixtures::ORDERS);
+        let first = orders.record(0).expect("a first order");
+
+        assert_eq!(
+            (
+                orders.get(first.id()).map(|node| node.path()),
+                read("[]").get(first.id()).map(|node| node.path()),
+            ),
+            (Some("$[0]".to_string()), None),
         );
     }
 }
