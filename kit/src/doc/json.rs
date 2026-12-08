@@ -376,7 +376,7 @@ impl<'a> Reader<'a> {
     /// starts.
     ///
     /// The value under a key whose spelling the dialect does not take is
-    /// marked recovered.
+    /// marked recovered and as having a repaired key.
     fn member(&mut self, depth: usize) {
         let Some((span, name, flagged)) = self.key() else {
             return self.skip_unexpected();
@@ -402,6 +402,7 @@ impl<'a> Reader<'a> {
         let value = self.value(Some(&name), depth, false);
         if flagged {
             self.builder.mark_recovered(value);
+            self.builder.mark_key_repaired(value);
         }
         self.separator(b'}', value);
     }

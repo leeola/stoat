@@ -57,6 +57,10 @@ const OPENED: u8 = 4;
 /// its opening bracket.
 const CLOSED: u8 = 8;
 
+/// The flag of a [`Node`] whose key the reader respelled, such as a JSON key
+/// in single quotes or with none.
+const KEY_REPAIRED: u8 = 16;
+
 /// The id of a document's root, the first node a builder adds.
 const ROOT: NodeId = NodeId(0);
 
@@ -179,8 +183,8 @@ struct Node {
     first_child: Option<NodeId>,
     next_sibling: Option<NodeId>,
     child_count: u32,
-    /// [`RECOVERED`], [`RESPELLED`], [`OPENED`], and [`CLOSED`], each set or
-    /// not.
+    /// [`RECOVERED`], [`RESPELLED`], [`OPENED`], [`CLOSED`], and
+    /// [`KEY_REPAIRED`], each set or not.
     flags: u8,
 }
 
@@ -574,6 +578,12 @@ impl DocBuilder {
     /// Marks `id`, a number whose text spells it outside JSON, as respelled.
     pub fn mark_respelled(&mut self, id: NodeId) {
         self.nodes[index(id)].flags |= RESPELLED;
+    }
+
+    /// Marks `id` as a node whose key the reader respelled, such as a JSON
+    /// key in single quotes, which [`NodeRef::repaired_keys`] counts.
+    pub fn mark_key_repaired(&mut self, id: NodeId) {
+        self.nodes[index(id)].flags |= KEY_REPAIRED;
     }
 
     pub fn set_columns(&mut self, columns: Vec<DocColumn>) {
@@ -987,6 +997,33 @@ impl NodeRef {
     /// spelling leaves the node unrecovered, but it is respelled all the same.
     pub fn respelled(&self) -> bool {
         self.node().flags & RESPELLED != 0
+    }
+
+    /// The count of the nodes at and under this one whose keys the reader
+    /// respelled, which a record's size note draws as `(2 recovered)`.
+    ///
+    /// The count costs one pass over the node's subtree.
+    pub fn repaired_keys(&self) -> usize {
+        // A builder adds each node's subtree as one run of the arena, so the
+        // run ends at the next sibling of the nearest node on the way up that
+        // has one.
+        let end = iter::successors(Some(self.id), |&id| self.doc.nodes[index(id)].parent)
+            .find_map(|id| self.doc.nodes[index(id)].next_sibling)
+            .map_or(self.doc.nodes.len(), index);
+        self.doc.nodes[index(self.id)..end]
+            .iter()
+            .filter(|node| node.flags & KEY_REPAIRED != 0)
+            .count()
+    }
+
+    /// Whether the node is one of its document's default records, which
+    /// [`crate::shape::size_note`] reads to put a record's path before its
+    /// count.
+    pub(crate) fn is_record(&self) -> bool {
+        if self.doc.records_are_children {
+            return self.node().parent == Some(ROOT);
+        }
+        self.doc.records.contains(&self.id)
     }
 
     /// The path from the document's root to the node, which `@path` answers,

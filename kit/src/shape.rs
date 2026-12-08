@@ -7,13 +7,14 @@
 //! key first seen in a later row appends its column there.
 
 use crate::{
+    doc::NodeRef,
     source::Row,
     value::{Kind, Scalar, Value},
 };
 use std::{
-    cmp::Reverse,
+    cmp::{Ordering, Reverse},
     collections::{HashMap, HashSet},
-    slice,
+    iter, slice,
     sync::Arc,
 };
 
@@ -48,6 +49,13 @@ const KINDS: [Kind; 10] = [
 /// path, which a column name or a record path therefore puts in backticks
 /// there.
 pub(crate) const RESERVED: [&str; 5] = ["true", "false", "null", "this", "in"];
+
+/// 2^53, past which a double cannot hold every integer, so a reader that
+/// keeps numbers as doubles rounds some of them.
+const DOUBLE_EXACT: i64 = 1 << 53;
+
+/// The note [`number_note`] gives an integer past [`DOUBLE_EXACT`].
+const LARGE_INTEGER: &str = "above 2^53: shown as typed, never rounded";
 
 /// One column of a result, a path read from each row's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -622,6 +630,84 @@ pub fn schema_note(column: &Column, value: &Value, rows: usize) -> Option<String
     ))
 }
 
+/// The count a size note gives for a container, such as `2 items` for a list
+/// and `7 keys` for a record, or `None` for a node that is neither.
+///
+/// An empty container reads `empty array` or `empty object`, and counts
+/// group their thousands with commas.
+pub fn count_text(node: &NodeRef) -> Option<String> {
+    let (one, many, empty) = match node.kind() {
+        Kind::List => ("item", "items", "empty array"),
+        Kind::Record => ("key", "keys", "empty object"),
+        _ => return None,
+    };
+    match node.len()? {
+        0 => Some(empty.to_string()),
+        len => Some(counted(len, one, many)),
+    }
+}
+
+/// The size text a tree draws beside a container's opening bracket, or
+/// `None` for a node that is no container.
+///
+/// The root reads its type, a middle dot, and its count, such as `array` and
+/// `3 objects`, and a root list whose elements are all records counts them
+/// as objects. A default record that is not the root reads its path, a
+/// middle dot, and its count, such as `$[0]` and `6 keys`. Any other
+/// container reads its count alone, such as `2 items`. A record also counts
+/// the keys at and under it that the reader respelled, as in `7 keys (2
+/// recovered)`.
+pub fn size_note(node: &NodeRef) -> Option<String> {
+    let count = count_text(node)?;
+    let mut note = if node.parent().is_none() {
+        let count = match node.len() {
+            Some(len) if len > 0 && node.kind() == Kind::List && all_records(node) => {
+                counted(len, "object", "objects")
+            },
+            _ => count,
+        };
+        format!("{} \u{b7} {count}", type_name(node.kind()))
+    } else if node.is_record() {
+        format!("{} \u{b7} {count}", node.path())
+    } else {
+        count
+    };
+
+    if node.kind() == Kind::Record {
+        let repaired = node.repaired_keys();
+        if repaired > 0 {
+            note.push_str(&format!(
+                " ({} recovered)",
+                thousands(u64::try_from(repaired).unwrap_or(u64::MAX))
+            ));
+        }
+    }
+    Some(note)
+}
+
+/// The note a tree draws beside an integer whose magnitude is above 2^53,
+/// such as `18446744073709551615`, or `None` for any other node.
+///
+/// A reader that keeps numbers as doubles rounds such an integer, while the
+/// node's text keeps it as typed. A number spelled with a fraction or an
+/// exponent reads as a double anywhere, so only an integer spelling gets the
+/// note. `Infinity` and `NaN` are no integers and get none.
+pub fn number_note(node: &NodeRef) -> Option<&'static str> {
+    let finite = match node.scalar()? {
+        Scalar::Int(_) | Scalar::Decimal(_) => true,
+        Scalar::Float(value) => value.is_finite(),
+        _ => false,
+    };
+    if !finite || node.text().contains(['.', 'e', 'E']) {
+        return None;
+    }
+
+    let value = Value::from(node.clone());
+    let above = value.compare(&Value::Int(DOUBLE_EXACT)) == Some(Ordering::Greater)
+        || value.compare(&Value::Int(-DOUBLE_EXACT)) == Some(Ordering::Less);
+    above.then_some(LARGE_INTEGER)
+}
+
 /// The Kit text of `path`, which names the column at that path and reads back
 /// as the path.
 ///
@@ -769,6 +855,24 @@ fn of_many_types(kinds: &KindCounts) -> bool {
     present.any(|name| Some(name) != first)
 }
 
+/// `count` of `one` or of `many`, its thousands grouped, such as `1 item` or
+/// `1,200 items`.
+fn counted(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        count => format!(
+            "{} {many}",
+            thousands(u64::try_from(count).unwrap_or(u64::MAX))
+        ),
+    }
+}
+
+/// Whether every element of `list` is a record.
+fn all_records(list: &NodeRef) -> bool {
+    iter::successors(list.first_child(), NodeRef::next_sibling)
+        .all(|element| element.kind() == Kind::Record)
+}
+
 /// The name a tree gives the values of `kind`, `number` for the three number
 /// kinds and the JSON names for the rest.
 pub(crate) fn type_name(kind: Kind) -> &'static str {
@@ -803,15 +907,15 @@ mod tests {
         Column, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
         PreviewRun, Profile, TreeRow, cell, cell_text, columns, columns_under, header_columns,
-        preview, profile, schema_note, tree_rows,
+        number_note, preview, profile, schema_note, size_note, tree_rows,
     };
     use crate::{
         doc::{
-            Doc,
+            Doc, NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
-        fixtures::{ORDERS, SALES},
+        fixtures::{CI, ORDERS, SALES, STOAT_JSON},
         source::{DocRelation, Relation, Row},
         syntax::{
             ast::{ExprKind, SegmentKind},
@@ -821,7 +925,7 @@ mod tests {
         value::{Kind, Record, Tagged, Value},
     };
     use rust_decimal::Decimal;
-    use std::{collections::HashSet, str::FromStr, sync::Arc};
+    use std::{collections::HashSet, iter, str::FromStr, sync::Arc};
 
     fn scan(doc: Arc<Doc>) -> Vec<Row> {
         Arc::new(DocRelation(doc)).scan().collect()
@@ -1565,6 +1669,131 @@ mod tests {
                 runs(&[(Str, "\"a\"")]),
                 runs(&[(Date, "2026-10-13")]),
             ],
+        );
+    }
+
+    /// The node of the JSON `text` whose [`NodeRef::path`] is `path`.
+    fn json_node(text: &str, path: &str) -> NodeRef {
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json);
+        let mut stack = vec![doc.root()];
+        iter::from_fn(|| {
+            let node = stack.pop()?;
+            stack.extend(node.children());
+            Some(node)
+        })
+        .find(|node| node.path() == path)
+        .expect("a node at the path")
+    }
+
+    fn size_notes(nodes: &[(&str, &str)]) -> Vec<Option<String>> {
+        nodes
+            .iter()
+            .map(|(text, path)| size_note(&json_node(text, path)))
+            .collect()
+    }
+
+    /// The root reads its type before its count, a root list of records
+    /// counting objects, and a default record reads its path before its
+    /// count. Other containers count items and keys, one in the singular,
+    /// none as empty, and thousands with commas. A root object of records
+    /// counts keys, and an empty root list reads empty.
+    #[test]
+    fn sizes_read_as_the_boards_write_them() {
+        let empties = r#"{"a": [], "b": {}}"#;
+        let ones = r#"[{"a": [1], "b": {"c": 2}}]"#;
+        let numbers = format!("[{}]", vec!["1"; 1200].join(", "));
+
+        assert_eq!(
+            size_notes(&[
+                (ORDERS, "$"),
+                (ORDERS, "$[0]"),
+                (ORDERS, "$[0].items"),
+                (ORDERS, "$[0].customer"),
+                (empties, "$.a"),
+                (empties, "$.b"),
+                (numbers.as_str(), "$"),
+                (ones, "$"),
+                (ones, "$[0].a"),
+                (ones, "$[0].b"),
+                (ones, "$[0].a[0]"),
+                (CI, "$"),
+                ("[]", "$"),
+            ]),
+            [
+                Some("array \u{b7} 3 objects"),
+                Some("$[0] \u{b7} 6 keys"),
+                Some("2 items"),
+                Some("2 keys"),
+                Some("empty array"),
+                Some("empty object"),
+                Some("array \u{b7} 1,200 items"),
+                Some("array \u{b7} 1 object"),
+                Some("1 item"),
+                Some("1 key"),
+                None,
+                Some("object \u{b7} 2 keys"),
+                Some("array \u{b7} empty array"),
+            ]
+            .map(|note| note.map(String::from)),
+        );
+    }
+
+    /// The board file spells `theme` in single quotes and `wrap` with none. A
+    /// record counts the respelled keys of its own subtree, its own key
+    /// included, with thousands grouped, and a list over such records counts
+    /// none.
+    #[test]
+    fn a_recovered_file_counts_its_respelled_keys() {
+        let lines = r#"[{"a": 1}, {b: {c: 2}}]"#;
+        let bare = format!(
+            "{{{}}}",
+            (0..1000)
+                .map(|key| format!("k{key}: 1"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+
+        assert_eq!(
+            size_notes(&[
+                (STOAT_JSON, "$"),
+                (lines, "$"),
+                (lines, "$[0]"),
+                (lines, "$[1]"),
+                (lines, "$[1].b"),
+                (bare.as_str(), "$"),
+            ]),
+            [
+                "object \u{b7} 7 keys (2 recovered)",
+                "array \u{b7} 2 objects",
+                "$[0] \u{b7} 1 key",
+                "$[1] \u{b7} 1 key (2 recovered)",
+                "1 key (2 recovered)",
+                "object \u{b7} 1,000 keys (1,000 recovered)",
+            ]
+            .map(|note| Some(note.to_string())),
+        );
+    }
+
+    /// An integer past 2^53 on either side is flagged and keeps its digits,
+    /// one too long for a decimal included. 2^53 itself, a float, a small
+    /// integer, and `Infinity` are not.
+    #[test]
+    fn a_large_integer_is_flagged_and_kept_as_typed() {
+        let text = r#"{"big": 18446744073709551615, "low": -9007199254740993,
+            "long": 123456789012345678901234567890123, "edge": 9007199254740992,
+            "mole": 6.022e23, "small": -42, "endless": Infinity}"#;
+        let note = Some("above 2^53: shown as typed, never rounded");
+
+        assert_eq!(
+            (
+                ["big", "low", "long", "edge", "mole", "small", "endless"]
+                    .map(|key| number_note(&json_node(text, &format!("$.{key}")))),
+                json_node(text, "$.big").text().to_string(),
+            ),
+            (
+                [note, note, note, None, None, None, None],
+                "18446744073709551615".to_string()
+            ),
         );
     }
 }
