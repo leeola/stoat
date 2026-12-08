@@ -344,7 +344,7 @@ fn line_start(text: &str, at: usize) -> usize {
 }
 
 /// The edit that inserts `text` at offset `at`.
-fn insert(at: usize, text: String) -> TextEdit {
+pub(crate) fn insert(at: usize, text: String) -> TextEdit {
     TextEdit {
         range: at..at,
         text,

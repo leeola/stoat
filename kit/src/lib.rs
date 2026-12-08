@@ -42,6 +42,7 @@ pub mod sink;
 pub mod source;
 pub mod span;
 pub mod sql;
+pub mod style;
 pub mod syntax;
 pub mod temporal;
 pub mod value;

@@ -1178,16 +1178,26 @@ fn after_digits(bytes: &[u8]) -> Option<&[u8]> {
 /// quote, a backslash, a line feed, a carriage return, and a tab, and
 /// `\u00XX` for every other character below U+0020.
 pub(crate) fn write_string(out: &mut impl Write, text: &str) -> fmt::Result {
-    out.write_char('"')?;
+    write_quoted(out, text, '"')
+}
+
+/// Writes `text` between two `quote`s, with the escapes [`write_string`]
+/// writes and `quote` escaped in place of `"`, as JSON5 writes a string in
+/// single quotes.
+pub(crate) fn write_quoted(out: &mut impl Write, text: &str, quote: char) -> fmt::Result {
+    out.write_char(quote)?;
     for character in text.chars() {
         match character {
-            '"' => out.write_str("\\\"")?,
             '\\' => out.write_str("\\\\")?,
             control if control < ' ' => out.write_str(&escaped(control))?,
+            quoted if quoted == quote => {
+                out.write_char('\\')?;
+                out.write_char(quote)?;
+            },
             other => out.write_char(other)?,
         }
     }
-    out.write_char('"')
+    out.write_char(quote)
 }
 
 /// The depth inside a container opened at `depth`, or `None` past
