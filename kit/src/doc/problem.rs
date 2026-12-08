@@ -50,6 +50,26 @@ pub enum ProblemKind {
     TooDeep,
     /// A text larger than a document's offsets reach.
     TooLarge,
+    SingleQuotes,
+    UnquotedKey,
+    /// Text with no quotes where a value stands, which reads as the string it
+    /// spells.
+    UnquotedText,
+    /// A `_` between the digits of a number, as `2_000`.
+    DigitSeparator,
+    /// A number with no digit before its `.`, as `.5`.
+    LeadingDot,
+    /// A number with no digit after its `.`, as `5.`.
+    TrailingDot,
+    LeadingPlus,
+    LeadingZeros,
+    /// A number in hex, as `0xFF`.
+    Hex,
+    /// `Infinity` or `NaN`, which no JSON number spells.
+    NotFinite,
+    /// A run that starts like a number but means none, which reads as the
+    /// string it spells.
+    NotANumber,
 }
 
 /// An edit that repairs a [`Problem`], as the fix chip beside the problem's

@@ -8,6 +8,10 @@
 //! fault, reads what the text most likely means, and goes on, so the rest of
 //! the file still reads. A comment reads as blank space with a warning. JSON
 //! has no comments, but one loses nothing.
+//!
+//! Single quotes, keys and text with no quotes, and numbers spelled outside
+//! JSON, as JSON5 and hand-written files spell them, read as the values they
+//! mean. Each is an error, and the node that holds it reads recovered.
 
 use crate::{
     doc::{
@@ -18,7 +22,13 @@ use crate::{
     value::Scalar,
 };
 use rust_decimal::Decimal;
-use std::{borrow::Cow, ops::Range, str::FromStr, sync::Arc};
+use std::{
+    borrow::Cow,
+    fmt::{self, Write},
+    ops::Range,
+    str::FromStr,
+    sync::Arc,
+};
 
 /// The deepest a value nests, past which the value reads as a null, so no
 /// input overflows the stack of the thread reading it.
@@ -27,6 +37,14 @@ const MAX_DEPTH: usize = 512;
 /// Blank space, the separators, and the closers, which end a run of text that
 /// starts no value.
 const RUN_ENDS: &[u8] = b" \t\r\n,:]}";
+
+/// The bytes that end a bare word, which is an unquoted key, a literal, or
+/// text with no quotes.
+///
+/// Besides [`RUN_ENDS`] these are the openers and the quotes, which start
+/// the next value, and `/`, which starts a comment, so `true// on` reads as
+/// the literal before its comment.
+const BARE_ENDS: &[u8] = b" \t\r\n,:]}{[\"'/";
 
 /// The most characters of the token after a missing comma that the comma's
 /// note quotes.
@@ -59,6 +77,17 @@ struct Reader<'a> {
     /// The last string that ran to its line's end unclosed. Its lost tail
     /// holds whatever separator followed it, so no comma is missing after it.
     unterminated: Option<NodeId>,
+}
+
+/// A number spelled outside JSON, read as the number it means.
+struct Respelled {
+    /// The rules of JSON's number grammar that the spelling breaks, each as
+    /// the kind and the message of its problem, in the order they apply.
+    broken: Vec<(ProblemKind, &'static str)>,
+    /// The number as JSON spells it, or `None` for `Infinity` and `NaN`,
+    /// which no JSON number spells.
+    json: Option<String>,
+    value: Scalar<'static>,
 }
 
 /// Reads the JSON or NDJSON `text` of the file `name` into a document, with a
@@ -168,17 +197,14 @@ impl<'a> Reader<'a> {
         match self.peek() {
             Some(b'{') => self.object(key, depth),
             Some(b'[') => self.array(key, depth, records),
-            Some(b'"') => self.string_value(key),
-            Some(b't') => self.word(key, "true", Scalar::Bool(true)),
-            Some(b'f') => self.word(key, "false", Scalar::Bool(false)),
-            Some(b'n') => self.word(key, "null", Scalar::Null),
-            Some(b'-' | b'0'..=b'9') => self.number(key),
+            Some(quote @ (b'"' | b'\'')) => self.string_value(key, quote),
+            Some(b'-' | b'+' | b'.' | b'0'..=b'9') => self.number(key),
             None | Some(b',' | b':' | b']' | b'}') => {
                 let at = self.at;
                 self.error(ProblemKind::MissingValue, at..at, "missing value", None);
                 self.recovered_null(key, at..at)
             },
-            Some(_) => self.unexpected_value(key, self.at),
+            Some(_) => self.bare(key),
         }
     }
 
@@ -193,9 +219,8 @@ impl<'a> Reader<'a> {
 
         while !self.ends(b'}', open) {
             match self.peek() {
-                Some(b'"') => self.member(depth),
                 Some(b',') => self.extra_comma(),
-                _ => self.skip_unexpected(),
+                _ => self.member(depth),
             }
         }
 
@@ -230,10 +255,15 @@ impl<'a> Reader<'a> {
         id
     }
 
-    /// Reads a member that starts at its quoted name, up to the separator
-    /// after its value.
+    /// Reads a member from its key up to the separator after its value, or
+    /// steps past the run at the cursor as unexpected text where no key
+    /// starts.
+    ///
+    /// The value under a key spelled outside JSON is marked recovered.
     fn member(&mut self, depth: usize) {
-        let (span, name, _) = self.string();
+        let Some((span, name, respelled)) = self.key() else {
+            return self.skip_unexpected();
+        };
         self.blank();
         if self.peek() == Some(b':') {
             self.at += 1;
@@ -251,7 +281,37 @@ impl<'a> Reader<'a> {
 
         self.blank();
         let value = self.value(Some(&name), depth, false);
+        if respelled {
+            self.builder.mark_recovered(value);
+        }
         self.separator(b'}', value);
+    }
+
+    /// Reads the key at the cursor, and returns its span, its name, and
+    /// whether the text spells it outside JSON.
+    ///
+    /// A key is a string in either quotes, or a bare word with none. Where
+    /// neither starts, nothing reads.
+    fn key(&mut self) -> Option<(Range<usize>, Cow<'a, str>, bool)> {
+        if let Some(quote @ (b'"' | b'\'')) = self.peek() {
+            let (span, name, _) = self.string(quote);
+            return Some((span, name, quote == b'\''));
+        }
+
+        let start = self.at;
+        let end = self.bare_end(start);
+        if end == start {
+            return None;
+        }
+        self.at = end;
+        let name = &self.text[start..end];
+        self.error(
+            ProblemKind::UnquotedKey,
+            start..end,
+            "unquoted key",
+            Some(fix("quote it", start..end, &quoted(name), true)),
+        );
+        Some((start..end, Cow::Borrowed(name), true))
     }
 
     /// Whether the container opened at `open`, whose closer is `closer`, ends
@@ -330,20 +390,20 @@ impl<'a> Reader<'a> {
     /// of [`RUN_ENDS`].
     fn token(&self) -> String {
         let end = match self.peek() {
-            Some(b'"') => self.string_end(),
+            Some(quote @ (b'"' | b'\'')) => self.string_end(quote),
             _ => self.run_end(self.at),
         };
         self.text[self.at..end].chars().take(TOKEN_CHARS).collect()
     }
 
-    /// The end of the string that opens at the cursor, past its closing quote,
-    /// or where [`Self::string`] ends it without one.
-    fn string_end(&self) -> usize {
+    /// The end of the string that `quote` opens at the cursor, past its
+    /// closing quote, or where [`Self::string`] ends it without one.
+    fn string_end(&self, quote: u8) -> usize {
         let bytes = &self.text.as_bytes()[..self.end];
         let mut at = self.at + 1;
         while let Some(&byte) = bytes.get(at) {
             match byte {
-                b'"' => return at + 1,
+                byte if byte == quote => return at + 1,
                 b'\n' => return at,
                 b'\r' if matches!(bytes.get(at + 1), None | Some(b'\n')) => return at,
                 b'\\' if !matches!(bytes.get(at + 1), None | Some(b'\n' | b'\r')) => at += 2,
@@ -433,15 +493,17 @@ impl<'a> Reader<'a> {
     /// end, as [`Self::string`] ends one.
     fn matching_end(&self, start: usize) -> usize {
         let bytes = &self.text.as_bytes()[..self.end];
-        let (mut depth, mut in_string) = (0, false);
+        let mut depth = 0;
+        let mut quote = None;
         let mut at = start;
         while let Some(&byte) = bytes.get(at) {
-            match (in_string, byte) {
-                (true, b'\\') if bytes.get(at + 1).is_some_and(|&next| next != b'\n') => at += 1,
-                (true, b'"' | b'\n') => in_string = false,
-                (false, b'"') => in_string = true,
-                (false, b'[' | b'{') => depth += 1,
-                (false, b']' | b'}') => {
+            match (quote, byte) {
+                (Some(_), b'\\') if bytes.get(at + 1).is_some_and(|&next| next != b'\n') => at += 1,
+                (Some(open), _) if byte == open || byte == b'\n' => quote = None,
+                (Some(_), _) => {},
+                (None, b'"' | b'\'') => quote = Some(byte),
+                (None, b'[' | b'{') => depth += 1,
+                (None, b']' | b'}') => {
                     depth -= 1;
                     if depth == 0 {
                         return at + 1;
@@ -454,41 +516,50 @@ impl<'a> Reader<'a> {
         self.end
     }
 
-    /// Reads a string value under `key`, marked recovered when no quote
-    /// closes it.
-    fn string_value(&mut self, key: Option<&str>) -> NodeId {
-        let (span, content, closed) = self.string();
+    /// Reads a string value under `key` that `quote` opens, marked recovered
+    /// when it is in single quotes or no quote closes it.
+    fn string_value(&mut self, key: Option<&str>, quote: u8) -> NodeId {
+        let (span, content, closed) = self.string(quote);
         let id = self.builder.scalar(key, span, Scalar::Str(&content));
         if !closed {
-            self.builder.mark_recovered(id);
             self.unterminated = Some(id);
+        }
+        if !closed || quote == b'\'' {
+            self.builder.mark_recovered(id);
         }
         id
     }
 
-    /// Reads a string from its opening quote, and returns its span, the
+    /// Reads a string from its opening `quote`, and returns its span, the
     /// quotes included, its content with the escapes read, and whether a
     /// quote closed it.
     ///
     /// A line break or the end before the closing quote ends the string at
-    /// its line's end, short of a `\r` there.
-    fn string(&mut self) -> (Range<usize>, Cow<'a, str>, bool) {
+    /// its line's end, short of a `\r` there. A string in single quotes reads
+    /// as JSON5 reads one, with a problem whose fix respells it in double
+    /// quotes. Its end is a guess when no quote closes it, so then that
+    /// problem has no fix.
+    fn string(&mut self, quote: u8) -> (Range<usize>, Cow<'a, str>, bool) {
         let open = self.at;
         self.at += 1;
         let mut unescaped: Option<String> = None;
         let mut piece = self.at;
+        let mut controls = Vec::new();
         let closed = loop {
             match self.peek() {
-                Some(b'"') => break true,
+                Some(byte) if byte == quote => break true,
                 Some(b'\\') => {
                     let out = unescaped.get_or_insert_with(String::new);
                     out.push_str(&self.text[piece..self.at]);
-                    self.escape(out);
+                    self.escape(out, quote);
                     piece = self.at;
                 },
                 None | Some(b'\n') => break false,
                 Some(b'\r') if matches!(self.peek_at(1), None | Some(b'\n')) => break false,
-                Some(byte) if byte < 0x20 => self.control_character(byte),
+                Some(byte) if byte < 0x20 => {
+                    controls.push(self.at);
+                    self.at += 1;
+                },
                 Some(_) => self.at += 1,
             }
         };
@@ -505,44 +576,72 @@ impl<'a> Reader<'a> {
             self.at += 1;
         } else {
             let end = self.at;
+            let closer = char::from(quote).to_string();
             self.error(
                 ProblemKind::UnterminatedString,
                 open..end,
                 "unterminated string: closed at end of line",
-                Some(fix("close \"", end..end, "\"", false)),
+                Some(fix(format!("close {closer}"), end..end, &closer, false)),
             );
         }
-        (open..self.at, content, closed)
+
+        let token = open..self.at;
+        let respelled = (quote == b'\'' && closed).then(|| TextEdit {
+            range: token.clone(),
+            text: double_quoted(&self.text[open + 1..self.at - 1]),
+        });
+        if quote == b'\'' {
+            let fix = respelled.clone().map(|edit| Fix {
+                label: format!("use {}", edit.text),
+                edit,
+                safe: true,
+            });
+            self.error(
+                ProblemKind::SingleQuotes,
+                token.clone(),
+                "single quotes",
+                fix,
+            );
+        }
+        for at in controls {
+            self.control_character(at, respelled.clone());
+        }
+        (token, content, closed)
     }
 
-    /// Records the raw control character `byte` at the cursor, which a JSON
-    /// string holds only as an escape, and steps past it.
+    /// Records the raw control character at `at`, which a JSON string holds
+    /// only as an escape.
     ///
     /// The character stays in the string's content, as the escape the fix
-    /// writes keeps it.
-    fn control_character(&mut self, byte: u8) {
-        let escaped = match byte {
-            b'\t' => "\\t".to_string(),
-            b'\n' => "\\n".to_string(),
-            b'\r' => "\\r".to_string(),
-            _ => format!("\\u{byte:04x}"),
-        };
-        let span = self.at..self.at + 1;
+    /// writes keeps it. In single quotes the fix is `respelled`, the edit that
+    /// respells the whole string and writes the escape with it, since two
+    /// fixes of one string that overlap could not both apply.
+    fn control_character(&mut self, at: usize, respelled: Option<TextEdit>) {
+        let span = at..at + 1;
+        let edit = respelled.unwrap_or_else(|| TextEdit {
+            range: span.clone(),
+            text: escaped(char::from(self.text.as_bytes()[at])).into_owned(),
+        });
         self.error(
             ProblemKind::ControlCharacter,
-            span.clone(),
+            span,
             "string: raw control character",
-            Some(fix("escape it", span, &escaped, true)),
+            Some(Fix {
+                label: "escape it".to_string(),
+                edit,
+                safe: true,
+            }),
         );
-        self.at += 1;
     }
 
-    /// Reads the escape at the `\` at the cursor into `out`.
+    /// Reads the escape at the `\` at the cursor, in a string that `quote`
+    /// opened, into `out`.
     ///
     /// An escape JSON does not know keeps the character after its `\`, and a
-    /// `\u` that spells no character reads as U+FFFD. A `\` before a line
-    /// break or the end reads as nothing, and the string ends there.
-    fn escape(&mut self, out: &mut String) {
+    /// `\u` that spells no character reads as U+FFFD. In single quotes `\'`
+    /// reads as `'`, as JSON5 reads it. A `\` before a line break or the end
+    /// reads as nothing, and the string ends there.
+    fn escape(&mut self, out: &mut String, quote: u8) {
         let backslash = self.at;
         self.at += 1;
         let Some(next) = self.text[self.at..self.end]
@@ -556,6 +655,7 @@ impl<'a> Reader<'a> {
 
         let c = match next {
             '"' => '"',
+            '\'' if quote == b'\'' => '\'',
             '\\' => '\\',
             '/' => '/',
             'b' => '\u{8}',
@@ -630,74 +730,77 @@ impl<'a> Reader<'a> {
     /// Reads a number into an int, a decimal, or a float, by the rules of
     /// [`read`].
     ///
-    /// A number that breaks off where its grammar wants a digit reads as the
-    /// unexpected run from its start.
+    /// A number spelled outside JSON, as JSON5 and hand-written files spell
+    /// one, reads as the number it means, marked recovered. Each rule of
+    /// JSON's grammar it breaks records a problem over the whole number,
+    /// whose fix respells the number as JSON. `Infinity` and `NaN` read as
+    /// floats that no fix spells. A run that no respelling makes a number
+    /// reads as the string it spells.
     fn number(&mut self, key: Option<&str>) -> NodeId {
         let start = self.at;
-        if self.peek() == Some(b'-') {
-            self.at += 1;
-        }
-        match self.peek() {
-            Some(b'0') => self.at += 1,
-            Some(b'1'..=b'9') => self.digits(),
-            _ => return self.unexpected_value(key, start),
-        }
-
-        let mut whole = true;
-        if self.peek() == Some(b'.') {
-            self.at += 1;
-            if !self.need_digits() {
-                return self.unexpected_value(key, start);
-            }
-            whole = false;
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.at += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.at += 1;
-            }
-            if !self.need_digits() {
-                return self.unexpected_value(key, start);
-            }
-            whole = false;
+        self.at += self.text.as_bytes()[start..self.end]
+            .iter()
+            .take_while(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'.' | b'-')
+            })
+            .count();
+        let span = start..self.at;
+        let run = &self.text[span.clone()];
+        if is_number(run) {
+            return self.builder.scalar(key, span, number_value(run));
         }
 
-        let text = &self.text[start..self.at];
-        let value = match whole {
-            true => match text.parse::<i64>() {
-                Ok(value) => Scalar::Int(value),
-                Err(_) => Decimal::from_str(text)
-                    .map_or_else(|_| Scalar::Float(float(text)), Scalar::Decimal),
+        let id = match respell(run) {
+            Some(respelled) => {
+                for (kind, message) in respelled.broken {
+                    let fix = respelled
+                        .json
+                        .as_ref()
+                        .map(|json| fix(json.as_str(), span.clone(), json, true));
+                    self.error(kind, span.clone(), message, fix);
+                }
+                self.builder.scalar(key, span, respelled.value)
             },
-            false => Scalar::Float(float(text)),
+            None => {
+                self.error(ProblemKind::NotANumber, span.clone(), "not a number", None);
+                self.builder.scalar(key, span, Scalar::Str(run))
+            },
         };
-        self.builder.scalar(key, start..self.at, value)
+        self.builder.mark_recovered(id);
+        id
     }
 
-    fn digits(&mut self) {
-        while matches!(self.peek(), Some(b'0'..=b'9')) {
-            self.at += 1;
-        }
-    }
-
-    /// Steps past one digit or more, or answers `false` where none stands.
-    fn need_digits(&mut self) -> bool {
-        if !matches!(self.peek(), Some(b'0'..=b'9')) {
-            return false;
-        }
-        self.digits();
-        true
-    }
-
-    /// Reads the literal `word`, which holds `value`, or the unexpected run at
-    /// the cursor where the text spells something else.
-    fn word(&mut self, key: Option<&str>, word: &str, value: Scalar<'_>) -> NodeId {
+    /// Reads the bare word at the cursor, which is a literal, `Infinity` or
+    /// `NaN`, or text with no quotes that reads as the string it spells.
+    ///
+    /// Where no bare word starts, the run at the cursor reads as unexpected
+    /// text.
+    fn bare(&mut self, key: Option<&str>) -> NodeId {
         let start = self.at;
-        if !self.text.as_bytes()[start..self.end].starts_with(word.as_bytes()) {
-            return self.unexpected_value(key, start);
+        let end = self.bare_end(start);
+        let word = &self.text[start..end];
+        let literal = match word {
+            "" => return self.unexpected_value(key, start),
+            "Infinity" | "NaN" => return self.number(key),
+            "true" => Some(Scalar::Bool(true)),
+            "false" => Some(Scalar::Bool(false)),
+            "null" => Some(Scalar::Null),
+            _ => None,
+        };
+        self.at = end;
+        if let Some(literal) = literal {
+            return self.builder.scalar(key, start..end, literal);
         }
-        self.at = start + word.len();
-        self.builder.scalar(key, start..self.at, value)
+
+        self.error(
+            ProblemKind::UnquotedText,
+            start..end,
+            "unquoted text",
+            Some(fix("quote it", start..end, &quoted(word), false)),
+        );
+        let id = self.builder.scalar(key, start..end, Scalar::Str(word));
+        self.builder.mark_recovered(id);
+        id
     }
 
     /// Reads the run from `start`, which starts no value, as a null, recorded
@@ -736,6 +839,15 @@ impl<'a> Reader<'a> {
             .iter()
             .position(|byte| RUN_ENDS.contains(byte))
             .map_or(self.end, |at| from + at)
+    }
+
+    /// The end of the bare word that starts at `start`, at the first of
+    /// [`BARE_ENDS`] or the end, which is `start` itself where none starts.
+    fn bare_end(&self, start: usize) -> usize {
+        self.text.as_bytes()[start..self.end]
+            .iter()
+            .position(|byte| BARE_ENDS.contains(byte))
+            .map_or(self.end, |at| start + at)
     }
 
     /// Skips blank space and comments, each comment with a warning.
@@ -815,6 +927,62 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Whether `text` is a number as JSON spells one, matching
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
+pub(crate) fn is_number(text: &str) -> bool {
+    let unsigned = text.strip_prefix('-').unwrap_or(text).as_bytes();
+    if matches!(unsigned, [b'0', b'0'..=b'9', ..]) {
+        return false;
+    }
+    let Some(mut rest) = after_digits(unsigned) else {
+        return false;
+    };
+
+    if let [b'.', fraction @ ..] = rest {
+        let Some(after) = after_digits(fraction) else {
+            return false;
+        };
+        rest = after;
+    }
+    if let [b'e' | b'E', exponent @ ..] = rest {
+        let unsigned = match exponent {
+            [b'+' | b'-', unsigned @ ..] => unsigned,
+            unsigned => unsigned,
+        };
+        let Some(after) = after_digits(unsigned) else {
+            return false;
+        };
+        rest = after;
+    }
+    rest.is_empty()
+}
+
+/// The bytes after the run of ASCII digits that `bytes` starts with, or
+/// `None` when it starts with no digit.
+fn after_digits(bytes: &[u8]) -> Option<&[u8]> {
+    let count = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    (count > 0).then(|| &bytes[count..])
+}
+
+/// Writes `text` as a JSON string, with the two-character escapes for a
+/// quote, a backslash, a line feed, a carriage return, and a tab, and
+/// `\u00XX` for every other character below U+0020.
+pub(crate) fn write_string(out: &mut impl Write, text: &str) -> fmt::Result {
+    out.write_char('"')?;
+    for character in text.chars() {
+        match character {
+            '"' => out.write_str("\\\"")?,
+            '\\' => out.write_str("\\\\")?,
+            control if control < ' ' => out.write_str(&escaped(control))?,
+            other => out.write_char(other)?,
+        }
+    }
+    out.write_char('"')
+}
+
 /// The depth inside a container opened at `depth`, or `None` past
 /// [`MAX_DEPTH`].
 fn deeper(depth: usize) -> Option<usize> {
@@ -833,10 +1001,147 @@ fn fix(label: impl Into<String>, range: Range<usize>, text: &str, safe: bool) ->
     }
 }
 
+/// Reads `run`, a number spelled outside JSON, as the number it means, or
+/// answers `None` where it means none.
+///
+/// The rules apply in a fixed order, each to what the rules before it leave,
+/// so `+.5_0` breaks three and respells as `0.50`. A sign takes no second
+/// sign after it. A hex number past 128 bits means none, since its decimal
+/// digits take a conversion whose cost grows with the square of its length.
+fn respell(run: &str) -> Option<Respelled> {
+    let mut broken = Vec::new();
+    let (sign, magnitude) = match run.as_bytes().first() {
+        Some(b'+') => {
+            broken.push((ProblemKind::LeadingPlus, "number: no leading +"));
+            ("", &run[1..])
+        },
+        Some(b'-') => ("-", &run[1..]),
+        _ => ("", run),
+    };
+    if magnitude.starts_with(['+', '-']) {
+        return None;
+    }
+
+    let infinite = match magnitude {
+        "Infinity" => Some(f64::INFINITY),
+        "NaN" => Some(f64::NAN),
+        _ => None,
+    };
+    if let Some(infinite) = infinite {
+        broken.push((ProblemKind::NotFinite, "number: no NaN or Infinity"));
+        let value = if sign.is_empty() { infinite } else { -infinite };
+        return Some(Respelled {
+            broken,
+            json: None,
+            value: Scalar::Float(value),
+        });
+    }
+
+    let mut digits = magnitude.replace('_', "");
+    if digits.len() < magnitude.len() {
+        broken.push((ProblemKind::DigitSeparator, "number: no _ separators"));
+    }
+    if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+        && !hex.is_empty()
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        broken.push((ProblemKind::Hex, "number: no hex"));
+        digits = u128::from_str_radix(hex, 16).ok()?.to_string();
+    }
+    if digits.starts_with('.') && digits[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        broken.push((ProblemKind::LeadingDot, "number: no leading ."));
+        digits.insert(0, '0');
+    }
+    let mantissa = digits.find(['e', 'E']).unwrap_or(digits.len());
+    if digits[..mantissa].ends_with('.')
+        && digits[..mantissa - 1].ends_with(|c: char| c.is_ascii_digit())
+    {
+        broken.push((ProblemKind::TrailingDot, "number: no trailing ."));
+        digits.insert(mantissa, '0');
+    }
+    if digits.starts_with('0') && digits[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        broken.push((ProblemKind::LeadingZeros, "number: no leading zeros"));
+        let significant = digits.trim_start_matches('0');
+        digits = match significant.starts_with(|c: char| c.is_ascii_digit()) {
+            true => significant.to_string(),
+            false => format!("0{significant}"),
+        };
+    }
+
+    let json = format!("{sign}{digits}");
+    is_number(&json).then(|| Respelled {
+        broken,
+        value: number_value(&json),
+        json: Some(json),
+    })
+}
+
+/// The value of `json`, a number as JSON spells it, by the rules of
+/// [`read`].
+fn number_value(json: &str) -> Scalar<'static> {
+    if json.contains(['.', 'e', 'E']) {
+        return Scalar::Float(float(json));
+    }
+    match json.parse::<i64>() {
+        Ok(value) => Scalar::Int(value),
+        Err(_) => {
+            Decimal::from_str(json).map_or_else(|_| Scalar::Float(float(json)), Scalar::Decimal)
+        },
+    }
+}
+
 /// The float a JSON number spells, which every number the reader accepts
 /// does.
 fn float(text: &str) -> f64 {
     text.parse().unwrap_or(f64::NAN)
+}
+
+/// `text` as a JSON string, as [`write_string`] writes it.
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    let _ = write_string(&mut out, text);
+    out
+}
+
+/// `inner`, the text between the quotes of a string in single quotes,
+/// respelled in double quotes.
+///
+/// The escapes keep their spelling, except `\'`, which double quotes do not
+/// need. A `"` takes an escape, and so does a raw control character, which
+/// JSON holds only as one.
+fn double_quoted(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len() + 2);
+    out.push('"');
+    let mut chars = inner.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => match chars.next() {
+                Some('\'') => out.push('\''),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                },
+                None => out.push('\\'),
+            },
+            '"' => out.push_str("\\\""),
+            control if control < ' ' => out.push_str(&escaped(control)),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The escape JSON writes for `control`, a character below U+0020.
+fn escaped(control: char) -> Cow<'static, str> {
+    match control {
+        '\t' => Cow::Borrowed("\\t"),
+        '\n' => Cow::Borrowed("\\n"),
+        '\r' => Cow::Borrowed("\\r"),
+        _ => Cow::Owned(format!("\\u{:04x}", u32::from(control))),
+    }
 }
 
 #[cfg(test)]
@@ -847,7 +1152,7 @@ mod tests {
             json::{self, Dialect},
             problem::{Fix, Level, Problem, ProblemKind},
         },
-        edit::TextEdit,
+        edit::{self, TextEdit},
         fixtures::ORDERS,
         value::{Kind, Scalar, Value},
     };
@@ -861,9 +1166,31 @@ mod tests {
 {"order_id": 10243, "status": "paid", "customer": {"name": "Kai", "tier": "gold"}, "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}], "coupon": null, "total": 77.50}
 "#;
 
+    /// The settings file of the error board, which breaks JSON nine times and
+    /// holds one comment.
+    const STOAT_JSON: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron",],
+  "editor": {
+    "tab_width": 4
+    "line_numbers": "relative",
+    'theme': "ermine_night",
+    wrap: true,
+  },
+  // local overrides
+  "limits": { "max_files": 2_000, "timeout": .5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
+
     /// A problem as the line and the column it starts at, its message, and its
     /// fix's label and safety.
     type Note<'a> = (u32, u32, &'a str, Option<(&'a str, bool)>);
+
+    /// A problem as its kind, the text its fix writes, and whether the fix is
+    /// safe.
+    type Respelling = (ProblemKind, Option<(String, bool)>);
 
     fn read(text: &str) -> Arc<Doc> {
         json::read("orders.json", Arc::from(text), Dialect::Json)
@@ -916,6 +1243,42 @@ mod tests {
 
     fn kinds(doc: &Arc<Doc>) -> Vec<ProblemKind> {
         doc.problems().iter().map(|problem| problem.kind).collect()
+    }
+
+    fn respellings(doc: &Arc<Doc>) -> Vec<Respelling> {
+        doc.problems()
+            .iter()
+            .map(|problem| {
+                let fix = problem
+                    .fix
+                    .as_ref()
+                    .map(|fix| (fix.edit.text.clone(), fix.safe));
+                (problem.kind, fix)
+            })
+            .collect()
+    }
+
+    /// The path of each node of `doc` marked recovered, in text order.
+    fn recovered(doc: &Arc<Doc>) -> Vec<String> {
+        let mut paths = Vec::new();
+        let mut stack = vec![doc.root()];
+        while let Some(node) = stack.pop() {
+            if node.recovered() {
+                paths.push(node.path());
+            }
+            stack.extend(node.children().into_iter().rev());
+        }
+        paths
+    }
+
+    /// The values and the problems of `[run]`.
+    fn read_number(run: &str) -> (Vec<Value>, Vec<Respelling>) {
+        let doc = read(&format!("[{run}]"));
+        (records(&doc), respellings(&doc))
+    }
+
+    fn safe(kind: ProblemKind, text: &str) -> Respelling {
+        (kind, Some((text.to_string(), true)))
     }
 
     #[test]
@@ -1105,7 +1468,7 @@ mod tests {
                     ],
                     vec![(1, 4, "string: raw control character")],
                     vec![
-                        (1, 2, "unexpected text"),
+                        (1, 2, "unquoted text"),
                         (1, 5, "missing ] for the array on line 1"),
                     ],
                 ],
@@ -1305,6 +1668,352 @@ mod tests {
         assert_eq!(
             (fields(&flat), flat.root().recovered(), fields(&nested)),
             (vec![true, false], false, vec![true, false, true]),
+        );
+    }
+
+    #[test]
+    fn the_board_file_reads_with_nine_errors_and_a_warning() {
+        let doc = read(STOAT_JSON);
+        let problems = kinds(&doc)
+            .into_iter()
+            .zip(notes(&doc))
+            .map(|(kind, (line, _, message, fix))| (kind, line, message, fix))
+            .collect::<Vec<_>>();
+        let limits = records(&doc)[0].field("limits").expect("the limits");
+
+        assert_eq!(
+            (
+                problems,
+                doc.error_count(),
+                doc.root().children().len(),
+                limits.field("max_files"),
+                limits.field("timeout"),
+                recovered(&doc),
+            ),
+            (
+                vec![
+                    (
+                        ProblemKind::TrailingComma,
+                        4,
+                        "trailing comma",
+                        Some(("remove", true))
+                    ),
+                    (
+                        ProblemKind::MissingComma,
+                        6,
+                        "missing comma before \"line_numbers\"",
+                        Some(("insert ,", true))
+                    ),
+                    (
+                        ProblemKind::SingleQuotes,
+                        8,
+                        "single quotes",
+                        Some(("use \"theme\"", true))
+                    ),
+                    (
+                        ProblemKind::UnquotedKey,
+                        9,
+                        "unquoted key",
+                        Some(("quote it", true))
+                    ),
+                    (
+                        ProblemKind::TrailingComma,
+                        9,
+                        "trailing comma",
+                        Some(("remove", true))
+                    ),
+                    (
+                        ProblemKind::Comment,
+                        11,
+                        "comment: not JSON, kept \u{b7} JSONC would allow it",
+                        None
+                    ),
+                    (
+                        ProblemKind::DigitSeparator,
+                        12,
+                        "number: no _ separators",
+                        Some(("2000", true))
+                    ),
+                    (
+                        ProblemKind::LeadingDot,
+                        12,
+                        "number: no leading .",
+                        Some(("0.5", true))
+                    ),
+                    (
+                        ProblemKind::UnterminatedString,
+                        13,
+                        "unterminated string: closed at end of line",
+                        Some(("close \"", false))
+                    ),
+                    (
+                        ProblemKind::MissingCloser,
+                        15,
+                        "missing } for the object on line 1",
+                        Some(("insert }", false))
+                    ),
+                ],
+                9,
+                7,
+                Some(Value::Int(2000)),
+                Some(Value::Float(0.5)),
+                [
+                    "$.features",
+                    "$.editor",
+                    "$.editor.theme",
+                    "$.editor.wrap",
+                    "$.limits",
+                    "$.limits.max_files",
+                    "$.limits.timeout",
+                    "$.motd",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+        );
+    }
+
+    #[test]
+    fn a_recovered_number_shows_its_meant_value() {
+        let limits = records(&read(STOAT_JSON))[0]
+            .field("limits")
+            .expect("the limits");
+        let shown = |name: &str| {
+            let value = limits.field(name).expect("a limit");
+            (value.to_string(), edit::literal(&value))
+        };
+
+        assert_eq!(
+            [shown("max_files"), shown("timeout")],
+            [
+                ("2000".to_string(), "2000".to_string()),
+                ("0.5".to_string(), "0.5".to_string()),
+            ],
+        );
+    }
+
+    #[test]
+    fn numbers_outside_json_read_as_what_they_mean() {
+        let runs = [
+            "+1", "007", "00.5", "0xFF", "-0x1f", "5.", "5.e3", "+.5_0", "-0_7",
+        ];
+
+        assert_eq!(
+            runs.map(read_number),
+            [
+                (
+                    vec![Value::Int(1)],
+                    vec![safe(ProblemKind::LeadingPlus, "1")]
+                ),
+                (
+                    vec![Value::Int(7)],
+                    vec![safe(ProblemKind::LeadingZeros, "7")]
+                ),
+                (
+                    vec![Value::Float(0.5)],
+                    vec![safe(ProblemKind::LeadingZeros, "0.5")]
+                ),
+                (vec![Value::Int(255)], vec![safe(ProblemKind::Hex, "255")]),
+                (vec![Value::Int(-31)], vec![safe(ProblemKind::Hex, "-31")]),
+                (
+                    vec![Value::Float(5.0)],
+                    vec![safe(ProblemKind::TrailingDot, "5.0")]
+                ),
+                (
+                    vec![Value::Float(5000.0)],
+                    vec![safe(ProblemKind::TrailingDot, "5.0e3")]
+                ),
+                (
+                    vec![Value::Float(0.5)],
+                    vec![
+                        safe(ProblemKind::LeadingPlus, "0.50"),
+                        safe(ProblemKind::DigitSeparator, "0.50"),
+                        safe(ProblemKind::LeadingDot, "0.50"),
+                    ]
+                ),
+                (
+                    vec![Value::Int(-7)],
+                    vec![
+                        safe(ProblemKind::DigitSeparator, "-7"),
+                        safe(ProblemKind::LeadingZeros, "-7"),
+                    ]
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn infinity_reads_as_a_float_and_a_non_number_as_its_text() {
+        let huge = format!("0x1{}", "0".repeat(32));
+        let runs = [
+            "-Infinity",
+            "Infinity",
+            "+Infinity",
+            "NaN",
+            "12abc",
+            "-",
+            ".",
+            "+-1",
+            "0x+1",
+            huge.as_str(),
+        ];
+        let read_as = runs.map(|run| {
+            let (values, problems) = read_number(run);
+            let shown: Vec<String> = values.iter().map(ToString::to_string).collect();
+            let kinds: Vec<ProblemKind> = problems.iter().map(|(kind, _)| *kind).collect();
+            let fixed = problems.iter().any(|(_, fix)| fix.is_some());
+            (shown, kinds, fixed)
+        });
+        let not_a_number =
+            |text: &str| (vec![text.to_string()], vec![ProblemKind::NotANumber], false);
+
+        assert_eq!(
+            read_as,
+            [
+                (
+                    vec!["-inf".to_string()],
+                    vec![ProblemKind::NotFinite],
+                    false
+                ),
+                (vec!["inf".to_string()], vec![ProblemKind::NotFinite], false),
+                (
+                    vec!["inf".to_string()],
+                    vec![ProblemKind::LeadingPlus, ProblemKind::NotFinite],
+                    false
+                ),
+                (vec!["NaN".to_string()], vec![ProblemKind::NotFinite], false),
+                not_a_number("12abc"),
+                not_a_number("-"),
+                not_a_number("."),
+                not_a_number("+-1"),
+                not_a_number("0x+1"),
+                not_a_number(&huge),
+            ],
+        );
+    }
+
+    #[test]
+    fn single_quotes_respell_in_double_quotes() {
+        let doc = read(r#"{'it': 'it\'s "x"'}"#);
+        let control = read("['a\tb']");
+        let edits: Vec<Option<TextEdit>> = control
+            .problems()
+            .iter()
+            .map(|problem| problem.fix.as_ref().map(|fix| fix.edit.clone()))
+            .collect();
+        let others = [r#"["it\'s"]"#, "['open"].map(read);
+        let respelled = TextEdit {
+            range: 1..6,
+            text: "\"a\\tb\"".to_string(),
+        };
+
+        assert_eq!(
+            (
+                records(&doc)[0].field("it"),
+                respellings(&doc),
+                recovered(&doc),
+                kinds(&control),
+                edits,
+                others.each_ref().map(notes),
+            ),
+            (
+                Some(Value::Str(Arc::from("it's \"x\""))),
+                vec![
+                    safe(ProblemKind::SingleQuotes, "\"it\""),
+                    safe(ProblemKind::SingleQuotes, r#""it's \"x\"""#),
+                ],
+                vec!["$.it".to_string()],
+                vec![ProblemKind::SingleQuotes, ProblemKind::ControlCharacter],
+                vec![Some(respelled.clone()), Some(respelled)],
+                [
+                    vec![(1, 5, "string: unknown escape \\'", None)],
+                    vec![
+                        (
+                            1,
+                            2,
+                            "unterminated string: closed at end of line",
+                            Some(("close '", false))
+                        ),
+                        (1, 2, "single quotes", None),
+                        (
+                            1,
+                            7,
+                            "missing ] for the array on line 1",
+                            Some(("insert ]", false))
+                        ),
+                    ],
+                ],
+            ),
+        );
+    }
+
+    #[test]
+    fn unquoted_keys_and_text_read_as_strings() {
+        let docs = [
+            "{wrap: true// on\n}",
+            r"{a\b: hello}",
+            "[hello, /x]",
+            "{[]}",
+        ]
+        .map(read);
+        let field = |doc: &Arc<Doc>, name: &str| records(doc)[0].field(name);
+        let text = |kind| (kind, Some(("\"hello\"".to_string(), false)));
+
+        assert_eq!(
+            (
+                docs.each_ref().map(respellings),
+                field(&docs[0], "wrap"),
+                field(&docs[1], r"a\b"),
+                records(&docs[2]),
+                docs.each_ref().map(recovered),
+            ),
+            (
+                [
+                    vec![
+                        safe(ProblemKind::UnquotedKey, "\"wrap\""),
+                        (ProblemKind::Comment, None),
+                    ],
+                    vec![
+                        safe(ProblemKind::UnquotedKey, r#""a\\b""#),
+                        text(ProblemKind::UnquotedText),
+                    ],
+                    vec![
+                        text(ProblemKind::UnquotedText),
+                        (ProblemKind::UnexpectedText, None),
+                    ],
+                    vec![
+                        (ProblemKind::UnexpectedText, None),
+                        (ProblemKind::UnexpectedCloser, Some((String::new(), false))),
+                    ],
+                ],
+                Some(Value::Bool(true)),
+                Some(Value::Str(Arc::from("hello"))),
+                vec![Value::Str(Arc::from("hello")), Value::Null],
+                [
+                    vec!["$.wrap".to_string()],
+                    vec![r"$.`a\b`".to_string()],
+                    vec!["$[0]".to_string(), "$[1]".to_string()],
+                    Vec::new(),
+                ],
+            ),
+        );
+    }
+
+    #[test]
+    fn a_single_quoted_string_holds_its_brackets() {
+        let deep = read(&format!("{}'a]'{}", "[".repeat(513), "]".repeat(513)));
+        let crowded = read(r#"["a" 'b c']"#);
+
+        assert_eq!(
+            (places(&deep), places(&crowded), recovered(&crowded)),
+            (
+                vec![(1, 513, "nests deeper than 512 levels")],
+                vec![
+                    (1, 5, "missing comma before 'b c'"),
+                    (1, 6, "single quotes"),
+                ],
+                vec!["$[1]".to_string()],
+            ),
         );
     }
 }

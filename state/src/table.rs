@@ -4770,7 +4770,7 @@ mod tests {
                     "bad.json: line 1, column 3: missing } for the object on line 1".to_string()
                 )),
                 Err(SourceError::Failed(
-                    "word.json: line 1, column 2: unexpected text".to_string()
+                    "word.json: line 1, column 2: unquoted text".to_string()
                 )),
                 Ok(1),
             ],

@@ -20,6 +20,7 @@
 
 use crate::{
     diag::{Code, Diagnostic},
+    doc::json,
     plan::TableName,
     span::Span,
     sql,
@@ -288,7 +289,9 @@ pub fn literal(value: Option<&Value>, ty: &ColumnType) -> String {
                 .collect();
             format!("{{{}}}", fields.join(", "))
         },
-        (ColumnType::Json, _) => sql::quote_text(&fmt::from_fn(|f| json(f, value)).to_string()),
+        (ColumnType::Json, _) => {
+            sql::quote_text(&fmt::from_fn(|f| write_json(f, value)).to_string())
+        },
         _ => sql::quote_text(&value.to_string()),
     }
 }
@@ -593,10 +596,10 @@ fn create(replace: bool) -> &'static str {
 /// refuses. A float that is not finite is `null`, a temporal is its text in a
 /// string, and a tagged value is its payload, or its tag in a string when it
 /// has none.
-fn json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
+fn write_json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
     if let Some(node) = value.origin()
         && node.kind().is_number()
-        && json_number(node.text())
+        && json::is_number(node.text())
     {
         return f.write_str(node.text());
     }
@@ -609,7 +612,7 @@ fn json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
             Scalar::Float(float) if float.is_finite() => write!(f, "{float:?}"),
             Scalar::Float(_) => f.write_str("null"),
             Scalar::Decimal(decimal) => write!(f, "{decimal}"),
-            Scalar::Str(text) => json_string(f, text),
+            Scalar::Str(text) => json::write_string(f, text),
             Scalar::Temporal(temporal) => write!(f, "\"{temporal}\""),
         };
     }
@@ -621,7 +624,7 @@ fn json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
                 if at > 0 {
                     f.write_char(',')?;
                 }
-                json(f, child)?;
+                write_json(f, child)?;
             }
             f.write_char(']')
         },
@@ -631,76 +634,17 @@ fn json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
                 if at > 0 {
                     f.write_char(',')?;
                 }
-                json_string(f, name)?;
+                json::write_string(f, name)?;
                 f.write_char(':')?;
-                json(f, child)?;
+                write_json(f, child)?;
             }
             f.write_char('}')
         },
         _ => match value.payload() {
-            Some(payload) => json(f, &payload),
-            None => json_string(f, value.tag().unwrap_or_default()),
+            Some(payload) => write_json(f, &payload),
+            None => json::write_string(f, value.tag().unwrap_or_default()),
         },
     }
-}
-
-/// Write `text` as a JSON string, with the two-character escapes for a quote,
-/// a backslash, a line feed, a carriage return, and a tab, and `\u00XX` for
-/// every other character below U+0020.
-fn json_string(f: &mut Formatter<'_>, text: &str) -> fmt::Result {
-    f.write_char('"')?;
-    for character in text.chars() {
-        match character {
-            '"' => f.write_str("\\\"")?,
-            '\\' => f.write_str("\\\\")?,
-            '\n' => f.write_str("\\n")?,
-            '\r' => f.write_str("\\r")?,
-            '\t' => f.write_str("\\t")?,
-            control if control < ' ' => write!(f, "\\u{:04x}", u32::from(control))?,
-            other => f.write_char(other)?,
-        }
-    }
-    f.write_char('"')
-}
-
-/// Whether `text` is a number as JSON spells one, matching
-/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
-fn json_number(text: &str) -> bool {
-    let unsigned = text.strip_prefix('-').unwrap_or(text).as_bytes();
-    if matches!(unsigned, [b'0', b'0'..=b'9', ..]) {
-        return false;
-    }
-    let Some(mut rest) = after_digits(unsigned) else {
-        return false;
-    };
-
-    if let [b'.', fraction @ ..] = rest {
-        let Some(after) = after_digits(fraction) else {
-            return false;
-        };
-        rest = after;
-    }
-    if let [b'e' | b'E', exponent @ ..] = rest {
-        let unsigned = match exponent {
-            [b'+' | b'-', unsigned @ ..] => unsigned,
-            unsigned => unsigned,
-        };
-        let Some(after) = after_digits(unsigned) else {
-            return false;
-        };
-        rest = after;
-    }
-    rest.is_empty()
-}
-
-/// The bytes after the run of ASCII digits that `bytes` starts with, or
-/// `None` when it starts with no digit.
-fn after_digits(bytes: &[u8]) -> Option<&[u8]> {
-    let count = bytes
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    (count > 0).then(|| &bytes[count..])
 }
 
 #[cfg(test)]

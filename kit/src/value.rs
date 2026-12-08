@@ -365,12 +365,14 @@ impl Hash for Value {
 /// A string writes without quotes, a temporal in its ISO 8601 form, and a
 /// decimal with its scale, so `59.00d` shows `59.00`. A number read from a
 /// file writes as the file spells it, less the quotes of a quoted CSV cell,
-/// so the cell `"12"` shows `12`. A tagged value writes its tag before its
-/// payload, as `Drop(14, 32)`.
+/// so the cell `"12"` shows `12`. A number its reader had to respell writes
+/// as the number it means, so `2_000` in a JSON file shows `2000`. A tagged
+/// value writes its tag before its payload, as `Drop(14, 32)`.
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Value::Node(node) = self
             && node.kind().is_number()
+            && !node.recovered()
         {
             return f.write_str(&csv::content(node.text()));
         }
