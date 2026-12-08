@@ -4556,6 +4556,98 @@ fn a_nested_duckdb_table_draws_its_previews_and_its_open_row() {
     expect_checks(&shot, &mut home, &checks, "duck_nested");
 }
 
+/// A DuckDB file opens with its catalog's panel on an island of its own.
+///
+/// The island is 230 px wide from x 8. The ground shows in the 8 px after it,
+/// and the grid's island starts at x 246, 6 px before the frame's border at
+/// x 252.
+///
+/// The panel's rows stand 18 px apart from y 40, 4 px under the island's top
+/// at y 36. They list the database, `main`, `reps`, `sales`, the view
+/// `rev_by_rep` from y 112, `staging`, `returns_raw`, the `files` heading
+/// from y 166, and `data/returns.csv`. The selected row is the row of the
+/// relation the database lists first, so its checks read whole pixel columns
+/// rather than one row. Its bar crosses the island with square corners, so the
+/// columns at the island's two ends hold the bar's full 18 px, and the
+/// columns past them hold none of it.
+///
+/// The `files` heading and the file's row land with the walk of the
+/// workspace's files. The walk runs off the run loop and can end after the
+/// first frame settles, so the scene waits for the heading's ink anywhere
+/// over the panel's rows. A heading out of its place then fails the check of
+/// its row rather than the wait.
+///
+/// The names draw at the Caption size, where antialiasing leaves few pixels
+/// within [`near`] of their colors, so each counts by hue. The database's cyan
+/// is a pixel whose green and blue each pass its red by more than 40. The
+/// view's violet is one whose blue passes its green by more than 40 and whose
+/// red passes it by more than 20. The heading's amber is one whose red passes
+/// its blue by more than 30 and whose green passes it by more than 20. The
+/// labels' gray passes none of these.
+#[test]
+fn a_duckdb_file_opens_with_its_catalog_panel() {
+    let mut home = support::scratch_home();
+    let cyan = |[r, g, b]: [u8; 3]| g > r.saturating_add(40) && b > r.saturating_add(40);
+    let violet = |[r, g, b]: [u8; 3]| b > g.saturating_add(40) && r > g.saturating_add(20);
+    let amber = |[r, g, b]: [u8; 3]| r > b.saturating_add(30) && g > b.saturating_add(20);
+    let (rows, heading) = ((8, 36, 230, 300), (16, 166, 60, 18));
+    let shot = {
+        let mut session = spawn_settled(home.path(), "duck-catalog", "stoat.duckdb");
+        wait_for(&mut session, "the catalog's files heading", |shot| {
+            pixels_where(shot, rows, amber) > 10
+        });
+        session.snapshot().expect("a snapshot")
+    };
+
+    let checks = [
+        (
+            "the selected row's left end",
+            pixels_of(&shot, (8, 36, 1, 300), SELECT) == 18,
+        ),
+        (
+            "no selected row before the island",
+            pixels_of(&shot, (0, 36, 8, 300), SELECT) == 0,
+        ),
+        (
+            "the selected row's right end",
+            pixels_of(&shot, (237, 36, 1, 300), SELECT) == 18,
+        ),
+        (
+            "no selected row past the island",
+            pixels_of(&shot, (238, 36, 8, 300), SELECT) == 0,
+        ),
+        (
+            "the ground between the islands",
+            pixels_of(&shot, (238, 60, 8, 300), GROUND) == 2400,
+        ),
+        (
+            "the panel's fill on a row with no text",
+            pixels_of(&shot, (200, 300, 38, 18), BASE) == 684,
+        ),
+        (
+            "the grid's island before the frame",
+            pixels_of(&shot, (246, 300, 6, 18), BASE) == 108,
+        ),
+        (
+            "the frame's left border",
+            pixels_where(&shot, (252, 60, 1, 600), |pixel| near(pixel, DUCK_FRAME)) == 600,
+        ),
+        (
+            "the database row's name",
+            pixels_where(&shot, (16, 40, 110, 18), cyan) > 20,
+        ),
+        (
+            "the view row's name",
+            pixels_where(&shot, (40, 112, 180, 18), violet) > 20,
+        ),
+        (
+            "the files heading",
+            pixels_where(&shot, heading, amber) > 10,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "duck_catalog");
+}
+
 /// The csv of the `duck-table` fixture opens raw, with its Import Notice in a
 /// raised box at the ring's lower right, and Escape takes the box down.
 ///
