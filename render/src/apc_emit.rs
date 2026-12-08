@@ -3361,10 +3361,12 @@ fn run_pointer_regions(stoat: &Stoat) -> Vec<PoolRegionCommand> {
 }
 
 /// The pointer region of each split or floating pane whose table last drew at
-/// the boards' pixels, in the pane's own pool over the rect of that paint.
+/// the boards' pixels, in the pane's own pool over the pane's whole area.
 ///
-/// The pane fills no page, so its pool holds none and gives a press the pixel
-/// from the corner of the box the paint stored.
+/// The region takes in the catalog panel beside the table too, so a press on
+/// the panel reports its pixel as a press on the grid does. The pane fills no
+/// page, so its pool holds none and gives a press the pixel from the pane's
+/// corner.
 fn table_pointer_regions(stoat: &Stoat) -> Vec<PoolRegionCommand> {
     let ws = stoat.active_workspace();
     ws.panes
@@ -3373,7 +3375,8 @@ fn table_pointer_regions(stoat: &Stoat) -> Vec<PoolRegionCommand> {
             let View::Table(id) = pane.view else {
                 return None;
             };
-            let area = ws.tables.get(id)?.pixel_box?.area;
+            ws.tables.get(id)?.pixel_box?;
+            let area = pane.area;
             Some(PoolRegionCommand {
                 pool: pane.index,
                 top: area.y,

@@ -1,6 +1,6 @@
 use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
@@ -27,7 +27,10 @@ use stoat::{
     table::{
         self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
         TableResult, TableSource, TableState,
-        catalog::{Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, TableDrop},
+        catalog::{
+            self, Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, PANEL_CELLS, PanelPlace,
+            TableDrop,
+        },
         relation::{self, RelationRef},
         write,
     },
@@ -2042,6 +2045,12 @@ fn duck_table(name: &str, sql: &str) -> TestHarness {
     h
 }
 
+/// The area of `h`'s focused pane.
+fn focused_area(h: &TestHarness) -> Rect {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).area
+}
+
 /// [`catalog_with_files`] with no file beside the database.
 fn catalog_table(name: &str, sql: &str) -> TestHarness {
     catalog_with_files(name, sql, &[])
@@ -2225,10 +2234,15 @@ fn a_duckdb_file_the_host_cannot_open_keeps_the_pane() {
 
 /// A database file opens with the catalog of its schemas, tables, and views,
 /// the row of the relation its view shows selected. Its 120 cell pane shows
-/// the panel, whose foot lists the labeled keys of the panel's key block.
+/// the panel in its first cells, whose foot lists the labeled keys of the
+/// panel's key block.
 #[test]
 fn a_database_file_opens_with_its_catalog() {
     let h = catalog_table("stoat.duckdb", &catalog_sql());
+    let panel = Rect {
+        width: PANEL_CELLS,
+        ..focused_area(&h)
+    };
 
     assert_eq!(
         focused_table(&h).catalog,
@@ -2237,6 +2251,7 @@ fn a_database_file_opens_with_its_catalog() {
             rows: catalog_sql_rows(),
             selected: 3,
             shown: true,
+            panel_at: Some(PanelPlace::Cells(panel)),
             hints: [
                 ("Tab", "grid"),
                 ("Ret", "open"),
@@ -2352,6 +2367,55 @@ fn j_and_k_move_the_catalog_selection_and_stop_at_its_ends() {
     h.type_keys("j j j j j j j j");
 
     assert_eq!([first, catalog_selected(&h)], [0, 6]);
+}
+
+/// A left press and its release at screen cell `x`, `y` of `h`.
+fn click(h: &mut TestHarness, x: u16, y: u16) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        h.stoat.update(mouse_event(kind, x, y));
+    }
+}
+
+/// A press inside the catalog panel under its seven rows gives the panel the
+/// keys and keeps the selection on the open relation's row. A press on a row
+/// then selects it.
+#[test]
+fn a_press_on_a_catalog_row_selects_it_and_focuses_the_panel() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    let area = focused_area(&h);
+    let mut pressed = vec![];
+    for y in [area.y + 8, area.y + 2] {
+        click(&mut h, area.x + 5, y);
+        pressed.push((catalog_selected(&h), predicate(&h, "table_focus")));
+    }
+
+    let catalog = Some(StateValue::String("catalog".into()));
+    assert_eq!(pressed, [(3, catalog.clone()), (2, catalog)]);
+}
+
+/// A press on the grid while the catalog panel holds the keys gives the grid
+/// the keys back, with the cursor on the cell pressed.
+#[test]
+fn a_press_on_the_grid_returns_the_keys_to_it() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("Tab Tab");
+    let (_, view) = catalog::split(focused_area(&h), focused_table(&h)).expect("a shown panel");
+    let body = table::regions(view, 10, 1, false).body;
+    let (column, left, _) = focused_table(&h).column_edges[2];
+    let held = predicate(&h, "table_focus");
+    click(&mut h, u16::try_from(left).expect("a cell") + 1, body.y + 1);
+
+    assert_eq!(
+        (held, predicate(&h, "table_focus"), focused_table(&h).cursor),
+        (
+            Some(StateValue::String("catalog".into())),
+            Some(StateValue::String("grid".into())),
+            (1, column),
+        ),
+    );
 }
 
 /// `Enter` on a relation's catalog row shows that relation in the pane with

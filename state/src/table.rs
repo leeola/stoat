@@ -5146,6 +5146,7 @@ mod tests {
                 rows: catalog::rows_of(database, relations, &created),
                 selected: 0,
                 shown: true,
+                panel_at: None,
                 hints: Vec::new(),
                 created: created.clone(),
                 files: files.iter().map(PathBuf::from).collect(),

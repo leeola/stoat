@@ -49,7 +49,7 @@ use crate::{
         },
     },
     run::{CmdId, GridSelection},
-    table::{self, StripHit, TableFocus, TableHit, TablePoint, catalog},
+    table::{self, StripHit, TableFocus, TableHit, TableId, TablePoint, catalog},
     term_session::TermId,
     theme::TypeRole,
     workspace::Workspace,
@@ -2168,22 +2168,34 @@ fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, ro
         return false;
     };
 
-    let pixel = stoat
-        .pool_pointer
-        .filter(|&(at, ..)| at == pool)
-        .map(|(_, x, y)| (u32::from(x), u32::from(y)));
-    let point = match table.pixel_box {
-        Some(look) => {
+    // A pane at the boards' pixels declares its pool over its whole area, so
+    // a report carries the pointer's pixel from the pane's corner. A gesture
+    // with no report keeps the middle of its cell.
+    let pixel = table.pixel_box.map(|look| {
+        let [width, height] = look.metrics.cell.map(u32::from);
+        match stoat.pool_pointer.filter(|&(at, ..)| at == pool) {
+            Some((_, x, y)) => (u32::from(x), u32::from(y)),
+            None => (
+                u32::from(col) * width + width / 2,
+                u32::from(row) * height + height / 2,
+            ),
+        }
+    });
+    let on_panel = table
+        .catalog
+        .as_ref()
+        .and_then(|catalog| catalog.row_at((area.x + col, area.y + row), pixel));
+    if let Some(selected) = on_panel {
+        press_catalog(stoat, id, selected);
+        return true;
+    }
+
+    let point = match table.pixel_box.zip(pixel) {
+        Some((look, (x, y))) => {
             let [width, height] = look.metrics.cell.map(u32::from);
-            let middle = || {
-                let col = (area.x + col).checked_sub(look.area.x)?;
-                let row = (area.y + row).checked_sub(look.area.y)?;
-                Some((
-                    u32::from(col) * width + width / 2,
-                    u32::from(row) * height + height / 2,
-                ))
-            };
-            let Some((x, y)) = pixel.or_else(middle) else {
+            let left = u32::from(look.area.x.saturating_sub(area.x)) * width;
+            let top = u32::from(look.area.y.saturating_sub(area.y)) * height;
+            let (Some(x), Some(y)) = (x.checked_sub(left), y.checked_sub(top)) else {
                 return false;
             };
             TablePoint::Px(x, y)
@@ -2228,6 +2240,22 @@ fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, ro
         },
     }
     true
+}
+
+/// Give table `id`'s catalog panel the keys after a press on it, and select
+/// the row the press landed on, if any.
+///
+/// The keys move as `Tab` moves them, so a query in insert mode leaves it.
+/// An open Column Menu closes, as a press on the grid closes it.
+fn press_catalog(stoat: &mut Stoat, id: TableId, row: Option<usize>) {
+    action_handlers::table::focus_catalog(stoat);
+    let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) else {
+        return;
+    };
+    table.menu = None;
+    if let (Some(catalog), Some(row)) = (&mut table.catalog, row) {
+        catalog.selected = row;
+    }
 }
 
 fn handle_run_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, row: u16) -> bool {

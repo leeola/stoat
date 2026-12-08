@@ -185,7 +185,7 @@ pub(crate) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
 /// the keys.
 ///
 /// A table with no catalog, or one whose pane draws no panel, keeps its focus.
-pub(super) fn focus_catalog(stoat: &mut Stoat) -> UpdateEffect {
+pub(crate) fn focus_catalog(stoat: &mut Stoat) -> UpdateEffect {
     let shown = stoat
         .active_workspace()
         .focused_table()

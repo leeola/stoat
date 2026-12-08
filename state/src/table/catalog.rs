@@ -26,7 +26,7 @@ use crate::{
     workspace::Workspace,
 };
 use futures::FutureExt;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use std::{
     collections::BTreeSet,
     fmt, iter,
@@ -111,6 +111,11 @@ pub struct Catalog {
     /// The paint writes it each frame, and the keys read it, so `Tab` reaches
     /// the panel only while it shows.
     pub shown: bool,
+    /// Where the last paint drew the panel's rows, for [`Self::row_at`] to
+    /// find the row a press lands on.
+    ///
+    /// The paint writes it each frame, `None` while the panel does not show.
+    pub panel_at: Option<PanelPlace>,
     /// The key and the label of each labeled binding of the panel's key
     /// block, in keymap order, which the panel's foot lists.
     ///
@@ -175,6 +180,60 @@ impl Catalog {
         self.join_report = None;
         self.counting = JoinCount::default();
     }
+
+    /// The index in [`Self::rows`] of the row that a press lands on, where
+    /// the last paint drew the panel.
+    ///
+    /// `Some(None)` for a press on the panel off every row it drew, and `None`
+    /// for a press off the panel or before a paint drew it. `cell` is the
+    /// press's screen cell, which a panel in cells reads. `px` is the press's
+    /// physical px from the top-left corner of the pane's area, which a panel
+    /// at the boards' pixels reads, and `None` where the pane has no pixels.
+    pub fn row_at(&self, cell: (u16, u16), px: Option<(u32, u32)>) -> Option<Option<usize>> {
+        let row = match self.panel_at? {
+            PanelPlace::Px {
+                right,
+                bottom,
+                first,
+                pitch,
+            } => {
+                let (_, y) = px.filter(|&(x, y)| x < right && y < bottom)?;
+                y.checked_sub(first)
+                    .and_then(|down| down.checked_div(pitch))
+                    .filter(|row| first + (row + 1) * pitch <= bottom)
+                    .and_then(|row| usize::try_from(row).ok())
+            },
+            PanelPlace::Cells(rect) => {
+                let (x, y) = cell;
+                if !rect.contains(Position::new(x, y)) {
+                    return None;
+                }
+                Some(usize::from(y - rect.y))
+            },
+        };
+        Some(row.filter(|&row| row < self.rows.len()))
+    }
+}
+
+/// Where a paint drew a catalog panel's rows, in the units a press on the
+/// panel reports, so the press finds the row it lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelPlace {
+    /// A panel on an island of its own at the boards' pixels, in physical px
+    /// from the top-left corner of the pane's area, which is the panel's
+    /// first cell.
+    ///
+    /// The island takes the px left of `right` and above `bottom`. Its rows
+    /// stand from `first` down, each `pitch` tall, and a row that would pass
+    /// `bottom` does not draw.
+    Px {
+        right: u32,
+        bottom: u32,
+        first: u32,
+        pitch: u32,
+    },
+    /// A panel in these screen cells, its rows one a line from the top.
+    Cells(Rect),
 }
 
 /// One side of a join that `J` in a catalog view's grid picks, a relation of
@@ -386,6 +445,7 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
         rows: rows_of(database, &relations, &created),
         selected: 0,
         shown: false,
+        panel_at: None,
         hints,
         created,
         files: Vec::new(),
@@ -1014,8 +1074,8 @@ fn relation_row(info: &RelationInfo, created: &BTreeSet<RelationRef>) -> Catalog
 #[cfg(test)]
 mod tests {
     use super::{
-        Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, TableDrop, aliases, count_statement,
-        drop_statement, join_line, join_text, list, raw_files, refresh, rows_of,
+        Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, PanelPlace, TableDrop, aliases,
+        count_statement, drop_statement, join_line, join_text, list, raw_files, refresh, rows_of,
     };
     use crate::{
         host::{RelationInfo, duckdb::RelationKind},
@@ -1111,6 +1171,7 @@ mod tests {
             rows: rows_of(database, &[reps.clone(), sales.clone()], &BTreeSet::new()),
             selected: 3,
             shown: false,
+            panel_at: None,
             hints: Vec::new(),
             created: BTreeSet::new(),
             files: Vec::new(),
@@ -1127,6 +1188,60 @@ mod tests {
         refresh(&mut catalog, &[reps], Path::new("/w"));
 
         assert_eq!([moved, catalog.selected], [4, 2]);
+    }
+
+    /// A panel at the boards' pixels reads a press by its rows' 18 px pitch
+    /// from the first row's top, 4 px down. A press above the first row, or
+    /// on the fourth row, which would pass the island's bottom and so did not
+    /// draw, lands on the panel off every row. A press right of the island
+    /// lands off the panel.
+    #[test]
+    fn row_at_reads_rows_by_their_18_px_pitch() {
+        let database = Path::new("/w/stoat.duckdb");
+        let relations = [
+            info("main", "reps", RelationKind::Table, Some(6)),
+            info("main", "sales", RelationKind::Table, Some(10)),
+        ];
+        let catalog = Catalog {
+            database: database.to_path_buf(),
+            rows: rows_of(database, &relations, &BTreeSet::new()),
+            selected: 0,
+            shown: true,
+            panel_at: Some(PanelPlace::Px {
+                right: 230,
+                bottom: 60,
+                first: 4,
+                pitch: 18,
+            }),
+            hints: Vec::new(),
+            created: BTreeSet::new(),
+            files: Vec::new(),
+            join: None,
+            join_report: None,
+            counting: JoinCount::default(),
+        };
+
+        assert_eq!(
+            [
+                [10, 3],
+                [10, 4],
+                [10, 21],
+                [10, 22],
+                [10, 58],
+                [229, 40],
+                [230, 40]
+            ]
+            .map(|[x, y]| catalog.row_at((0, 0), Some((x, y)))),
+            [
+                Some(None),
+                Some(Some(0)),
+                Some(Some(0)),
+                Some(Some(1)),
+                Some(None),
+                Some(Some(2)),
+                None,
+            ],
+        );
     }
 
     /// The raw files are the csv, tsv, json, and ndjson files by path, less a
@@ -1174,6 +1289,7 @@ mod tests {
             database,
             selected: 0,
             shown: false,
+            panel_at: None,
             hints: Vec::new(),
             created: BTreeSet::new(),
             files: Vec::new(),
@@ -1228,6 +1344,7 @@ mod tests {
             database,
             selected: 0,
             shown: false,
+            panel_at: None,
             hints: Vec::new(),
             created: BTreeSet::new(),
             files: Vec::new(),

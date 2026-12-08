@@ -2525,14 +2525,58 @@ fn a_narrow_pane_draws_no_catalog_panel() {
 }
 
 /// A press on the catalog panel lands on no row of the grid beside it, so the
-/// cursor stays where it was.
+/// cursor stays where it was, and the panel takes the keys.
 #[test]
 fn a_press_on_the_catalog_panel_moves_no_cursor() {
     let mut h = catalog_in_cells_at(120);
     let area = focused_area(&h);
     press(&mut h, area.x + 10, area.y + 6);
 
-    assert_eq!(press_state(&h), ((0, 0), None, TableFocus::Grid, "normal"));
+    assert_eq!(
+        press_state(&h),
+        ((0, 0), None, TableFocus::Catalog, "normal")
+    );
+}
+
+/// A pixel press on the catalog panel lands on the row under it, the rows
+/// 18 px apart from 4 px under the pane's top, and a pixel press on the grid
+/// beside it lands on the cell under it. The pane's pool reports both from
+/// the pane's corner.
+///
+/// The last px of the third row lands on `reps`, which selects it and gives
+/// the panel the keys. The press on `south` then gives the grid the keys back
+/// with the cursor on that cell. A press with no report stands for the middle
+/// of its cell, so one on the panel's second cell row, 27 px down, lands on
+/// `main`.
+#[test]
+fn pixel_presses_land_on_the_catalog_row_and_the_grid_cell_under_them() {
+    let mut h = catalog_in_pixels(120);
+    let area = focused_area(&h);
+    let (left, top) = (i32::from(area.x) * 9, i32::from(area.y) * 18);
+    let pressed = |h: &TestHarness| {
+        let (cursor, menu, focus, _) = press_state(h);
+        let catalog = h
+            .stoat
+            .active_workspace()
+            .focused_table()
+            .and_then(|table| table.catalog.as_ref());
+        (catalog.map(|catalog| catalog.selected), cursor, menu, focus)
+    };
+    pool_press(&mut h, [left + 50, top + 4 + 3 * 18 - 1]);
+    let on_panel = pressed(&h);
+    let [x, y] = run_px(&h, 2, "south").map(|px| i32::try_from(px).expect("a px"));
+    pool_press(&mut h, [left + x + 4, top + y + 8]);
+    let on_grid = pressed(&h);
+    press(&mut h, area.x + 5, area.y + 1);
+
+    assert_eq!(
+        [on_panel, on_grid, pressed(&h)],
+        [
+            (Some(2), (0, 0), None, TableFocus::Catalog),
+            (Some(2), (2, 2), None, TableFocus::Grid),
+            (Some(1), (2, 2), None, TableFocus::Catalog),
+        ],
+    );
 }
 
 /// A pixel table beside its catalog stands on two islands, each with the
@@ -3299,7 +3343,8 @@ fn a_cell_terminal_keeps_the_cell_catalog() {
 
 /// A press with no pool report on a pixel table beside its catalog maps the
 /// middle of its cell from the grid's first column, so a press on a cell of
-/// the grid moves the cursor there. A press on the panel then lands on no row.
+/// the grid moves the cursor there. A press on the panel then leaves the
+/// grid's cursor where it was.
 #[test]
 fn a_pixel_press_beside_the_catalog_maps_from_the_grid() {
     let mut h = catalog_in_pixels(120);

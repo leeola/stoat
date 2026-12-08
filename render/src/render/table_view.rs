@@ -34,7 +34,7 @@ use stoat_state::{
     table::{
         self, DetailSpan, FrameKind, GridSpot, MenuEntry, PlacedRow, ROW_PX, StripHit, TableBox,
         TableFocus, TableLayout, TableRegions, TableResult, TableState,
-        catalog::{self, Catalog, CatalogKind},
+        catalog::{self, Catalog, CatalogKind, PanelPlace},
         detail::DetailRow,
         relation,
     },
@@ -939,8 +939,8 @@ impl QueryGutter {
 /// The paint keeps the [`TableBox`] it laid the table out in, or none in
 /// cells, the edges of the grid columns it showed, and the edges of the chip
 /// strip's close marks and view switch on `state`, which a press maps through.
-/// It marks on the catalog whether the panel shows, and a panel that does not
-/// show hands the keys it held to the grid.
+/// It marks on the catalog whether the panel shows and where its rows stand,
+/// and a panel that does not show hands the keys it held to the grid.
 pub(crate) fn render_table(
     pane: &Pane,
     focused: bool,
@@ -963,6 +963,7 @@ pub(crate) fn render_table(
         query.rope().max_point().row + 1
     });
     let joined = state.join().is_some();
+    let mut place = None;
     match pixel_metrics(frame, scene) {
         Some(m) => {
             let split = pane::catalog_islands(pane.area, state, frame, m);
@@ -970,6 +971,7 @@ pub(crate) fn render_table(
                 (Some(split), ..) => (split.grid, split.reach[1]),
                 (None, Some((panel, view)), Some(catalog)) => {
                     paint_catalog(panel, catalog, frame, buf, scene);
+                    place = Some(PanelPlace::Cells(panel));
                     let [top, right, bottom, _] = pane::island_reach(pane.area, frame, m);
                     (view, [top, right, bottom, 0])
                 },
@@ -978,13 +980,16 @@ pub(crate) fn render_table(
             let look = (TableBox::of(m, area, reach, query_lines, joined), reach);
             paint_surface(&look, focused, state, ctx, frame, buf, scene);
             if let (Some(split), Some(catalog)) = (&split, &state.catalog) {
-                paint_catalog_px(split, m, catalog, focused, frame, buf, scene);
+                place = Some(paint_catalog_px(
+                    split, m, catalog, focused, frame, buf, scene,
+                ));
             }
         },
         None => {
             let area = match (catalog::split(pane.area, state), &state.catalog) {
                 (Some((panel, view)), Some(catalog)) => {
                     paint_catalog(panel, catalog, frame, buf, scene);
+                    place = Some(PanelPlace::Cells(panel));
                     view
                 },
                 _ => pane.area,
@@ -1048,6 +1053,9 @@ pub(crate) fn render_table(
             );
             paint_join(state, area, frame.theme, buf);
         },
+    }
+    if let Some(catalog) = &mut state.catalog {
+        catalog.panel_at = place;
     }
 }
 
@@ -1236,7 +1244,8 @@ fn paint_catalog(
 /// not draw.
 ///
 /// The colors fade by the pane's fade, which `focused` sets, as the pixel
-/// grid's colors do.
+/// grid's colors do. It answers where its rows stand, as a press on the
+/// panel reads them.
 fn paint_catalog_px(
     split: &SplitIslands,
     m: RowMetrics,
@@ -1245,7 +1254,7 @@ fn paint_catalog_px(
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) {
+) -> PanelPlace {
     let theme = frame.theme;
     let area = split.panel;
     let colors = CatalogColors::of(theme);
@@ -1270,6 +1279,7 @@ fn paint_catalog_px(
 
     let mut placer = Placer::default();
     let mut y = u32::try_from(i64::from(m.px(CATALOG_PAD_PX)) - reach_top).unwrap_or(0);
+    let rows_top = y;
     for (index, row) in catalog.rows.iter().enumerate() {
         if i64::from(y + row_px) > bottom {
             break;
@@ -1360,6 +1370,12 @@ fn paint_catalog_px(
         }
     }
     placer.end(scene);
+    PanelPlace::Px {
+        right: u32::try_from(left + i64::from(m.px(catalog::PANEL_PX))).unwrap_or(0),
+        bottom: u32::try_from(bottom).unwrap_or(0),
+        first: rows_top,
+        pitch: row_px,
+    }
 }
 
 /// The lines of a catalog panel's foot, each a list of texts with whether the

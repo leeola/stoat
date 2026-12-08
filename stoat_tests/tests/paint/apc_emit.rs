@@ -120,7 +120,8 @@ use stoat::{
     action_handlers, app, auto_reload, event_loop,
     test_fixture::{
         drain_apc, finder_layout, help_layout, open_with_minimap_strip, palette_arg_layout,
-        palette_sizing, table::SALES_CSV,
+        palette_sizing,
+        table::{SALES_CSV, catalog_sql},
     },
     ui::FrameBatches,
 };
@@ -8008,8 +8009,9 @@ fn a_pixel_run_pane_declares_its_pointer_region() {
 }
 
 /// A table at the boards' pixels declares a region with no page in its pane's
-/// pool over the rect of its paint, then asks for the pixel pointer, and the
-/// next frame sends nothing for the pool. A table in cells, under a terminal
+/// pool over the pane's whole area, then asks for the pixel pointer, and the
+/// next frame sends nothing for the pool. A database's table takes in its
+/// catalog panel beside it the same way. A table in cells, under a terminal
 /// before the ink protocol, declares none, and so does a session with no
 /// window socket to carry the report.
 #[test]
@@ -8019,7 +8021,7 @@ fn a_pixel_table_pane_declares_its_pointer_region() {
         stoat::theme::Theme::from_config(&config.expect("the config parses"), "ermine_night")
             .expect("the theme loads"),
     );
-    let emits = |protocol: u32, socket: bool| {
+    let emits = |protocol: u32, socket: bool, catalog: bool| {
         let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
         h.stoat.theme = theme.clone();
         h.stoat.stoatty_protocol = protocol;
@@ -8028,22 +8030,34 @@ fn a_pixel_table_pane_declares_its_pointer_region() {
         h.stoat.window_ipc_connected = socket;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
-        let path = h.write_file("sales.csv", SALES_CSV);
+        let path = match catalog {
+            true => {
+                let path = h.write_file("stoat.duckdb", "");
+                h.fake_duck
+                    .seed(&path, &catalog_sql())
+                    .expect("the database seeds");
+                path
+            },
+            false => h.write_file("sales.csv", SALES_CSV),
+        };
         h.open_file(&path);
         h.settle();
         h.snapshot();
         focused_pool_frames(&mut h, &mut rx)
     };
 
-    let (pool, area, pixels) = emits(stoatty_protocol::PROTOCOL_VERSION, true);
-    let (.., cells) = emits(stoatty_protocol::INK_PROTOCOL - 1, true);
-    let (.., socketless) = emits(stoatty_protocol::PROTOCOL_VERSION, false);
+    let (pool, area, pixels) = emits(stoatty_protocol::PROTOCOL_VERSION, true, false);
+    let (.., cells) = emits(stoatty_protocol::INK_PROTOCOL - 1, true, false);
+    let (.., socketless) = emits(stoatty_protocol::PROTOCOL_VERSION, false, false);
+    let (catalog_pool, catalog_area, beside) =
+        emits(stoatty_protocol::PROTOCOL_VERSION, true, true);
     assert_eq!(
-        [pixels, cells, socketless],
+        [pixels, cells, socketless, beside],
         [
             declared_pointer(pool, area),
             [Vec::new(), Vec::new()],
             [Vec::new(), Vec::new()],
+            declared_pointer(catalog_pool, catalog_area),
         ],
     );
 }
