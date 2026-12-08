@@ -760,6 +760,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
             catalog::cancel_drop(stoat);
             UpdateEffect::Redraw
         },
+        ActionKind::TableJoinPick => table::join_pick(stoat),
+        ActionKind::TableJoinDrop => table::join_drop(stoat),
         ActionKind::TableApply => table::apply(stoat),
         ActionKind::TableImport => table::import(stoat),
         ActionKind::TableNoticeClose => table::close_notice(stoat),

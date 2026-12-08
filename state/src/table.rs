@@ -31,7 +31,7 @@ use crate::{
     paths,
     picker::RowMetrics,
     table::{
-        catalog::{Catalog, CatalogKind},
+        catalog::{Catalog, CatalogKind, JoinSide},
         detail::DetailRow,
         relation::RelationRef,
     },
@@ -130,6 +130,25 @@ const HEADER_PX: u16 = 20;
 /// The px of a pixel table's frame border and of the rule under its query, its
 /// strip, and its header.
 const RULE_PX: u16 = 1;
+
+/// The px of a line of the join box that a catalog view's held join pick
+/// shows under its grid.
+pub const JOIN_LINE_PX: u16 = 15;
+
+/// The px between two lines of the join box.
+pub const JOIN_GAP_PX: u16 = 3;
+
+/// The px the join box pads its lines with, above the first and under the
+/// last, inside its 1 px ring.
+pub const JOIN_PAD_PX: u16 = 4;
+
+/// The px between the join box's ring and the frame's inner left, right, and
+/// bottom, which the TableDb board sets by `margin: 0 6px 6px`.
+pub const JOIN_MARGIN_PX: u16 = 6;
+
+/// The rows a cell table's join box takes over the frame's bottom border, one
+/// for each of its lines.
+pub const JOIN_ROWS: u16 = 3;
 
 /// How long the source and the query hold still before a run starts, so a
 /// filter takes hold a moment after the last key rather than once per key.
@@ -309,6 +328,9 @@ pub struct TableBox {
     pub query_lines: u16,
     /// The body rows whose whole height fits under the header.
     pub body_rows: u16,
+    /// The px over the frame's inner bottom that the join box and its margin
+    /// take from the body, 0 while the view holds no join pick.
+    pub join_height: u32,
 }
 
 /// A row of a pixel table's scratch grid and where it draws in its
@@ -362,7 +384,16 @@ impl TableBox {
     /// The frame stands at the board's margins inside the Island. The Query
     /// Editor shows the query's lines, at least one and at most eight, and gives
     /// up lines while fewer than three body rows fit, down to one line.
-    pub fn of(metrics: RowMetrics, area: Rect, reach: [i32; 4], query_lines: u32) -> TableBox {
+    ///
+    /// A `join` box stands over the frame's inner bottom, three lines in a ring
+    /// with the margin under it, and the body gives up that height.
+    pub fn of(
+        metrics: RowMetrics,
+        area: Rect,
+        reach: [i32; 4],
+        query_lines: u32,
+        join: bool,
+    ) -> TableBox {
         let margin = FRAME_MARGIN_PX.map(|px| i64::from(metrics.px(px)));
         let reach = reach.map(i64::from);
         let [cell_width, cell_height] = metrics.cell.map(i64::from);
@@ -382,6 +413,17 @@ impl TableBox {
             ],
             query_lines: u16::try_from(query_lines.clamp(1, QUERY_ROWS_MAX)).unwrap_or(1),
             body_rows: 0,
+            join_height: match join {
+                true => {
+                    let px = |board: u16| metrics.px(board);
+                    3 * px(JOIN_LINE_PX)
+                        + 2 * px(JOIN_GAP_PX)
+                        + 2 * px(JOIN_PAD_PX)
+                        + 2 * px(RULE_PX)
+                        + px(JOIN_MARGIN_PX)
+                },
+                false => 0,
+            },
         };
 
         look.body_rows = look.fitted_rows();
@@ -498,7 +540,12 @@ impl TableBox {
     /// a chip row whenever three body rows remain. Body rows past `body_rows`
     /// draw nowhere.
     pub fn scratch(&self, rows: usize) -> TableRegions {
-        regions(self.scratch_area(), rows, u32::from(self.query_lines))
+        regions(
+            self.scratch_area(),
+            rows,
+            u32::from(self.query_lines),
+            false,
+        )
     }
 
     /// Where each row of `regions`, the layout of [`Self::scratch`], draws in
@@ -547,10 +594,11 @@ impl TableBox {
     }
 
     /// The body rows whose whole height fits between the first row's top and
-    /// the frame's inner bottom.
+    /// the join box, or the frame's inner bottom with none.
     fn fitted_rows(&self) -> u16 {
         let [_, top, _, height] = self.inner();
-        let room = (top + height).saturating_sub(self.body_top());
+        let bottom = (top + height).saturating_sub(self.join_height);
+        let room = bottom.saturating_sub(self.body_top());
         u16::try_from(room / self.metrics.px(ROW_PX).max(1)).unwrap_or(u16::MAX)
     }
 
@@ -1597,6 +1645,12 @@ impl TableState {
     /// that offers to start a write checks this too.
     pub fn writing(&self) -> bool {
         self.write.is_some()
+    }
+
+    /// The join sides that the view's catalog holds, which the box under its
+    /// grid reads, or `None` with no pick or no catalog.
+    pub fn join(&self) -> Option<&(JoinSide, Option<JoinSide>)> {
+        self.catalog.as_ref()?.join.as_ref()
     }
 
     /// The editor that takes the pane's editor keys and holds its mode, the
@@ -3378,20 +3432,27 @@ fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) -> usize {
 /// row after the query's first line and ahead of its second. The header is
 /// the next row, and the rest is the body. The gutter holds the widest row
 /// number, at least two digits, with a cell on each side of it.
-pub fn regions(area: Rect, rows: usize, query_lines: u32) -> TableRegions {
+///
+/// A `join` box takes the three rows over the frame's bottom border, and the
+/// regions lay out in the rows above it, so the body gives up three rows.
+pub fn regions(area: Rect, rows: usize, query_lines: u32, join: bool) -> TableRegions {
     let inner = Rect {
         x: area.x.saturating_add(1),
         y: area.y.saturating_add(1),
         width: area.width.saturating_sub(2),
         height: area.height.saturating_sub(2),
     };
-    let room = inner.height.saturating_sub(1).saturating_sub(BODY_ROWS_MIN);
+    let height = match join {
+        true => inner.height.saturating_sub(JOIN_ROWS),
+        false => inner.height,
+    };
+    let room = height.saturating_sub(1).saturating_sub(BODY_ROWS_MIN);
     let chip_rows = u16::from(room >= 2);
     let query_rows = u16::try_from(query_lines.clamp(1, QUERY_ROWS_MAX))
         .unwrap_or(u16::MAX)
         .min(room - chip_rows);
     let top = query_rows + chip_rows;
-    let below = inner.height.saturating_sub(top);
+    let below = height.saturating_sub(top);
     let digits = rows.checked_ilog10().map_or(1, |log| log + 1).max(2);
     TableRegions {
         query: Rect {
@@ -5088,6 +5149,7 @@ mod tests {
                 hints: Vec::new(),
                 created: created.clone(),
                 files: files.iter().map(PathBuf::from).collect(),
+                join: None,
             });
             status(&table, false)
         };
@@ -5352,7 +5414,7 @@ mod tests {
     #[test]
     fn the_strip_takes_a_row_after_the_querys_first() {
         let rows = |height, lines| {
-            let regions = regions(Rect::new(0, 0, 40, height), 10, lines);
+            let regions = regions(Rect::new(0, 0, 40, height), 10, lines, false);
             let (query, chips) = (regions.query.height, regions.chips.height);
             (query, chips, regions.chips.y, regions.header.y)
         };
@@ -5367,7 +5429,7 @@ mod tests {
     /// each region starts where the one above it and its rule end.
     #[test]
     fn a_box_stacks_the_board_heights() {
-        let look = TableBox::of(M1, Rect::new(1, 2, 158, 46), [4, 1, 12, 1], 1);
+        let look = TableBox::of(M1, Rect::new(1, 2, 158, 46), [4, 1, 12, 1], 1, false);
 
         assert_eq!(
             (
@@ -5390,7 +5452,7 @@ mod tests {
     #[test]
     fn a_short_pane_gives_up_query_lines_before_body_rows() {
         let fit = |height, lines| {
-            let look = TableBox::of(M1, Rect::new(0, 0, 40, height), [0; 4], lines);
+            let look = TableBox::of(M1, Rect::new(0, 0, 40, height), [0; 4], lines, false);
             (look.query_lines, look.body_rows)
         };
 
@@ -5400,13 +5462,48 @@ mod tests {
         );
     }
 
+    /// A join box takes the three rows over the frame's bottom border from the
+    /// body, and a pane too short for the box and three body rows lowers the
+    /// query's rows and drops the chip strip first.
+    #[test]
+    fn a_join_box_takes_three_rows_from_the_body() {
+        let rows = |height, lines, join| {
+            let regions = regions(Rect::new(0, 0, 40, height), 10, lines, join);
+            let (query, chips, body) = (regions.query, regions.chips, regions.body);
+            (query.height, chips.height, body.y, body.height)
+        };
+
+        assert_eq!(
+            [
+                rows(12, 1, false),
+                rows(12, 1, true),
+                rows(10, 3, false),
+                rows(10, 3, true),
+            ],
+            [(1, 1, 4, 7), (1, 1, 4, 4), (3, 1, 6, 3), (1, 0, 3, 3)],
+        );
+    }
+
+    /// A pixel join box takes its three 15 px lines, the 3 px between them,
+    /// its 4 px pads, its 1 px ring, and its 6 px margin from the body, 67 px
+    /// at the scale 1.
+    #[test]
+    fn a_pixel_join_box_takes_its_height_from_the_body() {
+        let fit = |join| {
+            let look = TableBox::of(M1, Rect::new(0, 0, 40, 24), [0; 4], 1, join);
+            (look.join_height, look.body_rows)
+        };
+
+        assert_eq!([fit(false), fit(true)], [(0, 19), (67, 15)]);
+    }
+
     /// Each row of a pixel table's scratch grid draws at its region's top, its
     /// text centered in a box taller than a line. A pane with room for one body
     /// row still places its query line and its chip strip.
     #[test]
     fn scratch_rows_draw_at_their_regions_tops() {
         let placed = |height, lines| {
-            let look = TableBox::of(M1, Rect::new(0, 0, 40, height), [0; 4], lines);
+            let look = TableBox::of(M1, Rect::new(0, 0, 40, height), [0; 4], lines, false);
             look.placed_rows(look.scratch(10))
                 .map(|placed| {
                     [
@@ -5699,7 +5796,7 @@ mod tests {
         table.result.rows = csv_rows(SALES);
         table.scroll.0 = 1;
         table.column_edges = vec![(0, 5, 12), (1, 12, 20)];
-        let cells = regions(Rect::new(0, 0, 80, 12), 2, 1);
+        let cells = regions(Rect::new(0, 0, 80, 12), 2, 1, false);
         let (header, body) = (cells.header.y, cells.body.y);
         let hit = |x, y| table.hit(TablePoint::Cell(x, y, cells));
 
@@ -5730,7 +5827,7 @@ mod tests {
     /// it, so a point in a pad or the gap lands on no line.
     #[test]
     fn line_tops_step_over_the_blocks_pads() {
-        let look = TableBox::of(M1, Rect::new(0, 0, 80, 24), [0; 4], 1);
+        let look = TableBox::of(M1, Rect::new(0, 0, 80, 24), [0; 4], 1, false);
         let span = Some(DetailSpan {
             first: 2,
             end: 4,
@@ -5758,7 +5855,7 @@ mod tests {
             .chain((0..40).map(|n| format!("{n}\n")))
             .collect();
         table.result.rows = csv_rows(&text);
-        let look = TableBox::of(M1, Rect::new(0, 0, 80, 12), [0; 4], 1);
+        let look = TableBox::of(M1, Rect::new(0, 0, 80, 12), [0; 4], 1, false);
         let ([left, ..], fits, header) = (look.inner(), look.body_rows, look.header_top());
         table.pixel_box = Some(look);
         table.column_edges = vec![(0, left + 34, left + 60)];
@@ -5792,8 +5889,8 @@ mod tests {
     fn a_hit_under_the_tree_root_skips_it() {
         let mut table = json_table(ORDERS_JSON);
         let area = Rect::new(0, 0, 80, 12);
-        let cells = regions(area, table.result.rows.len(), 1);
-        let look = TableBox::of(M1, area, [0; 4], 1);
+        let cells = regions(area, table.result.rows.len(), 1, false);
+        let look = TableBox::of(M1, area, [0; 4], 1, false);
         table.fit_rows(cells.body.height);
         table.scroll_rows(3);
         table.pixel_box = Some(look);
@@ -5826,7 +5923,10 @@ mod tests {
     fn a_hit_on_the_strip_lands_on_its_pieces() {
         let mut table = unloaded("sales.csv", SourceFormat::Csv);
         let area = Rect::new(0, 0, 80, 12);
-        let (cells, look) = (regions(area, 2, 1), TableBox::of(M1, area, [0; 4], 1));
+        let (cells, look) = (
+            regions(area, 2, 1, false),
+            TableBox::of(M1, area, [0; 4], 1, false),
+        );
         table.pixel_box = Some(look);
         table.strip_hits = vec![
             (StripHit::CloseChip(1), 20, 30),

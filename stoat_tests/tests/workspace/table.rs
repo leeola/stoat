@@ -27,7 +27,7 @@ use stoat::{
     table::{
         self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
         TableResult, TableSource, TableState,
-        catalog::{Catalog, CatalogKind, CatalogRow, TableDrop},
+        catalog::{Catalog, CatalogKind, CatalogRow, JoinSide, TableDrop},
         relation::{self, RelationRef},
         write,
     },
@@ -1313,7 +1313,7 @@ fn the_terminal_cursor_sits_in_the_focused_query() {
     h.snapshot();
     let query = {
         let panes = &h.stoat.active_workspace().panes;
-        table::regions(panes.pane(panes.focus()).area, 10, 1).query
+        table::regions(panes.pane(panes.focus()).area, 10, 1, false).query
     };
 
     assert_eq!(
@@ -2248,6 +2248,7 @@ fn a_database_file_opens_with_its_catalog() {
             .to_vec(),
             created: BTreeSet::new(),
             files: Vec::new(),
+            join: None,
         }),
     );
 }
@@ -3033,6 +3034,107 @@ fn a_drop_under_an_open_modal_opens_no_confirm() {
     assert_eq!(
         (h.stoat.table_drop.clone(), predicate(&h, "modal")),
         (None, table_name_modal()),
+    );
+}
+
+/// The join side on `column` of `main.name`.
+fn join_side(name: &str, column: &str) -> JoinSide {
+    JoinSide {
+        relation: relation_ref("main", name),
+        column: column.to_string(),
+    }
+}
+
+/// The join sides that `h`'s focused table view holds.
+fn held_join(h: &TestHarness) -> Option<(JoinSide, Option<JoinSide>)> {
+    focused_table(h).join().cloned()
+}
+
+/// `J` on `rep` of `main.sales` holds the pick, which goes with the catalog
+/// when the panel shows `main.reps`. `J` on `id` there writes the join of the
+/// two over the whole query as one undo step, and the view runs it, each sale
+/// with the columns of its rep, every column read through its side's alias.
+#[test]
+fn two_picks_write_the_join_in_one_undo_step() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("End J Tab Tab k Enter");
+    h.settle();
+    sales_query(&mut h, "filter team == \"north\"");
+    h.type_keys("Tab J");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let result = &focused_table(&h).result;
+    let joined = (
+        query_text(&h),
+        names(result).join(" "),
+        result.rows.len(),
+        held_join(&h),
+    );
+    h.type_keys("u");
+
+    assert_eq!(
+        (joined, query_text(&h)),
+        (
+            (
+                "from s = main.sales\njoin r = main.reps (r.id == s.rep)".to_string(),
+                "s.order_id s.date s.region s.product s.qty s.revenue s.rep r.id r.name r.team"
+                    .to_string(),
+                10,
+                Some((join_side("sales", "rep"), Some(join_side("reps", "id")))),
+            ),
+            "filter team == \"north\"".to_string(),
+        ),
+    );
+}
+
+/// `J` on another column of the held pick's relation takes the pick's place
+/// and writes nothing.
+#[test]
+fn a_second_pick_on_the_same_relation_replaces_the_first() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("J l J");
+
+    assert_eq!(
+        (held_join(&h), query_text(&h)),
+        (Some((join_side("sales", "date"), None)), String::new()),
+    );
+}
+
+/// Escape in the grid drops a held pick, and the `table_join` predicate goes
+/// false with it.
+#[test]
+fn escape_drops_a_held_pick() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    h.type_keys("J");
+    let held = (held_join(&h), predicate(&h, "table_join"));
+    h.type_keys("Escape");
+
+    assert_eq!(
+        (held, held_join(&h), predicate(&h, "table_join")),
+        (
+            (
+                Some((join_side("sales", "order_id"), None)),
+                Some(StateValue::Bool(true)),
+            ),
+            None,
+            Some(StateValue::Bool(false)),
+        ),
+    );
+}
+
+/// `J` on the row numbers stands on no column, so it says why and holds
+/// nothing.
+#[test]
+fn a_pick_off_a_cell_is_refused() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    if let Some(table) = h.stoat.active_workspace_mut().focused_table_mut() {
+        table.spot = GridSpot::Lead;
+    }
+    h.type_keys("J");
+
+    assert_eq!(
+        (h.stoat.pending_message.as_deref(), held_join(&h)),
+        (Some("join picks a column of the grid"), None),
     );
 }
 
@@ -5769,7 +5871,7 @@ fn a_press_on_a_detail_row_puts_the_cursor_there() {
     h.type_keys("j h l");
     let body = {
         let panes = &h.stoat.active_workspace().panes;
-        table::regions(panes.pane(panes.focus()).area, 3, 1).body
+        table::regions(panes.pane(panes.focus()).area, 3, 1, false).body
     };
     for kind in [
         MouseEventKind::Down(MouseButton::Left),

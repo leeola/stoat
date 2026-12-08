@@ -62,6 +62,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "table_pending",
     "table_notice",
     "table_catalog",
+    "table_join",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -113,6 +114,9 @@ pub struct Flags {
     /// Whether the focused table view draws its catalog panel, which `Tab` in
     /// the query reaches. See [`TableState::catalog`].
     pub(crate) table_catalog: bool,
+    /// Whether the focused table view's catalog holds a join pick, which
+    /// Escape in the grid drops. See [`TableState::join`].
+    pub(crate) table_join: bool,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
     /// Whether the focused pane is detached into its own window.
@@ -201,6 +205,9 @@ impl Flags {
             table_catalog: ws
                 .focused_table()
                 .is_some_and(|table| table.catalog.as_ref().is_some_and(|catalog| catalog.shown)),
+            table_join: ws
+                .focused_table()
+                .is_some_and(|table| table.join().is_some()),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             detached: matches!(focused.placement, Placement::Window(_)),
             floating: ws.panes.is_floating(ws.panes.focus()),
@@ -290,6 +297,8 @@ pub struct StoatKeymapState<'a> {
     table_notice: StateValue,
     /// Whether the focused table view draws its catalog panel.
     table_catalog: StateValue,
+    /// Whether the focused table view's catalog holds a join pick.
+    table_join: StateValue,
     /// The number of split panes in the active tab.
     panes: StateValue,
     /// Whether the focused pane is detached into its own window.
@@ -403,6 +412,7 @@ impl<'a> StoatKeymapState<'a> {
             table_pending: StateValue::Bool(flags.table_pending),
             table_notice: StateValue::Bool(flags.table_notice),
             table_catalog: StateValue::Bool(flags.table_catalog),
+            table_join: StateValue::Bool(flags.table_join),
             panes: StateValue::Number(f64::from(flags.panes)),
             detached: StateValue::Bool(flags.detached),
             floating: StateValue::Bool(flags.floating),
@@ -559,6 +569,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "table_pending" => Some(&self.table_pending),
             "table_notice" => Some(&self.table_notice),
             "table_catalog" => Some(&self.table_catalog),
+            "table_join" => Some(&self.table_join),
             "panes" => Some(&self.panes),
             "detached" => Some(&self.detached),
             "floating" => Some(&self.floating),

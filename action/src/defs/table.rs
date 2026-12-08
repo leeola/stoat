@@ -546,6 +546,34 @@ define_action!(
 );
 
 define_action!(
+    TableJoinPickDef,
+    TableJoinPick,
+    "TableJoinPick",
+    ActionKind::TableJoinPick,
+    "pick the cursor's column as a join side",
+    "In the grid of a table view that holds a database's catalog, hold the \
+     cursor's column of the view's relation as a side of a join, which a box \
+     under the grid shows. A pick on another relation writes the join of the \
+     two into the query as one undo step. A pick on the held side's relation \
+     takes its place.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
+    TableJoinDropDef,
+    TableJoinDrop,
+    "TableJoinDrop",
+    ActionKind::TableJoinDrop,
+    "drop the held join side",
+    "Drop the join sides that the focused table view's catalog holds, and the \
+     box under the grid that shows them. A join already written stays in the \
+     query.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
     TableApplyDef,
     TableApply,
     "TableApply",

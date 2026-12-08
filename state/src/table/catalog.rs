@@ -28,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use stoat_kit::sql;
+use stoat_kit::{shape, sql};
 
 /// The catalog panel's width at the boards' pixels.
 pub const PANEL_PX: u16 = 230;
@@ -123,6 +123,12 @@ pub struct Catalog {
     /// attaches and again after each refresh, so it is empty until the first
     /// walk lands.
     pub files: Vec<PathBuf>,
+    /// The join sides that `J` in the view's grid holds, the first pick, then
+    /// the second once a pick on another relation wrote the join.
+    ///
+    /// It goes with the catalog when the panel shows another relation, so a
+    /// pick on one relation meets a pick on the next.
+    pub join: Option<(JoinSide, Option<JoinSide>)>,
 }
 
 impl Catalog {
@@ -146,6 +152,15 @@ impl Catalog {
             false => self.selected.saturating_sub(1),
         };
     }
+}
+
+/// One side of a join that `J` in a catalog view's grid picks, a relation of
+/// the catalog's database and one of its columns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinSide {
+    pub relation: RelationRef,
+    /// The column's Kit text, as the grid's header reads it.
+    pub column: String,
 }
 
 /// A drop of a table or a view that waits on the reader's word, open over the
@@ -317,6 +332,7 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
         hints,
         created,
         files: Vec::new(),
+        join: None,
     };
     let viewed = match &table.source {
         TableSource::Database { relation, .. } => relation.as_ref(),
@@ -466,6 +482,72 @@ pub fn accept_drop(stoat: &mut Stoat) {
     reread(stoat, &confirm.database);
     write::rerun_over(stoat.active_workspace_mut(), &confirm.database, None);
     stoat.set_status(format!("dropped {name}"));
+}
+
+/// The aliases that [`join_text`] gives two relations, from their names `left`
+/// and `right`.
+///
+/// Each is the first ASCII letter of its name, lowercased, so `sales` and
+/// `reps` read `s` and `r`. A second alias that would match the first takes its
+/// name's first two letters, `st` for `stock` after `sales`. Where the name has
+/// one letter, or the two read as no plain Kit name, such as `in`, it takes its
+/// letter and `2`. A name with no ASCII letter takes `t`, so the alias stays a
+/// Kit name.
+pub fn aliases(left: &str, right: &str) -> (String, String) {
+    let letters = |name: &str| -> String {
+        name.chars()
+            .filter(char::is_ascii_alphabetic)
+            .map(|letter| letter.to_ascii_lowercase())
+            .collect()
+    };
+    let (left, right) = (letters(left), letters(right));
+    let initial = |letters: &str| letters.get(..1).unwrap_or("t").to_string();
+    let (first, second) = (initial(&left), initial(&right));
+    if first != second {
+        return (first, second);
+    }
+
+    let plain = |name: &&str| shape::name(&[Arc::from(*name)]) == *name;
+    let second = right
+        .get(..2)
+        .filter(plain)
+        .map_or_else(|| format!("{second}2"), str::to_string);
+    (first, second)
+}
+
+/// The Kit text that reads `left` by a `from` line and joins `right` to it on
+/// the two sides' columns, such as `from s = main.sales` and, on the next
+/// line, `join r = main.reps (r.id == s.rep)`.
+///
+/// Each relation reads by its schema-qualified name, a part in backticks where
+/// Kit reads it only so, under the alias that [`aliases`] gives it.
+pub fn join_text(left: &JoinSide, right: &JoinSide) -> String {
+    let name = |relation: &RelationRef| {
+        shape::name(&[
+            Arc::from(relation.schema.as_str()),
+            Arc::from(relation.name.as_str()),
+        ])
+    };
+    let (left_alias, right_alias) = aliases(&left.relation.name, &right.relation.name);
+    format!(
+        "from {left_alias} = {}\njoin {right_alias} = {} ({right_alias}.{} == {left_alias}.{})",
+        name(&left.relation),
+        name(&right.relation),
+        right.column,
+        left.column,
+    )
+}
+
+/// The texts of the join box's line for `join`, each side's relation and
+/// column, such as `sales · rep`, the second `...` until a pick on another
+/// relation fills it.
+pub fn join_line(join: &(JoinSide, Option<JoinSide>)) -> [String; 2] {
+    let text = |side: &JoinSide| format!("{} \u{b7} {}", side.relation.name, side.column);
+    let (first, second) = join;
+    [
+        text(first),
+        second.as_ref().map_or_else(|| "...".to_string(), text),
+    ]
 }
 
 /// The key and the label of each labeled binding of the catalog panel's key
@@ -714,8 +796,8 @@ fn relation_row(info: &RelationInfo, created: &BTreeSet<RelationRef>) -> Catalog
 #[cfg(test)]
 mod tests {
     use super::{
-        Catalog, CatalogKind, CatalogRow, TableDrop, drop_statement, list, raw_files, refresh,
-        rows_of,
+        Catalog, CatalogKind, CatalogRow, JoinSide, TableDrop, aliases, drop_statement, join_line,
+        join_text, list, raw_files, refresh, rows_of,
     };
     use crate::{
         host::{RelationInfo, duckdb::RelationKind},
@@ -813,6 +895,7 @@ mod tests {
             hints: Vec::new(),
             created: BTreeSet::new(),
             files: Vec::new(),
+            join: None,
         };
         refresh(
             &mut catalog,
@@ -873,6 +956,7 @@ mod tests {
             hints: Vec::new(),
             created: BTreeSet::new(),
             files: Vec::new(),
+            join: None,
         };
         let files =
             |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|name| root.join(name)).collect() };
@@ -924,6 +1008,7 @@ mod tests {
             hints: Vec::new(),
             created: BTreeSet::new(),
             files: Vec::new(),
+            join: None,
         };
         list(&mut catalog, vec![root.join("a.csv")], root);
         catalog.selected = 4;
@@ -966,6 +1051,81 @@ mod tests {
                 "DROP TABLE \"main\".\"sales\"",
                 "DROP VIEW \"my \"\"s\"\"\".\"a.b\"",
             ],
+        );
+    }
+
+    /// The side of a join on `column` of `schema.name`.
+    fn side(schema: &str, name: &str, column: &str) -> JoinSide {
+        JoinSide {
+            relation: RelationRef {
+                schema: schema.to_string(),
+                name: name.to_string(),
+            },
+            column: column.to_string(),
+        }
+    }
+
+    /// Each alias is its name's first letter. A second that would match the
+    /// first takes two letters, or its letter and `2` where two letters are
+    /// missing or read as the word `in`. A name with no letter reads as `t`.
+    #[test]
+    fn aliases_take_first_letters_and_part_a_collision() {
+        let pairs = [
+            ("sales", "reps"),
+            ("sales", "stock"),
+            ("a", "a"),
+            ("items", "inbox"),
+            ("Sales", "_2024"),
+            ("2023", "2024"),
+        ];
+
+        assert_eq!(
+            pairs.map(|(left, right)| aliases(left, right)),
+            [
+                ("s", "r"),
+                ("s", "st"),
+                ("a", "a2"),
+                ("i", "i2"),
+                ("s", "t"),
+                ("t", "t2"),
+            ]
+            .map(|(left, right)| (left.to_string(), right.to_string())),
+        );
+    }
+
+    /// The join reads the first side by `from` and joins the second on the
+    /// two columns. Each relation reads by its qualified name, with a part in
+    /// backticks where Kit reads it only so.
+    #[test]
+    fn join_text_writes_from_and_join_lines() {
+        assert_eq!(
+            [
+                join_text(&side("main", "sales", "rep"), &side("main", "reps", "id")),
+                join_text(&side("main", "my sales", "rep"), &side("in", "reps", "id")),
+            ],
+            [
+                "from s = main.sales\njoin r = main.reps (r.id == s.rep)",
+                "from m = main.`my sales`\njoin r = `in`.reps (r.id == m.rep)",
+            ],
+        );
+    }
+
+    /// The join box's line reads `...` for its second side until a pick on
+    /// another relation fills it.
+    #[test]
+    fn the_join_line_reads_dots_until_a_second_pick() {
+        let (sales, reps) = (side("main", "sales", "rep"), side("main", "reps", "id"));
+
+        assert_eq!(
+            [
+                join_line(&(sales.clone(), None)),
+                join_line(&(sales, Some(reps))),
+            ],
+            [
+                ["sales \u{b7} rep", "..."],
+                ["sales \u{b7} rep", "reps \u{b7} id"],
+            ]
+            .map(|line| line.map(String::from)),
         );
     }
 

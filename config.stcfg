@@ -851,6 +851,8 @@ on init {
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
 #   table_catalog  the focused table view draws its catalog panel
+#   table_join     the focused table view's catalog holds a join pick, which
+#                  Escape in the grid drops
 #   table_spot     where the focused table view's grid cursor stands, cell,
 #                  lead (its row's number), or detail (a detail row of the
 #                  open row), absent with no table focused
@@ -1832,6 +1834,15 @@ on key {
         h -> TableRowClose() "close row";
         Left -> TableRowClose() "close row";
         Plus -> TableAddColumn() "+ column";
+    }
+    # A join picks a column of each relation a catalog view shows, so its keys
+    # hold only beside a catalog. J answers on every spot of the grid, where
+    # the pick refuses all but a cell.
+    view == table && table_focus == grid && table_catalog && mode == normal {
+        J -> TableJoinPick() "join";
+    }
+    view == table && table_focus == grid && table_catalog && table_join && mode == normal {
+        Escape -> TableJoinDrop() "drop join";
     }
     view == table && table_focus == menu && mode == normal {
         j -> TableMenuNext();

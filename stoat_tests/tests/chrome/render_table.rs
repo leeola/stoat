@@ -2985,6 +2985,162 @@ fn the_drop_confirm_lists_its_keys_in_the_hints_box_on_request() {
     );
 }
 
+/// The last line of a held join pick's box.
+const JOIN_HINT: &str =
+    "pick a column in each table, then J: the join is written into the Kit buffer, never hidden";
+
+/// The body rows of `h`'s focused table view as its last paint fit them.
+fn body_rows(h: &TestHarness) -> u16 {
+    let ws = h.stoat.active_workspace();
+    ws.focused_table().expect("a table").viewport.0
+}
+
+/// A held join pick draws its box in cells on the three rows over the frame's
+/// bottom border, a cell inside the frame, with no ring. The body gives up
+/// those three rows.
+///
+/// The title reads bold in `ui.text`, the sides in `ui.text.dim` with their
+/// dots in `ui.text.muted` and the `=` in `ui.table.catalog.key`, and the hint
+/// in `ui.text.muted`. The 90-char hint takes the 89 cells of a 120-cell pane
+/// beside the catalog with an ellipsis in its last.
+#[test]
+fn the_join_box_reads_the_held_pick() {
+    let mut h = catalog_in_cells_at(120);
+    let open = body_rows(&h);
+    h.type_keys("End J");
+    h.snapshot();
+    let area = focused_area(&h);
+    let (cols, top) = (area.x + 29..area.right() - 2, area.bottom() - 4);
+    let rows: Vec<String> = (top..top + 3)
+        .map(|y| field(&h, y, cols.clone()).trim_end().to_string())
+        .collect();
+    let buf = h.rendered_buffer();
+    let inks = [(0, 0), (0, 1), (6, 1), (8, 1), (12, 1), (14, 1), (0, 2)].map(|(x, line)| {
+        let cell = &buf[(cols.start + x, top + line)];
+        (cell.fg, cell.modifier.contains(Modifier::BOLD))
+    });
+    let fg = |name| (scope_fg(&h, name), false);
+
+    assert_eq!(
+        (rows, [open, body_rows(&h)], inks),
+        (
+            vec![
+                "join \u{b7} built from the grid".to_string(),
+                "sales \u{b7} rep = ...".to_string(),
+                format!("{}\u{2026}", &JOIN_HINT[..88]),
+            ],
+            [18, 15],
+            [
+                (scope_fg(&h, scope::UI_TEXT), true),
+                fg(scope::UI_TEXT_DIM),
+                fg(scope::UI_TEXT_MUTED),
+                fg(scope::UI_TEXT_DIM),
+                fg(scope::UI_TABLE_CATALOG_KEY),
+                fg(scope::UI_TEXT_DIM),
+                fg(scope::UI_TEXT_MUTED),
+            ],
+        ),
+    );
+}
+
+/// A held join pick's pixel box is a backdrop ring in `ui.border.inactive`
+/// with 6 px corners, 6 px inside the frame's inner left, right, and bottom,
+/// and 61 px tall. Its three lines stand 8 px inside the ring's stroke at the
+/// Caption size, from 4 px under it and 18 px apart. The title reads bold in
+/// `ui.text`, the sides in `ui.text.dim` with their dots in `ui.text.muted`
+/// and the `=` in `ui.table.catalog.key`, and the hint in `ui.text.muted`.
+///
+/// The ring's 1 px strokes and 8 px pads leave its 800 px box 782 px of text,
+/// which fits 86 chars of 9 px, the hint's first 85 and an ellipsis.
+#[test]
+fn the_join_box_in_pixels_sits_6_px_inside_the_frame() {
+    let mut h = catalog_in_pixels(120);
+    h.type_keys("End J");
+    h.snapshot();
+    let [_, right, bottom, left] = frame_inner(&h);
+    let top = bottom - 6 - 61;
+    let rgb = |name| style_rgb(h.stoat.theme.get(name).fg).expect("an RGB color");
+    let border = rgb(scope::UI_BORDER_INACTIVE);
+    let mut rings = Vec::new();
+    let mut runs = Vec::new();
+    for (nudge, command) in placed(&h) {
+        match command {
+            Command::Panel(ring)
+                if ring.border == border && ring.fill.is_none() && outer(&ring, nudge)[2] > top =>
+            {
+                rings.push((outer(&ring, nudge), ring.corner_radius, ring.backdrop));
+            },
+            Command::TextRun(run) if (top..bottom).contains(&px_top(run.row, nudge)) => {
+                runs.push((
+                    run.col,
+                    px_top(run.row, nudge),
+                    run.text,
+                    run.color,
+                    run.bold,
+                ));
+            },
+            _ => {},
+        }
+    }
+
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let at = |chars| {
+        let advance = text_run::advance_sixteenths(chars, caption);
+        px_col(left + 15) + i16::try_from(advance).expect("a column on screen")
+    };
+    let lines = [
+        (
+            0,
+            5,
+            "join \u{b7} built from the grid",
+            scope::UI_TEXT,
+            true,
+        ),
+        (0, 23, "sales", scope::UI_TEXT_DIM, false),
+        (5, 23, " \u{b7} ", scope::UI_TEXT_MUTED, false),
+        (8, 23, "rep", scope::UI_TEXT_DIM, false),
+        (11, 23, " = ", scope::UI_TABLE_CATALOG_KEY, false),
+        (14, 23, "...", scope::UI_TEXT_DIM, false),
+        (
+            0,
+            41,
+            &format!("{}\u{2026}", &JOIN_HINT[..85]),
+            scope::UI_TEXT_MUTED,
+            false,
+        ),
+    ]
+    .map(|(chars, line, text, name, bold)| {
+        (at(chars), top + line - 2, text.to_string(), rgb(name), bold)
+    });
+
+    assert_eq!(
+        (rings, runs),
+        (
+            vec![([top, right - 6, bottom - 6, left + 6], 6, true)],
+            lines.to_vec(),
+        ),
+    );
+}
+
+/// A press on a held join pick's box in cells lands on no body row, since the
+/// body gave up the box's rows. In a pane 15 rows high the body would show a
+/// sale on the box's first row.
+#[test]
+fn a_press_on_the_join_box_moves_no_cursor() {
+    let mut h = TestHarness::with_size(120, 16);
+    h.stoat.stoatty = false;
+    let mut h = shown_catalog(h, &catalog_sql());
+    h.type_keys("J");
+    h.snapshot();
+    let area = focused_area(&h);
+    press(&mut h, area.x + 40, area.bottom() - 4);
+
+    assert_eq!(
+        (area.height, press_state(&h)),
+        (15, ((0, 0), None, TableFocus::Grid, "normal")),
+    );
+}
+
 /// A pane that narrows past the catalog panel's 80 cells draws no panel, so a
 /// panel that held the keys hands them to the grid, and `Tab` in the query
 /// then goes back to the grid.
@@ -4702,7 +4858,7 @@ fn the_data_chip_keeps_the_tag_panel_without_cell_px() {
 fn a_pixel_table_stacks_its_regions_at_the_board_heights() {
     let h = shown_in_pixels("sales.csv", SALES_CSV);
     let area = focused_area(&h);
-    let look = TableBox::of(M1, area, [0; 4], 1);
+    let look = TableBox::of(M1, area, [0; 4], 1, false);
     let rule = |top: u32, color| (u32::from(area.y) * 18 + top - 1, color);
 
     assert_eq!(
@@ -4721,7 +4877,7 @@ fn a_pixel_table_stacks_its_regions_at_the_board_heights() {
 fn a_pixel_tables_rows_draw_their_text_on_their_lines() {
     let h = shown_in_pixels("sales.csv", SALES_CSV);
     let area = focused_area(&h);
-    let look = TableBox::of(M1, area, [0; 4], 1);
+    let look = TableBox::of(M1, area, [0; 4], 1, false);
     let runs = placed(&h);
     let line_of = |text: &str| {
         runs.iter().find_map(|(nudge, command)| match command {
@@ -5974,7 +6130,7 @@ fn a_pixel_list_column_aligns_right() {
 fn a_long_cell_ends_in_an_ellipsis_inside_its_padding() {
     let long = "abcdefghij".repeat(6);
     let h = shown_in_pixels("long.csv", &format!("id,note\n1,{long}\n"));
-    let look = TableBox::of(M1, focused_area(&h), [0; 4], 1);
+    let look = TableBox::of(M1, focused_area(&h), [0; 4], 1, false);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
     let advance =
@@ -6015,7 +6171,7 @@ fn the_header_band_is_twenty_px_over_a_hairline() {
     for (name, text) in [("sales.csv", SALES_CSV), ("orders.json", ORDERS_JSON)] {
         let h = shown_in_pixels(name, text);
         let area = focused_area(&h);
-        let look = TableBox::of(M1, area, [0; 4], 1);
+        let look = TableBox::of(M1, area, [0; 4], 1, false);
         let [_, right, _, left] = frame_inner(&h);
         let width = M1.px_cols(u32::try_from(right - left).expect("a frame on screen"));
         let top =
@@ -6055,7 +6211,7 @@ fn a_filtered_sorted_column_draws_both_marks() {
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let advance = |chars| i16::try_from(text_run::advance_sixteenths(chars, ui)).expect("a run");
     let gap = i16::try_from(M1.cols(4)).expect("a gap");
-    let look = TableBox::of(M1, focused_area(&h), [0; 4], 2);
+    let look = TableBox::of(M1, focused_area(&h), [0; 4], 2, false);
     let [.., left] = frame_inner(&h);
     let through_revenue: i32 = [8, 10, 6, 10, 3, 7 + 2 + 2]
         .map(|chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen"))
@@ -6252,7 +6408,7 @@ fn a_pixel_column_menu_ends_at_the_bottom_of_a_short_body() {
     h.type_keys("l m");
     h.snapshot();
     let (x, top) = date_corner(&h);
-    let body_rows = TableBox::of(M1, focused_area(&h), [0; 4], 1).body_rows;
+    let body_rows = TableBox::of(M1, focused_area(&h), [0; 4], 1, false).body_rows;
     let heading = "date \u{b7} date \u{b7} 8 distinct".to_string();
 
     assert_eq!(
@@ -6318,7 +6474,7 @@ fn a_long_pixel_column_name_ends_in_an_ellipsis_without_marks() {
     let name = "x".repeat(45);
     let mut h = shown_in_pixels("long.csv", &format!("{name},b\n1,2\n"));
     ran_query(&mut h, &format!("filter {name} == 1"));
-    let look = TableBox::of(M1, focused_area(&h), [0; 4], 1);
+    let look = TableBox::of(M1, focused_area(&h), [0; 4], 1, false);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let column = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
     let [.., left] = frame_inner(&h);
@@ -7235,7 +7391,7 @@ fn grid_runs(h: &TestHarness, line: i32) -> Vec<GridRun> {
 /// lines.
 fn grid_line(h: &TestHarness, query_lines: u32, row: Option<u16>) -> i32 {
     let area = focused_area(h);
-    let look = TableBox::of(M1, area, [0; 4], query_lines);
+    let look = TableBox::of(M1, area, [0; 4], query_lines, false);
     let top = row.map_or(look.header_top() + 1, |row| look.row_top(row));
     i32::from(area.y) * 18 + i32::try_from(top).expect("a line on screen")
 }
@@ -7247,7 +7403,7 @@ fn grid_line(h: &TestHarness, query_lines: u32, row: Option<u16>) -> i32 {
 /// 6 px at each side. A text stands 6 px inside its column, and a number's ends
 /// 6 px inside the column's right edge.
 fn grid_row(h: &TestHarness, texts: [&str; 7], colors: [[u8; 3]; 7], bold: bool) -> Vec<GridRun> {
-    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1, false);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let [.., left] = frame_inner(h);
     let mut x = left + 34;
@@ -7291,7 +7447,7 @@ fn tagged_column(
     (name, tag): (&str, &str),
     marks: &[(&str, [u8; 3])],
 ) -> Vec<TreeRun> {
-    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1, false);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let small = h.stoat.theme.type_scale(TypeRole::Small);
     let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
@@ -7331,7 +7487,7 @@ fn tagged_column(
 /// `chars` wide standing after columns of `before` chars, under a one-line
 /// query, and the col 6 px inside the column where a text flush left starts.
 fn column_runs(h: &TestHarness, row: u16, before: &[u16], chars: u16) -> (Vec<TreeRun>, i16) {
-    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1, false);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
     let [.., left] = frame_inner(h);
@@ -7413,7 +7569,7 @@ fn cursor_bars(h: &TestHarness) -> Vec<CursorBar> {
 /// The row's bar spans the frame's inner width, and the cell's spans its column
 /// from edge to edge, 6 px pads included. Each is 18 px tall.
 fn cursor_at(h: &TestHarness, row: u16, column: usize) -> Vec<CursorBar> {
-    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1, false);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let px = |chars| i32::try_from(look.column_px(chars, ui)).expect("a column on screen");
     let [.., left] = frame_inner(h);
@@ -7488,7 +7644,7 @@ fn column_mark(h: &TestHarness, row: u16) -> CursorBar {
 /// the screen's left, and the screen px top of its first body row, under a
 /// one-line query.
 fn date_corner(h: &TestHarness) -> (i16, i32) {
-    let look = TableBox::of(M1, focused_area(h), [0; 4], 1);
+    let look = TableBox::of(M1, focused_area(h), [0; 4], 1, false);
     let ui = h.stoat.theme.type_scale(TypeRole::Ui);
     let order_id = look.column_px(SALES_COLUMNS[0].1, ui);
     let [.., left] = frame_inner(h);

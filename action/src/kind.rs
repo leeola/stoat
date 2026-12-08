@@ -611,6 +611,8 @@ action_kinds! {
     TableCatalogDrop,
     TableDropAccept,
     TableDropCancel,
+    TableJoinPick,
+    TableJoinDrop,
     TableApply,
     TableImport,
     TableNoticeClose,

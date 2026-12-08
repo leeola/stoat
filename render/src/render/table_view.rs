@@ -34,7 +34,7 @@ use stoat_state::{
     table::{
         self, DetailSpan, FrameKind, GridSpot, MenuEntry, PlacedRow, ROW_PX, StripHit, TableBox,
         TableFocus, TableLayout, TableRegions, TableResult, TableState,
-        catalog::{self, Catalog, CatalogKind},
+        catalog::{self, Catalog, CatalogKind, JoinSide},
         detail::DetailRow,
         relation,
     },
@@ -326,6 +326,19 @@ const CATALOG_FOOT_PAD_PX: u16 = 6;
 /// The board px of each line of a pixel catalog panel's foot, the foot's line
 /// height.
 const CATALOG_FOOT_LINE_PX: u16 = 15;
+
+/// The first line of the join box under a catalog view's grid.
+const JOIN_TITLE: &str = "join \u{b7} built from the grid";
+
+/// The last line of the join box, which says how a join comes to be.
+const JOIN_HINT: &str =
+    "pick a column in each table, then J: the join is written into the Kit buffer, never hidden";
+
+/// The board px between a pixel join box's 1 px ring and its lines' text.
+const JOIN_PAD_X_PX: u16 = 8;
+
+/// The corner radius of a pixel join box's ring, in logical pixels.
+const JOIN_RADIUS: u8 = 6;
 
 /// The accent along the left of a cell grid's detail block.
 const DETAIL_ACCENT: char = '\u{258e}';
@@ -913,7 +926,8 @@ impl QueryGutter {
 /// grid's, as [`pane::catalog_islands`] lays the two out, and draws its rows
 /// by [`paint_catalog_px`]. Every other terminal draws the panel in the cells
 /// where [`catalog::split`] places it, and lays the table out in the cells
-/// after it.
+/// after it. A catalog that holds a join pick takes height from the body for
+/// the join box under it, drawn by [`paint_join_px`] or [`paint_join`].
 ///
 /// The paint keeps the [`TableBox`] it laid the table out in, or none in
 /// cells, the edges of the grid columns it showed, and the edges of the chip
@@ -941,6 +955,7 @@ pub(crate) fn render_table(
         let query = query.read().expect("buffer poisoned");
         query.rope().max_point().row + 1
     });
+    let joined = state.join().is_some();
     match pixel_metrics(frame, scene) {
         Some(m) => {
             let split = pane::catalog_islands(pane.area, state, frame, m);
@@ -953,7 +968,7 @@ pub(crate) fn render_table(
                 },
                 _ => (pane.area, pane::island_reach(pane.area, frame, m)),
             };
-            let look = (TableBox::of(m, area, reach, query_lines), reach);
+            let look = (TableBox::of(m, area, reach, query_lines, joined), reach);
             paint_surface(&look, focused, state, ctx, frame, buf, scene);
             if let (Some(split), Some(catalog)) = (&split, &state.catalog) {
                 paint_catalog_px(split, m, catalog, focused, frame, buf, scene);
@@ -968,7 +983,7 @@ pub(crate) fn render_table(
                 _ => pane.area,
             };
             paint_frame(area, state, ctx.buffers, None, frame, buf, scene);
-            let regions = table::regions(area, state.result.rows.len(), query_lines);
+            let regions = table::regions(area, state.result.rows.len(), query_lines, joined);
             state.fit_rows(regions.body.height);
             paint_query(
                 state,
@@ -1024,6 +1039,7 @@ pub(crate) fn render_table(
                 frame,
                 buf,
             );
+            paint_join(state, area, frame.theme, buf);
         },
     }
 }
@@ -1740,8 +1756,9 @@ fn reads_gzip(state: &TableState, buffers: &BufferRegistry) -> bool {
 /// inside the Island, whose sides reach `reach` px past `look`'s area. Its label
 /// then stays over the regions, as the boards stack it. The rings of the
 /// Capability Strip's unlit words follow the frame, since stoatty hides a
-/// panel inside the box of any later panel, and the frame's ring is one. The
-/// Import Notice goes out last, over the rest, by [`paint_notice_px`].
+/// panel inside the box of any later panel, and the frame's ring is one. So
+/// does the join box's ring, by [`paint_join_px`]. The Import Notice goes out
+/// last, over the rest, by [`paint_notice_px`].
 fn paint_surface(
     (look, reach): &(TableBox, [i32; 4]),
     focused: bool,
@@ -1937,6 +1954,7 @@ fn paint_surface(
     for ring in &rings {
         ring.draw(look, &mut placer, scene);
     }
+    paint_join_px(&scratch, state, theme, &mut placer, buf, scene);
     paint_notice_px(
         &scratch,
         state,
@@ -4918,6 +4936,178 @@ fn paint_notice_px(
     }
 }
 
+/// Draw the join box of `state`'s held join pick in the height that
+/// `scratch`'s body gave up for it, as the TableDb board sets it.
+///
+/// The box is a ring in `ui.border.inactive` with 6 px corners, its sides
+/// 6 px inside the frame's inner left, right, and bottom. The ring is a
+/// backdrop panel, so it goes out after the frame's ring, which would hide a
+/// panel declared before it.
+///
+/// Its lines of [`join_lines`] draw at the Caption size 8 px inside the ring's
+/// 1 px stroke, each line 15 px tall with 3 px between two, from 4 px under
+/// the stroke. A line stops 8 px short of the stroke at the right, cut to what
+/// fits. Each color fades as the pane's colors do.
+fn paint_join_px(
+    scratch: &Scratch<'_>,
+    state: &TableState,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let (Some(join), look) = (state.join(), scratch.look) else {
+        return;
+    };
+    let (m, area) = (&look.metrics, look.area);
+    let [inner_left, inner_top, inner_width, inner_height] = look.inner();
+    let margin = m.px(table::JOIN_MARGIN_PX);
+    let inner_bottom = inner_top + inner_height;
+    let (left, right) = (
+        inner_left + margin,
+        (inner_left + inner_width).saturating_sub(margin),
+    );
+    let (top, bottom) = (
+        inner_bottom.saturating_sub(look.join_height),
+        inner_bottom.saturating_sub(margin),
+    );
+    if look.join_height == 0 || right <= left || bottom <= top {
+        return;
+    }
+
+    let ink = |name: &str| {
+        scratch.faded(paint::style_rgb(theme.get(name).fg).unwrap_or(scratch.fallback))
+    };
+    // A nudge offsets a panel as it does a run, so the ring goes out under
+    // none, on the cells under the box with its edges inset to the box's px.
+    placer.end(scene);
+    let (cell, row) = (u32::from(m.cell[0]), u32::from(m.cell[1]));
+    let (first_col, end_col) = (left / cell, right.div_ceil(cell));
+    let (first_row, end_row) = (top / row, bottom.div_ceil(row));
+    let logical = |px: u32| (px as f32 / m.scale).round() as i32;
+    let cells = |count: u32| u16::try_from(count).unwrap_or(u16::MAX);
+    Panel {
+        style: BorderStyle::Light,
+        border: ink(scope::UI_BORDER_INACTIVE),
+        corner_radius: JOIN_RADIUS,
+        fill: None,
+        shadow: PanelShadow::None_,
+        edges: [
+            logical(top - first_row * row),
+            logical(end_col * cell - right),
+            logical(end_row * row - bottom),
+            logical(left - first_col * cell),
+        ]
+        .map(edge),
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: true,
+        anchor: None,
+    }
+    .draw_components(
+        Rect::new(
+            area.x.saturating_add(cells(first_col)),
+            area.y.saturating_add(cells(first_row)),
+            cells(end_col - first_col),
+            cells(end_row - first_row),
+        ),
+        scene,
+    );
+
+    let caption = theme.type_scale(TypeRole::Caption);
+    let inset = m.px(1) + m.px(JOIN_PAD_X_PX);
+    let col = m.px_cols(left + inset);
+    let room = m.px_cols((right.saturating_sub(inset)).saturating_sub(left + inset));
+    let room = pixel_rows::chars_within(room, caption);
+    let line_px = m.px(table::JOIN_LINE_PX);
+    let pitch = line_px + m.px(table::JOIN_GAP_PX);
+    let first = top + m.px(1) + m.px(table::JOIN_PAD_PX);
+    // A run centers on its cell row, so each line's run anchors where the
+    // row's center meets the center of the line's box.
+    let tops = iter::successors(Some(first), |top| Some(top + pitch));
+    for (line, top) in join_lines(join).iter().zip(tops) {
+        let anchor = placer.line(m, area, (top + line_px / 2).saturating_sub(row / 2), scene);
+        let mut chars = 0;
+        for (text, name, bold) in line {
+            let text = fitted(text, room.saturating_sub(chars));
+            if text.is_empty() {
+                break;
+            }
+            let start = col.saturating_add(text_run::advance_sixteenths(chars, caption));
+            TextRun {
+                bold: *bold,
+                ..strip_run(start, &text, ink(name), caption)
+            }
+            .render(anchor, buf, scene);
+            chars += text.chars().count();
+        }
+    }
+}
+
+/// Paint the join box of `state`'s held join pick in cells, its lines of
+/// [`join_lines`] on the three rows over the bottom border of the frame around
+/// `area`.
+///
+/// The rows draw no ring. Their text stands a cell inside the frame's inner
+/// sides, and a line too long for that room ends in U+2026.
+fn paint_join(state: &TableState, area: Rect, theme: &Theme, buf: &mut Buffer) {
+    let Some(join) = state.join() else {
+        return;
+    };
+    let bottom = area.bottom().saturating_sub(1);
+    let top = bottom
+        .saturating_sub(table::JOIN_ROWS)
+        .max(area.y.saturating_add(1));
+    let (x, end) = (area.x.saturating_add(2), area.right().saturating_sub(2));
+    for (line, y) in join_lines(join).iter().zip(top..bottom) {
+        let mut at = x;
+        for (text, name, bold) in line {
+            let text = fitted(text, usize::from(end.saturating_sub(at)));
+            if text.is_empty() {
+                break;
+            }
+            let style = match bold {
+                true => fg_only(theme.get(name).fg).add_modifier(Modifier::BOLD),
+                false => fg_only(theme.get(name).fg),
+            };
+            text::write_str_clipped(buf, at, y, &text, style, end);
+            at = at.saturating_add(cell_count(&text));
+        }
+    }
+}
+
+/// The join box's three lines for `join`, each a list of its texts with the
+/// scope that colors each and whether it reads bold.
+///
+/// The title reads bold in `ui.text` and the hint in `ui.text.muted`. Between
+/// them the line reads each side's relation and column in `ui.text.dim`, the
+/// dot between the two in `ui.text.muted`, and the `=` between the sides in
+/// `ui.table.catalog.key`.
+fn join_lines(join: &(JoinSide, Option<JoinSide>)) -> [Vec<(String, &'static str, bool)>; 3] {
+    let mut line = Vec::new();
+    for (index, side) in catalog::join_line(join).into_iter().enumerate() {
+        if index > 0 {
+            line.push((" = ".to_string(), scope::UI_TABLE_CATALOG_KEY, false));
+        }
+        match side.split_once(" \u{b7} ") {
+            Some((relation, column)) => line.extend([
+                (relation.to_string(), scope::UI_TEXT_DIM, false),
+                (" \u{b7} ".to_string(), scope::UI_TEXT_MUTED, false),
+                (column.to_string(), scope::UI_TEXT_DIM, false),
+            ]),
+            None => line.push((side, scope::UI_TEXT_DIM, false)),
+        }
+    }
+    [
+        vec![(JOIN_TITLE.to_string(), scope::UI_TEXT, true)],
+        line,
+        vec![(JOIN_HINT.to_string(), scope::UI_TEXT_MUTED, false)],
+    ]
+}
+
 /// The columns of `widths` from column `first` that fit the grid, from the
 /// cell after the gutter.
 fn placed_columns(widths: &[u16], first: usize, regions: TableRegions) -> Vec<Placed> {
@@ -5304,7 +5494,7 @@ mod tests {
     #[test]
     fn the_ring_stands_at_the_margins_inside_the_island() {
         let edges = |metrics, reach| {
-            let look = TableBox::of(metrics, Rect::new(0, 0, 40, 12), reach, 1);
+            let look = TableBox::of(metrics, Rect::new(0, 0, 40, 12), reach, 1, false);
             frame_edges(&look, reach)
         };
 
@@ -5331,7 +5521,7 @@ mod tests {
             cell: [8, 17],
             scale: 1.0,
         };
-        let look = TableBox::of(metrics, Rect::new(0, 0, 80, 24), [0; 4], 1);
+        let look = TableBox::of(metrics, Rect::new(0, 0, 80, 24), [0; 4], 1, false);
         let columns = placed_px(&[5], 0, &look, 232);
         let [column] = &columns[..] else {
             panic!("one column, not {}", columns.len());

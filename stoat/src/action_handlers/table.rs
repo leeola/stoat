@@ -18,8 +18,10 @@ use crate::{
     },
     pane::{FocusTarget, View},
     table::{
-        self, CellEdit, CellRefusal, MenuEntry, SourceFormat, TableFocus, TableLayout, TableSource,
-        TableState, relation, write,
+        self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableLayout,
+        TableSource, TableState,
+        catalog::{self, JoinSide},
+        relation, write,
     },
 };
 
@@ -29,6 +31,10 @@ const TREE_HINT: &str = "switch to the table layout with t";
 
 /// The status of a catalog import on a row that stands for no file.
 const NOT_A_FILE_ROW: &str = "import reads a file row";
+
+/// The status of a join pick on the row numbers or on a detail row, where the
+/// grid's cursor stands on no column.
+const NOT_ON_A_COLUMN: &str = "join picks a column of the grid";
 
 /// Switch the focused CSV or TSV file between its table and its text, or open
 /// a table view over the focused JSON or NDJSON file's editor and close a
@@ -467,6 +473,79 @@ pub(crate) fn remove_chip_at(stoat: &mut Stoat, index: usize) -> UpdateEffect {
         let chips = chip::chips(text, query);
         let chip = chips.get(index).ok_or("no chip there")?;
         Ok(edit::remove_chip(text, query, chip))
+    })
+}
+
+/// Hold the focused table's cursor column of its relation as a join side, or
+/// write the join of the held side with it into the table's query.
+///
+/// The first pick holds its side on the view's catalog, which goes with the
+/// catalog to the next relation the panel shows. A pick on a relation other
+/// than the held side's replaces the query's whole text with the join of the
+/// two, as one undo step, and holds both sides. A pick on the held side's own
+/// relation takes the held side's place.
+///
+/// A cursor on the row numbers or on a detail row stands on no column, so it
+/// sets a status that says why and holds nothing.
+pub(super) fn join_pick(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(table) = stoat.active_workspace().focused_table() else {
+        return UpdateEffect::None;
+    };
+    if table.spot != GridSpot::Cell {
+        stoat.set_status(NOT_ON_A_COLUMN);
+        return UpdateEffect::Redraw;
+    }
+    let (
+        TableSource::Database {
+            relation: Some(relation),
+            ..
+        },
+        Some(_),
+        Some(column),
+    ) = (
+        &table.source,
+        &table.catalog,
+        table.result.columns.get(table.cursor.1),
+    )
+    else {
+        return UpdateEffect::None;
+    };
+
+    let picked = JoinSide {
+        relation: relation.clone(),
+        column: column.name.clone(),
+    };
+    let held = table
+        .join()
+        .map(|(first, _)| first.clone())
+        .filter(|first| first.relation != picked.relation);
+    let join = match held {
+        Some(first) => {
+            let text = catalog::join_text(&first, &picked);
+            write_query(stoat, |query, _| {
+                Ok(TextEdit {
+                    range: 0..query.len(),
+                    text,
+                })
+            });
+            (first, Some(picked))
+        },
+        None => (picked, None),
+    };
+    on_focused_table(stoat, |table| {
+        if let Some(catalog) = &mut table.catalog {
+            catalog.join = Some(join);
+        }
+    })
+}
+
+/// Drop the join sides that the focused table's catalog holds, and the box
+/// that shows them.
+pub(super) fn join_drop(stoat: &mut Stoat) -> UpdateEffect {
+    on_focused_table(stoat, |table| {
+        if let Some(catalog) = &mut table.catalog {
+            catalog.join = None;
+        }
     })
 }
 

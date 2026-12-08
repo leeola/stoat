@@ -4814,6 +4814,61 @@ mod tests {
         );
     }
 
+    /// `J` in a catalog view's grid answers on a cell, on the row numbers, and
+    /// on a detail row alike, where the pick itself refuses all but a cell.
+    /// `Escape` drops a held pick, and with none it resolves as it does in a
+    /// grid with neither flag.
+    #[test]
+    fn the_catalog_grid_binds_the_join_keys() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let grid = |spot: &str, flags: &[(&str, bool)]| {
+            let state = TestState::new()
+                .set("mode", StateValue::String("normal".into()))
+                .set("view", StateValue::String("table".into()))
+                .set("table_focus", StateValue::String("grid".into()))
+                .set("table_spot", StateValue::String(spot.into()));
+            flags.iter().fold(state, |state, &(name, on)| {
+                state.set(name, StateValue::Bool(on))
+            })
+        };
+        let names = |state: &TestState, code: KeyCode| {
+            keymap
+                .lookup(state, &key_event(code, KeyModifiers::NONE))
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .map(|action| action.name.clone())
+                        .collect::<Vec<_>>()
+                })
+        };
+        let catalog = [("table_catalog", true)];
+        let pick = |spot| names(&grid(spot, &catalog), KeyCode::Char('J'));
+        let escape = |join| {
+            names(
+                &grid("cell", &[("table_catalog", true), ("table_join", join)]),
+                KeyCode::Esc,
+            )
+        };
+        let picked = Some(vec!["TableJoinPick".to_string()]);
+
+        assert_eq!(
+            [
+                pick("cell"),
+                pick("lead"),
+                pick("detail"),
+                escape(true),
+                escape(false),
+            ],
+            [
+                picked.clone(),
+                picked.clone(),
+                picked,
+                Some(vec!["TableJoinDrop".to_string()]),
+                names(&grid("cell", &[]), KeyCode::Esc),
+            ],
+        );
+    }
+
     /// The drop confirm opens over the catalog panel, whose block the modal
     /// guard then sets aside. The confirm's block takes `Enter` and `Escape`,
     /// and the panel's `j` binds nothing under it.

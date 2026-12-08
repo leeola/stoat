@@ -162,11 +162,11 @@ use crate::{
             TableCellEdit, TableCollapse, TableColumnMenu, TableDown, TableDropAccept,
             TableDropCancel, TableEditQuery, TableExpand, TableFilterOut, TableFilterValue,
             TableFirstColumn, TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
-            TableFormatQuery, TableImport, TableLastColumn, TableLastRow, TableLeft,
-            TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
-            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
-            TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
-            TableView,
+            TableFormatQuery, TableImport, TableJoinDrop, TableJoinPick, TableLastColumn,
+            TableLastRow, TableLeft, TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev,
+            TableNoticeClose, TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip,
+            TableRight, TableRowClose, TableRowOpen, TableRun, TableSort, TableToggleLayout,
+            TableUndoQuery, TableUp, TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1145,6 +1145,8 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableCatalogDrop::DEF, |_| Ok(Box::new(TableCatalogDrop)));
     add(TableDropAccept::DEF, |_| Ok(Box::new(TableDropAccept)));
     add(TableDropCancel::DEF, |_| Ok(Box::new(TableDropCancel)));
+    add(TableJoinPick::DEF, |_| Ok(Box::new(TableJoinPick)));
+    add(TableJoinDrop::DEF, |_| Ok(Box::new(TableJoinDrop)));
     add(TableApply::DEF, |_| Ok(Box::new(TableApply)));
     add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(TableNoticeClose::DEF, |_| Ok(Box::new(TableNoticeClose)));
@@ -1920,6 +1922,8 @@ mod tests {
         "TableCatalogDrop",
         "TableDropAccept",
         "TableDropCancel",
+        "TableJoinPick",
+        "TableJoinDrop",
         "TableApply",
         "TableImport",
         "TableNoticeClose",
@@ -2704,7 +2708,8 @@ mod tests {
         // + 1 TableAddColumn.
         // + 7 table catalog keys.
         // + 2 TableDropAccept/TableDropCancel.
-        assert_eq!(all().count(), 601);
+        // + 2 TableJoinPick/TableJoinDrop.
+        assert_eq!(all().count(), 603);
     }
 
     #[test]

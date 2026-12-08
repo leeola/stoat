@@ -2194,7 +2194,8 @@ fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, ro
                 query.rope().max_point().row + 1
             });
             let view = catalog::split(area, table).map_or(area, |(_, view)| view);
-            let regions = table::regions(view, table.result.rows.len(), query_lines);
+            let joined = table.join().is_some();
+            let regions = table::regions(view, table.result.rows.len(), query_lines, joined);
             TablePoint::Cell(area.x + col, area.y + row, regions)
         },
     };
