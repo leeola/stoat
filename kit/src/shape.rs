@@ -7,8 +7,8 @@
 //! key first seen in a later row appends its column there.
 
 use crate::{
-    doc::NodeRef,
-    source::Row,
+    doc::{Doc, NodeId, NodeRef},
+    source::{DocRelation, Relation, Row},
     value::{Kind, Scalar, Value},
 };
 use std::{
@@ -198,6 +198,16 @@ pub enum PreviewRole {
 pub struct PreviewRun {
     pub text: String,
     pub role: PreviewRole,
+}
+
+/// A schema note on one node of a document, which a text view draws at the
+/// end of the line that holds the node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocNote {
+    /// The node the note is about, which [`Doc::get`] answers.
+    pub node: NodeId,
+    /// The words, such as `only in 2 of 3` or `mixed types`.
+    pub text: String,
 }
 
 /// The columns found so far, in the order their paths were first seen.
@@ -604,30 +614,8 @@ pub fn profile(columns: &[Column], rows: usize) -> Profile {
 /// them, so the three number kinds are one type, and counts group their
 /// thousands with commas.
 pub fn schema_note(column: &Column, value: &Value, rows: usize) -> Option<String> {
-    let kinds = &column.kinds;
-    if kinds.missing > 0 {
-        let rows = u64::try_from(rows).unwrap_or(u64::MAX);
-        let present = rows.saturating_sub(kinds.missing);
-        return Some(format!(
-            "only in {} of {}",
-            thousands(present),
-            thousands(rows)
-        ));
-    }
-
-    let kind = value.kind();
-    if kind == Kind::Null {
-        return None;
-    }
-    let usual = usual_type(kinds)?;
-    if type_name(kind) == usual {
-        return None;
-    }
-    let here = value.tag().unwrap_or(type_name(kind));
-    Some(format!(
-        "type: {here} here, {usual} in {} others",
-        thousands(type_count(kinds, usual))
-    ))
+    let (typed, text) = shape_note(column, value, rows)?;
+    Some(if typed { format!("type: {text}") } else { text })
 }
 
 /// The count a size note gives for a container, such as `2 items` for a list
@@ -706,6 +694,61 @@ pub fn number_note(node: &NodeRef) -> Option<&'static str> {
     let above = value.compare(&Value::Int(DOUBLE_EXACT)) == Some(Ordering::Greater)
         || value.compare(&Value::Int(-DOUBLE_EXACT)) == Some(Ordering::Less);
     above.then_some(LARGE_INTEGER)
+}
+
+/// The schema notes of a document, each on its node, in the order of the
+/// nodes in the text.
+///
+/// A text view draws them at the ends of the lines that hold their nodes. A
+/// cell of the document's default records takes the note [`schema_note`]
+/// gives it, though with no `type: ` before a note of the cell's type. A
+/// list whose elements that are not null are of more than one type reads
+/// `mixed types`, and an integer above 2^53 takes its [`number_note`]. A
+/// node's cell note comes before its other note.
+///
+/// The notes cost a pass over the document's records and one over its nodes.
+pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
+    let mut notes = Vec::new();
+
+    let rows: Vec<Row> = Arc::new(DocRelation(Arc::clone(doc))).scan().collect();
+    let record_columns = columns(&rows);
+    for row in &rows {
+        for column in &record_columns {
+            let Some(value) = cell(row, column) else {
+                continue;
+            };
+            let note = shape_note(column, &value, rows.len());
+            if let (Some(node), Some((_, text))) = (value.origin(), note) {
+                notes.push((
+                    node.span().start,
+                    DocNote {
+                        node: node.id(),
+                        text,
+                    },
+                ));
+            }
+        }
+    }
+
+    let mut stack = vec![doc.root()];
+    while let Some(node) = stack.pop() {
+        let text = match node.kind() {
+            Kind::List => holds_many_types(&node).then_some("mixed types"),
+            _ => number_note(&node),
+        };
+        if let Some(text) = text {
+            let note = DocNote {
+                node: node.id(),
+                text: text.to_string(),
+            };
+            notes.push((node.span().start, note));
+        }
+        stack.extend(node.next_sibling());
+        stack.extend(node.first_child());
+    }
+
+    notes.sort_by_key(|(start, _)| *start);
+    notes.into_iter().map(|(_, note)| note).collect()
 }
 
 /// The Kit text of `path`, which names the column at that path and reads back
@@ -825,6 +868,33 @@ fn push_key(path: &mut String, key: &str) {
     path.push('`');
 }
 
+/// The words of the note [`schema_note`] gives a cell, and whether the note
+/// is of the cell's type, which a tree's note puts `type: ` before.
+fn shape_note(column: &Column, value: &Value, rows: usize) -> Option<(bool, String)> {
+    let kinds = &column.kinds;
+    if kinds.missing > 0 {
+        let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+        let present = rows.saturating_sub(kinds.missing);
+        let text = format!("only in {} of {}", thousands(present), thousands(rows));
+        return Some((false, text));
+    }
+
+    let kind = value.kind();
+    if kind == Kind::Null {
+        return None;
+    }
+    let usual = usual_type(kinds)?;
+    if type_name(kind) == usual {
+        return None;
+    }
+    let here = value.tag().unwrap_or(type_name(kind));
+    let text = format!(
+        "{here} here, {usual} in {} others",
+        thousands(type_count(kinds, usual))
+    );
+    Some((true, text))
+}
+
 /// The type most of a column's cells that are not null hold, the earlier
 /// [`Kind`] winning a tie, or `None` with no such cell.
 fn usual_type(kinds: &KindCounts) -> Option<&'static str> {
@@ -843,6 +913,16 @@ fn type_count(kinds: &KindCounts, name: &str) -> u64 {
         .filter(|&kind| type_name(kind) == name)
         .map(|kind| kinds.count(kind))
         .sum()
+}
+
+/// Whether the elements of `list` that are not null hold more than one type,
+/// told apart as a column's cells are.
+fn holds_many_types(list: &NodeRef) -> bool {
+    let mut kinds = KindCounts::default();
+    for element in iter::successors(list.first_child(), NodeRef::next_sibling) {
+        kinds.add(Some(&Value::Node(element)));
+    }
+    of_many_types(&kinds)
 }
 
 /// Whether a column's cells that are not null hold more than one type.
@@ -906,8 +986,8 @@ mod tests {
     use super::{
         Column, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
-        PreviewRun, Profile, TreeRow, cell, cell_text, columns, columns_under, header_columns,
-        number_note, preview, profile, schema_note, size_note, tree_rows,
+        PreviewRun, Profile, TreeRow, cell, cell_text, columns, columns_under, doc_notes,
+        header_columns, number_note, preview, profile, schema_note, size_note, tree_rows,
     };
     use crate::{
         doc::{
@@ -1794,6 +1874,72 @@ mod tests {
                 [note, note, note, None, None, None, None],
                 "18446744073709551615".to_string()
             ),
+        );
+    }
+
+    fn notes_of(text: &str) -> Vec<(String, String)> {
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json);
+        doc_notes(&doc)
+            .into_iter()
+            .map(|note| {
+                let node = doc.get(note.node).expect("a noted node");
+                (node.path(), note.text)
+            })
+            .collect()
+    }
+
+    fn pairs(notes: &[(&str, &str)]) -> Vec<(String, String)> {
+        notes
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect()
+    }
+
+    /// A cell's note sits on the cell's node, with no `type: ` before a note
+    /// of its type, and a record that lacks the key holds no note.
+    #[test]
+    fn doc_notes_place_each_note_on_its_node() {
+        assert_eq!(
+            notes_of(ORDERS),
+            pairs(&[
+                ("$[0].coupon", "only in 2 of 3"),
+                ("$[1].total", "string here, number in 2 others"),
+                ("$[2].coupon", "only in 2 of 3"),
+            ]),
+        );
+    }
+
+    /// A list whose elements that are not null are of more than one type reads
+    /// `mixed types`. Nulls and the kinds of a number make no second type.
+    #[test]
+    fn a_list_of_many_types_is_flagged() {
+        assert_eq!(
+            [
+                r#"{"mixed": [1, "two", null, true]}"#,
+                "[1, null, 2]",
+                "[1, 2.5]"
+            ]
+            .map(notes_of),
+            [pairs(&[("$.mixed", "mixed types")]), Vec::new(), Vec::new()],
+        );
+    }
+
+    /// Notes come in the order of their nodes in the text, and a node's cell
+    /// note comes before its note as a list or a number.
+    #[test]
+    fn notes_sort_by_their_nodes() {
+        let text = r#"[{"id": 9007199254740993}, {"name": "x"}, {"id": 1, "tags": [1, "a"]}]"#;
+
+        assert_eq!(
+            notes_of(text),
+            pairs(&[
+                ("$[0].id", "only in 2 of 3"),
+                ("$[0].id", "above 2^53: shown as typed, never rounded"),
+                ("$[1].name", "only in 1 of 3"),
+                ("$[2].id", "only in 2 of 3"),
+                ("$[2].tags", "only in 1 of 3"),
+                ("$[2].tags", "mixed types"),
+            ]),
         );
     }
 }
