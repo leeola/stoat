@@ -2,7 +2,7 @@ use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Position;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -2041,11 +2041,22 @@ fn duck_table(name: &str, sql: &str) -> TestHarness {
     h
 }
 
+/// [`catalog_with_files`] with no file beside the database.
+fn catalog_table(name: &str, sql: &str) -> TestHarness {
+    catalog_with_files(name, sql, &[])
+}
+
 /// Opens the database `name` under `/test`, which holds what `sql` makes, in a
 /// harness 120 columns wide rooted at `/test`, painted once so its table has a
 /// viewport.
-fn catalog_table(name: &str, sql: &str) -> TestHarness {
+///
+/// Each of `files`, a path under `/test` and its text, is written before the
+/// open, so the catalog's walk of the workspace finds it.
+fn catalog_with_files(name: &str, sql: &str, files: &[(&str, &str)]) -> TestHarness {
     let (mut h, path) = seeded_duck(name, sql);
+    for (file, text) in files {
+        h.write_file(file, text);
+    }
     h.open_file(&path);
     h.settle();
     h.snapshot();
@@ -2229,7 +2240,40 @@ fn a_database_file_opens_with_its_catalog() {
                 .map(|(key, label)| (key.to_string(), label.to_string()))
                 .to_vec(),
             created: BTreeSet::new(),
+            files: Vec::new(),
         }),
+    );
+}
+
+/// The catalog lists under its relations the workspace's data files that no
+/// table was imported from. `sales.csv` stays out, since the comment of
+/// `main.sales` says an import read it.
+#[test]
+fn the_catalog_lists_files_no_table_was_imported_from() {
+    let returns = "order_id,reason\n10241,size\n10246,broken\n";
+    let h = catalog_with_files(
+        "stoat.duckdb",
+        &catalog_sql(),
+        &[("sales.csv", SALES_CSV), ("returns.csv", returns)],
+    );
+    let mut rows = catalog_sql_rows();
+    rows.push(catalog_row(CatalogKind::Files, "files", "raw", None));
+    rows.push(CatalogRow {
+        file: Some(PathBuf::from("/test/returns.csv")),
+        ..catalog_row(
+            CatalogKind::File,
+            "returns.csv",
+            "csv \u{b7} not imported",
+            None,
+        )
+    });
+
+    assert_eq!(
+        focused_table(&h)
+            .catalog
+            .as_ref()
+            .map(|catalog| &catalog.rows),
+        Some(&rows),
     );
 }
 
@@ -2482,6 +2526,115 @@ fn a_write_refreshes_another_view_of_the_same_database() {
     );
 }
 
+/// Each catalog leaves out the files that its own database's comments say an
+/// import read, so the views of two databases beside the same files list
+/// different ones.
+#[test]
+fn each_catalog_leaves_out_the_files_its_own_database_imported() {
+    let (mut h, path) = seeded_duck("stoat.duckdb", &catalog_sql());
+    let shop = h.write_file("shop.duckdb", "");
+    let returns_sql = "CREATE TABLE returns (order_id BIGINT); \
+                       COMMENT ON TABLE returns IS 'imported from returns.csv';";
+    h.fake_duck
+        .seed(&shop, returns_sql)
+        .expect("the database seeds");
+    let sales = h.write_file("sales.csv", SALES_CSV);
+    let returns = h.write_file("returns.csv", "order_id\n10241\n");
+    h.open_file(&path);
+    h.settle();
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.open_file(&shop);
+    h.settle();
+    let listed: BTreeMap<PathBuf, Vec<PathBuf>> = h
+        .stoat
+        .active_workspace()
+        .tables
+        .values()
+        .filter_map(|table| table.catalog.as_ref())
+        .map(|catalog| (catalog.database.clone(), catalog.files.clone()))
+        .collect();
+
+    assert_eq!(
+        listed,
+        BTreeMap::from([(path, vec![returns]), (shop, vec![sales])]),
+    );
+}
+
+/// An import's comment says which file it read, so the walk after the write
+/// takes that file out of a catalog over the database, where its table joins
+/// the relations and the selection stays on the view's relation.
+#[test]
+fn an_import_takes_its_file_out_of_the_catalog() {
+    let returns = "order_id,reason\n10241,size\n10246,broken\n";
+    let mut h = catalog_with_files("stoat.duckdb", &catalog_sql(), &[("returns.csv", returns)]);
+    let catalog_files = |h: &TestHarness| {
+        h.stoat
+            .active_workspace()
+            .tables
+            .values()
+            .find_map(|table| table.catalog.as_ref())
+            .map(|catalog| {
+                (
+                    catalog.selected,
+                    catalog.rows.clone(),
+                    catalog.files.clone(),
+                )
+            })
+    };
+    let before = catalog_files(&h).map(|(_, _, files)| files);
+
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.open_file(Path::new("/test/returns.csv"));
+    show_table(&mut h);
+    h.type_keys("space T i");
+    h.settle();
+    let mut rows = catalog_sql_rows();
+    rows.insert(
+        3,
+        catalog_row(
+            CatalogKind::Table,
+            "returns",
+            "table \u{b7} 2",
+            Some("main"),
+        ),
+    );
+
+    assert_eq!(
+        (before, catalog_files(&h)),
+        (
+            Some(vec![PathBuf::from("/test/returns.csv")]),
+            Some((4, rows, Vec::new())),
+        ),
+    );
+}
+
+/// The walk of the data files asks for a frame when it ends, and that frame's
+/// pump lands the files and answers that it moved, while the view's run still
+/// waits on the pool.
+#[test]
+fn the_walk_of_the_data_files_asks_for_the_frame_that_lands_it() {
+    let (mut h, path) = seeded_duck("stoat.duckdb", &catalog_sql());
+    let returns = h.write_file("returns.csv", "order_id\n10241\n");
+    h.stoat.open_file(&path);
+    h.hold_blocking();
+    table::pump_tables(&mut h.stoat);
+    let files = |h: &TestHarness| {
+        focused_table(h)
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.files.clone())
+    };
+    let waiting = files(&h);
+
+    let asked = h.wakes_when_parked(h.stoat.redraw_notify.clone());
+    let landed = table::pump_tables(&mut h.stoat);
+
+    assert_eq!(
+        (waiting, asked, landed, files(&h)),
+        (Some(Vec::new()), true, true, Some(vec![returns])),
+    );
+}
+
 /// A write reads again only the catalogs over its own database, so the view
 /// of another database keeps its rows.
 #[test]
@@ -2532,6 +2685,7 @@ fn catalog_row(kind: CatalogKind, name: &str, label: &str, schema: Option<&str>)
             schema: schema.to_string(),
             name: name.to_string(),
         }),
+        file: None,
     }
 }
 

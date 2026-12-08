@@ -199,6 +199,7 @@ theme default_dark {
     ui.table.catalog.view.fg     = special;
     ui.table.catalog.key.fg      = accent;
     ui.table.catalog.created.fg  = success;
+    ui.table.catalog.files.fg    = warning;
 
     ui.diagnostic.error.fg   = danger;
     ui.diagnostic.warning.fg = warning;
@@ -515,6 +516,7 @@ theme ermine_night inherits default_dark {
     ui.table.catalog.view.fg     = magenta;
     ui.table.catalog.key.fg      = cyan;
     ui.table.catalog.created.fg  = green;
+    ui.table.catalog.files.fg    = readonly;
 
     ui.preview.chip = { fg: special, bg: tint_special };
 

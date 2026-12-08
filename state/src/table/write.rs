@@ -366,6 +366,14 @@ pub fn table_name(file_name: &str) -> String {
     name
 }
 
+/// The comment an import writes on the table it makes from the file at
+/// `file`, the file's path from the workspace root.
+///
+/// A catalog reads it back to leave the file out of its raw files.
+pub(super) fn import_comment(file: &str) -> String {
+    format!("imported from {file}")
+}
+
 /// Take in the end of each write of the active workspace's tables that has
 /// ended, and answer whether one did.
 ///
@@ -475,7 +483,7 @@ fn start_import(stoat: &mut Stoat) -> Result<String, &'static str> {
         duck,
         database: ws.git_root.join(WORKSPACE_DATABASE),
         into,
-        comment: Some(format!("imported from {file}")),
+        comment: Some(import_comment(&file)),
         rows,
     };
 

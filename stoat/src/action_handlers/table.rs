@@ -205,7 +205,8 @@ pub(super) fn catalog_step(stoat: &mut Stoat, down: bool) -> UpdateEffect {
 /// Show the relation of the focused table's selected catalog row in its pane,
 /// and keep the catalog and its keys on the table that shows it.
 ///
-/// A database's or a schema's row stands for no relation, so it shows nothing.
+/// The row of the database, of a schema, of the files heading, or of a file
+/// stands for no relation, so it shows nothing.
 pub(super) fn catalog_open(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
     let target = ws.panes.focus();

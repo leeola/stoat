@@ -1045,6 +1045,10 @@ struct CatalogColors {
     view: Option<Color>,
     /// The name of a relation that a write from the catalog's view made.
     created: Option<Color>,
+    /// The heading over the raw files.
+    files: Option<Color>,
+    /// A raw file's path.
+    file: Option<Color>,
     label: Option<Color>,
     /// The background of the selected row.
     selected: Option<Color>,
@@ -1060,11 +1064,12 @@ impl CatalogColors {
     /// The colors of `theme`.
     ///
     /// A database's, a view's, and a created relation's name fall back to
-    /// `ui.text`, and so does a key of the foot. A label reads
-    /// `ui.text.disabled` where the theme sets that scope itself, since a theme
-    /// that leaves it out would hand it `ui.text`, and `ui.text.muted`
-    /// elsewhere. The foot's rule reads `ui.divider`, or `ui.border.inactive`
-    /// where that is unset.
+    /// `ui.text`, and so do the files heading and a key of the foot. A raw
+    /// file's path reads `ui.text.dim`, or `ui.text` where that is unset. A
+    /// label reads `ui.text.disabled` where the theme sets that scope itself,
+    /// since a theme that leaves it out would hand it `ui.text`, and
+    /// `ui.text.muted` elsewhere. The foot's rule reads `ui.divider`, or
+    /// `ui.border.inactive` where that is unset.
     fn of(theme: &Theme) -> CatalogColors {
         let color = |style: Option<Style>| style.and_then(|style| style.fg);
         let plain = color(theme.try_get(scope::UI_TEXT));
@@ -1075,6 +1080,8 @@ impl CatalogColors {
             table: plain,
             view: or_plain(scope::UI_TABLE_CATALOG_VIEW),
             created: or_plain(scope::UI_TABLE_CATALOG_CREATED),
+            files: or_plain(scope::UI_TABLE_CATALOG_FILES),
+            file: or_plain(scope::UI_TEXT_DIM),
             label: color(theme.try_get_own(scope::UI_TEXT_DISABLED))
                 .or_else(|| color(theme.try_get(scope::UI_TEXT_MUTED))),
             selected: theme.get(scope::UI_SELECTION).bg,
@@ -1102,6 +1109,8 @@ impl CatalogColors {
             CatalogKind::Table => self.table,
             CatalogKind::View => self.view,
             CatalogKind::Created => self.created,
+            CatalogKind::Files => self.files,
+            CatalogKind::File => self.file,
         }
     }
 }
@@ -1110,10 +1119,11 @@ impl CatalogColors {
 /// the top, then its foot, and lay the window ground in the column after the
 /// panel.
 ///
-/// A row indents 1 cell for the database, 2 for a schema, and 4 for a table or
-/// a view, then reads its name, cut to the panel, and its label one cell after
-/// the name. The selected row fills with the `ui.selection` background across
-/// the panel. Rows past the panel's bottom do not draw.
+/// A row indents 1 cell for the database and the files heading, 2 for a schema
+/// and a file, and 4 for a table or a view, then reads its name, cut to the
+/// panel, and its label one cell after the name. The selected row fills with
+/// the `ui.selection` background across the panel. Rows past the panel's
+/// bottom do not draw.
 ///
 /// The foot stands a blank line under the rows. A rule inset a cell from each
 /// side comes first, then the hints of [`Catalog::hints`] as [`foot_lines`]
@@ -1177,12 +1187,13 @@ fn paint_catalog(
 ///
 /// The first row's top stands 4 px under the island's top, or at the panel's
 /// first cell row where the island reaches further above it, and each row
-/// takes 18 px. A row's name starts 8 px into the island for the database, 20
-/// px for a schema, and 32 px for a table or a view, at the Caption size, and
-/// its label follows 6 px after the name at the Small size. Both stop 8 px
-/// short of the island's right side, cut to what fits. The selected row fills
-/// one bar across the island in the `ui.selection` background, with square
-/// corners. A row whose 18 px would pass the island's bottom does not draw.
+/// takes 18 px. A row's name starts 8 px into the island for the database and
+/// the files heading, 20 px for a schema and a file, and 32 px for a table or
+/// a view, at the Caption size, and its label follows 6 px after the name at
+/// the Small size. Both stop 8 px short of the island's right side, cut to
+/// what fits. The selected row fills one bar across the island in the
+/// `ui.selection` background, with square corners. A row whose 18 px would
+/// pass the island's bottom does not draw.
 ///
 /// The foot's rule stands 8 px under the last row and 8 px inside each side of
 /// the island, 1 px tall. Its hints follow at the Small size from 8 px in, as
@@ -1353,8 +1364,8 @@ fn foot_lines(hints: &[(String, String)], room: usize) -> Vec<Vec<(String, bool)
 /// TableDb board's px.
 fn catalog_indent(kind: CatalogKind) -> (u16, u16) {
     match kind {
-        CatalogKind::Database => (1, 8),
-        CatalogKind::Schema => (2, 20),
+        CatalogKind::Database | CatalogKind::Files => (1, 8),
+        CatalogKind::Schema | CatalogKind::File => (2, 20),
         CatalogKind::Table | CatalogKind::View | CatalogKind::Created => (4, 32),
     }
 }

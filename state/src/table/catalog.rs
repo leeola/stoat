@@ -4,7 +4,8 @@
 //! and a view of one relation shows none of the rest. The catalog lists the
 //! database, each schema, and each schema's tables and views as rows of a
 //! panel at the view's left, as the TableDb board draws it, so the file reads
-//! as the database it is.
+//! as the database it is. Under them it lists the workspace's data files that
+//! no relation was imported from, which the database could still take in.
 
 use crate::{
     app::Stoat,
@@ -14,14 +15,17 @@ use crate::{
     keymap_state::{Flags, StoatKeymapState},
     paths,
     table::{
-        TableId, TableSource, TableState,
+        self, SourceFormat, TableId, TableSource, TableState,
         relation::{self, RelationRef},
+        write,
     },
 };
+use futures::FutureExt;
 use ratatui::layout::Rect;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// The catalog panel's width at the boards' pixels.
@@ -49,6 +53,10 @@ pub enum CatalogKind {
     View,
     /// A table or a view in [`Catalog::created`], whose label ends in `new`.
     Created,
+    /// The heading over the rows of [`Catalog::files`].
+    Files,
+    /// A file of [`Catalog::files`].
+    File,
 }
 
 /// One row of a catalog panel.
@@ -61,6 +69,8 @@ pub struct CatalogRow {
     pub label: String,
     /// The relation a table's or a view's row stands for.
     pub relation: Option<RelationRef>,
+    /// The absolute path of the file a file's row stands for.
+    pub file: Option<PathBuf>,
 }
 
 /// The rows of a database file's catalog panel and the row it selects.
@@ -69,7 +79,8 @@ pub struct Catalog {
     /// The database file, whose name the view's tab reads.
     pub database: PathBuf,
     /// The database's row first, then each schema's row followed by its
-    /// relations' rows, in the order [`rows_of`] gives.
+    /// relations' rows, in the order [`rows_of`] gives, then the `files`
+    /// heading and a row for each of [`Self::files`] when it holds any.
     pub rows: Vec<CatalogRow>,
     /// The index in [`Self::rows`] of the selected row.
     pub selected: usize,
@@ -91,6 +102,13 @@ pub struct Catalog {
     /// Only this session's writes fill it, so a relation another program made
     /// between two reads of the database reads as any other.
     pub created: BTreeSet<RelationRef>,
+    /// The workspace's data files that no relation of the database was
+    /// imported from, as [`raw_files`] keeps them.
+    ///
+    /// A walk of the workspace on the blocking pool fills it after the catalog
+    /// attaches and again after each refresh, so it is empty until the first
+    /// walk lands.
+    pub files: Vec<PathBuf>,
 }
 
 impl Catalog {
@@ -139,6 +157,7 @@ pub fn rows_of(
         name: paths::display_name(database),
         label: "db".to_string(),
         relation: None,
+        file: None,
     }];
     let mut schema = None;
     for info in sorted {
@@ -149,6 +168,7 @@ pub fn rows_of(
                 name: info.schema.clone(),
                 label: "schema".to_string(),
                 relation: None,
+                file: None,
             });
         }
         rows.push(relation_row(info, created));
@@ -156,23 +176,54 @@ pub fn rows_of(
     rows
 }
 
+/// The files of `walked`, files under the workspace root `root`, that a
+/// catalog lists as raw beside a database holding `relations`, sorted.
+///
+/// A raw file is a csv, tsv, json, or ndjson file that is not compressed,
+/// and that no relation's comment says an import read, in the words
+/// [`write::import_comment`] gives that file's path from `root`.
+pub fn raw_files(walked: &[PathBuf], root: &Path, relations: &[RelationInfo]) -> Vec<PathBuf> {
+    let imported = |path: &Path| {
+        let comment = write::import_comment(&paths::display_relative_with_home(path, root, None));
+        relations
+            .iter()
+            .any(|info| info.comment.as_deref() == Some(comment.as_str()))
+    };
+
+    let mut files: Vec<PathBuf> = walked
+        .iter()
+        .filter(|path| raw(path) && !imported(path))
+        .cloned()
+        .collect();
+    files.sort();
+    files
+}
+
 /// Read the relations of the database file at `database` again, and rebuild
 /// from them the rows of every catalog over that file among the active
-/// workspace's tables, each keeping its selection.
+/// workspace's tables, each keeping its selection, then walk the workspace's
+/// data files again for those catalogs.
 ///
 /// The read is one catalog query on the calling thread, as [`attach`]'s is. A
 /// database that does not open or does not list its relations leaves every
-/// catalog's rows as they were.
+/// catalog as it was.
 pub(super) fn reread(stoat: &mut Stoat, database: &Path) {
     let Ok(relations) = relation::relations_of(stoat, database) else {
         return;
     };
-    for (_, table) in &mut stoat.active_workspace_mut().tables {
+
+    let ws = stoat.active_workspace_mut();
+    let mut refreshed = false;
+    for (_, table) in &mut ws.tables {
         if let Some(catalog) = &mut table.catalog
             && catalog.database == database
         {
-            refresh(catalog, &relations);
+            refresh(catalog, &relations, &ws.git_root);
+            refreshed = true;
         }
+    }
+    if refreshed {
+        start_listing(stoat, database, &relations);
     }
 }
 
@@ -181,7 +232,9 @@ pub(super) fn reread(stoat: &mut Stoat, database: &Path) {
 ///
 /// The catalog lists the relations on the calling thread, one catalog query,
 /// as [`relation::open_database`] does. A database that does not open or does
-/// not list its relations leaves the view with no catalog.
+/// not list its relations leaves the view with no catalog. The catalog's files
+/// come from a walk of the workspace on the blocking pool, so they show once
+/// the walk lands through [`land_listings`].
 pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
     let Ok(relations) = relation::relations_of(stoat, database) else {
         return;
@@ -199,6 +252,7 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
         shown: false,
         hints,
         created,
+        files: Vec::new(),
     };
     let viewed = match &table.source {
         TableSource::Database { relation, .. } => relation.as_ref(),
@@ -206,6 +260,37 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
     };
     catalog.select(viewed);
     table.catalog = Some(catalog);
+    start_listing(stoat, database, &relations);
+}
+
+/// Take in each walk of the active workspace's data files that has ended,
+/// and answer whether one did.
+///
+/// A walk's files replace the files and the file rows of every catalog over
+/// its database, each catalog keeping its selection on the relation or the
+/// file it was on.
+pub(crate) fn land_listings(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace_mut();
+    let mut landed = Vec::new();
+    ws.catalog_listings
+        .retain(|database, listing| match listing.now_or_never() {
+            Some(files) => {
+                landed.push((database.clone(), files));
+                false
+            },
+            None => true,
+        });
+
+    for (database, files) in &landed {
+        for (_, table) in &mut ws.tables {
+            if let Some(catalog) = &mut table.catalog
+                && catalog.database == *database
+            {
+                list(catalog, files.clone(), &ws.git_root);
+            }
+        }
+    }
+    !landed.is_empty()
 }
 
 /// The cells of table `table`'s catalog panel and of the table view beside it,
@@ -258,25 +343,118 @@ fn order_key(info: &RelationInfo) -> (bool, &str, bool, &str) {
     )
 }
 
-/// Rebuild `catalog`'s rows from `relations`, keeping the selection on the
-/// row of the relation it was on, or on the same index, cut to the last row,
-/// when no row lists that relation.
-fn refresh(catalog: &mut Catalog, relations: &[RelationInfo]) {
+/// Rebuild `catalog`'s rows from `relations` and its files, which read their
+/// paths from the workspace root `root`, keeping the selection as
+/// [`replace_rows`] does.
+fn refresh(catalog: &mut Catalog, relations: &[RelationInfo], root: &Path) {
+    let mut rows = rows_of(&catalog.database, relations, &catalog.created);
+    push_files(&mut rows, &catalog.files, root);
+    replace_rows(catalog, rows);
+}
+
+/// Put `files`, the raw files a walk kept, in place of `catalog`'s files and
+/// their rows, which read their paths from the workspace root `root`, keeping
+/// the selection as [`replace_rows`] does.
+///
+/// The rows ahead of the `files` heading stand, since a walk reads no
+/// relation.
+fn list(catalog: &mut Catalog, files: Vec<PathBuf>, root: &Path) {
+    let heading = catalog
+        .rows
+        .iter()
+        .position(|row| row.kind == CatalogKind::Files)
+        .unwrap_or(catalog.rows.len());
+    let mut rows = catalog.rows[..heading].to_vec();
+    push_files(&mut rows, &files, root);
+    catalog.files = files;
+    replace_rows(catalog, rows);
+}
+
+/// Put `rows` in place of `catalog`'s rows, keeping the selection on the row
+/// of the relation or the file it was on, or on the same index, cut to the
+/// last row, when no row lists that relation or file.
+fn replace_rows(catalog: &mut Catalog, rows: Vec<CatalogRow>) {
     let selected = catalog
         .rows
         .get(catalog.selected)
-        .and_then(|row| row.relation.clone());
-    catalog.rows = rows_of(&catalog.database, relations, &catalog.created);
+        .filter(|row| row.relation.is_some() || row.file.is_some())
+        .map(|row| (row.relation.clone(), row.file.clone()));
+    catalog.rows = rows;
 
     let cut = catalog.selected.min(catalog.rows.len().saturating_sub(1));
     catalog.selected = selected
-        .and_then(|relation| {
+        .and_then(|(relation, file)| {
             catalog
                 .rows
                 .iter()
-                .position(|row| row.relation.as_ref() == Some(&relation))
+                .position(|row| row.relation == relation && row.file == file)
         })
         .unwrap_or(cut);
+}
+
+/// Append to `rows` the `files` heading and a row for each of `files`, which
+/// reads the file's path from the workspace root `root`, or nothing when
+/// `files` is empty.
+fn push_files(rows: &mut Vec<CatalogRow>, files: &[PathBuf], root: &Path) {
+    if files.is_empty() {
+        return;
+    }
+    rows.push(CatalogRow {
+        kind: CatalogKind::Files,
+        name: "files".to_string(),
+        label: "raw".to_string(),
+        relation: None,
+        file: None,
+    });
+    rows.extend(files.iter().map(|file| {
+        let extension = file.extension().unwrap_or_default().to_string_lossy();
+        CatalogRow {
+            kind: CatalogKind::File,
+            name: paths::display_relative_with_home(file, root, None),
+            label: format!("{extension} \u{b7} not imported"),
+            relation: None,
+            file: Some(file.clone()),
+        }
+    }));
+}
+
+/// Start the walk of the workspace's data files for the catalogs over
+/// `database`, which holds `relations`, in place of any walk they wait on.
+///
+/// The walk runs on the blocking pool and keeps the files [`raw_files`]
+/// keeps. Its end wakes the run loop, whose pump takes it in through
+/// [`land_listings`].
+fn start_listing(stoat: &mut Stoat, database: &Path, relations: &[RelationInfo]) {
+    let fs = Arc::clone(&stoat.fs_host);
+    let relations = relations.to_vec();
+    let root = stoat.active_workspace().git_root.clone();
+    let walk = stoat
+        .executor
+        .spawn_blocking(move || raw_files(&fs.walk_workspace_files(&root), &root, &relations));
+
+    let listing = stoat
+        .executor
+        .spawn_with_redraw(Arc::clone(&stoat.redraw_notify), walk);
+    stoat
+        .active_workspace_mut()
+        .catalog_listings
+        .insert(database.to_path_buf(), listing);
+}
+
+/// Whether the file at `path` is a csv, tsv, json, or ndjson file that is not
+/// compressed, the files a catalog lists as raw.
+fn raw(path: &Path) -> bool {
+    let compressed = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("gz"));
+    // Every format stands in the match, so a format added later decides here
+    // whether a catalog lists its files.
+    match table::source_format(path) {
+        Some(SourceFormat::Csv | SourceFormat::Tsv | SourceFormat::Json | SourceFormat::Ndjson) => {
+            !compressed
+        },
+        None => false,
+    }
 }
 
 /// The catalog row of the table or view `info`, marked new when `created`
@@ -310,17 +488,21 @@ fn relation_row(info: &RelationInfo, created: &BTreeSet<RelationRef>) -> Catalog
         name: info.name.clone(),
         label,
         relation: Some(relation),
+        file: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalog, CatalogKind, CatalogRow, refresh, rows_of};
+    use super::{Catalog, CatalogKind, CatalogRow, list, raw_files, refresh, rows_of};
     use crate::{
         host::{RelationInfo, duckdb::RelationKind},
         table::relation::RelationRef,
     };
-    use std::{collections::BTreeSet, path::Path};
+    use std::{
+        collections::BTreeSet,
+        path::{Path, PathBuf},
+    };
 
     /// A relation `schema.name` of `kind` holding `rows` rows, with no columns
     /// and no comment.
@@ -346,6 +528,7 @@ mod tests {
                 schema: schema.to_string(),
                 name: name.to_string(),
             }),
+            file: None,
         }
     }
 
@@ -402,11 +585,139 @@ mod tests {
             shown: false,
             hints: Vec::new(),
             created: BTreeSet::new(),
+            files: Vec::new(),
         };
-        refresh(&mut catalog, &[orders, reps.clone(), sales]);
+        refresh(
+            &mut catalog,
+            &[orders, reps.clone(), sales],
+            Path::new("/w"),
+        );
         let moved = catalog.selected;
-        refresh(&mut catalog, &[reps]);
+        refresh(&mut catalog, &[reps], Path::new("/w"));
 
         assert_eq!([moved, catalog.selected], [4, 2]);
+    }
+
+    /// The raw files are the csv, tsv, json, and ndjson files by path, less a
+    /// compressed file and a file whose import a relation's comment names.
+    #[test]
+    fn raw_files_keep_the_four_formats_and_drop_imported_ones() {
+        let root = Path::new("/w");
+        let walked = [
+            "logs/a.ndjson",
+            "data/sales.csv",
+            "notes.md",
+            "data/returns.csv",
+            "x.csv.gz",
+            "stats.tsv",
+            "orders.json",
+        ]
+        .map(|path| root.join(path));
+        let sales = RelationInfo {
+            comment: Some("imported from data/sales.csv".to_string()),
+            ..info("main", "sales", RelationKind::Table, Some(10))
+        };
+
+        assert_eq!(
+            raw_files(&walked, root, &[sales]),
+            [
+                "data/returns.csv",
+                "logs/a.ndjson",
+                "orders.json",
+                "stats.tsv"
+            ]
+            .map(|path| root.join(path)),
+        );
+    }
+
+    /// A walk's files replace the rows under the `files` heading, each reading
+    /// its path from the root. A selection on a file follows that file to its
+    /// row, and a selection on the heading keeps its index.
+    #[test]
+    fn a_landed_listing_keeps_the_selection_on_its_file() {
+        let root = Path::new("/w");
+        let reps = info("main", "reps", RelationKind::Table, Some(6));
+        let database = root.join("stoat.duckdb");
+        let mut catalog = Catalog {
+            rows: rows_of(&database, &[reps], &BTreeSet::new()),
+            database,
+            selected: 0,
+            shown: false,
+            hints: Vec::new(),
+            created: BTreeSet::new(),
+            files: Vec::new(),
+        };
+        let files =
+            |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|name| root.join(name)).collect() };
+        list(&mut catalog, files(&["data/c.csv"]), root);
+        catalog.selected = 4;
+        list(&mut catalog, files(&["a.csv", "data/c.csv"]), root);
+        let followed = catalog.selected;
+        catalog.selected = 3;
+        list(&mut catalog, files(&["a.csv", "b.csv", "data/c.csv"]), root);
+        let file_row = |name: &str| CatalogRow {
+            file: Some(root.join(name)),
+            ..row(CatalogKind::File, name, "csv \u{b7} not imported", None)
+        };
+
+        assert_eq!(
+            ([followed, catalog.selected], catalog.rows, catalog.files),
+            (
+                [5, 3],
+                vec![
+                    row(CatalogKind::Database, "stoat.duckdb", "db", None),
+                    row(CatalogKind::Schema, "main", "schema", None),
+                    row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
+                    row(CatalogKind::Files, "files", "raw", None),
+                    file_row("a.csv"),
+                    file_row("b.csv"),
+                    file_row("data/c.csv"),
+                ],
+                files(&["a.csv", "b.csv", "data/c.csv"]),
+            ),
+        );
+    }
+
+    /// A refresh rebuilds the relations' rows under the files it already
+    /// holds, so a selection on a file stays on that file while the walk
+    /// after the refresh runs.
+    #[test]
+    fn refresh_keeps_the_files_and_a_selection_on_one() {
+        let root = Path::new("/w");
+        let relations = [
+            info("main", "reps", RelationKind::Table, Some(6)),
+            info("main", "sales", RelationKind::Table, Some(10)),
+        ];
+        let database = root.join("stoat.duckdb");
+        let mut catalog = Catalog {
+            rows: rows_of(&database, &relations[..1], &BTreeSet::new()),
+            database,
+            selected: 0,
+            shown: false,
+            hints: Vec::new(),
+            created: BTreeSet::new(),
+            files: Vec::new(),
+        };
+        list(&mut catalog, vec![root.join("a.csv")], root);
+        catalog.selected = 4;
+        refresh(&mut catalog, &relations, root);
+
+        assert_eq!(
+            (catalog.selected, catalog.rows),
+            (
+                5,
+                vec![
+                    row(CatalogKind::Database, "stoat.duckdb", "db", None),
+                    row(CatalogKind::Schema, "main", "schema", None),
+                    row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
+                    row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+                    row(CatalogKind::Files, "files", "raw", None),
+                    CatalogRow {
+                        file: Some(root.join("a.csv")),
+                        ..row(CatalogKind::File, "a.csv", "csv \u{b7} not imported", None)
+                    },
+                ],
+            ),
+        );
     }
 }

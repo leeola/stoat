@@ -417,6 +417,11 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   catalog panel that a write from the panel's view made, whose label ends in
   `new`. A theme that leaves it unset draws the name in `ui.text`.
   default_dark draws it in its success color.
+- `ui.table.catalog.files` -- the foreground of the `files` heading over the
+  workspace's raw data files that the catalog panel lists under the
+  database's relations. A theme that leaves it unset draws the heading in
+  `ui.text`. Each file's path draws in `ui.text.dim`. default_dark draws the
+  heading in its warning color.
 - `ui.table.catalog.key` -- the foreground of each key the foot of the
   catalog panel lists under its rows. A theme that leaves it unset draws the
   keys in `ui.text`. The words after each key read in `ui.text.muted`, and the

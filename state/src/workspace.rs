@@ -403,6 +403,13 @@ pub struct Workspace {
     /// The session saves the set, so a restored workspace offers none of them
     /// again.
     pub import_noticed: BTreeSet<PathBuf>,
+    /// The walk of the workspace's data files that the catalog panels over
+    /// each database wait on, by the database's path, until it lands.
+    ///
+    /// Held by database rather than by catalog, since a catalog moves to each
+    /// view that a row of it shows. A walk lands on every catalog over its
+    /// database when it ends, and the views of one database share one walk.
+    pub(crate) catalog_listings: HashMap<PathBuf, Task<Vec<PathBuf>>>,
     /// Active commit-by-commit review walk (if any). Outlives the diff view
     /// it opens, so closing a diff leaves the walk in place and only
     /// `ReviewDone` ends it.
@@ -655,6 +662,7 @@ impl Workspace {
             diff_changes_epoch: 0,
             tables: SlotMap::with_key(),
             import_noticed: BTreeSet::new(),
+            catalog_listings: HashMap::new(),
             review_walk: None,
             ending_walk: None,
             walk_unchecked: false,

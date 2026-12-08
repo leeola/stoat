@@ -301,6 +301,14 @@ fn catalog_in_cells_at(width: u16) -> TestHarness {
     shown_catalog(h, &catalog_sql())
 }
 
+/// [`shown_catalog`] of [`catalog_sql`]'s database in `h`, with `returns.csv`
+/// beside the database, a csv no table was imported from, so the catalog
+/// lists it under the `files` heading.
+fn catalog_with_a_file(h: TestHarness) -> TestHarness {
+    h.write_file("returns.csv", "order_id,reason\n10241,size\n");
+    shown_catalog(h, &catalog_sql())
+}
+
 /// [`shown_catalog`] of [`catalog_sql`]'s database on a terminal `width` cells
 /// wide and 24 high under ermine_night, on a stoatty that reads pixel rows and
 /// inks at a 9 by 18 px cell and the scale 1.
@@ -1588,6 +1596,22 @@ fn the_status_row_of_a_relation_shows_its_facts() {
     );
 }
 
+/// The status row of a view that holds a catalog reads its database's file
+/// name as its kind and counts the database's tables and views and the
+/// workspace's raw files, with the place a relation's reads.
+#[test]
+fn the_status_row_of_a_catalog_view_reads_its_counts() {
+    let h = catalog_with_a_file(TestHarness::with_size(120, 24));
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  test main.sales  stoat.duckdb  3 tables \u{b7} 1 view \u{b7} 1 raw file ",
+            " order_id \u{b7} row 1",
+        ],
+    );
+}
+
 /// A relation's status row counts its nested columns and names the open row
 /// in its facts, and reads the place of a detail row as its row and the
 /// detail row's path.
@@ -2435,6 +2459,33 @@ fn a_catalog_label_falls_back_to_muted_text() {
             ink(&h, area.x + 9, area.y + 2),
         ),
         (None, scope_fg(&h, "ui.text.muted")),
+    );
+}
+
+/// The `files` heading draws at the database's indent in
+/// `ui.table.catalog.files` with its label `raw`, and a file's path at a
+/// schema's indent in `ui.text.dim`.
+#[test]
+fn the_files_section_draws_its_heading_and_files() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    let h = catalog_with_a_file(h);
+    let area = focused_area(&h);
+    let inks = |x: u16, y: u16, len: u16| (x..x + len).map(|x| ink(&h, x, y)).collect::<Vec<_>>();
+
+    assert_eq!(
+        (
+            field(&h, area.y + 7, area.x..area.x + 10),
+            inks(area.x + 1, area.y + 7, 5),
+            field(&h, area.y + 8, area.x..area.x + 14),
+            inks(area.x + 2, area.y + 8, 11),
+        ),
+        (
+            " files raw".to_string(),
+            vec![scope_fg(&h, "ui.table.catalog.files"); 5],
+            "  returns.csv ".to_string(),
+            vec![scope_fg(&h, "ui.text.dim"); 11],
+        ),
     );
 }
 

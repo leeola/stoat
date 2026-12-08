@@ -30,7 +30,11 @@ use crate::{
     pane::{PaneId, View},
     paths,
     picker::RowMetrics,
-    table::{catalog::Catalog, detail::DetailRow, relation::RelationRef},
+    table::{
+        catalog::{Catalog, CatalogKind},
+        detail::DetailRow,
+        relation::RelationRef,
+    },
     view_lifecycle,
     workspace::Workspace,
 };
@@ -3160,10 +3164,11 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
     !stranded.is_empty()
 }
 
-/// Lands the active workspace's finished writes, shows each pane's data file as
-/// its buffer presents, reads each query of the active workspace's tables that
-/// changed, starts a run for each table whose buffer or query changed since its
-/// last run, and takes in what the runs have sent.
+/// Lands the active workspace's finished writes and its catalogs' finished
+/// walks of the data files, shows each pane's data file as its buffer
+/// presents, reads each query of the active workspace's tables that changed,
+/// starts a run for each table whose buffer or query changed since its last
+/// run, and takes in what the runs have sent.
 ///
 /// A parked table runs nothing until it returns to its pane. A file's table of
 /// the active tab whose buffer has left the registry closes back to the view
@@ -3174,16 +3179,17 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// table or a palette action can give them to another part, and the editor of
 /// such a table closes here without a write.
 ///
-/// Answers whether a write landed, a pane changed its view, a table closed, a
-/// cell editor closed, a query was read, a run started, a message came in, or
-/// a seek moved a cursor, so a caller that drives the pumps to rest stops once
-/// nothing moves.
+/// Answers whether a write or a walk landed, a pane changed its view, a table
+/// closed, a cell editor closed, a query was read, a run started, a message
+/// came in, or a seek moved a cursor, so a caller that drives the pumps to
+/// rest stops once nothing moves.
 ///
 /// See also:
 /// - [`write::apply`], whose writes land here before any run starts.
 /// - [`sync_data_views`] for how a pane follows its buffer's presentation.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let landed = write::land(stoat);
+    let listed = catalog::land_listings(stoat);
     let synced = sync_data_views(stoat);
     let Stoat {
         workspaces,
@@ -3211,7 +3217,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             _ => None,
         })
         .collect();
-    let mut moved = landed || synced || !orphaned.is_empty();
+    let mut moved = landed || listed || synced || !orphaned.is_empty();
     for pane_id in orphaned {
         close_table_for_open(ws, executor, pane_id);
     }
@@ -3625,6 +3631,12 @@ pub fn query_label(frame: FrameKind) -> &'static str {
 /// cursor's column before its row, such as `product · row 4`, in a query frame
 /// too. On the row numbers it reads the row alone, and on a detail row the row
 /// and the detail row's path, such as `row 2 · customer.tier`.
+///
+/// A view that holds a catalog speaks of its database in place of its
+/// relation. Its kind reads the database's file name outside a query frame,
+/// and its facts count the database's tables and views and the catalog's raw
+/// files, such as `3 tables · 1 view · 1 raw file`, dropping a count of zero
+/// and reading `empty` with nothing to count. Its place reads as a relation's.
 pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     let gzip = if compressed { " \u{b7} gzip" } else { "" };
     let result = &table.result;
@@ -3656,6 +3668,20 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
             .filter(|row| !row.path.is_empty())
             .map(|row| format!("${}", row.path)),
     };
+
+    if let Some(catalog) = &table.catalog {
+        let kind = match table.frame {
+            FrameKind::Raw | FrameKind::Duck => paths::display_name(&catalog.database),
+            FrameKind::Query => "query".to_string(),
+        };
+        return TableStatus {
+            name: table.name.clone(),
+            kind,
+            facts: catalog_facts(catalog),
+            place,
+            frame: table.frame,
+        };
+    }
 
     let relation_known =
         table.relation.is_some() || result.summary.is_some() || !result.diagnostics.is_empty();
@@ -3724,6 +3750,36 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
             _ => "1 object".to_string(),
         },
         SourceFormat::Ndjson => counted(doc.record_count(), "line"),
+    }
+}
+
+/// The facts of the status row of a view that holds `catalog`, the counts of
+/// its database's tables and views and of its raw files.
+///
+/// A relation that a write from the view made counts as a table, since a
+/// write makes only tables.
+fn catalog_facts(catalog: &Catalog) -> String {
+    let rows = |kinds: &[CatalogKind]| {
+        catalog
+            .rows
+            .iter()
+            .filter(|row| kinds.contains(&row.kind))
+            .count()
+    };
+    let counts = [
+        (rows(&[CatalogKind::Table, CatalogKind::Created]), "table"),
+        (rows(&[CatalogKind::View]), "view"),
+        (catalog.files.len(), "raw file"),
+    ];
+
+    let parts: Vec<String> = counts
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, noun)| counted(n, noun))
+        .collect();
+    match parts.is_empty() {
+        true => "empty".to_string(),
+        false => parts.join(" \u{b7} "),
     }
 }
 
@@ -4070,9 +4126,12 @@ mod tests {
         DetailSpan, EngineType, FrameKind, HEADER_PX, HeaderMarks, Job, JobInput, PendingRun,
         QUERY_DIAGNOSTICS_PATH, STRIP_PX, Sink, SourceFormat, Sources, StripHit, TREE_RECORD_LIMIT,
         TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource,
-        TableState, TableStatus, capabilities, column_widths, count_text, frame_label,
-        header_marks, publish, query_label, read_doc, regions, relation::RelationRef, sink_hint,
-        span_in, status, type_tag,
+        TableState, TableStatus, capabilities,
+        catalog::{self, Catalog},
+        column_widths, count_text, frame_label, header_marks, publish, query_label, read_doc,
+        regions,
+        relation::RelationRef,
+        sink_hint, span_in, status, type_tag,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -4088,6 +4147,7 @@ mod tests {
     use ratatui::layout::Rect;
     use std::{
         cell::RefCell,
+        collections::BTreeSet,
         iter,
         path::{Path, PathBuf},
         sync::{
@@ -4103,7 +4163,7 @@ mod tests {
         plan::{IntoMode, TableName},
         run::{Event, Note, PendingInto, Pushed, Summary},
         shape,
-        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName},
+        source::{Catalog as _, DocRelation, Relation, Row, SourceError, SourceName},
         span::Span,
         syntax::parser,
         value::{Record, Value},
@@ -4986,6 +5046,72 @@ mod tests {
                 expected("query", facts, place, FrameKind::Query),
                 expected("duckdb view", "2 cols", place, FrameKind::Duck),
                 expected("duckdb", "no tables", None, FrameKind::Duck),
+            ],
+        );
+    }
+
+    /// A view that holds a catalog reads its database's file name as its kind
+    /// outside a query frame. Its facts count the tables, a table its write
+    /// made among them, the views, and the raw files, drop a count of zero, and
+    /// read `empty` with nothing to count.
+    #[test]
+    fn status_of_a_catalog_view_reads_the_database_and_its_counts() {
+        let info = |schema: &str, name: &str, kind| RelationInfo {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            rows: None,
+            columns: Vec::new(),
+            comment: None,
+        };
+        let tables = [
+            info("main", "reps", RelationKind::Table),
+            info("main", "sales", RelationKind::Table),
+        ];
+        let mut all = tables.to_vec();
+        all.push(info("main", "rev_by_rep", RelationKind::View));
+        all.push(info("staging", "returns_raw", RelationKind::Table));
+
+        let database = Path::new("/w/stoat.duckdb");
+        let created = BTreeSet::from([RelationRef {
+            schema: "main".to_string(),
+            name: "reps".to_string(),
+        }]);
+        let mut table = unloaded_relation(None);
+        let mut status_over = |relations: &[RelationInfo], files: &[&str], frame| {
+            table.frame = frame;
+            table.catalog = Some(Catalog {
+                database: database.to_path_buf(),
+                rows: catalog::rows_of(database, relations, &created),
+                selected: 0,
+                shown: true,
+                hints: Vec::new(),
+                created: created.clone(),
+                files: files.iter().map(PathBuf::from).collect(),
+            });
+            status(&table, false)
+        };
+        let expected = |kind: &str, facts: &str, frame| TableStatus {
+            name: "main.sales".to_string(),
+            kind: kind.to_string(),
+            facts: facts.to_string(),
+            place: None,
+            frame,
+        };
+        let counts = "3 tables \u{b7} 1 view \u{b7} 1 raw file";
+
+        assert_eq!(
+            [
+                status_over(&all, &["/w/returns.csv"], FrameKind::Duck),
+                status_over(&all, &["/w/returns.csv"], FrameKind::Query),
+                status_over(&tables, &[], FrameKind::Duck),
+                status_over(&[], &[], FrameKind::Duck),
+            ],
+            [
+                expected("stoat.duckdb", counts, FrameKind::Duck),
+                expected("query", counts, FrameKind::Query),
+                expected("stoat.duckdb", "2 tables", FrameKind::Duck),
+                expected("stoat.duckdb", "empty", FrameKind::Duck),
             ],
         );
     }

@@ -1121,6 +1121,10 @@ pub mod scope {
     /// panel that a write from the view made, which falls back as
     /// [`UI_TABLE_CATALOG_DATABASE`] does.
     pub const UI_TABLE_CATALOG_CREATED: &str = "ui.table.catalog.created";
+    /// The foreground of the `files` heading over the raw data files that a
+    /// table view's catalog panel lists, which falls back as
+    /// [`UI_TABLE_CATALOG_DATABASE`] does.
+    pub const UI_TABLE_CATALOG_FILES: &str = "ui.table.catalog.files";
     /// The chip in the Commit Preview's header that marks the preview read-only,
     /// with the foreground for its text and the background for its box.
     ///
@@ -2762,8 +2766,9 @@ mod tests {
     }
 
     /// The ermine theme draws a catalog's database name and its foot's keys
-    /// cyan, its views magenta, and a relation a write made green.
-    /// default_dark draws them in its accent, special, and success colors.
+    /// cyan, its views magenta, a relation a write made green, and its files
+    /// heading in its read-only tan. default_dark draws them in its accent,
+    /// special, success, and warning colors.
     #[test]
     fn the_shipped_themes_color_the_catalog_panel() {
         let read = |theme: &Theme| {
@@ -2772,6 +2777,7 @@ mod tests {
                 scope::UI_TABLE_CATALOG_VIEW,
                 scope::UI_TABLE_CATALOG_KEY,
                 scope::UI_TABLE_CATALOG_CREATED,
+                scope::UI_TABLE_CATALOG_FILES,
             ]
             .map(|name| theme.try_get(name).and_then(|style| style.fg))
         };
@@ -2779,8 +2785,8 @@ mod tests {
         assert_eq!(
             shipped_themes().map(|theme| read(&theme)),
             [
-                [0x6cc7d6, 0xc59af0, 0x6cc7d6, 0x8fd18a].map(|hex| Some(rgb(hex))),
-                [0x56b6c2, 0xc678dd, 0x56b6c2, 0x98c379].map(|hex| Some(rgb(hex))),
+                [0x6cc7d6, 0xc59af0, 0x6cc7d6, 0x8fd18a, 0xc9b383].map(|hex| Some(rgb(hex))),
+                [0x56b6c2, 0xc678dd, 0x56b6c2, 0x98c379, 0xe5c07b].map(|hex| Some(rgb(hex))),
             ],
         );
     }
