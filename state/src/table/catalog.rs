@@ -374,8 +374,8 @@ pub fn rows_of(
 /// The files of `walked`, files under the workspace root `root`, that a
 /// catalog lists as raw beside a database holding `relations`, sorted.
 ///
-/// A raw file is a csv, tsv, json, jsonc, json5, or ndjson file that is not
-/// compressed, and that no relation's comment says an import read, in the
+/// A raw file is a csv, tsv, json, jsonc, json5, ndjson, or ron file that is
+/// not compressed, and that no relation's comment says an import read, in the
 /// words [`write::import_comment`] gives that file's path from `root`.
 pub fn raw_files(walked: &[PathBuf], root: &Path, relations: &[RelationInfo]) -> Vec<PathBuf> {
     let imported = |path: &Path| {
@@ -1019,8 +1019,8 @@ fn start_listing(stoat: &mut Stoat, database: &Path, relations: &[RelationInfo])
         .insert(database.to_path_buf(), listing);
 }
 
-/// Whether the file at `path` is a csv, tsv, json, jsonc, json5, or ndjson
-/// file that is not compressed, the files a catalog lists as raw.
+/// Whether the file at `path` is a csv, tsv, json, jsonc, json5, ndjson, or
+/// ron file that is not compressed, the files a catalog lists as raw.
 fn raw(path: &Path) -> bool {
     let compressed = path
         .extension()
@@ -1034,7 +1034,8 @@ fn raw(path: &Path) -> bool {
             | SourceFormat::Json
             | SourceFormat::Jsonc
             | SourceFormat::Json5
-            | SourceFormat::Ndjson,
+            | SourceFormat::Ndjson
+            | SourceFormat::Ron,
         ) => !compressed,
         None => false,
     }
@@ -1249,9 +1250,9 @@ mod tests {
         );
     }
 
-    /// The raw files are the csv, tsv, json, jsonc, json5, and ndjson files by
-    /// path, less a compressed file and a file that a relation's comment says
-    /// an import read.
+    /// The raw files are the csv, tsv, json, jsonc, json5, ndjson, and ron
+    /// files by path, less a compressed file and a file that a relation's
+    /// comment says an import read.
     #[test]
     fn raw_files_keep_the_data_formats_and_drop_imported_ones() {
         let root = Path::new("/w");
@@ -1265,6 +1266,7 @@ mod tests {
             "orders.json",
             "seed.json5",
             "conf/editor.jsonc",
+            "conf/theme.ron",
         ]
         .map(|path| root.join(path));
         let sales = RelationInfo {
@@ -1276,6 +1278,7 @@ mod tests {
             raw_files(&walked, root, &[sales]),
             [
                 "conf/editor.jsonc",
+                "conf/theme.ron",
                 "data/returns.csv",
                 "logs/a.ndjson",
                 "orders.json",

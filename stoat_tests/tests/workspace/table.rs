@@ -449,6 +449,59 @@ fn the_table_command_opens_a_jsonc_file() {
     );
 }
 
+/// The table command opens a ron file's table as a tree. A root struct with
+/// no name opens over a row for each field, and a root struct with a name is
+/// one closed row of its name, since the tree opens only a record or a list.
+#[test]
+fn the_table_command_opens_a_ron_tree() {
+    let tree = |text: &str| {
+        let mut h = TestHarness::default();
+        open(&mut h, "theme.ron", text);
+        action_handlers::dispatch(&mut h.stoat, &TableView);
+        h.settle();
+        let table = focused_table(&h);
+        let rows: Vec<(u16, String, String, bool)> = table
+            .tree
+            .iter()
+            .map(|row| {
+                (
+                    row.depth,
+                    row.label.clone(),
+                    row.kind.clone(),
+                    row.expandable,
+                )
+            })
+            .collect();
+        (
+            matches!(focused_view(&h), View::Table(_)),
+            table.layout,
+            rows,
+        )
+    };
+    let row = |depth: u16, label: &str, kind: &str, expandable: bool| {
+        (depth, label.to_string(), kind.to_string(), expandable)
+    };
+
+    assert_eq!(
+        [
+            tree("(name: \"a\", dim: 0.5)\n"),
+            tree("Theme(name: \"a\", dim: 0.5)\n"),
+        ],
+        [
+            (
+                true,
+                TableLayout::Tree,
+                vec![
+                    row(0, "[0]", "object \u{b7} 2 keys", true),
+                    row(1, "name", "string", false),
+                    row(1, "dim", "number", false),
+                ],
+            ),
+            (true, TableLayout::Tree, vec![row(0, "[0]", "Theme", false)]),
+        ],
+    );
+}
+
 #[test]
 fn the_pump_rests_when_nothing_changed() {
     let mut h = TestHarness::default();
@@ -4904,8 +4957,9 @@ fn enter_on_a_gz_table_reports_the_compressed_file() {
 }
 
 /// Enter refuses a cell of rows read before the file's last edit, of a grid
-/// with no rows, of rows of another file, and of a JSON source shown as a
-/// grid. Only the JSON source refuses as a whole.
+/// with no rows, of rows of another file, and of a JSON or RON source shown as
+/// a grid. Only the JSON and RON sources refuse as a whole, each by its file's
+/// format.
 ///
 /// The rows stay stale from the edit until the run over it has read the file,
 /// both while the run waits out its debounce and once it has started on a
@@ -4930,16 +4984,19 @@ fn enter_reports_why_a_cell_takes_no_edit() {
     sales_query(&mut other, "from \"copy.csv\"");
     let mut json = shown_table("orders.json", ORDERS_JSON, 24);
     json.type_keys("t");
+    let mut ron = shown_table("theme.ron", "(name: \"a\", dim: 0.5)\n", 24);
+    ron.type_keys("t");
     let refused = |message: &str, editable| (Some(message.to_string()), TableFocus::Grid, editable);
 
     assert_eq!(
-        [waiting, started, empty, other, json].map(enter_on_grid),
+        [waiting, started, empty, other, json, ron].map(enter_on_grid),
         [
             refused("the file changed; run again", true),
             refused("the file changed; run again", true),
             refused("no cell here", true),
             refused("no cell here", true),
             refused("read only: json file", false),
+            refused("read only: ron file", false),
         ],
     );
 }

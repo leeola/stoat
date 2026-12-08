@@ -64,6 +64,7 @@ use stoat_kit::{
         Doc, DocError, NodeRef,
         csv::{self, CsvOptions},
         json::{self, Dialect},
+        ron,
     },
     edit,
     plan::{self, IntoMode},
@@ -179,7 +180,7 @@ const WORKSPACE_DATABASE: &str = "stoat.duckdb";
 pub const NOTICE_KEYS: [(&str, &str); 2] = [("Space T i", "import as table"), ("Esc", "stay raw")];
 
 /// A document a query's source read, by its file's path and the CSV delimiter
-/// and header flag it was read with, `None` for a JSON or NDJSON file.
+/// and header flag it was read with, `None` for a JSON, NDJSON, or RON file.
 type DocKey = (PathBuf, Option<(u8, bool)>);
 
 new_key_type! {
@@ -202,6 +203,8 @@ pub enum SourceFormat {
     Json5,
     /// One JSON value per line.
     Ndjson,
+    /// RON, which writes Rust's structs, enums, tuples, and maps.
+    Ron,
 }
 
 impl SourceFormat {
@@ -214,15 +217,20 @@ impl SourceFormat {
             SourceFormat::Jsonc => "jsonc",
             SourceFormat::Json5 => "json5",
             SourceFormat::Ndjson => "ndjson",
+            SourceFormat::Ron => "ron",
         }
     }
 
-    /// Whether the format holds JSON records, which nest and need not share
-    /// their keys, so a table of it opens as a tree.
+    /// Whether the format holds JSON or RON records, which nest and need not
+    /// share their keys, so a table of it opens as a tree.
     pub fn structured(self) -> bool {
         matches!(
             self,
-            SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson
+            SourceFormat::Json
+                | SourceFormat::Jsonc
+                | SourceFormat::Json5
+                | SourceFormat::Ndjson
+                | SourceFormat::Ron
         )
     }
 }
@@ -265,8 +273,8 @@ impl TableSource {
         }
     }
 
-    /// Whether the source holds JSON records, which nest, so a table of it
-    /// opens as a tree. A database's relation is flat, so it never does.
+    /// Whether the source holds JSON or RON records, which nest, so a table
+    /// of it opens as a tree. A database's relation is flat, so it never does.
     pub fn structured(&self) -> bool {
         self.format().is_some_and(SourceFormat::structured)
     }
@@ -740,7 +748,8 @@ pub struct TableStatus {
     /// `query` for rows a query derived.
     pub kind: String,
     /// The shape of the source, its columns for a CSV or a TSV, its records
-    /// for JSON or NDJSON, and its columns, rows, and comment for a relation.
+    /// for JSON or NDJSON, its root for RON, and its columns, rows, and
+    /// comment for a relation.
     /// Empty before the source's first read.
     pub facts: String,
     /// The cursor's row out of the rows and its column's name for a file, or
@@ -795,8 +804,9 @@ pub struct CellEdit {
 pub enum CellRefusal {
     /// The source's buffer must not write back to its file.
     ReadOnly(ReadOnly),
-    /// The source is JSON or NDJSON, whose values a cell edit does not write.
-    Structured,
+    /// The source is JSON, NDJSON, or RON, in this format, whose values a
+    /// cell edit does not write.
+    Structured(SourceFormat),
     /// The rows came from a `group`, an `aggregate`, or a `join`, so a cell
     /// maps to no one field of the source.
     QueryResult,
@@ -813,12 +823,16 @@ pub enum CellRefusal {
 
 impl CellRefusal {
     /// The status line's words for the refusal.
+    ///
+    /// A structured source reads as a `ron file` for RON and as a `json file`
+    /// for any JSON dialect or NDJSON.
     pub fn message(self) -> &'static str {
         match self {
             CellRefusal::ReadOnly(ReadOnly::Compressed) => "read only: compressed file",
             CellRefusal::ReadOnly(ReadOnly::Permission) => "read only: no write access",
             CellRefusal::ReadOnly(ReadOnly::Revision) => "read only: revision",
-            CellRefusal::Structured => "read only: json file",
+            CellRefusal::Structured(SourceFormat::Ron) => "read only: ron file",
+            CellRefusal::Structured(_) => "read only: json file",
             CellRefusal::QueryResult => "read only: query result",
             CellRefusal::Stale => "the file changed; run again",
             CellRefusal::NoCell => "no cell here",
@@ -887,7 +901,7 @@ pub enum TableLayout {
     /// The rows as a grid of their Path Columns.
     Grid,
     /// Each record and the values inside it as rows of a path, a type, and a
-    /// value, which a JSON or NDJSON source opens in.
+    /// value, which a JSON, NDJSON, or RON source opens in.
     Tree,
 }
 
@@ -1071,8 +1085,8 @@ pub struct TableState {
     /// The frame the grid draws in, by whether the last planned run's rows
     /// each map to one record of the source.
     pub frame: FrameKind,
-    /// How the table lays its rows out, a tree for a JSON or NDJSON source when
-    /// it opens and a grid for any other.
+    /// How the table lays its rows out, a tree for a JSON, NDJSON, or RON
+    /// source when it opens and a grid for any other.
     pub layout: TableLayout,
     /// The rows of the tree of [`Self::result`], which the tree layout draws.
     pub tree: Vec<TreeRow>,
@@ -1391,7 +1405,7 @@ impl TableState {
     /// Flip the table between its grid and its tree, and answer whether it
     /// flipped.
     ///
-    /// Only a JSON or NDJSON source has a tree, so a CSV, a TSV, and a
+    /// Only a JSON, NDJSON, or RON source has a tree, so a CSV, a TSV, and a
     /// database's relation keep their grid. A flip puts the grid's cursor on
     /// its cell, since the tree has no row numbers to stand on.
     pub fn toggle_layout(&mut self) -> bool {
@@ -1759,7 +1773,7 @@ impl TableState {
             return Some(CellRefusal::QueryResult);
         }
         if format.structured() {
-            return Some(CellRefusal::Structured);
+            return Some(CellRefusal::Structured(format));
         }
         buffers.read_only(buffer).map(CellRefusal::ReadOnly)
     }
@@ -3719,8 +3733,8 @@ pub fn query_label(frame: FrameKind) -> &'static str {
 /// `duckdb table` or `duckdb view` by the relation its last run read, and
 /// `duckdb` before a run reads one. Counts group their thousands with commas,
 /// and the place counts rows from 1. Under the tree layout the place is the
-/// cursor row's path behind a `$`, such as `$[1].status`. A JSON or NDJSON
-/// source's facts go on to count the keys its result's records hold and the
+/// cursor row's path behind a `$`, such as `$[1].status`. A JSON, NDJSON, or
+/// RON source's facts go on to count the keys its result's records hold and the
 /// uneven ones, from [`shape::profile`].
 ///
 /// A relation's facts read its columns, its nested columns, a table's rows,
@@ -3834,7 +3848,9 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 ///
 /// A CSV or a TSV reads its columns, its delimiter, and its header row. A
 /// root array of JSON, JSONC, or JSON5 reads its elements, and any other root
-/// reads as one object. NDJSON reads its lines.
+/// reads as one object. NDJSON reads its lines. A RON root that is a struct
+/// with a name reads the name and its fields, such as
+/// `struct Theme · 6 fields`, and any other RON root reads as one object.
 ///
 /// A document with errors adds their count, so its shape is not taken for a
 /// clean file's.
@@ -3852,6 +3868,19 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
             _ => "1 object".to_string(),
         },
         SourceFormat::Ndjson => counted(doc.record_count(), "line"),
+        SourceFormat::Ron => {
+            let root = doc.root();
+            let fields = root
+                .payload()
+                .filter(|payload| payload.kind() == Kind::Record);
+            match root.tag().zip(fields) {
+                Some((tag, fields)) => format!(
+                    "struct {tag} \u{b7} {}",
+                    counted(fields.len().unwrap_or_default(), "field")
+                ),
+                None => "1 object".to_string(),
+            }
+        },
     };
     match doc.error_count() {
         0 => shape,
@@ -3902,8 +3931,8 @@ fn counted(n: usize, noun: &str) -> String {
 /// 10 rows`, and the notes after it, each a step's count of the rows it
 /// skipped and why, such as `1 skipped: qty is a string`.
 ///
-/// The count reads `records` for a JSON, JSONC, JSON5, or NDJSON source and
-/// `rows` for a delimited one or a database's relation, and gives the
+/// The count reads `records` for a JSON, JSONC, JSON5, NDJSON, or RON source
+/// and `rows` for a delimited one or a database's relation, and gives the
 /// source's total when the source knows it and the run kept another number.
 /// Both are empty until a run ends. The strip colors the notes apart from the
 /// count.
@@ -4072,6 +4101,7 @@ pub fn source_format(path: &Path) -> Option<SourceFormat> {
         "jsonc" => Some(SourceFormat::Jsonc),
         "json5" => Some(SourceFormat::Json5),
         "ndjson" | "jsonl" => Some(SourceFormat::Ndjson),
+        "ron" => Some(SourceFormat::Ron),
         _ => None,
     }
 }
@@ -4086,7 +4116,7 @@ fn has_stem(path: &Path, name: &str) -> bool {
 }
 
 /// The reader options `options` give a source of `format`, or `None` for a
-/// JSON, JSONC, JSON5, or NDJSON source, which takes none.
+/// JSON, JSONC, JSON5, NDJSON, or RON source, which takes none.
 ///
 /// A CSV or a TSV takes `delimiter`, one character, and `header`, a bool.
 fn csv_options(
@@ -4105,7 +4135,11 @@ fn csv_options(
             delimiter: b'\t',
             ..CsvOptions::default()
         },
-        SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson => {
+        SourceFormat::Json
+        | SourceFormat::Jsonc
+        | SourceFormat::Json5
+        | SourceFormat::Ndjson
+        | SourceFormat::Ron => {
             return match options.first() {
                 Some(option) => Err(refused(&option.name)),
                 None => Ok(None),
@@ -4139,8 +4173,8 @@ fn csv_options(
 ///
 /// A JSON text reads in the dialect that a modeline on its first line picks,
 /// as [`json::modeline`] finds one, or else as plain JSON. A text of any JSON
-/// dialect or of NDJSON always reads, and the document carries its errors as
-/// problems. Only a CSV or a TSV text can fail to read.
+/// dialect, of NDJSON, or of RON always reads, and the document carries its
+/// errors as problems. Only a CSV or a TSV text can fail to read.
 pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<Doc>, DocError> {
     match format {
         SourceFormat::Csv => csv::parse(name, text, CsvOptions::default()),
@@ -4159,6 +4193,7 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
         SourceFormat::Jsonc => Ok(json::read(name, text, Dialect::Jsonc)),
         SourceFormat::Json5 => Ok(json::read(name, text, Dialect::Json5)),
         SourceFormat::Ndjson => Ok(json::read(name, text, Dialect::Ndjson)),
+        SourceFormat::Ron => Ok(ron::read(name, text)),
     }
 }
 
@@ -4868,6 +4903,7 @@ mod tests {
                 read("[1, 2]", SourceFormat::Json),
                 read("[1,]", SourceFormat::Jsonc),
                 read("1\n2\n3\n", SourceFormat::Ndjson),
+                read("Theme(a: 1,)", SourceFormat::Ron),
             ],
             [
                 Ok((1, 2)),
@@ -4875,7 +4911,8 @@ mod tests {
                 Ok((1, 1)),
                 Ok((2, 0)),
                 Ok((1, 0)),
-                Ok((3, 0))
+                Ok((3, 0)),
+                Ok((1, 0))
             ],
         );
         assert_eq!(
@@ -4885,7 +4922,8 @@ mod tests {
                 SourceFormat::Json,
                 SourceFormat::Jsonc,
                 SourceFormat::Json5,
-                SourceFormat::Ndjson
+                SourceFormat::Ndjson,
+                SourceFormat::Ron
             ]
             .map(|format| (format.label(), format.structured())),
             [
@@ -4894,7 +4932,8 @@ mod tests {
                 ("json", true),
                 ("jsonc", true),
                 ("json5", true),
-                ("ndjson", true)
+                ("ndjson", true),
+                ("ron", true)
             ],
         );
     }
@@ -5146,7 +5185,8 @@ mod tests {
     /// The facts read a TSV's columns and its tab, a JSON object root as one
     /// object and a root array by its elements, one of them singular, a JSON
     /// file's errors by their count, NDJSON by its lines with their thousands
-    /// grouped, and nothing before the first read.
+    /// grouped, a RON root struct with a name by the name and its fields, any
+    /// other RON root as one object, and nothing before the first read.
     ///
     /// The format's dialect decides the errors. JSONC takes a trailing comma,
     /// JSON5 a leading dot too, and a JSON file with a modeline for JSON5
@@ -5174,6 +5214,9 @@ mod tests {
                 facts(SourceFormat::Json5, Some("[.5,]")),
                 facts(SourceFormat::Json, Some("// mode: json5\n[.5,]")),
                 facts(SourceFormat::Ndjson, Some(&lines)),
+                facts(SourceFormat::Ron, Some("Theme(a: 1, b: 2)")),
+                facts(SourceFormat::Ron, Some("Theme(a: 1")),
+                facts(SourceFormat::Ron, Some("(a: 1)")),
                 facts(SourceFormat::Csv, None),
             ],
             [
@@ -5186,6 +5229,9 @@ mod tests {
                 "array of 1 object",
                 "array of 1 object",
                 "1,200 lines",
+                "struct Theme \u{b7} 2 fields",
+                "struct Theme \u{b7} 1 field \u{b7} 1 error",
+                "1 object",
                 "",
             ],
         );
@@ -5906,24 +5952,37 @@ mod tests {
         );
     }
 
-    /// A JSON or NDJSON table opens as a tree and flips between its tree and
-    /// its grid, and a CSV keeps its grid.
+    /// A JSON, NDJSON, or RON table opens as a tree and flips between its tree
+    /// and its grid, and a CSV keeps its grid.
     #[test]
     fn only_a_structured_table_flips_its_layout() {
         let mut csv = unloaded("sales.csv", SourceFormat::Csv);
         let mut ndjson = unloaded("orders.ndjson", SourceFormat::Ndjson);
-        let opened = (csv.layout, ndjson.layout);
+        let mut ron = unloaded("theme.ron", SourceFormat::Ron);
+        let opened = (csv.layout, ndjson.layout, ron.layout);
         let csv_flips = csv.toggle_layout();
-        let flips = [ndjson.toggle_layout(), ndjson.toggle_layout()];
+        let flips = [
+            ndjson.toggle_layout(),
+            ndjson.toggle_layout(),
+            ron.toggle_layout(),
+        ];
 
         assert_eq!(
-            (opened, csv_flips, csv.layout, flips, ndjson.layout),
             (
-                (TableLayout::Grid, TableLayout::Tree),
+                opened,
+                csv_flips,
+                csv.layout,
+                flips,
+                ndjson.layout,
+                ron.layout
+            ),
+            (
+                (TableLayout::Grid, TableLayout::Tree, TableLayout::Tree),
                 false,
                 TableLayout::Grid,
-                [true, true],
+                [true, true, true],
                 TableLayout::Tree,
+                TableLayout::Grid,
             ),
         );
     }

@@ -37,13 +37,13 @@ const NOT_A_FILE_ROW: &str = "import reads a file row";
 const NOT_ON_A_COLUMN: &str = "join picks a column of the grid";
 
 /// Switch the focused CSV or TSV file between its table and its text, or open
-/// a table view over the focused JSON or NDJSON file's editor and close a
-/// focused one back to the view it covers.
+/// a table view over the focused JSON, NDJSON, or RON file's editor and close
+/// a focused one back to the view it covers.
 ///
 /// A CSV or TSV switch sets the buffer's presentation, so every pane over the
 /// buffer follows it, and a table that gives way to the text keeps its query
-/// for its return. A JSON or NDJSON table covers the editor, which keeps its
-/// cursor and undo history for the close to show again. A focus that is
+/// for its return. A JSON, NDJSON, or RON table covers the editor, which keeps
+/// its cursor and undo history for the close to show again. A focus that is
 /// neither a table nor an editor of a file a table reads sets a status that
 /// says so.
 pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
@@ -818,9 +818,11 @@ fn delimiter_of(format: SourceFormat) -> Option<char> {
     match format {
         SourceFormat::Csv => Some(','),
         SourceFormat::Tsv => Some('\t'),
-        SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson => {
-            None
-        },
+        SourceFormat::Json
+        | SourceFormat::Jsonc
+        | SourceFormat::Json5
+        | SourceFormat::Ndjson
+        | SourceFormat::Ron => None,
     }
 }
 
