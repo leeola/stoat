@@ -352,6 +352,35 @@ fn a_file_that_does_not_parse_keeps_the_last_rows_and_reports_its_place() {
     );
 }
 
+/// A `set` previews its writes at the version of the buffer its run read, an
+/// edit made before the run counted.
+#[test]
+fn a_set_preview_carries_the_version_of_the_buffer_it_read() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    let buffer = source_buffer(focused_table(&h));
+    {
+        let ws = h.stoat.active_workspace();
+        let source = ws.buffers.get(buffer).expect("the buffer");
+        source.write().expect("poisoned").edit(0..0, " ");
+    }
+    set_query(&h, "filter order_id == 10241\nset {status = \"shipped\"}");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let version = {
+        let ws = h.stoat.active_workspace();
+        let source = ws.buffers.get(buffer).expect("the buffer");
+        source.read().expect("poisoned").version()
+    };
+    let revision = focused_table(&h)
+        .result
+        .summary
+        .as_ref()
+        .and_then(|summary| summary.write.as_ref())
+        .map(|write| write.revision);
+
+    assert_eq!((version > 0, revision), (true, Some(version)));
+}
+
 #[test]
 fn source_formats_read_through_one_gz() {
     let found = [

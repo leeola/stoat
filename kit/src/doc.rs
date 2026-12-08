@@ -43,7 +43,7 @@ const RESPELLED: u8 = 2;
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
 /// A [`DocBuilder`] makes one, and a [`NodeRef`] reads it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Doc {
     name: Arc<str>,
     text: Arc<str>,
@@ -56,6 +56,7 @@ pub struct Doc {
     /// What the reader found wrong, in the order of their spans.
     problems: Vec<Problem>,
     format: Format,
+    revision: u64,
 }
 
 /// The place of a node in its [`Doc`].
@@ -128,7 +129,7 @@ pub struct NodeRef {
 ///
 /// Siblings link from their parent's `first_child` through `next_sibling`,
 /// so a node has one size whatever it holds.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Node {
     kind: NodeKind,
     start: u32,
@@ -175,6 +176,27 @@ impl Doc {
 
     pub fn format(&self) -> Format {
         self.format
+    }
+
+    /// The revision of the text the document was read from, such as the
+    /// version of the buffer that held it, which is 0 until
+    /// [`Doc::at_revision`] sets another.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The document, marked as read from the text at `revision`.
+    ///
+    /// A write set computed over the document records its revision, so an
+    /// apply to a text that has moved on can refuse. The document is copied
+    /// whole only when another holder shares it at another revision.
+    pub fn at_revision(self: Arc<Self>, revision: u64) -> Arc<Doc> {
+        if self.revision == revision {
+            return self;
+        }
+        let mut doc = Arc::unwrap_or_clone(self);
+        doc.revision = revision;
+        Arc::new(doc)
     }
 
     /// A table's header cells, empty for a format that has no header.
@@ -423,6 +445,7 @@ impl DocBuilder {
             lines: self.lines,
             problems: self.problems,
             format: self.format,
+            revision: 0,
         })
     }
 
@@ -1116,6 +1139,25 @@ mod tests {
         assert_eq!(
             (doc.root().kind(), doc.root().path(), doc.record_count()),
             (Kind::Null, "$".to_string(), 0)
+        );
+    }
+
+    /// A document read anew is at revision 0. Marking a shared document
+    /// leaves the other holder's revision as it was, and marking a document
+    /// at its own revision keeps the same document.
+    #[test]
+    fn a_revision_marks_a_copy_of_a_shared_document() {
+        let doc = DocBuilder::new("t.json", Arc::from("")).finish();
+        let marked = Arc::clone(&doc).at_revision(3);
+        let again = Arc::clone(&marked).at_revision(3);
+
+        assert_eq!(
+            (
+                doc.revision(),
+                marked.revision(),
+                Arc::ptr_eq(&again, &marked)
+            ),
+            (0, 3, true)
         );
     }
 

@@ -2702,6 +2702,7 @@ mod tests {
             write,
             WriteSet {
                 source: Arc::from("orders.json"),
+                revision: 0,
                 writes: vec![written(0), written(2)],
             }
         );
@@ -2744,6 +2745,7 @@ mod tests {
                 0,
                 Some(WriteSet {
                     source: Arc::from("orders.json"),
+                    revision: 0,
                     writes: Vec::new(),
                 })
             )

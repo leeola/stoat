@@ -2132,6 +2132,7 @@ impl TableState {
             input,
             query,
             sources: context.sources(&self.source),
+            version: source_version,
         };
         self.started = Some(executor.now());
         self.pending = Some(PendingRun::start(executor, job, redraw));
@@ -2496,6 +2497,9 @@ struct Job {
     input: JobInput,
     query: String,
     sources: Sources,
+    /// The version of the source's buffer the job reads, which the document
+    /// it reads carries as its revision.
+    version: u64,
 }
 
 /// The source a job reads, taken from its table as the run starts.
@@ -2529,6 +2533,7 @@ impl Job {
             input,
             query,
             sources,
+            version,
         } = self;
         let mut catalog = TableCatalog {
             implied: None,
@@ -2544,9 +2549,12 @@ impl Job {
                 doc,
             } => {
                 let doc = match doc {
-                    Some(doc) => doc,
+                    Some(doc) => doc.at_revision(version),
                     None => match read_doc(&name, Arc::from(rope.to_string()), format) {
                         Ok(doc) => {
+                            // Marked before `Loaded` shares it, so the mark
+                            // copies nothing.
+                            let doc = doc.at_revision(version);
                             if let Some(guess) = guess(&doc) {
                                 sink.refuse(format!("{name}: {guess}"));
                                 return;
@@ -4318,6 +4326,7 @@ mod tests {
             },
             query: query.to_string(),
             sources: sources(),
+            version: 0,
         }
     }
 
@@ -4339,16 +4348,9 @@ mod tests {
     /// Each message `job` sends to a sink whose table wants them unless
     /// `cancelled`, in brief.
     fn sent(job: Job, cancelled: bool) -> Vec<String> {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        job.run(&Sink {
-            tx,
-            cancel: Arc::new(AtomicBool::new(cancelled)),
-            redraw: Arc::new(Notify::new()),
-        });
-
-        let mut messages = Vec::new();
-        while let Ok(message) = rx.try_recv() {
-            messages.push(match message {
+        received(job, cancelled)
+            .into_iter()
+            .map(|message| match message {
                 TableMsg::Loaded(doc) => format!("loaded {}", doc.record_count()),
                 TableMsg::Relation(info) => format!("relation {}.{}", info.schema, info.name),
                 TableMsg::Planned {
@@ -4377,7 +4379,23 @@ mod tests {
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
                 TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
                 TableMsg::Event(Event::Error(error)) => format!("error {}", error.code.as_str()),
-            });
+            })
+            .collect()
+    }
+
+    /// Each message `job` sends to a sink whose table wants them unless
+    /// `cancelled`.
+    fn received(job: Job, cancelled: bool) -> Vec<TableMsg> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        job.run(&Sink {
+            tx,
+            cancel: Arc::new(AtomicBool::new(cancelled)),
+            redraw: Arc::new(Notify::new()),
+        });
+
+        let mut messages = Vec::new();
+        while let Ok(message) = rx.try_recv() {
+            messages.push(message);
         }
         messages
     }
@@ -4756,6 +4774,41 @@ mod tests {
                 vec!["planned raw", "rows 2", "done 2"],
                 vec![],
             ],
+        );
+    }
+
+    /// A job marks the document it reads, and one its table held, with the
+    /// buffer version it ran at, which a `set`'s write set then carries.
+    #[test]
+    fn a_job_marks_its_document_with_the_buffer_version() {
+        let text = "[{\"a\": 1}]";
+        let set = |doc: Option<Arc<Doc>>| Job {
+            input: JobInput::File {
+                rope: Rope::from(text),
+                name: "t.json".to_string(),
+                format: SourceFormat::Json,
+                doc,
+            },
+            version: 4,
+            ..job("", SourceFormat::Json, "set {a = 2}")
+        };
+        let revisions = |job: Job| {
+            received(job, false)
+                .into_iter()
+                .filter_map(|message| match message {
+                    TableMsg::Loaded(doc) => Some(("loaded", doc.revision())),
+                    TableMsg::Event(Event::Done(summary)) => {
+                        Some(("written", summary.write?.revision))
+                    },
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let held = read_doc("t.json", Arc::from(text), SourceFormat::Json).expect("the JSON reads");
+
+        assert_eq!(
+            [revisions(set(None)), revisions(set(Some(held)))],
+            [vec![("loaded", 4), ("written", 4)], vec![("written", 4)]],
         );
     }
 

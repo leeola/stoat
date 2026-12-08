@@ -43,11 +43,32 @@ pub struct Write {
 pub struct WriteSet {
     /// The name of the file the writes are for.
     pub source: Arc<str>,
+    /// The revision of the document the rows came from, which
+    /// [`Self::stale`] checks an apply against. It is 0 for a set that no row
+    /// reached.
+    pub revision: u64,
     /// The writes, in the order their rows reached the step.
     pub writes: Vec<Write>,
 }
 
 impl WriteSet {
+    /// The `E-stale` at `step` that refuses applying the writes to the file's
+    /// text at `revision`, or `None` when the run read that text.
+    ///
+    /// Each edit's range is an offset into the text the run read, so the
+    /// edits land right only in that text. A set with no writes changes
+    /// nothing and is never stale.
+    pub fn stale(&self, revision: u64, step: Span) -> Option<Diagnostic> {
+        if self.writes.is_empty() || self.revision == revision {
+            return None;
+        }
+        Some(Diagnostic::new(
+            Code::Stale,
+            step,
+            "the file changed since the preview \u{b7} run the query again",
+        ))
+    }
+
     /// The edits of every write, in range order, which never overlap.
     pub fn text_edits(&self) -> Vec<TextEdit> {
         let mut edits: Vec<TextEdit> = self
@@ -169,6 +190,10 @@ pub(crate) fn write_set(
     }
     Ok(WriteSet {
         source: Arc::from(source),
+        revision: rows
+            .first()
+            .and_then(|row| row.origin.as_ref())
+            .map_or(0, |origin| origin.doc().revision()),
         writes,
     })
 }
@@ -268,11 +293,17 @@ fn overlap(hits: &mut [NodeRef]) -> Option<&NodeRef> {
 mod tests {
     use super::{Write, WriteSet, spell};
     use crate::{
+        diag::{Code, Diagnostic},
         doc::{
             Format,
             json::{self, Dialect},
         },
         edit::TextEdit,
+        fixtures::OneDoc,
+        plan,
+        run::{self, Event},
+        span::Span,
+        syntax::parser,
         temporal::Temporal,
         value::{Record, Tagged, Value},
     };
@@ -400,9 +431,52 @@ mod tests {
         };
         let set = WriteSet {
             source: Arc::from("t.json"),
+            revision: 0,
             writes: vec![write(&[9]), write(&[2, 7]), write(&[4])],
         };
 
         assert_eq!(set.text_edits(), [edit(2), edit(4), edit(7), edit(9)]);
+    }
+
+    /// A set run over the text at revision 7 applies at 7 alone, and a set
+    /// that writes nothing, here one that no row reached, applies at any
+    /// revision.
+    #[test]
+    fn a_write_set_is_stale_at_another_revision() {
+        let doc = json::read("t.json", Arc::from(r#"[{"a": 1}]"#), Dialect::Json).at_revision(7);
+        let written = |text: &str| -> WriteSet {
+            let query = parser::parse(text).node;
+            let planned = plan::plan(&query, &OneDoc(Arc::clone(&doc))).expect("the query plans");
+            run::run(&planned)
+                .find_map(|event| match event {
+                    Event::Done(summary) => summary.write,
+                    _ => None,
+                })
+                .expect("the run ends with a write set")
+        };
+        let changed = written("set {a = 2}");
+        let nothing = written("filter a == 5\nset {a = 2}");
+        let step = Span::new(0, 11);
+
+        assert_eq!(
+            (
+                changed.revision,
+                changed.stale(7, step),
+                changed.stale(8, step),
+                nothing.revision,
+                nothing.stale(8, step),
+            ),
+            (
+                7,
+                None,
+                Some(Diagnostic::new(
+                    Code::Stale,
+                    step,
+                    "the file changed since the preview \u{b7} run the query again",
+                )),
+                0,
+                None,
+            ),
+        );
     }
 }
