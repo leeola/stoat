@@ -45,7 +45,7 @@ use std::{
 
 /// The deepest a value nests, past which the value reads as a null, so no
 /// input overflows the stack of the thread reading it.
-const MAX_DEPTH: usize = 512;
+pub(crate) const MAX_DEPTH: usize = 512;
 
 /// Blank space, the separators, and the closers, which end a run of text that
 /// starts no value.
@@ -61,7 +61,7 @@ const BARE_ENDS: &[u8] = b" \t\r\n,:]}{[\"'/";
 
 /// The most characters of the token after a missing comma that the comma's
 /// note quotes.
-const TOKEN_CHARS: usize = 24;
+pub(crate) const TOKEN_CHARS: usize = 24;
 
 /// The note of a comment, which JSON does not define and JSONC does.
 const COMMENT: &str = "comment: not JSON, kept \u{b7} JSONC would allow it";
@@ -1253,12 +1253,12 @@ pub(crate) fn write_quoted(out: &mut impl Write, text: &str, quote: char) -> fmt
 
 /// The depth inside a container opened at `depth`, or `None` past
 /// [`MAX_DEPTH`].
-fn deeper(depth: usize) -> Option<usize> {
+pub(crate) fn deeper(depth: usize) -> Option<usize> {
     (depth < MAX_DEPTH).then_some(depth + 1)
 }
 
 /// The fix labeled `label` that writes `text` over `range`.
-fn fix(label: impl Into<String>, range: Range<usize>, text: &str, safe: bool) -> Fix {
+pub(crate) fn fix(label: impl Into<String>, range: Range<usize>, text: &str, safe: bool) -> Fix {
     Fix {
         label: label.into(),
         edit: TextEdit {
@@ -1348,7 +1348,7 @@ fn respell(run: &str) -> Option<Respelled> {
 
 /// The value of `json`, a number as JSON spells it, by the rules of
 /// [`read`].
-fn number_value(json: &str) -> Scalar<'static> {
+pub(crate) fn number_value(json: &str) -> Scalar<'static> {
     if json.contains(['.', 'e', 'E']) {
         return Scalar::Float(float(json));
     }

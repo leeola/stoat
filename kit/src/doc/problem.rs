@@ -24,6 +24,9 @@ pub enum Level {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProblemKind {
     TrailingComma,
+    /// A trailing comma in a format whose grammar takes one, as RON's does,
+    /// which a view notes quietly.
+    AllowedTrailingComma,
     ExtraComma,
     MissingComma,
     MissingColon,
@@ -40,7 +43,7 @@ pub enum ProblemKind {
     UnexpectedText,
     /// A closer that no open container takes.
     UnexpectedCloser,
-    /// Text after the one value of a JSON text.
+    /// Text after the one value of a JSON or RON text.
     TextAfterValue,
     /// More than one value on a line of NDJSON.
     ExtraValue,

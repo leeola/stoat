@@ -1,0 +1,1937 @@
+//! Reads RON, the object notation that writes Rust's types, into a [`Doc`].
+//!
+//! A struct or an enum variant with a name reads as a value tagged with the
+//! name. Its payload is a record of its fields or a list of its tuple's
+//! values, and a unit variant has none. `Some(v)` reads as `v` tagged `Some`,
+//! and `None` and `()` read as nulls. A map reads as a record keyed by the
+//! text of each key. Each node's [`Form`] keeps which of these spellings the
+//! text uses.
+//!
+//! Every text reads, as a JSON text does. At each error the reader records a
+//! [`Problem`] on the bytes at fault, reads what the text most likely means,
+//! and goes on. A trailing comma is valid RON, so it records only a note.
+
+use crate::{
+    doc::{
+        Doc, DocBuilder, Form, Format, NodeId, check_size,
+        json::{self, MAX_DEPTH, TOKEN_CHARS},
+        problem::{Fix, Level, Problem, ProblemKind},
+    },
+    value::Scalar,
+};
+use std::{borrow::Cow, ops::Range, str, sync::Arc};
+
+/// Blank space, the separators, and the brackets, which end a run of text
+/// that starts no value.
+const RUN_ENDS: &[u8] = b" \t\r\n,:()[]{}";
+
+/// The type suffixes an integer may end with, such as `u8` in `2u8`.
+const INT_SUFFIXES: [&str; 10] = [
+    "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
+];
+
+/// The note on a trailing comma, which RON's grammar takes.
+const TRAILING_COMMA: &str = "trailing comma: allowed in RON";
+
+/// A cursor over the bytes of a RON text that builds its document as it
+/// reads.
+struct Reader<'a> {
+    text: &'a str,
+    at: usize,
+    builder: DocBuilder,
+    /// The closer of each container still open, innermost last. A closer of
+    /// an outer container ends the containers inside it that miss theirs.
+    closers: Vec<u8>,
+}
+
+/// What an opening bracket opens, which decides its closer and the word the
+/// note on a missing closer uses.
+#[derive(Clone, Copy)]
+enum Container {
+    /// A struct's fields in parentheses, after the struct's name or not.
+    Struct,
+    /// A tuple's values in parentheses, after a variant's name or not.
+    Tuple,
+    List,
+    Map,
+    /// The parentheses of `Some(v)`.
+    Option,
+}
+
+impl Container {
+    fn closer(self) -> u8 {
+        match self {
+            Container::List => b']',
+            Container::Map => b'}',
+            Container::Struct | Container::Tuple | Container::Option => b')',
+        }
+    }
+
+    /// The word a note uses for the container, as in `missing ) for the
+    /// tuple on line 3`.
+    fn noun(self) -> &'static str {
+        match self {
+            Container::Struct => "struct",
+            Container::Tuple => "tuple",
+            Container::List => "list",
+            Container::Map => "map",
+            Container::Option => "option",
+        }
+    }
+
+    fn form(self) -> Form {
+        match self {
+            Container::Struct => Form::Fields,
+            Container::Tuple => Form::Tuple,
+            Container::Map => Form::Map,
+            Container::List | Container::Option => Form::Plain,
+        }
+    }
+}
+
+/// A string the reader read from its opening quote.
+struct Quoted<'a> {
+    /// The string's bytes, its quotes included.
+    span: Range<usize>,
+    /// What the string holds, its escapes read.
+    content: Cow<'a, str>,
+    /// Whether a closing quote ends the string before the end of the text.
+    closed: bool,
+}
+
+/// Where a container's entries end.
+enum End {
+    /// At the container's closing bracket, these bytes, which the cursor has
+    /// stepped past.
+    Closer(Range<usize>),
+    /// Where the closer is missing, at the cursor.
+    Missing,
+}
+
+/// Reads `text`, the file `name`, into a document, with a [`Problem`] for
+/// each error and a note for each trailing comma.
+///
+/// The root is the one record. A number with no fraction, exponent, or float
+/// suffix is an int when it fits an `i64` and else a decimal, and any other
+/// number is a float.
+///
+/// Every text reads. A caller that needs a clean parse checks
+/// [`Doc::error_count`], which counts no note, and one that shows the values
+/// refuses a document for which [`Doc::guessed`] answers.
+pub fn read(name: &str, text: Arc<str>) -> Arc<Doc> {
+    let mut reader = Reader::new(name, &text);
+    if let Err(error) = check_size(&text) {
+        reader.error(ProblemKind::TooLarge, 0..0, error.message, None);
+        return reader.builder.finish();
+    }
+
+    if text.starts_with('\u{feff}') {
+        reader.at = '\u{feff}'.len_utf8();
+    }
+    reader.document();
+    reader.builder.finish()
+}
+
+impl<'a> Reader<'a> {
+    fn new(name: &str, text: &'a Arc<str>) -> Reader<'a> {
+        let mut builder = DocBuilder::new(name, Arc::clone(text));
+        builder.set_format(Format::Ron);
+        Reader {
+            text,
+            at: 0,
+            builder,
+            closers: Vec::new(),
+        }
+    }
+
+    /// Reads a RON text, whose one value is the root, past the `#![...]`
+    /// attributes before it.
+    fn document(&mut self) {
+        self.blank();
+        while self.text[self.at..].starts_with("#![") {
+            let Some(close) = self.text[self.at..].find(']') else {
+                break;
+            };
+            self.at += close + 1;
+            self.blank();
+        }
+        if self.at == self.text.len() {
+            let end = self.text.len();
+            self.error(ProblemKind::NoValue, end..end, "no value", None);
+            return;
+        }
+
+        let root = self.value(None, 0);
+        self.builder.mark_record(root);
+
+        self.blank();
+        if self.at < self.text.len() {
+            let span = self.at..self.text.len();
+            self.error(
+                ProblemKind::TextAfterValue,
+                span,
+                "text after the value",
+                None,
+            );
+        }
+    }
+
+    /// Reads one value under `key` and returns its node, a null standing in
+    /// where no value starts.
+    fn value(&mut self, key: Option<&str>, depth: usize) -> NodeId {
+        match self.peek() {
+            Some(b'(') => self.parens(key, depth),
+            Some(b'[') => self.container(key, depth, Container::List),
+            Some(b'{') => self.container(key, depth, Container::Map),
+            Some(quote @ (b'"' | b'\'')) => self.string_value(key, quote),
+            Some(b'-' | b'+' | b'.' | b'0'..=b'9') => self.number(key),
+            None | Some(b',' | b':' | b')' | b']' | b'}') => {
+                let at = self.at;
+                self.error(ProblemKind::MissingValue, at..at, "missing value", None);
+                self.recovered_null(key, at..at)
+            },
+            Some(b'r') if self.raw_hashes(self.at).is_some() => self.raw_string_value(key),
+            Some(_) if self.identifier_end(self.at) > self.at => self.named(key, depth),
+            Some(_) => self.unexpected_value(key),
+        }
+    }
+
+    /// Reads the value that starts with the `(` at the cursor.
+    ///
+    /// The value is a struct when a field name and its `:` come first, a null
+    /// for `()`, and a tuple otherwise.
+    fn parens(&mut self, key: Option<&str>, depth: usize) -> NodeId {
+        let open = self.at;
+        if self.fields_ahead(open) {
+            return self.container(key, depth, Container::Struct);
+        }
+        let inside = self.skip_blank(open + 1);
+        if self.byte(inside) == Some(b')') {
+            self.at = inside + 1;
+            return self.builder.scalar(key, open..self.at, Scalar::Null);
+        }
+        self.container(key, depth, Container::Tuple)
+    }
+
+    /// Reads the value that starts with the name at the cursor.
+    ///
+    /// A name before `(` is a struct or a variant tagged with the name, whose
+    /// payload is a record when a field name comes first inside and else a
+    /// tuple, and `Some(` holds its payload itself. A name with no `(` after
+    /// it is `true`, `false`, `None`, `inf`, `NaN`, or a unit variant with no
+    /// payload.
+    fn named(&mut self, key: Option<&str>, depth: usize) -> NodeId {
+        let start = self.at;
+        let end = self.identifier_end(start);
+        let word = &self.text[start..end];
+        let tag = word.strip_prefix("r#").unwrap_or(word);
+        let paren = self.skip_blank(end);
+        if self.byte(paren) == Some(b'(') {
+            self.at = paren;
+            if word == "Some" {
+                return self.option(key, start, depth);
+            }
+            let id = self.builder.open_tagged(key, start, tag);
+            let container = match self.fields_ahead(paren) {
+                true => Container::Struct,
+                false => Container::Tuple,
+            };
+            self.container(None, depth, container);
+            self.builder.close(self.at);
+            return id;
+        }
+
+        self.at = end;
+        let literal = match word {
+            "true" => Scalar::Bool(true),
+            "false" => Scalar::Bool(false),
+            "None" => Scalar::Null,
+            "inf" => Scalar::Float(f64::INFINITY),
+            "NaN" => Scalar::Float(f64::NAN),
+            _ => {
+                let id = self.builder.open_tagged(key, start, tag);
+                self.builder.close(end);
+                return id;
+            },
+        };
+        let id = self.builder.scalar(key, start..end, literal);
+        match word {
+            "None" => self.builder.set_form(id, Form::OptionNone),
+            "inf" | "NaN" => self.builder.mark_respelled(id),
+            _ => {},
+        }
+        id
+    }
+
+    /// Reads the parentheses of `Some(` at the cursor as a value tagged
+    /// `Some` from `start`, whose payload is the value inside them.
+    ///
+    /// Text after that value and before the `)` reads as unexpected.
+    fn option(&mut self, key: Option<&str>, start: usize, depth: usize) -> NodeId {
+        let id = self.builder.open_tagged(key, start, "Some");
+        let Some(depth) = json::deeper(depth) else {
+            self.too_deep(None);
+            self.builder.close(self.at);
+            return id;
+        };
+        let open = self.at;
+        self.closers.push(b')');
+        self.at += 1;
+        self.blank();
+        let value = self.value(None, depth);
+        self.separator(b')', value);
+
+        let end = loop {
+            if let Some(end) = self.ends(Container::Option, open) {
+                break end;
+            }
+            match self.peek() {
+                Some(b',') => self.extra_comma(),
+                _ => self.skip_unexpected(),
+            }
+        };
+
+        self.closers.pop();
+        self.close(end);
+        id
+    }
+
+    /// Reads the container that `container` opens at the cursor under `key`,
+    /// with its entries.
+    fn container(&mut self, key: Option<&str>, depth: usize, container: Container) -> NodeId {
+        let Some(depth) = json::deeper(depth) else {
+            return self.too_deep(key);
+        };
+        let open = self.at;
+        let id = match container {
+            Container::Struct | Container::Map => self.builder.open_record(key, open),
+            Container::Tuple | Container::List | Container::Option => {
+                self.builder.open_list(key, open)
+            },
+        };
+        self.builder.bracketed(id);
+        self.builder.set_form(id, container.form());
+        self.closers.push(container.closer());
+        self.at += 1;
+
+        let end = loop {
+            if let Some(end) = self.ends(container, open) {
+                break end;
+            }
+            match (self.peek(), container) {
+                (Some(b','), _) => self.extra_comma(),
+                (_, Container::Struct) => self.field(depth),
+                (_, Container::Map) => self.map_entry(depth),
+                _ => {
+                    let element = self.value(None, depth);
+                    self.separator(container.closer(), element);
+                },
+            }
+        };
+
+        self.closers.pop();
+        self.close(end);
+        id
+    }
+
+    /// Reads the field at the cursor, from its name up to the separator after
+    /// its value, or steps past the run at the cursor as unexpected text where
+    /// no name starts.
+    fn field(&mut self, depth: usize) {
+        let start = self.at;
+        let end = self.identifier_end(start);
+        if end == start {
+            return self.skip_unexpected();
+        }
+        let word = &self.text[start..end];
+        self.at = end;
+        self.builder.key_span(start..end);
+        self.colon(start..end);
+        let value = self.value(Some(word.strip_prefix("r#").unwrap_or(word)), depth);
+        self.separator(b')', value);
+    }
+
+    /// Reads the map entry at the cursor, from its key up to the separator
+    /// after its value, or steps past the run at the cursor as unexpected text
+    /// where no key starts.
+    fn map_entry(&mut self, depth: usize) {
+        let Some((span, name)) = self.map_key() else {
+            return self.skip_unexpected();
+        };
+        self.builder.key_span(span.clone());
+        self.colon(span);
+        let value = self.value(Some(&name), depth);
+        self.separator(b'}', value);
+    }
+
+    /// Reads the key of the map entry at the cursor, and returns its span and
+    /// the name its value takes.
+    ///
+    /// A string's name is its content. Any other key's name is its text up to
+    /// the `:` at its own nesting, so `(1, 2): "a"` is keyed `(1, 2)`. Where
+    /// no such `:` follows, the key is the run at the cursor.
+    fn map_key(&mut self) -> Option<(Range<usize>, Cow<'a, str>)> {
+        if let Some(quote @ (b'"' | b'\'')) = self.peek() {
+            let string = self.string(quote);
+            return Some((string.span, string.content));
+        }
+        if self.raw_hashes(self.at).is_some() {
+            let string = self.raw_string();
+            return Some((string.span, string.content));
+        }
+
+        let start = self.at;
+        let end = self.key_end(start).unwrap_or_else(|| self.run_end(start));
+        if end == start {
+            return None;
+        }
+        self.at = end;
+        Some((start..end, Cow::Borrowed(&self.text[start..end])))
+    }
+
+    /// The end of the map key at `start`, short of the blank space and the
+    /// comments before the `:` that ends it, or `None` where a `,`, a closer,
+    /// a line break, or the end comes before such a `:`.
+    ///
+    /// Only the key's own nesting counts, and the bytes of a string or a
+    /// comment do not.
+    fn key_end(&self, start: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut at = start;
+        let mut end = start;
+        while let Some(byte) = self.byte(at) {
+            if let Some(after) = self.literal_end(at) {
+                at = after;
+                end = after;
+                continue;
+            }
+            if let Some((after, _)) = self.comment_end(at) {
+                at = after;
+                continue;
+            }
+            match byte {
+                b':' if depth == 0 => return Some(end),
+                b',' | b'\n' | b')' | b']' | b'}' if depth == 0 => return None,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {},
+            }
+            at += 1;
+            if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+                end = at;
+            }
+        }
+        None
+    }
+
+    /// Steps past the blank space after the key at `key`, its `:`, and the
+    /// blank space after that, or records the `:` as missing.
+    fn colon(&mut self, key: Range<usize>) {
+        self.blank();
+        if self.peek() == Some(b':') {
+            self.at += 1;
+        } else {
+            let at = key.end..key.end;
+            let message = format!("missing : after {}", &self.text[key]);
+            self.error(
+                ProblemKind::MissingColon,
+                at.clone(),
+                message,
+                Some(json::fix("insert :", at, ":", true)),
+            );
+            self.builder.mark_open_recovered();
+        }
+        self.blank();
+    }
+
+    /// Where `container`, opened at `open`, ends at the cursor, past blank
+    /// space and any closer no container takes, or `None` while its entries
+    /// go on.
+    ///
+    /// The container ends at its closer, which the cursor steps past. It also
+    /// ends where its closer is missing, which is at the end or at the closer
+    /// of an outer container. The cursor stays on that closer.
+    fn ends(&mut self, container: Container, open: usize) -> Option<End> {
+        let closer = container.closer();
+        loop {
+            self.blank();
+            match self.peek() {
+                Some(byte) if byte == closer => {
+                    let bracket = self.at..self.at + 1;
+                    self.at += 1;
+                    return Some(End::Closer(bracket));
+                },
+                Some(byte @ (b')' | b']' | b'}')) if !self.closers.contains(&byte) => {
+                    self.unexpected_closer(byte);
+                },
+                None | Some(b')' | b']' | b'}') => {
+                    self.missing_closer(container, open);
+                    return Some(End::Missing);
+                },
+                Some(_) => return None,
+            }
+        }
+    }
+
+    /// Closes the container opened last where its entries `end`.
+    fn close(&mut self, end: End) {
+        match end {
+            End::Closer(bracket) => self.builder.close_at(bracket),
+            End::Missing => self.builder.close(self.at),
+        }
+    }
+
+    /// Steps past the `,` after an entry whose value is `value`, in a
+    /// container whose closer is `closer`, or records why none stands there.
+    ///
+    /// A `,` before the closer records a note, since RON takes it. A `:`
+    /// takes no place after a value, so each one before the `,` is
+    /// unexpected text. The cursor stops before the next entry, a closer, or
+    /// the end.
+    fn separator(&mut self, closer: u8, value: NodeId) {
+        let value_end = self.at;
+        self.blank();
+        while self.peek() == Some(b':') {
+            self.skip_unexpected();
+            self.blank();
+        }
+
+        match self.peek() {
+            Some(b',') => {
+                let comma = self.at..self.at + 1;
+                self.builder.separator(value, comma.clone());
+                self.at += 1;
+                self.blank();
+                if self.peek() == Some(closer) {
+                    self.builder.problem(Problem {
+                        kind: ProblemKind::AllowedTrailingComma,
+                        level: Level::Note,
+                        span: comma,
+                        message: TRAILING_COMMA.to_string(),
+                        fix: None,
+                    });
+                }
+            },
+            None | Some(b')' | b']' | b'}') => {},
+            Some(_) => {
+                let at = value_end..value_end;
+                let message = format!("missing comma before {}", self.token());
+                self.error(
+                    ProblemKind::MissingComma,
+                    at.clone(),
+                    message,
+                    Some(json::fix("insert ,", at, ",", true)),
+                );
+                self.builder.mark_open_recovered();
+            },
+        }
+    }
+
+    /// The token at the cursor as the text writes it, cut at the end of its
+    /// line and to [`TOKEN_CHARS`] characters.
+    ///
+    /// A string's token takes its quotes, and any other token runs up to one
+    /// of [`RUN_ENDS`].
+    fn token(&self) -> String {
+        let end = self
+            .literal_end(self.at)
+            .unwrap_or_else(|| self.run_end(self.at));
+        let token = self.text[self.at..end].lines().next().unwrap_or_default();
+        token.chars().take(TOKEN_CHARS).collect()
+    }
+
+    /// Steps past a `,` that no entry stands before.
+    fn extra_comma(&mut self) {
+        let comma = self.at..self.at + 1;
+        self.error(
+            ProblemKind::ExtraComma,
+            comma.clone(),
+            "extra comma",
+            Some(json::fix("remove", comma, "", true)),
+        );
+        self.builder.mark_open_recovered();
+        self.at += 1;
+    }
+
+    /// Steps past `closer`, a closer that no open container takes.
+    fn unexpected_closer(&mut self, closer: u8) {
+        let span = self.at..self.at + 1;
+        let message = format!("unexpected {}", char::from(closer));
+        self.error(
+            ProblemKind::UnexpectedCloser,
+            span.clone(),
+            message,
+            Some(json::fix("remove", span, "", false)),
+        );
+        self.builder.mark_open_recovered();
+        self.at += 1;
+    }
+
+    /// Records the missing closer of `container`, opened at `open`, at the
+    /// cursor.
+    fn missing_closer(&mut self, container: Container, open: usize) {
+        let closer = char::from(container.closer()).to_string();
+        let message = format!(
+            "missing {closer} for the {} on line {}",
+            container.noun(),
+            self.builder.line(open)
+        );
+        let at = self.at..self.at;
+        self.error(
+            ProblemKind::MissingCloser,
+            at.clone(),
+            message,
+            Some(json::fix(format!("insert {closer}"), at, &closer, false)),
+        );
+        self.builder.mark_open_recovered();
+    }
+
+    /// Steps past the run at the cursor, where no entry starts, as unexpected
+    /// text.
+    fn skip_unexpected(&mut self) {
+        let start = self.at;
+        self.at = self.run_end(start);
+        self.error(
+            ProblemKind::UnexpectedText,
+            start..self.at,
+            "unexpected text",
+            None,
+        );
+        self.builder.mark_open_recovered();
+    }
+
+    /// Reads the container at the cursor, nested past [`MAX_DEPTH`], as one
+    /// null over the text to its matching closer.
+    fn too_deep(&mut self, key: Option<&str>) -> NodeId {
+        let start = self.at;
+        let message = format!("nests deeper than {MAX_DEPTH} levels");
+        self.error(ProblemKind::TooDeep, start..start + 1, message, None);
+        self.at = self.matching_end(start);
+        self.recovered_null(key, start..self.at)
+    }
+
+    /// The end of the container that opens at `start`, past its matching
+    /// closer, or the end of the text when it has none.
+    ///
+    /// Brackets inside a string, a char, or a comment do not count.
+    fn matching_end(&self, start: usize) -> usize {
+        let mut depth = 0usize;
+        let mut at = start;
+        while let Some(byte) = self.byte(at) {
+            if let Some(end) = self.skipped_end(at) {
+                at = end;
+                continue;
+            }
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return at + 1;
+                    }
+                },
+                _ => {},
+            }
+            at += 1;
+        }
+        self.text.len()
+    }
+
+    /// Reads a string or a char under `key` that `quote` opens.
+    fn string_value(&mut self, key: Option<&str>, quote: u8) -> NodeId {
+        let string = self.string(quote);
+        self.add_string(key, string)
+    }
+
+    /// Reads the raw string at the cursor under `key`.
+    fn raw_string_value(&mut self, key: Option<&str>) -> NodeId {
+        let string = self.raw_string();
+        let id = self.add_string(key, string);
+        self.builder.set_form(id, Form::RawString);
+        id
+    }
+
+    /// Adds `string` under `key`, marked recovered when no quote closes it.
+    fn add_string(&mut self, key: Option<&str>, string: Quoted<'_>) -> NodeId {
+        let id = self
+            .builder
+            .scalar(key, string.span, Scalar::Str(&string.content));
+        if !string.closed {
+            self.builder.mark_recovered(id);
+        }
+        id
+    }
+
+    /// Reads a string or a char from its opening `quote`, its escapes read.
+    ///
+    /// A string may span lines, so one that no quote closes runs to the end of
+    /// the text.
+    fn string(&mut self, quote: u8) -> Quoted<'a> {
+        let open = self.at;
+        self.at += 1;
+        let mut unescaped: Option<String> = None;
+        let mut piece = self.at;
+        let closed = loop {
+            match self.peek() {
+                Some(byte) if byte == quote => break true,
+                Some(b'\\') => {
+                    let out = unescaped.get_or_insert_with(String::new);
+                    out.push_str(&self.text[piece..self.at]);
+                    self.escape(out);
+                    piece = self.at;
+                },
+                Some(_) => self.at += 1,
+                None => break false,
+            }
+        };
+
+        let rest = &self.text[piece..self.at];
+        let content = match unescaped {
+            None => Cow::Borrowed(rest),
+            Some(mut out) => {
+                out.push_str(rest);
+                Cow::Owned(out)
+            },
+        };
+        if closed {
+            self.at += 1;
+        } else {
+            self.unterminated(open, &char::from(quote).to_string());
+        }
+        Quoted {
+            span: open..self.at,
+            content,
+            closed,
+        }
+    }
+
+    /// Reads the raw string at the cursor, whose content is every byte between
+    /// its quotes.
+    fn raw_string(&mut self) -> Quoted<'a> {
+        let open = self.at;
+        let hashes = self.raw_hashes(open).unwrap_or_default();
+        let from = open + hashes + 2;
+        let (content, closed) = match self.raw_close(from, hashes) {
+            Some(close) => {
+                self.at = close + 1 + hashes;
+                (&self.text[from..close], true)
+            },
+            None => {
+                self.at = self.text.len();
+                self.unterminated(open, &format!("\"{}", "#".repeat(hashes)));
+                (&self.text[from..], false)
+            },
+        };
+        Quoted {
+            span: open..self.at,
+            content: Cow::Borrowed(content),
+            closed,
+        }
+    }
+
+    /// Records the string that opens at `open` as one that runs to the end of
+    /// the text, where `closer` would close it.
+    fn unterminated(&mut self, open: usize, closer: &str) {
+        let end = self.text.len();
+        self.error(
+            ProblemKind::UnterminatedString,
+            open..end,
+            "unterminated string: closed at end of text",
+            Some(json::fix(
+                format!("close {closer}"),
+                end..end,
+                closer,
+                false,
+            )),
+        );
+    }
+
+    /// Reads the escape at the `\` at the cursor into `out`.
+    ///
+    /// Each escape that RON rejects records a problem and reads as what the
+    /// text most likely means. An unknown escape keeps the character after its
+    /// `\`, and a `\x` or `\u{...}` that spells no character reads as U+FFFD.
+    /// A `\` before a line break reads as nothing, so the line break stays in
+    /// the string.
+    fn escape(&mut self, out: &mut String) {
+        let backslash = self.at;
+        self.at += 1;
+        let Some(next) = self.text[self.at..].chars().next() else {
+            return;
+        };
+        if matches!(next, '\n' | '\r') {
+            self.error(
+                ProblemKind::BadEscape,
+                backslash..self.at,
+                "string: \\ before a line break",
+                None,
+            );
+            return;
+        }
+        self.at += next.len_utf8();
+
+        let c = match next {
+            '\\' => '\\',
+            '"' => '"',
+            '\'' => '\'',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            'x' => self.byte_escape(backslash),
+            'u' => self.unicode(backslash),
+            other => {
+                let message = format!("string: unknown escape \\{other}");
+                self.error(ProblemKind::BadEscape, backslash..self.at, message, None);
+                other
+            },
+        };
+        out.push(c);
+    }
+
+    /// Reads the two hex digits after `\x` as the byte they spell, with the
+    /// `\x` escapes after it that finish a character's UTF-8 bytes.
+    ///
+    /// Bytes that spell no character read as U+FFFD, with a problem on their
+    /// escapes.
+    fn byte_escape(&mut self, backslash: usize) -> char {
+        let mut bytes = Vec::with_capacity(4);
+        while let Some(byte) = self.hex(2) {
+            bytes.push(byte as u8);
+            if let Some(c) = str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| text.chars().next())
+            {
+                return c;
+            }
+            if bytes.len() == 4 || !self.text[self.at..].starts_with("\\x") {
+                break;
+            }
+            self.at += 2;
+        }
+        self.error(
+            ProblemKind::BadEscape,
+            backslash..self.at,
+            "string: bad \\x escape",
+            None,
+        );
+        char::REPLACEMENT_CHARACTER
+    }
+
+    /// Reads the braced hex digits after `\u` as a character, or U+FFFD with a
+    /// problem on the escape when they spell none.
+    fn unicode(&mut self, backslash: usize) -> char {
+        if let Some(c) = self.code_point() {
+            return c;
+        }
+        self.error(
+            ProblemKind::BadEscape,
+            backslash..self.at,
+            "string: bad \\u escape",
+            None,
+        );
+        char::REPLACEMENT_CHARACTER
+    }
+
+    /// Reads a `{`, one to six hex digits, and a `}` as the character the
+    /// digits spell.
+    fn code_point(&mut self) -> Option<char> {
+        if self.peek() != Some(b'{') {
+            return None;
+        }
+        self.at += 1;
+        let start = self.at;
+        let digits = self.text.as_bytes()[start..]
+            .iter()
+            .take(6)
+            .take_while(|byte| byte.is_ascii_hexdigit())
+            .count();
+        self.at += digits;
+        if digits == 0 || self.peek() != Some(b'}') {
+            return None;
+        }
+        self.at += 1;
+        u32::from_str_radix(&self.text[start..start + digits], 16)
+            .ok()
+            .and_then(char::from_u32)
+    }
+
+    /// Reads the `digits` hex digits at the cursor as the number they spell,
+    /// or `None` where fewer follow, with the cursor after those that do.
+    fn hex(&mut self, digits: usize) -> Option<u32> {
+        let mut code = 0;
+        for _ in 0..digits {
+            let digit = self.peek().and_then(|byte| char::from(byte).to_digit(16))?;
+            code = code * 16 + digit;
+            self.at += 1;
+        }
+        Some(code)
+    }
+
+    /// Reads the number at the cursor by the rules of [`read`], or the run at
+    /// the cursor as unexpected text where it spells no number.
+    ///
+    /// A number whose text is no JSON number, such as `0xFF` or `2u8`, is
+    /// marked respelled.
+    fn number(&mut self, key: Option<&str>) -> NodeId {
+        let start = self.at;
+        let len = self.text.as_bytes()[start..]
+            .iter()
+            .take_while(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'.')
+            })
+            .count();
+        let span = start..start + len;
+        let run = &self.text[span.clone()];
+        let Some(value) = number_of(run) else {
+            return self.unexpected_value(key);
+        };
+
+        self.at = span.end;
+        let id = self.builder.scalar(key, span, value);
+        if !json::is_number(run) {
+            self.builder.mark_respelled(id);
+        }
+        id
+    }
+
+    /// Reads the run at the cursor, which starts no value, as a null, recorded
+    /// as unexpected text.
+    fn unexpected_value(&mut self, key: Option<&str>) -> NodeId {
+        let start = self.at;
+        self.at = self.run_end(start);
+        self.error(
+            ProblemKind::UnexpectedText,
+            start..self.at,
+            "unexpected text",
+            None,
+        );
+        self.recovered_null(key, start..self.at)
+    }
+
+    /// Adds a null under `key` over `span`, a value the reader made up, marked
+    /// recovered.
+    fn recovered_null(&mut self, key: Option<&str>, span: Range<usize>) -> NodeId {
+        let id = self.builder.scalar(key, span, Scalar::Null);
+        self.builder.mark_recovered(id);
+        id
+    }
+
+    /// Whether the parentheses that open at `open` hold a struct's fields, a
+    /// field name and its `:` before anything else.
+    fn fields_ahead(&self, open: usize) -> bool {
+        let name = self.skip_blank(open + 1);
+        let end = self.identifier_end(name);
+        end > name && self.byte(self.skip_blank(end)) == Some(b':')
+    }
+
+    /// The end of the name that starts at `at`, which is `at` itself where
+    /// none starts.
+    ///
+    /// A name is a letter or a `_` and the letters, digits, and `_`s after it.
+    /// A raw name is `r#` before a run of those and `.`, `+`, and `-`.
+    fn identifier_end(&self, at: usize) -> usize {
+        let rest = &self.text[at..];
+        if let Some(raw) = rest.strip_prefix("r#") {
+            let len = raw
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '+' | '-')))
+                .unwrap_or(raw.len());
+            if len > 0 {
+                return at + 2 + len;
+            }
+        }
+
+        let mut chars = rest.char_indices();
+        if !chars
+            .next()
+            .is_some_and(|(_, c)| c.is_alphabetic() || c == '_')
+        {
+            return at;
+        }
+        at + chars
+            .find(|&(_, c)| !(c.is_alphanumeric() || c == '_'))
+            .map_or(rest.len(), |(len, _)| len)
+    }
+
+    /// The count of `#`s after the `r` of the raw string that starts at `at`,
+    /// or `None` where no raw string starts.
+    fn raw_hashes(&self, at: usize) -> Option<usize> {
+        let rest = self.text.as_bytes().get(at..)?.strip_prefix(b"r")?;
+        let hashes = rest.iter().take_while(|&&byte| byte == b'#').count();
+        (rest.get(hashes) == Some(&b'"')).then_some(hashes)
+    }
+
+    /// The offset of the `"` that closes a raw string with `hashes` `#`s whose
+    /// content starts at `from`, or `None` where none closes it.
+    fn raw_close(&self, from: usize, hashes: usize) -> Option<usize> {
+        let closer = format!("\"{}", "#".repeat(hashes));
+        self.text[from..].find(&closer).map(|len| from + len)
+    }
+
+    /// The end of the string, char, raw string, or comment that starts at
+    /// `at`, which a scan for brackets steps over whole, or `None` where none
+    /// starts.
+    fn skipped_end(&self, at: usize) -> Option<usize> {
+        self.literal_end(at)
+            .or_else(|| self.comment_end(at).map(|(end, _)| end))
+    }
+
+    /// The end of the string, the char, or the raw string that starts at
+    /// `at`, past its closing quote or at the end of the text, or `None`
+    /// where none starts.
+    fn literal_end(&self, at: usize) -> Option<usize> {
+        if let Some(quote @ (b'"' | b'\'')) = self.byte(at) {
+            let bytes = self.text.as_bytes();
+            let mut end = at + 1;
+            while let Some(&byte) = bytes.get(end) {
+                match byte {
+                    b'\\' => end += 2,
+                    byte if byte == quote => return Some(end + 1),
+                    _ => end += 1,
+                }
+            }
+            return Some(bytes.len());
+        }
+
+        let hashes = self.raw_hashes(at)?;
+        let close = self.raw_close(at + hashes + 2, hashes);
+        Some(close.map_or(self.text.len(), |close| close + 1 + hashes))
+    }
+
+    /// The end of the run of text that starts at `start`.
+    ///
+    /// A run holds its first character and the bytes after it up to one of
+    /// [`RUN_ENDS`] or the end. The first character always counts, so a run
+    /// that starts at a separator still steps past it.
+    fn run_end(&self, start: usize) -> usize {
+        let first = self.text[start..].chars().next().map_or(0, char::len_utf8);
+        let from = start + first;
+        self.text.as_bytes()[from..]
+            .iter()
+            .position(|byte| RUN_ENDS.contains(byte))
+            .map_or(self.text.len(), |at| from + at)
+    }
+
+    /// Skips blank space and comments, with an error on a block comment that
+    /// no `*/` closes.
+    fn blank(&mut self) {
+        loop {
+            if let Some(b' ' | b'\t' | b'\n' | b'\r') = self.peek() {
+                self.at += 1;
+                continue;
+            }
+            let Some((end, missing)) = self.comment_end(self.at) else {
+                return;
+            };
+            if missing > 0 {
+                let closers = "*/".repeat(missing);
+                self.error(
+                    ProblemKind::UnterminatedComment,
+                    self.at..end,
+                    "unterminated comment",
+                    Some(json::fix(
+                        format!("insert {closers}"),
+                        end..end,
+                        &closers,
+                        false,
+                    )),
+                );
+            }
+            self.at = end;
+        }
+    }
+
+    /// The end of the blank space and the comments that start at `at`.
+    fn skip_blank(&self, mut at: usize) -> usize {
+        loop {
+            if let Some(b' ' | b'\t' | b'\n' | b'\r') = self.byte(at) {
+                at += 1;
+                continue;
+            }
+            match self.comment_end(at) {
+                Some((end, _)) => at = end,
+                None => return at,
+            }
+        }
+    }
+
+    /// The end of the comment that starts at `at`, with the count of the
+    /// `*/`s it lacks, or `None` where no comment starts.
+    ///
+    /// A `//` comment ends short of its line break. A `/* */` comment nests,
+    /// and one that its `*/`s do not close ends at the end of the text.
+    fn comment_end(&self, at: usize) -> Option<(usize, usize)> {
+        let bytes = self.text.as_bytes();
+        match (bytes.get(at), bytes.get(at + 1)) {
+            (Some(b'/'), Some(b'/')) => {
+                let end = self.text[at..]
+                    .find('\n')
+                    .map_or(bytes.len(), |len| at + len);
+                Some((end, 0))
+            },
+            (Some(b'/'), Some(b'*')) => {
+                let mut open = 0;
+                let mut end = at;
+                while end + 1 < bytes.len() {
+                    match (bytes[end], bytes[end + 1]) {
+                        (b'/', b'*') => {
+                            open += 1;
+                            end += 2;
+                        },
+                        (b'*', b'/') => {
+                            open -= 1;
+                            end += 2;
+                            if open == 0 {
+                                return Some((end, 0));
+                            }
+                        },
+                        _ => end += 1,
+                    }
+                }
+                Some((bytes.len(), open))
+            },
+            _ => None,
+        }
+    }
+
+    /// Records an error of `kind` on `span` of the text.
+    fn error(
+        &mut self,
+        kind: ProblemKind,
+        span: Range<usize>,
+        message: impl Into<String>,
+        fix: Option<Fix>,
+    ) {
+        self.builder.problem(Problem {
+            kind,
+            level: Level::Error,
+            span,
+            message: message.into(),
+            fix,
+        });
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.byte(self.at)
+    }
+
+    fn byte(&self, at: usize) -> Option<u8> {
+        self.text.as_bytes().get(at).copied()
+    }
+}
+
+/// The number `run` spells in RON, or `None` where it spells none.
+///
+/// A sign may lead, and `_`s may separate digits. A hex, octal, or binary
+/// number, and one with an integer suffix such as `u8`, is an integer. A
+/// number with a fraction, an exponent, or a float suffix such as `f32` is a
+/// float, as are `inf` and `NaN`. The value of every other number follows
+/// JSON's rule over its digits.
+fn number_of(run: &str) -> Option<Scalar<'static>> {
+    let (sign, unsigned) = match run.as_bytes().first() {
+        Some(b'-') => ("-", &run[1..]),
+        Some(b'+') => ("", &run[1..]),
+        _ => ("", run),
+    };
+    let special = unsigned
+        .strip_suffix("f32")
+        .or_else(|| unsigned.strip_suffix("f64"))
+        .unwrap_or(unsigned);
+    match special {
+        "inf" if sign.is_empty() => return Some(Scalar::Float(f64::INFINITY)),
+        "inf" => return Some(Scalar::Float(f64::NEG_INFINITY)),
+        "NaN" => return Some(Scalar::Float(f64::NAN)),
+        _ => {},
+    }
+
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        let Some(digits) = unsigned.strip_prefix(prefix) else {
+            continue;
+        };
+        let (digits, suffix) = digits.split_at(digits.find(['i', 'u']).unwrap_or(digits.len()));
+        if !digits.starts_with(|c: char| c.is_digit(radix))
+            || !(suffix.is_empty() || INT_SUFFIXES.contains(&suffix))
+        {
+            return None;
+        }
+        let value = u128::from_str_radix(&digits.replace('_', ""), radix).ok()?;
+        return Some(json::number_value(&format!("{sign}{value}")));
+    }
+
+    let (body, suffix) =
+        unsigned.split_at(unsigned.find(['i', 'u', 'f']).unwrap_or(unsigned.len()));
+    let fraction = body.contains(['.', 'e', 'E']);
+    let float_suffix = matches!(suffix, "f32" | "f64");
+    let typed = suffix.is_empty() || float_suffix || (!fraction && INT_SUFFIXES.contains(&suffix));
+    if !typed || !is_decimal(body) {
+        return None;
+    }
+    let mut digits = format!("{sign}{}", body.replace('_', ""));
+    if float_suffix && !fraction {
+        digits.push_str(".0");
+    }
+    Some(json::number_value(&digits))
+}
+
+/// Whether `body` is a decimal number of RON with no sign and no suffix,
+/// such as `1_000`, `.5`, `2.`, or `1.5e3`.
+fn is_decimal(body: &str) -> bool {
+    let bytes = body.as_bytes();
+    let whole = digits_run(bytes);
+    let mut rest = &bytes[whole..];
+    if let [b'.', after @ ..] = rest {
+        let fraction = digits_run(after);
+        if whole == 0 && fraction == 0 {
+            return false;
+        }
+        rest = &after[fraction..];
+    } else if whole == 0 {
+        return false;
+    }
+
+    if let [b'e' | b'E', exponent @ ..] = rest {
+        let unsigned = match exponent {
+            [b'+' | b'-', unsigned @ ..] => unsigned,
+            unsigned => unsigned,
+        };
+        let len = unsigned
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit() || **byte == b'_')
+            .count();
+        if !unsigned[..len].iter().any(u8::is_ascii_digit) {
+            return false;
+        }
+        rest = &unsigned[len..];
+    }
+    rest.is_empty()
+}
+
+/// The length of the run of digits and `_`s that `bytes` starts with, which
+/// is zero where `bytes` starts with no digit.
+fn digits_run(bytes: &[u8]) -> usize {
+    if !bytes.first().is_some_and(u8::is_ascii_digit) {
+        return 0;
+    }
+    bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit() || **byte == b'_')
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        doc::{
+            Doc, Form, Format, NodeRef,
+            problem::{Level, ProblemKind},
+            ron,
+        },
+        value::{Kind, Scalar, Value},
+    };
+    use std::{ops::Range, sync::Arc};
+
+    /// A theme that holds a struct, a map, a variant of each kind, an option,
+    /// a tuple, a comment, a raw string, and three trailing commas.
+    const THEME_RON: &str = r##"Theme(
+  name: "ermine_night",
+  panels: {
+    Island: Panel(radius: 2, shadow: Tucked),
+    Overlay: Panel(
+      radius: 2,
+      shadow: Drop(14, 32),
+    ),
+  },
+  accent: Some("#7fb0ff"),
+  gutter: (3, 3),
+  dim: 0.36,
+  // comments are valid RON
+  banner: r#"stoat "ermine" edition"#,
+)
+"##;
+
+    /// A problem as its kind, its message, and its fix's label and safety.
+    type Summary<'a> = (ProblemKind, &'a str, Option<(&'a str, bool)>);
+
+    fn read(text: &str) -> Arc<Doc> {
+        ron::read("theme.ron", Arc::from(text))
+    }
+
+    /// The node of `doc` at `path`, which is `$` and a `.` before the name of
+    /// each field on the way down.
+    fn node(doc: &Arc<Doc>, path: &str) -> NodeRef {
+        path.split('.').skip(1).fold(doc.root(), |node, name| {
+            node.child(name).expect("a field on the path")
+        })
+    }
+
+    fn keys(node: &NodeRef) -> Vec<String> {
+        node.entries()
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
+    fn problems(doc: &Doc) -> Vec<Summary<'_>> {
+        doc.problems()
+            .iter()
+            .map(|problem| {
+                let fix = problem
+                    .fix
+                    .as_ref()
+                    .map(|fix| (fix.label.as_str(), fix.safe));
+                (problem.kind, problem.message.as_str(), fix)
+            })
+            .collect()
+    }
+
+    fn kinds(doc: &Doc) -> Vec<ProblemKind> {
+        doc.problems().iter().map(|problem| problem.kind).collect()
+    }
+
+    /// The path of each node of `doc` marked recovered, in text order.
+    fn recovered(doc: &Arc<Doc>) -> Vec<String> {
+        let mut paths = Vec::new();
+        let mut stack = vec![doc.root()];
+        while let Some(node) = stack.pop() {
+            if node.recovered() {
+                paths.push(node.path());
+            }
+            stack.extend(node.next_sibling());
+            stack.extend(node.first_child());
+        }
+        paths
+    }
+
+    /// The text of `doc` with the fix of each of its problems applied.
+    fn fixed(doc: &Doc) -> String {
+        let mut edits: Vec<_> = doc
+            .problems()
+            .iter()
+            .filter_map(|problem| problem.fix.as_ref())
+            .map(|fix| &fix.edit)
+            .collect();
+        edits.sort_by_key(|edit| edit.range.start);
+        let mut text = doc.text().to_string();
+        for edit in edits.iter().rev() {
+            text.replace_range(edit.range.clone(), &edit.text);
+        }
+        text
+    }
+
+    /// Reads `text` and checks its problems and the paths of the nodes it
+    /// marks recovered.
+    fn check(text: &str, expected: &[Summary<'_>], paths: &[&str]) {
+        let doc = read(text);
+        assert_eq!(problems(&doc), expected, "{text}");
+        assert_eq!(recovered(&doc), paths, "{text}");
+    }
+
+    #[test]
+    fn the_board_theme_reads_as_a_tagged_struct() {
+        let doc = read(THEME_RON);
+        let root = doc.root();
+        assert_eq!(
+            (
+                doc.format(),
+                root.tag(),
+                root.payload().map(|payload| payload.form())
+            ),
+            (Format::Ron, Some("Theme"), Some(Form::Fields))
+        );
+        assert_eq!(
+            keys(&root),
+            ["name", "panels", "accent", "gutter", "dim", "banner"]
+        );
+        assert_eq!(
+            doc.record(0).map(|record| record.id()),
+            Some(root.id()),
+            "the root is the one record"
+        );
+        assert_eq!(doc.record_count(), 1);
+
+        let shadow = node(&doc, "$.panels.Island.shadow");
+        assert_eq!(
+            (shadow.tag(), shadow.payload().is_none(), shadow.path()),
+            (Some("Tucked"), true, "$.panels.Island.shadow".to_string())
+        );
+        let tucked = THEME_RON.find("Tucked").expect("the unit variant") + 4;
+        assert_eq!(
+            (doc.position(tucked), doc.path_at(tucked)),
+            ((4, 42), "$.panels.Island.shadow".to_string())
+        );
+        assert_eq!(
+            Value::from(node(&doc, "$.panels.Overlay.shadow")).to_string(),
+            "Drop(14, 32)"
+        );
+        let accent = node(&doc, "$.accent");
+        let payload = accent.payload().expect("the option's value");
+        assert_eq!(
+            (accent.tag(), payload.scalar()),
+            (Some("Some"), Some(Scalar::Str("#7fb0ff")))
+        );
+
+        let gutter = node(&doc, "$.gutter");
+        assert_eq!(
+            (gutter.form(), Value::from(gutter).to_string()),
+            (Form::Tuple, "[3, 3]".to_string())
+        );
+        assert_eq!(node(&doc, "$.dim").scalar(), Some(Scalar::Float(0.36)));
+        let banner = node(&doc, "$.banner");
+        assert_eq!(
+            (banner.form(), banner.scalar()),
+            (
+                Form::RawString,
+                Some(Scalar::Str("stoat \"ermine\" edition"))
+            )
+        );
+        let panels = node(&doc, "$.panels");
+        assert_eq!((panels.form(), panels.len()), (Form::Map, Some(2)));
+
+        let note = (
+            ProblemKind::AllowedTrailingComma,
+            "trailing comma: allowed in RON",
+            None,
+        );
+        assert_eq!(problems(&doc), [note; 3]);
+        let places: Vec<_> = doc
+            .problems()
+            .iter()
+            .map(|problem| (doc.position(problem.span.start).0, problem.level))
+            .collect();
+        assert_eq!(
+            places,
+            [(7, Level::Note), (8, Level::Note), (14, Level::Note)]
+        );
+        assert_eq!(doc.error_count(), 0);
+    }
+
+    #[test]
+    fn a_broken_ron_file_still_reads() {
+        let doc = read("Theme(name: \"a\" dim: 1");
+        assert_eq!(
+            problems(&doc),
+            [
+                (
+                    ProblemKind::MissingComma,
+                    "missing comma before dim",
+                    Some(("insert ,", true))
+                ),
+                (
+                    ProblemKind::MissingCloser,
+                    "missing ) for the struct on line 1",
+                    Some(("insert )", false))
+                ),
+            ]
+        );
+        assert_eq!(
+            Value::from(doc.root()).to_string(),
+            "Theme {name = a, dim = 1}"
+        );
+        assert_eq!(fixed(&doc), "Theme(name: \"a\", dim: 1)");
+    }
+
+    #[test]
+    fn ron_numbers_read_their_spellings() {
+        let doc = read(
+            "[0xFF, 1_000, -3, 2u8, 1.5e3, +5, 0b101, 0o17, -0x1_0, .5, 2., 1f32, 1e5f64, 007, \
+             0xABf32, -inf]",
+        );
+        let elements = doc.root().children();
+        let numbers: Vec<_> = elements
+            .iter()
+            .map(|node| (node.scalar(), node.respelled()))
+            .collect();
+        assert_eq!(
+            numbers,
+            [
+                (Some(Scalar::Int(255)), true),
+                (Some(Scalar::Int(1000)), true),
+                (Some(Scalar::Int(-3)), false),
+                (Some(Scalar::Int(2)), true),
+                (Some(Scalar::Float(1500.0)), false),
+                (Some(Scalar::Int(5)), true),
+                (Some(Scalar::Int(5)), true),
+                (Some(Scalar::Int(15)), true),
+                (Some(Scalar::Int(-16)), true),
+                (Some(Scalar::Float(0.5)), true),
+                (Some(Scalar::Float(2.0)), true),
+                (Some(Scalar::Float(1.0)), true),
+                (Some(Scalar::Float(100_000.0)), true),
+                (Some(Scalar::Int(7)), true),
+                (Some(Scalar::Int(0xABF32)), true),
+                (Some(Scalar::Float(f64::NEG_INFINITY)), true),
+            ]
+        );
+        assert_eq!(doc.problems(), []);
+
+        let bad = read("[1..5, 0x, 1.5u8, 1e, 0b2, 1u7, -, 0x_1, 0x1u7, .]");
+        let read_as: Vec<_> = bad
+            .root()
+            .children()
+            .iter()
+            .map(|node| node.kind())
+            .collect();
+        assert_eq!(
+            (kinds(&bad), read_as),
+            (vec![ProblemKind::UnexpectedText; 10], vec![Kind::Null; 10])
+        );
+    }
+
+    #[test]
+    fn each_spelling_reads_as_its_value() {
+        let doc = read(
+            r#"[(), None, true, false, inf, NaN, Tucked, (a: 1), (1, 2), [1], {"k": 1}, Some(1), 'c', r"x", Unit(), (r#type: 1), Some ( 2 ), Name (b: 3), r#Raw, (Tucked, 1), (_a: 1)]"#,
+        );
+        let elements = doc.root().children();
+        let values: Vec<_> = elements
+            .iter()
+            .map(|node| {
+                let shown = Value::from(node.clone()).to_string();
+                (node.kind(), node.form(), shown)
+            })
+            .collect();
+        let expected = [
+            (Kind::Null, Form::Plain, "null"),
+            (Kind::Null, Form::OptionNone, "null"),
+            (Kind::Bool, Form::Plain, "true"),
+            (Kind::Bool, Form::Plain, "false"),
+            (Kind::Float, Form::Plain, "inf"),
+            (Kind::Float, Form::Plain, "NaN"),
+            (Kind::Tagged, Form::Plain, "Tucked"),
+            (Kind::Record, Form::Fields, "{a = 1}"),
+            (Kind::List, Form::Tuple, "[1, 2]"),
+            (Kind::List, Form::Plain, "[1]"),
+            (Kind::Record, Form::Map, "{k = 1}"),
+            (Kind::Tagged, Form::Plain, "Some(1)"),
+            (Kind::String, Form::Plain, "c"),
+            (Kind::String, Form::RawString, "x"),
+            (Kind::Tagged, Form::Plain, "Unit()"),
+            (Kind::Record, Form::Fields, "{type = 1}"),
+            (Kind::Tagged, Form::Plain, "Some(2)"),
+            (Kind::Tagged, Form::Plain, "Name {b = 3}"),
+            (Kind::Tagged, Form::Plain, "Raw"),
+            (Kind::List, Form::Tuple, "[Tucked, 1]"),
+            (Kind::Record, Form::Fields, "{_a = 1}"),
+        ]
+        .map(|(kind, form, shown)| (kind, form, shown.to_string()));
+        assert_eq!(values, expected);
+
+        let respelled: Vec<_> = elements
+            .iter()
+            .filter(|node| node.respelled())
+            .map(NodeRef::text)
+            .collect();
+        assert_eq!((respelled, problems(&doc)), (vec!["inf", "NaN"], vec![]));
+    }
+
+    #[test]
+    fn strings_read_their_escapes() {
+        let doc = read(
+            r###"["a\\b\"c\'d\ne\rf\tg\0h\x41\u{e9}\xC3\xA9", 'x', '\'', "two
+lines", r"a\n", r##"say "#hi"##, "\q\u{110000}\xFF\u{}\u{0000041}", "x\
+y"]"###,
+        );
+        let elements = doc.root().children();
+        let strings: Vec<_> = elements.iter().map(NodeRef::scalar).collect();
+        assert_eq!(
+            strings,
+            [
+                "a\\b\"c'd\ne\rf\tg\0hA\u{e9}\u{e9}",
+                "x",
+                "'",
+                "two\nlines",
+                "a\\n",
+                "say \"#hi",
+                "q\u{fffd}\u{fffd}\u{fffd}}\u{fffd}1}",
+                "x\ny",
+            ]
+            .map(|text| Some(Scalar::Str(text)))
+        );
+
+        let bad: Vec<_> = doc
+            .problems()
+            .iter()
+            .map(|problem| {
+                (
+                    problem.kind,
+                    &doc.text()[problem.span.clone()],
+                    problem.message.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            bad,
+            [
+                (ProblemKind::BadEscape, "\\q", "string: unknown escape \\q"),
+                (
+                    ProblemKind::BadEscape,
+                    "\\u{110000}",
+                    "string: bad \\u escape"
+                ),
+                (ProblemKind::BadEscape, "\\xFF", "string: bad \\x escape"),
+                (ProblemKind::BadEscape, "\\u{", "string: bad \\u escape"),
+                (
+                    ProblemKind::BadEscape,
+                    "\\u{000004",
+                    "string: bad \\u escape"
+                ),
+                (
+                    ProblemKind::BadEscape,
+                    "\\",
+                    "string: \\ before a line break"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unclosed_string_runs_to_the_end() {
+        for quote in ['"', '\''] {
+            let open = read(&format!("[{quote}abc"));
+            let close = format!("close {quote}");
+            assert_eq!(
+                problems(&open),
+                [
+                    (
+                        ProblemKind::UnterminatedString,
+                        "unterminated string: closed at end of text",
+                        Some((close.as_str(), false))
+                    ),
+                    (
+                        ProblemKind::MissingCloser,
+                        "missing ] for the list on line 1",
+                        Some(("insert ]", false))
+                    ),
+                ]
+            );
+            assert_eq!(
+                (recovered(&open), fixed(&open)),
+                (vec!["$[0]".to_string()], format!("[{quote}abc{quote}]"))
+            );
+        }
+
+        let raw = read("r#\"abc");
+        assert_eq!(
+            (raw.root().scalar(), raw.root().form(), fixed(&raw)),
+            (
+                Some(Scalar::Str("abc")),
+                Form::RawString,
+                "r#\"abc\"#".to_string()
+            )
+        );
+        assert_eq!(
+            problems(&raw),
+            [(
+                ProblemKind::UnterminatedString,
+                "unterminated string: closed at end of text",
+                Some(("close \"#", false))
+            )]
+        );
+    }
+
+    #[test]
+    fn comments_nest_and_attributes_are_skipped() {
+        let doc = read(
+            "\u{feff}#![enable(implicit_some)]\n#![enable(unwrap_newtypes)]\n// note\n/* a /* \
+             nested */ b */ ( /* w */ x: 1, /* y */ z: 2) // end",
+        );
+        assert_eq!(
+            (problems(&doc), Value::from(doc.root()).to_string()),
+            (vec![], "{x = 1, z = 2}".to_string())
+        );
+
+        for (text, closers) in [("(x: 1) /* /*", "*/*/"), ("(x: 1) /* x", "*/")] {
+            let open = read(text);
+            let label = format!("insert {closers}");
+            assert_eq!(
+                problems(&open),
+                [(
+                    ProblemKind::UnterminatedComment,
+                    "unterminated comment",
+                    Some((label.as_str(), false))
+                )],
+                "{text}"
+            );
+            assert_eq!(fixed(&open), format!("{text}{closers}"), "{text}");
+        }
+    }
+
+    #[test]
+    fn map_keys_read_as_their_text() {
+        let text = r#"{"a": 1, 'b': 2, r"c": 3, d /* : */ : 4, 1: 5, ("a:b", 1): 6, Some("x"): 7, "e\n": 8, (k: 1): 9}"#;
+        let doc = read(text);
+        let root = doc.root();
+        let spans: Vec<_> = root
+            .children()
+            .iter()
+            .map(|node| &text[node.key_span().expect("a key")])
+            .collect();
+        assert_eq!(
+            keys(&root),
+            [
+                "a",
+                "b",
+                "c",
+                "d",
+                "1",
+                "(\"a:b\", 1)",
+                "Some(\"x\")",
+                "e\n",
+                "(k: 1)"
+            ]
+        );
+        assert_eq!(
+            spans,
+            [
+                "\"a\"",
+                "'b'",
+                "r\"c\"",
+                "d",
+                "1",
+                "(\"a:b\", 1)",
+                "Some(\"x\")",
+                "\"e\\n\"",
+                "(k: 1)"
+            ]
+        );
+        assert_eq!(problems(&doc), []);
+
+        let missing = read("{a 1\nb: 2}");
+        assert_eq!(
+            problems(&missing),
+            [
+                (
+                    ProblemKind::MissingColon,
+                    "missing : after a",
+                    Some(("insert :", true))
+                ),
+                (
+                    ProblemKind::MissingComma,
+                    "missing comma before b",
+                    Some(("insert ,", true))
+                ),
+            ]
+        );
+        assert_eq!(
+            (keys(&missing.root()), fixed(&missing)),
+            (
+                vec!["a".to_string(), "b".to_string()],
+                "{a: 1,\nb: 2}".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn broken_text_reads_with_its_problems() {
+        let comma = Some(("insert ,", true));
+        let after = "text after the value";
+        check("", &[(ProblemKind::NoValue, "no value", None)], &[]);
+        check(
+            "// a comment",
+            &[(ProblemKind::NoValue, "no value", None)],
+            &[],
+        );
+        check(
+            "(a: 1) x",
+            &[(ProblemKind::TextAfterValue, after, None)],
+            &[],
+        );
+        check(
+            "[[1 2]]",
+            &[(ProblemKind::MissingComma, "missing comma before 2", comma)],
+            &["$[0]"],
+        );
+        check(
+            "[[1 \"a b\nc\"]]",
+            &[(
+                ProblemKind::MissingComma,
+                "missing comma before \"a b",
+                comma,
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[[1 r#\"x y\"#]]",
+            &[(
+                ProblemKind::MissingComma,
+                "missing comma before r#\"x y\"#",
+                comma,
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[[1 abcdefghijklmnopqrstuvwxyz]]",
+            &[(
+                ProblemKind::MissingComma,
+                "missing comma before abcdefghijklmnopqrstuvwx",
+                comma,
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[(a: 1, b 2)]",
+            &[(
+                ProblemKind::MissingColon,
+                "missing : after b",
+                Some(("insert :", true)),
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[[1,,2]]",
+            &[(
+                ProblemKind::ExtraComma,
+                "extra comma",
+                Some(("remove", true)),
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[[1)]]",
+            &[(
+                ProblemKind::UnexpectedCloser,
+                "unexpected )",
+                Some(("remove", false)),
+            )],
+            &["$[0]"],
+        );
+        let list = (
+            ProblemKind::MissingCloser,
+            "missing ] for the list on line 1",
+            Some(("insert ]", false)),
+        );
+        check("[[1", &[list, list], &["$[0]"]);
+        check(
+            "[(1, 2]",
+            &[(
+                ProblemKind::MissingCloser,
+                "missing ) for the tuple on line 1",
+                Some(("insert )", false)),
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[(a: 1,\n]",
+            &[(
+                ProblemKind::MissingCloser,
+                "missing ) for the struct on line 1",
+                Some(("insert )", false)),
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[{a: 1]",
+            &[(
+                ProblemKind::MissingCloser,
+                "missing } for the map on line 1",
+                Some(("insert }", false)),
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[Some(1]",
+            &[(
+                ProblemKind::MissingCloser,
+                "missing ) for the option on line 1",
+                Some(("insert )", false)),
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[(a: )]",
+            &[(ProblemKind::MissingValue, "missing value", None)],
+            &["$[0]", "$[0].a"],
+        );
+        let unexpected = (ProblemKind::UnexpectedText, "unexpected text", None);
+        check("[[@]]", &[unexpected], &["$[0]", "$[0][0]"]);
+        check("[(a: 1, 2)]", &[unexpected], &["$[0]"]);
+        check("[(a: 1, : 2)]", &[unexpected, unexpected], &["$[0]"]);
+        let before_one = (ProblemKind::MissingComma, "missing comma before 1", comma);
+        check("[[a: 1]]", &[before_one, unexpected], &["$[0]"]);
+        check(
+            "[(: 1)]",
+            &[
+                (ProblemKind::MissingValue, "missing value", None),
+                before_one,
+                unexpected,
+            ],
+            &["$[0]", "$[0][0]"],
+        );
+        check("[Some(1, 2)]", &[unexpected], &["$[0]"]);
+        check("[([1)]", &[list], &["$[0]", "$[0][0]"]);
+        check("[Some([1)]", &[list], &["$[0]", "$[0]"]);
+        check(
+            "[Some(1,,)]",
+            &[(
+                ProblemKind::ExtraComma,
+                "extra comma",
+                Some(("remove", true)),
+            )],
+            &["$[0]"],
+        );
+    }
+
+    #[test]
+    fn nesting_stops_at_512_levels() {
+        for opener in ["[", "{a: ", "(a: ", "(1, ", "A(", "Some("] {
+            let doc = read(&opener.repeat(513));
+            let at = 512 * opener.len() + opener.find(['(', '[', '{']).expect("a bracket");
+            let deep: Vec<_> = doc
+                .problems()
+                .iter()
+                .filter(|problem| problem.kind == ProblemKind::TooDeep)
+                .map(|problem| (problem.span.clone(), problem.message.as_str()))
+                .collect();
+            assert_eq!(
+                deep,
+                [(at..at + 1, "nests deeper than 512 levels")],
+                "{opener}"
+            );
+        }
+
+        let brackets = r##""]" "\"]" ']' /* ] */ r#"]"# // ]"##;
+        let skipped = read(&format!(
+            "{}{brackets}\n{}",
+            "[".repeat(513),
+            "]".repeat(513)
+        ));
+        assert_eq!(kinds(&skipped), [ProblemKind::TooDeep]);
+    }
+
+    #[test]
+    fn nodes_keep_their_bytes() {
+        let text = "Panel(radius: 2, shadow: Some(1),)";
+        let doc = read(text);
+        let root = doc.root();
+        let payload = root.payload().expect("the struct's fields");
+        let radius = node(&doc, "$.radius");
+        let shadow = node(&doc, "$.shadow");
+        let bytes = |range: Option<Range<usize>>| range.map(|range| &text[range]);
+        assert_eq!(
+            [root.text(), payload.text(), shadow.text()],
+            [text, "(radius: 2, shadow: Some(1),)", "Some(1)"]
+        );
+        assert_eq!(
+            [
+                bytes(payload.open_bracket()),
+                bytes(payload.close_bracket()),
+                bytes(radius.key_span()),
+                bytes(radius.separator()),
+                bytes(shadow.separator()),
+                bytes(shadow.close_bracket()),
+                bytes(shadow.open_bracket()),
+                bytes(root.close_bracket()),
+            ],
+            [
+                Some("("),
+                Some(")"),
+                Some("radius"),
+                Some(","),
+                Some(","),
+                Some(")"),
+                None,
+                None,
+            ]
+        );
+    }
+}

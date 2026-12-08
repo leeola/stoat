@@ -34,6 +34,7 @@ use std::{
 pub mod csv;
 pub mod json;
 pub mod problem;
+pub mod ron;
 pub mod token;
 
 /// The flag of a [`Node`] the reader had to guess at, or that holds such a
@@ -119,6 +120,29 @@ pub enum Format {
     /// A table whose cells the byte splits, such as `,` in a CSV file.
     Delimited(u8),
     Json(Dialect),
+    /// Rust's object notation, whose structs and enum variants read as
+    /// tagged values.
+    Ron,
+}
+
+/// How the text writes a node, where its format writes one kind of value
+/// more than one way, such as a RON record as a map or as a struct's fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// The one way the format writes the node's kind, as every JSON node is.
+    Plain,
+    /// A record in braces, whose keys are values, as a RON map is.
+    Map,
+    /// A record in parentheses, whose keys are field names, as a RON struct
+    /// is.
+    Fields,
+    /// A list in parentheses, as a RON tuple is.
+    Tuple,
+    /// A string with no escapes, between `r"` and `"` or with `#`s around
+    /// both quotes.
+    RawString,
+    /// A null written `None`, the RON option that holds nothing.
+    OptionNone,
 }
 
 /// Builds a [`Doc`] node by node, in the order a reader meets them in the
@@ -186,6 +210,7 @@ struct Node {
     /// [`RECOVERED`], [`RESPELLED`], [`OPENED`], [`CLOSED`], and
     /// [`KEY_REPAIRED`], each set or not.
     flags: u8,
+    form: Form,
 }
 
 /// What a [`Node`] holds.
@@ -586,6 +611,12 @@ impl DocBuilder {
         self.nodes[index(id)].flags |= KEY_REPAIRED;
     }
 
+    /// Sets how the text writes `id`, which is [`Form::Plain`] until a
+    /// reader sets another.
+    pub fn set_form(&mut self, id: NodeId, form: Form) {
+        self.nodes[index(id)].form = form;
+    }
+
     pub fn set_columns(&mut self, columns: Vec<DocColumn>) {
         self.columns = columns;
     }
@@ -679,6 +710,7 @@ impl DocBuilder {
             next_sibling: None,
             child_count: 0,
             flags: 0,
+            form: Form::Plain,
         });
         id
     }
@@ -843,6 +875,11 @@ impl NodeRef {
     /// count.
     pub fn is_empty(&self) -> Option<bool> {
         self.len().map(|len| len == 0)
+    }
+
+    /// How the text writes the node, such as a RON record as a map.
+    pub fn form(&self) -> Form {
+        self.node().form
     }
 
     /// The tag of a tagged node, which `@tag` answers.
