@@ -7,11 +7,16 @@
 //! One arena serves every raw format. A keyed node is an object, a mapping, a
 //! struct, or a row, and a list node is an array, a sequence, a tuple, or the
 //! rows of a table.
+//!
+//! Beside the tree, a document holds the tokens of its text, which an editor
+//! colors. A node finds the comments around its entry among them, so an edit
+//! that moves the entry can move its comments with it.
 
 use crate::{
     doc::{
         json::Dialect,
         problem::{Level, Problem},
+        token::{Token, TokenKind},
     },
     temporal::Temporal,
     value::{Kind, Scalar},
@@ -28,6 +33,7 @@ use std::{
 pub mod csv;
 pub mod json;
 pub mod problem;
+pub mod token;
 
 /// The flag of a [`Node`] the reader had to guess at, or that holds such a
 /// node.
@@ -65,6 +71,9 @@ pub struct Doc {
     lines: Vec<u32>,
     /// What the reader found wrong, in the order of their spans.
     problems: Vec<Problem>,
+    /// The tokens of the text in text order, none empty and none overlapping
+    /// another, so [`Doc::tokens_in`] finds a range's by binary search.
+    tokens: Vec<Token>,
     format: Format,
     revision: u64,
 }
@@ -123,6 +132,7 @@ pub struct DocBuilder {
     /// document is still being built.
     lines: Vec<u32>,
     problems: Vec<Problem>,
+    tokens: Vec<Token>,
     format: Format,
     /// The bytes of the key of the node added next, which
     /// [`Self::key_span`] records.
@@ -308,6 +318,23 @@ impl Doc {
         self.problems.iter().find(|problem| problem.guessed())
     }
 
+    /// The tokens that touch `range` of the text, each that ends past its
+    /// start and starts before its end, in text order.
+    ///
+    /// An empty range inside a token answers that token, and one between two
+    /// tokens answers none. A document whose reader records no tokens, as a
+    /// table's does, answers none. The answer costs two binary searches, so a
+    /// caller can ask for each line it draws.
+    pub fn tokens_in(&self, range: Range<usize>) -> &[Token] {
+        let first = self
+            .tokens
+            .partition_point(|token| token.end as usize <= range.start);
+        let last = self
+            .tokens
+            .partition_point(|token| (token.start as usize) < range.end);
+        &self.tokens[first..last.max(first)]
+    }
+
     /// The line and the column of byte `at` of the text, each from 1, the
     /// column counted in characters.
     ///
@@ -346,6 +373,7 @@ impl DocBuilder {
             top: None,
             lines,
             problems: Vec::new(),
+            tokens: Vec::new(),
             format: Format::Json(Dialect::Json),
             pending_key: None,
         }
@@ -445,6 +473,23 @@ impl DocBuilder {
         self.problems.push(problem);
     }
 
+    /// Records the bytes of `span` as a token of `kind`.
+    ///
+    /// A reader records tokens in text order. A token that is empty, or that
+    /// starts before the last one ends, is dropped, so the tokens never
+    /// overlap.
+    pub fn token(&mut self, kind: TokenKind, span: Range<usize>) {
+        let last_end = self.tokens.last().map_or(0, |token| token.end as usize);
+        if span.is_empty() || span.start < last_end {
+            return;
+        }
+        self.tokens.push(Token {
+            kind,
+            start: offset(span.start),
+            end: offset(span.end),
+        });
+    }
+
     /// Marks `id`, a node the reader had to guess at, as recovered, and the
     /// container open around it.
     pub fn mark_recovered(&mut self, id: NodeId) {
@@ -496,6 +541,7 @@ impl DocBuilder {
             columns: self.columns,
             lines: self.lines,
             problems: self.problems,
+            tokens: self.tokens,
             format: self.format,
             revision: 0,
         })
@@ -780,6 +826,73 @@ impl NodeRef {
         (node.flags & CLOSED != 0).then(|| end - 1..end)
     }
 
+    /// The byte of the colon between the node's key and its value, or `None`
+    /// for a node with no key in the text or whose colon is missing.
+    pub fn colon(&self) -> Option<Range<usize>> {
+        let key = self.key_span()?;
+        self.doc
+            .tokens_in(key.end..self.span().start)
+            .iter()
+            .find(|token| token.kind == TokenKind::Punct)
+            .map(Token::span)
+    }
+
+    /// The blank space and the comments between the node's entry and what
+    /// comes before it in its container.
+    ///
+    /// The trivia starts after the trailing trivia of the entry before, or
+    /// after the opening bracket for a container's first entry. It starts at
+    /// the start of the text for the root, and for the first entry of a
+    /// container with no bracket, such as the records of an NDJSON file.
+    pub fn leading_trivia(&self) -> Range<usize> {
+        let start = match self.previous_sibling() {
+            Some(previous) => previous.trailing_trivia().end,
+            None => self
+                .parent()
+                .and_then(|parent| parent.open_bracket())
+                .map_or(0, |bracket| bracket.end),
+        };
+        start..self.entry_span().start
+    }
+
+    /// The comments that start on the line where the node's entry ends, one
+    /// after another from the entry's end, with the blank space before them.
+    ///
+    /// An entry with no such comment has the empty range at its end.
+    pub fn trailing_trivia(&self) -> Range<usize> {
+        let start = self.entry_span().end;
+        let line = line_of(&self.doc.lines, start);
+        let after = self
+            .doc
+            .tokens
+            .partition_point(|token| (token.start as usize) < start);
+        let end = self.doc.tokens[after..]
+            .iter()
+            .take_while(|token| {
+                token.kind == TokenKind::Comment
+                    && line_of(&self.doc.lines, token.start as usize) == line
+            })
+            .last()
+            .map_or(start, |token| token.end as usize);
+        start..end
+    }
+
+    /// The bytes that move with the node's entry when an edit moves it.
+    ///
+    /// The chunk runs from the first comment of the entry's leading trivia,
+    /// or from the entry's start, through its trailing trivia, so a comment
+    /// above the entry and one after it on its line travel with it.
+    pub fn chunk_span(&self) -> Range<usize> {
+        let leading = self.leading_trivia();
+        let start = self
+            .doc
+            .tokens_in(leading.clone())
+            .iter()
+            .find(|token| token.kind == TokenKind::Comment)
+            .map_or(leading.end, |token| token.start as usize);
+        start..self.trailing_trivia().end
+    }
+
     /// The line the node starts on, from 1, which `@line` answers.
     pub fn line(&self) -> u32 {
         line_of(&self.doc.lines, self.node().start as usize)
@@ -884,6 +997,25 @@ impl NodeRef {
             self.doc.nodes[index(id)].next_sibling
         })
     }
+
+    /// The node before this one among the nodes of its container, or `None`
+    /// for the first of them.
+    fn previous_sibling(&self) -> Option<NodeRef> {
+        // A builder adds each node's subtree as one run of the arena, so the
+        // node just before this one is the last of the previous sibling's
+        // subtree, or the parent itself for a first child. The walk up from
+        // it costs that subtree's depth, not this node's position.
+        let parent = self.node().parent;
+        let mut id = NodeId(self.id.0.checked_sub(1)?);
+        while Some(id) != parent {
+            let node = &self.doc.nodes[index(id)];
+            if node.parent == parent {
+                return Some(self.with(id));
+            }
+            id = node.parent?;
+        }
+        None
+    }
 }
 
 /// Writes the document's name and the node's path, not the arena behind it.
@@ -976,6 +1108,7 @@ mod tests {
     use super::{
         Doc, DocBuilder, DocError, NodeId, NodeRef,
         csv::{self, CsvOptions},
+        token::{Token, TokenKind},
     };
     use crate::value::{Kind, Record, Scalar, Tagged, Value};
     use std::{
@@ -1260,6 +1393,25 @@ mod tests {
         assert_eq!(
             (doc.root().kind(), doc.root().path(), doc.record_count()),
             (Kind::Null, "$".to_string(), 0)
+        );
+    }
+
+    /// A token that is empty, or that starts before the last one ends, is
+    /// dropped, so the tokens never overlap.
+    #[test]
+    fn a_builder_drops_a_token_out_of_order() {
+        let mut builder = DocBuilder::new("t.json", Arc::from("abcdef"));
+        for span in [0..2, 1..3, 2..2, 2..4, 3..6] {
+            builder.token(TokenKind::Punct, span);
+        }
+        let doc = builder.finish();
+
+        assert_eq!(
+            doc.tokens_in(0..6)
+                .iter()
+                .map(Token::span)
+                .collect::<Vec<_>>(),
+            [0..2, 2..4]
         );
     }
 

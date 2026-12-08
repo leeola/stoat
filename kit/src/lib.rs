@@ -118,6 +118,21 @@ pub(crate) mod fixtures {
   "owner": "lee"
 "#;
 
+    /// The settings file of the StructStyleEdits board, a JSONC object with a
+    /// comment above one entry and one after another on its line.
+    pub(crate) const SETTINGS_JSONC: &str = r#"{
+  // editor
+  "editor": {
+    "wrap"        : true,   // soft wrap
+    "tab_width"   : 4,
+    "font_size"   : 13,
+    "line_numbers": "relative"
+  },
+
+  "theme": "ermine_night"
+}
+"#;
+
     /// A catalog that answers every source, named, quoted, or implied, with
     /// one document.
     pub(crate) struct OneDoc(pub(crate) Arc<Doc>);

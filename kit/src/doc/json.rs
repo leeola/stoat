@@ -18,11 +18,17 @@
 //! comments and trailing commas, and JSON5 also takes single quotes, unquoted
 //! keys, its numbers, and its escapes. A construct the dialect takes records
 //! no problem and marks no node recovered.
+//!
+//! The reader also records a token for each run of the text that is not
+//! blank space, a comment included, with the kind an editor colors it by. A
+//! string splits into its quotes, the runs of its text, and its escapes, and
+//! text that reads as no value is one error token.
 
 use crate::{
     doc::{
         Doc, DocBuilder, Format, NodeId, check_size,
         problem::{Fix, Level, Problem, ProblemKind},
+        token::TokenKind,
     },
     edit::TextEdit,
     value::Scalar,
@@ -243,6 +249,7 @@ impl<'a> Reader<'a> {
 
         self.blank();
         if self.at < self.end {
+            self.unread(self.at..self.end);
             self.error(
                 ProblemKind::TextAfterValue,
                 self.at..self.end,
@@ -272,6 +279,7 @@ impl<'a> Reader<'a> {
                 self.builder.mark_record(record);
                 self.blank();
                 if self.at < end {
+                    self.unread(self.at..end);
                     self.error(
                         ProblemKind::ExtraValue,
                         self.at..end,
@@ -311,6 +319,7 @@ impl<'a> Reader<'a> {
             return self.too_deep(key);
         };
         let open = self.at;
+        self.builder.token(TokenKind::Punct, open..open + 1);
         let id = self.builder.open_record(key, open);
         self.builder.bracketed(id);
         self.closers.push(b'}');
@@ -336,6 +345,7 @@ impl<'a> Reader<'a> {
             return self.too_deep(key);
         };
         let open = self.at;
+        self.builder.token(TokenKind::Punct, open..open + 1);
         let id = self.builder.open_list(key, open);
         self.builder.bracketed(id);
         self.closers.push(b']');
@@ -374,6 +384,7 @@ impl<'a> Reader<'a> {
         self.builder.key_span(span.clone());
         self.blank();
         if self.peek() == Some(b':') {
+            self.builder.token(TokenKind::Punct, self.at..self.at + 1);
             self.at += 1;
         } else {
             let at = span.end..span.end;
@@ -402,7 +413,7 @@ impl<'a> Reader<'a> {
     /// neither starts, nothing reads.
     fn key(&mut self) -> Option<(Range<usize>, Cow<'a, str>, bool)> {
         if let Some(quote @ (b'"' | b'\'')) = self.peek() {
-            let string = self.string(quote);
+            let string = self.string(quote, TokenKind::KeyQuote, TokenKind::Key);
             return Some((string.span, string.content, string.misquoted));
         }
 
@@ -412,6 +423,7 @@ impl<'a> Reader<'a> {
             return None;
         }
         self.at = end;
+        self.builder.token(TokenKind::Key, start..end);
         let name = &self.text[start..end];
         let flagged = self.error(
             ProblemKind::UnquotedKey,
@@ -435,6 +447,7 @@ impl<'a> Reader<'a> {
             match self.peek() {
                 Some(byte) if byte == closer => {
                     let bracket = self.at..self.at + 1;
+                    self.builder.token(TokenKind::Punct, bracket.clone());
                     self.at += 1;
                     return Some(End::Closer(bracket));
                 },
@@ -473,6 +486,7 @@ impl<'a> Reader<'a> {
         match self.peek() {
             Some(b',') => {
                 let comma = self.at..self.at + 1;
+                self.builder.token(TokenKind::Punct, comma.clone());
                 self.builder.separator(value, comma.clone());
                 self.at += 1;
                 self.blank();
@@ -540,6 +554,7 @@ impl<'a> Reader<'a> {
     /// Steps past a `,` that no entry stands before.
     fn extra_comma(&mut self) {
         let comma = self.at..self.at + 1;
+        self.builder.token(TokenKind::Punct, comma.clone());
         self.error(
             ProblemKind::ExtraComma,
             comma.clone(),
@@ -554,6 +569,7 @@ impl<'a> Reader<'a> {
     fn unexpected_closer(&mut self, closer: u8) {
         let span = self.at..self.at + 1;
         let message = format!("unexpected {}", char::from(closer));
+        self.unread(span.clone());
         self.error(
             ProblemKind::UnexpectedCloser,
             span.clone(),
@@ -591,6 +607,7 @@ impl<'a> Reader<'a> {
     fn skip_unexpected(&mut self) {
         let start = self.at;
         self.at = self.run_end(start);
+        self.unread(start..self.at);
         self.error(
             ProblemKind::UnexpectedText,
             start..self.at,
@@ -607,6 +624,7 @@ impl<'a> Reader<'a> {
         let message = format!("nests deeper than {MAX_DEPTH} levels");
         self.error(ProblemKind::TooDeep, start..start + 1, message, None);
         self.at = self.matching_end(start);
+        self.unread(start..self.at);
         self.recovered_null(key, start..self.at)
     }
 
@@ -651,7 +669,7 @@ impl<'a> Reader<'a> {
     /// when no quote closes it or the dialect does not take its single
     /// quotes.
     fn string_value(&mut self, key: Option<&str>, quote: u8) -> NodeId {
-        let string = self.string(quote);
+        let string = self.string(quote, TokenKind::StringQuote, TokenKind::String);
         let id = self
             .builder
             .scalar(key, string.span, Scalar::Str(&string.content));
@@ -671,8 +689,12 @@ impl<'a> Reader<'a> {
     /// as JSON5 reads one. A dialect that does not take single quotes records
     /// a problem whose fix respells the string in double quotes. Its end is a
     /// guess when no quote closes it, so then that problem has no fix.
-    fn string(&mut self, quote: u8) -> Quoted<'a> {
+    ///
+    /// The string's quotes record tokens of `quote_kind`, each run of its
+    /// text one of `text_kind`, and each escape an escape token.
+    fn string(&mut self, quote: u8, quote_kind: TokenKind, text_kind: TokenKind) -> Quoted<'a> {
         let open = self.at;
+        self.builder.token(quote_kind, open..open + 1);
         self.at += 1;
         let mut unescaped: Option<String> = None;
         let mut piece = self.at;
@@ -681,9 +703,12 @@ impl<'a> Reader<'a> {
             match self.peek() {
                 Some(byte) if byte == quote => break true,
                 Some(b'\\') => {
+                    let backslash = self.at;
+                    self.builder.token(text_kind, piece..backslash);
                     let out = unescaped.get_or_insert_with(String::new);
-                    out.push_str(&self.text[piece..self.at]);
+                    out.push_str(&self.text[piece..backslash]);
                     self.escape(out, quote);
+                    self.builder.token(TokenKind::Escape, backslash..self.at);
                     piece = self.at;
                 },
                 None | Some(b'\n') => break false,
@@ -697,6 +722,7 @@ impl<'a> Reader<'a> {
         };
 
         let rest = &self.text[piece..self.at];
+        self.builder.token(text_kind, piece..self.at);
         let content = match unescaped {
             None => Cow::Borrowed(rest),
             Some(mut out) => {
@@ -705,6 +731,7 @@ impl<'a> Reader<'a> {
             },
         };
         if closed {
+            self.builder.token(quote_kind, self.at..self.at + 1);
             self.at += 1;
         } else {
             let end = self.at;
@@ -933,11 +960,13 @@ impl<'a> Reader<'a> {
         let span = start..self.at;
         let run = &self.text[span.clone()];
         if is_number(run) {
+            self.builder.token(TokenKind::Number, span.clone());
             return self.builder.scalar(key, span, number_value(run));
         }
 
         let (id, flagged) = match respell(run) {
             Some(respelled) => {
+                self.builder.token(TokenKind::Number, span.clone());
                 let mut flagged = false;
                 for (kind, message) in respelled.broken {
                     let fix = respelled
@@ -951,6 +980,7 @@ impl<'a> Reader<'a> {
                 (id, flagged)
             },
             None => {
+                self.builder.token(TokenKind::String, span.clone());
                 let flagged =
                     self.error(ProblemKind::NotANumber, span.clone(), "not a number", None);
                 (self.builder.scalar(key, span, Scalar::Str(run)), flagged)
@@ -981,9 +1011,11 @@ impl<'a> Reader<'a> {
         };
         self.at = end;
         if let Some(literal) = literal {
+            self.builder.token(TokenKind::Literal, start..end);
             return self.builder.scalar(key, start..end, literal);
         }
 
+        self.builder.token(TokenKind::String, start..end);
         self.error(
             ProblemKind::UnquotedText,
             start..end,
@@ -999,6 +1031,7 @@ impl<'a> Reader<'a> {
     /// as unexpected text.
     fn unexpected_value(&mut self, key: Option<&str>, start: usize) -> NodeId {
         self.at = self.run_end(start);
+        self.unread(start..self.at);
         self.error(
             ProblemKind::UnexpectedText,
             start..self.at,
@@ -1014,6 +1047,14 @@ impl<'a> Reader<'a> {
         let id = self.builder.scalar(key, span, Scalar::Null);
         self.builder.mark_recovered(id);
         id
+    }
+
+    /// Records the bytes of `span`, which read as no token, as one error
+    /// token, short of the blank space that ends them.
+    fn unread(&mut self, span: Range<usize>) {
+        let text = self.text[span.clone()].trim_end_matches([' ', '\t', '\r', '\n']);
+        self.builder
+            .token(TokenKind::Error, span.start..span.start + text.len());
     }
 
     /// The end of the run of text that starts at `start`.
@@ -1072,6 +1113,7 @@ impl<'a> Reader<'a> {
             None => {
                 let end = self.end;
                 self.at = end;
+                self.builder.token(TokenKind::Comment, start..end);
                 self.error(
                     ProblemKind::UnterminatedComment,
                     start..end,
@@ -1082,7 +1124,15 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Records the comment at `span` as a token, with a warning in a dialect
+    /// that has no comments.
+    ///
+    /// The token stops short of a `\r` that ends a line comment, since the
+    /// `\r` belongs to the line break after it.
     fn comment(&mut self, span: Range<usize>) {
+        let text = self.text[span.clone()].trim_end_matches('\r');
+        self.builder
+            .token(TokenKind::Comment, span.start..span.start + text.len());
         self.flag(Problem {
             kind: ProblemKind::Comment,
             level: Level::Warning,
@@ -1368,12 +1418,13 @@ mod tests {
             Doc, NodeRef,
             json::{self, Dialect},
             problem::{Fix, Level, Problem, ProblemKind},
+            token::{Token, TokenKind},
         },
         edit::{self, TextEdit},
-        fixtures::{ORDERS, STOAT_JSON},
+        fixtures::{ORDERS, SETTINGS_JSONC, STOAT_JSON},
         value::{Kind, Scalar, Value},
     };
-    use std::sync::Arc;
+    use std::{ops::Range, sync::Arc};
 
     /// The orders of [`ORDERS`], one per line, with a blank line and a
     /// comment between them.
@@ -1484,6 +1535,30 @@ mod tests {
         (kind, Some((text.to_string(), true)))
     }
 
+    /// Each token of `doc` as its kind and its text.
+    fn tokens(doc: &Arc<Doc>) -> Vec<(TokenKind, &str)> {
+        doc.tokens_in(0..doc.text().len())
+            .iter()
+            .map(|token| (token.kind, &doc.text()[token.span()]))
+            .collect()
+    }
+
+    /// The leading trivia, the chunk, and the trailing trivia of each of
+    /// `nodes`, as text.
+    fn chunks(nodes: &[NodeRef]) -> Vec<[&str; 3]> {
+        nodes
+            .iter()
+            .map(|node| {
+                [
+                    node.leading_trivia(),
+                    node.chunk_span(),
+                    node.trailing_trivia(),
+                ]
+                .map(|span| &node.doc().text()[span])
+            })
+            .collect()
+    }
+
     #[test]
     fn an_array_root_yields_its_elements() {
         let doc = read(ORDERS);
@@ -1592,6 +1667,216 @@ mod tests {
                 ],
                 None,
             ),
+        );
+    }
+
+    #[test]
+    fn a_string_splits_into_quotes_text_and_escapes() {
+        let doc = read(r#"{"note": "leave at the \"back\" door\nring twice"}"#);
+
+        assert_eq!(
+            tokens(&doc),
+            [
+                (TokenKind::Punct, "{"),
+                (TokenKind::KeyQuote, "\""),
+                (TokenKind::Key, "note"),
+                (TokenKind::KeyQuote, "\""),
+                (TokenKind::Punct, ":"),
+                (TokenKind::StringQuote, "\""),
+                (TokenKind::String, "leave at the "),
+                (TokenKind::Escape, "\\\""),
+                (TokenKind::String, "back"),
+                (TokenKind::Escape, "\\\""),
+                (TokenKind::String, " door"),
+                (TokenKind::Escape, "\\n"),
+                (TokenKind::String, "ring twice"),
+                (TokenKind::StringQuote, "\""),
+                (TokenKind::Punct, "}"),
+            ]
+        );
+    }
+
+    /// Each run reads as the token of what it spells, and each run that
+    /// reads as no value as one error token, short of the blank space after
+    /// it. A line comment's token stops short of the `\r` of its line break.
+    #[test]
+    fn each_run_reads_as_a_token_of_its_kind() {
+        let docs = [
+            (
+                Dialect::Ndjson,
+                "1\n0x1F\n1x\ntrue\nword\n\"\"\n// end\r\n/x\n1 2  \n",
+            ),
+            (
+                Dialect::Json5,
+                "{a: 1 :, : , 'b\\tc': 2,, ] /* c */} /* open",
+            ),
+            (Dialect::Json, "[] tail  \n"),
+        ]
+        .map(|(dialect, text)| read_as(text, dialect));
+        let deep = read(&format!("{}{}", "[".repeat(513), "]".repeat(513)));
+        let deep = tokens(&deep);
+
+        assert_eq!(
+            (docs.each_ref().map(tokens), deep.len(), &deep[511..514]),
+            (
+                [
+                    vec![
+                        (TokenKind::Number, "1"),
+                        (TokenKind::Number, "0x1F"),
+                        (TokenKind::String, "1x"),
+                        (TokenKind::Literal, "true"),
+                        (TokenKind::String, "word"),
+                        (TokenKind::StringQuote, "\""),
+                        (TokenKind::StringQuote, "\""),
+                        (TokenKind::Comment, "// end"),
+                        (TokenKind::Error, "/x"),
+                        (TokenKind::Number, "1"),
+                        (TokenKind::Error, "2"),
+                    ],
+                    vec![
+                        (TokenKind::Punct, "{"),
+                        (TokenKind::Key, "a"),
+                        (TokenKind::Punct, ":"),
+                        (TokenKind::Number, "1"),
+                        (TokenKind::Error, ":"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Error, ":"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::KeyQuote, "'"),
+                        (TokenKind::Key, "b"),
+                        (TokenKind::Escape, "\\t"),
+                        (TokenKind::Key, "c"),
+                        (TokenKind::KeyQuote, "'"),
+                        (TokenKind::Punct, ":"),
+                        (TokenKind::Number, "2"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Error, "]"),
+                        (TokenKind::Comment, "/* c */"),
+                        (TokenKind::Punct, "}"),
+                        (TokenKind::Comment, "/* open"),
+                    ],
+                    vec![
+                        (TokenKind::Punct, "["),
+                        (TokenKind::Punct, "]"),
+                        (TokenKind::Error, "tail"),
+                    ],
+                ],
+                1025,
+                [
+                    (TokenKind::Punct, "["),
+                    (TokenKind::Error, "[]"),
+                    (TokenKind::Punct, "]"),
+                ]
+                .as_slice(),
+            ),
+        );
+    }
+
+    /// A range answers each token it touches, and an empty range inside a
+    /// token answers that token.
+    #[test]
+    fn tokens_in_answers_the_tokens_that_touch_a_range() {
+        let doc = read(ORDERS);
+        let texts = |range: Range<usize>| {
+            doc.tokens_in(range)
+                .iter()
+                .map(|token| (token.kind, &ORDERS[token.span()]))
+                .collect::<Vec<_>>()
+        };
+        let line = ORDERS.lines().nth(1).expect("the second line");
+        let start = ORDERS.find(line).expect("the line's offset");
+        let paid = ORDERS.find("paid").expect("a status") + 2;
+        let key = ORDERS.find("order_id").expect("a key");
+        let record = doc.record(0).expect("$[0]");
+
+        let touched = doc.tokens_in(start..start + line.len());
+        assert_eq!(
+            (
+                touched.first().map(Token::span),
+                touched.last().map(Token::span),
+                texts(paid..paid),
+                texts(key..key + "order_id".len()),
+            ),
+            (
+                record.open_bracket(),
+                record.child("customer").and_then(|node| node.separator()),
+                vec![(TokenKind::String, "paid")],
+                vec![(TokenKind::Key, "order_id")],
+            ),
+        );
+    }
+
+    /// A comment above an entry and the comments after it on its line belong
+    /// to the entry's chunk, and the blank space before an entry to its
+    /// leading trivia. A comment on the line after an entry belongs to the
+    /// entry below it.
+    #[test]
+    fn a_comment_travels_with_the_entry_on_its_line() {
+        let settings = read_as(SETTINGS_JSONC, Dialect::Jsonc);
+        let root = settings.root();
+        let editor = root.child("editor").expect("the editor record");
+        let packed = read_as(
+            "{\n  \"a\": 1, /* x */ /* y */\n  // about b\n  \"b\": 2,/* z */\n  \"c\": 3\n}",
+            Dialect::Jsonc,
+        );
+        let comment = SETTINGS_JSONC.find("// editor").expect("the comment");
+        let end = SETTINGS_JSONC.find("},").expect("the editor's end") + 2;
+
+        assert_eq!(
+            (
+                chunks(
+                    &[
+                        [root.clone()].as_slice(),
+                        root.children().as_slice(),
+                        editor.children().as_slice(),
+                    ]
+                    .concat()
+                ),
+                chunks(&packed.root().children()),
+            ),
+            (
+                vec![
+                    ["", SETTINGS_JSONC.trim_end(), ""],
+                    ["\n  // editor\n  ", &SETTINGS_JSONC[comment..end], ""],
+                    ["\n\n  ", "\"theme\": \"ermine_night\"", ""],
+                    [
+                        "\n    ",
+                        "\"wrap\"        : true,   // soft wrap",
+                        "   // soft wrap",
+                    ],
+                    ["\n    ", "\"tab_width\"   : 4,", ""],
+                    ["\n    ", "\"font_size\"   : 13,", ""],
+                    ["\n    ", "\"line_numbers\": \"relative\"", ""],
+                ],
+                vec![
+                    ["\n  ", "\"a\": 1, /* x */ /* y */", " /* x */ /* y */"],
+                    [
+                        "\n  // about b\n  ",
+                        "// about b\n  \"b\": 2,/* z */",
+                        "/* z */",
+                    ],
+                    ["\n  ", "\"c\": 3", ""],
+                ],
+            ),
+        );
+    }
+
+    /// A member's colon stands between its key and its value, past any
+    /// comment. A member whose colon is missing has none, and so does an
+    /// element, which has no key.
+    #[test]
+    fn a_member_knows_its_colon() {
+        let text = r#"{"a" /* x */ : 1, "b" 2, "c": [3]}"#;
+        let doc = read_as(text, Dialect::Jsonc);
+        let root = doc.root();
+        let c = root.child("c").expect("the member c");
+        let colon = |needle: &str| text.find(needle).map(|at| at..at + 1);
+
+        assert_eq!(
+            [root.child("a"), root.child("b"), Some(c.clone()), c.at(0)]
+                .map(|node| node.and_then(|node| node.colon())),
+            [colon(": 1"), None, colon(": ["), None],
         );
     }
 
