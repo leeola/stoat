@@ -182,6 +182,32 @@ pub fn remove_chip(text: &str, query: &Query, chip: &Chip) -> TextEdit {
     }
 }
 
+/// The edit that adds `many:true` to the step of `query` at `step`, which
+/// fixes the `E-multi` of a mutation that selects more than one record.
+///
+/// The option lands right after the step's keyword, where a step's options
+/// stand. A span that is no step of `query`, a step that does not parse, and a
+/// step that already holds a `many` option give the edit that changes nothing.
+pub fn add_many(query: &Query, step: Span) -> TextEdit {
+    let Some(found) = query.steps.iter().find(|candidate| candidate.span == step) else {
+        return TextEdit::default();
+    };
+    let Some(keyword) = found.kind.keyword() else {
+        return TextEdit::default();
+    };
+    if found
+        .options
+        .iter()
+        .any(|option| option.name.name == "many")
+    {
+        return TextEdit::default();
+    }
+    insert(
+        step.start as usize + keyword.len(),
+        " many:true".to_string(),
+    )
+}
+
 /// Whether a step of `kind` writes the records or sends them on, which a step
 /// added to the query lands before.
 fn writes(kind: &StepKind) -> bool {
@@ -361,12 +387,18 @@ fn tagged(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        TextEdit, add_step, derive_step, filter_step, literal, remove_chip, sort_by, toggle_sort,
+        TextEdit, add_many, add_step, derive_step, filter_step, literal, remove_chip, sort_by,
+        toggle_sort,
     };
     use crate::{
         chip::chips,
+        diag::Code,
         doc::json::{self, Dialect},
+        fixtures::OneDoc,
+        plan,
+        run::{self, Event},
         source::{DocRelation, Relation},
+        span::Span,
         syntax::parser,
         temporal::Temporal,
         value::{Record, Value},
@@ -489,6 +521,49 @@ mod tests {
                 ]
                 .map(String::from),
                 [true; 10],
+            ),
+        );
+    }
+
+    /// The fix of a run's `E-multi` adds `many:true` after the keyword, and
+    /// the fixed query parses clean. Another call, a span that is no step,
+    /// and a step that does not parse change nothing.
+    #[test]
+    fn many_lands_after_the_keyword() {
+        let text = "filter a == 1\nset {b = 2}";
+        let query = parser::parse(text).node;
+        let broken = parser::parse("set {b = 2}\nwat").node;
+        let doc = json::read(
+            "t.json",
+            Arc::from(r#"[{"a": 1, "b": 0}, {"a": 1, "b": 0}]"#),
+            Dialect::Json,
+        );
+        let planned = plan::plan(&query, &OneDoc(doc)).expect("the text plans");
+        let events: Vec<Event> = run::run(&planned).collect();
+        let [Event::Error(multi)] = events.as_slice() else {
+            panic!("{text:?} sends {events:?}");
+        };
+
+        let fixed = apply(text, &add_many(&query, multi.span));
+        let reparsed = parser::parse(&fixed);
+        let set = reparsed.node.steps.last().expect("the set step").span;
+
+        assert_eq!(
+            (
+                multi.code,
+                fixed.as_str(),
+                reparsed.diagnostics,
+                add_many(&reparsed.node, set),
+                add_many(&query, Span::new(0, 3)),
+                add_many(&broken, broken.steps[1].span),
+            ),
+            (
+                Code::Multi,
+                "filter a == 1\nset many:true {b = 2}",
+                Vec::new(),
+                TextEdit::default(),
+                TextEdit::default(),
+                TextEdit::default(),
             ),
         );
     }

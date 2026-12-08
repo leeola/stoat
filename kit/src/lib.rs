@@ -46,9 +46,16 @@ pub mod syntax;
 pub mod temporal;
 pub mod value;
 
-/// Texts the readers and the evaluator read in their tests.
+/// Texts the readers and the evaluator read in their tests, and a catalog
+/// that serves one document.
 #[cfg(test)]
 pub(crate) mod fixtures {
+    use crate::{
+        doc::Doc,
+        source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
+    };
+    use std::sync::Arc;
+
     /// Ten sales rows, a CSV header and its data as the TableDiff board
     /// draws them.
     pub(crate) const SALES: &str = "order_id,date,region,product,qty,revenue,rep\n\
@@ -109,4 +116,22 @@ pub(crate) mod fixtures {
   "motd": "welcome to
   "owner": "lee"
 "#;
+
+    /// A catalog that answers every source, named, quoted, or implied, with
+    /// one document.
+    pub(crate) struct OneDoc(pub(crate) Arc<Doc>);
+
+    impl Catalog for OneDoc {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            Some(Arc::new(DocRelation(Arc::clone(&self.0))))
+        }
+
+        fn resolve(
+            &self,
+            _: SourceName<'_>,
+            _: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            self.implied().ok_or(SourceError::Unknown)
+        }
+    }
 }

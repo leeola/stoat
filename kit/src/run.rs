@@ -1272,7 +1272,7 @@ mod tests {
             json::{self, Dialect},
         },
         edit::TextEdit,
-        fixtures::{CI, ORDERS, REPS, SALES},
+        fixtures::{CI, ORDERS, OneDoc, REPS, SALES},
         mutate::{Write, WriteSet},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, Sink, TableName},
         source::{
@@ -1290,24 +1290,6 @@ mod tests {
 
     /// The statement of no step over [`canned`]'s table.
     const READ_T: &str = "SELECT t0.\"id\" AS c0, t0.\"name\" AS c1 FROM \"main\".\"t\" AS t0";
-
-    /// A catalog that answers every source, named, quoted, or implied, with
-    /// one document.
-    struct OneDoc(Arc<Doc>);
-
-    impl Catalog for OneDoc {
-        fn implied(&self) -> Option<Arc<dyn Relation>> {
-            Some(Arc::new(DocRelation(Arc::clone(&self.0))))
-        }
-
-        fn resolve(
-            &self,
-            _: SourceName<'_>,
-            _: &[SourceOption],
-        ) -> Result<Arc<dyn Relation>, SourceError> {
-            self.implied().ok_or(SourceError::Unknown)
-        }
-    }
 
     /// A catalog of documents by the name or the path a source writes, the
     /// first one implied.
