@@ -61,7 +61,7 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
         && node.kind().is_number()
-        && !node.recovered()
+        && !node.respelled()
     {
         return node.text().to_string();
     }

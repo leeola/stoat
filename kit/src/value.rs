@@ -372,7 +372,7 @@ impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Value::Node(node) = self
             && node.kind().is_number()
-            && !node.recovered()
+            && !node.respelled()
         {
             return f.write_str(&csv::content(node.text()));
         }

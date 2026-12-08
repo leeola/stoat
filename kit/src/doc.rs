@@ -30,6 +30,13 @@ pub mod problem;
 /// node.
 const RECOVERED: u8 = 1;
 
+/// The flag of a number [`Node`] whose text spells it outside JSON, such as
+/// `0x1F` for 31.
+///
+/// A dialect that takes the spelling records no problem, so the flag stands
+/// apart from [`RECOVERED`].
+const RESPELLED: u8 = 2;
+
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
 /// A [`DocBuilder`] makes one, and a [`NodeRef`] reads it.
@@ -118,7 +125,7 @@ struct Node {
     first_child: Option<NodeId>,
     next_sibling: Option<NodeId>,
     child_count: u32,
-    /// [`RECOVERED`] or nothing.
+    /// [`RECOVERED`] and [`RESPELLED`], each set or not.
     flags: u8,
 }
 
@@ -358,6 +365,11 @@ impl DocBuilder {
         if let Some(&(id, _)) = self.open.last() {
             self.nodes[index(id)].flags |= RECOVERED;
         }
+    }
+
+    /// Marks `id`, a number whose text spells it outside JSON, as respelled.
+    pub fn mark_respelled(&mut self, id: NodeId) {
+        self.nodes[index(id)].flags |= RESPELLED;
     }
 
     pub fn set_columns(&mut self, columns: Vec<DocColumn>) {
@@ -617,6 +629,16 @@ impl NodeRef {
     pub fn recovered(&self) -> bool {
         let node = self.node();
         node.flags & RECOVERED != 0 && node.parent.is_some()
+    }
+
+    /// Whether the node is a number its reader read from a spelling outside
+    /// JSON, such as `2_000` or `0x1F`, so its text does not spell its value.
+    ///
+    /// A grid cell and a query literal of such a number write its value,
+    /// since Kit reads none of those spellings. A dialect that takes the
+    /// spelling leaves the node unrecovered, but it is respelled all the same.
+    pub fn respelled(&self) -> bool {
+        self.node().flags & RESPELLED != 0
     }
 
     /// The path from the document's root to the node, which `@path` answers,

@@ -818,7 +818,9 @@ fn delimiter_of(format: SourceFormat) -> Option<char> {
     match format {
         SourceFormat::Csv => Some(','),
         SourceFormat::Tsv => Some('\t'),
-        SourceFormat::Json | SourceFormat::Ndjson => None,
+        SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson => {
+            None
+        },
     }
 }
 

@@ -374,9 +374,9 @@ pub fn rows_of(
 /// The files of `walked`, files under the workspace root `root`, that a
 /// catalog lists as raw beside a database holding `relations`, sorted.
 ///
-/// A raw file is a csv, tsv, json, or ndjson file that is not compressed,
-/// and that no relation's comment says an import read, in the words
-/// [`write::import_comment`] gives that file's path from `root`.
+/// A raw file is a csv, tsv, json, jsonc, json5, or ndjson file that is not
+/// compressed, and that no relation's comment says an import read, in the
+/// words [`write::import_comment`] gives that file's path from `root`.
 pub fn raw_files(walked: &[PathBuf], root: &Path, relations: &[RelationInfo]) -> Vec<PathBuf> {
     let imported = |path: &Path| {
         let comment = write::import_comment(&paths::display_relative_with_home(path, root, None));
@@ -1019,8 +1019,8 @@ fn start_listing(stoat: &mut Stoat, database: &Path, relations: &[RelationInfo])
         .insert(database.to_path_buf(), listing);
 }
 
-/// Whether the file at `path` is a csv, tsv, json, or ndjson file that is not
-/// compressed, the files a catalog lists as raw.
+/// Whether the file at `path` is a csv, tsv, json, jsonc, json5, or ndjson
+/// file that is not compressed, the files a catalog lists as raw.
 fn raw(path: &Path) -> bool {
     let compressed = path
         .extension()
@@ -1028,9 +1028,14 @@ fn raw(path: &Path) -> bool {
     // Every format stands in the match, so a format added later decides here
     // whether a catalog lists its files.
     match table::source_format(path) {
-        Some(SourceFormat::Csv | SourceFormat::Tsv | SourceFormat::Json | SourceFormat::Ndjson) => {
-            !compressed
-        },
+        Some(
+            SourceFormat::Csv
+            | SourceFormat::Tsv
+            | SourceFormat::Json
+            | SourceFormat::Jsonc
+            | SourceFormat::Json5
+            | SourceFormat::Ndjson,
+        ) => !compressed,
         None => false,
     }
 }
@@ -1244,10 +1249,11 @@ mod tests {
         );
     }
 
-    /// The raw files are the csv, tsv, json, and ndjson files by path, less a
-    /// compressed file and a file whose import a relation's comment names.
+    /// The raw files are the csv, tsv, json, jsonc, json5, and ndjson files by
+    /// path, less a compressed file and a file that a relation's comment says
+    /// an import read.
     #[test]
-    fn raw_files_keep_the_four_formats_and_drop_imported_ones() {
+    fn raw_files_keep_the_data_formats_and_drop_imported_ones() {
         let root = Path::new("/w");
         let walked = [
             "logs/a.ndjson",
@@ -1257,6 +1263,8 @@ mod tests {
             "x.csv.gz",
             "stats.tsv",
             "orders.json",
+            "seed.json5",
+            "conf/editor.jsonc",
         ]
         .map(|path| root.join(path));
         let sales = RelationInfo {
@@ -1267,9 +1275,11 @@ mod tests {
         assert_eq!(
             raw_files(&walked, root, &[sales]),
             [
+                "conf/editor.jsonc",
                 "data/returns.csv",
                 "logs/a.ndjson",
                 "orders.json",
+                "seed.json5",
                 "stats.tsv"
             ]
             .map(|path| root.join(path)),

@@ -193,7 +193,13 @@ new_key_type! {
 pub enum SourceFormat {
     Csv,
     Tsv,
+    /// JSON, or the dialect that a modeline on the text's first line picks.
     Json,
+    /// JSON with comments and trailing commas.
+    Jsonc,
+    /// JSON5, which also takes single quotes, unquoted keys, and the numbers
+    /// JavaScript spells.
+    Json5,
     /// One JSON value per line.
     Ndjson,
 }
@@ -205,6 +211,8 @@ impl SourceFormat {
             SourceFormat::Csv => "csv",
             SourceFormat::Tsv => "tsv",
             SourceFormat::Json => "json",
+            SourceFormat::Jsonc => "jsonc",
+            SourceFormat::Json5 => "json5",
             SourceFormat::Ndjson => "ndjson",
         }
     }
@@ -212,7 +220,10 @@ impl SourceFormat {
     /// Whether the format holds JSON records, which nest and need not share
     /// their keys, so a table of it opens as a tree.
     pub fn structured(self) -> bool {
-        matches!(self, SourceFormat::Json | SourceFormat::Ndjson)
+        matches!(
+            self,
+            SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson
+        )
     }
 }
 
@@ -3813,9 +3824,9 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 
 /// The shape of `doc`, read as `format`, as a table's status row says it.
 ///
-/// A CSV or a TSV reads its columns, its delimiter, and its header row. A JSON
-/// root array reads its elements, and any other root reads as one object.
-/// NDJSON reads its lines.
+/// A CSV or a TSV reads its columns, its delimiter, and its header row. A
+/// root array of JSON, JSONC, or JSON5 reads its elements, and any other root
+/// reads as one object. NDJSON reads its lines.
 ///
 /// A document with errors adds their count, so its shape is not taken for a
 /// clean file's.
@@ -3828,7 +3839,7 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
     let shape = match format {
         SourceFormat::Csv => header("comma"),
         SourceFormat::Tsv => header("tab"),
-        SourceFormat::Json => match doc.root().kind() {
+        SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 => match doc.root().kind() {
             Kind::List => format!("array of {}", counted(doc.record_count(), "object")),
             _ => "1 object".to_string(),
         },
@@ -3883,10 +3894,11 @@ fn counted(n: usize, noun: &str) -> String {
 /// 10 rows`, and the notes after it, each a step's count of the rows it
 /// skipped and why, such as `1 skipped: qty is a string`.
 ///
-/// The count reads `records` for a JSON or NDJSON source and `rows` for a
-/// delimited one or a database's relation, and gives the source's total when
-/// the source knows it and the run kept another number. Both are empty until
-/// a run ends. The strip colors the notes apart from the count.
+/// The count reads `records` for a JSON, JSONC, JSON5, or NDJSON source and
+/// `rows` for a delimited one or a database's relation, and gives the
+/// source's total when the source knows it and the run kept another number.
+/// Both are empty until a run ends. The strip colors the notes apart from the
+/// count.
 pub fn count_text(table: &TableState) -> (String, String) {
     let Some(summary) = &table.result.summary else {
         return (String::new(), String::new());
@@ -3899,11 +3911,11 @@ pub fn count_text(table: &TableState) -> (String, String) {
         ),
         None => (grouped(summary.rows), summary.rows),
     };
-    let noun = match (table.source.format(), last) {
-        (Some(SourceFormat::Json | SourceFormat::Ndjson), 1) => "record",
-        (Some(SourceFormat::Json | SourceFormat::Ndjson), _) => "records",
-        (_, 1) => "row",
-        _ => "rows",
+    let noun = match (table.source.structured(), last) {
+        (true, 1) => "record",
+        (true, _) => "records",
+        (false, 1) => "row",
+        (false, _) => "rows",
     };
     let notes = summary
         .notes
@@ -4049,6 +4061,8 @@ pub fn source_format(path: &Path) -> Option<SourceFormat> {
         "csv" => Some(SourceFormat::Csv),
         "tsv" => Some(SourceFormat::Tsv),
         "json" => Some(SourceFormat::Json),
+        "jsonc" => Some(SourceFormat::Jsonc),
+        "json5" => Some(SourceFormat::Json5),
         "ndjson" | "jsonl" => Some(SourceFormat::Ndjson),
         _ => None,
     }
@@ -4064,7 +4078,7 @@ fn has_stem(path: &Path, name: &str) -> bool {
 }
 
 /// The reader options `options` give a source of `format`, or `None` for a
-/// JSON or NDJSON source, which takes none.
+/// JSON, JSONC, JSON5, or NDJSON source, which takes none.
 ///
 /// A CSV or a TSV takes `delimiter`, one character, and `header`, a bool.
 fn csv_options(
@@ -4083,7 +4097,7 @@ fn csv_options(
             delimiter: b'\t',
             ..CsvOptions::default()
         },
-        SourceFormat::Json | SourceFormat::Ndjson => {
+        SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson => {
             return match options.first() {
                 Some(option) => Err(refused(&option.name)),
                 None => Ok(None),
@@ -4115,7 +4129,9 @@ fn csv_options(
 
 /// Reads `text` as a document of `format`, named `name`.
 ///
-/// A JSON or NDJSON text always reads, and the document carries its errors as
+/// A JSON text reads in the dialect that a modeline on its first line picks,
+/// as [`json::modeline`] finds one, or else as plain JSON. A text of any JSON
+/// dialect or of NDJSON always reads, and the document carries its errors as
 /// problems. Only a CSV or a TSV text can fail to read.
 pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<Doc>, DocError> {
     match format {
@@ -4128,7 +4144,12 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
                 ..CsvOptions::default()
             },
         ),
-        SourceFormat::Json => Ok(json::read(name, text, Dialect::Json)),
+        SourceFormat::Json => {
+            let dialect = json::modeline(&text).unwrap_or(Dialect::Json);
+            Ok(json::read(name, text, dialect))
+        },
+        SourceFormat::Jsonc => Ok(json::read(name, text, Dialect::Jsonc)),
+        SourceFormat::Json5 => Ok(json::read(name, text, Dialect::Json5)),
         SourceFormat::Ndjson => Ok(json::read(name, text, Dialect::Ndjson)),
     }
 }
@@ -4791,19 +4812,36 @@ mod tests {
                 read("a\tb\n1\t2\n", SourceFormat::Tsv),
                 read("a\tb\n1\t2\n", SourceFormat::Csv),
                 read("[1, 2]", SourceFormat::Json),
+                read("[1,]", SourceFormat::Jsonc),
                 read("1\n2\n3\n", SourceFormat::Ndjson),
             ],
-            [Ok((1, 2)), Ok((1, 2)), Ok((1, 1)), Ok((2, 0)), Ok((3, 0))],
+            [
+                Ok((1, 2)),
+                Ok((1, 2)),
+                Ok((1, 1)),
+                Ok((2, 0)),
+                Ok((1, 0)),
+                Ok((3, 0))
+            ],
         );
         assert_eq!(
             [
                 SourceFormat::Csv,
                 SourceFormat::Tsv,
                 SourceFormat::Json,
+                SourceFormat::Jsonc,
+                SourceFormat::Json5,
                 SourceFormat::Ndjson
             ]
-            .map(SourceFormat::label),
-            ["csv", "tsv", "json", "ndjson"],
+            .map(|format| (format.label(), format.structured())),
+            [
+                ("csv", false),
+                ("tsv", false),
+                ("json", true),
+                ("jsonc", true),
+                ("json5", true),
+                ("ndjson", true)
+            ],
         );
     }
 
@@ -5055,6 +5093,10 @@ mod tests {
     /// object and a root array by its elements, one of them singular, a JSON
     /// file's errors by their count, NDJSON by its lines with their thousands
     /// grouped, and nothing before the first read.
+    ///
+    /// The format's dialect decides the errors. JSONC takes a trailing comma,
+    /// JSON5 a leading dot too, and a JSON file with a modeline for JSON5
+    /// reads as JSON5.
     #[test]
     fn status_facts_follow_the_format() {
         let facts = |format, text: Option<&str>| {
@@ -5074,6 +5116,9 @@ mod tests {
                 facts(SourceFormat::Json, Some("[{}, {}]")),
                 facts(SourceFormat::Json, Some("[{}]")),
                 facts(SourceFormat::Json, Some("[1,]")),
+                facts(SourceFormat::Jsonc, Some("[.5,]")),
+                facts(SourceFormat::Json5, Some("[.5,]")),
+                facts(SourceFormat::Json, Some("// mode: json5\n[.5,]")),
                 facts(SourceFormat::Ndjson, Some(&lines)),
                 facts(SourceFormat::Csv, None),
             ],
@@ -5083,6 +5128,9 @@ mod tests {
                 "array of 2 objects",
                 "array of 1 object",
                 "array of 1 object \u{b7} 1 error",
+                "array of 1 object \u{b7} 1 error",
+                "array of 1 object",
+                "array of 1 object",
                 "1,200 lines",
                 "",
             ],

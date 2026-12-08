@@ -359,6 +359,8 @@ fn source_formats_read_through_one_gz() {
         "a.CSV",
         "a.tsv",
         "a.json",
+        "a.jsonc",
+        "a.json5",
         "a.jsonl",
         "a.ndjson",
         "a.csv.gz",
@@ -376,6 +378,8 @@ fn source_formats_read_through_one_gz() {
             Some(SourceFormat::Csv),
             Some(SourceFormat::Tsv),
             Some(SourceFormat::Json),
+            Some(SourceFormat::Jsonc),
+            Some(SourceFormat::Json5),
             Some(SourceFormat::Ndjson),
             Some(SourceFormat::Ndjson),
             Some(SourceFormat::Csv),
@@ -384,6 +388,35 @@ fn source_formats_read_through_one_gz() {
             None,
             None,
         ],
+    );
+}
+
+/// The table command opens a table over a jsonc file that reads as JSONC, so
+/// its comment and its trailing comma are no errors and its one record shows.
+#[test]
+fn the_table_command_opens_a_jsonc_file() {
+    let mut h = TestHarness::default();
+    open(&mut h, "settings.jsonc", "// c\n{\"a\": 1,}\n");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let table = focused_table(&h);
+    let status = table::status(table, false);
+
+    assert_eq!(
+        (
+            matches!(focused_view(&h), View::Table(_)),
+            table.source.format(),
+            table.result.rows.len(),
+            status.kind,
+            status.facts,
+        ),
+        (
+            true,
+            Some(SourceFormat::Jsonc),
+            1,
+            "raw jsonc".to_string(),
+            "1 object \u{b7} 1 key seen \u{b7} 0 schema warnings".to_string(),
+        ),
     );
 }
 

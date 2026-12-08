@@ -1,4 +1,4 @@
-//! Reads JSON and NDJSON text into a [`Doc`].
+//! Reads JSON, JSONC, JSON5, and NDJSON text into a [`Doc`].
 //!
 //! The elements of a root array are the records, any other root is one
 //! record, and each line of NDJSON is a record.
@@ -6,12 +6,18 @@
 //! Every text reads, since an editor shows a data file while it is being
 //! written. At each error the reader records a [`Problem`] on the bytes at
 //! fault, reads what the text most likely means, and goes on, so the rest of
-//! the file still reads. A comment reads as blank space with a warning. JSON
-//! has no comments, but one loses nothing.
+//! the file still reads. A comment reads as blank space, with a warning in a
+//! dialect that has no comments, since one loses nothing.
 //!
 //! Single quotes, keys and text with no quotes, and numbers spelled outside
 //! JSON, as JSON5 and hand-written files spell them, read as the values they
-//! mean. Each is an error, and the node that holds it reads recovered.
+//! mean. In JSON each is an error, and the node that holds it reads
+//! recovered.
+//!
+//! The [`Dialect`] decides which of these constructs are errors. JSONC takes
+//! comments and trailing commas, and JSON5 also takes single quotes, unquoted
+//! keys, its numbers, and its escapes. A construct the dialect takes records
+//! no problem and marks no node recovered.
 
 use crate::{
     doc::{
@@ -21,13 +27,14 @@ use crate::{
     edit::TextEdit,
     value::Scalar,
 };
+use regex::Regex;
 use rust_decimal::Decimal;
 use std::{
     borrow::Cow,
     fmt::{self, Write},
     ops::Range,
     str::FromStr,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 /// The deepest a value nests, past which the value reads as a null, so no
@@ -53,13 +60,55 @@ const TOKEN_CHARS: usize = 24;
 /// The note of a comment, which JSON does not define and JSONC does.
 const COMMENT: &str = "comment: not JSON, kept \u{b7} JSONC would allow it";
 
-/// The grammar a text reads under.
+/// The words of a modeline that pick a JSON dialect, as Emacs and Vim write
+/// them, with the dialect's name the first group.
+static MODELINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:mode:|ft=|filetype=|syntax=)\s*(jsonc|json5)\b")
+        .expect("the modeline pattern compiles")
+});
+
+/// The grammar a text reads under, which decides which constructs outside
+/// JSON are errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     /// One value, whose elements are the records when it is an array.
     Json,
+    /// JSON with comments and trailing commas, as editors write their
+    /// settings files.
+    Jsonc,
+    /// JSON5, which takes what JSONC takes and also single quotes and
+    /// unquoted keys.
+    ///
+    /// Its numbers may be hex, `Infinity`, or `NaN`, start with a `+`, or
+    /// start or end with a `.`. Its strings take the escapes `\'`, `\0`,
+    /// `\v`, and `\xHH`, and a `\` before a line break continues a string on
+    /// the next line.
+    Json5,
     /// One value on each line, each line's value a record.
     Ndjson,
+}
+
+impl Dialect {
+    /// Whether the dialect takes the construct that a problem of `kind`
+    /// stands for, so the reader records no such problem.
+    fn allows(self, kind: ProblemKind) -> bool {
+        match self {
+            Dialect::Json | Dialect::Ndjson => false,
+            Dialect::Jsonc => matches!(kind, ProblemKind::Comment | ProblemKind::TrailingComma),
+            Dialect::Json5 => matches!(
+                kind,
+                ProblemKind::Comment
+                    | ProblemKind::TrailingComma
+                    | ProblemKind::SingleQuotes
+                    | ProblemKind::UnquotedKey
+                    | ProblemKind::LeadingDot
+                    | ProblemKind::TrailingDot
+                    | ProblemKind::LeadingPlus
+                    | ProblemKind::Hex
+                    | ProblemKind::NotFinite
+            ),
+        }
+    }
 }
 
 /// A cursor over the bytes of a text that builds its document as it reads.
@@ -70,6 +119,7 @@ struct Reader<'a> {
     text: &'a str,
     at: usize,
     end: usize,
+    dialect: Dialect,
     builder: DocBuilder,
     /// The closer of each container still open, innermost last. A closer of
     /// an outer container ends the containers inside it that miss theirs.
@@ -90,7 +140,20 @@ struct Respelled {
     value: Scalar<'static>,
 }
 
-/// Reads the JSON or NDJSON `text` of the file `name` into a document, with a
+/// A string the reader read from its opening quote.
+struct Quoted<'a> {
+    /// The string's bytes, its quotes included.
+    span: Range<usize>,
+    /// What the string holds, its escapes read.
+    content: Cow<'a, str>,
+    /// Whether a quote closed the string before its line's end.
+    closed: bool,
+    /// Whether the reader recorded the string's single quotes as an error,
+    /// which a dialect that takes them does not.
+    misquoted: bool,
+}
+
+/// Reads `text`, the file `name`, under `dialect` into a document, with a
 /// [`Problem`] for each error.
 ///
 /// The elements of a root array are the default records, and any other root
@@ -101,7 +164,7 @@ struct Respelled {
 /// [`Doc::error_count`], and one that shows the values refuses a document for
 /// which [`Doc::guessed`] answers.
 pub fn read(name: &str, text: Arc<str>, dialect: Dialect) -> Arc<Doc> {
-    let mut reader = Reader::new(name, &text);
+    let mut reader = Reader::new(name, &text, dialect);
     if let Err(error) = check_size(&text) {
         reader.error(ProblemKind::TooLarge, 0..0, error.message, None);
         return reader.builder.finish();
@@ -111,18 +174,42 @@ pub fn read(name: &str, text: Arc<str>, dialect: Dialect) -> Arc<Doc> {
         reader.at = '\u{feff}'.len_utf8();
     }
     match dialect {
-        Dialect::Json => reader.document(),
+        Dialect::Json | Dialect::Jsonc | Dialect::Json5 => reader.document(),
         Dialect::Ndjson => reader.lines(),
     }
     reader.builder.finish()
 }
 
+/// The dialect that a modeline on the first line of `text` picks, or `None`
+/// where that line picks none.
+///
+/// A modeline is a `//` or `/*` comment that holds `mode:`, `ft=`,
+/// `filetype=`, or `syntax=` before `jsonc` or `json5`, as editors write one,
+/// such as `// -*- mode: jsonc -*-` or `/* vim: ft=json5 */`. A comment after
+/// a value on the line is no modeline.
+pub fn modeline(text: &str) -> Option<Dialect> {
+    let line = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .trim_start_matches([' ', '\t']);
+    if !line.starts_with("//") && !line.starts_with("/*") {
+        return None;
+    }
+
+    let captures = MODELINE.captures(line.lines().next()?)?;
+    match &captures[1] {
+        "jsonc" => Some(Dialect::Jsonc),
+        _ => Some(Dialect::Json5),
+    }
+}
+
 impl<'a> Reader<'a> {
-    fn new(name: &str, text: &'a Arc<str>) -> Reader<'a> {
+    fn new(name: &str, text: &'a Arc<str>, dialect: Dialect) -> Reader<'a> {
         Reader {
             text,
             at: 0,
             end: text.len(),
+            dialect,
             builder: DocBuilder::new(name, Arc::clone(text)),
             closers: Vec::new(),
             unterminated: None,
@@ -259,9 +346,10 @@ impl<'a> Reader<'a> {
     /// steps past the run at the cursor as unexpected text where no key
     /// starts.
     ///
-    /// The value under a key spelled outside JSON is marked recovered.
+    /// The value under a key whose spelling the dialect does not take is
+    /// marked recovered.
     fn member(&mut self, depth: usize) {
-        let Some((span, name, respelled)) = self.key() else {
+        let Some((span, name, flagged)) = self.key() else {
             return self.skip_unexpected();
         };
         self.blank();
@@ -281,21 +369,21 @@ impl<'a> Reader<'a> {
 
         self.blank();
         let value = self.value(Some(&name), depth, false);
-        if respelled {
+        if flagged {
             self.builder.mark_recovered(value);
         }
         self.separator(b'}', value);
     }
 
     /// Reads the key at the cursor, and returns its span, its name, and
-    /// whether the text spells it outside JSON.
+    /// whether the reader recorded its spelling as an error.
     ///
     /// A key is a string in either quotes, or a bare word with none. Where
     /// neither starts, nothing reads.
     fn key(&mut self) -> Option<(Range<usize>, Cow<'a, str>, bool)> {
         if let Some(quote @ (b'"' | b'\'')) = self.peek() {
-            let (span, name, _) = self.string(quote);
-            return Some((span, name, quote == b'\''));
+            let string = self.string(quote);
+            return Some((string.span, string.content, string.misquoted));
         }
 
         let start = self.at;
@@ -305,13 +393,13 @@ impl<'a> Reader<'a> {
         }
         self.at = end;
         let name = &self.text[start..end];
-        self.error(
+        let flagged = self.error(
             ProblemKind::UnquotedKey,
             start..end,
             "unquoted key",
             Some(fix("quote it", start..end, &quoted(name), true)),
         );
-        Some((start..end, Cow::Borrowed(name), true))
+        Some((start..end, Cow::Borrowed(name), flagged))
     }
 
     /// Whether the container opened at `open`, whose closer is `closer`, ends
@@ -358,13 +446,15 @@ impl<'a> Reader<'a> {
                 self.at += 1;
                 self.blank();
                 if self.peek() == Some(closer) {
-                    self.error(
+                    let flagged = self.error(
                         ProblemKind::TrailingComma,
                         comma.clone(),
                         "trailing comma",
                         Some(fix("remove", comma, "", true)),
                     );
-                    self.builder.mark_open_recovered();
+                    if flagged {
+                        self.builder.mark_open_recovered();
+                    }
                 }
             },
             None | Some(b']' | b'}') => {},
@@ -398,6 +488,9 @@ impl<'a> Reader<'a> {
 
     /// The end of the string that `quote` opens at the cursor, past its
     /// closing quote, or where [`Self::string`] ends it without one.
+    ///
+    /// A JSON5 string that a `\` continues onto the next line ends here at
+    /// its first line break, so a note that quotes it keeps to one line.
     fn string_end(&self, quote: u8) -> usize {
         let bytes = &self.text.as_bytes()[..self.end];
         let mut at = self.at + 1;
@@ -489,8 +582,8 @@ impl<'a> Reader<'a> {
     /// The end of the container that opens at `start`, past its matching
     /// closer, or the end when it has none.
     ///
-    /// Brackets inside a string do not count, and a string ends at its line's
-    /// end, as [`Self::string`] ends one.
+    /// Brackets inside a string do not count, and a string ends where
+    /// [`Self::string`] ends one, at its line's end unless JSON5 continues it.
     fn matching_end(&self, start: usize) -> usize {
         let bytes = &self.text.as_bytes()[..self.end];
         let mut depth = 0;
@@ -498,7 +591,14 @@ impl<'a> Reader<'a> {
         let mut at = start;
         while let Some(&byte) = bytes.get(at) {
             match (quote, byte) {
-                (Some(_), b'\\') if bytes.get(at + 1).is_some_and(|&next| next != b'\n') => at += 1,
+                (Some(_), b'\\') => {
+                    at = match self.continuation(at + 1) {
+                        Some(after) => after,
+                        None if bytes.get(at + 1).is_some_and(|&next| next != b'\n') => at + 2,
+                        None => at + 1,
+                    };
+                    continue;
+                },
                 (Some(open), _) if byte == open || byte == b'\n' => quote = None,
                 (Some(_), _) => {},
                 (None, b'"' | b'\'') => quote = Some(byte),
@@ -517,29 +617,30 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads a string value under `key` that `quote` opens, marked recovered
-    /// when it is in single quotes or no quote closes it.
+    /// when no quote closes it or the dialect does not take its single
+    /// quotes.
     fn string_value(&mut self, key: Option<&str>, quote: u8) -> NodeId {
-        let (span, content, closed) = self.string(quote);
-        let id = self.builder.scalar(key, span, Scalar::Str(&content));
-        if !closed {
+        let string = self.string(quote);
+        let id = self
+            .builder
+            .scalar(key, string.span, Scalar::Str(&string.content));
+        if !string.closed {
             self.unterminated = Some(id);
         }
-        if !closed || quote == b'\'' {
+        if !string.closed || string.misquoted {
             self.builder.mark_recovered(id);
         }
         id
     }
 
-    /// Reads a string from its opening `quote`, and returns its span, the
-    /// quotes included, its content with the escapes read, and whether a
-    /// quote closed it.
+    /// Reads a string from its opening `quote`.
     ///
     /// A line break or the end before the closing quote ends the string at
     /// its line's end, short of a `\r` there. A string in single quotes reads
-    /// as JSON5 reads one, with a problem whose fix respells it in double
-    /// quotes. Its end is a guess when no quote closes it, so then that
-    /// problem has no fix.
-    fn string(&mut self, quote: u8) -> (Range<usize>, Cow<'a, str>, bool) {
+    /// as JSON5 reads one. A dialect that does not take single quotes records
+    /// a problem whose fix respells the string in double quotes. Its end is a
+    /// guess when no quote closes it, so then that problem has no fix.
+    fn string(&mut self, quote: u8) -> Quoted<'a> {
         let open = self.at;
         self.at += 1;
         let mut unescaped: Option<String> = None;
@@ -590,7 +691,7 @@ impl<'a> Reader<'a> {
             range: token.clone(),
             text: double_quoted(&self.text[open + 1..self.at - 1]),
         });
-        if quote == b'\'' {
+        let misquoted = if quote == b'\'' {
             let fix = respelled.clone().map(|edit| Fix {
                 label: format!("use {}", edit.text),
                 edit,
@@ -601,12 +702,19 @@ impl<'a> Reader<'a> {
                 token.clone(),
                 "single quotes",
                 fix,
-            );
-        }
+            )
+        } else {
+            false
+        };
         for at in controls {
             self.control_character(at, respelled.clone());
         }
-        (token, content, closed)
+        Quoted {
+            span: token,
+            content,
+            closed,
+            misquoted,
+        }
     }
 
     /// Records the raw control character at `at`, which a JSON string holds
@@ -639,11 +747,20 @@ impl<'a> Reader<'a> {
     ///
     /// An escape JSON does not know keeps the character after its `\`, and a
     /// `\u` that spells no character reads as U+FFFD. In single quotes `\'`
-    /// reads as `'`, as JSON5 reads it. A `\` before a line break or the end
-    /// reads as nothing, and the string ends there.
+    /// reads as `'`, as JSON5 reads it. JSON5 also reads `\'` in double
+    /// quotes, `\0`, `\v`, and `\xHH`, and a `\x` with no two hex digits
+    /// after it reads as U+FFFD.
+    ///
+    /// A `\` before a line break or the end reads as nothing. JSON5 goes on
+    /// reading the string past the line break, and every other dialect ends
+    /// the string there.
     fn escape(&mut self, out: &mut String, quote: u8) {
         let backslash = self.at;
         self.at += 1;
+        if let Some(after) = self.continuation(self.at) {
+            self.at = after;
+            return;
+        }
         let Some(next) = self.text[self.at..self.end]
             .chars()
             .next()
@@ -653,9 +770,10 @@ impl<'a> Reader<'a> {
         };
         self.at += next.len_utf8();
 
+        let json5 = self.dialect == Dialect::Json5;
         let c = match next {
             '"' => '"',
-            '\'' if quote == b'\'' => '\'',
+            '\'' if quote == b'\'' || json5 => '\'',
             '\\' => '\\',
             '/' => '/',
             'b' => '\u{8}',
@@ -664,6 +782,9 @@ impl<'a> Reader<'a> {
             'r' => '\r',
             't' => '\t',
             'u' => self.unicode(backslash),
+            '0' if json5 => '\0',
+            'v' if json5 => '\u{b}',
+            'x' if json5 => self.byte_escape(backslash),
             other => {
                 let message = format!("string: unknown escape \\{other}");
                 self.error(ProblemKind::BadEscape, backslash..self.at, message, None);
@@ -688,20 +809,51 @@ impl<'a> Reader<'a> {
         char::REPLACEMENT_CHARACTER
     }
 
+    /// Reads the two hex digits after a JSON5 `\x` as the character they
+    /// spell, or U+FFFD with a problem on the escape when two do not follow.
+    fn byte_escape(&mut self, backslash: usize) -> char {
+        if let Some(c) = self.hex(2).and_then(char::from_u32) {
+            return c;
+        }
+        self.error(
+            ProblemKind::BadEscape,
+            backslash..self.at,
+            "string: bad \\x escape",
+            None,
+        );
+        char::REPLACEMENT_CHARACTER
+    }
+
+    /// The end of the line break at `at`, after a `\` that continues a JSON5
+    /// string on the next line, or `None` where no line break continues one.
+    ///
+    /// A line break is a `\n` or a `\r\n`. A lone `\r` is a raw control
+    /// character, as [`Self::string`] reads one.
+    fn continuation(&self, at: usize) -> Option<usize> {
+        if self.dialect != Dialect::Json5 {
+            return None;
+        }
+        match self.text.as_bytes()[..self.end].get(at..) {
+            Some([b'\n', ..]) => Some(at + 1),
+            Some([b'\r', b'\n', ..]) => Some(at + 2),
+            _ => None,
+        }
+    }
+
     /// Reads the four hex digits after `\u`, with the low half of a surrogate
     /// pair after a high half, as the character they spell.
     ///
     /// A high half with no low half after it spells nothing, and the cursor
     /// stops after the high half, so an escape after it reads on its own.
     fn code_point(&mut self) -> Option<char> {
-        let high = self.hex4()?;
+        let high = self.hex(4)?;
         let code = match high {
             0xD800..=0xDBFF => {
                 let after_high = self.at;
                 let low = match (self.peek(), self.peek_at(1)) {
                     (Some(b'\\'), Some(b'u')) => {
                         self.at += 2;
-                        self.hex4()
+                        self.hex(4)
                     },
                     _ => None,
                 };
@@ -717,9 +869,11 @@ impl<'a> Reader<'a> {
         char::from_u32(code)
     }
 
-    fn hex4(&mut self) -> Option<u32> {
+    /// Reads the `digits` hex digits at the cursor as the number they spell,
+    /// or `None` where fewer follow, with the cursor after those that do.
+    fn hex(&mut self, digits: usize) -> Option<u32> {
         let mut code = 0;
-        for _ in 0..4 {
+        for _ in 0..digits {
             let digit = self.peek().and_then(|byte| char::from(byte).to_digit(16))?;
             code = code * 16 + digit;
             self.at += 1;
@@ -731,11 +885,12 @@ impl<'a> Reader<'a> {
     /// [`read`].
     ///
     /// A number spelled outside JSON, as JSON5 and hand-written files spell
-    /// one, reads as the number it means, marked recovered. Each rule of
-    /// JSON's grammar it breaks records a problem over the whole number,
-    /// whose fix respells the number as JSON. `Infinity` and `NaN` read as
-    /// floats that no fix spells. A run that no respelling makes a number
-    /// reads as the string it spells.
+    /// one, reads as the number it means, marked respelled. Each rule of
+    /// JSON's grammar it breaks that the dialect does not take records a
+    /// problem over the whole number, whose fix respells the number as JSON,
+    /// and a number with such a problem reads recovered. `Infinity` and `NaN`
+    /// read as floats that no fix spells. A run that no respelling makes a
+    /// number reads as the string it spells, recovered.
     fn number(&mut self, key: Option<&str>) -> NodeId {
         let start = self.at;
         self.at += self.text.as_bytes()[start..self.end]
@@ -750,23 +905,29 @@ impl<'a> Reader<'a> {
             return self.builder.scalar(key, span, number_value(run));
         }
 
-        let id = match respell(run) {
+        let (id, flagged) = match respell(run) {
             Some(respelled) => {
+                let mut flagged = false;
                 for (kind, message) in respelled.broken {
                     let fix = respelled
                         .json
                         .as_ref()
                         .map(|json| fix(json.as_str(), span.clone(), json, true));
-                    self.error(kind, span.clone(), message, fix);
+                    flagged |= self.error(kind, span.clone(), message, fix);
                 }
-                self.builder.scalar(key, span, respelled.value)
+                let id = self.builder.scalar(key, span, respelled.value);
+                self.builder.mark_respelled(id);
+                (id, flagged)
             },
             None => {
-                self.error(ProblemKind::NotANumber, span.clone(), "not a number", None);
-                self.builder.scalar(key, span, Scalar::Str(run))
+                let flagged =
+                    self.error(ProblemKind::NotANumber, span.clone(), "not a number", None);
+                (self.builder.scalar(key, span, Scalar::Str(run)), flagged)
             },
         };
-        self.builder.mark_recovered(id);
+        if flagged {
+            self.builder.mark_recovered(id);
+        }
         id
     }
 
@@ -850,7 +1011,8 @@ impl<'a> Reader<'a> {
             .map_or(self.end, |at| start + at)
     }
 
-    /// Skips blank space and comments, each comment with a warning.
+    /// Skips blank space and comments, each comment with a warning in a
+    /// dialect that has no comments.
     fn blank(&mut self) {
         loop {
             match (self.peek(), self.peek_at(1)) {
@@ -890,7 +1052,7 @@ impl<'a> Reader<'a> {
     }
 
     fn comment(&mut self, span: Range<usize>) {
-        self.builder.problem(Problem {
+        self.flag(Problem {
             kind: ProblemKind::Comment,
             level: Level::Warning,
             span,
@@ -899,21 +1061,35 @@ impl<'a> Reader<'a> {
         });
     }
 
-    /// Records an error of `kind` on `span` of the text.
+    /// Records an error of `kind` on `span` of the text, unless the dialect
+    /// takes what it stands for, and answers whether it recorded it.
     fn error(
         &mut self,
         kind: ProblemKind,
         span: Range<usize>,
         message: impl Into<String>,
         fix: Option<Fix>,
-    ) {
-        self.builder.problem(Problem {
+    ) -> bool {
+        self.flag(Problem {
             kind,
             level: Level::Error,
             span,
             message: message.into(),
             fix,
-        });
+        })
+    }
+
+    /// Records `problem`, unless the dialect takes what its kind stands for,
+    /// and answers whether it recorded it.
+    ///
+    /// Every problem the reader finds passes here, so a node it marks
+    /// recovered for a problem of its own is one whose problem stands.
+    fn flag(&mut self, problem: Problem) -> bool {
+        if self.dialect.allows(problem.kind) {
+            return false;
+        }
+        self.builder.problem(problem);
+        true
     }
 
     fn peek(&self) -> Option<u8> {
@@ -1198,6 +1374,10 @@ mod tests {
 
     fn read_lines(text: &str) -> Arc<Doc> {
         json::read("orders.ndjson", Arc::from(text), Dialect::Ndjson)
+    }
+
+    fn read_as(text: &str, dialect: Dialect) -> Arc<Doc> {
+        json::read("settings.json", Arc::from(text), dialect)
     }
 
     fn records(doc: &Arc<Doc>) -> Vec<Value> {
@@ -2014,6 +2194,180 @@ mod tests {
                 ],
                 vec!["$[1]".to_string()],
             ),
+        );
+    }
+
+    /// JSONC takes the board file's comment and trailing commas, and JSON5
+    /// also its single quotes, its unquoted key, and its leading dot. A
+    /// construct the dialect takes marks no node recovered.
+    #[test]
+    fn the_dialect_decides_the_errors() {
+        let [jsonc, json5] =
+            [Dialect::Jsonc, Dialect::Json5].map(|dialect| read_as(STOAT_JSON, dialect));
+
+        assert_eq!(
+            (
+                kinds(&jsonc),
+                recovered(&jsonc),
+                kinds(&json5),
+                recovered(&json5)
+            ),
+            (
+                vec![
+                    ProblemKind::MissingComma,
+                    ProblemKind::SingleQuotes,
+                    ProblemKind::UnquotedKey,
+                    ProblemKind::DigitSeparator,
+                    ProblemKind::LeadingDot,
+                    ProblemKind::UnterminatedString,
+                    ProblemKind::MissingCloser,
+                ],
+                [
+                    "$.editor",
+                    "$.editor.theme",
+                    "$.editor.wrap",
+                    "$.limits",
+                    "$.limits.max_files",
+                    "$.limits.timeout",
+                    "$.motd",
+                ]
+                .map(String::from)
+                .to_vec(),
+                vec![
+                    ProblemKind::MissingComma,
+                    ProblemKind::DigitSeparator,
+                    ProblemKind::UnterminatedString,
+                    ProblemKind::MissingCloser,
+                ],
+                ["$.editor", "$.limits", "$.limits.max_files", "$.motd"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+        );
+    }
+
+    /// JSON5 takes hex, a leading `+`, a leading or trailing `.`, and
+    /// `Infinity` with no problem, and a grid cell and a query literal show
+    /// the meant value. A digit separator stays an error, which marks its
+    /// number recovered.
+    #[test]
+    fn json5_numbers_read_as_what_they_mean() {
+        let doc = read_as("[0x1F, +1, .5, 5., -Infinity, +.5_0]", Dialect::Json5);
+        let shown: Vec<(String, String)> = records(&doc)[..4]
+            .iter()
+            .map(|value| (value.to_string(), edit::literal(value)))
+            .collect();
+
+        assert_eq!(
+            (respellings(&doc), recovered(&doc), shown),
+            (
+                vec![safe(ProblemKind::DigitSeparator, "0.50")],
+                vec!["$[5]".to_string()],
+                [("31", "31"), ("1", "1"), ("0.5", "0.5"), ("5", "5.0")]
+                    .map(|(cell, literal)| (cell.to_string(), literal.to_string()))
+                    .to_vec(),
+            ),
+        );
+    }
+
+    /// JSON5 reads `\'` in double quotes, `\0`, `\v`, and `\xHH`, and a `\`
+    /// before a line break continues the string. A single-quoted string reads
+    /// unrecovered. JSONC records each of those escapes as unknown and ends
+    /// the string at the line break.
+    #[test]
+    fn json5_reads_its_escapes_and_continued_lines() {
+        let escapes = r#"["it\'s", "\0\v\x41", "\x4g", 'b']"#;
+        let json5 = read_as(escapes, Dialect::Json5);
+        let continued = ["\"a\\\nb\"", "\"a\\\r\nb\""].map(|text| {
+            let json5 = read_as(text, Dialect::Json5);
+            let jsonc = read_as(text, Dialect::Jsonc);
+            (records(&json5), kinds(&json5), kinds(&jsonc))
+        });
+        let read_through = (
+            vec![Value::Str(Arc::from("ab"))],
+            Vec::new(),
+            vec![ProblemKind::UnterminatedString, ProblemKind::TextAfterValue],
+        );
+
+        assert_eq!(
+            (
+                records(&json5),
+                places(&json5),
+                recovered(&json5),
+                kinds(&read_as(escapes, Dialect::Jsonc)),
+                continued,
+            ),
+            (
+                vec![
+                    Value::Str(Arc::from("it's")),
+                    Value::Str(Arc::from("\0\u{b}A")),
+                    Value::Str(Arc::from("\u{fffd}g")),
+                    Value::Str(Arc::from("b")),
+                ],
+                vec![(1, 24, "string: bad \\x escape")],
+                Vec::<String>::new(),
+                vec![
+                    ProblemKind::BadEscape,
+                    ProblemKind::BadEscape,
+                    ProblemKind::BadEscape,
+                    ProblemKind::BadEscape,
+                    ProblemKind::BadEscape,
+                    ProblemKind::SingleQuotes,
+                ],
+                [read_through.clone(), read_through],
+            ),
+        );
+    }
+
+    /// A container nested too deep ends at its own closer, past the strings
+    /// in it. An escaped quote stays inside its string, and a `\` before a
+    /// line break ends a JSON string there and continues a JSON5 one, whose
+    /// bracket on the next line stays inside it.
+    #[test]
+    fn a_deep_container_skips_its_strings_as_the_dialect_reads_them() {
+        let deep = |inner: &str, dialect| {
+            let text = format!("{}{inner}{}", "[".repeat(513), "]".repeat(513));
+            read_as(&text, dialect)
+        };
+        let docs = [
+            deep("'a\\']'", Dialect::Json),
+            deep("\"a\\\n", Dialect::Json),
+            deep("'a\\\n]'", Dialect::Json5),
+        ];
+        let too_deep = vec![(1, 513, "nests deeper than 512 levels")];
+
+        assert_eq!(
+            docs.each_ref().map(places),
+            [too_deep.clone(), too_deep.clone(), too_deep],
+        );
+    }
+
+    /// A `//` or `/*` comment on the first line picks a dialect by an
+    /// editor's mode word, after a BOM and blank space. A value's line, and a
+    /// modeline past the first line, pick none.
+    #[test]
+    fn a_modeline_picks_the_dialect() {
+        let texts = [
+            "// -*- mode: jsonc -*-\n{}",
+            "/* vim: ft=json5 */",
+            "\u{feff}  // vim: set filetype=jsonc:",
+            "\t/* syntax=json5 */",
+            "{\"mode\": \"jsonc\"}",
+            "[1] // mode: jsonc",
+            "// settings\n// mode: jsonc",
+        ];
+
+        assert_eq!(
+            texts.map(json::modeline),
+            [
+                Some(Dialect::Jsonc),
+                Some(Dialect::Json5),
+                Some(Dialect::Jsonc),
+                Some(Dialect::Json5),
+                None,
+                None,
+                None,
+            ],
         );
     }
 }
