@@ -363,7 +363,7 @@ mod tests {
     };
     use crate::{
         chip::chips,
-        doc::json,
+        doc::json::{self, Dialect},
         source::{DocRelation, Relation},
         syntax::parser,
         temporal::Temporal,
@@ -444,7 +444,7 @@ mod tests {
     /// each read back without a diagnostic.
     #[test]
     fn literals_read_back_as_the_value() {
-        let doc = json::parse("n.json", Arc::from("[52.00]")).expect("the JSON parses");
+        let doc = json::read("n.json", Arc::from("[52.00]"), Dialect::Json);
         let file = Arc::new(DocRelation(doc))
             .scan()
             .next()

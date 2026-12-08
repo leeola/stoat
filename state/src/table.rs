@@ -63,7 +63,7 @@ use stoat_kit::{
     doc::{
         Doc, DocError, NodeRef,
         csv::{self, CsvOptions},
-        json,
+        json::{self, Dialect},
     },
     edit,
     plan::{self, IntoMode},
@@ -2536,6 +2536,10 @@ impl Job {
                     Some(doc) => doc,
                     None => match read_doc(&name, Arc::from(rope.to_string()), format) {
                         Ok(doc) => {
+                            if let Some(guess) = guess(&doc) {
+                                sink.refuse(format!("{name}: {guess}"));
+                                return;
+                            }
                             if !sink.send(TableMsg::Loaded(Arc::clone(&doc))) {
                                 return;
                             }
@@ -2845,6 +2849,9 @@ impl TableCatalog {
             None => read_doc(&name, text, format),
         }
         .map_err(|error| failed(&error))?;
+        if let Some(guess) = guess(&doc) {
+            return Err(failed(&guess));
+        }
         self.docs.borrow_mut().insert(key, Arc::clone(&doc));
         Ok(doc)
     }
@@ -3809,13 +3816,16 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 /// A CSV or a TSV reads its columns, its delimiter, and its header row. A JSON
 /// root array reads its elements, and any other root reads as one object.
 /// NDJSON reads its lines.
+///
+/// A document with errors adds their count, so its shape is not taken for a
+/// clean file's.
 fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
     let header = |delimiter: &str| {
         let cols = counted(doc.columns().len(), "col");
         format!("{cols} \u{b7} {delimiter} \u{b7} header row")
     };
 
-    match format {
+    let shape = match format {
         SourceFormat::Csv => header("comma"),
         SourceFormat::Tsv => header("tab"),
         SourceFormat::Json => match doc.root().kind() {
@@ -3823,6 +3833,10 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
             _ => "1 object".to_string(),
         },
         SourceFormat::Ndjson => counted(doc.record_count(), "line"),
+    };
+    match doc.error_count() {
+        0 => shape,
+        errors => format!("{shape} \u{b7} {}", counted(errors, "error")),
     }
 }
 
@@ -4100,6 +4114,9 @@ fn csv_options(
 }
 
 /// Reads `text` as a document of `format`, named `name`.
+///
+/// A JSON or NDJSON text always reads, and the document carries its errors as
+/// problems. Only a CSV or a TSV text can fail to read.
 pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<Doc>, DocError> {
     match format {
         SourceFormat::Csv => csv::parse(name, text, CsvOptions::default()),
@@ -4111,9 +4128,21 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
                 ..CsvOptions::default()
             },
         ),
-        SourceFormat::Json => json::parse(name, text),
-        SourceFormat::Ndjson => json::parse_lines(name, text),
+        SourceFormat::Json => Ok(json::read(name, text, Dialect::Json)),
+        SourceFormat::Ndjson => Ok(json::read(name, text, Dialect::Ndjson)),
     }
+}
+
+/// The first place where the reader of `doc` had to guess what its text
+/// means, as `line L, column C: message`.
+///
+/// A view refuses a document with such a place, since its values would show
+/// the guess as the file's. A document whose errors all carry a safe fix
+/// answers `None`, and its values read as the fixes would repair them.
+fn guess(doc: &Doc) -> Option<String> {
+    let problem = doc.guessed()?;
+    let (line, column) = doc.position(problem.span.start);
+    Some(format!("line {line}, column {column}: {}", problem.message))
 }
 
 /// The width of each column in cells, the wider of its header and its widest
@@ -4684,6 +4713,7 @@ mod tests {
                 false,
             ),
             sent(job("[{]", SourceFormat::Json, ""), false),
+            sent(job("[1,]", SourceFormat::Json, ""), false),
             sent(job(SALES, SourceFormat::Csv, "filter ("), false),
             sent(job(SALES, SourceFormat::Csv, "from nope"), false),
             sent(job(SALES, SourceFormat::Csv, "delete"), false),
@@ -4697,11 +4727,52 @@ mod tests {
                 vec!["loaded 2", "planned raw", "rows 2", "done 2"],
                 vec!["loaded 2", "planned query", "rows 1", "done 1"],
                 vec!["refused E-source"],
+                vec!["loaded 1", "planned raw", "rows 1", "done 1"],
                 vec!["loaded 2", "refused E-syntax E-syntax"],
                 vec!["loaded 2", "refused E-unknown-source"],
                 vec!["loaded 2", "planned raw", "error E-unsupported"],
                 vec!["planned raw", "rows 2", "done 2"],
                 vec![],
+            ],
+        );
+    }
+
+    /// A query's file source is refused with the place where the reader had
+    /// to guess what its JSON means, and one whose errors each have a safe fix
+    /// reads.
+    #[test]
+    fn a_file_source_refuses_a_guessed_json_text() {
+        let catalog = TableCatalog {
+            implied: None,
+            sources: Sources {
+                root: PathBuf::from("/w"),
+                dir: PathBuf::from("/w"),
+                buffers: vec![
+                    (PathBuf::from("/w/bad.json"), Rope::from("[{]")),
+                    (PathBuf::from("/w/word.json"), Rope::from("[tru]")),
+                    (PathBuf::from("/w/fixed.json"), Rope::from("[1,]")),
+                ],
+                ..sources()
+            },
+            docs: RefCell::default(),
+            attached: RefCell::default(),
+        };
+        let rows = |path| {
+            catalog
+                .resolve(SourceName::File(path), &[])
+                .map(|relation| relation.scan().count())
+        };
+
+        assert_eq!(
+            [rows("bad.json"), rows("word.json"), rows("fixed.json")],
+            [
+                Err(SourceError::Failed(
+                    "bad.json: line 1, column 3: missing } for the object on line 1".to_string()
+                )),
+                Err(SourceError::Failed(
+                    "word.json: line 1, column 2: unexpected text".to_string()
+                )),
+                Ok(1),
             ],
         );
     }
@@ -4981,8 +5052,9 @@ mod tests {
     }
 
     /// The facts read a TSV's columns and its tab, a JSON object root as one
-    /// object and a root array by its elements, one of them singular, NDJSON by
-    /// its lines with their thousands grouped, and nothing before the first read.
+    /// object and a root array by its elements, one of them singular, a JSON
+    /// file's errors by their count, NDJSON by its lines with their thousands
+    /// grouped, and nothing before the first read.
     #[test]
     fn status_facts_follow_the_format() {
         let facts = |format, text: Option<&str>| {
@@ -5001,6 +5073,7 @@ mod tests {
                 facts(SourceFormat::Json, Some("{\"a\": 1}")),
                 facts(SourceFormat::Json, Some("[{}, {}]")),
                 facts(SourceFormat::Json, Some("[{}]")),
+                facts(SourceFormat::Json, Some("[1,]")),
                 facts(SourceFormat::Ndjson, Some(&lines)),
                 facts(SourceFormat::Csv, None),
             ],
@@ -5009,6 +5082,7 @@ mod tests {
                 "1 object",
                 "array of 2 objects",
                 "array of 1 object",
+                "array of 1 object \u{b7} 1 error",
                 "1,200 lines",
                 "",
             ],

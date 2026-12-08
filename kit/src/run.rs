@@ -1175,7 +1175,7 @@ mod tests {
         doc::{
             Doc,
             csv::{self, CsvOptions},
-            json,
+            json::{self, Dialect},
         },
         fixtures::{CI, ORDERS, REPS, SALES},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, Sink, TableName},
@@ -1353,7 +1353,7 @@ mod tests {
     }
 
     fn json_doc(text: &str) -> Arc<Doc> {
-        json::parse("orders.json", Arc::from(text)).expect("the JSON parses")
+        json::read("orders.json", Arc::from(text), Dialect::Json)
     }
 
     /// A CSV document of one column `n` holding `0` through `count - 1`.

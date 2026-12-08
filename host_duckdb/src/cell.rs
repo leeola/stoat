@@ -15,7 +15,7 @@ use duckdb::types::{TimeUnit, Value as DuckValue, ValueRef};
 use rust_decimal::Decimal;
 use std::sync::Arc;
 use stoat_kit::{
-    doc::json,
+    doc::json::{self, Dialect},
     temporal::Temporal,
     value::{Record, Value},
 };
@@ -126,13 +126,17 @@ fn owned(value: &DuckValue, ty: &DuckType, column: &str) -> Value {
 
 /// A text cell, read as a document when the column is JSON.
 ///
-/// A JSON text kit cannot read stays a string.
+/// A JSON text whose meaning kit's reader had to guess at stays a string, as
+/// the table view refuses such a file.
 fn text(bytes: &[u8], ty: &DuckType, column: &str) -> Value {
     let text: Arc<str> = String::from_utf8_lossy(bytes).into();
-    match ty {
-        DuckType::Json => json::parse(column, text.clone())
-            .map_or_else(|_| Value::Str(text), |doc| Value::Node(doc.root())),
-        _ => Value::Str(text),
+    let DuckType::Json = ty else {
+        return Value::Str(text);
+    };
+    let doc = json::read(column, text.clone(), Dialect::Json);
+    match doc.guessed() {
+        Some(_) => Value::Str(text),
+        None => Value::Node(doc.root()),
     }
 }
 

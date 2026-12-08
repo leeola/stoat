@@ -808,7 +808,7 @@ mod tests {
         doc::{
             Doc,
             csv::{self, CsvOptions},
-            json,
+            json::{self, Dialect},
         },
         fixtures::{ORDERS, SALES},
         source::{DocRelation, Relation, Row},
@@ -834,7 +834,7 @@ mod tests {
     }
 
     fn json_rows(text: &str) -> Vec<Row> {
-        scan(json::parse("orders.json", Arc::from(text)).expect("the JSON parses"))
+        scan(json::read("orders.json", Arc::from(text), Dialect::Json))
     }
 
     fn names(columns: &[Column]) -> Vec<&str> {

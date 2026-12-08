@@ -9,6 +9,7 @@
 //! rows of a table.
 
 use crate::{
+    doc::problem::{Level, Problem},
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -23,6 +24,11 @@ use std::{
 
 pub mod csv;
 pub mod json;
+pub mod problem;
+
+/// The flag of a [`Node`] the reader had to guess at, or that holds such a
+/// node.
+const RECOVERED: u8 = 1;
 
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
@@ -35,7 +41,10 @@ pub struct Doc {
     strings: Vec<Arc<str>>,
     records: Vec<NodeId>,
     columns: Vec<DocColumn>,
+    /// The offset each line starts at, the first line's 0 first.
     lines: Vec<u32>,
+    /// What the reader found wrong, in the order of their spans.
+    problems: Vec<Problem>,
 }
 
 /// The place of a node in its [`Doc`].
@@ -79,6 +88,10 @@ pub struct DocBuilder {
     open: Vec<(NodeId, Option<NodeId>)>,
     /// The last node added while no container was open.
     top: Option<NodeId>,
+    /// The offset each line starts at, which [`Self::line`] reads while the
+    /// document is still being built.
+    lines: Vec<u32>,
+    problems: Vec<Problem>,
 }
 
 /// A node of a [`Doc`], held with the document so it reads on its own.
@@ -105,6 +118,8 @@ struct Node {
     first_child: Option<NodeId>,
     next_sibling: Option<NodeId>,
     child_count: u32,
+    /// [`RECOVERED`] or nothing.
+    flags: u8,
 }
 
 /// What a [`Node`] holds.
@@ -202,6 +217,40 @@ impl Doc {
         Some((record, field))
     }
 
+    /// What the reader found wrong in the text, in the order of their spans.
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
+    /// The count of the problems that are errors, zero for a text that
+    /// follows its format's grammar.
+    pub fn error_count(&self) -> usize {
+        self.problems
+            .iter()
+            .filter(|problem| problem.level == Level::Error)
+            .count()
+    }
+
+    /// The first problem where the reader had to guess what the text means,
+    /// as [`Problem::guessed`] decides.
+    ///
+    /// A document with none reads as its safe fixes would repair it.
+    pub fn guessed(&self) -> Option<&Problem> {
+        self.problems.iter().find(|problem| problem.guessed())
+    }
+
+    /// The line and the column of byte `at` of the text, each from 1, the
+    /// column counted in characters.
+    ///
+    /// An offset inside a character counts from the character's start, and
+    /// an offset past the end counts from the end.
+    pub fn position(&self, at: usize) -> (u32, u32) {
+        let at = self.text.floor_char_boundary(at);
+        let line = line_of(&self.lines, at);
+        let start = self.lines[line as usize - 1] as usize;
+        (line, offset(self.text[start..at].chars().count() + 1))
+    }
+
     fn node(self: &Arc<Self>, id: NodeId) -> NodeRef {
         NodeRef {
             doc: Arc::clone(self),
@@ -213,6 +262,9 @@ impl Doc {
 impl DocBuilder {
     /// A builder for the document of `text`, read from the file `name`.
     pub fn new(name: &str, text: Arc<str>) -> DocBuilder {
+        let lines = iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| offset(at + 1)))
+            .collect();
         DocBuilder {
             name: Arc::from(name),
             text,
@@ -223,6 +275,8 @@ impl DocBuilder {
             columns: Vec::new(),
             open: Vec::new(),
             top: None,
+            lines,
+            problems: Vec::new(),
         }
     }
 
@@ -267,15 +321,43 @@ impl DocBuilder {
     }
 
     /// Closes the container opened last, at offset `end` of the text.
+    ///
+    /// A container marked recovered marks the container that holds it too, so
+    /// every container around a guess reads recovered.
     pub fn close(&mut self, end: usize) {
-        if let Some((id, _)) = self.open.pop() {
-            self.nodes[index(id)].end = offset(end);
+        let Some((id, _)) = self.open.pop() else {
+            return;
+        };
+        let node = &mut self.nodes[index(id)];
+        node.end = offset(end);
+        if node.flags & RECOVERED != 0 {
+            self.mark_open_recovered();
         }
     }
 
     /// Marks `id` as a default record, one a query reads before any `at`.
     pub fn mark_record(&mut self, id: NodeId) {
         self.records.push(id);
+    }
+
+    /// Records `problem`, something the reader found wrong in the text.
+    pub fn problem(&mut self, problem: Problem) {
+        self.problems.push(problem);
+    }
+
+    /// Marks `id`, a node the reader had to guess at, as recovered, and the
+    /// container open around it.
+    pub fn mark_recovered(&mut self, id: NodeId) {
+        self.nodes[index(id)].flags |= RECOVERED;
+        self.mark_open_recovered();
+    }
+
+    /// Marks the container opened last as recovered, one that holds an error
+    /// in its own text, such as a missing comma between its entries.
+    pub fn mark_open_recovered(&mut self) {
+        if let Some(&(id, _)) = self.open.last() {
+            self.nodes[index(id)].flags |= RECOVERED;
+        }
     }
 
     pub fn set_columns(&mut self, columns: Vec<DocColumn>) {
@@ -286,14 +368,14 @@ impl DocBuilder {
     ///
     /// A builder that added nothing finishes with a null root, so
     /// [`Doc::root`] always answers. A container still open ends where it
-    /// starts.
+    /// starts. The problems sort by their spans, and problems with the same
+    /// span keep the order they were recorded in.
     pub fn finish(mut self) -> Arc<Doc> {
         if self.nodes.is_empty() {
             self.push(NodeKind::Null, None, 0..0);
         }
-        let lines = iter::once(0)
-            .chain(self.text.match_indices('\n').map(|(at, _)| offset(at + 1)))
-            .collect();
+        self.problems
+            .sort_by_key(|problem| (problem.span.start, problem.span.end));
         Arc::new(Doc {
             name: self.name,
             text: self.text,
@@ -301,8 +383,15 @@ impl DocBuilder {
             strings: self.strings,
             records: self.records,
             columns: self.columns,
-            lines,
+            lines: self.lines,
+            problems: self.problems,
         })
+    }
+
+    /// The line of byte `at` of the text, from 1, as a node that starts there
+    /// reads it.
+    pub(crate) fn line(&self, at: usize) -> u32 {
+        line_of(&self.lines, at)
     }
 
     fn open(&mut self, kind: NodeKind, key: Option<&str>, start: usize) -> NodeId {
@@ -341,6 +430,7 @@ impl DocBuilder {
             first_child: None,
             next_sibling: None,
             child_count: 0,
+            flags: 0,
         });
         id
     }
@@ -516,8 +606,17 @@ impl NodeRef {
 
     /// The line the node starts on, from 1, which `@line` answers.
     pub fn line(&self) -> u32 {
-        let start = self.node().start;
-        offset(self.doc.lines.partition_point(|&line| line <= start))
+        line_of(&self.doc.lines, self.node().start as usize)
+    }
+
+    /// Whether the reader had to guess at the node or at something it holds,
+    /// which a tree marks beside the node.
+    ///
+    /// The root never reads recovered. It holds every error of the text, so a
+    /// mark on it would say nothing the document's problems do not.
+    pub fn recovered(&self) -> bool {
+        let node = self.node();
+        node.flags & RECOVERED != 0 && node.parent.is_some()
     }
 
     /// The path from the document's root to the node, which `@path` answers,
@@ -663,8 +762,14 @@ fn index(id: NodeId) -> usize {
     id.0 as usize
 }
 
-/// A byte offset or a count as a `u32`, saturating past `u32::MAX`, which the
-/// readers refuse before they build.
+/// The line, from 1, of byte `at` of a text whose lines start at the offsets
+/// `lines`.
+fn line_of(lines: &[u32], at: usize) -> u32 {
+    offset(lines.partition_point(|&start| start as usize <= at))
+}
+
+/// A byte offset or a count as a `u32`, saturating past `u32::MAX`, past which
+/// no reader reads.
 fn offset(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX)
 }

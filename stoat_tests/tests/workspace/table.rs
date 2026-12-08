@@ -343,7 +343,7 @@ fn a_file_that_does_not_parse_keeps_the_last_rows_and_reports_its_place() {
         (
             vec![(
                 "E-source",
-                "orders.json: line 1, column 3: expected a member name or '}'"
+                "orders.json: line 1, column 3: missing } for the object on line 1"
             )],
             3,
             false,

@@ -15,7 +15,7 @@ use stoat_kit::{
     diag::{Code, Diagnostic},
     doc::{
         csv::{self, CsvOptions},
-        json,
+        json::{self, Dialect},
     },
     plan::{self, IntoMode, TableName},
     run::{self, Event},
@@ -102,7 +102,7 @@ fn csv(text: &str) -> Vec<Value> {
 }
 
 fn ndjson(text: &str) -> Vec<Value> {
-    let doc = json::parse_lines("rows.ndjson", Arc::from(text)).expect("the NDJSON parses");
+    let doc = json::read("rows.ndjson", Arc::from(text), Dialect::Ndjson);
     doc.records().map(Value::Node).collect()
 }
 

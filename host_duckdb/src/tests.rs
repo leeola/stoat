@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use stoat_kit::{
-    doc::json,
+    doc::json::{self, Dialect},
     temporal::Temporal,
     value::{Record, Value},
 };
@@ -114,7 +114,7 @@ fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
 }
 
 fn node(column: &str, text: &str) -> Value {
-    Value::Node(json::parse(column, text.into()).expect("json").root())
+    Value::Node(json::read(column, text.into(), Dialect::Json).root())
 }
 
 fn selec_rejected() -> Result<(), DuckError> {

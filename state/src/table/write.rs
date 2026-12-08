@@ -227,8 +227,9 @@ impl JobRows {
     /// The fields the written columns start from, then the rows.
     ///
     /// A file's fields are its header's names, so a file of no record still
-    /// writes its columns. A file that does not read or parse is refused at
-    /// `step` with its name and the error, as a run words it.
+    /// writes its columns. A file that does not read or parse, or whose JSON
+    /// the reader had to guess at, is refused at `step` with its name and the
+    /// error, as a run words it.
     fn read(self, step: Span) -> Result<(Vec<Arc<str>>, Vec<Row>), Diagnostic> {
         match self {
             JobRows::Previewed { fields, rows } => Ok((fields, rows)),
@@ -244,8 +245,12 @@ impl JobRows {
                     Some(doc) => doc,
                     None => {
                         let text = text.read().map_err(|error| refusal(error.to_string()))?;
-                        table::read_doc(&name, text, format)
-                            .map_err(|error| refusal(error.to_string()))?
+                        let doc = table::read_doc(&name, text, format)
+                            .map_err(|error| refusal(error.to_string()))?;
+                        if let Some(guess) = table::guess(&doc) {
+                            return Err(refusal(guess));
+                        }
+                        doc
                     },
                 };
                 let relation = Arc::new(DocRelation(doc));
@@ -759,7 +764,7 @@ fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Dia
 
 #[cfg(test)]
 mod tests {
-    use super::{created_text, reads, table_name};
+    use super::{FileText, JobRows, created_text, reads, table_name};
     use crate::{
         buffer::BufferId,
         table::{SourceFormat, TableSource},
@@ -768,6 +773,8 @@ mod tests {
         path::{Path, PathBuf},
         time::{Duration, UNIX_EPOCH},
     };
+    use stoat_kit::span::Span;
+    use stoat_text::Rope;
 
     /// A table takes its file's name up to the first dot, lowercased, with a
     /// char outside ASCII letters, digits, and `_` made `_`, and a leading `_`
@@ -826,6 +833,34 @@ mod tests {
                 reads_from(&shop, "/w/far.duckdb"),
             ],
             [true, true, true, false, false],
+        );
+    }
+
+    /// An import is refused, as a run of the file's view is, where the reader
+    /// had to guess what the file's JSON means, and reads a file whose errors
+    /// each have a safe fix.
+    #[test]
+    fn a_file_import_refuses_a_guessed_json_text() {
+        let rows = |text: &str| {
+            let file = JobRows::File {
+                text: FileText::Buffer(Rope::from(text)),
+                name: "orders.json".to_string(),
+                format: SourceFormat::Json,
+                doc: None,
+            };
+            file.read(Span::new(0, 0))
+                .map(|(_, rows)| rows.len())
+                .map_err(|diagnostic| diagnostic.message)
+        };
+
+        assert_eq!(
+            [rows("[{]"), rows("[1,]")],
+            [
+                Err(
+                    "orders.json: line 1, column 3: missing } for the object on line 1".to_string()
+                ),
+                Ok(1),
+            ],
         );
     }
 }

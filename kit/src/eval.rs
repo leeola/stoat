@@ -810,7 +810,7 @@ fn text_value(text: impl AsRef<str>) -> Value {
 mod tests {
     use super::{Notes, eval};
     use crate::{
-        doc::json,
+        doc::json::{self, Dialect},
         fixtures::ORDERS,
         plan::lower_text,
         source::{DocRelation, Relation, Row},
@@ -823,7 +823,7 @@ mod tests {
 
     /// The rows of the three orders of [`ORDERS`].
     fn orders() -> Vec<Row> {
-        let doc = json::parse("orders.json", Arc::from(ORDERS)).expect("the orders parse");
+        let doc = json::read("orders.json", Arc::from(ORDERS), Dialect::Json);
         Arc::new(DocRelation(doc)).scan().collect()
     }
 

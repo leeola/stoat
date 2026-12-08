@@ -769,7 +769,7 @@ fn an_empty_result_says_why_on_its_first_row() {
                 "  view  tree   table  chips and the col\u{2026}  \
                  sort   filter   group   join   edit",
                 "      path                          type              value",
-                "  bad.json: line 1, column 3: expected a member name or '}'",
+                "  bad.json: line 1, column 3: missing } for the object on line 1",
             ],
         ],
     );

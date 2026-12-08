@@ -713,7 +713,7 @@ mod tests {
         diag::{Code, Diagnostic},
         doc::{
             csv::{self, CsvOptions},
-            json,
+            json::{self, Dialect},
         },
         plan::TableName,
         span::Span,
@@ -756,7 +756,7 @@ mod tests {
 
     /// The values of the lines of NDJSON `text`.
     fn ndjson(text: &str) -> Vec<Value> {
-        let doc = json::parse_lines("rows.ndjson", Arc::from(text)).expect("the NDJSON parses");
+        let doc = json::read("rows.ndjson", Arc::from(text), Dialect::Ndjson);
         doc.records().map(Value::Node).collect()
     }
 
