@@ -153,6 +153,15 @@ struct Quoted<'a> {
     misquoted: bool,
 }
 
+/// Where a container's entries end.
+enum End {
+    /// At the container's closing bracket, these bytes, which the cursor has
+    /// stepped past.
+    Closer(Range<usize>),
+    /// Where the closer is missing, at the cursor.
+    Missing,
+}
+
 /// Reads `text`, the file `name`, under `dialect` into a document, with a
 /// [`Problem`] for each error.
 ///
@@ -303,18 +312,22 @@ impl<'a> Reader<'a> {
         };
         let open = self.at;
         let id = self.builder.open_record(key, open);
+        self.builder.bracketed(id);
         self.closers.push(b'}');
         self.at += 1;
 
-        while !self.ends(b'}', open) {
+        let end = loop {
+            if let Some(end) = self.ends(b'}', open) {
+                break end;
+            }
             match self.peek() {
                 Some(b',') => self.extra_comma(),
                 _ => self.member(depth),
             }
-        }
+        };
 
         self.closers.pop();
-        self.builder.close(self.at);
+        self.close(end);
         id
     }
 
@@ -324,10 +337,14 @@ impl<'a> Reader<'a> {
         };
         let open = self.at;
         let id = self.builder.open_list(key, open);
+        self.builder.bracketed(id);
         self.closers.push(b']');
         self.at += 1;
 
-        while !self.ends(b']', open) {
+        let end = loop {
+            if let Some(end) = self.ends(b']', open) {
+                break end;
+            }
             if self.peek() == Some(b',') {
                 self.extra_comma();
                 continue;
@@ -337,10 +354,10 @@ impl<'a> Reader<'a> {
                 self.builder.mark_record(element);
             }
             self.separator(b']', element);
-        }
+        };
 
         self.closers.pop();
-        self.builder.close(self.at);
+        self.close(end);
         id
     }
 
@@ -354,6 +371,7 @@ impl<'a> Reader<'a> {
         let Some((span, name, flagged)) = self.key() else {
             return self.skip_unexpected();
         };
+        self.builder.key_span(span.clone());
         self.blank();
         if self.peek() == Some(b':') {
             self.at += 1;
@@ -404,29 +422,39 @@ impl<'a> Reader<'a> {
         Some((start..end, Cow::Borrowed(name), flagged))
     }
 
-    /// Whether the container opened at `open`, whose closer is `closer`, ends
-    /// at the cursor, past blank space and any closer no container takes.
+    /// Where the container opened at `open`, whose closer is `closer`, ends
+    /// at the cursor, past blank space and any closer no container takes, or
+    /// `None` while its entries go on.
     ///
     /// The container ends at its closer, which the cursor steps past. It also
     /// ends where its closer is missing, which is at the end or at the closer
     /// of an outer container. The cursor stays on that closer.
-    fn ends(&mut self, closer: u8, open: usize) -> bool {
+    fn ends(&mut self, closer: u8, open: usize) -> Option<End> {
         loop {
             self.blank();
             match self.peek() {
                 Some(byte) if byte == closer => {
+                    let bracket = self.at..self.at + 1;
                     self.at += 1;
-                    return true;
+                    return Some(End::Closer(bracket));
                 },
                 Some(byte @ (b']' | b'}')) if !self.closers.contains(&byte) => {
                     self.unexpected_closer(byte);
                 },
                 None | Some(b']' | b'}') => {
                     self.missing_closer(closer, open);
-                    return true;
+                    return Some(End::Missing);
                 },
-                Some(_) => return false,
+                Some(_) => return None,
             }
+        }
+    }
+
+    /// Closes the container opened last where its entries `end`.
+    fn close(&mut self, end: End) {
+        match end {
+            End::Closer(bracket) => self.builder.close_at(bracket),
+            End::Missing => self.builder.close(self.at),
         }
     }
 
@@ -445,6 +473,7 @@ impl<'a> Reader<'a> {
         match self.peek() {
             Some(b',') => {
                 let comma = self.at..self.at + 1;
+                self.builder.separator(value, comma.clone());
                 self.at += 1;
                 self.blank();
                 if self.peek() == Some(closer) {
@@ -1523,6 +1552,68 @@ mod tests {
                 orders[2].field("coupon").map(|coupon| coupon.kind())
             ),
             (None, Some(Kind::Null)),
+        );
+    }
+
+    /// A member knows the bytes of its key, of the comma after it, and of its
+    /// whole entry. A list element has no key, and a container's last entry
+    /// no comma.
+    #[test]
+    fn a_member_knows_its_key_its_comma_and_its_entry() {
+        let doc = read(r#"{"a" : 1 , "b": [2]}"#);
+        let a = doc.root().first_child().expect("the member a");
+        let b = a.next_sibling().expect("the member b");
+        let two = b.first_child().expect("the element 2");
+        let texts = |node: &NodeRef| {
+            [node.key_span(), node.separator(), Some(node.entry_span())]
+                .map(|span| span.map(|span| &doc.text()[span]))
+        };
+
+        assert_eq!(
+            (
+                [texts(&a), texts(&b), texts(&two)],
+                b.next_sibling().map(|node| node.span()),
+            ),
+            (
+                [
+                    [Some("\"a\""), Some(","), Some("\"a\" : 1 ,")],
+                    [Some("\"b\""), None, Some("\"b\": [2]")],
+                    [None, None, Some("2")],
+                ],
+                None,
+            ),
+        );
+    }
+
+    /// A container knows its brackets, and one whose closer is missing knows
+    /// only its opening one. A scalar and the root of an NDJSON file have
+    /// none.
+    #[test]
+    fn an_unclosed_container_has_no_closing_bracket() {
+        let brackets = |node: &NodeRef| (node.open_bracket(), node.close_bracket());
+        let closed = read(r#"{"a": [1]}"#).root();
+        let list = closed.first_child().expect("the list");
+        let one = list.first_child().expect("the element");
+        let open = read(r#"{"a": [1"#).root();
+        let unclosed = open.first_child().expect("the unclosed list");
+
+        assert_eq!(
+            [
+                brackets(&closed),
+                brackets(&list),
+                brackets(&one),
+                brackets(&open),
+                brackets(&unclosed),
+                brackets(&read_lines("1\n").root()),
+            ],
+            [
+                (Some(0..1), Some(9..10)),
+                (Some(6..7), Some(8..9)),
+                (None, None),
+                (Some(0..1), None),
+                (Some(6..7), None),
+                (None, None),
+            ],
         );
     }
 

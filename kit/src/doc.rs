@@ -40,6 +40,16 @@ const RECOVERED: u8 = 1;
 /// apart from [`RECOVERED`].
 const RESPELLED: u8 = 2;
 
+/// The flag of a container [`Node`] whose first byte is its opening bracket,
+/// such as the `{` of a JSON object.
+const OPENED: u8 = 4;
+
+/// The flag of a container [`Node`] whose last byte is its closing bracket.
+///
+/// A container whose closer is missing lacks it, though its first byte is
+/// its opening bracket.
+const CLOSED: u8 = 8;
+
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
 /// A [`DocBuilder`] makes one, and a [`NodeRef`] reads it.
@@ -114,6 +124,9 @@ pub struct DocBuilder {
     lines: Vec<u32>,
     problems: Vec<Problem>,
     format: Format,
+    /// The bytes of the key of the node added next, which
+    /// [`Self::key_span`] records.
+    pending_key: Option<Range<usize>>,
 }
 
 /// A node of a [`Doc`], held with the document so it reads on its own.
@@ -134,13 +147,22 @@ struct Node {
     kind: NodeKind,
     start: u32,
     end: u32,
+    /// The bytes of the key the text spells the node under, quotes included,
+    /// empty for a node with none.
+    key_start: u32,
+    key_end: u32,
+    /// The bytes of the separator after the node's value, such as the comma
+    /// after an entry, empty for a node with none.
+    sep_start: u32,
+    sep_end: u32,
     parent: Option<NodeId>,
     key: Option<u32>,
     position: u32,
     first_child: Option<NodeId>,
     next_sibling: Option<NodeId>,
     child_count: u32,
-    /// [`RECOVERED`] and [`RESPELLED`], each set or not.
+    /// [`RECOVERED`], [`RESPELLED`], [`OPENED`], and [`CLOSED`], each set or
+    /// not.
     flags: u8,
 }
 
@@ -325,6 +347,7 @@ impl DocBuilder {
             lines,
             problems: Vec::new(),
             format: Format::Json(Dialect::Json),
+            pending_key: None,
         }
     }
 
@@ -368,6 +391,12 @@ impl DocBuilder {
         self.open(NodeKind::Tagged(tag), key, start)
     }
 
+    /// Marks `id`, a container just opened, as one whose first byte is its
+    /// opening bracket.
+    pub fn bracketed(&mut self, id: NodeId) {
+        self.nodes[index(id)].flags |= OPENED;
+    }
+
     /// Closes the container opened last, at offset `end` of the text.
     ///
     /// A container marked recovered marks the container that holds it too, so
@@ -381,6 +410,29 @@ impl DocBuilder {
         if node.flags & RECOVERED != 0 {
             self.mark_open_recovered();
         }
+    }
+
+    /// Closes the container opened last at `bracket`, its closing bracket,
+    /// which ends the container's span.
+    pub fn close_at(&mut self, bracket: Range<usize>) {
+        if let Some(&(id, _)) = self.open.last() {
+            self.nodes[index(id)].flags |= CLOSED;
+        }
+        self.close(bracket.end);
+    }
+
+    /// Records `span` as the bytes of the key of the node added next, quotes
+    /// included.
+    pub fn key_span(&mut self, span: Range<usize>) {
+        self.pending_key = Some(span);
+    }
+
+    /// Records `span` as the separator after the value of `id`, such as the
+    /// comma after an entry.
+    pub fn separator(&mut self, id: NodeId, span: Range<usize>) {
+        let node = &mut self.nodes[index(id)];
+        node.sep_start = offset(span.start);
+        node.sep_end = offset(span.end);
     }
 
     /// Marks `id` as a default record, one a query reads before any `at`.
@@ -481,10 +533,15 @@ impl DocBuilder {
             self.nodes[index(parent)].child_count += 1;
         }
 
+        let key_span = self.pending_key.take().unwrap_or_default();
         self.nodes.push(Node {
             kind,
             start: offset(span.start),
             end: offset(span.end),
+            key_start: offset(key_span.start),
+            key_end: offset(key_span.end),
+            sep_start: 0,
+            sep_end: 0,
             parent,
             key,
             position,
@@ -553,6 +610,19 @@ impl NodeRef {
     /// The node that holds this one, or `None` for the root.
     pub fn parent(&self) -> Option<NodeRef> {
         self.node().parent.map(|id| self.with(id))
+    }
+
+    /// The first node this one holds, or `None` for a node that holds none.
+    ///
+    /// A tagged node's first node is its payload.
+    pub fn first_child(&self) -> Option<NodeRef> {
+        self.node().first_child.map(|id| self.with(id))
+    }
+
+    /// The node after this one among the nodes of its container, or `None`
+    /// for the last of them.
+    pub fn next_sibling(&self) -> Option<NodeRef> {
+        self.node().next_sibling.map(|id| self.with(id))
     }
 
     /// The last field named `name` of a record node, or of a tagged node's
@@ -663,6 +733,51 @@ impl NodeRef {
     /// and `52.00` stays `52.00`.
     pub fn text(&self) -> &str {
         self.doc.text.get(self.span()).unwrap_or_default()
+    }
+
+    /// The bytes of the key the text spells the node under, quotes included,
+    /// or `None` for a node with no key in the text, such as a list element
+    /// or a table's cell.
+    pub fn key_span(&self) -> Option<Range<usize>> {
+        let node = self.node();
+        nonempty(node.key_start, node.key_end)
+    }
+
+    /// The bytes of the separator after the node's value, such as the comma
+    /// after an entry, or `None` where none follows, as after a container's
+    /// last entry.
+    pub fn separator(&self) -> Option<Range<usize>> {
+        let node = self.node();
+        nonempty(node.sep_start, node.sep_end)
+    }
+
+    /// The bytes of the node's whole entry in its container, from its key
+    /// through the separator after it, with blank space between them.
+    ///
+    /// A node with no key starts the entry, and one with no separator ends
+    /// it.
+    pub fn entry_span(&self) -> Range<usize> {
+        let span = self.span();
+        let start = self.key_span().map_or(span.start, |key| key.start);
+        let end = self.separator().map_or(span.end, |separator| separator.end);
+        start..end
+    }
+
+    /// The byte of the node's opening bracket, such as the `{` of a JSON
+    /// object, or `None` for a node the text opens with no bracket, such as a
+    /// scalar or the root list of an NDJSON file.
+    pub fn open_bracket(&self) -> Option<Range<usize>> {
+        let node = self.node();
+        let start = node.start as usize;
+        (node.flags & OPENED != 0).then(|| start..start + 1)
+    }
+
+    /// The byte of the node's closing bracket, or `None` for a node the text
+    /// closes with no bracket, as a container whose closer is missing.
+    pub fn close_bracket(&self) -> Option<Range<usize>> {
+        let node = self.node();
+        let end = node.end as usize;
+        (node.flags & CLOSED != 0).then(|| end - 1..end)
     }
 
     /// The line the node starts on, from 1, which `@line` answers.
@@ -836,6 +951,12 @@ fn is_name(key: &str) -> bool {
 
 fn index(id: NodeId) -> usize {
     id.0 as usize
+}
+
+/// The bytes `start..end` of a node's part, or `None` for the empty range
+/// that stands for a part the node lacks.
+fn nonempty(start: u32, end: u32) -> Option<Range<usize>> {
+    (start < end).then_some(start as usize..end as usize)
 }
 
 /// The line, from 1, of byte `at` of a text whose lines start at the offsets
