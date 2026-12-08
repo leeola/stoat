@@ -1852,6 +1852,7 @@ on key {
         k -> TableCatalogPrev();
         Up -> TableCatalogPrev();
         Enter -> TableCatalogOpen() "open";
+        i -> TableCatalogImport() "import csv";
         q -> TableView();
     }
     view == table && table_focus == cell && mode == insert {

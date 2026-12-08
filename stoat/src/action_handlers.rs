@@ -745,6 +745,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableCatalogNext => table::catalog_step(stoat, true),
         ActionKind::TableCatalogPrev => table::catalog_step(stoat, false),
         ActionKind::TableCatalogOpen => table::catalog_open(stoat),
+        ActionKind::TableCatalogImport => table::catalog_import(stoat),
         ActionKind::TableApply => table::apply(stoat),
         ActionKind::TableImport => table::import(stoat),
         ActionKind::TableNoticeClose => table::close_notice(stoat),

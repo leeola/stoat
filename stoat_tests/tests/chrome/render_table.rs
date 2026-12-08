@@ -2699,9 +2699,10 @@ fn the_selected_catalog_row_is_one_bar_across_the_panel() {
 }
 
 /// A catalog panel's foot stands a blank line under its rows. A rule runs a
-/// cell inside each side of the panel in `ui.divider`, and the line under it
-/// lists the panel's labeled keys from the second cell, each key in
-/// `ui.table.catalog.key` and the words after it in `ui.text.muted`.
+/// cell inside each side of the panel in `ui.divider`, and the lines under it
+/// list the panel's labeled keys from the second cell, wrapped by whole hint,
+/// each key in `ui.table.catalog.key` and the words after it in
+/// `ui.text.muted`.
 #[test]
 fn the_catalog_foot_lists_its_keys_under_a_rule() {
     let h = catalog_in_cells_at(120);
@@ -2715,30 +2716,39 @@ fn the_catalog_foot_lists_its_keys_under_a_rule() {
 
     assert_eq!(
         (
-            (y..y + 3)
+            (y..y + 4)
                 .map(|y| field(&h, y, x..x + 26))
                 .collect::<Vec<_>>(),
-            [(1, 1), (24, 1), (1, 2), (5, 2), (9, 2), (12, 2), (16, 2)].map(|(dx, dy)| ink(
-                &h,
-                x + dx,
-                y + dy
-            )),
+            [
+                (1, 1),
+                (24, 1),
+                (1, 2),
+                (5, 2),
+                (9, 2),
+                (12, 2),
+                (16, 2),
+                (1, 3),
+                (3, 3)
+            ]
+            .map(|(dx, dy)| ink(&h, x + dx, y + dy)),
         ),
         (
             vec![
                 " ".repeat(26),
                 format!(" {} ", "\u{2500}".repeat(24)),
-                format!("{:<26}", " Tab grid \u{b7} Ret open"),
+                format!("{:<26}", " Tab grid \u{b7} Ret open \u{b7}"),
+                format!("{:<26}", " i import csv"),
             ],
-            [rule, rule, key, words, words, key, words],
+            [rule, rule, key, words, words, key, words, key, words],
         ),
     );
 }
 
 /// A catalog panel draws its foot only where the rule and every line of its
 /// keys fit under its rows, and draws none for a keymap that labels none of
-/// its keys. A pane 10 rows high fits the seven rows, the blank line, the
-/// rule, and the line of keys, and one 9 rows high fits none of the foot.
+/// its keys. A pane 11 rows high fits the seven rows, the blank line, the
+/// rule, and the two lines of keys, and one 10 rows high fits none of the
+/// foot.
 #[test]
 fn a_catalog_foot_draws_only_where_it_fits() {
     let foot = |rows: u16, hints: bool| {
@@ -2757,17 +2767,18 @@ fn a_catalog_foot_draws_only_where_it_fits() {
     };
 
     assert_eq!(
-        [foot(10, true), foot(11, true), foot(11, false)],
+        [foot(11, true), foot(12, true), foot(12, false)],
         [
-            (9, vec![String::new()]),
+            (10, vec![String::new(), String::new()]),
             (
-                10,
+                11,
                 vec![
                     format!(" {}", "\u{2500}".repeat(24)),
-                    " Tab grid \u{b7} Ret open".to_string(),
+                    " Tab grid \u{b7} Ret open \u{b7}".to_string(),
+                    " i import csv".to_string(),
                 ],
             ),
-            (10, vec![String::new(), String::new()]),
+            (11, vec![String::new(), String::new(), String::new()]),
         ],
     );
 }
@@ -2831,9 +2842,9 @@ fn the_catalog_foot_in_pixels_sits_on_the_board_pitch() {
 
 /// A pixel catalog draws its foot only where the foot's last line ends above
 /// its island's bottom, and draws none for a keymap that labels none of its
-/// keys. The foot's line ends 160 px under the pane's top. On a terminal 10
-/// rows high the island ends 156 px under it, and on one 11 rows high at
-/// 174 px.
+/// keys. The foot's second line ends 175 px under the pane's top. On a
+/// terminal 11 rows high the island ends 174 px under it, and on one 12 rows
+/// high at 192 px.
 #[test]
 fn a_pixel_catalog_foot_draws_only_where_it_fits() {
     let foot = |height: u16, hints: bool| {
@@ -2855,13 +2866,20 @@ fn a_pixel_catalog_foot_draws_only_where_it_fits() {
     };
 
     assert_eq!(
-        [foot(10, true), foot(11, true), foot(11, false)],
+        [foot(11, true), foot(12, true), foot(12, false)],
         [
             (vec![], 0),
             (
-                ["Tab", " grid \u{b7} ", "Ret", " open"]
-                    .map(String::from)
-                    .to_vec(),
+                [
+                    "Tab",
+                    " grid \u{b7} ",
+                    "Ret",
+                    " open \u{b7}",
+                    "i",
+                    " import csv",
+                ]
+                .map(String::from)
+                .to_vec(),
                 1,
             ),
             (vec![], 0),

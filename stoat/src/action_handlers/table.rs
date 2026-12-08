@@ -26,6 +26,9 @@ use crate::{
 /// whose cursor stands on a tree row rather than a cell.
 const TREE_HINT: &str = "switch to the table layout with t";
 
+/// The status of a catalog import on a row that stands for no file.
+const NOT_A_FILE_ROW: &str = "import reads a file row";
+
 /// Switch the focused CSV or TSV file between its table and its text, or open
 /// a table view over the focused JSON or NDJSON file's editor and close a
 /// focused one back to the view it covers.
@@ -232,6 +235,36 @@ pub(super) fn catalog_open(stoat: &mut Stoat) -> UpdateEffect {
         table.catalog = Some(catalog);
         table.focus = TableFocus::Catalog;
     }
+    UpdateEffect::Redraw
+}
+
+/// Import the file of the focused table's selected catalog row into the
+/// catalog's database, or set a status that says why none starts.
+///
+/// Only the row of a file imports, and only while no write of the table is
+/// going. The written table then takes the pane with the catalog.
+pub(super) fn catalog_import(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let Some(id) = ws.focused_table_id() else {
+        return UpdateEffect::None;
+    };
+    let table = &ws.tables[id];
+    let Some(catalog) = &table.catalog else {
+        return UpdateEffect::None;
+    };
+
+    let selected = catalog.rows.get(catalog.selected);
+    let Some(file) = selected.and_then(|row| row.file.clone()) else {
+        stoat.set_status(NOT_A_FILE_ROW);
+        return UpdateEffect::Redraw;
+    };
+    if table.writing() {
+        stoat.set_status(write::WRITE_RUNNING);
+        return UpdateEffect::Redraw;
+    }
+
+    let database = catalog.database.clone();
+    write::import_file(stoat, id, &file, &database);
     UpdateEffect::Redraw
 }
 

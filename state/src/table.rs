@@ -1591,7 +1591,7 @@ impl TableState {
         self.result.summary.as_ref()?.into.as_ref()
     }
 
-    /// Whether a write that [`write::apply`] started has yet to land.
+    /// Whether a write of the table, an apply or an import, has yet to land.
     ///
     /// [`Self::pending_into`] still answers while the write runs, so a caller
     /// that offers to start a write checks this too.

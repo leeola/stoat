@@ -3,6 +3,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::layout::Position;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -2236,7 +2237,7 @@ fn a_database_file_opens_with_its_catalog() {
             rows: catalog_sql_rows(),
             selected: 3,
             shown: true,
-            hints: [("Tab", "grid"), ("Ret", "open")]
+            hints: [("Tab", "grid"), ("Ret", "open"), ("i", "import csv")]
                 .map(|(key, label)| (key.to_string(), label.to_string()))
                 .to_vec(),
             created: BTreeSet::new(),
@@ -2396,6 +2397,155 @@ fn enter_on_a_schema_row_changes_nothing() {
     h.settle();
 
     assert_eq!(shown(&h), before);
+}
+
+/// [`catalog_with_files`] over [`catalog_sql`], with the catalog panel
+/// holding the keys and its selection on the row of the one file it lists,
+/// five rows under the view's relation.
+fn file_row_selected(name: &str, files: &[(&str, &str)]) -> TestHarness {
+    let mut h = catalog_with_files(name, &catalog_sql(), files);
+    h.type_keys("Tab Tab j j j j j");
+    h
+}
+
+/// Each relation of the database at `path` by its qualified name, with its
+/// comment.
+fn comments(h: &TestHarness, path: &str) -> BTreeMap<String, Option<String>> {
+    listed(h, path)
+        .into_iter()
+        .map(|info| (format!("{}.{}", info.schema, info.name), info.comment))
+        .collect()
+}
+
+/// `i` on a file's catalog row imports the file into the panel's database.
+/// The written table takes the pane with the panel, its row marked new and
+/// selected, the file leaves the `files` section, and the table's comment
+/// says which file it came from.
+#[test]
+fn i_in_the_catalog_imports_the_selected_file() {
+    let returns = "order_id,reason\n10241,size\n10246,broken\n";
+    let mut h = file_row_selected(
+        "shop.duckdb",
+        &[("sales.csv", SALES_CSV), ("returns.csv", returns)],
+    );
+    h.type_keys("i");
+    h.settle();
+    let table = focused_table(&h);
+    let mut rows = catalog_sql_rows();
+    rows[0] = catalog_row(CatalogKind::Database, "shop.duckdb", "db", None);
+    let returns = "table \u{b7} 2 \u{b7} new";
+    rows.insert(
+        3,
+        catalog_row(CatalogKind::Created, "returns", returns, Some("main")),
+    );
+    let comment = |file: &str| Some(format!("imported from {file}"));
+
+    assert_eq!(
+        (
+            table.name.as_str(),
+            table.catalog.as_ref().map(|catalog| (
+                catalog.selected,
+                &catalog.rows,
+                catalog.files.len()
+            )),
+            comments(&h, "/test/shop.duckdb"),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            "main.returns",
+            Some((3, &rows, 0)),
+            BTreeMap::from([
+                ("main.reps".to_string(), None),
+                ("main.returns".to_string(), comment("returns.csv")),
+                ("main.rev_by_rep".to_string(), None),
+                ("main.sales".to_string(), comment("sales.csv")),
+                ("staging.returns_raw".to_string(), None),
+            ]),
+            Some("imported returns.csv into main.returns \u{b7} 2 rows"),
+        ),
+    );
+}
+
+/// `i` on a catalog row that stands for no file imports nothing. The status
+/// says why, and the view, its catalog, and the database stay as they were.
+#[test]
+fn i_on_a_relation_row_refuses() {
+    let mut h = catalog_with_files(
+        "stoat.duckdb",
+        &catalog_sql(),
+        &[("returns.csv", "order_id\n10241\n")],
+    );
+    h.type_keys("Tab Tab");
+    let shown = |h: &TestHarness| {
+        (
+            h.stoat.active_workspace().focused_table_id(),
+            focused_table(h).catalog.clone(),
+            row_counts(h, WORKSPACE_DATABASE),
+        )
+    };
+    let before = shown(&h);
+    h.type_keys("i");
+    h.settle();
+
+    assert_eq!(
+        (shown(&h), h.stoat.pending_message.as_deref()),
+        (before, Some("import reads a file row")),
+    );
+}
+
+/// A catalog view runs one write at a time, so `i` while its import runs
+/// says so and starts no second write.
+#[test]
+fn i_while_an_import_runs_says_so() {
+    let mut h = file_row_selected("stoat.duckdb", &[("returns.csv", "order_id\n10241\n")]);
+    h.hold_blocking();
+    h.type_keys("i");
+    let importing = h.stoat.pending_message.clone();
+    h.type_keys("i");
+    let refused = h.stoat.pending_message.clone();
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (
+            importing.as_deref(),
+            refused.as_deref(),
+            focused_table(&h).name.as_str(),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            Some("importing returns.csv into main.returns"),
+            Some("a write is running"),
+            "main.returns",
+            Some("imported returns.csv into main.returns \u{b7} 1 row"),
+        ),
+    );
+}
+
+/// A file that does not read when its import runs refuses the import. The
+/// status reads the file's name and the error, and the view and the database
+/// stay as they were.
+#[test]
+fn i_on_a_file_that_does_not_read_says_why() {
+    let mut h = file_row_selected("stoat.duckdb", &[("returns.csv", "order_id\n10241\n")]);
+    let before = row_counts(&h, WORKSPACE_DATABASE);
+    h.fake_fs
+        .fail_next_read("/test/returns.csv", ErrorKind::PermissionDenied);
+    h.type_keys("i");
+    h.settle();
+
+    assert_eq!(
+        (
+            focused_table(&h).name.as_str(),
+            h.stoat.pending_message.as_deref(),
+            row_counts(&h, WORKSPACE_DATABASE),
+        ),
+        (
+            "main.sales",
+            Some("returns.csv: /test/returns.csv: injected read failure"),
+            before,
+        ),
+    );
 }
 
 /// The `table_focus` predicate after each of `tabs` presses of `Tab` in `h`.

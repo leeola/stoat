@@ -477,6 +477,21 @@ define_action!(
 );
 
 define_action!(
+    TableCatalogImportDef,
+    TableCatalogImport,
+    "TableCatalogImport",
+    ActionKind::TableCatalogImport,
+    "import the selected file",
+    "Write every record of the data file of the focused table view's \
+     selected catalog row into a new table of the catalog's database named \
+     for the file, off the run loop. The pane then shows the table, marked \
+     new in the catalog, whose comment says which file it came from. A row \
+     of no file imports nothing.",
+    ActionPriority::Rare,
+    palette_visible = false
+);
+
+define_action!(
     TableApplyDef,
     TableApply,
     "TableApply",

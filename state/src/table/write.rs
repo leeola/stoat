@@ -1,7 +1,8 @@
 //! The writes a table view makes to a DuckDB table.
 //!
 //! `:apply` writes the rows the view's last run previewed for its query's
-//! `into`. An import writes every record of the view's data file.
+//! `into`. An import writes every record of a data file, the view's own or
+//! one its catalog lists.
 //!
 //! A write holds its database until DuckDB ends the transaction, so it runs
 //! on the blocking pool and its end comes back to the run loop. The written
@@ -10,9 +11,9 @@
 
 use crate::{
     app::Stoat,
-    cell_text,
+    cell_text, file_content,
     host::{
-        Database, DuckHost,
+        Database, DuckHost, FsHost,
         duckdb::{self, TableWrite, WriteError},
     },
     pane::{PaneId, View},
@@ -24,6 +25,7 @@ use crate::{
     workspace::Workspace,
 };
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -58,7 +60,7 @@ const NOT_A_DATA_FILE: &str = "import reads a data file";
 const NO_FILE_PATH: &str = "import needs a file path";
 
 /// The status of a write that finds one of its table's writes going.
-const WRITE_RUNNING: &str = "a write is running";
+pub const WRITE_RUNNING: &str = "a write is running";
 
 /// The end of a write's job.
 ///
@@ -145,7 +147,7 @@ enum WriteKind {
     /// that the previewing run read, which the span of the `into` step points
     /// into.
     Apply { query_version: Option<u64> },
-    /// An import of the view's data file, its path as the status shows it.
+    /// An import of a data file, its path as the status shows it.
     Import { file: String },
 }
 
@@ -211,10 +213,10 @@ enum JobRows {
         fields: Vec<Arc<str>>,
         rows: Vec<Row>,
     },
-    /// The records of a data file, read from its buffer's text, or the
-    /// document already read from that text.
+    /// The records of a data file, read from its text, or the document
+    /// already read from that text.
     File {
-        text: Rope,
+        text: FileText,
         name: String,
         format: SourceFormat,
         doc: Option<Arc<Doc>>,
@@ -225,8 +227,8 @@ impl JobRows {
     /// The fields the written columns start from, then the rows.
     ///
     /// A file's fields are its header's names, so a file of no record still
-    /// writes its columns. A file that does not parse is refused at `step`
-    /// with its name and the error, as a run words it.
+    /// writes its columns. A file that does not read or parse is refused at
+    /// `step` with its name and the error, as a run words it.
     fn read(self, step: Span) -> Result<(Vec<Arc<str>>, Vec<Row>), Diagnostic> {
         match self {
             JobRows::Previewed { fields, rows } => Ok((fields, rows)),
@@ -236,14 +238,39 @@ impl JobRows {
                 format,
                 doc,
             } => {
+                let refusal =
+                    |error: String| Diagnostic::new(Code::Source, step, format!("{name}: {error}"));
                 let doc = match doc {
                     Some(doc) => doc,
-                    None => table::read_doc(&name, Arc::from(text.to_string()), format).map_err(
-                        |error| Diagnostic::new(Code::Source, step, format!("{name}: {error}")),
-                    )?,
+                    None => {
+                        let text = text.read().map_err(|error| refusal(error.to_string()))?;
+                        table::read_doc(&name, text, format)
+                            .map_err(|error| refusal(error.to_string()))?
+                    },
                 };
                 let relation = Arc::new(DocRelation(doc));
                 Ok((relation.columns(), relation.scan().collect()))
+            },
+        }
+    }
+}
+
+/// Where an import's job reads the text of its file.
+enum FileText {
+    /// The text of the file's open buffer as the import starts, unsaved edits
+    /// too.
+    Buffer(Rope),
+    /// The file on disk, read when the job runs.
+    Disk { fs: Arc<dyn FsHost>, path: PathBuf },
+}
+
+impl FileText {
+    /// The file's text, decompressed when the file on disk is a gzip stream.
+    fn read(self) -> io::Result<Arc<str>> {
+        match self {
+            FileText::Buffer(text) => Ok(Arc::from(text.to_string())),
+            FileText::Disk { fs, path } => {
+                file_content::read_text_via_host(&*fs, &path).map(Arc::from)
             },
         }
     }
@@ -314,19 +341,85 @@ pub fn apply(stoat: &mut Stoat) {
 /// none starts.
 ///
 /// The import writes every record of the file's buffer, unsaved edits too,
-/// whatever the view's query keeps, into a new table `main.<name>` for the
-/// name [`table_name`] makes of the file's. The table's comment says which
-/// file it came from. Its end lands in a later [`table::pump_tables`] as an
-/// apply's does, and a name the database already holds refuses it. The view's
+/// whatever the view's query keeps, as [`import_file`] does. The view's
 /// Import Notice goes once the import starts.
 ///
 /// Only a data file's table view imports, and only when its buffer has a
 /// path and no write of the view is going.
 pub fn import(stoat: &mut Stoat) {
-    match start_import(stoat) {
-        Ok(importing) => stoat.set_status(importing),
-        Err(refusal) => stoat.set_status(refusal),
+    let (id, file) = match focused_file(stoat.active_workspace()) {
+        Ok(found) => found,
+        Err(refusal) => {
+            stoat.set_status(refusal);
+            return;
+        },
+    };
+
+    let ws = stoat.active_workspace_mut();
+    ws.tables[id].notice = false;
+    let database = ws.git_root.join(WORKSPACE_DATABASE);
+    import_file(stoat, id, &file, &database);
+}
+
+/// Start the import of the data file at `file` into a new table of the
+/// database at `database` on the blocking pool, as a write of table view
+/// `table`, and set the status that says what it writes.
+///
+/// The table is `main.<name>` for the name [`table_name`] makes of the file's,
+/// and its comment says which file it came from by its path from the
+/// workspace root. The rows are every record of the file's open buffer,
+/// unsaved edits too, or of the file on disk when no buffer holds it. Its end
+/// lands in a later [`table::pump_tables`] as an apply's does, so the written
+/// table takes `table`'s pane. A name the database already holds refuses it,
+/// and so does a file that does not read or parse.
+///
+/// A file whose name says no data format starts nothing and sets a status
+/// that says so. A write already going on `table` stops for this one, so a
+/// caller checks [`TableState::writing`] first.
+pub fn import_file(stoat: &mut Stoat, table: TableId, file: &Path, database: &Path) {
+    let Some(format) = table::source_format(file) else {
+        stoat.set_status(NOT_A_DATA_FILE);
+        return;
+    };
+    if !stoat.active_workspace().tables.contains_key(table) {
+        return;
     }
+    let executor = stoat.executor.clone();
+    let redraw = Arc::clone(&stoat.redraw_notify);
+    let duck = Arc::clone(&stoat.duck_host);
+    let fs = Arc::clone(&stoat.fs_host);
+    let ws = stoat.active_workspace_mut();
+
+    let shown = paths::display_relative_with_home(file, &ws.git_root, None);
+    let name = paths::display_name(file);
+    let into = PendingInto {
+        table: TableName {
+            schema: None,
+            name: Arc::from(table_name(&name)),
+        },
+        mode: IntoMode::Create,
+        step: Span::new(0, 0),
+        select: None,
+    };
+    let (text, doc) = file_text(ws, table, file, fs);
+    let rows = JobRows::File {
+        text,
+        name,
+        format,
+        doc,
+    };
+
+    let importing = format!("importing {shown} into {}", into.table);
+    let job = WriteJob {
+        duck,
+        database: database.to_path_buf(),
+        into,
+        comment: Some(import_comment(&shown)),
+        rows,
+    };
+    let write = PendingWrite::start(&executor, job, &redraw, WriteKind::Import { file: shown });
+    ws.tables[table].write = Some(write);
+    stoat.set_status(importing);
 }
 
 /// The words a Frame Label ends in for a table a write made at `at`, such as
@@ -432,17 +525,12 @@ fn start(stoat: &mut Stoat) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Start the import of the focused table view's data file, answering the
-/// status that says what it writes, or why none starts.
-fn start_import(stoat: &mut Stoat) -> Result<String, &'static str> {
-    let executor = stoat.executor.clone();
-    let redraw = Arc::clone(&stoat.redraw_notify);
-    let duck = Arc::clone(&stoat.duck_host);
-    let ws = stoat.active_workspace_mut();
-
+/// The focused table view of a data file and the file's path, or why it has
+/// none to import.
+fn focused_file(ws: &Workspace) -> Result<(TableId, PathBuf), &'static str> {
     let id = ws.focused_table_id().ok_or(NOT_A_DATA_FILE)?;
     let table = &ws.tables[id];
-    let TableSource::File { buffer, format } = table.source else {
+    let TableSource::File { buffer, .. } = table.source else {
         return Err(NOT_A_DATA_FILE);
     };
     if table.write.is_some() {
@@ -450,48 +538,42 @@ fn start_import(stoat: &mut Stoat) -> Result<String, &'static str> {
     }
 
     let path = ws.buffers.path_for(buffer).ok_or(NO_FILE_PATH)?;
-    let file = paths::display_relative_with_home(path, &ws.git_root, None);
-    let into = PendingInto {
-        table: TableName {
-            schema: None,
-            name: Arc::from(table_name(&paths::display_name(path))),
-        },
-        mode: IntoMode::Create,
-        step: Span::new(0, 0),
-        select: None,
+    Ok((id, path.to_path_buf()))
+}
+
+/// Where an import of the file at `file` by table view `table` reads the
+/// file's text, with the document that view already read from that text.
+///
+/// The text is the file's open buffer when `ws` holds one, else the file
+/// on disk through `fs`.
+fn file_text(
+    ws: &Workspace,
+    table: TableId,
+    file: &Path,
+    fs: Arc<dyn FsHost>,
+) -> (FileText, Option<Arc<Doc>>) {
+    let open = ws
+        .buffers
+        .id_for_path(file)
+        .and_then(|buffer| Some((buffer, ws.buffers.get(buffer)?)));
+    let Some((buffer, source)) = open else {
+        let path = file.to_path_buf();
+        return (FileText::Disk { fs, path }, None);
     };
 
-    // The run reads the same text, so a document read at the buffer's
-    // version spares the job a second parse.
-    let rows = {
-        let source = ws.buffers.get(buffer).ok_or(NOT_A_DATA_FILE)?;
-        let source = source.read().expect("buffer poisoned");
-        let version = source.version();
-        JobRows::File {
-            text: source.rope().clone(),
-            name: table.name.clone(),
-            format,
-            doc: table
-                .doc
-                .as_ref()
-                .filter(|(read, _)| *read == version)
-                .map(|(_, doc)| Arc::clone(doc)),
-        }
-    };
-    let importing = format!("importing {file} into {}", into.table);
-    let job = WriteJob {
-        duck,
-        database: ws.git_root.join(WORKSPACE_DATABASE),
-        into,
-        comment: Some(import_comment(&file)),
-        rows,
-    };
-
-    let write = PendingWrite::start(&executor, job, &redraw, WriteKind::Import { file });
-    let table = &mut ws.tables[id];
-    table.notice = false;
-    table.write = Some(write);
-    Ok(importing)
+    let source = source.read().expect("buffer poisoned");
+    // The file's own view runs over the same text, so a document it read at
+    // the buffer's version spares the job a second parse.
+    let doc = ws
+        .tables
+        .get(table)
+        .filter(
+            |view| matches!(view.source, TableSource::File { buffer: own, .. } if own == buffer),
+        )
+        .and_then(|view| view.doc.as_ref())
+        .filter(|(read, _)| *read == source.version())
+        .map(|(_, doc)| Arc::clone(doc));
+    (FileText::Buffer(source.rope().clone()), doc)
 }
 
 /// The fields the written columns start from before the rows add theirs, so
