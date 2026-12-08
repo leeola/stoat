@@ -3782,12 +3782,14 @@ fn a_saved_session_holds_a_relation_view_by_its_path_and_name() {
                 schema: "main".to_string(),
                 name: "sales".to_string(),
             }),
+            catalog: false,
         },
     );
 }
 
 /// The first pump after a restore shows the saved relation as a table again,
-/// whose run reads the database.
+/// whose run reads the database. The saved table held no catalog, so the
+/// restored one holds none.
 #[test]
 fn a_saved_session_restores_a_relation_view() {
     let mut h = duck_table("stoat.duckdb", SALES_SQL);
@@ -3795,8 +3797,16 @@ fn a_saved_session_restores_a_relation_view() {
     restore_session(&mut h, state);
 
     assert_eq!(
-        (&focused_table(&h).source, order_ids(&h)),
-        (&sales_relation(), SALES_IDS.map(String::from).to_vec()),
+        (
+            &focused_table(&h).source,
+            order_ids(&h),
+            &focused_table(&h).catalog
+        ),
+        (
+            &sales_relation(),
+            SALES_IDS.map(String::from).to_vec(),
+            &None
+        ),
     );
 }
 
@@ -3815,6 +3825,54 @@ fn a_restore_without_the_relation_shows_the_closed_label() {
     restore_session(&mut h, state);
 
     assert_eq!(focused_view(&h), View::Label("Table (closed)".into()));
+}
+
+/// A save writes a table that holds its database's catalog as a relation view
+/// that says so, whose tab reads as the database file's name, as the table's
+/// does.
+#[test]
+fn a_saved_catalog_view_says_it_holds_a_panel() {
+    let h = catalog_table("stoat.duckdb", &catalog_sql());
+    let ws = h.stoat.active_workspace();
+    let view = saved_view(&ws.to_state().panes);
+
+    assert_eq!(
+        (ws.view_title(&view), view),
+        (
+            "stoat.duckdb".to_string(),
+            View::Database {
+                path: PathBuf::from("/test/stoat.duckdb"),
+                relation: Some(RelationRef {
+                    schema: "main".to_string(),
+                    name: "sales".to_string(),
+                }),
+                catalog: true,
+            },
+        ),
+    );
+}
+
+/// A restore gives the table of a saved catalog view its database's catalog
+/// again, which selects the shown relation and shows its panel once painted,
+/// and the tab reads as the database file's name.
+#[test]
+fn a_restored_catalog_view_shows_its_panel() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    let state = save_session(&h);
+    restore_session(&mut h, state);
+    h.snapshot();
+    let catalog = focused_table(&h)
+        .catalog
+        .as_ref()
+        .map(|catalog| (catalog.rows.clone(), catalog.selected, catalog.shown));
+
+    assert_eq!(
+        (catalog, h.stoat.active_workspace().tab_title(0)),
+        (
+            Some((catalog_sql_rows(), 3, true)),
+            "stoat.duckdb".to_string()
+        ),
+    );
 }
 
 /// The paths of the focused table's tree rows.

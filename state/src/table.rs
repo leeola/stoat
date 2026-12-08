@@ -3015,9 +3015,10 @@ struct Attached {
 /// presents, answering whether a pane or a table changed.
 ///
 /// A pane that holds a saved session's [`View::Database`] first shows its
-/// relation as a table again, or the label `Table (closed)` when the database
-/// is missing, does not open, or lacks the relation. A parked tab's pane holds
-/// its view until the tab shows.
+/// relation as a table again, with the database's catalog when the saved table
+/// held it, or the label `Table (closed)` when the database is missing, does
+/// not open, or lacks the relation. A parked tab's pane holds its view until
+/// the tab shows.
 ///
 /// A pane whose plain editor holds a CSV or TSV buffer presenting as Data View
 /// shows a table over that editor, the one parked there when one waits, or a
@@ -3077,20 +3078,31 @@ pub fn sync_data_views(stoat: &mut Stoat) -> bool {
 
 /// Show each saved relation's [`View::Database`] in the active workspace's
 /// panes as a table again, answering whether there was one.
+///
+/// A view saved from a table that held its database's catalog shows with the
+/// catalog again, as opening the database file shows it.
 fn restore_relations(stoat: &mut Stoat) -> bool {
-    let saved: Vec<(PaneId, PathBuf, Option<RelationRef>)> = stoat
+    let saved: Vec<(PaneId, PathBuf, Option<RelationRef>, bool)> = stoat
         .active_workspace()
         .panes
         .all_panes()
         .filter_map(|(id, pane)| match &pane.view {
-            View::Database { path, relation } => Some((id, path.clone(), relation.clone())),
+            View::Database {
+                path,
+                relation,
+                catalog,
+            } => Some((id, path.clone(), relation.clone(), *catalog)),
             _ => None,
         })
         .collect();
 
     let restored = !saved.is_empty();
-    for (pane, path, relation) in saved {
-        relation::restore(stoat, pane, &path, relation);
+    for (pane, path, relation, with_catalog) in saved {
+        if let Some(id) = relation::restore(stoat, pane, &path, relation)
+            && with_catalog
+        {
+            catalog::attach(stoat, id, &path);
+        }
     }
     restored
 }

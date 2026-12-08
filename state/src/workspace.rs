@@ -1138,10 +1138,11 @@ impl Workspace {
     /// [`TAB_TITLE_MAX_COLS`], and by its kind until the child sets one. A
     /// commits list reads `commits`, in a parked tab too, and so does a rebase
     /// screen opened over that list. A table reads as its name, or as its
-    /// database file's name while it shows the database's catalog, and a saved
-    /// relation's view as the name its table takes, the relation's qualified
-    /// name or its database file's name when it has none. A run pane names its
-    /// kind, an image names its file, and a label reads `pane`.
+    /// database file's name while it shows the database's catalog. A saved
+    /// relation's view reads as the table a restore makes of it reads, which
+    /// is the database file's name when the table held the catalog or the view
+    /// holds no relation, and the relation's qualified name otherwise. A run
+    /// pane names its kind, an image names its file, and a label reads `pane`.
     pub fn view_title(&self, view: &View) -> String {
         match view {
             View::Editor(id) => self
@@ -1160,8 +1161,13 @@ impl Workspace {
                     None => table.name.clone(),
                 },
             ),
-            View::Database { path, relation } => relation
+            View::Database {
+                path,
+                relation,
+                catalog,
+            } => relation
                 .as_ref()
+                .filter(|_| !catalog)
                 .map_or_else(|| paths::display_name(path), RelationRef::qualified),
             View::Run(_) => "run".to_string(),
             View::Image { path, .. } => path

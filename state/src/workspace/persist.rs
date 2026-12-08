@@ -376,7 +376,8 @@ impl Workspace {
     /// file's table saves as the view it covers, whose buffer the restore
     /// reads again, or as the label a table id read back becomes when it
     /// covers nothing. A relation's table saves as a [`View::Database`] of its
-    /// database and relation.
+    /// database and relation, which says whether the table holds the
+    /// database's catalog.
     fn persisted_tree(&self, tree: &PaneTree) -> PaneTree {
         let mut copy = tree.persisted_copy();
         for (_, pane) in copy.all_panes_mut() {
@@ -385,12 +386,13 @@ impl Workspace {
             };
 
             let table = self.tables.get(id);
-            pane.view = match table.map(|table| &table.source) {
-                Some(TableSource::Database { path, relation }) => View::Database {
+            pane.view = match table.map(|table| (&table.source, table.catalog.is_some())) {
+                Some((TableSource::Database { path, relation }, catalog)) => View::Database {
                     path: path.clone(),
                     relation: relation.clone(),
+                    catalog,
                 },
-                Some(TableSource::File { .. }) | None => table
+                Some((TableSource::File { .. }, _)) | None => table
                     .and_then(|table| table.covered.clone())
                     .unwrap_or_else(|| View::Label(TABLE_CLOSED.into())),
             };
@@ -2569,31 +2571,52 @@ mod tests {
     /// leaves the saved view in place for it.
     #[test]
     fn a_database_view_survives_the_stale_sweep() {
-        assert_eq!(stale_replacement(&sales_database_view()), None);
+        assert_eq!(stale_replacement(&sales_database_view(false)), None);
     }
 
     #[test]
     fn a_database_view_round_trips_through_ron() {
         let mut ws = new_laid_out_workspace(PathBuf::from("/test"), &executor());
         let focus = ws.panes.focus();
-        ws.panes.pane_mut(focus).view = sales_database_view();
+        ws.panes.pane_mut(focus).view = sales_database_view(false);
         let body = ron::to_string(&ws.to_state()).expect("the state serializes");
         let back: WorkspaceStateV1 = ron::from_str(&body).expect("the state parses");
 
         assert_eq!(
             back.panes.pane(back.panes.focus()).view,
-            sales_database_view(),
+            sales_database_view(false),
         );
     }
 
-    /// The saved view of the `main.sales` table of `/test/stoat.duckdb`.
-    fn sales_database_view() -> View {
+    /// A saved view says through RON that its table held the catalog, and the
+    /// same text without the field reads as a view with no catalog.
+    #[test]
+    fn a_catalog_view_round_trips_with_its_panel() {
+        let mut ws = new_laid_out_workspace(PathBuf::from("/test"), &executor());
+        let focus = ws.panes.focus();
+        ws.panes.pane_mut(focus).view = sales_database_view(true);
+        let body = ron::to_string(&ws.to_state()).expect("the state serializes");
+        let focused = |body: &str| {
+            let back: WorkspaceStateV1 = ron::from_str(body).expect("the state parses");
+            back.panes.pane(back.panes.focus()).view.clone()
+        };
+
+        assert_eq!(
+            [focused(&body), focused(&body.replace(",catalog:true", ""))],
+            [sales_database_view(true), sales_database_view(false)],
+        );
+    }
+
+    /// The saved view of the `main.sales` table of `/test/stoat.duckdb`, whose
+    /// table held the database's catalog when `catalog` is set.
+    fn sales_database_view(catalog: bool) -> View {
         View::Database {
             path: PathBuf::from("/test/stoat.duckdb"),
             relation: Some(RelationRef {
                 schema: "main".to_string(),
                 name: "sales".to_string(),
             }),
+            catalog,
         }
     }
 

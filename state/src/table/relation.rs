@@ -102,13 +102,13 @@ pub fn show_relation(
 }
 
 /// Show `relation` of the database at `path` in pane `target` as a restored
-/// session's [`View::Database`] asks, or the label [`TABLE_CLOSED`] when the
-/// database cannot show it.
+/// session's [`View::Database`] asks, and answer the shown table's id.
 ///
-/// The database cannot show it when its file is missing, it does not open, or
-/// it lists no relation of that schema and name. A database saved with no
-/// relation shows whenever it opens. It sets no status, since the label says
-/// what became of the view.
+/// When the database cannot show the relation, the pane shows the label
+/// [`TABLE_CLOSED`] and the answer is `None`. The database cannot show it when
+/// its file is missing, it does not open, or it lists no relation of that
+/// schema and name. A database saved with no relation shows whenever it opens.
+/// It sets no status, since the label says what became of the view.
 ///
 /// Panics when `target` is not a pane of the active workspace.
 pub(super) fn restore(
@@ -116,7 +116,7 @@ pub(super) fn restore(
     target: PaneId,
     path: &Path,
     relation: Option<RelationRef>,
-) {
+) -> Option<TableId> {
     let holds = relations_of(stoat, path).is_ok_and(|relations| {
         relation.as_ref().is_none_or(|relation| {
             relations
@@ -126,10 +126,10 @@ pub(super) fn restore(
     });
 
     if holds {
-        show_relation(stoat, target, path, relation);
-    } else {
-        stoat.active_workspace_mut().panes.pane_mut(target).view = View::Label(TABLE_CLOSED.into());
+        return Some(show_relation(stoat, target, path, relation));
     }
+    stoat.active_workspace_mut().panes.pane_mut(target).view = View::Label(TABLE_CLOSED.into());
+    None
 }
 
 /// How long `table`'s last run took, as a relation's chip strip reads it after

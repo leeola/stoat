@@ -115,6 +115,15 @@ pub enum View {
     Database {
         path: PathBuf,
         relation: Option<RelationRef>,
+        /// Whether the table held its database's catalog, which the restored
+        /// table holds again.
+        ///
+        /// The catalog's selection, its held join pick, and its marks of new
+        /// relations end with the session, so the restored catalog selects
+        /// the shown relation. A view saved without the field reads as one
+        /// with no catalog.
+        #[serde(default)]
+        catalog: bool,
     },
 }
 
