@@ -21,7 +21,7 @@ use stoat::{
     test_fixture::{
         mouse_event,
         render_job_list::M1,
-        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL},
+        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
     },
     test_harness::{self, TestHarness, keys},
     theme::{Theme, TypeRole, scope},
@@ -263,8 +263,23 @@ fn shown_in_cells(name: &str, text: &str) -> TestHarness {
 }
 
 /// Opens `stoat.duckdb` under `/test` in `h` rooted there, a database holding
-/// what `sql` makes, and renders a frame of its first relation's table.
-fn shown_duck(mut h: TestHarness, sql: &str) -> TestHarness {
+/// what `sql` makes, as [`shown_catalog`] does, then drops its table's catalog,
+/// as a view a saved relation or an apply makes holds none, and renders a frame
+/// of the table alone.
+fn shown_duck(h: TestHarness, sql: &str) -> TestHarness {
+    let mut h = shown_catalog(h, sql);
+    if let Some(table) = h.stoat.active_workspace_mut().focused_table_mut() {
+        table.catalog = None;
+    }
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// Opens `stoat.duckdb` under `/test` in `h` rooted there, a database holding
+/// what `sql` makes, and renders a frame of its first relation's table beside
+/// the database's catalog.
+fn shown_catalog(mut h: TestHarness, sql: &str) -> TestHarness {
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
     let path = h.write_file("stoat.duckdb", "");
     h.fake_duck.seed(&path, sql).expect("the database seeds");
@@ -272,6 +287,14 @@ fn shown_duck(mut h: TestHarness, sql: &str) -> TestHarness {
     h.settle();
     h.snapshot();
     h
+}
+
+/// [`shown_catalog`] of [`catalog_sql`]'s database on a terminal `width` cells
+/// wide and 24 high, with no stoatty scene.
+fn catalog_in_cells_at(width: u16) -> TestHarness {
+    let mut h = TestHarness::with_size(width, 24);
+    h.stoat.stoatty = false;
+    shown_catalog(h, &catalog_sql())
 }
 
 /// [`shown_duck`] at 120 by 24 with no stoatty scene, as [`shown_in_cells`]
@@ -2318,6 +2341,113 @@ fn the_tab_of_a_relation_reads_its_qualified_name() {
     let one_run = vec![colors[0]; 10];
 
     assert_eq!((bar.trim_end(), colors), (" ws   main.sales", one_run));
+}
+
+/// A database file's view lists its catalog in the pane's first 26 columns,
+/// each row indented by what it stands for, then its name in its kind's color
+/// and its label in the disabled text color. The column after the panel shows
+/// the window ground, and the row of the shown relation, `sales`, fills across
+/// the panel with the selection background.
+#[test]
+fn the_catalog_panel_lists_the_database_in_cells() {
+    let h = catalog_in_cells_at(120);
+    let area = focused_area(&h);
+    let (panel, lines) = (area.x..area.x + 26, area.y..area.y + 7);
+    let rows = [
+        (" stoat.duckdb db", "ui.table.catalog.database"),
+        ("  main schema", "ui.text.muted"),
+        ("    reps table \u{b7} 6", "ui.text"),
+        ("    sales table \u{b7} 10", "ui.text"),
+        ("    rev_by_rep view", "ui.table.catalog.view"),
+        ("  staging schema", "ui.text.muted"),
+        ("    returns_raw table \u{b7} 2", "ui.text"),
+    ];
+    let inks = |row: &str, y: u16| {
+        let name = row.len() - row.trim_start().len();
+        let label = name + row[name..].find(' ').expect("a label") + 1;
+        [name, label].map(|at| ink(&h, panel.start + at as u16, y))
+    };
+    let buf = h.rendered_buffer();
+    let ground = h.stoat.theme.get("ui.surface.ground").bg;
+    let selected = h.stoat.theme.get("ui.selection").bg.expect("a selection");
+    let panel_runs: Vec<_> = runs_of(&h, selected)
+        .into_iter()
+        .filter(|(_, run)| run.start < panel.end)
+        .collect();
+    let label = scope_fg(&h, "ui.text.disabled");
+
+    assert_eq!(
+        (
+            lines
+                .clone()
+                .map(|y| field(&h, y, panel.clone()))
+                .collect::<Vec<_>>(),
+            rows.iter()
+                .zip(lines.clone())
+                .map(|(&(row, _), y)| inks(row, y))
+                .collect::<Vec<_>>(),
+            lines
+                .map(|y| (buf[(panel.end, y)].symbol(), Some(buf[(panel.end, y)].bg)))
+                .collect::<Vec<_>>(),
+            panel_runs,
+        ),
+        (
+            rows.map(|(row, _)| format!("{row:<26}")).to_vec(),
+            rows.map(|(_, scope)| [scope_fg(&h, scope), label]).to_vec(),
+            vec![(" ", ground); 7],
+            vec![(area.y + 3, panel)],
+        ),
+    );
+}
+
+/// A theme that sets no `ui.text.disabled`, as default_dark, draws a catalog
+/// row's label in `ui.text.muted`, not in the `ui.text` its parent scope gives.
+#[test]
+fn a_catalog_label_falls_back_to_muted_text() {
+    let mut h = themed(
+        TestHarness::with_size(120, 24),
+        DEFAULT_KEYMAP,
+        "default_dark",
+    );
+    h.stoat.stoatty = false;
+    let h = shown_catalog(h, &catalog_sql());
+    let area = focused_area(&h);
+
+    assert_eq!(
+        (
+            h.stoat.theme.try_get_own("ui.text.disabled"),
+            ink(&h, area.x + 9, area.y + 2),
+        ),
+        (None, scope_fg(&h, "ui.text.muted")),
+    );
+}
+
+/// A pane under 80 cells wide draws a database file's view without its
+/// catalog panel, each row under the tab row and over the status row as the
+/// view draws with no catalog.
+#[test]
+fn a_narrow_pane_draws_no_catalog_panel() {
+    let inner = |h: TestHarness| {
+        let text = h.rendered_text();
+        let rows: Vec<String> = text.lines().map(str::to_string).collect();
+        rows[1..rows.len() - 1].to_vec()
+    };
+
+    assert_eq!(
+        inner(catalog_in_cells_at(79)),
+        inner(duck_in_cells_at(79, &catalog_sql())),
+    );
+}
+
+/// A press on the catalog panel lands on no row of the grid beside it, so the
+/// cursor stays where it was.
+#[test]
+fn a_press_on_the_catalog_panel_moves_no_cursor() {
+    let mut h = catalog_in_cells_at(120);
+    let area = focused_area(&h);
+    press(&mut h, area.x + 10, area.y + 6);
+
+    assert_eq!(press_state(&h), ((0, 0), None, TableFocus::Grid, "normal"));
 }
 
 /// The header of a relation whose rows came straight from DuckDB follows each

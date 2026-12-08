@@ -49,7 +49,7 @@ use crate::{
         },
     },
     run::{CmdId, GridSelection},
-    table::{self, StripHit, TableFocus, TableHit, TablePoint},
+    table::{self, StripHit, TableFocus, TableHit, TablePoint, catalog},
     term_session::TermId,
     theme::TypeRole,
     workspace::Workspace,
@@ -2150,8 +2150,9 @@ pub(crate) fn scroll_view_at(
 /// A table at the boards' pixels maps the pixel that its pane's pool reports
 /// through the box its paint stored. With no report it maps the middle of the
 /// pressed cell, as a Run pane does. A table in cells maps the cell through
-/// its regions. Any other gesture, and a press that lands on no row, header,
-/// or strip piece, is not consumed.
+/// its regions, which stand after its catalog panel when it draws one. Any
+/// other gesture, and a press that lands on no row, header, or strip piece,
+/// such as one on the catalog panel, is not consumed.
 fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, row: u16) -> bool {
     if kind != MouseEventKind::Down(MouseButton::Left) {
         return false;
@@ -2185,7 +2186,8 @@ fn handle_table_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, ro
                 let query = query.read().expect("buffer poisoned");
                 query.rope().max_point().row + 1
             });
-            let regions = table::regions(area, table.result.rows.len(), query_lines);
+            let view = catalog::split(area, table).map_or(area, |(_, view)| view);
+            let regions = table::regions(view, table.result.rows.len(), query_lines);
             TablePoint::Cell(area.x + col, area.y + row, regions)
         },
     };

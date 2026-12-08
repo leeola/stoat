@@ -1129,7 +1129,8 @@ impl Workspace {
     /// terminal or an agent names itself by the title its child set, cut to
     /// [`TAB_TITLE_MAX_COLS`], and by its kind until the child sets one. A
     /// commits list reads `commits`, in a parked tab too, and so does a rebase
-    /// screen opened over that list. A table reads as its name, and a saved
+    /// screen opened over that list. A table reads as its name, or as its
+    /// database file's name while it shows the database's catalog, and a saved
     /// relation's view as the name its table takes, the relation's qualified
     /// name or its database file's name when it has none. A run pane names its
     /// kind, an image names its file, and a label reads `pane`.
@@ -1144,10 +1145,13 @@ impl Workspace {
             View::Terminal(id) => self.session_tab_title(*id, "term"),
             View::Commits(_) => "commits".to_string(),
             View::DiffChanges(_) => "diff-changes".to_string(),
-            View::Table(id) => self
-                .tables
-                .get(*id)
-                .map_or_else(|| "table".to_string(), |table| table.name.clone()),
+            View::Table(id) => self.tables.get(*id).map_or_else(
+                || "table".to_string(),
+                |table| match &table.catalog {
+                    Some(catalog) => paths::display_name(&catalog.database),
+                    None => table.name.clone(),
+                },
+            ),
             View::Database { path, relation } => relation
                 .as_ref()
                 .map_or_else(|| paths::display_name(path), RelationRef::qualified),

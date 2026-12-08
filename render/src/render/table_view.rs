@@ -31,7 +31,9 @@ use stoat_state::{
     pane::Pane,
     table::{
         self, DetailSpan, FrameKind, GridSpot, MenuEntry, PlacedRow, ROW_PX, StripHit, TableBox,
-        TableFocus, TableLayout, TableRegions, TableResult, TableState, detail::DetailRow,
+        TableFocus, TableLayout, TableRegions, TableResult, TableState,
+        catalog::{self, Catalog, CatalogKind},
+        detail::DetailRow,
         relation,
     },
     theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
@@ -873,6 +875,10 @@ impl QueryGutter {
 /// leaves the Type Tags out. Every other terminal lays the regions out in
 /// cells, as [`table::regions`] does.
 ///
+/// In cells a view that holds a database's catalog draws it as a panel at the
+/// pane's left, where [`catalog::split`] places it, and lays the table out in
+/// the cells after it. The pixel surface draws the table alone.
+///
 /// The paint keeps the [`TableBox`] it laid the table out in, or none in
 /// cells, the edges of the grid columns it showed, and the edges of the chip
 /// strip's close marks and view switch on `state`, which a press maps through.
@@ -899,8 +905,15 @@ pub(crate) fn render_table(
     match look {
         Some(look) => paint_surface(&look, focused, state, ctx, frame, buf, scene),
         None => {
-            paint_frame(pane.area, state, ctx.buffers, None, frame, buf, scene);
-            let regions = table::regions(pane.area, state.result.rows.len(), query_lines);
+            let area = match (catalog::split(pane.area, state), &state.catalog) {
+                (Some((panel, view)), Some(catalog)) => {
+                    paint_catalog(panel, catalog, frame, buf);
+                    view
+                },
+                _ => pane.area,
+            };
+            paint_frame(area, state, ctx.buffers, None, frame, buf, scene);
+            let regions = table::regions(area, state.result.rows.len(), query_lines);
             state.fit_rows(regions.body.height);
             paint_query(
                 state,
@@ -927,7 +940,7 @@ pub(crate) fn render_table(
             let editable = state.editable(ctx.buffers);
             let mut strip_hits = Vec::new();
             paint_regions(
-                Some(pane.area),
+                Some(area),
                 regions,
                 &columns,
                 focused,
@@ -957,6 +970,58 @@ pub(crate) fn render_table(
                 buf,
             );
         },
+    }
+}
+
+/// Paint `catalog`'s rows into the cells `area` of its panel, one a line from
+/// the top, and lay the window ground in the column after the panel.
+///
+/// A row indents 1 cell for the database, 2 for a schema, and 4 for a table or
+/// a view, then reads its name, cut to the panel, and its label one cell after
+/// the name. The selected row fills with the `ui.selection` background across
+/// the panel. Rows past the panel's bottom do not draw.
+fn paint_catalog(area: Rect, catalog: &Catalog, frame: FrameCtx<'_>, buf: &mut Buffer) {
+    let theme = frame.theme;
+    let ground = Rect {
+        x: area.right(),
+        width: 1,
+        ..area
+    };
+    render::clear_themed(ground, buf, theme);
+
+    let color = |style: Option<Style>| style.and_then(|style| style.fg);
+    let plain = color(theme.try_get(scope::UI_TEXT));
+    let or_plain = |name: &str| color(theme.try_get(name)).or(plain);
+    let label = color(theme.try_get_own(scope::UI_TEXT_DISABLED))
+        .or_else(|| color(theme.try_get(scope::UI_TEXT_MUTED)));
+    let selected = theme.get(scope::UI_SELECTION).bg;
+
+    let end = area.right();
+    let lines = area.top()..area.bottom();
+    for ((index, row), y) in catalog.rows.iter().enumerate().zip(lines) {
+        if index == catalog.selected {
+            fill(buf, area.left()..end, y, selected);
+        }
+        let (indent, name_fg) = match row.kind {
+            CatalogKind::Database => (1, or_plain(scope::UI_TABLE_CATALOG_DATABASE)),
+            CatalogKind::Schema => (2, or_plain(scope::UI_TEXT_MUTED)),
+            CatalogKind::Table => (4, plain),
+            CatalogKind::View => (4, or_plain(scope::UI_TABLE_CATALOG_VIEW)),
+        };
+        let x = area.x.saturating_add(indent).min(end);
+        let name = fitted(&row.name, usize::from(end - x));
+        text::write_str_clipped(buf, x, y, &name, fg_only(name_fg), end);
+        let label_x = x.saturating_add(cell_count(&name)).saturating_add(1);
+        text::write_str_clipped(buf, label_x, y, &row.label, fg_only(label), end);
+    }
+}
+
+/// A style that sets the foreground `color` and leaves the background and
+/// modifiers of the cells it writes as they are.
+fn fg_only(color: Option<Color>) -> Style {
+    Style {
+        fg: color,
+        ..Style::default()
     }
 }
 

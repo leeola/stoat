@@ -54,6 +54,16 @@ impl Theme {
             .find_map(|s| self.styles.get(s).copied())
     }
 
+    /// The style the theme sets for `scope` itself, without the broader scopes
+    /// [`Self::try_get`] falls back through.
+    ///
+    /// A caller that falls back to another scope than the parent tells an unset
+    /// scope apart with it. `ui.text.disabled` broadens to `ui.text`, which every
+    /// theme sets, so [`Self::try_get`] never answers that it is unset.
+    pub fn try_get_own(&self, scope: &str) -> Option<Style> {
+        self.styles.get(scope).copied()
+    }
+
     pub fn palette_get(&self, name: &str) -> Option<Color> {
         self.palette.get(name).copied()
     }
@@ -1095,6 +1105,15 @@ pub mod scope {
     /// The chip of the layout a table view of a JSON or NDJSON file does not
     /// show, drawn as [`UI_TABLE_VIEW_ON`] draws the shown one's.
     pub const UI_TABLE_VIEW_OFF: &str = "ui.table.view.off";
+    /// The foreground of the database's name atop a table view's catalog
+    /// panel.
+    ///
+    /// A theme that leaves it unset draws the name in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_CATALOG_DATABASE: &str = "ui.table.catalog.database";
+    /// The foreground of a view's name in a table view's catalog panel, which
+    /// falls back as [`UI_TABLE_CATALOG_DATABASE`] does.
+    pub const UI_TABLE_CATALOG_VIEW: &str = "ui.table.catalog.view";
     /// The chip in the Commit Preview's header that marks the preview read-only,
     /// with the foreground for its text and the background for its box.
     ///
@@ -2731,6 +2750,27 @@ mod tests {
                     colors(0xfafafa, Some(0x333842)),
                     colors(0xabb2bf, Some(0x333842)),
                 ],
+            ],
+        );
+    }
+
+    /// The ermine theme draws a catalog's database name cyan and its views
+    /// magenta, and default_dark draws them in its accent and special colors.
+    #[test]
+    fn the_shipped_themes_color_the_catalog_rows() {
+        let read = |theme: &Theme| {
+            [
+                scope::UI_TABLE_CATALOG_DATABASE,
+                scope::UI_TABLE_CATALOG_VIEW,
+            ]
+            .map(|name| theme.try_get(name).and_then(|style| style.fg))
+        };
+
+        assert_eq!(
+            shipped_themes().map(|theme| read(&theme)),
+            [
+                [Some(rgb(0x6cc7d6)), Some(rgb(0xc59af0))],
+                [Some(rgb(0x56b6c2)), Some(rgb(0xc678dd))],
             ],
         );
     }

@@ -186,7 +186,7 @@ fn time_text(took: Duration) -> String {
 
 /// The relations of the database at `path`, listed on the calling thread by
 /// one catalog query, or why the database does not open.
-fn relations_of(stoat: &Stoat, path: &Path) -> Result<Vec<RelationInfo>, DuckError> {
+pub(super) fn relations_of(stoat: &Stoat, path: &Path) -> Result<Vec<RelationInfo>, DuckError> {
     match stoat.fs_host.exists(path) {
         true => stoat
             .duck_host

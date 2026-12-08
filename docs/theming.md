@@ -405,6 +405,14 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   Inside stoatty the two boxes join into one with rounded outer corners.
   default_dark lays both on its subtle surface, the shown one in its text
   color and the other in its dim text.
+- `ui.table.catalog.database`, `ui.table.catalog.view` -- the foregrounds of
+  the database's name and of each view's name in the catalog panel a table
+  view of a `.duckdb` file shows at its left. A theme that leaves either unset
+  draws it in `ui.text`, as a table's name reads. Schemas read in
+  `ui.text.muted`, each row's label in `ui.text.disabled`, or in
+  `ui.text.muted` when that is unset, and the selected row fills with the
+  `ui.selection` background. default_dark draws the database in its accent
+  and views in its special color.
 - `ui.pane_picker.badge` -- the digit badge the Pane Picker draws on each
   pane it reaches: the background is the fill, and the foreground is the
   digit and the border. A theme that leaves it unset fills the badge with the

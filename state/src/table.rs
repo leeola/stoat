@@ -30,7 +30,7 @@ use crate::{
     pane::{PaneId, View},
     paths,
     picker::RowMetrics,
-    table::{detail::DetailRow, relation::RelationRef},
+    table::{catalog::Catalog, detail::DetailRow, relation::RelationRef},
     view_lifecycle,
     workspace::Workspace,
 };
@@ -65,7 +65,9 @@ use stoat_kit::{
     plan::{self, IntoMode},
     run::{self, Event, PendingInto, Summary},
     shape::{self, Column, TreeRow},
-    source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
+    source::{
+        Catalog as SourceCatalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
+    },
     span::Span,
     syntax::parser,
     value::{Kind, Value},
@@ -77,6 +79,7 @@ use tokio::sync::{
     mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError},
 };
 
+pub mod catalog;
 pub mod detail;
 pub mod relation;
 pub mod write;
@@ -1039,6 +1042,9 @@ pub struct TableState {
     /// A name stays while a run's columns carry it, so a query that drops the
     /// column also forgets that it was hidden.
     pub hidden: Vec<String>,
+    /// The catalog panel this view shows at its left, held by a view a
+    /// `.duckdb` file opened.
+    pub catalog: Option<Catalog>,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
     /// When the pump started the run that has not yet ended, which
@@ -1120,6 +1126,7 @@ impl TableState {
             notice: false,
             cell_edit: None,
             hidden: Vec::new(),
+            catalog: None,
             ran: None,
             started: None,
             wanted: None,
@@ -2892,7 +2899,7 @@ impl TableCatalog {
     }
 }
 
-impl Catalog for TableCatalog {
+impl SourceCatalog for TableCatalog {
     fn implied(&self) -> Option<Arc<dyn Relation>> {
         self.implied.clone()
     }

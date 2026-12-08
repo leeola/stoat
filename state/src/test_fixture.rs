@@ -922,4 +922,24 @@ INSERT INTO orders VALUES
    "items": [{"sku": "mat", "qty": 1}, {"sku": "pen", "qty": 4}, {"sku": "mug", "qty": 1}],
    "coupon": null, "total": 77.50}
 ]"#;
+
+    /// A database whose catalog lists two schemas, as the TableDb board's
+    /// does.
+    ///
+    /// The schema `main` holds [`SALES_SQL`]'s table, six reps, and a view of
+    /// each rep's revenue, and the schema `staging` holds two returns.
+    pub fn catalog_sql() -> String {
+        format!(
+            "{SALES_SQL} \
+             CREATE TABLE reps (id VARCHAR, name VARCHAR, team VARCHAR); \
+             INSERT INTO reps VALUES ('ada', 'Ada', 'north'), ('rue', 'Rue', 'west'), \
+             ('mo', 'Mo', 'south'), ('sol', 'Sol', 'west'), \
+             ('lin', 'Lin', 'north'), ('kai', 'Kai', 'south'); \
+             CREATE VIEW rev_by_rep AS \
+             SELECT rep, sum(revenue) AS revenue FROM sales GROUP BY rep; \
+             CREATE SCHEMA staging; \
+             CREATE TABLE staging.returns_raw (order_id BIGINT, reason VARCHAR); \
+             INSERT INTO staging.returns_raw VALUES (10241, 'size'), (10246, 'broken');"
+        )
+    }
 }

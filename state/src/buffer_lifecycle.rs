@@ -22,7 +22,7 @@ use crate::{
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
     search_state::SearchText,
-    table::{self, SourceFormat, relation},
+    table::{self, SourceFormat, catalog, relation},
     view_lifecycle::{
         EditorDisposal, dispose_view, gc_editor_if_unreferenced, restore_covered_terminal,
     },
@@ -254,7 +254,9 @@ fn open_file_in_pane_with(
     // A database holds no text to edit, so it opens as a table view and never
     // reaches the read below, which would load its bytes as a buffer.
     if relation::is_database(&absolute) {
-        relation::open_database(stoat, target, &absolute);
+        if let Some(id) = relation::open_database(stoat, target, &absolute) {
+            catalog::attach(stoat, id, &absolute);
+        }
         return None;
     }
 

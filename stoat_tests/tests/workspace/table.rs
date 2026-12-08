@@ -26,12 +26,13 @@ use stoat::{
     table::{
         self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
         TableResult, TableSource, TableState,
+        catalog::{Catalog, CatalogKind, CatalogRow},
         relation::{self, RelationRef},
         write,
     },
     test_fixture::{
         mouse_event,
-        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL},
+        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
     },
     test_harness::{self, TestHarness},
 };
@@ -2027,10 +2028,23 @@ const SALES_IDS: [&str; 10] = [
     "10241", "10242", "10243", "10244", "10245", "10246", "10247", "10248", "10249", "10250",
 ];
 
+/// Opens the database `name` under `/test`, which holds what `sql` makes, as
+/// [`catalog_table`] does, then drops its table's catalog, as a view a saved
+/// relation or an apply makes holds none, and paints it again.
+fn duck_table(name: &str, sql: &str) -> TestHarness {
+    let mut h = catalog_table(name, sql);
+    if let Some(table) = h.stoat.active_workspace_mut().focused_table_mut() {
+        table.catalog = None;
+    }
+    h.settle();
+    h.snapshot();
+    h
+}
+
 /// Opens the database `name` under `/test`, which holds what `sql` makes, in a
 /// harness 120 columns wide rooted at `/test`, painted once so its table has a
 /// viewport.
-fn duck_table(name: &str, sql: &str) -> TestHarness {
+fn catalog_table(name: &str, sql: &str) -> TestHarness {
     let (mut h, path) = seeded_duck(name, sql);
     h.open_file(&path);
     h.settle();
@@ -2195,6 +2209,53 @@ fn a_duckdb_file_the_host_cannot_open_keeps_the_pane() {
         (h.stoat.pending_message.as_deref(), focused_view(&h)),
         (Some("cannot open x.duckdb: no database file"), before),
     );
+}
+
+/// A database file opens with the catalog of its schemas, tables, and views,
+/// the row of the relation its view shows selected.
+#[test]
+fn a_database_file_opens_with_its_catalog() {
+    let h = catalog_table("stoat.duckdb", &catalog_sql());
+    let row = |kind, name: &str, label: &str, schema: Option<&str>| CatalogRow {
+        kind,
+        name: name.to_string(),
+        label: label.to_string(),
+        relation: schema.map(|schema| RelationRef {
+            schema: schema.to_string(),
+            name: name.to_string(),
+        }),
+    };
+
+    assert_eq!(
+        focused_table(&h).catalog,
+        Some(Catalog {
+            database: PathBuf::from("/test/stoat.duckdb"),
+            rows: vec![
+                row(CatalogKind::Database, "stoat.duckdb", "db", None),
+                row(CatalogKind::Schema, "main", "schema", None),
+                row(CatalogKind::Table, "reps", "table \u{b7} 6", Some("main")),
+                row(CatalogKind::Table, "sales", "table \u{b7} 10", Some("main")),
+                row(CatalogKind::View, "rev_by_rep", "view", Some("main")),
+                row(CatalogKind::Schema, "staging", "schema", None),
+                row(
+                    CatalogKind::Table,
+                    "returns_raw",
+                    "table \u{b7} 2",
+                    Some("staging")
+                ),
+            ],
+            selected: 3,
+        }),
+    );
+}
+
+/// The tab of a database file's view reads the file's name, where a view of a
+/// relation alone reads the relation's.
+#[test]
+fn the_tab_of_a_catalog_view_reads_the_database_file() {
+    let h = catalog_table("stoat.duckdb", &catalog_sql());
+
+    assert_eq!(h.stoat.active_workspace().tab_title(0), "stoat.duckdb");
 }
 
 /// A database that holds a schema but no table or view opens under its file's

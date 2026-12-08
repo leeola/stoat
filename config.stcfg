@@ -195,6 +195,8 @@ theme default_dark {
     ui.table.detail         = { fg: accent, bg: subtle };
     ui.table.view.on        = { fg: text, bg: subtle };
     ui.table.view.off       = { fg: dim, bg: subtle };
+    ui.table.catalog.database.fg = accent;
+    ui.table.catalog.view.fg     = special;
 
     ui.diagnostic.error.fg   = danger;
     ui.diagnostic.warning.fg = warning;
@@ -507,6 +509,8 @@ theme ermine_night inherits default_dark {
     ui.table.detail         = { fg: cyan, bg: hatch };
     ui.table.view.on        = { fg: white, bg: strong };
     ui.table.view.off       = { fg: dark_gray, bg: hover };
+    ui.table.catalog.database.fg = cyan;
+    ui.table.catalog.view.fg     = magenta;
 
     ui.preview.chip = { fg: special, bg: tint_special };
 
