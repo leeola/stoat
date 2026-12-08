@@ -482,8 +482,9 @@ pub(crate) fn remove_chip_at(stoat: &mut Stoat, index: usize) -> UpdateEffect {
 /// The first pick holds its side on the view's catalog, which goes with the
 /// catalog to the next relation the panel shows. A pick on a relation other
 /// than the held side's replaces the query's whole text with the join of the
-/// two, as one undo step, and holds both sides. A pick on the held side's own
-/// relation takes the held side's place.
+/// two, as one undo step, holds both sides, and starts the count of the join's
+/// matching rows that the box reports. A pick on the held side's own relation
+/// takes the held side's place, and drops any report.
 ///
 /// A cursor on the row numbers or on a detail row stands on no column, so it
 /// sets a status that says why and holds nothing.
@@ -513,7 +514,7 @@ pub(super) fn join_pick(stoat: &mut Stoat) -> UpdateEffect {
 
     let picked = JoinSide {
         relation: relation.clone(),
-        column: column.name.clone(),
+        column: column.path.clone(),
     };
     let held = table
         .join()
@@ -532,19 +533,23 @@ pub(super) fn join_pick(stoat: &mut Stoat) -> UpdateEffect {
         },
         None => (picked, None),
     };
-    on_focused_table(stoat, |table| {
+    let effect = on_focused_table(stoat, |table| {
         if let Some(catalog) = &mut table.catalog {
-            catalog.join = Some(join);
+            catalog.set_join(Some(join));
         }
-    })
+    });
+    if let Some(id) = stoat.active_workspace().focused_table_id() {
+        catalog::count_join(stoat, id);
+    }
+    effect
 }
 
-/// Drop the join sides that the focused table's catalog holds, and the box
-/// that shows them.
+/// Drop the join sides that the focused table's catalog holds, the box that
+/// shows them, and the count its report waits on.
 pub(super) fn join_drop(stoat: &mut Stoat) -> UpdateEffect {
     on_focused_table(stoat, |table| {
         if let Some(catalog) = &mut table.catalog {
-            catalog.join = None;
+            catalog.set_join(None);
         }
     })
 }

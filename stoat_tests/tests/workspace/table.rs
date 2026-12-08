@@ -27,7 +27,7 @@ use stoat::{
     table::{
         self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
         TableResult, TableSource, TableState,
-        catalog::{Catalog, CatalogKind, CatalogRow, JoinSide, TableDrop},
+        catalog::{Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, TableDrop},
         relation::{self, RelationRef},
         write,
     },
@@ -2249,6 +2249,8 @@ fn a_database_file_opens_with_its_catalog() {
             created: BTreeSet::new(),
             files: Vec::new(),
             join: None,
+            join_report: None,
+            counting: JoinCount::default(),
         }),
     );
 }
@@ -3041,7 +3043,7 @@ fn a_drop_under_an_open_modal_opens_no_confirm() {
 fn join_side(name: &str, column: &str) -> JoinSide {
     JoinSide {
         relation: relation_ref("main", name),
-        column: column.to_string(),
+        column: vec![Arc::from(column)],
     }
 }
 
@@ -3135,6 +3137,117 @@ fn a_pick_off_a_cell_is_refused() {
     assert_eq!(
         (h.stoat.pending_message.as_deref(), held_join(&h)),
         (Some("join picks a column of the grid"), None),
+    );
+}
+
+/// The report of the join box of `h`'s focused table view.
+fn join_report(h: &TestHarness) -> Option<String> {
+    let catalog = focused_table(h).catalog.as_ref();
+    catalog.and_then(|catalog| catalog.join_report.clone())
+}
+
+/// Pick `rep` of `main.sales` in `h`, show `main.reps` from the panel, and
+/// pick its `id`, with `between` run before the second pick.
+fn pick_sales_rep_and_reps_id(h: &mut TestHarness, between: impl FnOnce(&mut TestHarness)) {
+    h.type_keys("End J Tab Tab k Enter");
+    h.settle();
+    between(h);
+    h.type_keys("Tab J");
+    h.settle();
+}
+
+/// The join box reports nothing while the count of the join's rows runs,
+/// then how many sales have a rep and how many have none.
+#[test]
+fn the_join_box_reports_matched_and_unmatched_rows() {
+    let sql = format!(
+        "{} INSERT INTO sales VALUES (10251, '2026-10-20', 'west', 'den lamp', 1, 59.00, 'zed');",
+        catalog_sql()
+    );
+    let mut h = catalog_table("stoat.duckdb", &sql);
+    pick_sales_rep_and_reps_id(&mut h, |h| h.hold_blocking());
+    let running = join_report(&h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (running, join_report(&h)),
+        (
+            None,
+            Some("inner \u{b7} 10 of 11 rows match \u{b7} 1 unmatched".to_string()),
+        ),
+    );
+}
+
+/// Escape drops a landed report with the pick, and a count that still runs
+/// when the pick drops lands nowhere.
+#[test]
+fn dropping_the_pick_clears_the_report() {
+    let dropped = |hold: bool| {
+        let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+        pick_sales_rep_and_reps_id(&mut h, |h| {
+            if hold {
+                h.hold_blocking();
+            }
+        });
+        let held = join_report(&h);
+        h.type_keys("Escape");
+        h.run_held_blocking();
+        h.settle();
+        (held, join_report(&h))
+    };
+
+    assert_eq!(
+        [dropped(false), dropped(true)],
+        [
+            (
+                Some("inner \u{b7} 10 of 10 rows match \u{b7} 0 unmatched".to_string()),
+                None,
+            ),
+            (None, None),
+        ],
+    );
+}
+
+/// A count that still runs when the panel shows another relation goes with
+/// the catalog, and lands on the view that shows it.
+#[test]
+fn a_count_lands_on_the_view_its_catalog_moves_to() {
+    let shown = |h: &TestHarness| h.stoat.active_workspace().focused_table_id();
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    pick_sales_rep_and_reps_id(&mut h, |h| h.hold_blocking());
+    let picked = shown(&h);
+    h.type_keys("Tab Tab j Enter");
+    h.settle();
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (shown(&h) != picked, join_report(&h)),
+        (
+            true,
+            Some("inner \u{b7} 10 of 10 rows match \u{b7} 0 unmatched".to_string()),
+        ),
+    );
+}
+
+/// A count over a database file that is gone reports why it failed.
+#[test]
+fn a_count_over_a_missing_database_reports_why() {
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    pick_sales_rep_and_reps_id(&mut h, |h| {
+        let ws = h.stoat.active_workspace_mut();
+        if let Some(catalog) = ws
+            .focused_table_mut()
+            .and_then(|table| table.catalog.as_mut())
+        {
+            catalog.database = PathBuf::from("/test/gone.duckdb");
+        }
+    });
+
+    assert_eq!(
+        join_report(&h),
+        Some("count failed: no database at /test/gone.duckdb".to_string()),
     );
 }
 

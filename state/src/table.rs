@@ -3243,7 +3243,7 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// - [`sync_data_views`] for how a pane follows its buffer's presentation.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let landed = write::land(stoat);
-    let listed = catalog::land_listings(stoat);
+    let listed = catalog::land_tasks(stoat);
     let synced = sync_data_views(stoat);
     let Stoat {
         workspaces,
@@ -4188,7 +4188,7 @@ mod tests {
         QUERY_DIAGNOSTICS_PATH, STRIP_PX, Sink, SourceFormat, Sources, StripHit, TREE_RECORD_LIMIT,
         TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource,
         TableState, TableStatus, capabilities,
-        catalog::{self, Catalog},
+        catalog::{self, Catalog, JoinCount},
         column_widths, count_text, frame_label, header_marks, publish, query_label, read_doc,
         regions,
         relation::RelationRef,
@@ -5150,6 +5150,8 @@ mod tests {
                 created: created.clone(),
                 files: files.iter().map(PathBuf::from).collect(),
                 join: None,
+                join_report: None,
+                counting: JoinCount::default(),
             });
             status(&table, false)
         };

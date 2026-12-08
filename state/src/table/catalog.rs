@@ -10,7 +10,10 @@
 use crate::{
     app::Stoat,
     cell_text,
-    host::{RelationInfo, duckdb::RelationKind},
+    host::{
+        DuckHost, RelationInfo,
+        duckdb::{ReadEvent, RelationKind},
+    },
     keymap::Keymap,
     keymap_state::{self, Flags, StoatKeymapState},
     pane::View,
@@ -20,15 +23,19 @@ use crate::{
         relation::{self, RelationRef},
         write,
     },
+    workspace::Workspace,
 };
 use futures::FutureExt;
 use ratatui::layout::Rect;
 use std::{
     collections::BTreeSet,
+    fmt, iter,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use stoat_kit::{shape, sql};
+use stoat_kit::{shape, sql, value::Value};
+use stoat_scheduler::Task;
 
 /// The catalog panel's width at the boards' pixels.
 pub const PANEL_PX: u16 = 230;
@@ -129,6 +136,14 @@ pub struct Catalog {
     /// It goes with the catalog when the panel shows another relation, so a
     /// pick on one relation meets a pick on the next.
     pub join: Option<(JoinSide, Option<JoinSide>)>,
+    /// The join box's report of how many rows of the join's first relation
+    /// match a row of its second, or why the count failed.
+    ///
+    /// `None` while the catalog holds fewer than two sides, and while the
+    /// count that [`count_join`] starts runs.
+    pub join_report: Option<String>,
+    /// The count that [`Self::join_report`] waits on.
+    pub counting: JoinCount,
 }
 
 impl Catalog {
@@ -152,6 +167,14 @@ impl Catalog {
             false => self.selected.saturating_sub(1),
         };
     }
+
+    /// Hold `join` in place of the catalog's join, and drop the report and
+    /// any count of the join it replaces.
+    pub fn set_join(&mut self, join: Option<(JoinSide, Option<JoinSide>)>) {
+        self.join = join;
+        self.join_report = None;
+        self.counting = JoinCount::default();
+    }
 }
 
 /// One side of a join that `J` in a catalog view's grid picks, a relation of
@@ -159,8 +182,42 @@ impl Catalog {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinSide {
     pub relation: RelationRef,
-    /// The column's Kit text, as the grid's header reads it.
-    pub column: String,
+    /// The fields the column reads, outermost first, one for a column of the
+    /// relation itself.
+    ///
+    /// The names stay raw, since the join's Kit text and its count's SQL each
+    /// quote them their own way.
+    pub column: Vec<Arc<str>>,
+}
+
+/// The count of a join's matching rows that a catalog's join box waits on,
+/// from [`count_join`] until [`land_tasks`] takes in its numbers.
+///
+/// A catalog is a plain value that clones and compares, and a task does
+/// neither. So a clone of a count waits on nothing, and any two counts compare
+/// equal, which leaves a catalog's equality to the report a count lands in.
+/// Dropping a count drops its task, so it lands on no catalog that let it go.
+#[derive(Default)]
+pub struct JoinCount(Option<Task<Result<(usize, usize), String>>>);
+
+impl Clone for JoinCount {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl PartialEq for JoinCount {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for JoinCount {}
+
+impl fmt::Debug for JoinCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("JoinCount").field(&self.0.is_some()).finish()
+    }
 }
 
 /// A drop of a table or a view that waits on the reader's word, open over the
@@ -333,6 +390,8 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
         created,
         files: Vec::new(),
         join: None,
+        join_report: None,
+        counting: JoinCount::default(),
     };
     let viewed = match &table.source {
         TableSource::Database { relation, .. } => relation.as_ref(),
@@ -343,14 +402,22 @@ pub fn attach(stoat: &mut Stoat, id: TableId, database: &Path) {
     start_listing(stoat, database, &relations);
 }
 
-/// Take in each walk of the active workspace's data files that has ended,
-/// and answer whether one did.
+/// Take in each walk of the active workspace's data files and each count of a
+/// join's rows that has ended, and answer whether one did.
+pub(crate) fn land_tasks(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace_mut();
+    let listed = land_listings(ws);
+    let counted = land_counts(ws);
+    listed || counted
+}
+
+/// Take in each walk of `ws`'s data files that has ended, and answer whether
+/// one did.
 ///
 /// A walk's files replace the files and the file rows of every catalog over
 /// its database, each catalog keeping its selection on the relation or the
 /// file it was on.
-pub(crate) fn land_listings(stoat: &mut Stoat) -> bool {
-    let ws = stoat.active_workspace_mut();
+fn land_listings(ws: &mut Workspace) -> bool {
     let mut landed = Vec::new();
     ws.catalog_listings
         .retain(|database, listing| match listing.now_or_never() {
@@ -371,6 +438,50 @@ pub(crate) fn land_listings(stoat: &mut Stoat) -> bool {
         }
     }
     !landed.is_empty()
+}
+
+/// Take in each count of a join's rows in `ws`'s catalogs that has ended, as
+/// its catalog's report, and answer whether one did.
+///
+/// A count's numbers read as [`match_report`] gives them, and a count that
+/// failed reads `count failed:` and why.
+fn land_counts(ws: &mut Workspace) -> bool {
+    let mut counted = false;
+    for (_, table) in &mut ws.tables {
+        let Some(catalog) = &mut table.catalog else {
+            continue;
+        };
+        let Some(count) = catalog
+            .counting
+            .0
+            .as_mut()
+            .and_then(FutureExt::now_or_never)
+        else {
+            continue;
+        };
+
+        catalog.counting = JoinCount::default();
+        catalog.join_report = Some(match count {
+            Ok((total, matched)) => match_report(total, matched),
+            Err(error) => format!("count failed: {error}"),
+        });
+        counted = true;
+    }
+    counted
+}
+
+/// The report of a count that found `matched` of the first relation's `total`
+/// rows matching a row of the second, its numbers grouped by thousands.
+///
+/// It opens with `inner`, the kind of join that [`join_text`] writes, which
+/// keeps only the rows that match.
+fn match_report(total: usize, matched: usize) -> String {
+    format!(
+        "inner \u{b7} {} of {} rows match \u{b7} {} unmatched",
+        cell_text::grouped(matched),
+        cell_text::grouped(total),
+        cell_text::grouped(total.saturating_sub(matched)),
+    )
 }
 
 /// The cells of table `table`'s catalog panel and of the table view beside it,
@@ -519,8 +630,9 @@ pub fn aliases(left: &str, right: &str) -> (String, String) {
 /// the two sides' columns, such as `from s = main.sales` and, on the next
 /// line, `join r = main.reps (r.id == s.rep)`.
 ///
-/// Each relation reads by its schema-qualified name, a part in backticks where
-/// Kit reads it only so, under the alias that [`aliases`] gives it.
+/// Each relation reads by its schema-qualified name under the alias that
+/// [`aliases`] gives it, and each column reads through its side's alias. A
+/// part or a field goes in backticks where Kit reads it only so.
 pub fn join_text(left: &JoinSide, right: &JoinSide) -> String {
     let name = |relation: &RelationRef| {
         shape::name(&[
@@ -529,12 +641,48 @@ pub fn join_text(left: &JoinSide, right: &JoinSide) -> String {
         ])
     };
     let (left_alias, right_alias) = aliases(&left.relation.name, &right.relation.name);
+    let column = |alias: &str, side: &JoinSide| {
+        let path: Vec<Arc<str>> = iter::once(Arc::from(alias))
+            .chain(side.column.iter().cloned())
+            .collect();
+        shape::name(&path)
+    };
     format!(
-        "from {left_alias} = {}\njoin {right_alias} = {} ({right_alias}.{} == {left_alias}.{})",
+        "from {left_alias} = {}\njoin {right_alias} = {} ({} == {})",
         name(&left.relation),
         name(&right.relation),
-        right.column,
-        left.column,
+        column(&right_alias, right),
+        column(&left_alias, left),
+    )
+}
+
+/// The SQL that counts the rows of `left`'s relation, and how many of them
+/// match a row of `right`'s relation on the two sides' columns.
+///
+/// A row matches as the join's `==` matches it, so two nulls match. Every
+/// name reads in double quotes, so a name of any spelling reads back.
+pub fn count_statement(left: &JoinSide, right: &JoinSide) -> String {
+    let relation = |side: &JoinSide| {
+        format!(
+            "{}.{}",
+            sql::quote_ident(&side.relation.schema),
+            sql::quote_ident(&side.relation.name)
+        )
+    };
+    let column = |alias: &str, side: &JoinSide| {
+        let fields = side.column.iter().map(|field| sql::quote_ident(field));
+        iter::once(alias.to_string())
+            .chain(fields)
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    format!(
+        "SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM {} r WHERE {} IS NOT \
+         DISTINCT FROM {})) FROM {} l",
+        relation(right),
+        column("r", right),
+        column("l", left),
+        relation(left),
     )
 }
 
@@ -542,12 +690,82 @@ pub fn join_text(left: &JoinSide, right: &JoinSide) -> String {
 /// column, such as `sales · rep`, the second `...` until a pick on another
 /// relation fills it.
 pub fn join_line(join: &(JoinSide, Option<JoinSide>)) -> [String; 2] {
-    let text = |side: &JoinSide| format!("{} \u{b7} {}", side.relation.name, side.column);
+    let text = |side: &JoinSide| {
+        format!(
+            "{} \u{b7} {}",
+            side.relation.name,
+            shape::name(&side.column)
+        )
+    };
     let (first, second) = join;
     [
         text(first),
         second.as_ref().map_or_else(|| "...".to_string(), text),
     ]
+}
+
+/// Start the count of how many rows of the first relation of table `id`'s
+/// join match a row of the second, in place of any count its catalog waits
+/// on.
+///
+/// The count runs on the blocking pool, and the join box shows no report
+/// until it lands through [`land_tasks`]. A catalog that holds fewer than two
+/// sides starts none.
+pub fn count_join(stoat: &mut Stoat, id: TableId) {
+    let ws = stoat.active_workspace();
+    let Some(catalog) = ws.tables.get(id).and_then(|table| table.catalog.as_ref()) else {
+        return;
+    };
+    let Some((left, Some(right))) = &catalog.join else {
+        return;
+    };
+    let statement = count_statement(left, right);
+    let database = catalog.database.clone();
+
+    let duck = Arc::clone(&stoat.duck_host);
+    let count = stoat
+        .executor
+        .spawn_blocking(move || read_count(&*duck, &database, &statement));
+    let count = stoat
+        .executor
+        .spawn_with_redraw(Arc::clone(&stoat.redraw_notify), count);
+
+    let ws = stoat.active_workspace_mut();
+    if let Some(catalog) = ws
+        .tables
+        .get_mut(id)
+        .and_then(|table| table.catalog.as_mut())
+    {
+        catalog.join_report = None;
+        catalog.counting = JoinCount(Some(count));
+    }
+}
+
+/// The rows of the counted relation and how many of them match, as
+/// `statement` from [`count_statement`] reads them from the database at
+/// `path`, or the text of why the count failed.
+///
+/// It opens the database and runs a query, so it runs on the blocking pool.
+fn read_count(duck: &dyn DuckHost, path: &Path, statement: &str) -> Result<(usize, usize), String> {
+    let mut counts = None;
+    duck.open(path, false)
+        .and_then(|database| {
+            database.read(statement, &mut |event| {
+                let ReadEvent::Rows(rows) = event else {
+                    return ControlFlow::Continue(());
+                };
+                if let Some([Value::Int(total), Value::Int(matched)]) =
+                    rows.first().map(Vec::as_slice)
+                {
+                    counts = usize::try_from(*total)
+                        .ok()
+                        .zip(usize::try_from(*matched).ok());
+                }
+                ControlFlow::Break(())
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    counts.ok_or_else(|| "the count read no numbers".to_string())
 }
 
 /// The key and the label of each labeled binding of the catalog panel's key
@@ -796,8 +1014,8 @@ fn relation_row(info: &RelationInfo, created: &BTreeSet<RelationRef>) -> Catalog
 #[cfg(test)]
 mod tests {
     use super::{
-        Catalog, CatalogKind, CatalogRow, JoinSide, TableDrop, aliases, drop_statement, join_line,
-        join_text, list, raw_files, refresh, rows_of,
+        Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, TableDrop, aliases, count_statement,
+        drop_statement, join_line, join_text, list, raw_files, refresh, rows_of,
     };
     use crate::{
         host::{RelationInfo, duckdb::RelationKind},
@@ -806,6 +1024,7 @@ mod tests {
     use std::{
         collections::BTreeSet,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     /// A relation `schema.name` of `kind` holding `rows` rows, with no columns
@@ -896,6 +1115,8 @@ mod tests {
             created: BTreeSet::new(),
             files: Vec::new(),
             join: None,
+            join_report: None,
+            counting: JoinCount::default(),
         };
         refresh(
             &mut catalog,
@@ -957,6 +1178,8 @@ mod tests {
             created: BTreeSet::new(),
             files: Vec::new(),
             join: None,
+            join_report: None,
+            counting: JoinCount::default(),
         };
         let files =
             |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|name| root.join(name)).collect() };
@@ -1009,6 +1232,8 @@ mod tests {
             created: BTreeSet::new(),
             files: Vec::new(),
             join: None,
+            join_report: None,
+            counting: JoinCount::default(),
         };
         list(&mut catalog, vec![root.join("a.csv")], root);
         catalog.selected = 4;
@@ -1061,7 +1286,7 @@ mod tests {
                 schema: schema.to_string(),
                 name: name.to_string(),
             },
-            column: column.to_string(),
+            column: vec![Arc::from(column)],
         }
     }
 
@@ -1094,18 +1319,46 @@ mod tests {
     }
 
     /// The join reads the first side by `from` and joins the second on the
-    /// two columns. Each relation reads by its qualified name, with a part in
-    /// backticks where Kit reads it only so.
+    /// two columns. Each relation reads by its qualified name, and each column
+    /// through its side's alias, with a part in backticks where Kit reads it
+    /// only so. A column named `in` after an alias needs none.
     #[test]
     fn join_text_writes_from_and_join_lines() {
         assert_eq!(
             [
                 join_text(&side("main", "sales", "rep"), &side("main", "reps", "id")),
                 join_text(&side("main", "my sales", "rep"), &side("in", "reps", "id")),
+                join_text(
+                    &side("main", "sales", "rep id"),
+                    &side("main", "reps", "in")
+                ),
             ],
             [
                 "from s = main.sales\njoin r = main.reps (r.id == s.rep)",
                 "from m = main.`my sales`\njoin r = `in`.reps (r.id == m.rep)",
+                "from s = main.sales\njoin r = main.reps (r.in == s.`rep id`)",
+            ],
+        );
+    }
+
+    /// The count reads the first relation as `l` and matches its column with
+    /// the second's as `r` by `IS NOT DISTINCT FROM`, every name in double
+    /// quotes, a double quote inside one doubled.
+    #[test]
+    fn count_statement_quotes_names_and_counts_matches() {
+        assert_eq!(
+            [
+                count_statement(&side("main", "sales", "rep"), &side("main", "reps", "id")),
+                count_statement(
+                    &side("main", "my sales", "rep id"),
+                    &side("in", "re\"ps", "id")
+                ),
+            ],
+            [
+                "SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM \"main\".\"reps\" \
+                 r WHERE r.\"id\" IS NOT DISTINCT FROM l.\"rep\")) FROM \"main\".\"sales\" l",
+                "SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM \"in\".\"re\"\"ps\" \
+                 r WHERE r.\"id\" IS NOT DISTINCT FROM l.\"rep id\")) FROM \"main\".\"my sales\" l",
             ],
         );
     }

@@ -3141,6 +3141,82 @@ fn a_press_on_the_join_box_moves_no_cursor() {
     );
 }
 
+/// The report of a catalog view's join of `main.sales` and `main.reps`.
+const SALES_REPS_REPORT: &str = "inner \u{b7} 10 of 10 rows match \u{b7} 0 unmatched";
+
+/// Pick `rep` of `main.sales` in `h`, show `main.reps` from the panel, pick
+/// its `id`, and paint the frame once the count lands.
+fn join_sales_and_reps(h: &mut TestHarness) {
+    h.type_keys("End J Tab Tab k Enter");
+    h.settle();
+    h.type_keys("Tab J");
+    h.settle();
+    h.snapshot();
+}
+
+/// The count's report follows the join line in cells three cells after it,
+/// in `ui.text.muted`.
+#[test]
+fn the_join_box_shows_its_report_after_the_line() {
+    let mut h = catalog_in_cells_at(120);
+    join_sales_and_reps(&mut h);
+    let area = focused_area(&h);
+    let (x, y) = (area.x + 29, area.bottom() - 3);
+
+    assert_eq!(
+        (
+            field(&h, y, x..area.right() - 2).trim_end().to_string(),
+            ink(&h, x + 26, y),
+        ),
+        (
+            format!("sales \u{b7} rep = reps \u{b7} id   {SALES_REPS_REPORT}"),
+            scope_fg(&h, scope::UI_TEXT_MUTED),
+        ),
+    );
+}
+
+/// A pixel join box draws the count's report at the Caption size in
+/// `ui.text.muted` 24 px after the line's 23 chars, 43 sixteenths of a
+/// 9 px cell.
+#[test]
+fn the_join_box_report_in_pixels_stands_24_px_after_the_line() {
+    let mut h = catalog_in_pixels(120);
+    join_sales_and_reps(&mut h);
+    let [_, _, bottom, left] = frame_inner(&h);
+    let line = bottom - 6 - 61 + 21;
+    let runs: Vec<_> = placed(&h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if px_top(run.row, nudge) == line => {
+                Some((run.col, run.text, run.color))
+            },
+            _ => None,
+        })
+        .collect();
+
+    let rgb = |name| style_rgb(h.stoat.theme.get(name).fg).expect("an RGB color");
+    let (dim, muted) = (rgb(scope::UI_TEXT_DIM), rgb(scope::UI_TEXT_MUTED));
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let at = |chars, gap| {
+        let advance = text_run::advance_sixteenths(chars, caption) + gap;
+        px_col(left + 15) + i16::try_from(advance).expect("a column on screen")
+    };
+    assert_eq!(
+        runs,
+        [
+            (at(0, 0), "sales", dim),
+            (at(5, 0), " \u{b7} ", muted),
+            (at(8, 0), "rep", dim),
+            (at(11, 0), " = ", rgb(scope::UI_TABLE_CATALOG_KEY)),
+            (at(14, 0), "reps", dim),
+            (at(18, 0), " \u{b7} ", muted),
+            (at(21, 0), "id", dim),
+            (at(23, 43), SALES_REPS_REPORT, muted),
+        ]
+        .map(|(col, text, color)| (col, text.to_string(), color)),
+    );
+}
+
 /// A pane that narrows past the catalog panel's 80 cells draws no panel, so a
 /// panel that held the keys hands them to the grid, and `Tab` in the query
 /// then goes back to the grid.

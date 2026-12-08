@@ -34,7 +34,7 @@ use stoat_state::{
     table::{
         self, DetailSpan, FrameKind, GridSpot, MenuEntry, PlacedRow, ROW_PX, StripHit, TableBox,
         TableFocus, TableLayout, TableRegions, TableResult, TableState,
-        catalog::{self, Catalog, CatalogKind, JoinSide},
+        catalog::{self, Catalog, CatalogKind},
         detail::DetailRow,
         relation,
     },
@@ -339,6 +339,13 @@ const JOIN_PAD_X_PX: u16 = 8;
 
 /// The corner radius of a pixel join box's ring, in logical pixels.
 const JOIN_RADIUS: u8 = 6;
+
+/// The board px between a join box's line and the count's report after it.
+const JOIN_REPORT_GAP_PX: u16 = 24;
+
+/// The cells between a cell join box's line and the count's report after it,
+/// [`JOIN_REPORT_GAP_PX`] rounded up to whole 9 px cells.
+const JOIN_REPORT_GAP_CELLS: u16 = 3;
 
 /// The accent along the left of a cell grid's detail block.
 const DETAIL_ACCENT: char = '\u{258e}';
@@ -1129,6 +1136,17 @@ impl CatalogColors {
             CatalogKind::File => self.file,
         }
     }
+}
+
+/// One run of text on a line of a join box, as [`join_lines`] gives it.
+struct JoinRun {
+    text: String,
+    /// The scope whose foreground colors the run.
+    scope: &'static str,
+    bold: bool,
+    /// Whether the run stands apart from the run before it, as the count's
+    /// report stands after the join's line.
+    apart: bool,
 }
 
 /// Paint `catalog`'s rows into the cells `area` of its panel, one a line from
@@ -4946,8 +4964,9 @@ fn paint_notice_px(
 ///
 /// Its lines of [`join_lines`] draw at the Caption size 8 px inside the ring's
 /// 1 px stroke, each line 15 px tall with 3 px between two, from 4 px under
-/// the stroke. A line stops 8 px short of the stroke at the right, cut to what
-/// fits. Each color fades as the pane's colors do.
+/// the stroke. The count's report stands 24 px after the join's line. A line
+/// stops 8 px short of the stroke at the right, cut to what fits. Each color
+/// fades as the pane's colors do.
 fn paint_join_px(
     scratch: &Scratch<'_>,
     state: &TableState,
@@ -4956,7 +4975,7 @@ fn paint_join_px(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let (Some(join), look) = (state.join(), scratch.look) else {
+    let (Some(lines), look) = (join_lines(state), scratch.look) else {
         return;
     };
     let (m, area) = (&look.metrics, look.area);
@@ -5021,25 +5040,29 @@ fn paint_join_px(
     let inset = m.px(1) + m.px(JOIN_PAD_X_PX);
     let col = m.px_cols(left + inset);
     let room = m.px_cols((right.saturating_sub(inset)).saturating_sub(left + inset));
-    let room = pixel_rows::chars_within(room, caption);
+    let gap = m.cols(JOIN_REPORT_GAP_PX);
     let line_px = m.px(table::JOIN_LINE_PX);
     let pitch = line_px + m.px(table::JOIN_GAP_PX);
     let first = top + m.px(1) + m.px(table::JOIN_PAD_PX);
     // A run centers on its cell row, so each line's run anchors where the
     // row's center meets the center of the line's box.
     let tops = iter::successors(Some(first), |top| Some(top + pitch));
-    for (line, top) in join_lines(join).iter().zip(tops) {
+    for (line, top) in lines.iter().zip(tops) {
         let anchor = placer.line(m, area, (top + line_px / 2).saturating_sub(row / 2), scene);
-        let mut chars = 0;
-        for (text, name, bold) in line {
-            let text = fitted(text, room.saturating_sub(chars));
+        let (mut chars, mut apart) = (0, 0);
+        for run in line {
+            if run.apart {
+                apart = gap.saturating_add(apart);
+            }
+            let start = text_run::advance_sixteenths(chars, caption).saturating_add(apart);
+            let fits = pixel_rows::chars_within(room.saturating_sub(start), caption);
+            let text = fitted(&run.text, fits);
             if text.is_empty() {
                 break;
             }
-            let start = col.saturating_add(text_run::advance_sixteenths(chars, caption));
             TextRun {
-                bold: *bold,
-                ..strip_run(start, &text, ink(name), caption)
+                bold: run.bold,
+                ..strip_run(col.saturating_add(start), &text, ink(run.scope), caption)
             }
             .render(anchor, buf, scene);
             chars += text.chars().count();
@@ -5052,9 +5075,10 @@ fn paint_join_px(
 /// `area`.
 ///
 /// The rows draw no ring. Their text stands a cell inside the frame's inner
-/// sides, and a line too long for that room ends in U+2026.
+/// sides, and the count's report stands three cells after the join's line. A
+/// line too long for that room ends in U+2026.
 fn paint_join(state: &TableState, area: Rect, theme: &Theme, buf: &mut Buffer) {
-    let Some(join) = state.join() else {
+    let Some(lines) = join_lines(state) else {
         return;
     };
     let bottom = area.bottom().saturating_sub(1);
@@ -5062,16 +5086,19 @@ fn paint_join(state: &TableState, area: Rect, theme: &Theme, buf: &mut Buffer) {
         .saturating_sub(table::JOIN_ROWS)
         .max(area.y.saturating_add(1));
     let (x, end) = (area.x.saturating_add(2), area.right().saturating_sub(2));
-    for (line, y) in join_lines(join).iter().zip(top..bottom) {
+    for (line, y) in lines.iter().zip(top..bottom) {
         let mut at = x;
-        for (text, name, bold) in line {
-            let text = fitted(text, usize::from(end.saturating_sub(at)));
+        for run in line {
+            if run.apart {
+                at = at.saturating_add(JOIN_REPORT_GAP_CELLS);
+            }
+            let text = fitted(&run.text, usize::from(end.saturating_sub(at)));
             if text.is_empty() {
                 break;
             }
-            let style = match bold {
-                true => fg_only(theme.get(name).fg).add_modifier(Modifier::BOLD),
-                false => fg_only(theme.get(name).fg),
+            let style = match run.bold {
+                true => fg_only(theme.get(run.scope).fg).add_modifier(Modifier::BOLD),
+                false => fg_only(theme.get(run.scope).fg),
             };
             text::write_str_clipped(buf, at, y, &text, style, end);
             at = at.saturating_add(cell_count(&text));
@@ -5079,33 +5106,51 @@ fn paint_join(state: &TableState, area: Rect, theme: &Theme, buf: &mut Buffer) {
     }
 }
 
-/// The join box's three lines for `join`, each a list of its texts with the
-/// scope that colors each and whether it reads bold.
+/// The join box's three lines for `state`'s held join pick, each a list of
+/// its runs, or `None` while the view holds no pick.
 ///
 /// The title reads bold in `ui.text` and the hint in `ui.text.muted`. Between
 /// them the line reads each side's relation and column in `ui.text.dim`, the
 /// dot between the two in `ui.text.muted`, and the `=` between the sides in
-/// `ui.table.catalog.key`.
-fn join_lines(join: &(JoinSide, Option<JoinSide>)) -> [Vec<(String, &'static str, bool)>; 3] {
+/// `ui.table.catalog.key`. Once the count of the join's rows lands, its
+/// report follows the line apart from it in `ui.text.muted`.
+fn join_lines(state: &TableState) -> Option<[Vec<JoinRun>; 3]> {
+    let catalog = state.catalog.as_ref()?;
+    let join = catalog.join.as_ref()?;
+    let run = |text: &str, scope: &'static str| JoinRun {
+        text: text.to_string(),
+        scope,
+        bold: false,
+        apart: false,
+    };
+
     let mut line = Vec::new();
-    for (index, side) in catalog::join_line(join).into_iter().enumerate() {
+    for (index, side) in catalog::join_line(join).iter().enumerate() {
         if index > 0 {
-            line.push((" = ".to_string(), scope::UI_TABLE_CATALOG_KEY, false));
+            line.push(run(" = ", scope::UI_TABLE_CATALOG_KEY));
         }
         match side.split_once(" \u{b7} ") {
             Some((relation, column)) => line.extend([
-                (relation.to_string(), scope::UI_TEXT_DIM, false),
-                (" \u{b7} ".to_string(), scope::UI_TEXT_MUTED, false),
-                (column.to_string(), scope::UI_TEXT_DIM, false),
+                run(relation, scope::UI_TEXT_DIM),
+                run(" \u{b7} ", scope::UI_TEXT_MUTED),
+                run(column, scope::UI_TEXT_DIM),
             ]),
-            None => line.push((side, scope::UI_TEXT_DIM, false)),
+            None => line.push(run(side, scope::UI_TEXT_DIM)),
         }
     }
-    [
-        vec![(JOIN_TITLE.to_string(), scope::UI_TEXT, true)],
+    line.extend(catalog.join_report.as_deref().map(|report| JoinRun {
+        apart: true,
+        ..run(report, scope::UI_TEXT_MUTED)
+    }));
+
+    Some([
+        vec![JoinRun {
+            bold: true,
+            ..run(JOIN_TITLE, scope::UI_TEXT)
+        }],
         line,
-        vec![(JOIN_HINT.to_string(), scope::UI_TEXT_MUTED, false)],
-    ]
+        vec![run(JOIN_HINT, scope::UI_TEXT_MUTED)],
+    ])
 }
 
 /// The columns of `widths` from column `first` that fit the grid, from the
