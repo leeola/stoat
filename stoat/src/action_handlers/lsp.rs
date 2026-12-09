@@ -736,15 +736,27 @@ pub fn build_inlay_hint_request(
         let buf_snap = snapshot.buffer_snapshot();
         let rope = buf_snap.rope().clone();
         let end_row = (scroll_row + viewport).min(snapshot.line_count());
-        let visible = editor::visible_byte_range(&snapshot, &rope, scroll_row, end_row);
+        // A request takes one range, so under shown ranges it spans all of them
+        // and the hidden rows between.
+        let visible = editor::visible_byte_ranges(&snapshot, scroll_row, end_row);
+        let start_offset = visible
+            .iter()
+            .map(|range| range.start)
+            .min()
+            .unwrap_or(rope.len());
+        let end_offset = visible
+            .iter()
+            .map(|range| range.end)
+            .max()
+            .unwrap_or(rope.len());
         (
             editor.buffer_id,
             buf_snap.version(),
             scroll_row,
             end_row,
             rope,
-            visible.start,
-            visible.end,
+            start_offset,
+            end_offset,
         )
     };
 

@@ -323,12 +323,7 @@ pub fn render_diff_view(
 
     let end_row = (editor.scroll_row + inner.height as u32).min(snapshot.line_count());
     let text = editor.text_rect.expect("set above");
-    let visible = editor::visible_byte_range(
-        &snapshot,
-        snapshot.buffer_snapshot().rope(),
-        editor.scroll_row,
-        end_row,
-    );
+    let visible = editor::visible_byte_ranges(&snapshot, editor.scroll_row, end_row);
     editor::paint_reload_flash(
         reload_flashes,
         editor.buffer_id,

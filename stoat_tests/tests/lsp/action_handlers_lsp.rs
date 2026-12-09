@@ -7,6 +7,8 @@ use std::{
 use stoat::{
     EventLoop,
     diff_changes::DiffChangesState,
+    host::OffsetEncoding,
+    multi_buffer::ShownRange,
     symbol_finder::{SymbolFinderScope, SymbolTarget},
     test_fixture::{
         diag, enable_document_symbols, enable_document_symbols_and_hover, enable_workspace_symbols,
@@ -4219,6 +4221,42 @@ fn an_inlay_request_starts_below_a_deleted_block_on_the_top_row() {
         (range.start.line, range.end.line),
         (1, 3),
         "the range starts on the first buffer row below the deleted lines",
+    );
+}
+
+/// A hint request takes one range, so under shown ranges it spans them all,
+/// from the least start to the greatest end, whatever order they show in.
+#[test]
+fn an_inlay_request_under_shown_ranges_spans_all_of_them() {
+    let mut h = TestHarness::with_size(80, 24);
+    let root = seed(
+        &mut h,
+        &[("a.rs", "zero\none\ntwo\nthree\nfour\nfive\nsix")],
+    );
+    open_buffer(&mut h, root.join("a.rs"));
+
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let shown = [(19, 29), (0, 9)].map(|(start, end)| ShownRange {
+        range: start..end,
+        label_above: None,
+    });
+    editor.display_map.set_shown_ranges(shown.into(), None);
+    editor.viewport_rows = Some(4);
+
+    let range =
+        stoat::action_handlers::lsp::build_inlay_hint_request(&mut h.stoat, OffsetEncoding::Utf8)
+            .expect("the focused editor builds a request")
+            .params
+            .range;
+    assert_eq!(
+        (
+            range.start.line,
+            range.start.character,
+            range.end.line,
+            range.end.character
+        ),
+        (0, 0, 6, 0),
+        "from the start of zero, shown last, to past the newline of five, shown first",
     );
 }
 

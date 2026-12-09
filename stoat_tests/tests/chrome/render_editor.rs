@@ -12,6 +12,7 @@ use stoat::{
     buffer::BufferId,
     diagnostic_spans::RowSeverity,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState, StagedMark, TokenDetail},
+    multi_buffer::ShownRange,
     render::{
         review,
         review::{DiffColumns, DiffDials, DiffLayout},
@@ -4190,4 +4191,162 @@ fn selection_bars(bars: &[BarDraw]) -> Vec<BarDraw> {
         .copied()
         .filter(|bar| [SELECTED_BAR, SELECTED_SURFACE].contains(&bar.4))
         .collect()
+}
+
+/// A harness whose focused editor shows rows 4 and 5, then rows 0 and 1, of
+/// seven one-word lines.
+fn reordered_seven() -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::default();
+    open_search_buffer(&mut h, "zero\none\ntwo\nthree\nfour\nfive\nsix");
+    let shown = [(19, 29), (0, 9)].map(|(start, end)| ShownRange {
+        range: start..end,
+        label_above: None,
+    });
+    stoat::app::focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .display_map
+        .set_shown_ranges(shown.into(), None);
+    h
+}
+
+/// The characters on each of the four text rows of the focused editor whose
+/// cells `keep` accepts by column, row, and cell, from one composited frame.
+fn kept_text(
+    h: &mut stoat::test_harness::TestHarness,
+    keep: impl Fn(u16, u16, &ratatui::buffer::Cell) -> bool,
+) -> Vec<String> {
+    let buf = h.render_composited();
+    let text = stoat::app::focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .text_rect
+        .expect("the editor paints its text");
+    (text.y..text.y + 4)
+        .map(|y| {
+            (text.x..text.x + text.width)
+                .filter(|&x| keep(x, y, &buf[(x, y)]))
+                .map(|x| buf[(x, y)].symbol())
+                .collect()
+        })
+        .collect()
+}
+
+/// Select real bytes `start..end` of the focused editor with the cursor on
+/// `start`.
+fn select_back(h: &mut stoat::test_harness::TestHarness, (start, end): (usize, usize)) {
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let whole = editor.display_map.buffer_snapshot();
+    editor.selections.set_single_range(
+        whole.anchor_at(start, Bias::Left),
+        whole.anchor_at(end, Bias::Right),
+        true,
+        SelectionGoal::None,
+    );
+}
+
+/// The text in the selection wash on each of the four text rows of the focused
+/// editor, and the column and row of the text where the terminal draws its
+/// cursor.
+fn selection_paint(h: &mut stoat::test_harness::TestHarness) -> (Vec<String>, Option<(u16, u16)>) {
+    let wash = h.stoat.theme.get(s::UI_SELECTION_EDITOR).bg;
+    let washed = kept_text(h, |_, _, cell| Some(cell.bg) == wash);
+
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let text = editor.text_rect.expect("the editor paints its text");
+    let cursor = editor
+        .cursor_screen_cell
+        .map(|(x, y)| (x - text.x, y - text.y));
+    (washed, cursor)
+}
+
+#[test]
+fn a_selection_over_hidden_rows_washes_only_the_text_it_shows() {
+    let mut h = reordered_seven();
+    select_back(&mut h, (6, 31));
+
+    let (washed, cursor) = selection_paint(&mut h);
+    assert_eq!(
+        washed,
+        ["four", "five", "", "e"],
+        "from the e of one to the i of six"
+    );
+    assert_eq!(cursor, Some((1, 3)), "on the n of one");
+}
+
+#[test]
+fn a_selection_on_hidden_rows_paints_neither_wash_nor_cursor() {
+    let mut h = reordered_seven();
+    select_back(&mut h, (29, 31));
+
+    let (washed, cursor) = selection_paint(&mut h);
+    assert_eq!(
+        washed, [""; 4],
+        "six is hidden, and five above it takes none of it"
+    );
+    assert_eq!(cursor, None, "on hidden six");
+}
+
+#[test]
+fn a_reload_flash_over_hidden_rows_washes_only_the_text_it_shows() {
+    let mut h = reordered_seven();
+    let plain = h.render_composited();
+    let buffer = h.stoat.focused_editor_ids().expect("editor").1;
+    flash_over(&mut h, buffer, (6, 31));
+
+    assert_eq!(
+        kept_text(&mut h, |x, y, cell| cell.bg != plain[(x, y)].bg),
+        ["four", "five", "", "ne"],
+        "from the n of one to the i of six"
+    );
+}
+
+#[test]
+fn a_diagnostic_over_hidden_rows_underlines_only_the_text_it_shows() {
+    let mut h = reordered_seven();
+    let span = Diagnostic {
+        range: Range {
+            start: Position {
+                line: 1,
+                character: 1,
+            },
+            end: Position {
+                line: 6,
+                character: 2,
+            },
+        },
+        ..diag(1, DiagnosticSeverity::ERROR)
+    };
+    h.seed_diagnostics(PathBuf::from("/search/s.txt"), vec![span]);
+
+    assert_eq!(
+        kept_text(&mut h, |_, _, cell| cell
+            .modifier
+            .contains(Modifier::UNDERLINED)),
+        ["four", "five", "", "ne"],
+        "from the n of one to the i of six"
+    );
+}
+
+#[test]
+fn a_selection_past_a_hint_on_a_reordered_row_washes_its_own_text() {
+    let mut h = reordered_seven();
+    {
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let hint = editor
+            .display_map
+            .buffer_snapshot()
+            .anchor_at(7, Bias::Left);
+        editor.display_map.splice_inlays(
+            Vec::new(),
+            vec![(hint, ": T".to_string(), stoat::display_map::InlayKind::Hint)],
+        );
+    }
+    select_back(&mut h, (6, 8));
+
+    let (washed, cursor) = selection_paint(&mut h);
+    assert_eq!(
+        washed,
+        ["", "", "", "e"],
+        "the e of one, past the hint before it"
+    );
+    assert_eq!(cursor, Some((1, 3)), "on the n of one, before the hint");
 }

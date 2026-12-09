@@ -26,7 +26,7 @@ use crate::render::{
         RowSeverity, draw_fallback_line_numbers, gutter_background, gutter_component_lines,
         gutter_diff_marks, gutter_digits, gutter_geometry, line_display_rows, measure_gutter_width,
         paint_chunk_rows, paint_diagnostic_spans, paint_line_diagnostics, paint_severity_column,
-        rich_gutter, severity_rows, visible_byte_range, wrap_mark_style,
+        rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -342,31 +342,33 @@ pub fn render_page_from_snapshot(
 
         if !gutter.diagnostics.spans.is_empty() {
             let rope = snapshot.buffer_snapshot().rope();
-            let visible = visible_byte_range(snapshot, rope, top_row, end_row);
             let inner = Rect {
                 x: area.x + gutter_w,
                 y: area.y,
                 width: area.width.saturating_sub(gutter_w),
                 height: area.height,
             };
-            paint_diagnostic_spans(
-                gutter.diagnostics.overlapping(&visible),
-                &mut DiagnosticPaintScratch::default(),
-                visible,
-                rope,
-                snapshot,
-                gutter.theme(),
-                fallback_style,
-                top_row,
-                end_row,
-                inner,
-                area.x + area.width,
-                area.y + area.height,
-                &mut buf,
-                Some(&mut undercurls),
-                gutter.diagnostics.colors.as_ref(),
-                dim,
-            );
+            let mut scratch = DiagnosticPaintScratch::default();
+            for visible in visible_byte_ranges(snapshot, top_row, end_row) {
+                paint_diagnostic_spans(
+                    gutter.diagnostics.overlapping(&visible),
+                    &mut scratch,
+                    visible,
+                    rope,
+                    snapshot,
+                    gutter.theme(),
+                    fallback_style,
+                    top_row,
+                    end_row,
+                    inner,
+                    area.x + area.width,
+                    area.y + area.height,
+                    &mut buf,
+                    Some(&mut undercurls),
+                    gutter.diagnostics.colors.as_ref(),
+                    dim,
+                );
+            }
             if let Some(cursor) = gutter.diagnostics.eol {
                 paint_line_diagnostics(
                     &gutter.diagnostics.spans,

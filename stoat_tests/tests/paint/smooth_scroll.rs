@@ -4,6 +4,7 @@ use std::sync::Arc;
 use stoat::{
     EventLoop, LineNumbers,
     display_map::DisplaySnapshot,
+    multi_buffer::ShownRange,
     render::review::DiffDials,
     smooth_scroll::{PageBlame, PageGutter},
     test_fixture::smooth_scroll::page_endpoints,
@@ -155,7 +156,7 @@ fn a_page_paints_the_diagnostic_spans_of_the_unfocused_live_grid() {
         diagnostic(DiagnosticSeverity::HINT, (5, 0), (5, 4)),
         unused,
     ];
-    let pages = live_and_page_bytes(None, LineNumbers::Absolute, diagnostics, &[0, 4, 8]);
+    let pages = live_and_page_bytes(None, LineNumbers::Absolute, diagnostics, &[], &[0, 4, 8]);
 
     for (top_row, (live, page)) in [0, 4, 8].into_iter().zip(&pages) {
         assert_eq!(page, live, "page at top_row {top_row}");
@@ -164,6 +165,33 @@ fn a_page_paints_the_diagnostic_spans_of_the_unfocused_live_grid() {
         find(&pages[0].1, b"4:3").is_some(),
         "the error on row 1 curls"
     );
+}
+
+/// Under shown ranges a page paints the diagnostic spans of each range it
+/// holds as the live grid paints them.
+///
+/// Rows five and six show above rows one and two. The error runs from row
+/// one into row six across the hidden rows between, and the hint sits on
+/// hidden row three.
+#[test]
+fn a_page_of_shown_ranges_paints_the_diagnostic_spans_of_the_live_grid() {
+    let diagnostics = vec![
+        diagnostic(DiagnosticSeverity::ERROR, (1, 5), (6, 4)),
+        diagnostic(DiagnosticSeverity::HINT, (3, 0), (3, 4)),
+    ];
+    let pages = live_and_page_bytes(
+        None,
+        LineNumbers::Absolute,
+        diagnostics,
+        &[(51, 70), (12, 30)],
+        &[0],
+    );
+
+    assert_eq!(
+        pages[0].1, pages[0].0,
+        "the page of rows five, six, one, and two"
+    );
+    assert!(find(&pages[0].1, b"4:3").is_some(), "the error curls");
 }
 
 /// With line numbers off, a page keeps the one-column severity gutter of the
@@ -175,7 +203,7 @@ fn a_numberless_page_keeps_the_severity_column() {
     let errors = [1, 5]
         .map(|row| diagnostic(DiagnosticSeverity::ERROR, (row, 0), (row, 4)))
         .to_vec();
-    let pages = live_and_page_bytes(Some(Theme::empty()), LineNumbers::Off, errors, &[0, 4]);
+    let pages = live_and_page_bytes(Some(Theme::empty()), LineNumbers::Off, errors, &[], &[0, 4]);
 
     for (top_row, (live, page)) in [0, 4].into_iter().zip(&pages) {
         assert_eq!(page, live, "page at top_row {top_row}");
@@ -580,11 +608,13 @@ fn surface_only_blame() -> PageBlame {
 /// The live bytes carry the lines that the frame stamps under the
 /// diagnostics. The file carries `diagnostics`, and the page takes its
 /// gutter and its diagnostics from what the live paint resolved. `theme`
-/// replaces the shipped theme when given.
+/// replaces the shipped theme when given. The editor shows the byte ranges
+/// of `shown` in list order when any are given.
 fn live_and_page_bytes(
     theme: Option<Theme>,
     line_numbers: LineNumbers,
     diagnostics: Vec<Diagnostic>,
+    shown: &[(usize, usize)],
     top_rows: &[u32],
 ) -> Vec<(Vec<u8>, Vec<u8>)> {
     use ratatui::layout::Rect;
@@ -612,6 +642,19 @@ fn live_and_page_bytes(
     dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
     h.settle();
     h.seed_diagnostics(&path, diagnostics);
+    if !shown.is_empty() {
+        let ranges = shown
+            .iter()
+            .map(|&(start, end)| ShownRange {
+                range: start..end,
+                label_above: None,
+            })
+            .collect();
+        app::focused_editor_mut(&mut h.stoat)
+            .expect("focused editor")
+            .display_map
+            .set_shown_ranges(ranges, None);
+    }
 
     let theme = theme.map_or_else(|| h.stoat.theme.clone(), Arc::new);
     let fallback = theme.get(scope::UI_TEXT);

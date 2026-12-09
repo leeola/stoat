@@ -198,7 +198,7 @@ pub fn render_editor_with_overlay(
     diagnostic_info: Option<(&Path, &stoat_state::diagnostics::DiagnosticSet)>,
     mut scene: Option<&mut ApcScene>,
     delegates_cursor: bool,
-    undercurls: Option<&mut UndercurlBatch>,
+    mut undercurls: Option<&mut UndercurlBatch>,
     dim: f32,
     dials: DiffDials,
     wrap: WrapMode,
@@ -498,12 +498,7 @@ pub fn render_editor_with_overlay(
     );
 
     let buffer_snapshot = snapshot.buffer_snapshot();
-    let visible = visible_byte_range(
-        &snapshot,
-        buffer_snapshot.rope(),
-        editor.scroll_row,
-        end_row,
-    );
+    let visible = visible_byte_ranges(&snapshot, editor.scroll_row, end_row);
 
     if let Some((path, set)) = diagnostic_info {
         let rope = buffer_snapshot.rope();
@@ -517,24 +512,26 @@ pub fn render_editor_with_overlay(
             ..
         } = editor;
         if let Some(cache) = diagnostic_span_cache.as_ref() {
-            paint_diagnostic_spans(
-                cache.resolve_overlapping(&visible, buffer_snapshot),
-                diagnostic_paint_scratch,
-                visible.clone(),
-                rope,
-                &snapshot,
-                theme,
-                fallback_style,
-                *scroll_row,
-                end_row,
-                inner,
-                right,
-                bottom,
-                buf,
-                undercurls,
-                severity.as_ref(),
-                dim,
-            );
+            for range in &visible {
+                paint_diagnostic_spans(
+                    cache.resolve_overlapping(range, buffer_snapshot),
+                    diagnostic_paint_scratch,
+                    range.clone(),
+                    rope,
+                    &snapshot,
+                    theme,
+                    fallback_style,
+                    *scroll_row,
+                    end_row,
+                    inner,
+                    right,
+                    bottom,
+                    buf,
+                    undercurls.as_deref_mut(),
+                    severity.as_ref(),
+                    dim,
+                );
+            }
         }
     }
 
@@ -789,8 +786,11 @@ pub(crate) fn split_minimap_strip(inner: Rect, minimap_enabled: bool) -> (Rect, 
 ///
 /// Each selection's range washes in `ui.selection.editor`, and each cursor draws
 /// as a block over the whole character it covers. A foreground too close to the
-/// wash to read lifts to the floor per [`floor_style`]. `visible` is the byte
-/// range of those rows, as [`visible_byte_range`] answers it.
+/// wash to read lifts to the floor per [`floor_style`].
+///
+/// `visible` holds the bytes of those rows, as [`visible_byte_ranges`] answers
+/// them. A selection washes its part of each range and none of the text it
+/// spans on a hidden row, and a cursor draws only where a range holds it.
 ///
 /// With `delegates_cursor` the terminal draws the primary cursor, so its cell
 /// goes into [`EditorState::cursor_screen_cell`] and the pass paints no block
@@ -802,7 +802,7 @@ pub(crate) fn paint_selections(
     snapshot: &DisplaySnapshot,
     inner: Rect,
     end_row: u32,
-    visible: &Range<usize>,
+    visible: &[Range<usize>],
     theme: &Theme,
     buf: &mut Buffer,
     delegates_cursor: bool,
@@ -818,47 +818,6 @@ pub(crate) fn paint_selections(
     let mut primary_cell: Option<(u16, u16)> = None;
     let rope = buffer_snapshot.rope();
 
-    // The selections that can reach the viewport. `disjoint` is start-sorted and
-    // non-overlapping, so ends ascend with starts and both bounds are monotone
-    // over it. Every selection outside this window paints nothing and has no
-    // cursor to draw, which a set far longer than the screen is mostly made of.
-    //
-    // The bounds touch rather than exclude, since a zero-width selection sitting
-    // on either edge still has a cursor there. That over-includes by at most one
-    // selection per side, and an over-included one costs the same display
-    // conversion every selection used to pay.
-    let visible_selections = {
-        let all = editor.selections.all_anchors();
-        let first =
-            all.partition_point(|sel| buffer_snapshot.resolve_anchor(&sel.end) < visible.start);
-        let last =
-            all.partition_point(|sel| buffer_snapshot.resolve_anchor(&sel.start) <= visible.end);
-        &all[first..last.max(first)]
-    };
-
-    // Every endpoint in one walk. Per-anchor resolution descends the fragment
-    // tree from the root, so a few hundred cursors would otherwise cost a
-    // thousand descents on every frame painted.
-    let endpoints = {
-        let anchors: Vec<Anchor> = visible_selections
-            .iter()
-            .flat_map(|sel| [sel.start, sel.end, sel.tail(), sel.head()])
-            .collect();
-        buffer_snapshot.resolve_anchors_batch(&anchors)
-    };
-    // The block-cursor cell of every selection, and its buffer point, each in
-    // one walk for the same reason the anchors above are resolved in one.
-    let cursors = {
-        let pairs: Vec<(usize, usize)> = endpoints
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|ends| (ends[2], ends[3]))
-            .collect();
-        stoat_text::cursor_offsets(rope, &pairs)
-    };
-    let cursor_points = rope.offsets_to_points_batch(&cursors);
-
     // Where the cursor cells this frame draws land, filled by the pass below.
     // The character each one covers is read afterwards, since only these few
     // are wanted and reading them all would cost more than it saves.
@@ -869,51 +828,95 @@ pub(crate) fn paint_selections(
     // there a visible cursor is the better of the two answers.
     let mut cursor_cells: Vec<(usize, u16, u16)> = Vec::new();
 
-    for ((selection, ends), (&cursor, &cursor_point)) in visible_selections
-        .iter()
-        .zip(endpoints.as_chunks::<4>().0.iter())
-        .zip(cursors.iter().zip(cursor_points.iter()))
-    {
-        let &[start_offset, end_offset, _, _] = ends;
+    for range in visible {
+        // The selections that can reach this range. `disjoint` is start-sorted
+        // and non-overlapping, so ends ascend with starts and both bounds are
+        // monotone over it. Every selection outside this window paints nothing
+        // here and has no cursor here to draw, which a set far longer than the
+        // screen is mostly made of.
+        //
+        // The bounds touch rather than exclude, since a zero-width selection
+        // sitting on either edge still has a cursor there. That over-includes by
+        // at most one selection per side, and an over-included one costs the
+        // same display conversion every selection used to pay.
+        let visible_selections = {
+            let all = editor.selections.all_anchors();
+            let first =
+                all.partition_point(|sel| buffer_snapshot.resolve_anchor(&sel.end) < range.start);
+            let last =
+                all.partition_point(|sel| buffer_snapshot.resolve_anchor(&sel.start) <= range.end);
+            &all[first..last.max(first)]
+        };
 
-        let lo = start_offset.max(visible.start);
-        let hi = end_offset.min(visible.end);
-        if lo < hi {
-            paint_offset_range(
-                rope,
-                snapshot,
-                lo..hi,
-                Some(cursor),
-                &mut |_, _, cell| {
-                    cell.set_style(selection_style);
-                    if let Some(bg) = wash {
-                        cell.set_style(floor_style(cell.style(), bg));
-                    }
-                },
-                editor.scroll_row,
-                end_row,
-                inner,
-                right,
-                bottom,
-                buf,
-                None,
-            );
-        }
+        // Every endpoint in one walk. Per-anchor resolution descends the
+        // fragment tree from the root, so a few hundred cursors would otherwise
+        // cost a thousand descents on every frame painted.
+        let endpoints = {
+            let anchors: Vec<Anchor> = visible_selections
+                .iter()
+                .flat_map(|sel| [sel.start, sel.end, sel.tail(), sel.head()])
+                .collect();
+            buffer_snapshot.resolve_anchors_batch(&anchors)
+        };
+        // The block-cursor cell of every selection, and its buffer point, each
+        // in one walk for the same reason the anchors above are resolved in one.
+        let cursors = {
+            let pairs: Vec<(usize, usize)> = endpoints
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|ends| (ends[2], ends[3]))
+                .collect();
+            stoat_text::cursor_offsets(rope, &pairs)
+        };
+        let cursor_points = rope.offsets_to_points_batch(&cursors);
 
-        // Display rows rise with buffer offsets, a fold hiding a range without
-        // reordering one, so a cursor outside the visible bytes is on a row
-        // outside the drawn ones. Answering that here is what keeps the descent
-        // below off the cursors no frame can show.
-        if !cursor_reaches_viewport(cursor, visible, rope.len()) {
-            continue;
-        }
+        for ((selection, ends), (&cursor, &cursor_point)) in visible_selections
+            .iter()
+            .zip(endpoints.as_chunks::<4>().0.iter())
+            .zip(cursors.iter().zip(cursor_points.iter()))
+        {
+            let &[start_offset, end_offset, _, _] = ends;
 
-        let display = snapshot.buffer_to_display(cursor_point);
-        if let Some((x, y)) = screen_cell(display, editor.scroll_row, end_row, inner) {
-            if delegates_cursor && selection.id == primary_id {
-                primary_cell = Some((x, y));
-            } else {
-                cursor_cells.push((cursor, x, y));
+            let lo = start_offset.max(range.start);
+            let hi = end_offset.min(range.end);
+            if lo < hi {
+                paint_offset_range(
+                    rope,
+                    snapshot,
+                    lo..hi,
+                    Some(cursor),
+                    &mut |_, _, cell| {
+                        cell.set_style(selection_style);
+                        if let Some(bg) = wash {
+                            cell.set_style(floor_style(cell.style(), bg));
+                        }
+                    },
+                    editor.scroll_row,
+                    end_row,
+                    inner,
+                    right,
+                    bottom,
+                    buf,
+                    None,
+                );
+            }
+
+            // Within one range display rows rise with buffer offsets, a fold
+            // hiding bytes without reordering them, so a cursor outside the
+            // range's bytes is on none of the rows it draws. Answering that here
+            // is what keeps the descent below off the cursors no frame can show.
+            if !cursor_reaches_viewport(cursor, range, rope.len()) {
+                continue;
+            }
+
+            let display = snapshot.buffer_to_display(cursor_point);
+            if let Some((x, y)) = screen_cell(display, editor.scroll_row, end_row, inner) {
+                if delegates_cursor && selection.id == primary_id {
+                    primary_cell = Some((x, y));
+                } else {
+                    cursor_cells.push((cursor, x, y));
+                }
             }
         }
     }
@@ -951,8 +954,10 @@ pub(crate) fn paint_selections(
 /// and leaves the cell as it was once the fade ends. A cell with no background
 /// of its own blends against `fallback_style`'s. A theme whose modified color is
 /// not RGB, or a cell with no RGB background to blend against, takes no wash.
-/// `visible` is the byte range of the rows, as [`visible_byte_range`] answers
-/// it.
+///
+/// `visible` holds the bytes of the rows, as [`visible_byte_ranges`] answers
+/// them. A span washes its part of each range and none of the text it changed
+/// on a hidden row.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_reload_flash(
     flashes: &[ReloadFlash],
@@ -961,7 +966,7 @@ pub(crate) fn paint_reload_flash(
     inner: Rect,
     scroll_row: u32,
     end_row: u32,
-    visible: &Range<usize>,
+    visible: &[Range<usize>],
     theme: &Theme,
     fallback_style: Style,
     buf: &mut Buffer,
@@ -986,30 +991,32 @@ pub(crate) fn paint_reload_flash(
             buffer_snapshot.resolve_anchors_batch(&anchors)
         };
         for &[start, end] in ends.as_chunks::<2>().0 {
-            let lo = start.max(visible.start);
-            let hi = end.min(visible.end);
-            if lo >= hi {
-                continue;
+            for range in visible {
+                let lo = start.max(range.start);
+                let hi = end.min(range.end);
+                if lo >= hi {
+                    continue;
+                }
+                paint_offset_range(
+                    rope,
+                    snapshot,
+                    lo..hi,
+                    None,
+                    &mut |_, _, cell| {
+                        if let Some(bg) = style_rgb(cell.style().bg).or(editor_bg) {
+                            let [r, g, b] = dim_rgb(flash_rgb, bg, keep);
+                            cell.set_bg(Color::Rgb(r, g, b));
+                        }
+                    },
+                    scroll_row,
+                    end_row,
+                    inner,
+                    right,
+                    bottom,
+                    buf,
+                    None,
+                );
             }
-            paint_offset_range(
-                rope,
-                snapshot,
-                lo..hi,
-                None,
-                &mut |_, _, cell| {
-                    if let Some(bg) = style_rgb(cell.style().bg).or(editor_bg) {
-                        let [r, g, b] = dim_rgb(flash_rgb, bg, keep);
-                        cell.set_bg(Color::Rgb(r, g, b));
-                    }
-                },
-                scroll_row,
-                end_row,
-                inner,
-                right,
-                bottom,
-                buf,
-                None,
-            );
         }
     }
 }
@@ -2090,7 +2097,9 @@ pub(crate) fn draw_fallback_line_numbers(
 
 /// Underline every visible diagnostic's text span in its severity color.
 ///
-/// `spans` are resolved diagnostics in start order. A span that ends before
+/// `spans` are resolved diagnostics in start order. `visible` is one of the
+/// ranges [`visible_byte_ranges`] answers, and a frame of several shown ranges
+/// paints each through a call of its own. A span that ends before
 /// `visible` or is empty paints nothing, and the rest clip to `visible`. Each
 /// paints through [`paint_offset_range`], which merges the style so the
 /// underlined span keeps its syntax background.
@@ -2663,7 +2672,8 @@ fn severity_word(sev: DiagnosticSeverity) -> &'static str {
 }
 
 /// Paint `style` over every character cell in the buffer byte range `range`,
-/// skipping newlines and `skip_offset` when it is set.
+/// skipping newlines, the rows that shown ranges hide, and `skip_offset` when
+/// it is set.
 ///
 /// `skip_offset` is the cursor offset during selection painting, which the
 /// caller renders separately. Diagnostic painting passes `None`.
@@ -2743,6 +2753,15 @@ fn paint_offset_range(
 
     'segments: while offset < range.end {
         let point = rope.offset_to_point(offset);
+        // The fold and inlay layers count the rows of the shown text, and a
+        // hidden row has no cell to paint.
+        let Some(layer_row) = snapshot.layer_row(point.row) else {
+            offset += (rope.line_len(point.row) - point.column) as usize + 1;
+            if offset < range.end {
+                chars = rope.chars_at(offset);
+            }
+            continue;
+        };
         let display = snapshot.buffer_to_display(point);
         let single_display_row = !snapshot.is_wrap_continuation(display.row)
             && (display.row + 1 >= line_count || !snapshot.is_wrap_continuation(display.row + 1));
@@ -2750,8 +2769,8 @@ fn paint_offset_range(
         // Neither a fold before this row nor an inlay on it, so the row's
         // characters land where the buffer says and the column can be
         // accumulated rather than resolved.
-        let accumulable_row = first_fold_row.is_none_or(|fold_row| point.row < fold_row)
-            && !(any_inlays && inlay_snapshot.has_inlays_in_row_range(point.row..point.row + 1));
+        let accumulable_row = first_fold_row.is_none_or(|fold_row| layer_row < fold_row)
+            && !(any_inlays && inlay_snapshot.has_inlays_in_row_range(layer_row..layer_row + 1));
         if accumulable_row && single_display_row {
             let row = display.row;
             let mut col = display.column;
@@ -2852,12 +2871,13 @@ fn paint_offset_range(
     }
 }
 
-/// Whether a cursor at `cursor` can land on a drawn row.
+/// Whether a cursor at `cursor` can land on a row drawn from `visible`, one of
+/// the ranges [`visible_byte_ranges`] answers.
 ///
-/// `visible.end` is the offset where the first undrawn row begins, so a cursor
-/// sitting exactly there is on that row and off screen. Unless the viewport runs
-/// past the last row, where that offset is the rope's end instead and a cursor
-/// there is on the last drawn row.
+/// `visible.end` is the offset where the row after the range begins, so a
+/// cursor sitting exactly there is on that row and not drawn from this range.
+/// Unless the range runs past the last row, where that offset is the rope's
+/// end instead and a cursor there is on the range's last row.
 ///
 /// Answering yes for a cursor that turns out to be off screen costs a display
 /// conversion and paints nothing, which is what the caller did for every cursor
@@ -2870,30 +2890,23 @@ fn cursor_reaches_viewport(cursor: usize, visible: &Range<usize>, rope_len: usiz
     cursor < visible.end || (cursor == visible.end && visible.end == rope_len)
 }
 
-/// Byte range of `rope` spanned by display rows `scroll_row..end_row`.
+/// The real bytes that display rows `scroll_row..end_row` show, one range per
+/// shown range they reach, in display order.
 ///
-/// Rows beyond the buffer resolve to the rope length, so the returned range is
-/// always valid to slice. A row inside a block resolves to the first buffer row
-/// below it, since a block holds no buffer bytes.
-pub fn visible_byte_range(
+/// With no ranges shown this is the one range from the start of the first row
+/// to the start of the row after the last. Rows beyond the buffer resolve to
+/// the rope length, so every range is valid to slice. A row inside a block
+/// resolves to the first buffer row below it, since a block holds no buffer
+/// bytes.
+///
+/// See also:
+/// - [`DisplaySnapshot::shown_byte_ranges`] for where each range ends.
+pub fn visible_byte_ranges(
     snapshot: &DisplaySnapshot,
-    rope: &Rope,
     scroll_row: u32,
     end_row: u32,
-) -> Range<usize> {
-    let rope_len = rope.len();
-    let line_count = snapshot.line_count();
-    let row_offset = |row: u32| {
-        if row >= line_count {
-            return rope_len;
-        }
-        snapshot
-            .row_start_at_or_after(row)
-            .map(|point| rope.point_to_offset(point))
-            .unwrap_or(rope_len)
-            .min(rope_len)
-    };
-    row_offset(scroll_row)..row_offset(end_row)
+) -> Vec<Range<usize>> {
+    snapshot.shown_byte_ranges(scroll_row..end_row)
 }
 
 /// The 1-based line and column of `editor`'s newest cursor, or `None` for a
@@ -2934,10 +2947,16 @@ mod tests {
     use super::RowSeverity;
     use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
     use ratatui::{buffer::Buffer, layout::Rect};
+    use std::sync::{Arc, RwLock};
+    use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
+        buffer::{BufferId, TextBuffer},
         diff_map::{DiffHunkStatus, GutterMark},
+        editor_state::EditorState,
+        multi_buffer::ShownRange,
         test_fixture::mark,
     };
+    use stoat_text::{Bias, Point, SelectionGoal};
 
     #[test]
     fn fold_gutter_lines_numbers_and_folds_wraps_and_blocks() {
@@ -3276,5 +3295,139 @@ mod tests {
             super::icon_kind(DiagnosticSeverity::ERROR),
             IconKind::Error
         ));
+    }
+
+    /// An editor over seven one-word lines that shows, in list order, the rows
+    /// of each of `shown` when any are given.
+    fn seven_line_editor(shown: &[(u32, u32)]) -> EditorState {
+        let buffer =
+            TextBuffer::with_text(BufferId::new(0), "zero\none\ntwo\nthree\nfour\nfive\nsix");
+        let mut editor = EditorState::new(
+            BufferId::new(0),
+            Arc::new(RwLock::new(buffer)),
+            Executor::new(Arc::new(TestScheduler::new())),
+            stoat_state::test_notify(),
+        );
+
+        let ranges: Vec<ShownRange> = {
+            let whole = editor.display_map.buffer_snapshot();
+            let row_start = |row: u32| whole.rope().point_to_offset(Point::new(row, 0));
+            shown
+                .iter()
+                .map(|&(start, end)| ShownRange {
+                    range: row_start(start)..row_start(end),
+                    label_above: None,
+                })
+                .collect()
+        };
+        if !ranges.is_empty() {
+            editor.display_map.set_shown_ranges(ranges, None);
+        }
+        editor
+    }
+
+    /// [`super::visible_byte_ranges`] of display rows `top..end`, each range as
+    /// its two ends.
+    fn byte_spans(editor: &mut EditorState, (top, end): (u32, u32)) -> Vec<(usize, usize)> {
+        super::visible_byte_ranges(&editor.display_map.snapshot(), top, end)
+            .into_iter()
+            .map(|range| (range.start, range.end))
+            .collect()
+    }
+
+    #[test]
+    fn visible_byte_ranges_is_one_range_without_shown_ranges() {
+        let mut editor = seven_line_editor(&[]);
+
+        assert_eq!(
+            [(1, 3), (5, 9)].map(|rows| byte_spans(&mut editor, rows)),
+            [vec![(5, 13)], vec![(24, 32)]],
+            "rows past the last one end at the rope's end"
+        );
+    }
+
+    #[test]
+    fn visible_byte_ranges_lists_each_shown_range_in_display_order() {
+        let mut editor = seven_line_editor(&[(4, 6), (0, 2)]);
+
+        assert_eq!(
+            [(0, 4), (1, 3)].map(|rows| byte_spans(&mut editor, rows)),
+            [vec![(19, 29), (0, 9)], vec![(24, 29), (0, 5)]],
+            "each range runs to the start of the real row after its last"
+        );
+    }
+
+    #[test]
+    fn offset_painting_skips_hidden_rows() {
+        let snapshot = seven_line_editor(&[(4, 6), (0, 2)]).display_map.snapshot();
+        let area = Rect::new(0, 0, 8, 4);
+        let mut painted = Vec::new();
+
+        super::paint_offset_range(
+            snapshot.buffer_snapshot().rope(),
+            &snapshot,
+            6..31,
+            None,
+            &mut |x, y, _| painted.push((x, y)),
+            0,
+            4,
+            area,
+            area.width,
+            area.height,
+            &mut Buffer::empty(area),
+            None,
+        );
+        assert_eq!(
+            painted,
+            [
+                (1, 3),
+                (2, 3),
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (3, 0),
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (3, 1)
+            ],
+            "the n and e of one, then four and five, and nothing for two, three, or six"
+        );
+    }
+
+    /// The terminal draws the primary cursor at the cell the pass records, which
+    /// the cursor's own shown range holds wherever that range sits in the list.
+    #[test]
+    fn a_delegated_cursor_lands_in_the_shown_range_that_holds_it() {
+        let cell = |cursor: usize| {
+            let mut editor = seven_line_editor(&[(4, 6), (0, 2)]);
+            let whole = editor.display_map.buffer_snapshot();
+            editor.selections.set_single_range(
+                whole.anchor_at(cursor, Bias::Left),
+                whole.anchor_at(cursor + 1, Bias::Right),
+                false,
+                SelectionGoal::None,
+            );
+
+            let snapshot = editor.display_map.snapshot();
+            let area = Rect::new(0, 0, 8, 4);
+            super::paint_selections(
+                &mut editor,
+                &snapshot,
+                area,
+                4,
+                &super::visible_byte_ranges(&snapshot, 0, 4),
+                &stoat_state::theme::Theme::empty(),
+                &mut Buffer::empty(area),
+                true,
+            );
+            editor.cursor_screen_cell
+        };
+
+        assert_eq!(
+            [20, 6, 10].map(cell),
+            [Some((1, 0)), Some((1, 3)), None],
+            "the o of four, the n of one, and the w of hidden two"
+        );
     }
 }
