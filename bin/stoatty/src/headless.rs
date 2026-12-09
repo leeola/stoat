@@ -641,6 +641,7 @@ mod tests {
         path::Path,
         time::{Duration, Instant},
     };
+    use stoatty_protocol::command::{GridInsetCommand, encode_grid_inset};
     use stoatty_term::{
         grid::{Cell, Flags, Grid, Rgb},
         theme::Theme,
@@ -797,6 +798,51 @@ mod tests {
             ),
             "the stopped child times the settle out and the continued one settles, not \
              {stopped:?} then {continued:?}",
+        );
+    }
+
+    /// The cursor on a cell that a grid inset raises draws its block as high as
+    /// the cell, so it covers the glyph it stands on.
+    ///
+    /// The scene's cells are 17 px tall, and an inset of 9 px over rows 1 to 3
+    /// raises rows 2 and 3 by 8. The block of a cursor on row 2 covers pixel
+    /// rows 26 to 42 rather than 34 to 50. The `x` far from the cursor is the
+    /// content a settle waits for.
+    ///
+    /// The child prints the frame as octal escapes, which carry its ESC bytes
+    /// and the backslash of its terminator through `printf`.
+    #[test]
+    fn a_cursor_on_a_risen_row_draws_its_block_as_high() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let frame: String = encode_grid_inset(&GridInsetCommand {
+            top: 1,
+            left: 0,
+            width: 20,
+            height: 3,
+            inset: 9,
+        })
+        .iter()
+        .map(|byte| format!("\\{byte:03o}"))
+        .collect();
+        let mut session = spawn(shell_scene(
+            &format!("printf '{frame}\\033[1;11Hx\\033[3;1H'; sleep 60"),
+            dir.path(),
+        ));
+
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        let shot = session.snapshot().expect("a snapshot");
+        let cursor_rows: Vec<u32> = (0..shot.height)
+            .filter(|&y| {
+                let at = 4 * (y as usize * shot.width as usize + 4);
+                shot.rgba[at..at + 3] == [0xd9, 0xd9, 0xd9]
+            })
+            .collect();
+        assert_eq!(
+            cursor_rows,
+            (26..43).collect::<Vec<_>>(),
+            "the pixel rows of column 4 in the cursor color",
         );
     }
 

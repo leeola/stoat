@@ -8,6 +8,7 @@
 use alacritty_terminal::term::TermMode;
 use stoatty_protocol::window_ipc::MouseButton as IpcMouseButton;
 use stoatty_render::render::GridLayout;
+use stoatty_term::grid::Grid;
 use winit::{
     event::{MouseButton, MouseScrollDelta},
     keyboard::{Key, KeyLocation, ModifiersState, NamedKey},
@@ -947,9 +948,39 @@ pub(crate) fn cell_at(x: f64, y: f64, cell_size: [f32; 2], layout: GridLayout) -
     (col, row)
 }
 
+/// The grid cell `(col, row)` under physical pixel (`x`, `y`) as [`cell_at`]
+/// finds it, with the rows a grid inset of `grid` raises at their risen place.
+///
+/// A risen row covers the bottom of the row above it, so a pixel in that band
+/// is on the risen row, as it is drawn there. A cell a floating panel holds
+/// keeps its whole place, so the band under it stays the held cell's.
+pub(crate) fn risen_cell_at(
+    x: f64,
+    y: f64,
+    cell_size: [f32; 2],
+    layout: GridLayout,
+    grid: &Grid,
+    scale_factor: f32,
+) -> (usize, usize) {
+    let (col, row) = cell_at(x, y, cell_size, layout);
+    let below = row + 1;
+    if below >= layout.rows || grid.held(row, col) {
+        return (col, row);
+    }
+
+    let rise = grid.rise_at(below, col, cell_size[1], scale_factor);
+    if y >= f64::from(layout.row_y(below, cell_size[1]) - rise) {
+        (col, below)
+    } else {
+        (col, row)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stoatty_protocol::command::Edge;
+    use stoatty_term::grid::{BorderStyle, GridInset, Panel, PanelShadow, Rgb};
     use winit::dpi::PhysicalPosition;
 
     /// The delta comes off the wire, so the extremes are reachable input rather
@@ -1797,6 +1828,66 @@ mod tests {
             [69.0, 70.0, 79.0].map(|y| cell_at(25.0, y, cell, layout(70.0))),
             [(2, 3), (2, 4), (2, 4)],
             "the band the last row covers is on the last row"
+        );
+    }
+
+    /// An inset over rows 1 to 3 of columns 0 and 1 raises rows 2 and 3 by 10
+    /// of their 20 px, so each covers the bottom half of the row above. A panel
+    /// over row 2 of column 1 holds that cell, so the band under it stays its
+    /// own.
+    #[test]
+    fn a_pointer_over_a_risen_row_reports_that_row() {
+        let cell = [10.0, 20.0];
+        let layout = GridLayout {
+            rows: 6,
+            cols: 4,
+            bottom_row_y: 100.0,
+        };
+        let mut grid = Grid::new(6, 4);
+        grid.set_insets(&[GridInset {
+            top: 1,
+            left: 0,
+            width: 2,
+            height: 3,
+            inset: 10,
+        }]);
+        grid.set_panels(vec![Panel {
+            top: 2,
+            left: 1,
+            width: 1,
+            height: 1,
+            style: BorderStyle::None_,
+            border: Rgb::new(0, 0, 0),
+            corner_radius: 0,
+            fill: None,
+            shadow: PanelShadow::Drop,
+            edges: Edge::symmetric(0, 0),
+            corners: 0,
+            fillets: 0,
+            fillet_radius: 0,
+            hatch: None,
+            above_pools: false,
+            backdrop: false,
+            anchor: None,
+            seq: 1,
+        }]);
+        let ys = [29.0, 30.0, 49.0, 50.0];
+        let cells = |x| ys.map(|y| risen_cell_at(x, y, cell, layout, &grid, 1.0));
+
+        assert_eq!(
+            cells(5.0),
+            [(0, 1), (0, 2), (0, 2), (0, 3)],
+            "a risen column"
+        );
+        assert_eq!(
+            cells(15.0),
+            [(1, 1), (1, 1), (1, 2), (1, 2)],
+            "a column whose row 2 a panel holds"
+        );
+        assert_eq!(
+            cells(35.0),
+            ys.map(|y| cell_at(35.0, y, cell, layout)),
+            "a column outside the inset"
         );
     }
 }

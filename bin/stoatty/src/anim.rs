@@ -132,6 +132,36 @@ pub(crate) fn ease_corners(
 /// animation is still moving, all absent when the cursor is hidden.
 type CursorStep = (Option<[f32; 2]>, Option<[[f32; 2]; 4]>, bool);
 
+/// One frame of [`step_cursor`] toward the VT `cursor`'s cell, its block drawn
+/// as high as a grid inset of `grid` raises that cell.
+///
+/// The block covers the risen glyph it stands on. The ligature-break cell stays
+/// the VT cell, because the renderer rounds it to a whole cell, and a cell
+/// risen more than half a row would round to the row above. A cell a floating
+/// panel holds keeps its place, so a cursor on it rises nothing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_vt_cursor(
+    animation: CursorAnimation,
+    point: &mut [f32; 2],
+    corners: &mut [[f32; 2]; 4],
+    last_target: &mut Option<[f32; 2]>,
+    grid: &Grid,
+    cursor: Cursor,
+    cell_height: f32,
+    scale_factor: f32,
+    dt: Duration,
+) -> CursorStep {
+    let rise_rows = grid.rise_at(cursor.row, cursor.col, cell_height, scale_factor) / cell_height;
+    let target = cursor_position(cursor);
+    let (cell, quad, moving) = step_cursor(animation, point, corners, last_target, target, dt);
+    (cell, quad.map(|quad| risen(quad, rise_rows)), moving)
+}
+
+/// The cursor block's `corners` drawn `rows` higher.
+fn risen(corners: [[f32; 2]; 4], rows: f32) -> [[f32; 2]; 4] {
+    corners.map(|[x, y]| [x, y - rows])
+}
+
 /// Advance the cursor animation by the elapsed frame time `dt` toward `target`
 /// (the cursor's cell origin, or `None` when hidden), returning the cell for
 /// the ligature break, the cursor block's four corners, and whether the
@@ -147,7 +177,7 @@ type CursorStep = (Option<[f32; 2]>, Option<[[f32; 2]; 4]>, bool);
 /// call, whatever flight the cursor is in, so the cursor stays on text a program
 /// echoes. `last_target` is the cell the last shown call moved toward. This call
 /// records `target` in it, and a hidden call leaves it as it is.
-pub(crate) fn step_cursor(
+fn step_cursor(
     animation: CursorAnimation,
     point: &mut [f32; 2],
     corners: &mut [[f32; 2]; 4],
@@ -430,7 +460,7 @@ pub(crate) fn reposition_scroll(current: f32, target: u64) -> f32 {
 }
 
 /// The cursor's cell position for the renderer, or `None` when it is hidden.
-pub(crate) fn cursor_position(cursor: Cursor) -> Option<[f32; 2]> {
+fn cursor_position(cursor: Cursor) -> Option<[f32; 2]> {
     if cursor.shape == CursorShape::Hidden {
         None
     } else {
@@ -2214,6 +2244,18 @@ mod tests {
         // A line below the pane's bottom edge is hidden too.
         let (_, in_region) = anchored_cursor_pos(0.0, 40.0, 45.0, 0.0, 0.0);
         assert!(!in_region);
+    }
+
+    /// Every corner of a cursor block on a risen cell moves up by the rise, a
+    /// block a warp has stretched included.
+    #[test]
+    fn a_risen_cursor_moves_every_corner_by_the_rise() {
+        let warped = [[2.0, 3.0], [3.5, 3.25], [2.0, 4.0], [3.0, 4.5]];
+
+        assert_eq!(
+            risen(warped, 0.25),
+            [[2.0, 2.75], [3.5, 3.0], [2.0, 3.75], [3.0, 4.25]]
+        );
     }
 
     #[test]

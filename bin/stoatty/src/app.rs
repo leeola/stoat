@@ -12,20 +12,20 @@
 use crate::signals;
 use crate::{
     anim::{
-        ActivePool, AnchorRide, EASE_BASELINE_FRAME, FrameProjection, MAX_EASE_DT, PoolAnim,
-        PoolFrame, PoolStep, PopoverScroll, SketchClocks, advance_pool_glide, advance_sketches,
-        anchored_shift, cell_in_region, cursor_in_region, cursor_position, forced_damage,
+        ActivePool, AnchorRide, AnchoredCursor, EASE_BASELINE_FRAME, FrameProjection, MAX_EASE_DT,
+        PoolAnim, PoolFrame, PoolStep, PopoverScroll, SketchClocks, advance_pool_glide,
+        advance_sketches, anchored_shift, cell_in_region, cursor_in_region, forced_damage,
         intersect_scissor, project_frame, refresh_popover_overflows, region_scissor,
-        seed_settle_flight, shift_scissor, step_anchored_cursor, step_cursor, step_grid_scroll,
-        step_popover_scroll, step_region_scroll, step_scrollback_scroll,
+        seed_settle_flight, shift_scissor, step_anchored_cursor, step_grid_scroll,
+        step_popover_scroll, step_region_scroll, step_scrollback_scroll, step_vt_cursor,
     },
     config::{self, Config, CursorAnimation},
     input::{
         KeyEventKind, KeyPress, alternate_scroll_bytes, cell_at, chord_char, chord_csi_u,
         encode_key, font_step, font_step_target, ipc_button, ipc_button_for_code, is_modifier_key,
-        modifier_bits, paste_bytes, sgr_button_bytes, sgr_modifier_bits, sgr_motion_bytes,
-        sgr_wheel_bytes, stepped_font_size, swallow_super_combo, wheel_lines, wheel_travel,
-        zoom_csi_u,
+        modifier_bits, paste_bytes, risen_cell_at, sgr_button_bytes, sgr_modifier_bits,
+        sgr_motion_bytes, sgr_wheel_bytes, stepped_font_size, swallow_super_combo, wheel_lines,
+        wheel_travel, zoom_csi_u,
     },
     pty::{self, Pty, PtyOutput, PtyWriter},
     stoat_bin,
@@ -66,7 +66,7 @@ use stoatty_render::{
 };
 use stoatty_term::{
     NON_PANE_POOL_BASE,
-    grid::{Grid, PoolKind, Rgb},
+    grid::{Grid, PoolKind, PoolRegion, Rgb},
     term::{Damage, PoolView, TermEvent, Terminal},
     theme::Theme,
 };
@@ -746,7 +746,7 @@ pub(crate) struct State {
     cursor_corner_anim: [[f32; 2]; 4],
     /// The cell the cursor last eased toward.
     ///
-    /// [`step_cursor`] measures the next move against it to tell a typed
+    /// [`step_vt_cursor`] measures the next move against it to tell a typed
     /// character's hop from a motion. `None` before the first shown cursor and
     /// after a frame that drew the cursor at a glide anchor, where the cursor
     /// is off its cell and the move that follows is the settle flight.
@@ -1955,7 +1955,14 @@ impl ApplicationHandler<PtyEvent> for App {
                 let layout = state.gpu.grid_layout();
                 let previous = state.pointer_cell;
                 let previous_side = state.pointer_side_right;
-                state.pointer_cell = cell_at(position.x, position.y, cell_size, layout);
+                state.pointer_cell = risen_cell_at(
+                    position.x,
+                    position.y,
+                    cell_size,
+                    layout,
+                    &state.grid,
+                    state.scale_factor as f32,
+                );
                 state.pointer_pixels = (position.x, position.y);
                 state.pointer_side_right = position.x
                     - state.pointer_cell.0 as f64 * cell_size[0] as f64
@@ -3437,12 +3444,16 @@ pub(crate) fn redraw(state: &mut State) {
                 &mut state.cursor_corner_anim,
                 state.grid.rows(),
             );
-            let (cursor, cursor_corners, easing) = step_cursor(
+            let [_, ch] = render::cell_size(state.font_size, state.scale_factor as f32);
+            let (cursor, cursor_corners, easing) = step_vt_cursor(
                 state.cursor_animation,
                 &mut state.cursor_anim,
                 &mut state.cursor_corner_anim,
                 &mut state.cursor_target,
-                cursor_position(cursor),
+                &state.grid,
+                cursor,
+                ch,
+                state.scale_factor as f32,
                 dt,
             );
             let outcome = state.gpu.render(
@@ -3525,7 +3536,7 @@ pub(crate) fn redraw(state: &mut State) {
                     &mut state.cursor_anim,
                     &mut state.cursor_corner_anim,
                     &mut state.cursor_locked,
-                    anchor,
+                    inset_anchor(anchor, [cw, ch], state.scale_factor as f32),
                     dt,
                 )
             },
@@ -3537,12 +3548,15 @@ pub(crate) fn redraw(state: &mut State) {
                     &mut state.cursor_corner_anim,
                     state.grid.rows(),
                 );
-                step_cursor(
+                step_vt_cursor(
                     state.cursor_animation,
                     &mut state.cursor_anim,
                     &mut state.cursor_corner_anim,
                     &mut state.cursor_target,
-                    cursor_position(cursor),
+                    &state.grid,
+                    cursor,
+                    ch,
+                    state.scale_factor as f32,
                     dt,
                 )
             },
@@ -3623,6 +3637,17 @@ pub(crate) fn redraw(state: &mut State) {
     }
 }
 
+/// `anchor` moved by its pool's inset over `cell`-sized cells, so a cursor
+/// that rides a gliding pool starts where [`pool_composite`] starts the pool's
+/// page and does not hop when the glide settles.
+fn inset_anchor(anchor: AnchoredCursor, [cw, ch]: [f32; 2], scale_factor: f32) -> AnchoredCursor {
+    let [ix, iy] = region_inset_px(anchor.region, scale_factor);
+    AnchoredCursor {
+        pos: [anchor.pos[0] + ix / cw, anchor.pos[1] + iy / ch],
+        ..anchor
+    }
+}
+
 /// The composite that draws `pool` over the live grid this frame, from `grid`,
 /// the rows the pool composed, on a live grid of `cell`-sized cells whose rows
 /// `layout` places.
@@ -3662,12 +3687,7 @@ fn pool_composite<'a>(
     terminal_font_size: u32,
 ) -> PoolComposite<'a> {
     let region = pool.region;
-    // A whole-pixel inset keeps the origin on the screen pixel grid that the
-    // text pass snaps each position against, so the page lays out as it does
-    // at a cell edge.
-    let [ix, iy] = region
-        .inset
-        .map(|inset| (f32::from(inset) * scale_factor).round());
+    let [ix, iy] = region_inset_px(region, scale_factor);
     // region_scissor floors each edge to the grid-row boundary the renderer lays
     // cells on, then takes the span, so each scissor covers exactly its region's
     // rows. Flooring width and height on their own rounds the far edge to a
@@ -3729,6 +3749,18 @@ fn pool_composite<'a>(
         changed_rows,
         dim: f32::from(region.dim) / 255.0,
     }
+}
+
+/// The physical px a page of `region` starts right of and under the region's
+/// first cell, its logical inset at `scale_factor` rounded per axis.
+///
+/// A whole-pixel inset keeps the origin on the screen pixel grid that the
+/// text pass snaps each position against, so the page lays out as it does
+/// at a cell edge.
+fn region_inset_px(region: PoolRegion, scale_factor: f32) -> [f32; 2] {
+    region
+        .inset
+        .map(|inset| (f32::from(inset) * scale_factor).round())
 }
 
 /// The pixel height of the cell a pool of `kind` composites at, over live
@@ -4643,14 +4675,15 @@ fn selection_copy_text(terminal: &FairMutex<Terminal>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivePool, ForceFull, FrameOutcome, Input, MAX_AUX_WINDOWS, PendingResize, PoolView,
-        PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
+        ActivePool, AnchoredCursor, ForceFull, FrameOutcome, Input, MAX_AUX_WINDOWS, PendingResize,
+        PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
         app_has_focus, aux_content_hash, aux_drag_event, aux_geometry_hash, aux_pool_composite,
         bell_should_ring, classify_window_open, compose_aux_grid, earliest, forced_damage,
-        gesture_cell, grid_pixels, grid_window_size, net_font_step, notification_should_show,
-        pointer_pool_at, pool_cell, pool_composite, pool_drag_reports, pool_grid_reports,
-        selection_copy_text, side_button_event, snap_shift_to_pixels, step_popovers,
-        swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
+        gesture_cell, grid_pixels, grid_window_size, inset_anchor, net_font_step,
+        notification_should_show, pointer_pool_at, pool_cell, pool_composite, pool_drag_reports,
+        pool_grid_reports, selection_copy_text, side_button_event, snap_shift_to_pixels,
+        step_popovers, swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream,
+        zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -5819,6 +5852,61 @@ mod tests {
                 ([10.0 + 6.0 / 10.0, 4.0 + 8.0 / 20.0], [106, 88, 194, 112]),
                 ([10.0, 4.0], [90, 72, 180, 108]),
             ],
+        );
+    }
+
+    /// A cursor anchored to a pool's first cell starts where the pool's
+    /// composite starts its page, at whole and fractional scales, so the block
+    /// covers the text it stands on through the glide and its settle.
+    #[test]
+    fn an_anchored_cursor_starts_at_the_pool_inset() {
+        let grid = Grid::new(1, 1);
+        let started = |inset, [cw, ch]: [f32; 2], scale| {
+            let region = PoolRegion {
+                pool: 1,
+                window: 0,
+                top: 4,
+                left: 10,
+                width: 20,
+                height: 6,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident: false,
+                inset,
+            };
+            let tile = ActivePool {
+                id: 1,
+                region,
+                frac: 0.0,
+                content_changed: true,
+                scrolled_rows: None,
+            };
+            let layout = GridLayout {
+                rows: 12,
+                cols: 40,
+                bottom_row_y: 11.0 * ch,
+            };
+            let anchor = AnchoredCursor {
+                pos: [10.0, 4.0],
+                in_region: true,
+                region,
+                cell: (0, 10),
+            };
+            let composite = pool_composite(&tile, &grid, None, None, [cw, ch], layout, scale, 10);
+            (
+                inset_anchor(anchor, [cw, ch], scale).pos,
+                composite.origin_cells,
+            )
+        };
+
+        let starts = [
+            started([12, 5], [9.0, 18.0], 1.0),
+            started([12, 5], [18.0, 36.0], 2.0),
+            started([5, 6], [10.0, 20.0], 1.25),
+        ];
+        assert_eq!(
+            starts.map(|(cursor, _)| cursor),
+            starts.map(|(_, page)| page)
         );
     }
 
