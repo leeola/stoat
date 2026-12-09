@@ -8,9 +8,9 @@ define_action!(
     "show the file as a table",
     "On a CSV or TSV file, switch between its table and its text in every \
      pane that shows the file, the table keeping its query for its return. On \
-     a JSON or NDJSON file, open a table of its records in its pane, or close \
-     a focused one back to the text, with its cursor and undo history as they \
-     were.",
+     a JSON, NDJSON, or RON file, open a table of its records in its pane, or \
+     close a focused one back to the text, with its cursor and undo history \
+     as they were.",
     ActionPriority::Common,
     command_name = "table"
 );
@@ -180,10 +180,10 @@ define_action!(
     "TableToggleLayout",
     ActionKind::TableToggleLayout,
     "flip the table between tree and table",
-    "Flip the focused table view of a JSON or NDJSON file between its tree, \
-     each record and the values inside it as rows of a path, a type, and a \
-     value, and its table of path columns. A CSV or TSV file has only its \
-     table.",
+    "Flip the focused table view of a JSON, NDJSON, or RON file between its \
+     tree, each record and the values inside it as rows of a path, a type, \
+     and a value, and its table of path columns. A CSV or TSV file has only \
+     its table.",
     ActionPriority::Rare
 );
 

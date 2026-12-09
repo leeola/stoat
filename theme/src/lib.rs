@@ -1095,15 +1095,15 @@ pub mod scope {
     /// A theme that leaves it unset draws the block on the pane's surface with
     /// no accent.
     pub const UI_TABLE_DETAIL: &str = "ui.table.detail";
-    /// The chip of the layout a table view of a JSON or NDJSON file shows,
-    /// `tree` or `table`, after the word `view` in its chip strip, with the
-    /// foreground for its name and the background for its box.
+    /// The chip of the layout a table view of a JSON, NDJSON, or RON file
+    /// shows, `tree` or `table`, after the word `view` in its chip strip, with
+    /// the foreground for its name and the background for its box.
     ///
     /// A theme that leaves it unset draws the name in the [`UI_TEXT`]
     /// foreground with no box.
     pub const UI_TABLE_VIEW_ON: &str = "ui.table.view.on";
-    /// The chip of the layout a table view of a JSON or NDJSON file does not
-    /// show, drawn as [`UI_TABLE_VIEW_ON`] draws the shown one's.
+    /// The chip of the layout a table view of a JSON, NDJSON, or RON file does
+    /// not show, drawn as [`UI_TABLE_VIEW_ON`] draws the shown one's.
     pub const UI_TABLE_VIEW_OFF: &str = "ui.table.view.off";
     /// The foreground of the database's name atop a table view's catalog
     /// panel.
