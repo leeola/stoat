@@ -24,7 +24,7 @@ use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_text::Point;
 use stoat_widgets::{ApcScene, pool};
 use stoatty_protocol::{
-    BATCHED_DECORATIONS_PROTOCOL, PAGE_ICONS_PROTOCOL, POOL_POINTER_PROTOCOL,
+    BATCHED_DECORATIONS_PROTOCOL, GRID_INSET_PROTOCOL, PAGE_ICONS_PROTOCOL, POOL_POINTER_PROTOCOL,
     command::{PoolKind, PoolRegionCommand},
 };
 
@@ -250,6 +250,52 @@ fn editor_pool_pane_region_excludes_the_minimap_strip() {
     h.stoat.active_workspace_mut().editors[editor_id].minimap_rect = None;
     let (_, _, region) = editor_pool_panes(&h.stoat)[0];
     assert_eq!(region.width, 76, "no strip restores the full content width");
+}
+
+/// A pane whose text rows rise under its data strip pools from its last head
+/// row with the inset that the rows rise by, so a glide's pages land on them.
+/// Under a stoatty before protocol 45 it pools from its first text row with
+/// none.
+#[test]
+fn a_text_strip_pane_pools_from_its_last_head_row() {
+    let pooled = |protocol| {
+        let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
+        h.stoat.stoatty_protocol = protocol;
+        h.stoat.cell_pixels = Some((9, 18));
+        h.stoat.display_scale = Some(1.0);
+        h.stoat
+            .settings
+            .data_view_open
+            .insert("csv".to_owned(), DataOpen::Text);
+        let path = h.write_file("sales.csv", "region,qty\nnorth,3\n");
+        h.open_file(&path);
+        h.settle();
+        h.stoat.render();
+
+        let ws = h.stoat.active_workspace();
+        let area = ws.panes.pane(ws.panes.focus()).area;
+        let (_, _, region) = editor_pool_panes(&h.stoat)[0];
+        (
+            area,
+            (
+                region.top,
+                region.left,
+                region.width,
+                region.height,
+                region.inset,
+            ),
+        )
+    };
+    let (area, risen) = pooled(GRID_INSET_PROTOCOL);
+    let (_, kept) = pooled(GRID_INSET_PROTOCOL - 1);
+
+    assert_eq!(
+        [risen, kept],
+        [
+            (area.y + 1, area.x, area.width, area.height - 1, [0, 9]),
+            (area.y + 2, area.x, area.width, area.height - 2, [0, 0]),
+        ],
+    );
 }
 
 #[test]

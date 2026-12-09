@@ -2045,17 +2045,21 @@ fn gutter_lines_key(
 /// belongs here whole rather than as the width and height the geometry key
 /// already covers. The three colors are the ones the encoding reads directly,
 /// as opposed to those the lines key covers by having baked them into the lines.
+/// `rise` is the scene's cell rise, which the frame's icons carry as their
+/// offset.
 fn gutter_scene_key(
     lines_key: Option<u64>,
     inner: Rect,
     colors: ([u8; 3], [u8; 3], [u8; 3]),
     number_scale: u16,
+    rise: i16,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     lines_key.hash(&mut hasher);
     (inner.x, inner.y, inner.width, inner.height).hash(&mut hasher);
     colors.hash(&mut hasher);
     number_scale.hash(&mut hasher);
+    rise.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -2205,7 +2209,13 @@ fn draw_rich_gutter(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> u16 {
-    let scene_key = gutter_scene_key(geometry.lines_key, inner, colors, number_scale);
+    let scene_key = gutter_scene_key(
+        geometry.lines_key,
+        inner,
+        colors,
+        number_scale,
+        scene.cell_rise(),
+    );
 
     let gutter = rich_gutter(&geometry.lines, geometry.width_digits, colors, number_scale);
     let cell_width = gutter.cell_width();

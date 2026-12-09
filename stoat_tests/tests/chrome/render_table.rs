@@ -16,14 +16,14 @@ use stoat::{
     editor_state::EditorState,
     event_loop,
     pane::View,
-    render::TypeScale,
+    render::{TypeScale, content_lane},
     table::{
         CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout,
         catalog::{Catalog, CatalogKind},
         write,
     },
     test_fixture::{
-        mouse_event,
+        self, mouse_event,
         render_job_list::M1,
         table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
     },
@@ -31,14 +31,14 @@ use stoat::{
     theme::{Theme, TypeRole, scope},
     theme_colors::{dim_rgb, style_rgb},
 };
-use stoat_action::{SplitRight, TableView};
+use stoat_action::{FloatToggle, SplitRight, TableView};
 use stoat_config::{DataOpen, LineNumbers, TabBarMode};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
-    BACKDROP_PANEL_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
+    BACKDROP_PANEL_PROTOCOL, GRID_INSET_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
     command::{
-        BarCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow, TextRunCommand,
-        decode_stream,
+        BarCommand, BorderStyle, Command, Edge, GridInsetCommand, PanelCommand, PanelShadow,
+        TextRunCommand, decode_stream,
         panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
     },
     window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
@@ -4659,20 +4659,15 @@ fn a_file_with_no_data_extension_draws_no_strip() {
 }
 
 /// Under pixel rows the chip's box stands 3 px down and 16 px tall and the
-/// rule 22 px down, each on the cell row that holds its top, and the text
-/// starts on the third row, 36 px down.
+/// rule 22 px down, each on the cell row that holds its top, and the text's
+/// cells start on the third row, 36 px down.
 ///
 /// The chip's box starts 10 px in, 18 sixteenths of a 9 px cell. The harness
 /// draws type at a full cell, so the chip's word advances four cells inside
 /// its two 6 px pads, 86 sixteenths in all.
 #[test]
 fn the_strip_draws_at_22_px_under_pixel_rows() {
-    let mut h = TestHarness::with_size(120, 24);
-    h.stoat.stoatty = true;
-    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
-    let h = shown_bytes(shows_text(h), "sales.csv", SALES_CSV.as_bytes());
+    let h = text_strip_at(PROTOCOL_VERSION);
     let area = focused_area(&h);
     let (left, top) = (area.x as i16 * 16, area.y as i16 * 16);
     let bar = |nudge, x, y, width, height, radius| {
@@ -4708,6 +4703,191 @@ fn the_strip_draws_at_22_px_under_pixel_rows() {
             Some(area.y + 2),
         ),
     );
+}
+
+/// Under a stoatty at protocol 45 the strip's pane asks for its text rows 9
+/// px under its last head row, so the first text row stands 27 px under the
+/// pane's top.
+///
+/// The paint of the text rises with the rows under a nudge of 9 px, which ends
+/// before the strip sends its own. A bar in the editor surface covers the half
+/// row that the rise leaves under the last text row, 8 sixteenths of it.
+#[test]
+fn a_text_strip_pane_asks_for_an_inset_of_nine() {
+    let h = text_strip_at(PROTOCOL_VERSION);
+    let area = focused_area(&h);
+    let lane = pane_lane(&h, 0);
+    let covers: Vec<BarCommand> = lane
+        .iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.occludes => Some(*bar),
+            _ => None,
+        })
+        .collect();
+    let surface = style_rgb(h.stoat.theme.get(scope::UI_BACKGROUND).bg).expect("an RGB surface");
+
+    assert_eq!(
+        (grid_insets(&lane), nudges(&lane), covers),
+        (
+            vec![risen_rows(area)],
+            vec![[0, -9], [0, 0], [0, 3], [0, 2], [0, 4], [0, 0]],
+            vec![BarCommand {
+                x: area.x as i16 * 16,
+                y: (area.bottom() - 1) as i16 * 16 + 8,
+                width: area.width * 16,
+                height: 8,
+                color: surface,
+                occludes: true,
+                hatch: None,
+                radius: 0,
+                corners: 0,
+            }],
+        ),
+    );
+}
+
+/// Under a stoatty before protocol 45 the strip's pane sends no inset and no
+/// nudge of its text, and its cells read as they do at 45.
+#[test]
+fn a_text_strip_pane_below_protocol_45_sends_no_inset() {
+    let below = text_strip_at(GRID_INSET_PROTOCOL - 1);
+    let lane = pane_lane(&below, 0);
+
+    assert_eq!(
+        (grid_insets(&lane), nudges(&lane), rows(&below, 24)),
+        (
+            Vec::new(),
+            vec![[0, 3], [0, 2], [0, 4], [0, 0]],
+            rows(&text_strip_at(GRID_INSET_PROTOCOL), 24),
+        ),
+    );
+}
+
+/// A float that shows the strip keeps its text rows in their cells, since its
+/// plate holds the cells under it in place, while the split pane under it asks
+/// for its rows to rise.
+#[test]
+fn a_text_strip_float_keeps_its_rows_in_their_cells() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    action_handlers::dispatch(&mut h.stoat, &FloatToggle);
+    h.stoat.render();
+
+    let ws = h.stoat.active_workspace();
+    let split = ws.panes.pane(ws.panes.split_pane_ids()[0]).area;
+    let View::Editor(float) = ws.panes.pane(ws.panes.focus()).view else {
+        panic!("the float shows an editor");
+    };
+    let float = &ws.editors[float];
+
+    assert_eq!(
+        (
+            grid_insets(&decode_stream(&h.stoat.apc_scene.all_bytes())),
+            [float.head_rows, u16::from(float.text_inset)],
+        ),
+        (vec![risen_rows(split)], [2, 0]),
+    );
+}
+
+/// A strip's pane raises the icon of a diagnostic on its text with its rows,
+/// and the pane painted after it keeps its icons in their cells.
+#[test]
+fn a_text_strip_pane_raises_its_diagnostic_icons_alone() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let notes = h.write_file("notes.txt", "alpha\nbeta\n");
+    h.open_file(&notes);
+    h.settle();
+    h.seed_diagnostics("/test/sales.csv", vec![test_fixture::diag(1, 0, "")]);
+    h.seed_diagnostics(&notes, vec![test_fixture::diag(1, 0, "")]);
+    h.stoat.render();
+
+    let icons = |nth| -> Vec<[i16; 2]> {
+        pane_lane(&h, nth)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Icon(icon) => Some(icon.offset),
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!([icons(0), icons(1)], [vec![[0, -9]], vec![[0, 0]]]);
+}
+
+/// A pane with no head sends the same scene to a stoatty before protocol 45
+/// as to one at it.
+#[test]
+fn a_plain_pane_sends_the_same_bytes_at_either_protocol() {
+    let scene = |protocol| {
+        opened(stoatty_at(protocol), "notes.txt", "alpha\nbeta\n")
+            .stoat
+            .apc_scene
+            .all_bytes()
+    };
+
+    assert_eq!(scene(GRID_INSET_PROTOCOL - 1), scene(GRID_INSET_PROTOCOL));
+}
+
+/// A harness at 120 by 24 on a stoatty at `protocol` with a 9 by 18 px cell
+/// and the scale 1.
+fn stoatty_at(protocol: u32) -> TestHarness {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = protocol;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    h
+}
+
+/// [`SALES_CSV`] shown as Text under [`stoatty_at`] `protocol`, where its
+/// strip keeps 27 px over two cell rows.
+fn text_strip_at(protocol: u32) -> TestHarness {
+    shown_bytes(
+        shows_text(stoatty_at(protocol)),
+        "sales.csv",
+        SALES_CSV.as_bytes(),
+    )
+}
+
+/// The commands of the scene lane of `h`'s split pane `nth` in layout order.
+fn pane_lane(h: &TestHarness, nth: usize) -> Vec<Command> {
+    let panes = &h.stoat.active_workspace().panes;
+    let index = panes.pane(panes.split_pane_ids()[nth]).index;
+    decode_stream(h.stoat.apc_scene.lane_bytes(content_lane(index)))
+}
+
+/// The grid insets in `commands`, in order.
+fn grid_insets(commands: &[Command]) -> Vec<GridInsetCommand> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::GridInset(inset) => Some(*inset),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The inset that raises the text rows of a strip's pane over `area` 9 px
+/// under its last head row, from that row to the pane's bottom.
+fn risen_rows(area: Rect) -> GridInsetCommand {
+    GridInsetCommand {
+        top: area.y + 1,
+        left: area.x,
+        width: area.width,
+        height: area.height - 1,
+        inset: 9,
+    }
+}
+
+/// The offset of each nudge in `lane`, in order.
+fn nudges(lane: &[Command]) -> Vec<[i16; 2]> {
+    lane.iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => Some(*offset),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A press on the strip focuses the pane and owes a redraw, and it moves no

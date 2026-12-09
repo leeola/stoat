@@ -4783,12 +4783,13 @@ fn an_into_applied_from_the_grid_shows_the_created_table() {
 /// 16 px tall and 43 px wide for the word `text` at the caption size and its
 /// 6 px pads, so it spans the pixels from (19, 39) to (61, 54).
 ///
-/// The strip, its rule, and a 4 px pad take 27 px, so the text starts on the
-/// next cell edge, row 4 at pixel row 72, 36 px under the content top. The
-/// pixel rows 59 to 71 hold the base alone, and row 4 holds the header line's
-/// number and text from cell 2, past the lane column. While the strip shows,
-/// the gzip file draws no read-only ring, so no pixel from the content top to
-/// the status row takes the ring's color.
+/// The strip, its rule, and a 4 px pad take 27 px. The text's first row, row
+/// 4, rises 9 px from its cell edge to pixel row 63, 27 px under the content
+/// top, so the pixel rows 59 to 62 hold the base alone. The risen row holds
+/// the header line's number and text from cell 2, past the lane column, and
+/// its ink reaches into the pixel rows 63 to 71, which row 3 holds at rest.
+/// While the strip shows, the gzip file draws no read-only ring, so no pixel
+/// from the content top to the status row takes the ring's color.
 #[test]
 fn the_data_chord_shows_text_under_a_22_px_strip() {
     let mut home = support::scratch_home();
@@ -4817,11 +4818,11 @@ fn the_data_chord_shows_text_under_a_22_px_strip() {
         ),
         (
             "the base alone between the rule and the text",
-            distinct_colors(&shot, (9, 59, 1350, 13)) == 1 && pixel(&shot, 9, 59) == BASE,
+            distinct_colors(&shot, (9, 59, 1350, 4)) == 1 && pixel(&shot, 9, 59) == BASE,
         ),
         (
-            "the header line's glyphs on row 4",
-            brightest(&shot, cell_rect(2, 4, 149, 1)) > 0x80,
+            "the header line's glyphs from pixel row 63",
+            brightest(&shot, (18, 63, 149 * 9, 9)) > 0x80,
         ),
         (
             "no read-only ring",

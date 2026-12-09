@@ -1699,10 +1699,28 @@ fn a_cursor_move_renumbers_the_gutter_lines_and_reuses_its_geometry() {
 /// throughout, and a mismatch between two of them reads as commands rather
 /// than as a pair of byte arrays.
 fn gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
+    risen_gutter_scene_frame(stoat, area, 0)
+}
+
+/// [`gutter_scene_frame`] under a scene whose cells rise by `rise` physical
+/// px, with the diagnostics `stoat` holds for the file.
+fn risen_gutter_scene_frame(stoat: &mut Stoat, area: Rect, rise: i16) -> String {
     let theme = stoat.theme.clone();
     let fallback = theme.get(stoat::theme::scope::UI_TEXT);
     let chrome = stoat::render::editor::resolve_chrome(&theme);
+    let diagnostics = stoat.diagnostics.clone();
+    let path = {
+        let buffer = stoat::app::focused_editor_mut(stoat)
+            .expect("focused editor")
+            .buffer_id;
+        stoat
+            .active_workspace()
+            .buffers
+            .path_for(buffer)
+            .map(ToOwned::to_owned)
+    };
     let mut scene = stoat_widgets::ApcScene::new();
+    scene.set_cell_rise(rise);
     let editor = stoat::app::focused_editor_mut(stoat).expect("focused editor");
     let mut buf = Buffer::empty(area);
     stoat::render::editor::render_editor_with_overlay(
@@ -1718,7 +1736,7 @@ fn gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
         false,
         None,
         None,
-        None,
+        path.as_deref().map(|path| (path, &diagnostics)),
         Some(&mut scene),
         true,
         None,
@@ -1736,13 +1754,13 @@ fn gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
     String::from_utf8_lossy(scene.bytes()).into_owned()
 }
 
-/// The same paint from an empty cache, which is the frame a full encode
-/// writes with nothing to splice.
-fn cold_gutter_scene_frame(stoat: &mut Stoat, area: Rect) -> String {
+/// The same paint at `rise` from an empty cache, which is the frame a full
+/// encode writes with nothing to splice.
+fn cold_gutter_scene_frame(stoat: &mut Stoat, area: Rect, rise: i16) -> String {
     stoat::app::focused_editor_mut(stoat)
         .expect("focused editor")
         .gutter_geometry_cache = None;
-    gutter_scene_frame(stoat, area)
+    risen_gutter_scene_frame(stoat, area, rise)
 }
 
 /// The memoized gutter frame is spliced whole, so it is only correct while
@@ -1757,7 +1775,7 @@ fn a_spliced_gutter_frame_matches_a_freshly_encoded_one() {
     h.fake_fs()
         .insert_file(&path, b"one\ntwo\nthree\nfour\nfive");
     h.stoat.active_workspace_mut().git_root = root;
-    dispatch(&mut h.stoat, &OpenFile { path });
+    dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
     h.settle();
 
     let area = Rect::new(0, 0, 12, 5);
@@ -1767,7 +1785,7 @@ fn a_spliced_gutter_frame_matches_a_freshly_encoded_one() {
     assert!(!spliced.is_empty(), "the rich gutter emits an APC frame");
     assert_eq!(
         spliced,
-        cold_gutter_scene_frame(&mut h.stoat, area),
+        cold_gutter_scene_frame(&mut h.stoat, area, 0),
         "an unchanged repaint splices the frame a full encode writes",
     );
 
@@ -1777,7 +1795,7 @@ fn a_spliced_gutter_frame_matches_a_freshly_encoded_one() {
     assert_ne!(moved, spliced, "the moved cursor renumbers the gutter");
     assert_eq!(
         moved,
-        cold_gutter_scene_frame(&mut h.stoat, area),
+        cold_gutter_scene_frame(&mut h.stoat, area, 0),
         "a cursor move re-encodes instead of splicing the numbers it cached",
     );
 
@@ -1790,8 +1808,19 @@ fn a_spliced_gutter_frame_matches_a_freshly_encoded_one() {
     );
     assert_eq!(
         at_shifted,
-        cold_gutter_scene_frame(&mut h.stoat, shifted),
+        cold_gutter_scene_frame(&mut h.stoat, shifted, 0),
         "a moved pane re-encodes instead of splicing the frame from its old rect",
+    );
+
+    h.seed_diagnostics(&path, vec![diag(0, DiagnosticSeverity::ERROR)]);
+    let flat = gutter_scene_frame(&mut h.stoat, shifted);
+    let risen = risen_gutter_scene_frame(&mut h.stoat, shifted, 9);
+
+    assert_ne!(risen, flat, "the rise lifts the error's icon");
+    assert_eq!(
+        risen,
+        cold_gutter_scene_frame(&mut h.stoat, shifted, 9),
+        "a change of rise re-encodes instead of splicing the icon at its old offset",
     );
 }
 

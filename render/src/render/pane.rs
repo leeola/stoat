@@ -72,7 +72,7 @@ use stoat_widgets::{
     status_bar::{self, SegmentBox, StatusBar, StatusSegment},
     text_run::{self, TextRun},
 };
-use stoatty_protocol::command::{BorderStyle, Edge, PanelShadow};
+use stoatty_protocol::command::{BorderStyle, Edge, GridInsetCommand, PanelShadow};
 
 /// Buffer lines the minimap strip draws per vertical cell.
 ///
@@ -263,6 +263,14 @@ pub(crate) fn render_pane(
                         .saturating_sub(editor.foot_rows),
                     ..content_area
                 };
+                // A float's plate is a panel that holds the cells under it in
+                // place, so only a split's rows rise.
+                let rise = TextRise::of((editor.head_px, editor.head_rows), scene)
+                    .filter(|_| pane.placement == Placement::Split);
+                editor.text_inset = rise.map_or(0, |rise| rise.inset);
+                if let Some(rise) = rise {
+                    rise.raise(text_area, scene);
+                }
                 render_editor_with_overlay(
                     editor,
                     text_area,
@@ -304,6 +312,14 @@ pub(crate) fn render_pane(
                         theme,
                         scene,
                     );
+                }
+                // The strip's own nudges start from none, so the rise ends
+                // before it draws.
+                if let Some(rise) = rise {
+                    let surface = text_style
+                        .bg
+                        .unwrap_or(crate::render::surface_blank(theme).bg);
+                    rise.lower(text_area, style_rgb(Some(surface)), scene);
                 }
                 if let Some((model, metrics)) = &strip {
                     data_strip::render(
@@ -569,6 +585,100 @@ pub(crate) fn head_reserve(px: u16, metrics: Option<RowMetrics>) -> (u16, u16) {
                 .max(1);
             (px, u16::try_from(rows).unwrap_or(u16::MAX))
         },
+    }
+}
+
+/// How far a terminal that draws risen rows lifts the text of a pane whose
+/// head ends inside a cell, so the text stands right under the head.
+///
+/// The text keeps the cells under [`EditorState::head_rows`], and the terminal
+/// draws each of them a cell less [`Self::inset`] higher.
+#[derive(Clone, Copy)]
+struct TextRise {
+    /// The logical px from the top of the last head row down to the top of
+    /// the first text row, as a `grid_inset` frame carries them.
+    inset: u8,
+    /// The physical px that each text row rises by, which the terminal rounds
+    /// from the inset at the scale.
+    rise: u32,
+    metrics: RowMetrics,
+}
+
+impl TextRise {
+    /// The rise of the text under a head of `px` logical px over `rows` cell
+    /// rows, as [`head_reserve`] answers them, or `None` where the text keeps
+    /// its cells.
+    ///
+    /// The text keeps its cells under a head of no px or one that fills whole
+    /// rows, and under a terminal that draws no risen rows or has stated no
+    /// cell and scale. It keeps them too where the inset rounds to no rise or
+    /// to a whole cell, since the terminal then draws the rows on their cells.
+    fn of((px, rows): (u16, u16), scene: &ApcScene) -> Option<TextRise> {
+        let (cell, scale) = scene.pixel_rows().filter(|_| scene.grid_insets())?;
+        let metrics = RowMetrics { cell, scale };
+        let height = u32::from(cell[1]);
+        let into_last = metrics
+            .px(px)
+            .checked_sub(u32::from(rows.checked_sub(1)?) * height)
+            .filter(|&into_last| into_last < height)?;
+
+        let inset = u8::try_from((into_last as f32 / scale).round() as u32).ok()?;
+        let rise = height.checked_sub((f32::from(inset) * scale).round() as u32)?;
+        (0 < rise && rise < height).then_some(TextRise {
+            inset,
+            rise,
+            metrics,
+        })
+    }
+
+    /// Ask the terminal to draw the rows of `text_area` risen toward the head
+    /// row above them, and move the paint that follows with them until
+    /// [`Self::lower`].
+    ///
+    /// The paint's runs, bars, and panels take a nudge, and its icons take the
+    /// scene's cell rise.
+    fn raise(self, text_area: Rect, scene: &mut ApcScene) {
+        scene.grid_inset(&GridInsetCommand {
+            top: text_area.y - 1,
+            left: text_area.x,
+            width: text_area.width,
+            height: text_area.height + 1,
+            inset: self.inset,
+        });
+        scene.set_cell_rise(self.rise as i16);
+        scene.nudge([0, -((self.rise as f32 / self.metrics.scale).round() as i16)]);
+    }
+
+    /// End the rise that [`Self::raise`] began, and cover in `surface` the half
+    /// row that it leaves at the foot of `text_area`.
+    ///
+    /// The cover occludes, so a glide's pool composite leaves the half row to
+    /// the live frame too. A surface with no RGB color draws no cover.
+    fn lower(self, text_area: Rect, surface: Option<[u8; 3]>, scene: &mut ApcScene) {
+        scene.nudge([0, 0]);
+        scene.set_cell_rise(0);
+        let Some(color) = surface else {
+            return;
+        };
+
+        let height = self.metrics.px_rows16(self.rise);
+        Bar {
+            x: 0,
+            y: 16 - height as i16,
+            width: text_area.width.saturating_mul(16),
+            height,
+            color,
+            radius: 0,
+            corners: 0,
+        }
+        .render_occluding(
+            Rect {
+                y: text_area.bottom() - 1,
+                height: 1,
+                ..text_area
+            },
+            scene,
+        );
     }
 }
 
@@ -4654,7 +4764,7 @@ fn render_image_pane(
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffMetrics, byte_size, conflict_chip_text, data_chip_panel, diff_base_lead,
+        DiffMetrics, TextRise, byte_size, conflict_chip_text, data_chip_panel, diff_base_lead,
         focused_staged_label, head_reserve, kind_tag_panel, merge_facts, metrics_half, muted_tint,
         paint_status_fallback, read_only_note, repo_segments, resolve_rich_segments, split_halves,
         split_of, split_thirds, status_filename, status_message_style, tab_mark,
@@ -4679,6 +4789,7 @@ mod tests {
             diff::{DiffBase, HunkPosition, RepoStatus},
         },
     };
+    use stoat_widgets::ApcScene;
     use stoatty_protocol::command::Edge;
 
     /// A head reserves nothing at 0 px and one row in cells, and under pixel
@@ -4699,6 +4810,54 @@ mod tests {
                 head_reserve(27, at([18, 36], 2.0)),
             ],
             [(0, 0), (0, 1), (27, 2), (36, 2), (27, 2)],
+        );
+    }
+
+    /// A head that ends inside a cell asks a terminal that draws risen rows
+    /// for the logical px from its last row's top to the text, and each text
+    /// row rises by the physical px the terminal rounds from them.
+    ///
+    /// 27 px end 9 px into the second 18 px row, and at the scale 2 they end
+    /// 18 physical px into a 36 px row. A head that fills whole rows asks for
+    /// none, nor does one of no px, nor a terminal that draws no risen rows or
+    /// states no cell. At the scale 3, 9 px reach 1 px into the second 26 px
+    /// row, an inset that rounds to no px. At the scale 2.5, 92 px fill five
+    /// 46 px rows, though their 18 logical px would round to a 1 px rise. At
+    /// the scale 1.75, 36 px reach 31 px into the second 32 px row, and the 18
+    /// logical px that rounds to fill the whole row.
+    #[test]
+    fn a_head_inside_a_cell_asks_for_risen_text() {
+        let risen = |head, pixel_rows, protocol| {
+            let mut scene = ApcScene::new();
+            scene.set_grid_inset_protocol(protocol);
+            scene.set_pixel_rows(pixel_rows);
+            TextRise::of(head, &scene).map(|rise| (rise.inset, rise.rise))
+        };
+        let at = |height, scale| Some(([9, height], scale));
+
+        assert_eq!(
+            [
+                risen((27, 2), at(18, 1.0), true),
+                risen((27, 2), at(36, 2.0), true),
+                risen((36, 2), at(18, 1.0), true),
+                risen((0, 0), at(18, 1.0), true),
+                risen((27, 2), at(18, 1.0), false),
+                risen((27, 2), None, true),
+                risen((9, 2), at(26, 3.0), true),
+                risen((92, 5), at(46, 2.5), true),
+                risen((36, 2), at(32, 1.75), true),
+            ],
+            [
+                Some((9, 9)),
+                Some((9, 18)),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
         );
     }
 

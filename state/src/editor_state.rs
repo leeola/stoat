@@ -388,6 +388,15 @@ pub struct EditorState {
     /// content area, which on the cell path is the chrome's one row. Transient
     /// render state, not persisted.
     pub head_rows: u16,
+    /// The logical px from the top of the last head row down to the top of
+    /// the first text row that the last paint asked the terminal to draw, and
+    /// 0 where the rows keep their cells.
+    ///
+    /// A [`Self::head_px`] that ends between two cell edges leaves the text up
+    /// to a cell under the head. A terminal that draws risen rows sets them
+    /// this far under the last head row instead, and the pane's pool region
+    /// starts its pages there too. Transient render state, not persisted.
+    pub text_inset: u8,
     /// Where a conflict view's MergeGrid placed its columns in the last
     /// render, which the status row splits its runs under.
     ///
@@ -483,6 +492,7 @@ impl EditorState {
             foot_list_rows: 0,
             head_px: 0,
             head_rows: 0,
+            text_inset: 0,
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,

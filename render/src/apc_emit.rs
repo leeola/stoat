@@ -3536,8 +3536,10 @@ fn drop_pane_pool(
 /// leaves out the MergeGrid's header row, and every region leaves out the rows
 /// a pane keeps at its head and its foot, such as the header strip of a data
 /// file's Text and the Commit Context tray, so a glide's composite never
-/// covers them. The caller pools nothing while a full-screen overlay mode is
-/// active.
+/// covers them. A pane whose text rows rise under its head, as
+/// [`EditorState::text_inset`] records, starts its region on the last head row
+/// with that inset, so a glide's pages land on the rows the rest frame draws.
+/// The caller pools nothing while a full-screen overlay mode is active.
 pub fn editor_pool_panes(stoat: &Stoat) -> Vec<(u32, EditorId, PoolRegionCommand)> {
     let ws = stoat.active_workspace();
     ws.panes
@@ -3578,21 +3580,22 @@ pub fn editor_pool_panes(stoat: &Stoat) -> Vec<(u32, EditorId, PoolRegionCommand
             if width == 0 || height == 0 {
                 return None;
             }
+            let risen = u16::from(editor.text_inset > 0);
 
             Some((
                 pane.index,
                 editor_id,
                 PoolRegionCommand {
                     pool: pane.index,
-                    top: content.y + header,
+                    top: content.y + header - risen,
                     left: content.x,
                     width,
-                    height,
+                    height: height + risen,
                     window: 0,
                     kind: PoolKind::Grid,
                     dim: 0,
                     resident: false,
-                    inset: [0, 0],
+                    inset: [0, editor.text_inset],
                 },
             ))
         })

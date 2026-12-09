@@ -28,7 +28,7 @@ use std::{
     sync::Once,
 };
 use stoatty_protocol::{
-    command::{self, HelloCommand, PanelCommand, ScrimCommand},
+    command::{self, GridInsetCommand, HelloCommand, PanelCommand, ScrimCommand},
     detect,
 };
 
@@ -102,6 +102,12 @@ pub struct ApcScene {
     nudges: bool,
     /// Whether the host reads `ink` frames, as [`Self::set_ink_protocol`] set.
     inks: bool,
+    /// Whether the host reads `grid_inset` frames, as
+    /// [`Self::set_grid_inset_protocol`] set.
+    grid_insets: bool,
+    /// The physical px that the cells under the open paint rise by, as
+    /// [`Self::set_cell_rise`] set.
+    cell_rise: i16,
     /// The grid cell's pixel size `[width, height]` while the host draws scaled
     /// pools, as [`Self::set_scaled_cell`] set.
     scaled_cell: Option<[u16; 2]>,
@@ -134,6 +140,8 @@ impl ApcScene {
             batches: false,
             nudges: false,
             inks: false,
+            grid_insets: false,
+            cell_rise: 0,
             scaled_cell: None,
             pixel_rows: None,
             resync: false,
@@ -215,6 +223,23 @@ impl ApcScene {
         self.inks
     }
 
+    /// Declare whether the host reads `grid_inset` frames, which a stoatty at
+    /// [`GRID_INSET_PROTOCOL`](stoatty_protocol::GRID_INSET_PROTOCOL) or later
+    /// does.
+    ///
+    /// Expected once per frame like [`Self::set_live`]. A pane whose head ends
+    /// between two cell edges reads it through [`Self::grid_insets`] before it
+    /// lays its rows out.
+    pub fn set_grid_inset_protocol(&mut self, enabled: bool) {
+        self.grid_insets = enabled;
+    }
+
+    /// Whether the host reads `grid_inset` frames, as
+    /// [`Self::set_grid_inset_protocol`] declared.
+    pub fn grid_insets(&self) -> bool {
+        self.grid_insets
+    }
+
     /// Declare the grid cell's pixel size `[width, height]` while the host draws
     /// scaled pools, which a stoatty at
     /// [`POOL_SCALE_PROTOCOL`](stoatty_protocol::POOL_SCALE_PROTOCOL) or later
@@ -252,12 +277,13 @@ impl ApcScene {
     }
 
     /// Empty every lane so widgets build the next frame from scratch, and send
-    /// appends to lane 0 again.
+    /// appends to lane 0 again with no cell rise.
     pub fn clear(&mut self) {
         for lane in &mut self.lanes {
             lane.current.clear();
         }
         self.active = 0;
+        self.cell_rise = 0;
         self.dynamic_current.clear();
     }
 
@@ -315,6 +341,39 @@ impl ApcScene {
     /// ignores it, and a dead scene drops it as it drops every append.
     pub fn scrim(&mut self, scrim: ScrimCommand) {
         command::encode_scrim_into(self.buffer(), &scrim);
+    }
+
+    /// Draw the rows of `inset`'s rect after its first row risen toward it, as
+    /// a decoration of the open lane.
+    ///
+    /// It sends nothing while [`Self::grid_insets`] is off, as a host before
+    /// [`GRID_INSET_PROTOCOL`](stoatty_protocol::GRID_INSET_PROTOCOL) ignores
+    /// the frame and draws every row on its cell. A dead scene drops it as it
+    /// drops every append.
+    ///
+    /// See also:
+    /// - [`Self::set_cell_rise`] for the icons that rise with the rows.
+    pub fn grid_inset(&mut self, inset: &GridInsetCommand) {
+        if self.grid_insets {
+            command::encode_grid_inset_into(self.buffer(), inset);
+        }
+    }
+
+    /// Declare the physical px that the cells under the paint that follows rise
+    /// by, or 0 where they keep their places.
+    ///
+    /// A nudge moves the runs, bars, and panels of a risen row, but an icon
+    /// takes no nudge, so a widget that draws an icon offsets it by
+    /// [`Self::cell_rise`]. The rise holds until the next call or
+    /// [`Self::clear`].
+    pub fn set_cell_rise(&mut self, pixels: i16) {
+        self.cell_rise = pixels;
+    }
+
+    /// The physical px that the cells under the open paint rise by, as
+    /// [`Self::set_cell_rise`] declared.
+    pub fn cell_rise(&self) -> i16 {
+        self.cell_rise
     }
 
     /// Forget what the last flush wrote, so the next [`Self::flush_to`] sends
@@ -809,9 +868,9 @@ fn install_panic_hook() {
 mod tests {
     use super::{ApcScene, restore_bytes};
     use stoatty_protocol::command::{
-        self, BorderCommand, BorderStyle, Edge, LineLayoutCommand, PanelCommand, PanelShadow,
-        ScrollRegionCommand, encode_border, encode_ink, encode_lane_begin, encode_lane_end,
-        encode_line_layout, encode_reset, encode_scroll_region,
+        self, BorderCommand, BorderStyle, Edge, GridInsetCommand, LineLayoutCommand, PanelCommand,
+        PanelShadow, ScrollRegionCommand, encode_border, encode_grid_inset, encode_ink,
+        encode_lane_begin, encode_lane_end, encode_line_layout, encode_reset, encode_scroll_region,
     };
 
     fn border() -> BorderCommand {
@@ -1382,5 +1441,37 @@ mod tests {
             [Vec::new(), [encode_ink(Some(9)), encode_ink(None)].concat()],
             "nothing before the protocol, then each ink in order",
         );
+    }
+
+    #[test]
+    fn a_scene_before_the_grid_inset_protocol_sends_no_inset() {
+        let inset = GridInsetCommand {
+            top: 2,
+            left: 1,
+            width: 30,
+            height: 9,
+            inset: 9,
+        };
+        let sent = |enabled| {
+            let mut scene = ApcScene::new();
+            scene.set_grid_inset_protocol(enabled);
+            scene.grid_inset(&inset);
+            scene.bytes().to_vec()
+        };
+        assert_eq!(
+            [sent(false), sent(true)],
+            [Vec::new(), encode_grid_inset(&inset)],
+            "nothing before the protocol, then the inset",
+        );
+    }
+
+    #[test]
+    fn a_cleared_scene_has_no_cell_rise() {
+        let mut scene = ApcScene::new();
+        scene.set_cell_rise(9);
+        let set = scene.cell_rise();
+        scene.clear();
+
+        assert_eq!((set, scene.cell_rise()), (9, 0));
     }
 }

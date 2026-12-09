@@ -428,9 +428,9 @@ impl Gutter<'_> {
     /// Draw `diag` in the icon cell of the line whose first row sits `top`
     /// rows into `area`, and whose runs draw at sixteenth row `row`.
     ///
-    /// An icon command names an absolute grid cell, so the icon takes the
-    /// physical row. A hint's dot is a run, so it takes `row` as the numbers
-    /// do.
+    /// An icon command names an absolute grid cell and takes no nudge, so the
+    /// icon takes the physical row and rises by the scene's cell rise in its
+    /// offset. A hint's dot is a run, so it takes `row` as the numbers do.
     fn draw_diagnostic(
         &self,
         diag: Diagnostic,
@@ -446,7 +446,7 @@ impl Gutter<'_> {
                 kind,
                 color: diag.color,
                 size: 1,
-                offset: [0, 0],
+                offset: [0, -scene.cell_rise()],
             }
             .draw_components(
                 Rect {
@@ -874,6 +874,28 @@ mod tests {
             contains(&scene, &icon_at(0, 3, IconKind::Error, RED)),
             "an error icon in the icon cell"
         );
+    }
+
+    /// An icon takes no nudge, so a line's icon offsets itself by the rise of
+    /// the cells under the scene's paint.
+    #[test]
+    fn a_diagnostic_icon_rises_with_the_scene() {
+        let lines = [line(1, None, error())];
+        let offsets = |rise| {
+            let area = Rect::new(0, 0, 10, 1);
+            let mut scene = ApcScene::new();
+            scene.set_cell_rise(rise);
+            config(&lines).draw_components(area, &mut Buffer::empty(area), &mut scene);
+            singles(scene.buffer())
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::Icon(icon) => Some(icon.offset),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!([offsets(9), offsets(0)], [vec![[0, -9]], vec![[0, 0]]]);
     }
 
     /// A hint has no icon, so it draws a dot run centered in the icon cell.

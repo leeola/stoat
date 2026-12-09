@@ -53,7 +53,7 @@ use serde_json::{Value, json};
 use std::{io, path::Path, sync::Arc};
 use stoat_action::{Conflict, DiffFiles, OpenFile};
 use stoatty_protocol::{
-    BATCHED_DECORATIONS_PROTOCOL, INK_PROTOCOL, NUDGE_PROTOCOL,
+    BATCHED_DECORATIONS_PROTOCOL, GRID_INSET_PROTOCOL, INK_PROTOCOL, NUDGE_PROTOCOL,
     window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
 };
 use tokio::sync::{
@@ -2317,6 +2317,7 @@ impl EventLoop for Stoat {
         scene.set_batch_protocol(self.stoatty_protocol >= BATCHED_DECORATIONS_PROTOCOL);
         scene.set_nudge_protocol(self.stoatty_protocol >= NUDGE_PROTOCOL);
         scene.set_ink_protocol(self.stoatty_protocol >= INK_PROTOCOL);
+        scene.set_grid_inset_protocol(self.stoatty_protocol >= GRID_INSET_PROTOCOL);
         scene.set_scaled_cell(self.scaled_cell());
         scene.set_pixel_rows(self.pixel_rows().map(|rows| (rows.cell, rows.scale)));
         let mut undercurls = std::mem::take(&mut self.pending_undercurls);
