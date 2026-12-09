@@ -4027,7 +4027,7 @@ fn a_json_table_opens_as_a_tree_and_t_flips_it() {
                 (TableLayout::Tree, layout("tree")),
             ],
             TableLayout::Grid,
-            Some("tree view needs a json source"),
+            Some("tree view needs a json or ron source"),
         ),
     );
 }

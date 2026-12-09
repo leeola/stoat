@@ -355,13 +355,14 @@ pub(super) fn run_again(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// Flip the focused table between its tree and its grid, or set a status
-/// that says a CSV or a TSV has no tree.
+/// that lists the formats with a tree when its source has none.
 pub(super) fn toggle_layout(stoat: &mut Stoat) -> UpdateEffect {
     let Some(table) = stoat.active_workspace_mut().focused_table_mut() else {
         return UpdateEffect::None;
     };
     if !table.toggle_layout() {
-        stoat.set_status("tree view needs a json source");
+        let formats = SourceFormat::structured_words();
+        stoat.set_status(format!("tree view needs a {formats} source"));
     }
     UpdateEffect::Redraw
 }

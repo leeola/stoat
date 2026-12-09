@@ -208,6 +208,19 @@ pub enum SourceFormat {
 }
 
 impl SourceFormat {
+    /// The formats [`Self::structured`] answers true for, in declaration
+    /// order.
+    ///
+    /// The status for a table with no tree words these, so a format joins it
+    /// once it opens as a tree.
+    const STRUCTURED: [SourceFormat; 5] = [
+        SourceFormat::Json,
+        SourceFormat::Jsonc,
+        SourceFormat::Json5,
+        SourceFormat::Ndjson,
+        SourceFormat::Ron,
+    ];
+
     /// The format's short name, such as `csv`.
     pub fn label(self) -> &'static str {
         match self {
@@ -224,14 +237,26 @@ impl SourceFormat {
     /// Whether the format holds JSON or RON records, which nest and need not
     /// share their keys, so a table of it opens as a tree.
     pub fn structured(self) -> bool {
-        matches!(
-            self,
-            SourceFormat::Json
-                | SourceFormat::Jsonc
-                | SourceFormat::Json5
-                | SourceFormat::Ndjson
-                | SourceFormat::Ron
-        )
+        Self::STRUCTURED.contains(&self)
+    }
+
+    /// The formats whose tables open as a tree, in the words a status uses,
+    /// such as `json or ron`.
+    ///
+    /// Each JSON dialect and NDJSON reads as `json`, since the status tells
+    /// which sources show a tree and not how each spells its records.
+    pub fn structured_words() -> String {
+        let mut words: Vec<&str> = Vec::new();
+        for format in Self::STRUCTURED {
+            let word = match format {
+                SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson => "json",
+                _ => format.label(),
+            };
+            if !words.contains(&word) {
+                words.push(word);
+            }
+        }
+        words.join(" or ")
     }
 }
 
