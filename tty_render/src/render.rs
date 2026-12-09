@@ -511,15 +511,21 @@ impl CellLifts {
             .map_or(0.0, |at| self.rise[at])
     }
 
-    /// Whether the cell above the cell at `row` and `col` keeps its place
-    /// against the rect that raises the cell.
+    /// Whether the cell above the cell at `row` and `col` keeps the band that
+    /// the cell's rise reaches into, as the terminal's grid decides it.
     ///
-    /// A box declared over the cell above then covers the band the rise would
-    /// reach into, so a risen glyph or underline stops at its cell's top.
+    /// A box declared over the cell above covers the band unless a rect of
+    /// its own raises it as far as the cell, so a risen glyph or underline
+    /// stops at its cell's top under a box that keeps its place.
     pub(crate) fn held_above(&self, row: usize, col: usize) -> bool {
         let (row, col) = (row as f32, col as f32);
-        self.raising_rect(row, col)
-            .is_some_and(|at| self.held_against(at, row - 1.0, col))
+        self.raising_rect(row, col).is_some_and(|at| {
+            self.held_against(at, row - 1.0, col)
+                && self
+                    .raising_rect(row - 1.0, col)
+                    .map_or(0.0, |above| self.rise[above])
+                    < self.rise[at]
+        })
     }
 
     /// The index of the first rect over the cell at `row` and `col` that no
@@ -1873,32 +1879,37 @@ mod tests {
     /// They keep the floating panels that meet a moved row or the row just
     /// above one, declared after a rect they meet. A backdrop panel, a panel
     /// away from every moved row, and a panel declared before every rect hold
-    /// nothing. The second rect, declared after the panels, raises the cell
-    /// that a panel holds against the first.
+    /// nothing. Two rects declared after the panels raise the cells that a
+    /// panel holds against the first. The second raises its column's cell less
+    /// far than the first raises the cell under it, so that box keeps the band
+    /// over the cell under it. The third raises its column's cell as far, so
+    /// the cell under that box rises whole.
     #[test]
     fn cell_lifts_raise_each_cell_as_far_as_the_grid_does() {
         let mut grid = Grid::new(6, 2);
-        let rect = |inset, seq| GridInset {
+        let rect = |left, width, inset, seq| GridInset {
             top: 1,
-            left: 0,
-            width: 2,
+            left,
+            width,
             height: 3,
             inset,
             seq,
         };
-        grid.set_insets(&[rect(4, 2), rect(8, 4)]);
-        let at = |top: u16, backdrop: bool, seq: u32| Panel {
+        grid.set_insets(&[rect(0, 2, 4, 2), rect(0, 1, 8, 4), rect(1, 1, 4, 5)]);
+        let at = |top: u16, left: u16, backdrop: bool, seq: u32| Panel {
             top,
+            left,
             backdrop,
             ..panel(seq, false)
         };
         grid.set_panels(vec![
-            at(3, false, 1),
-            at(0, false, 3),
-            at(1, false, 3),
-            at(1, true, 3),
-            at(2, false, 3),
-            at(4, false, 3),
+            at(3, 0, false, 1),
+            at(0, 0, false, 3),
+            at(1, 0, false, 3),
+            at(1, 0, true, 3),
+            at(2, 0, false, 3),
+            at(2, 1, false, 3),
+            at(4, 0, false, 3),
         ]);
         let metrics = metrics();
         let lifts = CellLifts::of(&grid, metrics);
@@ -1908,7 +1919,7 @@ mod tests {
             .map(|(row, col)| {
                 (
                     grid.rise_at(row, col, metrics.height, metrics.scale_factor),
-                    grid.held_above(row, col),
+                    grid.held_above(row, col, metrics.height, metrics.scale_factor),
                 )
             })
             .collect();
@@ -1916,13 +1927,19 @@ mod tests {
             (
                 &lifts.holes[..lifts.hole_count as usize],
                 &lifts.first_hole[..lifts.count as usize],
+                [(3, 0), (3, 1)].map(|(row, col)| on_grid[row * 2 + col].1),
                 cells()
                     .map(|(row, col)| (lifts.rise_at(row, col), lifts.held_above(row, col)))
                     .collect::<Vec<_>>(),
             ),
             (
-                &[[0.0, 1.0, 1.0, 2.0], [0.0, 2.0, 1.0, 3.0]][..],
-                &[0, 2][..],
+                &[
+                    [0.0, 1.0, 1.0, 2.0],
+                    [0.0, 2.0, 1.0, 3.0],
+                    [1.0, 2.0, 2.0, 3.0]
+                ][..],
+                &[0, 3, 3][..],
+                [true, false],
                 on_grid
             ),
         );

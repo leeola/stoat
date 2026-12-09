@@ -96,7 +96,8 @@ fn occluded(frag: vec2<f32>) -> bool {
 // A top edge rises with its cell, and a bottom edge with the cell below, so
 // each row starts where the row above it ends and no clear color shows between
 // them. A held cell keeps its place, and so does the top of the cell under one,
-// which leaves the panel's cells where they were declared.
+// which leaves the panel's cells where they were declared. A held cell that a
+// rect of its own raises as far as the cell under it leaves that cell its top.
 fn lift_edge(cell: vec2<f32>, y: f32) -> f32 {
     if globals.lifts.count == 0u {
         return 0.0;

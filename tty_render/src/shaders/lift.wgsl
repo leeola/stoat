@@ -46,13 +46,28 @@ fn lift_rect(cell: vec2<f32>) -> u32 {
     return globals.lifts.count;
 }
 
-// The pixels `cell` draws above its place, the rise of the rect that raises it.
-// It stays where no rect raises it, and where a hole declared after that rect
-// covers `above`, the cell over it, since that box keeps the band.
-fn lift_rise_under(cell: vec2<f32>, above: vec2<f32>) -> f32 {
+// The pixels `cell` draws above its place, the rise of the rect that raises it,
+// or 0 where no rect raises it.
+fn lift_rise(cell: vec2<f32>) -> f32 {
     let rect = lift_rect(cell);
-    if rect == globals.lifts.count || lift_held(above, rect) {
+    if rect == globals.lifts.count {
         return 0.0;
     }
     return globals.lifts.rise[rect];
+}
+
+// The pixels `cell` draws above its place where `above` is the cell over it.
+// It stays where no rect raises it, and where a hole declared after that rect
+// covers `above` and `above` rises less, since that box keeps the band. A box
+// that a rect of its own raises as far has left the band.
+fn lift_rise_under(cell: vec2<f32>, above: vec2<f32>) -> f32 {
+    let rect = lift_rect(cell);
+    if rect == globals.lifts.count {
+        return 0.0;
+    }
+    let rise = globals.lifts.rise[rect];
+    if lift_held(above, rect) && lift_rise(above) < rise {
+        return 0.0;
+    }
+    return rise;
 }

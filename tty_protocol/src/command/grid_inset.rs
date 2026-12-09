@@ -17,6 +17,11 @@
 //! declare its plate and then a rect over its own text. Where rects overlap, the
 //! first that moves a cell with no such panel holding it sets the cell's rise.
 //!
+//! The risen row under a held cell stops at its own top, since the box covers
+//! the band the row would reach into. A rect declared after the box that raises
+//! the held cell as far frees that band, so a box over risen rows rises with
+//! them by declaring a rect over its own cells after its panel.
+//!
 //! The frame is a decoration of its lane. A lane declared again without it holds
 //! no inset, and a `reset` clears it with the other decorations.
 //!

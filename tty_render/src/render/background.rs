@@ -1516,7 +1516,10 @@ mod tests {
     /// A backdrop panel holds nothing, and neither does a panel declared
     /// before the inset, so their columns tile as an open one does. So does
     /// the column of a held cell that a second inset over the same rows,
-    /// declared after the panel, raises again.
+    /// declared after the panel, raises again as far, whether the held cell is
+    /// the last risen row or has a risen row under it. A second inset that
+    /// raises the held cell 4 px, less than the row under it rises, leaves that
+    /// row its top on the cell edge.
     #[test]
     fn a_cell_under_a_later_floating_panel_keeps_its_place() {
         let (device, queue) = require_headless_device();
@@ -1524,6 +1527,10 @@ mod tests {
         let inset = |seq| GridInset {
             seq,
             ..half_cell_inset()
+        };
+        let shallow = |seq| GridInset {
+            inset: 12,
+            ..inset(seq)
         };
         let mut column = |row: u16, backdrop: bool, seq: u32, insets: &[GridInset]| {
             let mut grid = striped_grid();
@@ -1543,6 +1550,8 @@ mod tests {
                 column(1, false, 2, &[inset(1)]),
                 column(2, false, 0, &[inset(1)]),
                 column(2, false, 2, &[inset(1), inset(3)]),
+                column(1, false, 2, &[inset(1), inset(3)]),
+                column(1, false, 2, &[inset(1), shallow(3)]),
             ],
             [
                 stripe_runs([8, 24, 16, 16]),
@@ -1550,6 +1559,8 @@ mod tests {
                 stripe_runs([16; CELLS]),
                 stripe_runs([8, 16, 24, 16]),
                 stripe_runs([8, 16, 24, 16]),
+                stripe_runs([8, 16, 24, 16]),
+                stripe_runs([12, 20, 16, 16]),
             ],
         );
     }

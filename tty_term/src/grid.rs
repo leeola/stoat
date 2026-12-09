@@ -598,18 +598,25 @@ impl Grid {
         self.insets.extend_from_slice(insets);
     }
 
-    /// Whether the cell above the cell at `row` and `col` keeps its place
-    /// against the inset that raises the cell.
+    /// Whether the cell above the cell at `row` and `col` keeps the band that
+    /// the cell's rise reaches into, at `cell_height` physical px a cell and
+    /// `scale_factor` physical px a logical px.
     ///
-    /// The risen cell then leaves the band it would draw over to the cell
-    /// above, since a box declared over that cell covers the band. A cell no
-    /// inset raises covers no band, so it answers `false`.
-    pub fn held_above(&self, row: usize, col: usize) -> bool {
+    /// The cell above keeps it when it is held against the inset that raises
+    /// the cell and rises less than the cell. A box declared over that cell
+    /// then covers the band, so the risen cell stops at its own top. A box
+    /// that a later inset raises as far has left the band, so the cell under
+    /// it rises whole. A cell no inset raises covers no band, so it answers
+    /// `false`.
+    pub fn held_above(&self, row: usize, col: usize, cell_height: f32, scale_factor: f32) -> bool {
         let Some(above) = row.checked_sub(1) else {
             return false;
         };
-        self.raising_inset(row, col)
-            .is_some_and(|inset| self.held_against(inset, above, col))
+        self.raising_inset(row, col).is_some_and(|inset| {
+            self.held_against(inset, above, col)
+                && self.rise_at(above, col, cell_height, scale_factor)
+                    < inset.rise(cell_height, scale_factor)
+        })
     }
 
     /// The physical px the cell at `row` and `col` draws above its place, at
@@ -3209,7 +3216,7 @@ mod tests {
         assert_eq!(
             (
                 rise_map(&grid),
-                [grid.held_above(3, 1), grid.held_above(3, 2)]
+                [1, 2].map(|col| grid.held_above(3, col, 18.0, 1.0))
             ),
             (
                 ["....", "r..r", "r..r", "rffr", "rffr", "r..r"]
@@ -3217,6 +3224,42 @@ mod tests {
                     .to_vec(),
                 [true, false],
             )
+        );
+    }
+
+    /// A box that a rect of its own raises as far as the row under it leaves
+    /// that row whole, and a box that keeps its cells or rises less keeps the
+    /// band above that row.
+    ///
+    /// The pane's rect raises every row after the first 9 px. A box over rows 2
+    /// and 3 of columns 0 and 1 holds those cells against it, and the box's own
+    /// rect, declared after the box, raises them again by its inset. Column 2
+    /// lies beside the box, so nothing holds the band over its row 4.
+    #[test]
+    fn the_row_under_a_box_rises_whole_where_the_box_rises_as_far() {
+        let held_under = |own: Option<u8>| {
+            let mut grid = Grid::new(6, 3);
+            let rect = |top, width, height, inset, seq| GridInset {
+                top,
+                left: 0,
+                width,
+                height,
+                inset,
+                seq,
+            };
+            let insets: Vec<GridInset> = [Some(rect(0, 3, 6, 9, 1))]
+                .into_iter()
+                .chain([own.map(|inset| rect(1, 2, 3, inset, 3))])
+                .flatten()
+                .collect();
+            grid.set_insets(&insets);
+            grid.set_panels(vec![floating_panel(2, 0, 2, 2, 2)]);
+            [0, 2].map(|col| grid.held_above(4, col, 18.0, 1.0))
+        };
+
+        assert_eq!(
+            [held_under(Some(9)), held_under(Some(13)), held_under(None)],
+            [[false, false], [true, false], [true, false]]
         );
     }
 

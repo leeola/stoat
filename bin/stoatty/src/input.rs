@@ -954,7 +954,8 @@ pub(crate) fn cell_at(x: f64, y: f64, cell_size: [f32; 2], layout: GridLayout) -
 /// A risen row covers the bottom of the row above it, so a pixel in that band
 /// is on the risen row, as it is drawn there. A floating panel declared after
 /// the inset holds the cells under it in their whole place, so the band under a
-/// held cell stays that cell's.
+/// held cell stays that cell's, unless a later inset raises the held cell as
+/// far as the row under it.
 pub(crate) fn risen_cell_at(
     x: f64,
     y: f64,
@@ -965,7 +966,7 @@ pub(crate) fn risen_cell_at(
 ) -> (usize, usize) {
     let (col, row) = cell_at(x, y, cell_size, layout);
     let below = row + 1;
-    if below >= layout.rows || grid.held_above(below, col) {
+    if below >= layout.rows || grid.held_above(below, col, cell_size[1], scale_factor) {
         return (col, row);
     }
 
@@ -1832,30 +1833,42 @@ mod tests {
         );
     }
 
-    /// An inset over rows 1 to 3 of columns 0 to 2 raises rows 2 and 3 by 10
+    /// An inset over rows 1 to 3 of columns 0 to 3 raises rows 2 and 3 by 10
     /// of their 20 px, so each covers the bottom half of the row above.
     ///
     /// A panel over row 2 of column 1, declared after the inset, holds that
     /// cell, so the band under it stays its own. A panel over row 2 of column
     /// 2, declared before the inset, holds nothing, so that column reads as a
-    /// risen one.
+    /// risen one. A panel over row 2 of column 3 holds that cell too, but an
+    /// inset of its own, declared after it, raises the cell as far again, so
+    /// that column reads as a risen one as well.
     #[test]
     fn a_pointer_over_a_risen_row_reports_that_row() {
         let cell = [10.0, 20.0];
         let layout = GridLayout {
             rows: 6,
-            cols: 4,
+            cols: 5,
             bottom_row_y: 100.0,
         };
-        let mut grid = Grid::new(6, 4);
-        grid.set_insets(&[GridInset {
+        let mut grid = Grid::new(6, 5);
+        let inset = GridInset {
             top: 1,
             left: 0,
-            width: 3,
+            width: 4,
             height: 3,
             inset: 10,
             seq: 1,
-        }]);
+        };
+        grid.set_insets(&[
+            inset,
+            GridInset {
+                left: 3,
+                width: 1,
+                height: 2,
+                seq: 3,
+                ..inset
+            },
+        ]);
         let held = Panel {
             top: 2,
             left: 1,
@@ -1883,22 +1896,25 @@ mod tests {
                 seq: 0,
                 ..held
             },
+            Panel { left: 3, ..held },
         ]);
         let ys = [29.0, 30.0, 49.0, 50.0];
         let cells = |x| ys.map(|y| risen_cell_at(x, y, cell, layout, &grid, 1.0));
 
         assert_eq!(
-            [cells(5.0), cells(15.0), cells(25.0)],
+            [cells(5.0), cells(15.0), cells(25.0), cells(35.0)],
             [
                 [(0, 1), (0, 2), (0, 2), (0, 3)],
                 [(1, 1), (1, 1), (1, 2), (1, 2)],
                 [(2, 1), (2, 2), (2, 2), (2, 3)],
+                [(3, 1), (3, 2), (3, 2), (3, 3)],
             ],
-            "a risen column, one whose row 2 a later panel holds, and one under an earlier panel"
+            "a risen column, one whose row 2 a later panel holds, one under an earlier panel, \
+             and one whose held row 2 its own inset raises"
         );
         assert_eq!(
-            cells(35.0),
-            ys.map(|y| cell_at(35.0, y, cell, layout)),
+            cells(45.0),
+            ys.map(|y| cell_at(45.0, y, cell, layout)),
             "a column outside the inset"
         );
     }
