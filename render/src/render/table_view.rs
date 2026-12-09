@@ -4292,7 +4292,7 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
     let mut row = text.y;
     lines
         .into_iter()
-        .filter_map(|GutterRow { number, height }| {
+        .filter_map(|GutterRow { number, height, .. }| {
             let start = row;
             row = row.saturating_add(height);
             Some((start, number?))

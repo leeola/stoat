@@ -2719,6 +2719,7 @@ pub fn paint_preview_numbers(
     for GutterRow {
         number: line,
         height,
+        ..
     } in lines
     {
         let Some(line) = line else {

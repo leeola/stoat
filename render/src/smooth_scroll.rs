@@ -24,9 +24,10 @@ use crate::render::{
     conflict_view::{GridPaint, render_conflict_rows},
     editor::{
         RowSeverity, draw_fallback_line_numbers, gutter_background, gutter_component_lines,
-        gutter_diff_marks, gutter_digits, gutter_geometry, line_display_rows, measure_gutter_width,
-        paint_chunk_rows, paint_diagnostic_spans, paint_hidden_run_rows, paint_line_diagnostics,
-        paint_severity_column, rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
+        gutter_diff_marks, gutter_geometry, gutter_width_digits, line_display_rows,
+        measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans, paint_hidden_run_rows,
+        paint_line_diagnostics, paint_severity_column, rich_gutter, severity_rows,
+        visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -875,7 +876,7 @@ fn cursor_line_bar(
 fn line_gutter_width(snapshot: &DisplaySnapshot, gutter: &PageGutter) -> u16 {
     match (gutter.line_numbers, gutter.severity.is_empty()) {
         (true, _) => measure_gutter_width(
-            gutter_digits(snapshot.buffer_line_count()),
+            gutter_width_digits(snapshot),
             gutter.rich.as_ref().map(|rich| rich.number_scale),
         ),
         (false, true) => 0,
@@ -1816,6 +1817,50 @@ mod tests {
                 grouped.contains(entry.def.short_desc()),
             ),
             (true, false, true),
+        );
+    }
+
+    /// A page measures its line-number gutter as the live grid measures it,
+    /// four label characters wider under `line:column` numbering, so at the
+    /// pane width where the Blame Column stops fitting both paints leave it
+    /// out.
+    #[test]
+    fn a_page_counts_the_label_characters_in_its_gutter_width() {
+        use super::{PageGutter, line_gutter_width};
+        use crate::render::editor::RowSeverity;
+        use std::sync::RwLock;
+        use stoat_scheduler::{Executor, TestScheduler};
+        use stoat_state::{
+            buffer::{BufferId, TextBuffer},
+            display_map::{DisplayMap, GutterNumbering},
+            multi_buffer::MultiBuffer,
+            theme::Theme,
+        };
+
+        let buffer = TextBuffer::with_text(BufferId::new(0), "one\ntwo\n");
+        let mut display_map = DisplayMap::new(
+            MultiBuffer::singleton(Arc::new(RwLock::new(buffer))),
+            Executor::new(Arc::new(TestScheduler::new())),
+            stoat_state::test_notify(),
+        );
+        let gutter = PageGutter::new(
+            true,
+            Arc::new(RowSeverity::default()),
+            Arc::new(Theme::empty()),
+            None,
+            None,
+        );
+        let mut width = |numbering| {
+            display_map.set_gutter_numbering(numbering);
+            line_gutter_width(&display_map.snapshot(), &gutter)
+        };
+
+        assert_eq!(
+            [
+                width(GutterNumbering::Line),
+                width(GutterNumbering::LineColumn),
+            ],
+            [5, 9]
         );
     }
 }

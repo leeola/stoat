@@ -191,6 +191,22 @@ pub enum DiagnosticSeverity {
     Hint = 4,
 }
 
+/// What an editor's gutter shows beside each display row.
+///
+/// A line number tells a reader which line a row starts, and the rows a long
+/// line wraps onto carry none. A `line:column` label places every row of that
+/// line too, which a view whose values wrap across many rows needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GutterNumbering {
+    /// One number per buffer line, on the line's first row.
+    #[default]
+    Line,
+    /// A `line:column` label on every text row, soft-wrap rows included, for
+    /// the first real character the row shows. Both count from 1, and the
+    /// column counts characters.
+    LineColumn,
+}
+
 /// One sync of the display layers through wrapping, and the by-products a
 /// caller with more to do against the same text would otherwise rebuild.
 pub struct WrapSync {
@@ -242,6 +258,7 @@ pub struct DisplayMap {
     syntax_highlighting: bool,
     clip_at_line_ends: bool,
     diagnostics_max_severity: Option<DiagnosticSeverity>,
+    gutter_numbering: GutterNumbering,
     last_buffer_version: u64,
     /// The buffer as of the last sync, kept so an edit patch of offsets can be
     /// restated in rows.
@@ -361,6 +378,7 @@ impl DisplayMap {
             syntax_highlighting: true,
             clip_at_line_ends: false,
             diagnostics_max_severity: None,
+            gutter_numbering: GutterNumbering::Line,
             last_buffer_version: version,
             last_buffer_snapshot: Some(buffer_snapshot),
             inserted_diff_block_ids: Vec::new(),
@@ -552,6 +570,28 @@ impl DisplayMap {
     /// the next snapshot applies it. `None` disables wrapping.
     pub fn wrap_width(&self) -> Option<u32> {
         self.wrap_map.wrap_width()
+    }
+
+    /// Choose what the gutter shows beside each display row.
+    ///
+    /// The mode takes effect at the next [`Self::snapshot`], and a change moves
+    /// [`DisplaySnapshot::paint_version`], so a cache keyed on it repaints.
+    /// Choosing the mode in force changes nothing.
+    pub fn set_gutter_numbering(&mut self, numbering: GutterNumbering) {
+        if self.gutter_numbering == numbering {
+            return;
+        }
+        self.gutter_numbering = numbering;
+        self.cached_snapshot = None;
+        self.settings_generation += 1;
+    }
+
+    /// The gutter mode in force.
+    ///
+    /// Readable with no snapshot, for a measure that sizes the gutter before
+    /// the wrap width, and with it the snapshot, is settled.
+    pub fn gutter_numbering(&self) -> GutterNumbering {
+        self.gutter_numbering
     }
 
     /// Whether the wrapping of the last snapshot is provisional, with a rewrap
@@ -1084,6 +1124,7 @@ impl DisplayMap {
             syntax_highlighting: self.syntax_highlighting,
             clip_at_line_ends: self.clip_at_line_ends,
             diagnostics_max_severity: self.diagnostics_max_severity,
+            gutter_numbering: self.gutter_numbering,
             settings_generation: self.settings_generation,
             hidden_runs: self.hidden_runs.clone(),
         };
@@ -1176,6 +1217,7 @@ pub struct DisplaySnapshot {
     syntax_highlighting: bool,
     clip_at_line_ends: bool,
     diagnostics_max_severity: Option<DiagnosticSeverity>,
+    gutter_numbering: GutterNumbering,
     settings_generation: u64,
     /// The label of each hidden-run row, by the block standing for it.
     hidden_runs: Arc<HashMap<CustomBlockId, Arc<str>>>,
@@ -1968,6 +2010,12 @@ impl DisplaySnapshot {
 
     pub fn diagnostics_max_severity(&self) -> Option<DiagnosticSeverity> {
         self.diagnostics_max_severity
+    }
+
+    /// The gutter mode this snapshot was taken under. See
+    /// [`DisplayMap::set_gutter_numbering`].
+    pub fn gutter_numbering(&self) -> GutterNumbering {
+        self.gutter_numbering
     }
 }
 

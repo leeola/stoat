@@ -38,8 +38,8 @@ use stoat_state::{
     },
     diff_map::{DiffHunkStatus, GutterMark},
     display_map::{
-        BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot, PaintVersion, TabPoint,
-        WRAP_MARK, display_width, tab_map,
+        BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot, GutterNumbering, PaintVersion,
+        TabPoint, WRAP_MARK, display_width, tab_map,
     },
     editor_state::{EditorState, GutterGeometryCache, display_cell_to_offset},
     editor_view,
@@ -51,7 +51,7 @@ use stoat_text::{Anchor, Point, Rope, cursor_offset};
 use stoat_widgets::{
     ApcScene,
     bar::Bar,
-    gutter::{Diagnostic, GitMark, Gutter, GutterLine, GutterRow},
+    gutter::{Diagnostic, GitMark, Gutter, GutterLabel, GutterLine, GutterRow},
     icon::Icon,
     popover::Popover,
     text_run::TextRun,
@@ -80,6 +80,10 @@ pub const MAX_UNWRAPPED_COLUMNS: u32 = 4096;
 /// sixteenths is the nearest the grid comes, and a plain terminal writes the
 /// label seven cells in.
 const HIDDEN_RUN_LABEL_COL: u16 = 114;
+
+/// Characters a `line:column` label takes past its line's digits, which are
+/// the colon and three column digits.
+const COLUMN_LABEL_CHARS: u16 = 4;
 
 /// Blank cells between a line's text and the diagnostic message after it.
 ///
@@ -294,8 +298,11 @@ pub fn render_editor_with_overlay(
         .filter(|_| scene.is_some())
         .map(|rich| rich.number_scale);
     let measured_gutter_w = if line_numbers != LineNumbers::Off {
-        let buffer = editor.display_map.buffer_snapshot();
-        measure_gutter_width(gutter_digits(buffer.line_count()), rich_number_scale)
+        let digits = number_column_digits(
+            editor.display_map.buffer_snapshot().line_count(),
+            editor.display_map.gutter_numbering(),
+        );
+        measure_gutter_width(digits, rich_number_scale)
     } else {
         match diagnostic_info {
             Some((path, set)) if !set.get(path).is_empty() => 1,
@@ -1681,7 +1688,11 @@ pub(crate) fn fold_gutter_lines(rows: &[RowKind], lead_number: u32) -> Vec<Gutte
                 None => Some(lead_number),
             },
         };
-        out.push(GutterRow { number, height: 1 });
+        out.push(GutterRow {
+            number,
+            height: 1,
+            label: None,
+        });
     }
     out
 }
@@ -1704,26 +1715,94 @@ fn decimal_digits(mut n: u32) -> u16 {
 ///
 /// A trailing newline leaves a final empty line, and the cursor reaches it, so
 /// it numbers like any other. A bare `"\n"` scratch shows two numbered rows.
+///
+/// Under [`GutterNumbering::LineColumn`] every row takes an entry of its own,
+/// labeled by [`line_column_rows`].
 pub(crate) fn gutter_geometry(
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     visible: u32,
 ) -> (Vec<GutterRow>, u16) {
-    let rows: Vec<RowKind> = (scroll_row..scroll_row + visible)
-        .map(|display_row| row_kind(snapshot, display_row))
-        .collect();
-    let lead_number = snapshot
-        .display_to_buffer(DisplayPoint::new(scroll_row, 0))
-        .map(|point| point.row + 1)
-        .unwrap_or(1);
-    let folded = fold_gutter_lines(&rows, lead_number);
+    let rows = scroll_row..scroll_row + visible;
+    let folded = match snapshot.gutter_numbering() {
+        GutterNumbering::Line => {
+            let kinds: Vec<RowKind> = rows
+                .map(|display_row| row_kind(snapshot, display_row))
+                .collect();
+            let lead_number = snapshot
+                .display_to_buffer(DisplayPoint::new(scroll_row, 0))
+                .map(|point| point.row + 1)
+                .unwrap_or(1);
+            fold_gutter_lines(&kinds, lead_number)
+        },
+        GutterNumbering::LineColumn => line_column_rows(snapshot, rows),
+    };
 
     (folded, gutter_width_digits(snapshot))
 }
 
-/// [`gutter_digits`] for a snapshot the caller already holds.
+/// One gutter entry for each text row of `rows`, labeled with the
+/// `line:column` of the first character the row shows.
+///
+/// A hidden-run row takes an unnumbered entry, as it does under line numbers.
+/// Any other block row shows no character of its own, so it extends the entry
+/// above it, and one at the top of the window takes an unnumbered entry.
+fn line_column_rows(snapshot: &DisplaySnapshot, rows: Range<u32>) -> Vec<GutterRow> {
+    let rope = snapshot.buffer_snapshot().rope();
+    let mut out: Vec<GutterRow> = Vec::new();
+    let mut text = String::new();
+    for display_row in rows {
+        let detached = row_kind(snapshot, display_row) == RowKind::Detached;
+        let point = if detached {
+            None
+        } else {
+            snapshot.display_to_buffer(DisplayPoint::new(display_row, 0))
+        };
+        let Some(point) = point else {
+            match out.last_mut() {
+                Some(last) if !detached && last.number.is_some() => last.height += 1,
+                _ => out.push(GutterRow {
+                    number: None,
+                    height: 1,
+                    label: None,
+                }),
+            }
+            continue;
+        };
+
+        let line_start = rope.point_to_offset(Point::new(point.row, 0));
+        let column = rope
+            .text_summary_for_range(line_start..rope.point_to_offset(point))
+            .chars;
+        text.clear();
+        write!(text, "{}:{}", point.row + 1, column + 1)
+            .expect("writing to a String is infallible");
+        out.push(GutterRow {
+            number: Some(point.row + 1),
+            height: 1,
+            label: Some(GutterLabel::new(&text)),
+        });
+    }
+    out
+}
+
+/// [`number_column_digits`] for a snapshot the caller already holds.
 pub fn gutter_width_digits(snapshot: &DisplaySnapshot) -> u16 {
-    gutter_digits(snapshot.buffer_line_count())
+    number_column_digits(snapshot.buffer_line_count(), snapshot.gutter_numbering())
+}
+
+/// The characters the gutter's number column reserves for a buffer of
+/// `line_count` lines under `numbering`.
+///
+/// A `line:column` label takes [`COLUMN_LABEL_CHARS`] more than the line's
+/// digits, so the column holds still while a scroll passes wider columns, and
+/// a longer label draws its tail.
+pub(crate) fn number_column_digits(line_count: u32, numbering: GutterNumbering) -> u16 {
+    let line = gutter_digits(line_count);
+    match numbering {
+        GutterNumbering::Line => line,
+        GutterNumbering::LineColumn => line + COLUMN_LABEL_CHARS,
+    }
 }
 
 /// The digit width the gutter reserves for a buffer's line numbers, at least
@@ -1813,7 +1892,8 @@ pub(crate) fn gutter_diff_marks_from(
 /// the row beneath them.
 ///
 /// An entry with no number becomes a [`GutterLine::detached`] line, which draws
-/// nothing.
+/// nothing. An entry's label carries over and draws in place of its number,
+/// which relative numbering then leaves alone.
 pub(crate) fn gutter_component_lines(
     folded: &[GutterRow],
     row_severity: &RowSeverity,
@@ -1825,11 +1905,12 @@ pub(crate) fn gutter_component_lines(
 ) -> Vec<GutterLine> {
     folded
         .iter()
-        .map(|&GutterRow { number, height }| {
-            let Some(number) = number else {
+        .map(|entry| {
+            let Some(number) = entry.number else {
                 return GutterLine {
                     number: 0,
-                    height,
+                    label: None,
+                    height: entry.height,
                     git: None,
                     diagnostic: None,
                     bg: None,
@@ -1838,7 +1919,8 @@ pub(crate) fn gutter_component_lines(
             };
             GutterLine {
                 number: gutter_display_number(number, current_line),
-                height,
+                label: entry.label,
+                height: entry.height,
                 git: diff_marks.get(&(number - 1)).map(|mark| GitMark {
                     slots: [
                         Some(diff_colors.for_status(mark.status)),
@@ -2157,7 +2239,8 @@ fn draw_rich_gutter(
 /// deletion paints `▔`, since the row it marks is the one below the removed
 /// text.
 ///
-/// An entry with no number leaves its cells blank.
+/// An entry with no number leaves its cells blank. An entry with a label writes
+/// the label's last `width_digits` characters in its number's place.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_fallback_line_numbers(
     folded: &[GutterRow],
@@ -2208,6 +2291,7 @@ pub(crate) fn draw_fallback_line_numbers(
     for &GutterRow {
         number: line,
         height,
+        label,
     } in folded
     {
         let y = inner.y + top;
@@ -2227,8 +2311,11 @@ pub(crate) fn draw_fallback_line_numbers(
         }
 
         number.clear();
-        write!(number, "{}", gutter_display_number(line, current_line))
-            .expect("writing to a String is infallible");
+        match label {
+            Some(label) => number.push_str(label.tail(usize::from(width_digits))),
+            None => write!(number, "{}", gutter_display_number(line, current_line))
+                .expect("writing to a String is infallible"),
+        }
         let start = inner.x + mark_w + width_digits.saturating_sub(number.len() as u16);
         if start < right {
             let max_width = usize::from(right - start).min(number.len());
@@ -3117,18 +3204,20 @@ mod tests {
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
         diff_map::{DiffHunkStatus, GutterMark},
+        display_map::{BlockPlacement, BlockProperties, BlockStyle, GutterNumbering},
         editor_state::EditorState,
         multi_buffer::ShownRange,
         test_fixture::mark,
     };
     use stoat_text::{Bias, Point, SelectionGoal};
-    use stoat_widgets::gutter::GutterRow;
+    use stoat_widgets::gutter::{GutterLabel, GutterRow};
 
     /// A gutter entry for line `number`, `height` rows tall.
     fn numbered(number: u32, height: u16) -> GutterRow {
         GutterRow {
             number: Some(number),
             height,
+            label: None,
         }
     }
 
@@ -3182,6 +3271,7 @@ mod tests {
         let unnumbered = GutterRow {
             number: None,
             height: 1,
+            label: None,
         };
         assert_eq!(
             super::fold_gutter_lines(&rows, 1),
@@ -3251,6 +3341,7 @@ mod tests {
             GutterRow {
                 number: None,
                 height: 1,
+                label: None,
             },
             numbered(2, 1),
         ];
@@ -3279,6 +3370,169 @@ mod tests {
             (0..3).map(row).collect::<Vec<_>>(),
             [" 1▎ ", "    ", " 2▎ "]
         );
+    }
+
+    /// An editor over `text`, in a buffer of its own.
+    fn editor_over(text: &str) -> EditorState {
+        EditorState::new(
+            BufferId::new(0),
+            Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), text))),
+            Executor::new(Arc::new(TestScheduler::new())),
+            stoat_state::test_notify(),
+        )
+    }
+
+    /// A one-row gutter entry for line `number`, labeled `label`.
+    fn labeled(number: u32, label: &str) -> GutterRow {
+        GutterRow {
+            number: Some(number),
+            height: 1,
+            label: Some(GutterLabel::new(label)),
+        }
+    }
+
+    /// Each row of a soft-wrapped line takes an entry of its own, labeled with
+    /// the line and the character its first cell shows.
+    ///
+    /// At width 10 a continuation row stands four cells in, so it holds six
+    /// characters. The first ten characters take two bytes each, so a byte
+    /// column would label the later rows 21, 27, and 33.
+    #[test]
+    fn line_column_numbering_labels_each_wrap_row() {
+        let mut editor = editor_over(&format!("{}abcdefghijklmno\nend", "\u{e9}".repeat(10)));
+        editor.display_map.set_wrap_width(Some(10));
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+
+        assert_eq!(
+            super::gutter_geometry(&editor.display_map.snapshot(), 0, 5).0,
+            [
+                labeled(1, "1:1"),
+                labeled(1, "1:11"),
+                labeled(1, "1:17"),
+                labeled(1, "1:23"),
+                labeled(2, "2:1"),
+            ]
+        );
+    }
+
+    /// The number column reserves four characters past the line count's digits
+    /// for a `line:column` label, which are the colon and three column digits.
+    #[test]
+    fn line_column_numbering_widens_the_number_column() {
+        let mut editor = editor_over(&"line\n".repeat(120));
+        let mut digits = |numbering| {
+            editor.display_map.set_gutter_numbering(numbering);
+            super::gutter_width_digits(&editor.display_map.snapshot())
+        };
+
+        assert_eq!(
+            [
+                digits(GutterNumbering::Line),
+                digits(GutterNumbering::LineColumn),
+            ],
+            [3, 7]
+        );
+    }
+
+    /// A block row shows no character, so it lengthens the labeled entry above
+    /// it, and a window opening on it gives it an unnumbered entry.
+    #[test]
+    fn line_column_numbering_folds_a_block_row_into_the_row_above() {
+        let mut editor = editor_over("one\ntwo");
+        editor
+            .display_map
+            .insert_blocks(vec![BlockProperties::from_text(
+                BlockPlacement::Below(0),
+                vec![String::new()],
+                BlockStyle::Fixed,
+            )]);
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+        let snapshot = editor.display_map.snapshot();
+
+        assert_eq!(
+            [0, 1].map(|top| super::gutter_geometry(&snapshot, top, 3 - top).0),
+            [
+                vec![
+                    GutterRow {
+                        height: 2,
+                        ..labeled(1, "1:1")
+                    },
+                    labeled(2, "2:1"),
+                ],
+                vec![
+                    GutterRow {
+                        number: None,
+                        height: 1,
+                        label: None,
+                    },
+                    labeled(2, "2:1"),
+                ],
+            ]
+        );
+    }
+
+    /// A hidden-run row takes an unnumbered entry of its own, so the gutter
+    /// draws nothing over its hatch, where any other block row would lengthen
+    /// the labeled entry above it.
+    #[test]
+    fn line_column_numbering_leaves_a_hidden_run_row_unnumbered() {
+        let mut editor = editor_over("zero\none\ntwo\nthree");
+        editor.display_map.set_shown_ranges(
+            vec![
+                ShownRange {
+                    range: 0..5,
+                    label_above: None,
+                },
+                ShownRange {
+                    range: 9..13,
+                    label_above: Some("line 3".into()),
+                },
+            ],
+            None,
+        );
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+
+        assert_eq!(
+            super::gutter_geometry(&editor.display_map.snapshot(), 0, 3).0,
+            [
+                labeled(1, "1:1"),
+                GutterRow {
+                    number: None,
+                    height: 1,
+                    label: None,
+                },
+                labeled(3, "3:1"),
+            ]
+        );
+    }
+
+    /// A label wider than the number column writes its last characters, which
+    /// keeps the column digits beside the text.
+    #[test]
+    fn fallback_gutter_writes_the_tail_of_a_long_label() {
+        let theme = stoat_state::theme::Theme::empty();
+        let area = Rect::new(0, 0, 9, 1);
+        let mut buf = Buffer::empty(area);
+
+        super::draw_fallback_line_numbers(
+            &[labeled(1, "1:12345")],
+            6,
+            &RowSeverity::default(),
+            &Default::default(),
+            None,
+            area,
+            &theme,
+            &mut buf,
+        );
+
+        let row: String = (0..9).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!(row, " :12345  ");
     }
 
     /// A pane 3 columns wide at the screen's right edge holds the mark and the
@@ -3554,14 +3808,7 @@ mod tests {
     /// An editor over seven one-word lines that shows, in list order, the rows
     /// of each of `shown` when any are given.
     fn seven_line_editor(shown: &[(u32, u32)]) -> EditorState {
-        let buffer =
-            TextBuffer::with_text(BufferId::new(0), "zero\none\ntwo\nthree\nfour\nfive\nsix");
-        let mut editor = EditorState::new(
-            BufferId::new(0),
-            Arc::new(RwLock::new(buffer)),
-            Executor::new(Arc::new(TestScheduler::new())),
-            stoat_state::test_notify(),
-        );
+        let mut editor = editor_over("zero\none\ntwo\nthree\nfour\nfive\nsix");
 
         let ranges: Vec<ShownRange> = {
             let whole = editor.display_map.buffer_snapshot();

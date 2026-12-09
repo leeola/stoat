@@ -6,6 +6,7 @@ pub use crate::render::draw_type_at_full_cell;
 use crate::{
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
+    display_map::GutterNumbering,
     event_loop::EventLoop,
     host::{Database, DuckError, DuckHost, FsHost},
     keymap::resolve_config_action,
@@ -1070,6 +1071,16 @@ impl TestHarness {
             .expect("clear_shown_ranges: no focused editor")
             .clear_shown_ranges();
         self.capture("clear_shown_ranges");
+    }
+
+    /// Choose what the focused editor's gutter shows beside each row, and
+    /// capture a frame.
+    pub fn set_gutter_numbering(&mut self, numbering: GutterNumbering) {
+        crate::app::focused_editor_mut(&mut self.stoat)
+            .expect("set_gutter_numbering: no focused editor")
+            .display_map
+            .set_gutter_numbering(numbering);
+        self.capture("set_gutter_numbering");
     }
 
     /// Seed an N-line text file (`line 001`, `line 002`, ...) into the

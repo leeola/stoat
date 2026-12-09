@@ -6,7 +6,7 @@ use crate::{
     text_run::{self, TextRun, TextRunBatch},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
-use std::ops::Range;
+use std::{fmt, ops::Range};
 use stoatty_protocol::command::IconKind;
 
 /// Sixteenths between the line number's right edge and the icon cell, and the
@@ -23,6 +23,13 @@ const TEXT_GAP: u16 = 4;
 
 /// The mark a hint draws in the icon cell, since a hint has no icon of its own.
 const HINT_DOT: &str = "\u{b7}";
+
+/// Bytes a [`GutterLabel`] holds.
+///
+/// Fourteen hold the widest label a number column shows whole, ten line digits,
+/// the colon, and three column digits. A longer label shows only its tail, so
+/// its head is dropped on the way in.
+const LABEL_CAPACITY: usize = 14;
 
 /// An editor gutter composed of git lanes, sub-cell line numbers, diagnostic
 /// icons, and a separator.
@@ -109,6 +116,11 @@ pub struct GitMark {
 #[derive(Clone, Copy)]
 pub struct GutterLine {
     pub number: u32,
+    /// The text drawn in place of [`Self::number`], or `None` to draw the
+    /// number.
+    ///
+    /// A label longer than [`Gutter::width_digits`] draws its last characters.
+    pub label: Option<GutterLabel>,
     /// Rows the line occupies: one, plus any inline-expansion rows beneath it.
     pub height: u16,
     /// Git-diff mark, or `None` for an unchanged line.
@@ -140,6 +152,67 @@ pub struct GutterLine {
 pub struct GutterRow {
     pub number: Option<u32>,
     pub height: u16,
+    /// The text the row draws in place of its number. See
+    /// [`GutterLine::label`].
+    pub label: Option<GutterLabel>,
+}
+
+/// A short text a gutter draws in place of a line number, such as the
+/// `line:column` of the first character a row shows.
+///
+/// Held inline so a [`GutterLine`] stays `Copy` and a gutter allocates nothing
+/// per row. It keeps the last fourteen bytes of a longer text, since a column
+/// too narrow for a label shows its tail.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GutterLabel {
+    bytes: [u8; LABEL_CAPACITY],
+    len: u8,
+}
+
+impl GutterLabel {
+    /// The label for `text`, cut to its last fourteen bytes where it is longer.
+    ///
+    /// A cut that would split a character keeps from the next one.
+    pub fn new(text: &str) -> Self {
+        let mut start = text.len().saturating_sub(LABEL_CAPACITY);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+
+        let kept = &text.as_bytes()[start..];
+        let mut bytes = [0; LABEL_CAPACITY];
+        bytes[..kept.len()].copy_from_slice(kept);
+        Self {
+            bytes,
+            len: kept.len() as u8,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)])
+            .expect("a label is cut on a character boundary")
+    }
+
+    /// The label's last `chars` characters, or the whole label when it is no
+    /// longer.
+    ///
+    /// This is what a column `chars` characters wide shows of it.
+    pub fn tail(&self, chars: usize) -> &str {
+        let text = self.as_str();
+        if chars == 0 {
+            return "";
+        }
+        text.char_indices()
+            .rev()
+            .nth(chars - 1)
+            .map_or(text, |(start, _)| &text[start..])
+    }
+}
+
+impl fmt::Debug for GutterLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("GutterLabel").field(&self.as_str()).finish()
+    }
 }
 
 /// A line's diagnostic: the mark color and the icon kind.
@@ -257,9 +330,12 @@ impl Gutter<'_> {
             });
 
             let mut digits = [0u8; 10];
-            let text = format_u32(&mut digits, line.number);
+            let text = match &line.label {
+                Some(label) => label.tail(usize::from(self.width_digits)),
+                None => format_u32(&mut digits, line.number),
+            };
             let col = cells::signed_sixteenths(
-                number_right.saturating_sub(self.number_advance(text.len())),
+                number_right.saturating_sub(self.number_advance(text.chars().count())),
             );
             let bg = line.bg.unwrap_or(self.bg);
             numbers.push(
@@ -406,7 +482,8 @@ impl Gutter<'_> {
     /// one-column severity mark) into the buffer, for a terminal without the
     /// off-grid components.
     ///
-    /// The mark takes the icon cell, and the number ends against it.
+    /// The mark takes the icon cell, and the number ends against it. A label
+    /// wider than the cells left of the icon cell draws the tail that fits.
     pub fn draw_fallback(&self, area: Rect, buf: &mut Buffer) {
         let icon_col = area.x + self.icon_x() / 16;
 
@@ -432,8 +509,16 @@ impl Gutter<'_> {
             }
 
             let mut digits = [0u8; 10];
-            let text = format_u32(&mut digits, line.number);
-            let start = icon_col.saturating_sub(text.len() as u16).max(area.x);
+            let text = match &line.label {
+                Some(label) => {
+                    let room = icon_col.saturating_sub(area.x);
+                    label.tail(usize::from(self.width_digits.min(room)))
+                },
+                None => format_u32(&mut digits, line.number),
+            };
+            let start = icon_col
+                .saturating_sub(text.chars().count() as u16)
+                .max(area.x);
             let max = icon_col.saturating_sub(start) as usize;
             buf.set_stringn(
                 start,
@@ -467,7 +552,7 @@ fn format_u32(buf: &mut [u8; 10], mut n: u32) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Diagnostic, GitMark, Gutter, GutterLine, HINT_DOT};
+    use super::{Diagnostic, GitMark, Gutter, GutterLabel, GutterLine, HINT_DOT};
     use crate::ApcScene;
     use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
     use stoatty_protocol::command::{
@@ -503,12 +588,68 @@ mod tests {
     fn line(number: u32, git: Option<GitMark>, diagnostic: Option<Diagnostic>) -> GutterLine {
         GutterLine {
             number,
+            label: None,
             height: 1,
             git,
             diagnostic,
             bg: None,
             detached: false,
         }
+    }
+
+    /// A plain one-row line that draws `text` in place of its number.
+    fn labeled(text: &str) -> GutterLine {
+        GutterLine {
+            label: Some(GutterLabel::new(text)),
+            ..line(1, None, None)
+        }
+    }
+
+    /// The cells the fallback gutter writes into an area of `rows` rows as
+    /// wide as the gutter, one string per row.
+    fn cell_rows(gutter: &Gutter<'_>, rows: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, gutter.cell_width(), rows);
+        let mut buf = Buffer::empty(area);
+        gutter.draw_fallback(area, &mut buf);
+        (0..rows)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buf.cell((x, y)).expect("cell").symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// A number run at `col` sixteenths and `row`, in the test gutter's colors.
+    fn run_at(col: i16, row: i16, text: &str) -> Command {
+        Command::TextRun(TextRunCommand {
+            col,
+            row,
+            scale: 160,
+            color: [99, 109, 131],
+            bg: Some([40, 44, 52]),
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: text.to_owned(),
+        })
+    }
+
+    /// The test gutter's hairline from sixteenth `y`, `height` tall, on a
+    /// gutter whose hairline sits at sixteenth `x`.
+    fn hairline(x: i16, y: i16, height: u16) -> Command {
+        Command::Bar(BarCommand {
+            x,
+            y,
+            width: 1,
+            height,
+            color: [60, 66, 77],
+            occludes: false,
+            hatch: None,
+            radius: 0,
+            corners: 0,
+        })
     }
 
     fn marks(slots: [Option<[u8; 3]>; 2], seam: bool) -> Option<GitMark> {
@@ -1000,6 +1141,76 @@ mod tests {
                 ],
                 ["  1  ", "     ", "  3  "].map(String::from),
             ),
+        );
+    }
+
+    /// A label draws where its line's number would, right-aligned at the
+    /// number's edge, in both forms.
+    ///
+    /// Six columns at scale 160 put the icon cell at cell 5, the number's edge
+    /// at 76, and the hairline at 107. A label aligns by its characters, so the
+    /// two-byte character of the last one takes one character's room.
+    #[test]
+    fn a_label_replaces_the_number() {
+        let lines = [labeled("9:1"), labeled("10:24"), labeled("\u{e9}9")];
+        let gutter = Gutter {
+            width_digits: 6,
+            ..config(&lines)
+        };
+
+        assert_eq!(
+            (singles(&emit(&gutter, 3)), cell_rows(&gutter, 3)),
+            (
+                vec![
+                    run_at(46, 0, "9:1"),
+                    run_at(26, 16, "10:24"),
+                    run_at(56, 32, "\u{e9}9"),
+                    hairline(107, 0, 48),
+                ],
+                ["  9:1  ", "10:24  ", "   \u{e9}9  "]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+        );
+    }
+
+    /// A label wider than the number column draws its last characters, and the
+    /// cells draw as many as fit left of the icon cell.
+    #[test]
+    fn a_label_longer_than_the_column_draws_its_tail() {
+        let lines = [labeled("9:12345")];
+        let gutter = Gutter {
+            width_digits: 6,
+            ..config(&lines)
+        };
+
+        assert_eq!(
+            (singles(&emit(&gutter, 1)), cell_rows(&gutter, 1)),
+            (
+                vec![run_at(16, 0, ":12345"), hairline(107, 0, 16)],
+                vec!["12345  ".to_owned()],
+            ),
+        );
+    }
+
+    /// A label keeps the end of a long text, cut where a whole character
+    /// starts, and shows its last characters, all of a short one and none in
+    /// no room.
+    #[test]
+    fn a_label_keeps_and_shows_its_tail() {
+        let cut = GutterLabel::new("1234567890:12345");
+        let split = GutterLabel::new("a\u{e9}1234567890123");
+        let short = GutterLabel::new("9:1");
+
+        assert_eq!(
+            [
+                cut.as_str(),
+                split.as_str(),
+                short.tail(2),
+                short.tail(5),
+                short.tail(0),
+            ],
+            ["34567890:12345", "1234567890123", ":1", "9:1", ""],
         );
     }
 }

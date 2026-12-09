@@ -210,7 +210,7 @@ fn paint_components(
     let mut bars = BarBatch::default();
     let mut labels = TextRunBatch::default();
     let mut top = 0u16;
-    for &GutterRow { number, height } in folded {
+    for &GutterRow { number, height, .. } in folded {
         let (y, span) = ((top * 16) as i16, height * 16);
         top += height;
         let Some(number) = number else {
@@ -311,7 +311,7 @@ fn paint_cells(
     }
     .intersection(buf.area);
     let mut top = 0u16;
-    for &GutterRow { number, height } in folded {
+    for &GutterRow { number, height, .. } in folded {
         let y = area.y + top;
         top += height;
         let Some(number) = number else {
@@ -590,6 +590,7 @@ mod tests {
             GutterRow {
                 number: None,
                 height: 1,
+                label: None,
             },
             numbered(2, 1),
         ];
@@ -736,6 +737,7 @@ mod tests {
         GutterRow {
             number: Some(number),
             height,
+            label: None,
         }
     }
 

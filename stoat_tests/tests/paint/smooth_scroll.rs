@@ -3,7 +3,7 @@ use ratatui::style::Style;
 use std::{ops::Range, sync::Arc};
 use stoat::{
     EventLoop, LineNumbers,
-    display_map::DisplaySnapshot,
+    display_map::{DisplaySnapshot, GutterNumbering},
     multi_buffer::ShownRange,
     render::review::DiffDials,
     smooth_scroll::{self, PageBlame, PageGutter},
@@ -156,7 +156,14 @@ fn a_page_paints_the_diagnostic_spans_of_the_unfocused_live_grid() {
         diagnostic(DiagnosticSeverity::HINT, (5, 0), (5, 4)),
         unused,
     ];
-    let pages = live_and_page_bytes(None, LineNumbers::Absolute, diagnostics, &[], &[0, 4, 8]);
+    let pages = live_and_page_bytes(
+        None,
+        LineNumbers::Absolute,
+        diagnostics,
+        &[],
+        &[0, 4, 8],
+        GutterNumbering::Line,
+    );
 
     for (top_row, (live, page)) in [0, 4, 8].into_iter().zip(&pages) {
         assert_eq!(page, live, "page at top_row {top_row}");
@@ -185,6 +192,7 @@ fn a_page_of_shown_ranges_paints_the_diagnostic_spans_of_the_live_grid() {
         diagnostics,
         &[(51, 70), (12, 30)],
         &[0],
+        GutterNumbering::Line,
     );
 
     assert_eq!(
@@ -203,11 +211,41 @@ fn a_numberless_page_keeps_the_severity_column() {
     let errors = [1, 5]
         .map(|row| diagnostic(DiagnosticSeverity::ERROR, (row, 0), (row, 4)))
         .to_vec();
-    let pages = live_and_page_bytes(Some(Theme::empty()), LineNumbers::Off, errors, &[], &[0, 4]);
+    let pages = live_and_page_bytes(
+        Some(Theme::empty()),
+        LineNumbers::Off,
+        errors,
+        &[],
+        &[0, 4],
+        GutterNumbering::Line,
+    );
 
     for (top_row, (live, page)) in [0, 4].into_iter().zip(&pages) {
         assert_eq!(page, live, "page at top_row {top_row}");
     }
+}
+
+/// A page of an editor that labels its rows by `line:column` reserves the
+/// wider number column the live grid reserves, and labels each row as the
+/// live grid does.
+#[test]
+fn a_line_column_page_labels_its_rows_as_the_live_grid_does() {
+    let pages = live_and_page_bytes(
+        None,
+        LineNumbers::Absolute,
+        Vec::new(),
+        &[],
+        &[0, 4],
+        GutterNumbering::LineColumn,
+    );
+
+    for (top_row, (live, page)) in [0, 4].into_iter().zip(&pages) {
+        assert_eq!(page, live, "page at top_row {top_row}");
+    }
+    assert!(
+        find(&pages[1].1, b"5:1").is_some(),
+        "the second page labels line five"
+    );
 }
 
 /// With line numbers off and RGB severity colors, a page marks each
@@ -609,13 +647,15 @@ fn surface_only_blame() -> PageBlame {
 /// diagnostics. The file carries `diagnostics`, and the page takes its
 /// gutter and its diagnostics from what the live paint resolved. `theme`
 /// replaces the shipped theme when given. The editor shows the byte ranges
-/// of `shown` in list order when any are given.
+/// of `shown` in list order when any are given, and its gutter shows what
+/// `numbering` chooses.
 fn live_and_page_bytes(
     theme: Option<Theme>,
     line_numbers: LineNumbers,
     diagnostics: Vec<Diagnostic>,
     shown: &[(usize, usize)],
     top_rows: &[u32],
+    numbering: GutterNumbering,
 ) -> Vec<(Vec<u8>, Vec<u8>)> {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
@@ -655,6 +695,10 @@ fn live_and_page_bytes(
             .display_map
             .set_shown_ranges(ranges, None);
     }
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .display_map
+        .set_gutter_numbering(numbering);
 
     let theme = theme.map_or_else(|| h.stoat.theme.clone(), Arc::new);
     let fallback = theme.get(scope::UI_TEXT);

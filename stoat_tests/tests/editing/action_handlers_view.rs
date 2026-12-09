@@ -8,7 +8,7 @@ use stoat::{
     },
     app::{Stoat, UpdateEffect, focused_editor_mut},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap},
-    display_map::DisplayPoint,
+    display_map::{DisplayPoint, GutterNumbering},
     editor_state::{EditorState, ScrollGlide},
     editor_view::{
         center_jump_on_cursor, center_jump_on_span, clamp_cursor_to_view, cursor_display_row,
@@ -2156,6 +2156,61 @@ fn moving_down_skips_a_hidden_run_row() {
         ),
         (Point::new(8, 0), Some(3)),
         "the second j steps over the label row onto the range under it"
+    );
+}
+
+/// A plain terminal writes each row's `line:column` label right-aligned in a
+/// number column four characters wider than the line digits, so a soft-wrap
+/// row shows the column its text resumes at.
+///
+/// The column takes the gutter to nine cells, which leaves a 21-cell text area
+/// and wraps at 20.
+#[test]
+fn line_column_gutter_shows_in_cells() {
+    let mut h = TestHarness::with_size(30, 10);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.stoat.stoatty = false;
+    let path = h.write_file("wrap.txt", "alpha\nabcdefghijklmnopqrstuvwxyz\ngolf\n");
+    h.open_file(&path);
+    h.set_gutter_numbering(GutterNumbering::LineColumn);
+
+    assert_eq!(
+        pane_rows(&mut h),
+        [
+            "    1:1  alpha",
+            "    2:1  abcdefghijklmnopqrst",
+            "   2:21    \u{21b3} uvwxyz",
+            "    3:1  golf",
+            "    4:1",
+            "",
+            "",
+            "",
+            ""
+        ]
+    );
+}
+
+/// Under shown ranges each row's label reads its real line, and the
+/// hidden-run row between two ranges takes no label and breaks the hairline.
+#[test]
+fn line_column_numbering_labels_shown_ranges_with_real_lines() {
+    let (mut h, _) = twelve_lines();
+    h.show_line_ranges(&[(8..10, None), (1..3, Some("lines 2-3"))], None);
+    h.set_gutter_numbering(GutterNumbering::LineColumn);
+
+    assert_eq!(
+        pane_rows(&mut h),
+        [
+            "    9:1  │eight",
+            "   10:1  │nine",
+            "       lines 2-3",
+            "    2:1  │one",
+            "    3:1  │two",
+            "",
+            "",
+            "",
+            ""
+        ]
     );
 }
 

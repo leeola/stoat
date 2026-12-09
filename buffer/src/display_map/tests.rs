@@ -1,8 +1,8 @@
 use super::{
     BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, DisplayMap, DisplayPoint,
-    DisplayRow, DisplaySnapshot, FoldPlaceholder, HighlightStyle, HighlightStyleInterner,
-    InlayKind, InlayPoint, SemanticTokenHighlight, TabPoint, WrapPoint, WrapSync, display_width,
-    highlights::HighlightEndpoints, sampler,
+    DisplayRow, DisplaySnapshot, FoldPlaceholder, GutterNumbering, HighlightStyle,
+    HighlightStyleInterner, InlayKind, InlayPoint, SemanticTokenHighlight, TabPoint, WrapPoint,
+    WrapSync, display_width, highlights::HighlightEndpoints, sampler,
 };
 use crate::{
     buffer::{BufferId, TextBuffer},
@@ -83,6 +83,9 @@ fn every_setter_moves_the_settings_generation() {
     dm.set_wrap_width(Some(20));
     assert_moved_once(&dm, &mut seen, "set_wrap_width");
 
+    dm.set_gutter_numbering(GutterNumbering::LineColumn);
+    assert_moved_once(&dm, &mut seen, "set_gutter_numbering");
+
     dm.set_conflict_padding_blocks(vec![BlockProperties::from_text(
         BlockPlacement::Below(0),
         vec!["pad".to_string()],
@@ -153,6 +156,7 @@ fn a_setter_handed_what_it_holds_moves_nothing() {
     dm.set_diagnostics_max_severity(Some(super::DiagnosticSeverity::Warning));
     dm.set_wrap_width(Some(20));
     dm.set_show_deleted_blocks(true);
+    dm.set_gutter_numbering(GutterNumbering::LineColumn);
     dm.clear_shown_ranges();
     let settled = dm.settings_generation;
 
@@ -162,6 +166,7 @@ fn a_setter_handed_what_it_holds_moves_nothing() {
     dm.set_diagnostics_max_severity(Some(super::DiagnosticSeverity::Warning));
     dm.set_wrap_width(Some(20));
     dm.set_show_deleted_blocks(true);
+    dm.set_gutter_numbering(GutterNumbering::LineColumn);
     dm.clear_shown_ranges();
 
     assert_eq!(
