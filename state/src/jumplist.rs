@@ -136,10 +136,15 @@ impl JumpList {
         }
     }
 
-    /// Record `entry` as the newest position, dropping forward history and
-    /// skipping a push that duplicates the current back entry by resolved
-    /// shape. Returns how many oldest entries were dropped to stay within
-    /// capacity, so a caller walking backward can adjust its target index.
+    /// Record `entry` as the newest position, dropping forward history.
+    ///
+    /// A push that duplicates the back entry by resolved shape records no
+    /// second entry and counts as no push. The back entry takes the pushed
+    /// entry's screen rows instead, since those are where the reader last saw
+    /// the position.
+    ///
+    /// Returns how many oldest entries were dropped to stay within capacity, so
+    /// a caller walking backward can adjust its target index.
     pub(crate) fn push(&mut self, entry: JumpEntry, buffers: &BufferRegistry) -> usize {
         self.list.truncate_forward();
         if self
@@ -147,6 +152,7 @@ impl JumpList {
             .back()
             .is_some_and(|back| same_shape(back, &entry, buffers))
         {
+            self.refresh_rows(self.list.len() - 1, &entry, buffers);
             return 0;
         }
         let mut removed = 0;
@@ -162,7 +168,17 @@ impl JumpList {
     /// Walk `count` entries toward newer positions and return the entry to jump
     /// to. All-or-nothing: `None` without moving when `count` would step past
     /// the newest entry.
-    pub fn forward(&mut self, count: usize) -> Option<&JumpEntry> {
+    ///
+    /// The entry under the cursor first takes the screen rows of `live` when
+    /// the two resolve to one shape, so a later walk back to it lands where
+    /// the reader left it.
+    pub fn forward(
+        &mut self,
+        live: &JumpEntry,
+        buffers: &BufferRegistry,
+        count: usize,
+    ) -> Option<&JumpEntry> {
+        self.refresh_rows(self.list.cursor(), live, buffers);
         self.list.step_stop(count as isize)
     }
 
@@ -174,6 +190,9 @@ impl JumpList {
     /// resolves to `live`'s shape, so a backward step from a just-recorded spot
     /// lands on the previous entry rather than re-selecting the current one.
     /// `None` without moving when `count` would step past the oldest entry.
+    ///
+    /// Away from the tip the entry under the cursor takes the screen rows of
+    /// `live` when the two resolve to one shape, as in [`Self::forward`].
     pub fn backward(
         &mut self,
         live: JumpEntry,
@@ -188,6 +207,8 @@ impl JumpList {
         if cursor == self.list.len() {
             let removed = self.push(live.clone(), buffers);
             target = target.saturating_sub(removed);
+        } else {
+            self.refresh_rows(cursor, &live, buffers);
         }
         self.list.set_cursor(target);
         if self
@@ -216,6 +237,22 @@ impl JumpList {
     pub(crate) fn retain_buffers(&mut self, live: impl Fn(BufferId) -> bool) {
         self.list.retain(|entry| live(entry.buffer_id));
     }
+
+    /// Give the entry at `index` the screen rows of `live` when the two
+    /// resolve to one shape.
+    ///
+    /// A reader who leaves a position, or records it again, last saw it on
+    /// those rows, so they replace the rows of an earlier visit. A `live` with
+    /// no row clears a stored one for the same reason.
+    fn refresh_rows(&mut self, index: usize, live: &JumpEntry, buffers: &BufferRegistry) {
+        let Some(entry) = self.list.entry_mut(index) else {
+            return;
+        };
+        if same_shape(entry, live, buffers) {
+            entry.view = live.view;
+            entry.file_screen_row = live.file_screen_row;
+        }
+    }
 }
 
 /// Whether two entries select the same buffer positions in the same kind of
@@ -225,8 +262,9 @@ impl JumpList {
 /// compares unequal, so an unresolvable entry is never deduped away or skipped
 /// over.
 ///
-/// The view's screen row does not count, so a position read again from
-/// another scroll of the same view still dedups.
+/// Screen rows do not count, neither the view's nor the plain file row, so a
+/// position read again from another scroll of the same view still matches.
+/// The match carries the newer rows onto the stored entry.
 fn same_shape(a: &JumpEntry, b: &JumpEntry, buffers: &BufferRegistry) -> bool {
     if a.buffer_id != b.buffer_id || mem::discriminant(&a.view) != mem::discriminant(&b.view) {
         return false;
@@ -464,6 +502,14 @@ mod tests {
             .collect()
     }
 
+    /// Each entry's view and plain file row, in list order.
+    fn rows(list: &JumpList) -> Vec<(JumpView, Option<u32>)> {
+        list.entries()
+            .iter()
+            .map(|e| (e.view, e.file_screen_row))
+            .collect()
+    }
+
     #[test]
     fn push_records_and_truncates_forward_history() {
         let (buffers, id) = one_buffer();
@@ -524,7 +570,7 @@ mod tests {
         let back = jl.backward(entry(&buffers, id, 8), &buffers, 1).unwrap();
         assert_eq!(resolved_shape(back, &buffers).unwrap()[0].0, 5);
         // Forward returns to the recorded live position.
-        let fwd = jl.forward(1).unwrap();
+        let fwd = jl.forward(&entry(&buffers, id, 5), &buffers, 1).unwrap();
         assert_eq!(resolved_shape(fwd, &buffers).unwrap()[0].0, 8);
     }
 
@@ -549,9 +595,10 @@ mod tests {
         // the list is [1, 2, 9] with the cursor at 0.
         jl.backward(entry(&buffers, id, 9), &buffers, 2);
         // A forward past the newest entry moves nothing.
-        assert!(jl.forward(3).is_none());
+        let live = entry(&buffers, id, 1);
+        assert!(jl.forward(&live, &buffers, 3).is_none());
         assert_eq!(
-            jl.forward(1)
+            jl.forward(&live, &buffers, 1)
                 .map(|e| resolved_shape(e, &buffers).unwrap()[0].0),
             Some(2)
         );
@@ -573,7 +620,7 @@ mod tests {
 
     /// A push at the back entry's offsets from another view records a second
     /// entry, and one that differs from the back entry in its screen row alone
-    /// dedups.
+    /// dedups, the back entry taking the newer row.
     #[test]
     fn a_push_dedups_by_view_kind_and_not_by_screen_row() {
         let (buffers, id) = one_buffer();
@@ -602,7 +649,7 @@ mod tests {
             [
                 JumpView::File,
                 JumpView::Changes {
-                    screen_row: Some(2)
+                    screen_row: Some(5)
                 }
             ],
         );
@@ -627,6 +674,82 @@ mod tests {
         assert_eq!(
             (resolved_shape(back, &buffers), back.view),
             (Some(vec![(6, 6, false)]), JumpView::File),
+        );
+    }
+
+    /// A push of the back entry's shape gives the back entry its plain file
+    /// row in place of a second entry, and counts as no push.
+    #[test]
+    fn a_push_of_the_back_entrys_shape_takes_its_row() {
+        let (buffers, id) = one_buffer();
+        let at_row = |row| JumpEntry {
+            file_screen_row: Some(row),
+            ..entry(&buffers, id, 4)
+        };
+        let mut jl = JumpList::default();
+        jl.push(at_row(6), &buffers);
+        let generation = jl.generation();
+        jl.push(at_row(3), &buffers);
+
+        assert_eq!(
+            (rows(&jl), jl.generation()),
+            (vec![(JumpView::File, Some(3))], generation),
+        );
+    }
+
+    /// A walk from the middle of the list gives the entry it leaves the rows
+    /// of a live position at that entry, backward and forward, and leaves the
+    /// entry alone when the live position is elsewhere.
+    #[test]
+    fn a_walk_gives_the_entry_it_leaves_the_live_rows() {
+        let (buffers, id) = one_buffer();
+        let at_row = |offset, row| JumpEntry {
+            file_screen_row: Some(row),
+            ..entry(&buffers, id, offset)
+        };
+        let mut jl = JumpList::default();
+        jl.push(at_row(2, 1), &buffers);
+        jl.push(at_row(6, 2), &buffers);
+        jl.backward(at_row(9, 3), &buffers, 1);
+        jl.backward(at_row(6, 4), &buffers, 1);
+        jl.forward(&at_row(2, 5), &buffers, 1);
+        jl.forward(&at_row(7, 6), &buffers, 1);
+
+        let file = |row| (JumpView::File, Some(row));
+        assert_eq!(
+            (rows(&jl), jl.cursor()),
+            (vec![file(5), file(4), file(3)], 2),
+        );
+    }
+
+    /// A walk back from a diff entry gives it the diff view's live row.
+    #[test]
+    fn a_walk_from_a_diff_entry_gives_it_the_live_diff_row() {
+        let (buffers, id) = one_buffer();
+        let diff_at = |offset, row| JumpEntry {
+            view: JumpView::Diff {
+                screen_row: Some(row),
+            },
+            ..entry(&buffers, id, offset)
+        };
+        let mut jl = JumpList::default();
+        jl.push(entry(&buffers, id, 2), &buffers);
+        jl.push(diff_at(6, 7), &buffers);
+        jl.backward(entry(&buffers, id, 9), &buffers, 1);
+        jl.backward(diff_at(6, 2), &buffers, 1);
+
+        assert_eq!(
+            rows(&jl),
+            [
+                (JumpView::File, None),
+                (
+                    JumpView::Diff {
+                        screen_row: Some(2)
+                    },
+                    None
+                ),
+                (JumpView::File, None),
+            ],
         );
     }
 

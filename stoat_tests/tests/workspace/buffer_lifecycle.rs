@@ -172,6 +172,28 @@ fn a_walk_between_files_lands_each_cursor_on_its_recorded_screen_row() {
     assert_eq!((back, landing(&mut h)), ((a, 50, 44), (b, 30, 26)));
 }
 
+/// A walk away from a file gives its entry the screen row the reader left the
+/// cursor on, so the next walk back lands there. The row of the first visit
+/// would put the top at 44, and centering at 45.
+#[test]
+fn a_walk_back_lands_on_the_row_the_reader_last_left() {
+    let mut h = TestHarness::with_size(40, 12);
+    let a = open_long_file(&mut h, "a.rs");
+    place_cursor(&mut h, 50, 44);
+    open_long_file(&mut h, "b.rs");
+    place_cursor(&mut h, 30, 26);
+    dispatch(&mut h.stoat, &JumpBackward);
+    h.snapshot();
+    place_cursor(&mut h, 50, 47);
+
+    dispatch(&mut h.stoat, &JumpForward);
+    h.snapshot();
+    dispatch(&mut h.stoat, &JumpBackward);
+    h.snapshot();
+
+    assert_eq!(landing(&mut h), (a, 50, 47));
+}
+
 /// A walk back to a selection saved in the file on screen lands its cursor on
 /// the screen row it held at the save, where centering would put the top at
 /// 45.

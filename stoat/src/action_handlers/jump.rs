@@ -209,13 +209,21 @@ pub(crate) fn jump_backward(stoat: &mut Stoat) -> UpdateEffect {
 
 pub(crate) fn jump_forward(stoat: &mut Stoat) -> UpdateEffect {
     let count = stoat.take_pending_count().unwrap_or(1) as usize;
+    let Some(live) = live_jump(stoat) else {
+        return UpdateEffect::None;
+    };
     let target = {
         let ws = stoat.active_workspace_mut();
         let pane_id = match ws.focus {
             FocusTarget::SplitPane => ws.panes.focus(),
             FocusTarget::Dock(_) => return UpdateEffect::None,
         };
-        ws.panes.pane_mut(pane_id).jumplist.forward(count).cloned()
+        let buffers = &ws.buffers;
+        ws.panes
+            .pane_mut(pane_id)
+            .jumplist
+            .forward(&live, buffers, count)
+            .cloned()
     };
     let Some(target) = target else {
         tracing::debug!(
