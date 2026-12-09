@@ -1,10 +1,12 @@
-//! Edits that add entries to a record of a data file in the style the file
-//! already has.
+//! Edits that add entries to a record of a data file, or delete them, in the
+//! style the file already has.
 //!
 //! A `set` of a field that a record lacks writes the field into the user's
 //! own file. A new entry at another indent, a key in other quotes, or a line
 //! break in a minified file would read as noise around the one change asked
 //! for, so each new entry copies the record's last entry, the one it follows.
+//! A deletion takes the entry with its comments and one separator, and
+//! touches another comma only where the new last entry needs it gone.
 
 use crate::{
     doc::{NodeRef, json},
@@ -12,7 +14,7 @@ use crate::{
     shape,
     value::Kind,
 };
-use std::{borrow::Cow, iter};
+use std::{borrow::Cow, iter, ops::Range};
 
 /// The text around a record's last entry that a new entry copies.
 struct Neighbor<'a> {
@@ -107,6 +109,50 @@ pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec
             edit::insert(at, inserted),
         ],
     })
+}
+
+/// The edits that delete `node`'s entry from its container.
+///
+/// The entry goes with the comments that travel with it and with one
+/// separator. An entry with entries after it goes up to the next one's
+/// chunk, so the next entry takes its line and its indent, and a comment
+/// above the next entry stays with it.
+///
+/// The last entry goes from the end of the chunk before it. When it had no
+/// comma after it, the entry before it loses its comma too, so a container
+/// that ended with no comma still does. That comma gives way to a space
+/// when a comment follows it on its line, so the comment keeps its column.
+///
+/// An only entry takes everything between its container's brackets. In a
+/// container that lacks a bracket, such as the list of an NDJSON file's
+/// records, it takes its own chunk.
+///
+/// The edits are in text order and do not overlap. Answers `None` for the
+/// root, which no container holds.
+///
+/// See also:
+/// - [`NodeRef::chunk_span`] for the comments that travel with an entry.
+pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
+    let parent = node.parent()?;
+    let chunk = node.chunk_span();
+    if let Some(next) = node.next_sibling() {
+        return Some(vec![removal(chunk.start..next.chunk_span().start)]);
+    }
+
+    let Some(previous) = node.previous_sibling() else {
+        let range = match (parent.open_bracket(), parent.close_bracket()) {
+            (Some(open), Some(close)) => open.end..close.start,
+            _ => chunk,
+        };
+        return Some(vec![removal(range)]);
+    };
+
+    let mut edits = Vec::new();
+    if node.separator().is_none() {
+        edits.extend(drop_comma(&previous));
+    }
+    edits.push(removal(previous.chunk_span().end..chunk.end));
+    Some(edits)
 }
 
 /// `entries` as `"key": value` joined by `, `, as a record with no entry to
@@ -204,15 +250,39 @@ fn aligned<'a>(between: &'a str, key: &str, spelled: &str) -> Cow<'a, str> {
     }
 }
 
+/// The edit that takes the comma after `entry`, or `None` for an entry with
+/// no comma after it.
+///
+/// The comma gives way to one space when a comment follows it on its line,
+/// so the comment keeps its column.
+fn drop_comma(entry: &NodeRef) -> Option<TextEdit> {
+    let comma = entry.separator()?;
+    let text = match entry.trailing_trivia().is_empty() {
+        true => String::new(),
+        false => " ".to_string(),
+    };
+    Some(TextEdit { range: comma, text })
+}
+
+/// The edit that deletes `range`.
+fn removal(range: Range<usize>) -> TextEdit {
+    TextEdit {
+        range,
+        text: String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::insert_keys;
+    use super::{delete_entry, insert_keys};
     use crate::{
         doc::{
+            NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
         edit::TextEdit,
+        fixtures::SETTINGS_JSONC,
     };
     use std::sync::Arc;
 
@@ -361,6 +431,87 @@ mod tests {
             ],
             [None, None, None]
         );
+    }
+
+    #[test]
+    fn a_middle_entry_goes_with_its_comma() {
+        assert_eq!(
+            deleted(r#"{"a":1,"b":2,"c":3}"#, |root| root.child("b")),
+            r#"{"a":1,"c":3}"#
+        );
+    }
+
+    /// The comma before a comment gives way to a space, so the comment keeps
+    /// its column.
+    #[test]
+    fn the_last_entry_takes_the_comma_before_it() {
+        assert_eq!(
+            [
+                deleted(r#"{"a":1,"b":2,"c":3}"#, |root| root.child("c")),
+                deleted("{\n  \"a\": 1, // one\n  \"b\": 2\n}", |root| root
+                    .child("b")),
+            ],
+            [r#"{"a":1,"b":2}"#, "{\n  \"a\": 1  // one\n}"]
+        );
+    }
+
+    /// A container that lacks a bracket, such as an NDJSON file's list of
+    /// records, loses only the entry's chunk.
+    #[test]
+    fn an_only_entry_leaves_the_brackets() {
+        let ndjson = json::read("t.ndjson", Arc::from("{\"a\":1}\n"), Dialect::Ndjson);
+        let record = ndjson.root().at(0).expect("the file has a record");
+        let edits = delete_entry(&record).expect("the record has a container");
+        assert_eq!(
+            [
+                deleted("{\n  \"a\": 1\n}", |root| root.child("a")),
+                apply(ndjson.text(), &edits),
+            ],
+            ["{}", "\n"]
+        );
+    }
+
+    /// An entry takes the comment above it and the one after it on its line,
+    /// and leaves the comment above the next entry.
+    #[test]
+    fn a_deleted_entry_takes_its_comments() {
+        let wrap = "    \"wrap\"        : true,   // soft wrap\n";
+        let pair = "{\n  \"a\": 1,\n  // about b\n  \"b\": 2 // two\n}";
+        assert_eq!(
+            [
+                deleted(SETTINGS_JSONC, |root| root.child("editor")?.child("wrap")),
+                deleted(SETTINGS_JSONC, |root| root.child("editor")),
+                deleted(pair, |root| root.child("a")),
+                deleted(pair, |root| root.child("b")),
+            ],
+            [
+                SETTINGS_JSONC.replacen(wrap, "", 1),
+                "{\n  \"theme\": \"ermine_night\"\n}\n".to_string(),
+                "{\n  // about b\n  \"b\": 2 // two\n}".to_string(),
+                "{\n  \"a\": 1\n}".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_trailing_comma_style_is_kept_on_delete() {
+        assert_eq!(deleted("[1,\n 2,\n]", |root| root.at(-1)), "[1,\n]");
+    }
+
+    #[test]
+    fn the_root_has_no_entry_to_delete() {
+        let doc = json::read("t.json", Arc::from(r#"{"a":1}"#), Dialect::Json5);
+        assert_eq!(delete_entry(&doc.root()), None);
+    }
+
+    /// `text`, read as JSON5, less the entry that `pick` finds from its root.
+    fn deleted(text: &str, pick: impl FnOnce(NodeRef) -> Option<NodeRef>) -> String {
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
+        let entry = pick(doc.root()).expect("the text holds the entry");
+        apply(
+            text,
+            &delete_entry(&entry).expect("the entry has a container"),
+        )
     }
 
     /// The edits that add `entries` to the root record of `text`, read as

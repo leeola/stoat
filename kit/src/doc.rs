@@ -1472,7 +1472,7 @@ impl NodeRef {
 
     /// The node before this one among the nodes of its container, or `None`
     /// for the first of them.
-    fn previous_sibling(&self) -> Option<NodeRef> {
+    pub(crate) fn previous_sibling(&self) -> Option<NodeRef> {
         // A builder adds each node's subtree as one run of the arena, so the
         // node just before this one is the last of the previous sibling's
         // subtree, or the parent itself for a first child. The walk up from
