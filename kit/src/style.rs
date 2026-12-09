@@ -18,6 +18,8 @@ use crate::{
 };
 use std::{borrow::Cow, cmp::Ordering, iter, ops::Range};
 
+pub mod layout;
+
 /// The text around a record's last entry that a new entry copies.
 struct Neighbor<'a> {
     /// The blank space before the entry.
