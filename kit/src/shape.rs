@@ -348,6 +348,7 @@ impl Runs {
     fn value(&mut self, value: &Value) {
         if let Some(node) = value.origin()
             && matches!(value.kind(), Kind::Record | Kind::List)
+            && !node.aliased()
         {
             return self.push(PreviewRole::Stored, node.text());
         }
@@ -532,7 +533,8 @@ pub fn stray_string(value: &Value, column: &Column) -> bool {
 /// brace when more follow. A list shows its first three elements, then a count
 /// of the rest such as `+2`. Inside either, a record reads as an ellipsis in
 /// braces and a list as one in brackets. A record or a list read from a
-/// document is the document's own text for it, so a JSON cell reads as stored.
+/// document is the document's own text for it, so a JSON cell reads as stored,
+/// unless a YAML alias copied it in, since the text there is the alias.
 ///
 /// A preview wider than `width` keeps its first `width - 1` chars and ends in
 /// an ellipsis, and a `width` of 0 gives no run. Touching runs of one role are

@@ -1267,7 +1267,7 @@ mod tests {
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
-            Doc,
+            Doc, DocBuilder, Format,
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
@@ -1281,7 +1281,7 @@ mod tests {
         },
         span::Span,
         syntax::parser,
-        value::Value,
+        value::{Scalar, Value},
     };
     use std::{
         iter,
@@ -2875,6 +2875,40 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// A write to a YAML alias's copy, to a value inside it, or of a new key
+    /// of it is refused, since the text spells the value only at its anchor,
+    /// which a write still reaches.
+    #[test]
+    fn a_set_through_an_alias_is_refused() {
+        let text = "a: &x {c: 1}\nb: *x\n";
+        let mut builder = DocBuilder::new("t.yaml", Arc::from(text));
+        builder.set_format(Format::Yaml);
+        let root = builder.open_record(None, 0);
+        builder.mark_record(root);
+        let anchored = builder.open_record(Some("a"), 6);
+        builder.anchor(anchored, "x");
+        builder.scalar(Some("c"), 10..11, Scalar::Int(1));
+        builder.close(12);
+        builder.alias(Some("b"), 16..18, "x");
+        builder.close(text.len());
+        let doc = builder.finish();
+        let queries = ["set {b = 2}", "set {b.c = 2}", "set {b.d = 2}"];
+        let (_, anchor) = ran("set {a.c = 2}", Arc::clone(&doc));
+
+        assert_eq!(
+            queries.map(|query| refused(query, Arc::clone(&doc))),
+            queries.map(|query| Diagnostic::new(
+                Code::Alias,
+                last_line(query),
+                "this value comes through `*x`, so edit the anchor"
+            )),
+        );
+        assert_eq!(
+            anchor.write.map(|write| applied(text, &write)),
+            Some("a: &x {c: 2}\nb: *x\n".to_string()),
+        );
     }
 
     /// The new keys of one record make one write of one edit.

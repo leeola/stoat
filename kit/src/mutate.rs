@@ -168,7 +168,9 @@ pub fn spell(value: &Value, format: Format) -> String {
 /// A row that came from no record of a file and a record of a table file
 /// are `E-unsupported`. Two writes to one value, or to a value and one it
 /// holds, are `E-conflict`, unchanged values included, and a new key counts
-/// as a value its record holds. Each refusal marks `step`.
+/// as a value its record holds. A write to a value a YAML alias or merge key
+/// copied in, or a new key of such a record, is `E-alias`, since the text
+/// spells that value only at its anchor. Each refusal marks `step`.
 pub(crate) fn write_set(
     source: &str,
     rows: &[Row],
@@ -204,6 +206,7 @@ pub(crate) fn write_set(
             };
             let target = match reach(origin, &field.path) {
                 Ok(target) => target,
+                Err((parent, _)) if parent.aliased() => return Err(through_alias(step, &parent)),
                 Err((parent, index)) if parent.kind() == Kind::Record => {
                     let at = *added.entry(parent.id()).or_insert_with(|| {
                         writes.push(Write {
@@ -229,6 +232,9 @@ pub(crate) fn write_set(
                 },
                 Err((node, index)) => return Err(no_field(step, &field.path, index, &node)),
             };
+            if target.aliased() {
+                return Err(through_alias(step, &target));
+            }
 
             let text = spell(&value, format);
             if text != target.text() {
@@ -315,9 +321,10 @@ fn write_json(out: &mut String, value: &Value, format: Format) -> fmt::Result {
 ///
 /// A node of a file of the same format keeps its text, unless the reader had
 /// to guess at it. In JSON, so does a number whose text is a JSON number,
-/// which every dialect reads.
+/// which every dialect reads. A YAML alias's copy keeps none, since only its
+/// anchor's text spells its value.
 fn kept_text(value: &Value, format: Format) -> Option<&str> {
-    let node = value.origin()?;
+    let node = value.origin().filter(|node| !node.aliased())?;
     let same = node.doc().format() == format && !node.recovered();
     let number = matches!(format, Format::Json(_))
         && node.kind().is_number()
@@ -430,6 +437,22 @@ fn key_path(parent: &NodeRef, key: &str) -> String {
 /// The `E-conflict` at `step` of two writes that hit the value at `path`.
 fn conflict(step: Span, path: &str) -> Diagnostic {
     Diagnostic::new(Code::Conflict, step, format!("two writes hit {path}"))
+}
+
+/// The `E-alias` at `step` of a write to `node`, a value a YAML alias or
+/// merge key copied in.
+///
+/// The words say which anchor holds the value, the one the copy's top reads
+/// as its [`NodeRef::alias`].
+fn through_alias(step: Span, node: &NodeRef) -> Diagnostic {
+    let name = iter::successors(Some(node.clone()), NodeRef::parent)
+        .find_map(|node| node.alias().map(str::to_string))
+        .unwrap_or_default();
+    Diagnostic::new(
+        Code::Alias,
+        step,
+        format!("this value comes through `*{name}`, so edit the anchor"),
+    )
 }
 
 #[cfg(test)]

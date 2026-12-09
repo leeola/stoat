@@ -73,6 +73,9 @@ pub enum ProblemKind {
     /// A run that starts like a number but means none, which reads as the
     /// string it spells.
     NotANumber,
+    /// Text a grammar's parser could not place, or a token it found missing,
+    /// as the editor's YAML grammar reports them.
+    Syntax,
 }
 
 /// An edit that repairs a [`Problem`], as the fix chip beside the problem's
