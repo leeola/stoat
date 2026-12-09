@@ -10,7 +10,7 @@ use crate::{
     app::Stoat,
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
-    jumplist::{JumpEntry, JumpView},
+    jumplist,
     pane::{Axis, PaneId, View},
     view_lifecycle, walkthrough,
     walkthrough::{Point, Range, RangeSpec},
@@ -136,24 +136,24 @@ pub fn target_pane(ws: &mut Workspace, executor: Executor) -> PaneId {
 }
 
 /// Record the position of the editor that `pane` shows on the pane's own
-/// jumplist.
+/// jumplist, with the view it sits in and its cursor's screen row.
 ///
 /// The open records this too when it swaps in another file, and the list
 /// absorbs the second push. A goto within the file the pane shows swaps
-/// nothing, so this push is its only record.
+/// nothing, so this push is its only record, and its row is what lets the
+/// jump back land the cursor where the reader left it.
 fn push_jump(ws: &mut Workspace, pane: PaneId) {
-    let View::Editor(editor_id) = ws.panes.pane(pane).view else {
+    let (editor_id, pane_diff) = {
+        let shown = ws.panes.pane(pane);
+        match shown.view {
+            View::Editor(editor_id) => (editor_id, shown.diff_mode),
+            _ => return,
+        }
+    };
+    let Some(editor) = ws.editors.get_mut(editor_id) else {
         return;
     };
-    let Some(editor) = ws.editors.get(editor_id) else {
-        return;
-    };
-    let entry = JumpEntry {
-        buffer_id: editor.buffer_id,
-        selections: editor.selections.all_anchors().to_vec(),
-        view: JumpView::File,
-        file_screen_row: None,
-    };
+    let entry = jumplist::pane_entry(editor, pane_diff);
     let buffers = &ws.buffers;
     ws.panes.pane_mut(pane).jumplist.push(entry, buffers);
 }

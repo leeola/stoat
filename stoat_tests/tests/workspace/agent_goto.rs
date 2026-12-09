@@ -1,12 +1,15 @@
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use stoat::{
-    EventLoop, action_handlers,
+    EventLoop,
+    action_handlers::{self, movement},
     agent_ipc::AgentControl,
+    app::focused_editor_mut,
+    jumplist::JumpView,
     pane::{PaneId, View},
     session_report,
     test_fixture::{open_buffer, seed},
-    test_harness::TestHarness,
+    test_harness::{TestHarness, editor},
     walkthrough,
 };
 use tokio::sync::oneshot;
@@ -131,6 +134,69 @@ fn a_backward_jump_returns_from_a_goto_within_the_file() {
     assert_eq!(
         (&report["path"], &report["selections"][0]["range"]),
         (&json!(a), &json!("1:1-1:3")),
+    );
+}
+
+/// A goto within the file records the screen row its cursor sat on, so the
+/// jump back lands the cursor on that row of the 11-row view. Centering would
+/// put the top at 45.
+#[test]
+fn a_backward_jump_from_a_goto_within_the_file_lands_on_the_row_it_left() {
+    let mut h = TestHarness::with_size(40, 12);
+    let text: String = (0..100).map(|i| format!("line {i:03}\n")).collect();
+    let root = seed(&mut h, &[("long.rs", &text)]);
+    let long = root.join("long.rs");
+    open_buffer(&mut h, long.clone());
+    h.snapshot();
+    let editor = focused_editor_mut(&mut h.stoat).expect("an editor");
+    movement::set_cursor_row(editor, 50);
+    editor.scroll_row = 44;
+    editor.scroll_offset = 44.0;
+    h.snapshot();
+
+    goto(&mut h, &long, "90");
+    h.snapshot();
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpBackward);
+
+    let row = editor::focused_cursor_point(&mut h.stoat).row;
+    let editor = focused_editor_mut(&mut h.stoat).expect("an editor");
+    assert_eq!(
+        (editor.viewport_rows, row, editor.scroll_row),
+        (Some(11), 50, 44),
+    );
+}
+
+/// A goto from a pane latched to review records the diff view, with the row
+/// of the view its cursor sat on and no plain file row.
+#[test]
+fn a_goto_from_a_pane_in_diff_mode_records_the_diff_view() {
+    let (mut h, root) = two_files();
+    h.snapshot();
+    let pane = h.stoat.active_workspace().panes.focus();
+    h.stoat
+        .active_workspace_mut()
+        .panes
+        .pane_mut(pane)
+        .diff_mode = true;
+
+    goto(&mut h, &root.join("b.rs"), "1");
+
+    let ws = h.stoat.active_workspace();
+    let newest = ws
+        .panes
+        .pane(pane)
+        .jumplist
+        .entries()
+        .last()
+        .map(|jump| (jump.view, jump.file_screen_row));
+    assert_eq!(
+        newest,
+        Some((
+            JumpView::Diff {
+                screen_row: Some(0)
+            },
+            None
+        )),
     );
 }
 

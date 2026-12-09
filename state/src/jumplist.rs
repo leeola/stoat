@@ -338,16 +338,29 @@ pub fn live_jump(stoat: &mut Stoat) -> Option<JumpEntry> {
         FocusTarget::Dock(_) => (false, false),
     };
     let editor = focused_editor_mut(stoat)?;
-    let mut entry = live_entry(editor);
     if in_pane {
-        let screen_row = editor_screen_row(editor);
-        if pane_diff || editor.diff_view {
-            entry.view = JumpView::Diff { screen_row };
-        } else {
-            entry.file_screen_row = screen_row;
-        }
+        Some(pane_entry(editor, pane_diff))
+    } else {
+        Some(live_entry(editor))
     }
-    Some(entry)
+}
+
+/// The position of `editor`, shown in a split pane, as a [`JumpEntry`] with the
+/// view it sits in and the row of that view its cursor sits on.
+///
+/// `pane_diff` is the [`Pane::diff_mode`](crate::pane::Pane::diff_mode) of the
+/// pane that shows `editor`. With it set, or with `editor` showing the per-file
+/// diff, the entry records [`JumpView::Diff`] with the row. Otherwise it records
+/// [`JumpView::File`] with the row as [`JumpEntry::file_screen_row`].
+pub(crate) fn pane_entry(editor: &mut EditorState, pane_diff: bool) -> JumpEntry {
+    let mut entry = live_entry(editor);
+    let screen_row = editor_screen_row(editor);
+    if pane_diff || editor.diff_view {
+        entry.view = JumpView::Diff { screen_row };
+    } else {
+        entry.file_screen_row = screen_row;
+    }
+    entry
 }
 
 /// The row of its view that `editor`'s cursor sits on, or `None` when the
@@ -449,14 +462,7 @@ pub fn record_pane_switch(
         if editor.buffer_id == incoming {
             return;
         }
-        let mut entry = live_entry(editor);
-        let screen_row = editor_screen_row(editor);
-        if pane_diff || editor.diff_view {
-            entry.view = JumpView::Diff { screen_row };
-        } else {
-            entry.file_screen_row = screen_row;
-        }
-        entry
+        pane_entry(editor, pane_diff)
     };
     let buffers = &ws.buffers;
     ws.panes.pane_mut(target).jumplist.push(entry, buffers);
