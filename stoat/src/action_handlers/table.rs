@@ -742,9 +742,10 @@ pub(super) fn cancel_cell(stoat: &mut Stoat) -> UpdateEffect {
 /// Write the focused table's cell editor's value over its cell's bytes of the
 /// source as one undo step, and give the grid the keys in normal mode.
 ///
-/// The value writes as one field, quoted only when it needs quotes. A value
-/// equal to the cell's content writes nothing, so a field quoted where it
-/// need not be keeps its quotes. A source that changed since the editor
+/// The value writes as one field, quoted only when it needs quotes under the
+/// delimiter the table's document was read by. A value equal to the cell's
+/// content writes nothing, so a field quoted where it need not be keeps its
+/// quotes. A source that changed since the editor
 /// opened takes no write, and the status says so.
 ///
 /// After a write the grid cursor follows the written cell once the rows of
@@ -761,7 +762,10 @@ pub(super) fn commit_cell(stoat: &mut Stoat) -> UpdateEffect {
     table.mode = "normal".to_string();
     let (source, delimiter) = (
         table.source.buffer(),
-        table.source.format().and_then(delimiter_of),
+        table
+            .delimiter()
+            .map(char::from)
+            .or_else(|| table.source.format().and_then(delimiter_of)),
     );
 
     let value = edit.input.text(ws);
@@ -812,9 +816,12 @@ fn write_cell(
     Ok(true)
 }
 
-/// The char between the cells of a table of `format`, as
-/// [`table::read_doc`] reads them, or `None` for a format of nested records,
-/// whose cells take no edit.
+/// The char between the cells of a table of `format` where the table holds no
+/// document to say, or `None` for a format of nested records, whose cells
+/// take no edit.
+///
+/// See also:
+/// - [`TableState::delimiter`] for the byte a read document gives.
 fn delimiter_of(format: SourceFormat) -> Option<char> {
     match format {
         SourceFormat::Csv => Some(','),

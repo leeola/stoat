@@ -16,6 +16,14 @@ use std::{borrow::Cow, collections::HashSet, ops::Range, str::FromStr, sync::Arc
 /// the column to take that kind.
 const INFER_TENTHS: usize = 9;
 
+/// The bytes [`detect_delimiter`] weighs, in the order that breaks a tie
+/// between them.
+const DELIMITERS: [u8; 4] = *b",\t;|";
+
+/// How many lines that hold bytes [`detect_delimiter`] reads from the top
+/// of a text.
+const SAMPLE_LINES: usize = 10;
+
 /// How a CSV text lays out its cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CsvOptions {
@@ -174,6 +182,63 @@ pub fn field(value: &str, delimiter: char) -> Cow<'_, str> {
         return Cow::Borrowed(value);
     }
     Cow::Owned(format!("\"{}\"", value.replace('"', "\"\"")))
+}
+
+/// The byte that splits the cells of `text`, a file named `.csv` that may
+/// stand its cells apart by tabs, semicolons, or pipes rather than commas.
+///
+/// The first 10 lines that hold bytes decide. Each of `,`, tab, `;`, and `|`
+/// counts on each line, outside double quotes. A byte stands when its count
+/// is the same on every line and above 0, so a decimal comma in a semicolon
+/// file does not stand. The byte that stands with the highest count wins, the
+/// earlier of that order on a tie, and `,` wins when none stands.
+pub fn detect_delimiter(text: &str) -> u8 {
+    let lines = delimiter_counts(text);
+    let first = lines.first().copied().unwrap_or_default();
+    let mut found: Option<(u8, usize)> = None;
+    for (i, delimiter) in DELIMITERS.into_iter().enumerate() {
+        let count = first[i];
+        let agreed = count > 0 && lines.iter().all(|counts| counts[i] == count);
+        if agreed && found.is_none_or(|(_, most)| count > most) {
+            found = Some((delimiter, count));
+        }
+    }
+    found.map_or(b',', |(delimiter, _)| delimiter)
+}
+
+/// The count of each of [`DELIMITERS`] outside double quotes on each of the
+/// first [`SAMPLE_LINES`] lines of `text` that hold bytes.
+///
+/// Lines split as [`scan`] splits rows, so a line break inside quotes stays
+/// in its line.
+fn delimiter_counts(text: &str) -> Vec<[usize; DELIMITERS.len()]> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() && lines.len() < SAMPLE_LINES {
+        if let Some(next) = blank_line(bytes, at) {
+            at = next;
+            continue;
+        }
+
+        let mut counts = [0; DELIMITERS.len()];
+        let mut quoted = false;
+        while let Some(&byte) = bytes.get(at) {
+            at += 1;
+            match byte {
+                b'"' => quoted = !quoted,
+                b'\n' if !quoted => break,
+                _ if quoted => {},
+                _ => {
+                    if let Some(i) = DELIMITERS.iter().position(|&delimiter| delimiter == byte) {
+                        counts[i] += 1;
+                    }
+                },
+            }
+        }
+        lines.push(counts);
+    }
+    lines
 }
 
 /// Splits `text` into rows of cells, skipping each line that holds no bytes.
@@ -417,7 +482,7 @@ fn is_digits(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{CsvOptions, content, field, parse};
+    use super::{CsvOptions, content, detect_delimiter, field, parse};
     use crate::{
         doc::{Doc, DocError},
         fixtures::SALES,
@@ -754,6 +819,39 @@ mod tests {
         assert_eq!(
             read_back,
             values.map(|value| (value.to_string(), Some(text(value)))),
+        );
+    }
+
+    /// A comma, a tab, a semicolon, and a pipe file each read by their own
+    /// byte, and a file of one column by a comma. A delimiter inside quotes
+    /// does not count, a quoted line break stays in its line, and a comma
+    /// whose count differs between lines does not stand. The higher count
+    /// wins, the earlier byte on a tie, and neither a blank line nor a line
+    /// past the tenth counts.
+    #[test]
+    fn the_delimiter_is_the_one_every_line_agrees_on() {
+        let past_ten = format!("{}x\n", "a;b\n".repeat(10));
+        let texts = [
+            SALES,
+            "a\tb\n1\t2\n",
+            "a;b\n1;2\n",
+            "a|b\n1|2\n",
+            "one column\n",
+            "a;b\n\"x,y\";2\n",
+            "a;b\n\"x;y\";2\n",
+            "a;b\n\"x\ny\";2\n",
+            "id;price, eur\n1;2\n",
+            "a|b|c;d\n1|2|3;4\n",
+            "a,b;c\n1,2;3\n",
+            "a;b\n\n\r\n1;2\n",
+            &past_ten,
+        ];
+
+        assert_eq!(
+            texts.map(detect_delimiter),
+            [
+                b',', b'\t', b';', b'|', b',', b';', b';', b';', b';', b'|', b',', b';', b';'
+            ],
         );
     }
 }

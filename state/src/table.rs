@@ -43,6 +43,7 @@ use lsp_types::Range as LspRange;
 use ratatui::layout::{Position, Rect};
 use slotmap::{SlotMap, new_key_type};
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
@@ -62,7 +63,7 @@ use stoat_kit::{
     chip::{self, Chip, ChipKind},
     diag::{Code, Diagnostic, Severity},
     doc::{
-        Doc, DocError, NodeRef,
+        Doc, DocError, Format, NodeRef,
         csv::{self, CsvOptions},
         json::{self, Dialect},
         ron,
@@ -184,7 +185,11 @@ pub const NOTICE_KEYS: [(&str, &str); 2] = [("Space T i", "import as table"), ("
 /// A document a query's source read, by its file's path and the CSV delimiter
 /// and header flag it was read with, `None` for a JSON, NDJSON, RON, or YAML
 /// file.
-type DocKey = (PathBuf, Option<(u8, bool)>);
+///
+/// The delimiter is `None` where no `delimiter` option gives one, since a CSV
+/// file's own delimiter is known only once its text is read. A TSV file's is
+/// then always a tab.
+type DocKey = (PathBuf, Option<(Option<u8>, bool)>);
 
 new_key_type! {
     /// Identifies a table view's [`TableState`] in
@@ -1805,6 +1810,19 @@ impl TableState {
         Ok((node.span(), csv::content(node.text()).into_owned()))
     }
 
+    /// The byte between the cells of the document the table last read, or
+    /// `None` before the first read and for a document of nested records.
+    ///
+    /// A CSV file's is the one its lines agree on, so a cell's write quotes
+    /// for the byte the file splits its cells by.
+    pub fn delimiter(&self) -> Option<u8> {
+        let (_, doc) = self.doc.as_ref()?;
+        match doc.format() {
+            Format::Delimited(delimiter) => Some(delimiter),
+            Format::Json(_) | Format::Ron | Format::Yaml => None,
+        }
+    }
+
     /// Why the table as a whole takes no cell edit, or `None` when it takes
     /// one, as [`Self::editable`] reads it.
     fn standing_refusal(&self, buffers: &BufferRegistry) -> Option<CellRefusal> {
@@ -2922,7 +2940,7 @@ impl TableCatalog {
         let csv = csv_options(format, options)?;
         let key = (
             path.to_path_buf(),
-            csv.map(|options| (options.delimiter, options.header)),
+            csv.map(|(options, given)| (given.then_some(options.delimiter), options.header)),
         );
         if let Some(doc) = self.docs.borrow().get(&key) {
             return Ok(Arc::clone(doc));
@@ -2931,7 +2949,12 @@ impl TableCatalog {
         let failed = |error: &dyn Display| SourceError::Failed(format!("{name}: {error}"));
         let text = self.sources.text(path).map_err(|error| failed(&error))?;
         let doc = match csv {
-            Some(options) => csv::parse(&name, text, options),
+            Some((mut options, given)) => {
+                if format == SourceFormat::Csv && !given {
+                    options.delimiter = csv::detect_delimiter(&text);
+                }
+                csv::parse(&name, text, options)
+            },
             None => read_doc(&name, text, format, self.sources.yaml.as_deref()),
         }
         .map_err(|error| failed(&error))?;
@@ -3901,24 +3924,27 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 
 /// The shape of `doc`, read as `format`, as a table's status row says it.
 ///
-/// A CSV or a TSV reads its columns, its delimiter, and its header row. A
-/// root array of JSON, JSONC, or JSON5 reads its elements, and any other root
-/// reads as one object. NDJSON reads its lines. A RON root that is a struct
-/// with a name reads the name and its fields, such as
-/// `struct Theme · 6 fields`, and any other RON root reads as one object.
-/// A YAML file reads its documents, such as `2 documents`.
+/// A CSV or a TSV reads its columns, the delimiter its document was read by,
+/// and its header row. A root array of JSON, JSONC, or JSON5 reads its
+/// elements, and any other root reads as one object. NDJSON reads its lines.
+/// A RON root that is a struct with a name reads the name and its fields,
+/// such as `struct Theme · 6 fields`, and any other RON root reads as one
+/// object. A YAML file reads its documents, such as `2 documents`.
 ///
 /// A document with errors adds their count, so its shape is not taken for a
 /// clean file's.
 fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
-    let header = |delimiter: &str| {
-        let cols = counted(doc.columns().len(), "col");
-        format!("{cols} \u{b7} {delimiter} \u{b7} header row")
-    };
-
     let shape = match format {
-        SourceFormat::Csv => header("comma"),
-        SourceFormat::Tsv => header("tab"),
+        SourceFormat::Csv | SourceFormat::Tsv => {
+            let cols = counted(doc.columns().len(), "col");
+            match doc.format() {
+                Format::Delimited(delimiter) => {
+                    let name = delimiter_name(delimiter);
+                    format!("{cols} \u{b7} {name} \u{b7} header row")
+                },
+                Format::Json(_) | Format::Ron | Format::Yaml => cols,
+            }
+        },
         SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 => match doc.root().kind() {
             Kind::List => format!("array of {}", counted(doc.record_count(), "object")),
             _ => "1 object".to_string(),
@@ -3942,6 +3968,19 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
     match doc.error_count() {
         0 => shape,
         errors => format!("{shape} \u{b7} {}", counted(errors, "error")),
+    }
+}
+
+/// The word a table's status row says for `delimiter`, the byte between the
+/// cells of a CSV or a TSV, such as `semicolon`, or the byte in single quotes
+/// where it has no word.
+fn delimiter_name(delimiter: u8) -> Cow<'static, str> {
+    match delimiter {
+        b',' => Cow::Borrowed("comma"),
+        b'\t' => Cow::Borrowed("tab"),
+        b';' => Cow::Borrowed("semicolon"),
+        b'|' => Cow::Borrowed("pipe"),
+        other => Cow::Owned(format!("'{}'", char::from(other))),
     }
 }
 
@@ -4173,14 +4212,17 @@ fn has_stem(path: &Path, name: &str) -> bool {
         == Some(name)
 }
 
-/// The reader options `options` give a source of `format`, or `None` for a
-/// JSON, JSONC, JSON5, NDJSON, RON, or YAML source, which takes none.
+/// The reader options `options` give a source of `format`, with whether a
+/// `delimiter` option gave the delimiter, or `None` for a JSON, JSONC, JSON5,
+/// NDJSON, RON, or YAML source, which takes none.
 ///
-/// A CSV or a TSV takes `delimiter`, one character, and `header`, a bool.
+/// A CSV or a TSV takes `delimiter`, one character, and `header`, a bool. A
+/// CSV given no `delimiter` reads by the one its text's lines agree on, which
+/// only the text can tell.
 fn csv_options(
     format: SourceFormat,
     options: &[SourceOption],
-) -> Result<Option<CsvOptions>, SourceError> {
+) -> Result<Option<(CsvOptions, bool)>, SourceError> {
     let refused = |name: &str| {
         SourceError::Option(format!(
             "a {} source takes no option `{name}`",
@@ -4206,10 +4248,12 @@ fn csv_options(
         },
     };
 
+    let mut given = false;
     for option in options {
         match (option.name.as_str(), &option.value) {
             ("delimiter", Value::Str(text)) if text.len() == 1 => {
-                csv.delimiter = text.as_bytes()[0]
+                csv.delimiter = text.as_bytes()[0];
+                given = true;
             },
             ("delimiter", _) => {
                 return Err(SourceError::Option(
@@ -4225,14 +4269,16 @@ fn csv_options(
             (name, _) => return Err(refused(name)),
         }
     }
-    Ok(Some(csv))
+    Ok(Some((csv, given)))
 }
 
 /// Reads `text` as a document of `format`, named `name`.
 ///
-/// A JSON text reads in the dialect that a modeline on its first line picks,
-/// as [`json::modeline`] finds one, or else as plain JSON. A YAML text reads
-/// from the tree that `yaml`, the editor's YAML grammar, parses.
+/// A CSV text reads by the delimiter its lines agree on, as
+/// [`csv::detect_delimiter`] finds it. A JSON text reads in the dialect that a
+/// modeline on its first line picks, as [`json::modeline`] finds one, or else
+/// as plain JSON. A YAML text reads from the tree that `yaml`, the editor's
+/// YAML grammar, parses.
 ///
 /// A text of any JSON dialect, of NDJSON, or of RON always reads, as does a
 /// YAML text when `yaml` is given, and the document carries its errors as
@@ -4245,7 +4291,13 @@ pub fn read_doc(
     yaml: Option<&Language>,
 ) -> Result<Arc<Doc>, DocError> {
     match format {
-        SourceFormat::Csv => csv::parse(name, text, CsvOptions::default()),
+        SourceFormat::Csv => {
+            let options = CsvOptions {
+                delimiter: csv::detect_delimiter(&text),
+                ..CsvOptions::default()
+            };
+            csv::parse(name, text, options)
+        },
         SourceFormat::Tsv => csv::parse(
             name,
             text,
@@ -4406,7 +4458,7 @@ mod tests {
         plan::{IntoMode, TableName},
         run::{Event, Note, PendingInto, Pushed, Summary},
         shape,
-        source::{Catalog as _, DocRelation, Relation, Row, SourceError, SourceName},
+        source::{Catalog as _, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
         syntax::parser,
         value::{Record, Value},
@@ -4967,8 +5019,42 @@ mod tests {
         );
     }
 
-    /// Each format reads its text, and a YAML text with no grammar to read it
-    /// does not.
+    /// A CSV source with no `delimiter` reads by the one its lines agree on,
+    /// and one given `delimiter:","` reads by the comma. One run reads the
+    /// file both ways, and neither read stands in for the other.
+    #[test]
+    fn a_csv_source_reads_by_its_own_delimiter_unless_given_one() {
+        let catalog = TableCatalog {
+            implied: None,
+            sources: Sources {
+                root: PathBuf::from("/w"),
+                dir: PathBuf::from("/w"),
+                buffers: vec![(PathBuf::from("/w/semi.csv"), Rope::from("id;name\n1;a\n"))],
+                ..sources()
+            },
+            docs: RefCell::default(),
+            attached: RefCell::default(),
+        };
+        let columns = |options: &[SourceOption]| {
+            let relation = catalog
+                .resolve(SourceName::File("semi.csv"), options)
+                .expect("semi.csv reads");
+            relation.columns().join(" ")
+        };
+        let comma = SourceOption {
+            name: "delimiter".to_string(),
+            value: Value::Str(Arc::from(",")),
+            span: Span::new(0, 0),
+        };
+
+        assert_eq!(
+            [columns(&[]), columns(&[comma]), columns(&[])],
+            ["id name", "id;name", "id name"],
+        );
+    }
+
+    /// Each format reads its text, a CSV text whose cells stand apart by tabs
+    /// reads by them, and a YAML text with no grammar to read it does not.
     #[test]
     fn each_format_reads_its_text() {
         let grammar = data_yaml::grammar(&LanguageRegistry::deferred());
@@ -4999,7 +5085,7 @@ mod tests {
             [
                 Ok((1, 2)),
                 Ok((1, 2)),
-                Ok((1, 1)),
+                Ok((1, 2)),
                 Ok((2, 0)),
                 Ok((1, 0)),
                 Ok((3, 0)),
@@ -5278,12 +5364,13 @@ mod tests {
         assert_eq!((before, rows()), (1, 0));
     }
 
-    /// The facts read a TSV's columns and its tab, a JSON object root as one
-    /// object and a root array by its elements, one of them singular, a JSON
-    /// file's errors by their count, NDJSON by its lines with their thousands
-    /// grouped, a RON root struct with a name by the name and its fields, any
-    /// other RON root as one object, a YAML file by its documents, and nothing
-    /// before the first read.
+    /// The facts read a TSV's columns and its tab, a CSV's semicolon where its
+    /// lines agree on one, a JSON object root as one object and a root array
+    /// by its elements, one of them singular, a JSON file's errors by their
+    /// count, NDJSON by its lines with their thousands grouped, a RON root
+    /// struct with a name by the name and its fields, any other RON root as
+    /// one object, a YAML file by its documents, and nothing before the first
+    /// read.
     ///
     /// The format's dialect decides the errors. JSONC takes a trailing comma,
     /// JSON5 a leading dot too, and a JSON file with a modeline for JSON5
@@ -5305,6 +5392,7 @@ mod tests {
         assert_eq!(
             [
                 facts(SourceFormat::Tsv, Some("a\tb\n1\t2\n")),
+                facts(SourceFormat::Csv, Some("a;b\n1;2\n")),
                 facts(SourceFormat::Json, Some("{\"a\": 1}")),
                 facts(SourceFormat::Json, Some("[{}, {}]")),
                 facts(SourceFormat::Json, Some("[{}]")),
@@ -5323,6 +5411,7 @@ mod tests {
             ],
             [
                 "2 cols \u{b7} tab \u{b7} header row",
+                "2 cols \u{b7} semicolon \u{b7} header row",
                 "1 object",
                 "array of 2 objects",
                 "array of 1 object",

@@ -5132,6 +5132,24 @@ fn a_comma_in_a_tsv_value_stands_bare() {
     assert_eq!(buffer_text(&h, source), "id\tregion\n1\ta,b\n");
 }
 
+/// A `.csv` file whose lines agree on a semicolon writes its cells by the
+/// semicolon, so a comma in a value stands bare and a semicolon is quoted.
+#[test]
+fn a_semicolon_file_writes_a_cell_by_its_own_delimiter() {
+    let mut h = shown_table("a.csv", "k;v\n1;x\n", 24);
+    let source = source_buffer(focused_table(&h));
+    retype_cell(&mut h, "l", "p,q");
+    let comma = buffer_text(&h, source);
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    retype_cell(&mut h, "", "p;q");
+
+    assert_eq!(
+        [comma, buffer_text(&h, source)],
+        ["k;v\n1;p,q\n", "k;v\n1;\"p;q\"\n"],
+    );
+}
+
 #[test]
 fn a_value_with_a_comma_is_quoted() {
     assert_eq!(region_written("a, b"), sales_with_region("\"a, b\""));
