@@ -1,9 +1,27 @@
 use crate::{
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     diff_map::DiffMap,
+    display_map::BlockPlacement,
 };
-use std::sync::OnceLock;
-use stoat_text::{Anchor, Bias, Point, Rope, patch::Patch};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    sync::{
+        Arc, OnceLock,
+        atomic::{self, AtomicU64},
+    },
+};
+use stoat_text::{
+    Anchor, Bias, Point, Rope,
+    patch::{Edit, Patch},
+};
+
+/// The epoch the next [`ShownSet`] takes.
+///
+/// One counter serves every surface, so a set made after a clear never repeats
+/// the epoch of a table a display map still holds. A repeat would let
+/// [`MultiBuffer::layer_snapshot`] reuse that table for different ranges.
+static NEXT_SHOWN_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// One text buffer behind the display pipeline's buffer-facing surface.
 ///
@@ -12,8 +30,18 @@ use stoat_text::{Anchor, Bias, Point, Rope, patch::Patch};
 /// [`MultiBufferSnapshot`] values the fold, wrap, and block layers read.
 /// Holding the buffer behind a snapshot is what lets those layers work from a
 /// consistent view while an edit lands on the live buffer.
+///
+/// The surface can show chosen ranges of the buffer in place of the whole of
+/// it, which is how a filter shows only the records that match. The display
+/// layers then read the shown rows, in the order they were listed, while every
+/// other reader keeps the whole buffer.
+///
+/// See also:
+/// - [`Self::set_shown_ranges`] to choose the ranges.
+/// - [`Self::layer_snapshot`] for the snapshot the display layers read.
 pub struct MultiBuffer {
     buffer: SharedBuffer,
+    shown: Option<ShownSet>,
 }
 
 impl MultiBuffer {
@@ -22,7 +50,10 @@ impl MultiBuffer {
     /// The name records that this surface could once hold several excerpts of
     /// several files. Nothing ever asked it to, so it holds one whole buffer.
     pub fn singleton(buffer: SharedBuffer) -> Self {
-        Self { buffer }
+        Self {
+            buffer,
+            shown: None,
+        }
     }
 
     pub fn buffer_version(&self) -> u64 {
@@ -39,13 +70,102 @@ impl MultiBuffer {
         buffer.diff_map.as_ref().map(|d| d.version()).unwrap_or(0)
     }
 
+    /// The whole buffer, whatever ranges are shown.
     pub fn snapshot(&self) -> MultiBufferSnapshot {
         let buffer = self.buffer.read().expect("buffer lock poisoned");
         MultiBufferSnapshot {
             buffer_snapshot: buffer.snapshot.clone(),
             text_cache: OnceLock::new(),
             diff_map: buffer.diff_map.clone(),
+            shown: None,
         }
+    }
+
+    /// The snapshot the display layers read, which holds only the shown rows,
+    /// joined in list order.
+    ///
+    /// It is [`Self::snapshot`] when no range is set, and when every range set
+    /// has lost its rows to edits.
+    ///
+    /// `prior` is the layer snapshot the caller last synced from. Its rows are
+    /// reused while the ranges and the text stand still. Otherwise its text
+    /// becomes the old side of the whole replacement that
+    /// [`MultiBufferSnapshot::edits_since`] answers.
+    pub fn layer_snapshot(&self, prior: Option<&MultiBufferSnapshot>) -> MultiBufferSnapshot {
+        let whole = self.snapshot();
+        let Some(set) = &self.shown else {
+            return whole;
+        };
+
+        let shown = match prior {
+            Some(prior) if prior.shown_table_id() == Some((set.epoch, whole.version())) => {
+                prior.shown.clone()
+            },
+            _ => build_table(set, &whole.buffer_snapshot, prior),
+        };
+        MultiBufferSnapshot { shown, ..whole }
+    }
+
+    /// Show the display layers only `ranges` of the buffer, in list order.
+    ///
+    /// Each range shows every row it touches, whole. It is anchored so that text
+    /// typed at either edge of it, or a line opened above or below it, stays
+    /// inside it.
+    ///
+    /// A range with no bytes shows nothing. One that shares a row with a range
+    /// listed before it is dropped with its label, since two records on one
+    /// line cannot both own it.
+    ///
+    /// `tail_label` is the text of the hidden-run row drawn under the last
+    /// range.
+    pub fn set_shown_ranges(&mut self, ranges: Vec<ShownRange>, tail_label: Option<Arc<str>>) {
+        let whole = self.snapshot();
+        let rope = whole.rope();
+        let len = rope.len();
+        let max_row = rope.max_point().row;
+
+        let ranges = ranges
+            .into_iter()
+            .filter_map(|ShownRange { range, label_above }| {
+                let end = range.end.min(len);
+                if range.start >= end {
+                    return None;
+                }
+
+                let first_row = rope.offset_to_point(range.start).row;
+                let last_row = rope.offset_to_point(end - 1).row;
+                let start =
+                    whole.anchor_at(rope.point_to_offset(Point::new(first_row, 0)), Bias::Left);
+
+                // Past the last row's newline rather than before it, so a range
+                // whose last row is empty still ends on that row, and one whose
+                // rows were all deleted resolves to no row. The last row of the
+                // text has no newline to sit past.
+                let end = if last_row < max_row {
+                    let next_row = rope.point_to_offset(Point::new(last_row + 1, 0));
+                    whole.anchor_at(next_row, Bias::Left)
+                } else {
+                    whole.anchor_at(len, Bias::Right)
+                };
+                Some((start..end, label_above))
+            })
+            .collect();
+
+        self.shown = Some(ShownSet {
+            ranges,
+            tail_label,
+            epoch: NEXT_SHOWN_EPOCH.fetch_add(1, atomic::Ordering::Relaxed),
+        });
+    }
+
+    /// Show the display layers the whole buffer again.
+    pub fn clear_shown_ranges(&mut self) {
+        self.shown = None;
+    }
+
+    /// Whether ranges are set, counting a set whose rows were all deleted.
+    pub fn shows_ranges(&self) -> bool {
+        self.shown.is_some()
     }
 
     pub fn as_singleton(&self) -> Option<&SharedBuffer> {
@@ -53,16 +173,35 @@ impl MultiBuffer {
     }
 }
 
+/// A part of the buffer for a [`MultiBuffer`] to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownRange {
+    /// Real byte offsets, end exclusive.
+    ///
+    /// Every row the range touches is shown whole, so a range ending at column
+    /// 0 of a row ends on the row before.
+    pub range: Range<usize>,
+    /// The text of the hidden-run row drawn above the range.
+    pub label_above: Option<Arc<str>>,
+}
+
 /// An immutable view of a buffer's text, taken at one edit version.
 ///
 /// The fold, wrap, and block layers each read one of these rather than the
 /// live buffer, so a pass over the pipeline sees one consistent text even
 /// while an edit lands underneath it.
+///
+/// A layer snapshot of a surface showing ranges reads as the shown rows joined,
+/// and every offset, point, and row it takes or answers is a position in that
+/// joined text. Anchors stay real, so one made here resolves in the whole
+/// buffer. An anchor on a hidden row resolves to the start of the next shown
+/// range in real order, or to the end of the previous one when none follows.
 #[derive(Clone)]
 pub struct MultiBufferSnapshot {
     buffer_snapshot: TextBufferSnapshot,
     text_cache: OnceLock<String>,
     pub diff_map: Option<DiffMap>,
+    shown: Option<Arc<ShownTable>>,
 }
 
 impl MultiBufferSnapshot {
@@ -71,20 +210,23 @@ impl MultiBufferSnapshot {
             buffer_snapshot: TextBufferSnapshot::empty(),
             text_cache: OnceLock::new(),
             diff_map: None,
+            shown: None,
         }
     }
 
     pub fn rope(&self) -> &Rope {
-        &self.buffer_snapshot.visible_text
+        match &self.shown {
+            Some(table) => &table.rope,
+            None => &self.buffer_snapshot.visible_text,
+        }
     }
 
     pub fn line_count(&self) -> u32 {
-        self.buffer_snapshot.line_count()
+        self.rope().max_point().row + 1
     }
 
     pub fn text(&self) -> &str {
-        self.text_cache
-            .get_or_init(|| self.buffer_snapshot.visible_text.to_string())
+        self.text_cache.get_or_init(|| self.rope().to_string())
     }
 
     pub fn lines(&self) -> impl Iterator<Item = &str> {
@@ -92,23 +234,37 @@ impl MultiBufferSnapshot {
     }
 
     pub fn line_at_row(&self, row: u32) -> String {
-        self.buffer_snapshot.visible_text.line_at_row(row)
+        self.rope().line_at_row(row)
     }
 
     pub fn anchor_at(&self, offset: usize, bias: Bias) -> Anchor {
-        self.buffer_snapshot.anchor_at(offset, bias)
+        let real = match &self.shown {
+            Some(table) => table.real_offset(offset),
+            None => offset,
+        };
+        self.buffer_snapshot.anchor_at(real, bias)
     }
 
     pub fn resolve_anchor(&self, anchor: &Anchor) -> usize {
-        self.buffer_snapshot.resolve_anchor(anchor)
+        let real = self.buffer_snapshot.resolve_anchor(anchor);
+        match &self.shown {
+            Some(table) => table.nearest_layer_offset(real),
+            None => real,
+        }
     }
 
     pub fn point_for_anchor(&self, anchor: &Anchor) -> Point {
-        self.buffer_snapshot.point_for_anchor(anchor)
+        self.rope().offset_to_point(self.resolve_anchor(anchor))
     }
 
     pub fn resolve_anchors_batch(&self, anchors: &[Anchor]) -> Vec<usize> {
-        self.buffer_snapshot.resolve_anchors_batch(anchors)
+        let mut offsets = self.buffer_snapshot.resolve_anchors_batch(anchors);
+        if let Some(table) = &self.shown {
+            for offset in &mut offsets {
+                *offset = table.nearest_layer_offset(*offset);
+            }
+        }
+        offsets
     }
 
     /// Anchors for every offset, in one walk rather than a root descent apiece.
@@ -116,23 +272,57 @@ impl MultiBufferSnapshot {
     /// The counterpart to [`Self::resolve_anchors_batch`], for a caller holding
     /// offsets it needs to hand on as anchors.
     pub fn anchors_at_batch(&self, offsets: &[usize], bias: Bias) -> Vec<Anchor> {
-        self.buffer_snapshot.anchors_at_batch(offsets, bias)
+        let Some(table) = &self.shown else {
+            return self.buffer_snapshot.anchors_at_batch(offsets, bias);
+        };
+        let real: Vec<usize> = offsets
+            .iter()
+            .map(|&offset| table.real_offset(offset))
+            .collect();
+        self.buffer_snapshot.anchors_at_batch(&real, bias)
     }
 
     pub fn points_for_anchors_batch(&self, anchors: &[Anchor]) -> Vec<Point> {
-        self.buffer_snapshot.points_for_anchors_batch(anchors)
+        self.rope()
+            .offsets_to_points_batch(&self.resolve_anchors_batch(anchors))
     }
 
     pub fn is_anchor_valid(&self, anchor: &Anchor) -> bool {
         self.buffer_snapshot.is_anchor_valid(anchor)
     }
 
+    /// Order two anchors by where they stand in this snapshot's text.
+    ///
+    /// With shown ranges that is the layer order, where a range listed first
+    /// stands first wherever it sits in the file. Anchors standing at one
+    /// layer position, as hidden ones moved onto one range's edge do, keep
+    /// their real order.
     pub fn cmp_anchors(&self, a: &Anchor, b: &Anchor) -> std::cmp::Ordering {
-        self.buffer_snapshot.cmp_anchors(a, b)
+        if self.shown.is_none() {
+            return self.buffer_snapshot.cmp_anchors(a, b);
+        }
+        self.resolve_anchor(a)
+            .cmp(&self.resolve_anchor(b))
+            .then_with(|| self.buffer_snapshot.cmp_anchors(a, b))
     }
 
+    /// The edits since `since_version`, in this snapshot's offsets.
+    ///
+    /// A layer snapshot with shown ranges answers one whole replacement of the
+    /// prior snapshot's text, the one handed to
+    /// [`MultiBuffer::layer_snapshot`], and nothing for its own version. So a
+    /// change of ranges with no buffer edit moves no patch.
     pub fn edits_since(&self, since_version: u64) -> Patch<usize> {
-        self.buffer_snapshot.edits_since(since_version)
+        let Some(table) = &self.shown else {
+            return self.buffer_snapshot.edits_since(since_version);
+        };
+        if since_version >= self.version() {
+            return Patch::empty();
+        }
+        Patch::new(vec![Edit {
+            old: 0..table.prior_len,
+            new: 0..table.rope.len(),
+        }])
     }
 
     pub fn version(&self) -> u64 {
@@ -144,17 +334,292 @@ impl MultiBufferSnapshot {
     pub fn buffer_id(&self) -> BufferId {
         self.buffer_snapshot.buffer_id
     }
+
+    /// Whether this snapshot shows chosen ranges rather than the whole buffer.
+    pub fn shows_ranges(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// Whether `anchor` stands on a shown row.
+    ///
+    /// Every anchor does in a snapshot of the whole buffer.
+    pub fn shows_anchor(&self, anchor: &Anchor) -> bool {
+        let Some(table) = &self.shown else {
+            return true;
+        };
+        table
+            .layer_offset(self.buffer_snapshot.resolve_anchor(anchor))
+            .is_some()
+    }
+
+    /// Whether both ends of `range` stand in one shown range.
+    ///
+    /// A span with an end on a hidden row, or one reaching from one shown range
+    /// into another, has no single place in the joined text. Every span does
+    /// in a snapshot of the whole buffer.
+    pub fn shows_span(&self, range: &Range<Anchor>) -> bool {
+        let Some(table) = &self.shown else {
+            return true;
+        };
+        let start = table.slot_at(self.buffer_snapshot.resolve_anchor(&range.start));
+        start.is_some() && start == table.slot_at(self.buffer_snapshot.resolve_anchor(&range.end))
+    }
+
+    /// The hidden-run labels this snapshot carries, placed on its rows.
+    ///
+    /// Each range's label stands above its first row, in list order, and the
+    /// tail label stands below the last shown row. A snapshot of the whole
+    /// buffer carries none.
+    pub fn shown_labels(&self) -> Vec<(BlockPlacement, Arc<str>)> {
+        let Some(table) = &self.shown else {
+            return Vec::new();
+        };
+
+        let above = table.slots.iter().filter_map(|slot| {
+            let label = slot.label_above.clone()?;
+            Some((BlockPlacement::Above(slot.layer_row), label))
+        });
+        let below = table
+            .tail_label
+            .clone()
+            .map(|label| (BlockPlacement::Below(table.rope.max_point().row), label));
+        above.chain(below).collect()
+    }
+
+    /// Which rows this snapshot shows, as the epoch of its ranges and its
+    /// buffer version, or `None` for the whole buffer.
+    ///
+    /// Two layer snapshots with one id hold the same text. A display map that
+    /// sees the id move knows its layers' text was replaced, even when no edit
+    /// moved the version.
+    pub(crate) fn shown_table_id(&self) -> Option<(u64, u64)> {
+        self.shown
+            .as_ref()
+            .map(|table| (table.epoch, table.version))
+    }
+}
+
+/// The ranges a [`MultiBuffer`] shows, anchored so edits carry them along.
+struct ShownSet {
+    /// Each runs from the start of its first row to past its last row's
+    /// newline, in list order. [`shown_rows`] reads them back.
+    ranges: Vec<(Range<Anchor>, Option<Arc<str>>)>,
+    tail_label: Option<Arc<str>>,
+    epoch: u64,
+}
+
+/// The shown ranges resolved at one buffer version, and the text they join
+/// into.
+///
+/// A filter shows hundreds of ranges. At that size a `Vec` of slots holding
+/// their layer positions as prefix sums answers a binary search as fast as a
+/// tree would, and costs none of a tree's upkeep.
+struct ShownTable {
+    /// In list order, which is the order the layer text holds them in.
+    slots: Vec<Slot>,
+    /// Indices into `slots`, in real order.
+    by_real: Vec<usize>,
+    /// The slots' rows joined by one `\n` per boundary, which stands for the
+    /// real newline ending the slot before it.
+    rope: Rope,
+    tail_label: Option<Arc<str>>,
+    epoch: u64,
+    version: u64,
+    /// The length of the layer text this table replaced, the old side of the
+    /// whole replacement [`MultiBufferSnapshot::edits_since`] answers.
+    prior_len: usize,
+}
+
+impl ShownTable {
+    /// The index of the slot showing `real`, its last row's newline included.
+    fn slot_at(&self, real: usize) -> Option<usize> {
+        let after = self
+            .by_real
+            .partition_point(|&ix| self.slots[ix].real.start <= real);
+        let ix = self.by_real[after.checked_sub(1)?];
+        (real <= self.slots[ix].real.end).then_some(ix)
+    }
+
+    fn layer_offset(&self, real: usize) -> Option<usize> {
+        let slot = &self.slots[self.slot_at(real)?];
+        Some(slot.layer_start + (real - slot.real.start))
+    }
+
+    /// Where `real` stands in the layer text.
+    ///
+    /// A hidden offset stands at the start of the next slot in real order, or
+    /// at the end of the previous one when none follows.
+    fn nearest_layer_offset(&self, real: usize) -> usize {
+        if let Some(layer) = self.layer_offset(real) {
+            return layer;
+        }
+
+        let after = self
+            .by_real
+            .partition_point(|&ix| self.slots[ix].real.start <= real);
+        match self.by_real.get(after) {
+            Some(&next) => self.slots[next].layer_start,
+            None => {
+                let previous = &self.slots[self.by_real[after - 1]];
+                previous.layer_start + previous.real.len()
+            },
+        }
+    }
+
+    /// The real offset that `layer` stands for.
+    ///
+    /// The newline joining two slots stands for the real newline ending the
+    /// first. An offset past the layer text stands for the end of the last
+    /// slot.
+    fn real_offset(&self, layer: usize) -> usize {
+        let slot = &self.slots[self.slots.partition_point(|slot| slot.layer_start <= layer) - 1];
+        slot.real.start + (layer - slot.layer_start).min(slot.real.len())
+    }
+}
+
+/// One shown range, widened to whole rows.
+struct Slot {
+    /// From the start of the first row to the end of the last row, that row's
+    /// newline excluded.
+    real: Range<usize>,
+    layer_start: usize,
+    layer_row: u32,
+    label_above: Option<Arc<str>>,
+}
+
+/// Resolve `set` against `whole` into the rows it shows, or `None` when no
+/// range still covers a row.
+fn build_table(
+    set: &ShownSet,
+    whole: &TextBufferSnapshot,
+    prior: Option<&MultiBufferSnapshot>,
+) -> Option<Arc<ShownTable>> {
+    let text = &whole.visible_text;
+    let ends = {
+        let anchors: Vec<Anchor> = set
+            .ranges
+            .iter()
+            .flat_map(|(range, _)| [range.start, range.end])
+            .collect();
+        text.offsets_to_points_batch(&whole.resolve_anchors_batch(&anchors))
+    };
+
+    // The rows of every range kept so far, keyed by first row, so a range
+    // sharing a row with one listed before it is found by one lookup.
+    let mut claimed: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut rope = Rope::new();
+    let mut slots = Vec::new();
+    for ((range, label_above), [start, end]) in set.ranges.iter().zip(ends.as_chunks::<2>().0) {
+        let Some((first_row, last_row)) = shown_rows(*start, *end, range.end.bias) else {
+            continue;
+        };
+        let overlaps = claimed
+            .range(..=last_row)
+            .next_back()
+            .is_some_and(|(_, &claimed_last)| claimed_last >= first_row);
+        if overlaps {
+            continue;
+        }
+        claimed.insert(first_row, last_row);
+
+        if !slots.is_empty() {
+            rope.push("\n");
+        }
+        let real = text.row_byte_range(first_row).start..text.row_byte_range(last_row).end;
+        slots.push(Slot {
+            real: real.clone(),
+            layer_start: rope.len(),
+            layer_row: rope.max_point().row,
+            label_above: label_above.clone(),
+        });
+        rope.append(text.slice(real));
+    }
+    if slots.is_empty() {
+        return None;
+    }
+
+    let mut by_real: Vec<usize> = (0..slots.len()).collect();
+    by_real.sort_unstable_by_key(|&ix| slots[ix].real.start);
+    let prior_len = prior.map_or(rope.len(), |prior| prior.rope().len());
+
+    Some(Arc::new(ShownTable {
+        slots,
+        by_real,
+        rope,
+        tail_label: set.tail_label.clone(),
+        epoch: set.epoch,
+        version: whole.version,
+        prior_len,
+    }))
+}
+
+/// The first and last rows a resolved range shows, or `None` once edits
+/// deleted all of them.
+///
+/// An end anchored past its last row's newline lands at column 0 of the next
+/// row, so the row before it is the last. An end that lost that newline to a
+/// join, or one anchored at the end of the text, sits on its last row.
+fn shown_rows(start: Point, end: Point, end_bias: Bias) -> Option<(u32, u32)> {
+    let last_row = match end_bias {
+        Bias::Left if end.column == 0 => end.row.checked_sub(1)?,
+        _ => end.row,
+    };
+    (start.row <= last_row).then_some((start.row, last_row))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::MultiBuffer;
-    use crate::buffer::{BufferId, TextBuffer};
-    use std::sync::{Arc, RwLock};
+    use super::{MultiBuffer, MultiBufferSnapshot, ShownRange};
+    use crate::{
+        buffer::{BufferId, TextBuffer},
+        display_map::BlockPlacement,
+    };
+    use std::{
+        ops::Range,
+        sync::{Arc, RwLock},
+    };
+    use stoat_text::{
+        Point,
+        patch::{Edit, Patch},
+    };
+
+    /// Rows 0 to 6, at offsets 0, 5, 9, 13, 19, 24, and 29, and 32 bytes long.
+    const SEVEN: &str = "zero\none\ntwo\nthree\nfour\nfive\nsix";
 
     fn create_test_buffer(content: &str) -> Arc<RwLock<TextBuffer>> {
         let buffer = TextBuffer::with_text(BufferId::new(0), content);
         Arc::new(RwLock::new(buffer))
+    }
+
+    /// A surface over [`SEVEN`] showing each run of rows, end exclusive, in
+    /// order.
+    fn showing(runs: &[(u32, u32)]) -> MultiBuffer {
+        let mut multi = MultiBuffer::singleton(create_test_buffer(SEVEN));
+        let ranges = runs
+            .iter()
+            .map(|&(start, end)| row_span(&multi, start..end, None))
+            .collect();
+        multi.set_shown_ranges(ranges, None);
+        multi
+    }
+
+    /// The bytes of `rows`, the newline ending the last of them included.
+    fn row_span(multi: &MultiBuffer, rows: Range<u32>, label: Option<&str>) -> ShownRange {
+        let snapshot = multi.snapshot();
+        let offset = |row| snapshot.rope().point_to_offset(Point::new(row, 0));
+        ShownRange {
+            range: offset(rows.start)..offset(rows.end),
+            label_above: label.map(Arc::from),
+        }
+    }
+
+    fn at(snapshot: &MultiBufferSnapshot, offset: usize) -> stoat_text::Anchor {
+        snapshot.anchor_at(offset, stoat_text::Bias::Right)
+    }
+
+    fn edit(multi: &MultiBuffer, range: Range<usize>, text: &str) {
+        let buffer = multi.as_singleton().expect("a singleton holds its buffer");
+        buffer.write().expect("buffer lock").edit(range, text);
     }
 
     #[test]
@@ -328,6 +793,256 @@ mod tests {
             snapshot.cmp_anchors(&a, &b),
             std::cmp::Ordering::Less,
             "both anchors resolve to the deletion's start, which must not reorder them"
+        );
+    }
+
+    #[test]
+    fn shown_ranges_join_in_list_order() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let layer = multi.layer_snapshot(None);
+        assert_eq!(
+            (layer.text(), layer.line_count(), layer.line_at_row(2)),
+            ("four\nfive\nzero\none", 4, String::from("zero"))
+        );
+    }
+
+    #[test]
+    fn a_range_widens_to_whole_rows() {
+        let mut multi = MultiBuffer::singleton(create_test_buffer(SEVEN));
+        let shown = |range| ShownRange {
+            range,
+            label_above: None,
+        };
+        let ranges = vec![
+            shown(0..0),
+            shown(6..11),
+            shown(30..30),
+            shown(13..19),
+            shown(50..60),
+        ];
+        multi.set_shown_ranges(ranges, None);
+        assert_eq!(
+            multi.layer_snapshot(None).text(),
+            "one\ntwo\nthree",
+            "13..19 ends at column 0 of four, and the rest hold no bytes of the text"
+        );
+    }
+
+    #[test]
+    fn a_range_keeps_an_empty_last_row() {
+        let mut multi = MultiBuffer::singleton(create_test_buffer("a\n\nb"));
+        let shown = ShownRange {
+            range: 0..3,
+            label_above: None,
+        };
+        multi.set_shown_ranges(vec![shown], None);
+        assert_eq!(multi.layer_snapshot(None).text(), "a\n");
+    }
+
+    #[test]
+    fn a_range_overlapping_an_earlier_one_is_dropped() {
+        let mut multi = MultiBuffer::singleton(create_test_buffer(SEVEN));
+        let ranges = vec![
+            row_span(&multi, 1..3, Some("a")),
+            row_span(&multi, 2..4, Some("b")),
+            row_span(&multi, 5..6, Some("c")),
+        ];
+        multi.set_shown_ranges(ranges, Some(Arc::from("tail")));
+
+        let layer = multi.layer_snapshot(None);
+        assert_eq!(layer.text(), "one\ntwo\nfive");
+        assert_eq!(
+            layer.shown_labels(),
+            [
+                (BlockPlacement::Above(0), Arc::from("a")),
+                (BlockPlacement::Above(2), Arc::from("c")),
+                (BlockPlacement::Below(2), Arc::from("tail")),
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_anchor_resolves_to_the_next_shown_range() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let whole = multi.snapshot();
+        let anchors = [10, 15, 2, 25].map(|offset| at(&whole, offset));
+
+        let layer = multi.layer_snapshot(None);
+        assert_eq!(
+            layer.resolve_anchors_batch(&anchors),
+            [0, 0, 12, 6],
+            "two and three stand at the start of four, shown first"
+        );
+        assert_eq!(
+            layer.points_for_anchors_batch(&anchors),
+            [
+                Point::new(0, 0),
+                Point::new(0, 0),
+                Point::new(2, 2),
+                Point::new(1, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_anchor_after_the_last_range_resolves_to_its_end() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let anchor = at(&multi.snapshot(), 30);
+
+        let layer = multi.layer_snapshot(None);
+        assert_eq!(
+            (
+                layer.resolve_anchor(&anchor),
+                layer.point_for_anchor(&anchor)
+            ),
+            (9, Point::new(1, 4)),
+            "six stands at the end of five"
+        );
+    }
+
+    #[test]
+    fn typing_at_a_range_edge_stays_shown() {
+        let multi = showing(&[(2, 4), (6, 7)]);
+        edit(&multi, 32..32, "!\nend");
+        edit(&multi, 18..18, "Y\ndown");
+        edit(&multi, 9..9, "up\nX");
+        assert_eq!(
+            multi.layer_snapshot(None).text(),
+            "up\nXtwo\nthreeY\ndown\nsix!\nend"
+        );
+    }
+
+    #[test]
+    fn a_line_joined_into_a_shown_row_is_shown() {
+        let multi = showing(&[(2, 4)]);
+        edit(&multi, 18..19, "");
+        assert_eq!(multi.layer_snapshot(None).text(), "two\nthreefour");
+    }
+
+    #[test]
+    fn a_range_whose_rows_were_deleted_leaves_the_whole_text() {
+        let multi = showing(&[(0, 1), (2, 3)]);
+        edit(&multi, 9..13, "");
+        edit(&multi, 0..5, "");
+
+        let layer = multi.layer_snapshot(None);
+        assert_eq!(
+            (multi.shows_ranges(), layer.shows_ranges(), layer.text()),
+            (true, false, "one\nthree\nfour\nfive\nsix")
+        );
+    }
+
+    #[test]
+    fn no_ranges_snapshot_equals_the_singleton() {
+        let mut multi = showing(&[(2, 4)]);
+        multi.clear_shown_ranges();
+        let v0 = multi.snapshot().version();
+        edit(&multi, 0..0, "XX");
+
+        let (layer, whole) = (multi.layer_snapshot(None), multi.snapshot());
+        assert_eq!(
+            (layer.shows_ranges(), layer.text(), layer.edits_since(v0)),
+            (false, whole.text(), whole.edits_since(v0))
+        );
+    }
+
+    #[test]
+    fn a_layer_offset_anchors_at_its_real_position() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let (layer, whole) = (multi.layer_snapshot(None), multi.snapshot());
+
+        let mut anchors = layer.anchors_at_batch(&[12, 9, 0, 99], stoat_text::Bias::Right);
+        anchors.push(layer.anchor_at(15, stoat_text::Bias::Left));
+        assert_eq!(
+            whole.resolve_anchors_batch(&anchors),
+            [2, 28, 19, 8, 5],
+            "the joining newline stands for the one ending five"
+        );
+    }
+
+    #[test]
+    fn an_edit_answers_one_whole_replacement() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let prior = multi.layer_snapshot(None);
+        edit(&multi, 20..20, "X");
+
+        let layer = multi.layer_snapshot(Some(&prior));
+        assert_eq!(
+            layer.edits_since(prior.version()),
+            Patch::new(vec![Edit {
+                old: 0..18,
+                new: 0..19
+            }])
+        );
+        assert_eq!(layer.edits_since(layer.version()), Patch::empty());
+    }
+
+    #[test]
+    fn the_rows_are_reused_until_the_ranges_or_the_text_change() {
+        let mut multi = showing(&[(4, 6)]);
+        let first = multi.layer_snapshot(None);
+        let reused = multi.layer_snapshot(Some(&first));
+
+        multi.set_shown_ranges(vec![row_span(&multi, 4..6, None)], None);
+        let reset = multi.layer_snapshot(Some(&reused));
+        edit(&multi, 20..20, "X");
+        let edited = multi.layer_snapshot(Some(&reset));
+
+        let same = |a: &MultiBufferSnapshot, b: &MultiBufferSnapshot| {
+            let table = |snapshot: &MultiBufferSnapshot| {
+                snapshot.shown.clone().expect("the rows are shown")
+            };
+            (
+                Arc::ptr_eq(&table(a), &table(b)),
+                a.shown_table_id() == b.shown_table_id(),
+            )
+        };
+        assert_eq!(
+            [
+                same(&first, &reused),
+                same(&reused, &reset),
+                same(&reset, &edited)
+            ],
+            [(true, true), (false, false), (false, false)]
+        );
+    }
+
+    #[test]
+    fn a_span_is_shown_only_inside_one_range() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let (layer, whole) = (multi.layer_snapshot(None), multi.snapshot());
+        let span = |start, end| at(&whole, start)..at(&whole, end);
+        assert_eq!(
+            [
+                layer.shows_anchor(&at(&whole, 8)),
+                layer.shows_anchor(&at(&whole, 10)),
+                whole.shows_anchor(&at(&whole, 10)),
+                layer.shows_span(&span(0, 8)),
+                layer.shows_span(&span(2, 20)),
+                layer.shows_span(&span(10, 12)),
+                whole.shows_span(&span(2, 20)),
+            ],
+            [true, false, true, true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn anchors_compare_in_layer_order() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let (layer, whole) = (multi.layer_snapshot(None), multi.snapshot());
+        let (zero, four) = (at(&whole, 0), at(&whole, 19));
+        assert_eq!(
+            [
+                layer.cmp_anchors(&zero, &four),
+                whole.cmp_anchors(&zero, &four),
+                layer.cmp_anchors(&at(&whole, 15), &at(&whole, 10)),
+            ],
+            [
+                std::cmp::Ordering::Greater,
+                std::cmp::Ordering::Less,
+                std::cmp::Ordering::Greater
+            ],
+            "15 and 10 both stand at the start of four and keep their real order"
         );
     }
 }

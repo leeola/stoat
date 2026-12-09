@@ -846,7 +846,9 @@ impl DisplayMap {
     /// Sync the layers up to wrapping, and everything that sync produced which
     /// a caller with more to do against the same text would otherwise rebuild.
     pub fn sync_through_wrap(&mut self) -> WrapSync {
-        let buffer_snapshot = self.multi_buffer.snapshot();
+        let buffer_snapshot = self
+            .multi_buffer
+            .layer_snapshot(self.last_buffer_snapshot.as_ref());
         let since_version = self.last_buffer_version;
         let buffer_edits = buffer_snapshot.edits_since(since_version);
         let buffer_row_edits = match self.last_buffer_snapshot.take() {
