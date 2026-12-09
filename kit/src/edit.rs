@@ -8,6 +8,7 @@
 
 use crate::{
     chip::{self, Chip, ChipKind},
+    doc::csv,
     shape,
     span::Span,
     syntax::ast::{ExprKind, Item, Lit, Query, Step, StepKind, Tuple, UnaryOp},
@@ -51,21 +52,22 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 
 /// The Kit source of `value`, which reads back as the value.
 ///
-/// A number read from a file writes as the file spells it, unless its reader
-/// had to respell it or a YAML alias copied it in, so `2_000` in a JSON file
-/// writes `2000`. A computed int writes bare, a float with a fraction or an
-/// exponent, and a decimal with its `d`, so each reads back as its own kind. A
-/// string writes in double quotes with its escapes, and a temporal behind `@`.
-/// A list, a record, and a tagged value write their elements the same way. A
-/// tagged value writes its tag before its payload, which no Kit literal reads
-/// back.
+/// A number read from a file writes as the file spells it, less the quotes
+/// of a quoted CSV cell, so the cell `"5"` writes `5` and not a string. A
+/// number its reader had to respell writes as the number it means, so `2_000`
+/// in a JSON file writes `2000`, and so does a number a YAML alias copied in.
+/// A computed int writes bare, a float with a fraction or an exponent, and a
+/// decimal with its `d`, so each reads back as its own kind. A string writes
+/// in double quotes with its escapes, and a temporal behind `@`. A list, a
+/// record, and a tagged value write their elements the same way. A tagged
+/// value writes its tag before its payload, which no Kit literal reads back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
         && node.kind().is_number()
         && !node.respelled()
         && !node.aliased()
     {
-        return node.text().to_string();
+        return csv::content(node.text()).into_owned();
     }
     if let Some(scalar) = value.scalar() {
         return match scalar {
@@ -395,13 +397,16 @@ mod tests {
     use crate::{
         chip::chips,
         diag::Code,
-        doc::json::{self, Dialect},
+        doc::{
+            csv::{self, CsvOptions},
+            json::{self, Dialect},
+        },
         fixtures::OneDoc,
         plan,
         run::{self, Event},
         source::{DocRelation, Relation},
         span::Span,
-        syntax::parser,
+        syntax::{lexer, parser, token::TokenKind},
         temporal::Temporal,
         value::{Record, Value},
     };
@@ -476,8 +481,9 @@ mod tests {
 
     /// A null, a bool, a negative int, a float with its fraction, a decimal
     /// with its `d`, a string with its escapes, a date, a list, a record with a
-    /// key in backticks, and a number read from a file as the file spells it
-    /// each read back without a diagnostic.
+    /// key in backticks, a number read from a file as the file spells it, and
+    /// a quoted CSV cell's number without its quotes each read back without a
+    /// diagnostic. The cell's number lexes as one int token.
     #[test]
     fn literals_read_back_as_the_value() {
         let doc = json::read("n.json", Arc::from("[52.00]"), Dialect::Json);
@@ -486,6 +492,14 @@ mod tests {
             .next()
             .expect("the file holds a row")
             .value;
+        let cell = {
+            let doc = csv::parse("n.csv", Arc::from("n\n\"5\"\n"), CsvOptions::default())
+                .expect("the csv reads");
+            Value::from(doc.root())
+                .index(0)
+                .and_then(|row| row.field("n"))
+                .expect("the csv holds a cell")
+        };
         let values = [
             Value::Null,
             Value::Bool(true),
@@ -500,14 +514,19 @@ mod tests {
                 (Arc::from("odd key"), Value::Null),
             ]))),
             file,
+            cell,
         ];
         let texts = values.each_ref().map(literal);
         let read = texts
             .each_ref()
             .map(|text| parser::parse_expr(text).diagnostics.is_empty());
+        let cell_tokens: Vec<TokenKind> = lexer::lex(&texts[10])
+            .iter()
+            .map(|token| token.kind)
+            .collect();
 
         assert_eq!(
-            (texts, read),
+            (texts, read, cell_tokens),
             (
                 [
                     "null",
@@ -520,9 +539,11 @@ mod tests {
                     "[1, \"a\"]",
                     "{a = 1, `odd key` = null}",
                     "52.00",
+                    "5",
                 ]
                 .map(String::from),
-                [true; 10],
+                [true; 11],
+                vec![TokenKind::Int, TokenKind::Eof],
             ),
         );
     }
