@@ -5,8 +5,9 @@ use crate::{
     diff_changes::RevealFlash,
     diff_map::GutterMark,
     display_map::{CachedHighlightEndpoints, DisplayMap, DisplayPoint, DisplaySnapshot},
+    editor_view,
     minimap::density::Density,
-    multi_buffer::MultiBuffer,
+    multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
 };
 use ratatui::layout::Rect;
@@ -15,7 +16,7 @@ use slotmap::new_key_type;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use stoat_config::WrapMode;
 use stoat_scheduler::Executor;
-use stoat_text::{Anchor, Bias, Selection};
+use stoat_text::{Anchor, Bias, Selection, SelectionGoal, cursor_offset};
 use stoat_widgets::gutter::GutterLine;
 use tokio::sync::Notify;
 
@@ -477,9 +478,122 @@ impl EditorState {
     /// map's deleted-block splicing, so the base text of removed and modified
     /// hunks aligns as block rows in the left column. Disabling it turns the
     /// splicing back off.
+    ///
+    /// Enabling it shows the whole buffer again first, since the diff view
+    /// lays its rows out against whole-file rows.
     pub fn set_diff_view(&mut self, on: bool) {
+        if on {
+            self.clear_shown_ranges();
+        }
         self.diff_view = on;
         self.display_map.set_show_deleted_blocks(on);
+    }
+
+    /// Show only `ranges` of the buffer, joined in list order, and answer
+    /// whether the editor took them.
+    ///
+    /// A diff view or a conflict view refuses ranges and changes nothing, since
+    /// both lay their rows out against whole-file rows. The ranges are
+    /// transient, so a workspace save keeps none of them.
+    ///
+    /// The next paint keeps the primary cursor on the screen row it held. A
+    /// cursor on a row the ranges hide moves to the nearest shown point, which
+    /// is the start of the next shown range in file order, else the end of the
+    /// previous one.
+    ///
+    /// See also:
+    /// - [`DisplayMap::set_shown_ranges`] for how the ranges join and follow edits.
+    pub fn set_shown_ranges(
+        &mut self,
+        ranges: Vec<ShownRange>,
+        tail_label: Option<Arc<str>>,
+    ) -> bool {
+        if self.diff_view || self.conflict_view.is_some() {
+            return false;
+        }
+
+        let screen_row = self.cursor_screen_row();
+        self.display_map.set_shown_ranges(ranges, tail_label);
+        self.settle_shown_change(screen_row);
+        true
+    }
+
+    /// Show the whole buffer again.
+    ///
+    /// The next paint keeps the primary cursor on the screen row it held. An
+    /// editor showing no ranges is left as it is, so a diff view turned on over
+    /// a plain editor leaves its scroll to the landing of the diff.
+    pub fn clear_shown_ranges(&mut self) {
+        if !self.display_map.shows_ranges() {
+            return;
+        }
+
+        let screen_row = self.cursor_screen_row();
+        self.display_map.clear_shown_ranges();
+        self.settle_shown_change(screen_row);
+    }
+
+    /// The row of the text area the primary cursor sits on, 0 for a cursor
+    /// above the view and past the last row for one below it.
+    fn cursor_screen_row(&mut self) -> u32 {
+        editor_view::cursor_display_row(self).saturating_sub(self.scroll_row)
+    }
+
+    /// Fit the selections and the view to rows a shown-range change laid out
+    /// again, holding the primary cursor on `screen_row` for the next paint.
+    ///
+    /// The scroll lands as a swap, so no glide or wheel fraction carries over
+    /// onto rows the change moved. The two caches would miss on the next paint
+    /// anyway, since both keys carry the display map's settings generation.
+    /// Clearing them frees their builds of the replaced rows.
+    fn settle_shown_change(&mut self, screen_row: u32) {
+        self.collapse_hidden_carets();
+        self.held_screen_row = Some(screen_row);
+        self.scroll_frac = 0.0;
+        self.scroll_glide = ScrollGlide::None;
+        self.pool_swap = true;
+        self.highlight_endpoint_cache = None;
+        self.gutter_geometry_cache = None;
+    }
+
+    /// Land a block cursor at the nearest shown point for every selection whose
+    /// cursor sits on a hidden row.
+    ///
+    /// The check reads the cursor's cell rather than the raw head, which on a
+    /// cursor over the newline ending a range's last row sits on the hidden row
+    /// below.
+    fn collapse_hidden_carets(&mut self) {
+        let snapshot = self.display_map.snapshot();
+        let buffer_snapshot = snapshot.buffer_snapshot();
+        let rope = buffer_snapshot.rope();
+
+        let mut landings: Vec<(usize, usize, SelectionGoal)> = self
+            .selections
+            .all_anchors()
+            .iter()
+            .filter_map(|selection| {
+                let tail = buffer_snapshot.resolve_anchor(&selection.tail());
+                let head = buffer_snapshot.resolve_anchor(&selection.head());
+                let caret = rope.offset_to_point(cursor_offset(rope, tail, head));
+                if snapshot.layer_row(caret.row).is_some() {
+                    return None;
+                }
+
+                let shown = snapshot.display_to_buffer(snapshot.buffer_to_display(caret))?;
+                Some((
+                    selection.id,
+                    rope.point_to_offset(shown),
+                    SelectionGoal::None,
+                ))
+            })
+            .collect();
+        if landings.is_empty() {
+            return;
+        }
+
+        landings.sort_unstable_by_key(|&(id, _, _)| id);
+        self.selections
+            .land_block_cursors(&landings, buffer_snapshot);
     }
 
     /// Whether the editor's minimap strip holds one row per display row,

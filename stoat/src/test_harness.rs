@@ -11,6 +11,7 @@ use crate::{
     keymap::resolve_config_action,
     keymap_state::arg_as_str,
     lsp::registry::ServerSelector,
+    multi_buffer::ShownRange,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use flate2::{Compression, read::GzEncoder};
@@ -1031,6 +1032,44 @@ impl TestHarness {
         let path = std::path::PathBuf::from("/test").join(name);
         self.fake_fs.insert_file(&path, content.as_bytes());
         path
+    }
+
+    /// Show only the rows `ranges` covers in the focused editor, joined in
+    /// list order, and capture a frame.
+    ///
+    /// Each range holds 0-based rows, end exclusive, with the label of the
+    /// hidden-run row drawn above it. An end past the last row reaches the end
+    /// of the buffer. An editor that refuses ranges, such as a diff view, is
+    /// left as it was.
+    pub fn show_line_ranges(
+        &mut self,
+        ranges: &[(std::ops::Range<u32>, Option<&str>)],
+        tail_label: Option<&str>,
+    ) {
+        let editor = crate::app::focused_editor_mut(&mut self.stoat)
+            .expect("show_line_ranges: no focused editor");
+        let shown = {
+            let snapshot = editor.display_map.buffer_snapshot();
+            let rope = snapshot.rope();
+            let offset = |row: u32| rope.point_to_offset(stoat_text::Point::new(row, 0));
+            ranges
+                .iter()
+                .map(|(rows, label)| ShownRange {
+                    range: offset(rows.start)..offset(rows.end),
+                    label_above: label.map(Arc::from),
+                })
+                .collect()
+        };
+        editor.set_shown_ranges(shown, tail_label.map(Arc::from));
+        self.capture("show_line_ranges");
+    }
+
+    /// Show the whole buffer in the focused editor again, and capture a frame.
+    pub fn clear_shown_ranges(&mut self) {
+        crate::app::focused_editor_mut(&mut self.stoat)
+            .expect("clear_shown_ranges: no focused editor")
+            .clear_shown_ranges();
+        self.capture("clear_shown_ranges");
     }
 
     /// Seed an N-line text file (`line 001`, `line 002`, ...) into the

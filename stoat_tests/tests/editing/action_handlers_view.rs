@@ -1,5 +1,5 @@
 use crossterm::event::Event;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop,
     action_handlers::{
@@ -15,6 +15,8 @@ use stoat::{
         ensure_cursor_in_view, follow_jump, frame_jump_on_block, land_jump, max_scroll_offset,
         max_scroll_row, scroll_editor, wheel_scroll, wheel_scroll_by,
     },
+    host::FsHost,
+    multi_buffer::ShownRange,
     pane::View,
     test_harness::{
         TestHarness, editor,
@@ -23,7 +25,8 @@ use stoat::{
     },
 };
 use stoat_action::{Action, AddSelectionBelow, HalfPageDown, PageDown, PageUp};
-use stoat_text::{Point, cursor_offset};
+use stoat_config::LineNumbers;
+use stoat_text::{Bias, Point, SelectionGoal, cursor_offset};
 
 #[test]
 fn ensure_cursor_in_view_follows_cursor_and_noops_when_visible() {
@@ -1948,5 +1951,236 @@ fn count_prefix_scroll_down_clamps_at_max_scroll() {
         saturating,
         "scroll_row should be at max_scroll after huge count; further scroll-down is a no-op (got {scroll} -> {})",
         h.editor_scroll_rows()[0]
+    );
+}
+
+const TWELVE: &str = "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\n";
+
+/// A harness numbering lines absolutely over [`TWELVE`], opened from the
+/// returned path.
+fn twelve_lines() -> (TestHarness, PathBuf) {
+    let mut h = TestHarness::with_size(30, 10);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    let path = h.write_file("twelve.txt", TWELVE);
+    h.open_file(&path);
+    (h, path)
+}
+
+/// [`twelve_lines`] showing rows 8 and 9, then rows 1 and 2, with the cursor
+/// on the first shown row.
+fn reordered_twelve() -> (TestHarness, PathBuf) {
+    let (mut h, path) = twelve_lines();
+    h.show_line_ranges(&[(8..10, None), (1..3, None)], None);
+    h.type_keys("k k");
+    (h, path)
+}
+
+/// The rows of the focused pane's content area, gutter included, as a fresh
+/// frame paints them.
+fn pane_rows(h: &mut TestHarness) -> Vec<String> {
+    h.snapshot();
+    let area = {
+        let ws = h.stoat.active_workspace();
+        ws.panes.pane(ws.panes.focus()).area
+    };
+    h.rendered_text()
+        .lines()
+        .skip(usize::from(area.y))
+        .take(usize::from(area.height))
+        .map(|row| {
+            let cells: String = row
+                .chars()
+                .skip(usize::from(area.x))
+                .take(usize::from(area.width))
+                .collect();
+            cells.trim_end().to_string()
+        })
+        .collect()
+}
+
+/// The row of the text area that a fresh frame paints the primary cursor on.
+fn cursor_screen_row(h: &mut TestHarness) -> Option<u16> {
+    h.snapshot();
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let top = editor.text_rect.expect("a painted text rect").y;
+    editor.cursor_screen_cell.map(|(_, row)| row - top)
+}
+
+#[test]
+fn shown_ranges_draw_in_list_order_with_real_line_numbers() {
+    let (mut h, _) = twelve_lines();
+    h.show_line_ranges(&[(8..10, None), (1..3, None)], None);
+
+    assert_eq!(
+        pane_rows(&mut h),
+        [
+            "  9  │eight",
+            " 10  │nine",
+            "  2  │one",
+            "  3  │two",
+            "",
+            "",
+            "",
+            "",
+            ""
+        ]
+    );
+}
+
+#[test]
+fn showing_ranges_moves_the_cursors_on_hidden_rows_to_the_nearest_shown_point() {
+    let offset = |row: usize, column: usize| {
+        TWELVE
+            .split_inclusive('\n')
+            .take(row)
+            .map(str::len)
+            .sum::<usize>()
+            + column
+    };
+    let landing = |start: usize, end: usize| {
+        let (mut h, _) = twelve_lines();
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let snapshot = editor.display_map.buffer_snapshot();
+        editor.selections.set_single_range(
+            snapshot.anchor_at(start, Bias::Left),
+            snapshot.anchor_at(end, Bias::Right),
+            false,
+            SelectionGoal::None,
+        );
+        h.show_line_ranges(&[(8..10, None), (1..3, None)], None);
+        editor::selection_spans(&mut h.stoat)
+    };
+
+    assert_eq!(
+        [
+            landing(offset(0, 0), offset(0, 1)),
+            landing(offset(5, 2), offset(5, 3)),
+            landing(offset(11, 0), offset(11, 1)),
+            landing(offset(2, 0), offset(3, 0)),
+        ],
+        [
+            [(offset(1, 0), offset(1, 1), false)],
+            [(offset(8, 0), offset(8, 1), false)],
+            [(offset(9, 4), offset(10, 0), false)],
+            [(offset(2, 0), offset(3, 0), false)],
+        ],
+        "a hidden cursor lands on the next shown range in file order, else on the end of the \
+         previous one, and a selection whose cursor shows keeps its span"
+    );
+}
+
+#[test]
+fn typing_inside_a_reordered_range_edits_the_real_line() {
+    let (mut h, _) = reordered_twelve();
+    h.type_keys("i");
+    h.type_text("X");
+    h.type_keys("escape");
+
+    assert_eq!(h.focused_buffer_text(), TWELVE.replace("eight", "Xeight"));
+    assert_eq!(
+        pane_rows(&mut h)[..4],
+        ["  9  │Xeight", " 10  │nine", "  2  │one", "  3  │two"]
+    );
+}
+
+#[test]
+fn undo_inside_shown_ranges_is_the_buffers_undo() {
+    let (mut h, _) = reordered_twelve();
+    h.type_keys("i");
+    h.type_text("X");
+    h.type_keys("escape u");
+
+    assert_eq!(h.focused_buffer_text(), TWELVE);
+    assert_eq!(
+        pane_rows(&mut h)[..4],
+        ["  9  │eight", " 10  │nine", "  2  │one", "  3  │two"]
+    );
+}
+
+#[test]
+fn opening_a_line_below_a_shown_range_stays_shown() {
+    let (mut h, _) = reordered_twelve();
+    h.type_keys("j o");
+    h.type_text("y");
+    h.type_keys("escape");
+
+    assert_eq!(
+        pane_rows(&mut h)[..5],
+        [
+            "  9  │eight",
+            " 10  │nine",
+            " 11  │y",
+            "  2  │one",
+            "  3  │two"
+        ]
+    );
+}
+
+#[test]
+fn a_diff_view_refuses_shown_ranges() {
+    let (mut h, _) = twelve_lines();
+    h.show_line_ranges(&[(8..10, None)], None);
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    editor.set_diff_view(true);
+    let cleared = !editor.display_map.shows_ranges();
+    let before = pane_rows(&mut h);
+
+    let shown = ShownRange {
+        range: 0..5,
+        label_above: None,
+    };
+    let took = focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .set_shown_ranges(vec![shown], None);
+
+    assert_eq!(
+        (cleared, took, pane_rows(&mut h)),
+        (true, false, before),
+        "turning the diff view on clears the ranges, and it refuses new ones"
+    );
+}
+
+#[test]
+fn clearing_shown_ranges_keeps_the_cursor_row() {
+    let (mut h, _) = twelve_lines();
+    h.show_line_ranges(&[(3..5, None), (0..1, None)], None);
+    h.type_keys("k");
+    let before = (
+        focused_cursor_point(&mut h.stoat),
+        cursor_screen_row(&mut h),
+    );
+
+    h.clear_shown_ranges();
+
+    assert_eq!(
+        [
+            before,
+            (
+                focused_cursor_point(&mut h.stoat),
+                cursor_screen_row(&mut h)
+            )
+        ],
+        [(Point::new(4, 0), Some(1)); 2],
+        "the cursor on line 5 stays on the second screen row"
+    );
+}
+
+#[test]
+fn write_saves_the_whole_buffer_under_shown_ranges() {
+    let (mut h, path) = reordered_twelve();
+    h.type_keys("i");
+    h.type_text("X");
+    h.type_keys("escape");
+    h.type_text(":w");
+    h.type_keys("enter");
+    h.settle();
+
+    let mut on_disk = Vec::new();
+    h.fake_fs()
+        .read(&path, &mut on_disk)
+        .expect("file readable");
+    assert_eq!(
+        String::from_utf8(on_disk),
+        Ok(TWELVE.replace("eight", "Xeight"))
     );
 }

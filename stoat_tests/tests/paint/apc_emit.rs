@@ -4358,6 +4358,36 @@ fn a_pane_pool_starts_over_for_another_editor() {
     );
 }
 
+/// Shown ranges lay every row of the pane out again, so the scroll they move
+/// lands as a swap. The pool starts over on the new rows rather than easing
+/// across pages of the rows it showed.
+#[test]
+fn a_shown_range_change_starts_the_pane_pool_over() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    let path = h.seed_long_file("long.txt", 200);
+    h.open_file(&path);
+    {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        stoat::test_harness::editor::place_cursor(editor, 120, 0);
+        editor.scroll_row = 110;
+    }
+    h.snapshot();
+    let pool = {
+        let ws = h.stoat.active_workspace();
+        ws.panes.pane(ws.panes.focus()).index
+    };
+    emit_raw(&mut h, &mut rx);
+
+    h.show_line_ranges(&[(120..130, None)], None);
+    assert_eq!(
+        pool_lifecycle(&emit_raw(&mut h, &mut rx), pool),
+        ["drop", "declare"],
+        "the view moved from row 110 to the top of the shown rows"
+    );
+}
+
 /// A terminal pool's version leaves out which shell it draws, so a pane that
 /// passes to another shell at the same generation keeps the page of the first
 /// shell unless the pool starts over.

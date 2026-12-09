@@ -3,6 +3,7 @@ use stoat::{
     action_handlers::conflict_view,
     git_status::Note,
     merge_view::{MergeDoc, Side},
+    multi_buffer::ShownRange,
     pane::View,
     rebase::{ActiveRebase, RebaseState},
     test_harness::TestHarness,
@@ -1198,5 +1199,24 @@ fn the_position_counts_the_files_and_the_open_chunks_of_the_session() {
             Some((1, 3, 0, 2, 2)),
             Some((2, 3, 1, 2, 2)),
         ],
+    );
+}
+
+#[test]
+fn a_conflict_view_refuses_shown_ranges() {
+    let mut h = TestHarness::default();
+    open(&mut h);
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let shown = ShownRange {
+        range: 0..1,
+        label_above: None,
+    };
+
+    assert_eq!(
+        (
+            editor.set_shown_ranges(vec![shown], None),
+            editor.display_map.shows_ranges()
+        ),
+        (false, false)
     );
 }
