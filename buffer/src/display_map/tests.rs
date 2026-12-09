@@ -659,6 +659,45 @@ fn insert_blocks_after_snapshot_grows_line_count() {
     assert_eq!(display_map.snapshot().line_count(), 4);
 }
 
+#[test]
+fn a_block_below_the_last_row_shows_once_through_an_insert_and_an_edit() {
+    let block_rows = |map: &mut DisplayMap| {
+        let snapshot = map.snapshot();
+        (0..snapshot.line_count())
+            .map(|row| matches!(snapshot.classify_row(row), BlockRowKind::Block { .. }))
+            .collect::<Vec<_>>()
+    };
+
+    for (content, last_row, rows) in [
+        ("line1", 0, vec![false, true]),
+        ("line1\nline2", 1, vec![false, false, true]),
+    ] {
+        let shared = Arc::new(RwLock::new(TextBuffer::with_text(
+            BufferId::new(0),
+            content,
+        )));
+        let multi_buffer = MultiBuffer::singleton(shared.clone());
+        let mut map = DisplayMap::new(multi_buffer, test_executor(), crate::test_notify());
+        map.snapshot();
+        map.insert_blocks(vec![BlockProperties::from_text(
+            BlockPlacement::Below(last_row),
+            vec!["extra".to_string()],
+            BlockStyle::Fixed,
+        )]);
+        let inserted = block_rows(&mut map);
+        shared
+            .write()
+            .expect("poisoned")
+            .edit(content.len()..content.len(), "!");
+
+        assert_eq!(
+            [inserted, block_rows(&mut map)],
+            [rows.clone(), rows],
+            "{content:?} after the insert, then after typing on its row"
+        );
+    }
+}
+
 /// Many blocks shifted by one edit land where a from-scratch build puts them.
 ///
 /// Where a single block ends up is a weak check. A sync that leaves the

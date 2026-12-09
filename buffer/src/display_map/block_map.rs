@@ -1841,24 +1841,32 @@ fn sync_incremental(
 
         let edit_end = new_end.min(wrap_line_count);
 
+        // A block below the last row stands on the text's end, which no later
+        // region reaches. A region ending there re-emits every block on it,
+        // since the old tree's suffix lacks any block inserted since it was
+        // built.
+        let ends_text = edit_end == wrap_line_count;
+
         // Discard the zero-width block transforms at the region's end, whose
         // blocks are re-emitted from `blocks_in_range` below.
         //
-        // A custom block the edit only shifted is the exception. The extension
-        // loop above runs the region out to the leading isomorphic transform's
-        // far boundary, and a shifted block lands exactly there, because the
-        // region's new end takes the same extension the block's rows took. The
-        // re-emission filter is strict (`block_start < edit_end`), so a block at
-        // that boundary would be dropped and never put back. Keeping its
-        // transform leaves it to the suffix, which relocates it by row
-        // arithmetic. Blocks the edit collapsed, inserted, or removed resolve
-        // inside the region and re-emit normally.
+        // Short of the text's end, a custom block the edit only shifted is the
+        // exception. The extension loop above runs the region out to the
+        // leading isomorphic transform's far boundary, and a shifted block
+        // lands exactly there, because the region's new end takes the same
+        // extension the block's rows took. The re-emission filter is strict
+        // there (`block_start < edit_end`), so a block at that boundary would
+        // be dropped and never put back. Keeping its transform leaves it to
+        // the suffix, which relocates it by row arithmetic. Blocks the edit
+        // collapsed, inserted, or removed resolve inside the region and
+        // re-emit normally.
         while let Some(item) = cursor.item() {
             if item.summary.input_rows != 0 || item.block.is_none() {
                 break;
             }
 
-            if let Some(Block(stale)) = item.block.as_ref()
+            if !ends_text
+                && let Some(Block(stale)) = item.block.as_ref()
                 && let Some(current) = custom_blocks_by_id.get(&stale.id)
             {
                 let start = placement_wrap_rows(&current.placement, wrap_snapshot).start;
@@ -1932,7 +1940,7 @@ fn sync_incremental(
                     } else {
                         new_start
                     };
-                    if block_start < edit_end && block_end >= first_row {
+                    if (block_start < edit_end || ends_text) && block_end >= first_row {
                         Some((placement, b))
                     } else {
                         if block_start >= edit_end {
