@@ -2336,6 +2336,9 @@ pub(crate) fn pump_lsp_jumps(stoat: &mut Stoat) -> bool {
 /// [`editor_view::frame_jump_on_block`]. A jump with no block lands per
 /// [`editor_view::land_jump`], centered when the cursor leaves the padding
 /// band.
+///
+/// In an editor showing chosen ranges, a destination on a hidden row lands on
+/// the nearest shown point per [`EditorState::confine_selections`].
 pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<ops::Range<usize>>) {
     super::jump::push_jump(stoat);
     if super::diff_changes::land_jump_in_stack(stoat, path, offset) {
@@ -2357,6 +2360,7 @@ pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<o
     let Some(editor) = crate::action_handlers::focused_editor_mut(stoat) else {
         return;
     };
+    editor.confine_selections(None);
 
     // Landing in another file shows its editor in the pane, so the center
     // waits for the rows the next paint measures.

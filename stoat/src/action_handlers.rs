@@ -170,6 +170,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
     conflict_view::set_chip_menu(stoat, None);
     let modal_before = keymap_state::active_modal(stoat);
 
+    let carets = focused_editor_mut(stoat).and_then(|editor| editor.caret_snapshot());
     let group_buffer = if manages_own_undo_group(action.kind()) {
         None
     } else {
@@ -1448,6 +1449,9 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::OpenLastPicker => open_last_picker(stoat),
     };
     end_action_group(stoat, group_buffer);
+    if let Some(editor) = focused_editor_mut(stoat) {
+        editor.confine_selections(carets.as_ref());
+    }
     if matches!(effect, UpdateEffect::Redraw) && is_picker_open_kind(action.kind()) {
         stoat.last_picker_action = Some(action.def().name());
     }

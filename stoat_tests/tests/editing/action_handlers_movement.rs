@@ -1,3 +1,5 @@
+use crossterm::event::{MouseButton, MouseEventKind};
+use ratatui::layout::Rect;
 use std::{
     ops::Range,
     path::{Path, PathBuf},
@@ -17,6 +19,7 @@ use stoat::{
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     keymap::{ResolvedAction, ResolvedArg},
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
+    test_fixture::mouse_event,
     test_harness::{
         TestHarness, editor,
         editor::{focused_buffer_path, focused_cursor_point, focused_head_row, place_cursor},
@@ -10442,4 +10445,212 @@ fn select_mode_quote_arms_the_register_select() {
 
     h.type_keys("\"");
     assert!(h.stoat.pending_register_select);
+}
+
+/// Rows 0 to 11, one word each, the last ending in a newline.
+const TWELVE: &str = "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\n";
+
+/// A harness over `text` showing the rows of `first`, then those of `second`.
+fn showing(text: &str, first: Range<u32>, second: Range<u32>) -> TestHarness {
+    let mut h = TestHarness::with_size(30, 10);
+    h.seed_focused_buffer(text);
+    h.show_line_ranges(&[(first, None), (second, None)], None);
+    h
+}
+
+/// A harness over [`TWELVE`] showing rows 8 and 9, then rows 1 and 2, with the
+/// cursor at the start of row 1, the nearest shown point to where it stood.
+fn reordered_twelve() -> TestHarness {
+    showing(TWELVE, 8..10, 1..3)
+}
+
+/// [`reordered_twelve`] with its cursor on the cell at `(row, column)`.
+fn reordered_twelve_at(row: u32, column: u32) -> TestHarness {
+    let mut h = reordered_twelve();
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    place_cursor(editor, row, column);
+    h
+}
+
+/// The offset of `(row, column)` in [`TWELVE`].
+fn twelve_offset(row: usize, column: usize) -> usize {
+    TWELVE
+        .split_inclusive('\n')
+        .take(row)
+        .map(str::len)
+        .sum::<usize>()
+        + column
+}
+
+/// The focused editor's text area as a fresh frame paints it.
+fn painted_text_rect(h: &mut TestHarness) -> Rect {
+    h.snapshot();
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    editor.text_rect.expect("a painted text rect")
+}
+
+/// The rows the focused editor paints in its text area, blank rows dropped.
+fn painted_rows(h: &mut TestHarness) -> Vec<String> {
+    let text = painted_text_rect(h);
+    h.rendered_text()
+        .lines()
+        .skip(usize::from(text.y))
+        .take(usize::from(text.height))
+        .map(|row| {
+            let cells: String = row
+                .chars()
+                .skip(usize::from(text.x))
+                .take(usize::from(text.width))
+                .collect();
+            cells.trim_end().to_string()
+        })
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+#[test]
+fn moving_right_off_a_shown_range_enters_the_range_below() {
+    let mut h = reordered_twelve_at(9, 4);
+    h.type_keys("l");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(1, 0));
+}
+
+#[test]
+fn moving_left_off_a_shown_range_enters_the_range_above() {
+    let mut h = reordered_twelve();
+    h.type_keys("h");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(9, 4));
+}
+
+#[test]
+fn moving_down_crosses_into_the_range_below() {
+    let mut h = reordered_twelve_at(9, 0);
+    h.type_keys("j");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(1, 0));
+}
+
+#[test]
+fn moving_right_at_the_last_shown_range_stays() {
+    let mut h = reordered_twelve_at(2, 3);
+    h.type_keys("l");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(2, 3));
+}
+
+#[test]
+fn goto_line_on_a_hidden_line_lands_on_the_next_shown_range() {
+    let mut h = reordered_twelve();
+    h.type_keys("5 G");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(8, 0));
+    assert_eq!(painted_rows(&mut h), ["eight", "nine", "one", "two"]);
+}
+
+#[test]
+fn goto_line_past_the_last_shown_range_lands_on_its_end() {
+    let mut h = reordered_twelve();
+    h.type_keys("1 2 G");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(9, 4));
+}
+
+#[test]
+fn search_match_in_a_hidden_run_lands_on_the_next_shown_range() {
+    let mut h = reordered_twelve();
+    h.type_keys("/");
+    h.type_text("five");
+    h.type_keys("enter");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(8, 0));
+}
+
+#[test]
+fn extending_a_selection_stops_at_the_range_edge() {
+    let mut h = reordered_twelve_at(8, 0);
+    h.type_keys("v j j j j");
+    assert_eq!(
+        h.selection_spans(),
+        [(twelve_offset(8, 0), twelve_offset(10, 0), false)]
+    );
+}
+
+#[test]
+fn select_all_under_ranges_selects_one_range() {
+    let mut h = reordered_twelve();
+    h.type_keys("%");
+    assert_eq!(
+        h.selection_spans(),
+        [(twelve_offset(1, 0), twelve_offset(3, 0), false)]
+    );
+}
+
+#[test]
+fn a_click_on_a_shown_row_places_the_cursor_on_its_real_line() {
+    let mut h = reordered_twelve();
+    let text = painted_text_rect(&mut h);
+    let press = MouseEventKind::Down(MouseButton::Left);
+    h.stoat.update(mouse_event(press, text.x + 1, text.y + 2));
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(1, 1));
+}
+
+#[test]
+fn dragging_into_the_range_below_stops_at_the_range_edge() {
+    let mut h = reordered_twelve();
+    let text = painted_text_rect(&mut h);
+    let press = MouseEventKind::Down(MouseButton::Left);
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    h.stoat.update(mouse_event(press, text.x, text.y));
+    h.stoat.update(mouse_event(drag, text.x, text.y + 2));
+    assert_eq!(
+        h.selection_spans(),
+        [(twelve_offset(8, 0), twelve_offset(10, 0), false)]
+    );
+}
+
+#[test]
+fn moving_left_at_the_first_shown_range_stays() {
+    let mut h = reordered_twelve_at(8, 0);
+    h.type_keys("h");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(8, 0));
+}
+
+#[test]
+fn moving_left_into_a_range_ending_the_text_lands_past_its_last_character() {
+    let mut h = showing("a\nb\nc", 2..3, 1..2);
+    h.type_keys("h");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(2, 1));
+}
+
+#[test]
+fn goto_line_back_into_a_hidden_run_lands_on_the_next_shown_range() {
+    let mut h = showing(TWELVE, 8..10, 4..6);
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    place_cursor(editor, 5, 0);
+    h.type_keys("2 G");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(4, 0));
+}
+
+#[test]
+fn a_match_reaching_into_a_shown_range_keeps_its_shown_part() {
+    let mut h = reordered_twelve();
+    h.type_keys("/");
+    h.type_text("seven\\neight");
+    h.type_keys("enter");
+    let searched = h.selection_spans();
+
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    place_cursor(editor, 9, 0);
+    h.type_keys("n");
+    let shown_part = [(twelve_offset(8, 0), twelve_offset(8, 5), false)];
+    assert_eq!(
+        [searched, h.selection_spans()],
+        [shown_part; 2],
+        "a repeat from the row below the match lands the same"
+    );
+}
+
+#[test]
+fn a_clamped_selection_keeps_its_column() {
+    let mut h = reordered_twelve_at(8, 2);
+    h.type_keys("v j j k");
+    assert_eq!(
+        h.selection_spans(),
+        [(twelve_offset(8, 2), twelve_offset(8, 3), false)]
+    );
 }

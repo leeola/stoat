@@ -1290,6 +1290,30 @@ impl DisplaySnapshot {
         self.layer().layer_row(buffer_row)
     }
 
+    /// The shown range holding real offset `offset`, as its index in list
+    /// order, or `None` for an offset on a hidden row.
+    ///
+    /// A range holds the cell past its last row, the newline ending that row or
+    /// the end of the text, so every cell a block cursor on a shown row covers
+    /// has a range. With no ranges shown the whole buffer is range 0.
+    pub fn shown_slot(&self, offset: usize) -> Option<usize> {
+        self.layer().shown_slot(offset)
+    }
+
+    /// The real bytes of the shown range at list index `slot`, from the start
+    /// of its first row through the newline ending its last row when one does.
+    ///
+    /// `slot` must be below [`Self::shown_slot_count`].
+    pub fn shown_slot_range(&self, slot: usize) -> Range<usize> {
+        self.layer().shown_slot_range(slot)
+    }
+
+    /// How many ranges show, the whole buffer counting as one when no ranges
+    /// show.
+    pub fn shown_slot_count(&self) -> usize {
+        self.layer().shown_slot_count()
+    }
+
     /// The real bytes display rows `rows` show, one range per run of them
     /// inside one shown range, in display order.
     ///

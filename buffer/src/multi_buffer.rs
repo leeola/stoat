@@ -420,6 +420,36 @@ impl MultiBufferSnapshot {
         }
     }
 
+    /// The list index of the shown range holding real offset `real`, or `None`
+    /// for an offset on a hidden row.
+    ///
+    /// A range holds the cell past its last row, the newline ending that row or
+    /// the end of the text. With no ranges shown the whole buffer is range 0.
+    pub(crate) fn shown_slot(&self, real: usize) -> Option<usize> {
+        match &self.shown {
+            Some(table) => table.slot_at(real),
+            None => (real <= self.rope().len()).then_some(0),
+        }
+    }
+
+    /// The real bytes of the shown range at list index `slot`, through the
+    /// newline ending its last row when one does.
+    pub(crate) fn shown_slot_range(&self, slot: usize) -> Range<usize> {
+        match &self.shown {
+            Some(table) => {
+                let real = &table.slots[slot].real;
+                real.start..(real.end + 1).min(self.buffer_snapshot.visible_text.len())
+            },
+            None => 0..self.rope().len(),
+        }
+    }
+
+    /// How many ranges show, the whole buffer counting as one when no ranges
+    /// show.
+    pub(crate) fn shown_slot_count(&self) -> usize {
+        self.shown.as_ref().map_or(1, |table| table.slots.len())
+    }
+
     /// The row of this snapshot's text that stands for real row `real_row`.
     ///
     /// A hidden row stands at the first row of the next shown range in real

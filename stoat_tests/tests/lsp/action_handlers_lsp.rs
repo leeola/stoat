@@ -913,6 +913,25 @@ fn goto_definition_jumps_within_same_file() {
 }
 
 #[test]
+fn a_definition_on_a_hidden_line_lands_on_the_next_shown_range() {
+    let mut h = TestHarness::with_size(80, 24);
+    enable_goto_definition(&h);
+    let root = seed(&mut h, &[("main.rs", "abc\ndef\nghi\njkl\n")]);
+    let path = root.join("main.rs");
+    open_buffer(&mut h, path.clone());
+    h.show_line_ranges(&[(0..1, None), (3..4, None)], None);
+
+    let path = path.to_str().unwrap();
+    h.fake_lsp().set_definition(path, 0, 0, path, 2, 0);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    h.settle();
+    assert_eq!(
+        stoat::test_harness::editor::focused_cursor_point(&mut h.stoat),
+        Point::new(3, 0)
+    );
+}
+
+#[test]
 fn goto_definition_over_a_link_lands_on_the_name() {
     use lsp_types::{Position, Range};
 

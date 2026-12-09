@@ -3644,6 +3644,36 @@ fn layer_row_answers_none_for_a_hidden_row() {
 }
 
 #[test]
+fn shown_slots_hold_their_rows_and_the_cell_past_the_last() {
+    let slots = |runs: &[(u32, u32)]| {
+        let (_, mut map) = showing(runs);
+        let snapshot = map.snapshot();
+        let ranges = (0..snapshot.shown_slot_count())
+            .map(|slot| snapshot.shown_slot_range(slot))
+            .collect();
+        let owners = [0, 8, 9, 19, 28, 29, 32].map(|offset| snapshot.shown_slot(offset));
+        (spans(ranges), owners)
+    };
+
+    assert_eq!(
+        [slots(&[(4, 6), (0, 2)]), slots(&[(6, 7)]), slots(&[])],
+        [
+            (
+                vec![(19, 29), (0, 9)],
+                [Some(1), Some(1), None, Some(0), Some(0), None, None]
+            ),
+            (
+                vec![(29, 32)],
+                [None, None, None, None, None, Some(0), Some(0)]
+            ),
+            (vec![(0, 32)], [Some(0); 7]),
+        ],
+        "a range reaches through its last row's newline, or the end of the text, and none set \
+         leaves the whole buffer as range 0"
+    );
+}
+
+#[test]
 fn shown_byte_ranges_list_each_run_in_display_order() {
     let (_, mut map) = showing(&[(4, 6), (0, 2)]);
     let snapshot = map.snapshot();

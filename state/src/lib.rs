@@ -92,6 +92,7 @@ pub mod sanitize;
 pub mod search_state;
 pub mod session_log;
 pub mod session_report;
+pub mod shown_selection;
 pub mod ssh;
 pub mod state_sweep;
 pub mod symbol_finder;
