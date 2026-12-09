@@ -4,7 +4,7 @@
 //! The layout changes only the blank space between tokens, so every token
 //! keeps its bytes. A number stays as typed, a string keeps its escapes, and
 //! a broken file lays out around its errors. A display can draw the layout
-//! over the unchanged text, and an edit can write it into the text.
+//! over the unchanged text, and [`super::format`] writes it into the text.
 //!
 //! A container stays on its line when the line fits in [`INLINE_WIDTH`]
 //! columns. It breaks with one entry a line when it is the root, holds a

@@ -9,14 +9,18 @@
 //! A deletion takes the entry with its comments and one separator, and a
 //! sort moves each entry with its comments and the spaces inside it. Either
 //! changes a comma only where an entry moves into or out of the last place.
+//!
+//! A format is the one edit that does not keep the file's style. It rewrites
+//! the whole file in the canonical [`layout`], and changes only the blank
+//! space between tokens.
 
 use crate::{
-    doc::{NodeRef, json},
+    doc::{Doc, NodeRef, json},
     edit::{self, TextEdit},
     shape,
     value::{Kind, Value},
 };
-use std::{borrow::Cow, cmp::Ordering, iter, ops::Range};
+use std::{borrow::Cow, cmp::Ordering, iter, ops::Range, sync::Arc};
 
 pub mod layout;
 
@@ -209,6 +213,30 @@ pub fn sort_values(list: &NodeRef) -> Vec<TextEdit> {
     let order = |a: &NodeRef, b: &NodeRef| Value::from(a.clone()).sort_cmp(&Value::from(b.clone()));
     reorder(list, false, &order, &mut edits);
     edits
+}
+
+/// The edits that rewrite `doc`'s text in the canonical layout.
+///
+/// Only the blank space between tokens changes, so every token keeps its
+/// bytes. A number and a string stay as typed, and a broken file formats
+/// around its errors.
+///
+/// The edits are in text order and do not overlap, so a caller can apply
+/// them as one change. A file already in the layout gives none, and so does
+/// a table or a YAML file, which the layout does not cover.
+///
+/// See also:
+/// - [`layout::gaps`] for the layout and the rules it follows.
+pub fn format(doc: &Arc<Doc>) -> Vec<TextEdit> {
+    let text = doc.text();
+    layout::gaps(doc)
+        .into_iter()
+        .filter(|gap| gap.text != text[gap.span.clone()])
+        .map(|gap| TextEdit {
+            range: gap.span,
+            text: gap.text,
+        })
+        .collect()
 }
 
 /// `entries` as `"key": value` joined by `, `, as a record with no entry to
@@ -447,7 +475,7 @@ fn ends_in_line_comment(entry: &NodeRef) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_entry, insert_keys, sort_keys, sort_values};
+    use super::{delete_entry, format, insert_keys, sort_keys, sort_values};
     use crate::{
         doc::{
             NodeRef,
@@ -455,7 +483,7 @@ mod tests {
             json::{self, Dialect},
         },
         edit::TextEdit,
-        fixtures::SETTINGS_JSONC,
+        fixtures::{SETTINGS_JSONC, STOAT_JSON},
     };
     use std::sync::Arc;
 
@@ -471,6 +499,14 @@ mod tests {
   },
 
   "theme": "ermine_night"
+}
+"#;
+
+    /// The StructStyleEdits board's minified object after `= f`.
+    const FORMATTED: &str = r#"{
+  "a": 1,
+  "b": 2,
+  "c": { "y": 9, "z": 0 }
 }
 "#;
 
@@ -846,6 +882,35 @@ mod tests {
         assert_eq!(sort_values(&doc.root()), Vec::new());
     }
 
+    #[test]
+    fn a_minified_file_formats_to_the_boards_five_lines() {
+        assert_eq!(formatted(r#"{"a":1,"b":2,"c":{"y":9,"z":0}}"#), FORMATTED);
+    }
+
+    #[test]
+    fn a_formatted_file_formats_to_nothing() {
+        let doc = json::read("t.json", Arc::from(FORMATTED), Dialect::Json);
+        assert_eq!(format(&doc), Vec::new());
+    }
+
+    /// The error board's file breaks its list that ends in a comma over
+    /// lines, and every token stays as written, the broken ones too.
+    #[test]
+    fn a_file_with_errors_keeps_every_token() {
+        let doc = json::read("stoat.json", Arc::from(STOAT_JSON), Dialect::Json);
+        let applied = apply(STOAT_JSON, &format(&doc));
+        let blank_free = |text: &str| text.split_whitespace().collect::<String>();
+
+        assert_eq!(blank_free(&applied), blank_free(STOAT_JSON));
+        assert_eq!(
+            applied,
+            STOAT_JSON.replace(
+                r#"["diff", "tables", "ron",]"#,
+                "[\n    \"diff\",\n    \"tables\",\n    \"ron\",\n  ]"
+            )
+        );
+    }
+
     /// `text`, read as JSON5, less the entry that `pick` finds from its root.
     fn deleted(text: &str, pick: impl FnOnce(NodeRef) -> Option<NodeRef>) -> String {
         let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
@@ -866,6 +931,12 @@ mod tests {
     fn values_sorted(text: &str) -> String {
         let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
         apply(text, &sort_values(&doc.root()))
+    }
+
+    /// `text`, read as JSON5, rewritten in the canonical layout.
+    fn formatted(text: &str) -> String {
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
+        apply(text, &format(&doc))
     }
 
     /// The edits that add `entries` to the root record of `text`, read as
