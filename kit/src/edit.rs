@@ -53,12 +53,12 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 ///
 /// A number read from a file writes as the file spells it, unless its reader
 /// had to respell it or a YAML alias copied it in, so `2_000` in a JSON file
-/// writes `2000`. A computed int
-/// writes bare, a float with a fraction or an exponent, and a decimal with its
-/// `d`, so each reads back as its own kind. A string writes in double quotes
-/// with its escapes, and a temporal behind `@`. A list, a record, and a tagged
-/// value write their elements the same way. A tagged value writes its tag
-/// before its payload, which no Kit literal reads back.
+/// writes `2000`. A computed int writes bare, a float with a fraction or an
+/// exponent, and a decimal with its `d`, so each reads back as its own kind. A
+/// string writes in double quotes with its escapes, and a temporal behind `@`.
+/// A list, a record, and a tagged value write their elements the same way. A
+/// tagged value writes its tag before its payload, which no Kit literal reads
+/// back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
         && node.kind().is_number()

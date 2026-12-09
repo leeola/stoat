@@ -244,7 +244,8 @@ mod tests {
     }
 
     fn json(text: &str) -> Value {
-        let doc = read_doc("meta", Arc::from(text), SourceFormat::Json).expect("the JSON reads");
+        let doc =
+            read_doc("meta", Arc::from(text), SourceFormat::Json, None).expect("the JSON reads");
         Value::Node(doc.root())
     }
 

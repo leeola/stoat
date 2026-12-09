@@ -688,7 +688,8 @@ impl DocBuilder {
 
     /// Adds the entry `<<` of a YAML merge key, for the alias spelled at
     /// `span`, and then a copy of each entry of the record the anchor `name`
-    /// holds whose key is not in `skip`, and answers that record's keys.
+    /// holds whose key is not in `skip`, and answers the `<<` entry and that
+    /// record's keys.
     ///
     /// The `<<` entry is a null of the form [`Form::Merge`] that takes the
     /// pending key's span. Each copied entry has the form [`Form::Merged`]
@@ -701,14 +702,19 @@ impl DocBuilder {
     /// record, merges no entry and answers no key. A reader passes as `skip`
     /// the keys of the mapping's own entries, and marks each of them that the
     /// answer holds with [`Self::overrides`].
-    pub fn merge(&mut self, span: Range<usize>, name: &str, skip: &[&str]) -> Vec<Arc<str>> {
+    pub fn merge(
+        &mut self,
+        span: Range<usize>,
+        name: &str,
+        skip: &[&str],
+    ) -> (NodeId, Vec<Arc<str>>) {
         let merge = self.push(NodeKind::Null, Some("<<"), span.clone());
         self.through(merge, Form::Merge, name);
         let Some((record, _)) = self
             .anchored(name)
             .filter(|&(record, _)| matches!(self.nodes[index(record)].kind, NodeKind::Record))
         else {
-            return Vec::new();
+            return (merge, Vec::new());
         };
 
         let entries: Vec<(NodeId, Option<Arc<str>>)> =
@@ -730,7 +736,8 @@ impl DocBuilder {
             let copy = self.copy(*entry, run, key.as_deref(), span.end..span.end);
             self.through(copy, Form::Merged, name);
         }
-        entries.into_iter().filter_map(|(_, key)| key).collect()
+        let keys = entries.into_iter().filter_map(|(_, key)| key).collect();
+        (merge, keys)
     }
 
     /// Marks `id`, an entry of a mapping that merges the record the anchor

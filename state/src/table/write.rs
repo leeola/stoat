@@ -11,7 +11,7 @@
 
 use crate::{
     app::Stoat,
-    cell_text, file_content,
+    cell_text, data_yaml, file_content,
     host::{
         Database, DuckHost, FsHost,
         duckdb::{self, TableWrite, WriteError},
@@ -42,6 +42,7 @@ use stoat_kit::{
     source::{DocRelation, Relation, Row},
     span::Span,
 };
+use stoat_language::Language;
 use stoat_scheduler::{Executor, Task};
 use stoat_text::Rope;
 use tokio::sync::{
@@ -220,6 +221,8 @@ enum JobRows {
         name: String,
         format: SourceFormat,
         doc: Option<Arc<Doc>>,
+        /// The editor's YAML grammar, which a YAML file reads with.
+        yaml: Option<Arc<Language>>,
     },
 }
 
@@ -238,6 +241,7 @@ impl JobRows {
                 name,
                 format,
                 doc,
+                yaml,
             } => {
                 let refusal =
                     |error: String| Diagnostic::new(Code::Source, step, format!("{name}: {error}"));
@@ -245,7 +249,7 @@ impl JobRows {
                     Some(doc) => doc,
                     None => {
                         let text = text.read().map_err(|error| refusal(error.to_string()))?;
-                        let doc = table::read_doc(&name, text, format)
+                        let doc = table::read_doc(&name, text, format, yaml.as_deref())
                             .map_err(|error| refusal(error.to_string()))?;
                         if let Some(guess) = table::guess(&doc) {
                             return Err(refusal(guess));
@@ -393,6 +397,7 @@ pub fn import_file(stoat: &mut Stoat, table: TableId, file: &Path, database: &Pa
     let redraw = Arc::clone(&stoat.redraw_notify);
     let duck = Arc::clone(&stoat.duck_host);
     let fs = Arc::clone(&stoat.fs_host);
+    let yaml = data_yaml::grammar(&stoat.language_registry);
     let ws = stoat.active_workspace_mut();
 
     let shown = paths::display_relative_with_home(file, &ws.git_root, None);
@@ -412,6 +417,7 @@ pub fn import_file(stoat: &mut Stoat, table: TableId, file: &Path, database: &Pa
         name,
         format,
         doc,
+        yaml,
     };
 
     let importing = format!("importing {shown} into {}", into.table);
@@ -847,6 +853,7 @@ mod tests {
                 name: "orders.json".to_string(),
                 format: SourceFormat::Json,
                 doc: None,
+                yaml: None,
             };
             file.read(Span::new(0, 0))
                 .map(|(_, rows)| rows.len())

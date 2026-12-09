@@ -392,6 +392,8 @@ fn source_formats_read_through_one_gz() {
         "a.json5",
         "a.jsonl",
         "a.ndjson",
+        "a.yaml",
+        "a.YML",
         "a.csv.gz",
         "a.csv.gz.gz",
         "a.txt",
@@ -411,6 +413,8 @@ fn source_formats_read_through_one_gz() {
             Some(SourceFormat::Json5),
             Some(SourceFormat::Ndjson),
             Some(SourceFormat::Ndjson),
+            Some(SourceFormat::Yaml),
+            Some(SourceFormat::Yaml),
             Some(SourceFormat::Csv),
             None,
             None,
@@ -499,6 +503,52 @@ fn the_table_command_opens_a_ron_tree() {
             ),
             (true, TableLayout::Tree, vec![row(0, "[0]", "Theme", false)]),
         ],
+    );
+}
+
+/// The table command opens a yaml file's table as a tree, its root mapping
+/// open over a row for each key and an alias read as its anchor's value,
+/// under the status words of a yaml file of one document.
+#[test]
+fn the_table_command_opens_a_yaml_tree() {
+    let mut h = TestHarness::default();
+    open(&mut h, "ci.yaml", "a: &x 1\nb: *x\n");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let table = focused_table(&h);
+    let status = table::status(table, false);
+    let rows: Vec<(u16, &str, &str, &str)> = table
+        .tree
+        .iter()
+        .map(|row| {
+            (
+                row.depth,
+                row.label.as_str(),
+                row.kind.as_str(),
+                row.value.as_str(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        (
+            matches!(focused_view(&h), View::Table(_)),
+            table.layout,
+            rows,
+            status.kind,
+            status.facts,
+        ),
+        (
+            true,
+            TableLayout::Tree,
+            vec![
+                (0, "[0]", "object \u{b7} 2 keys", ""),
+                (1, "a", "number", "1"),
+                (1, "b", "number", "1"),
+            ],
+            "raw yaml".to_string(),
+            "1 document \u{b7} 2 keys seen \u{b7} 0 schema warnings".to_string(),
+        ),
     );
 }
 
@@ -4027,7 +4077,7 @@ fn a_json_table_opens_as_a_tree_and_t_flips_it() {
                 (TableLayout::Tree, layout("tree")),
             ],
             TableLayout::Grid,
-            Some("tree view needs a json or ron source"),
+            Some("tree view needs a json, ron, or yaml source"),
         ),
     );
 }
@@ -4957,9 +5007,9 @@ fn enter_on_a_gz_table_reports_the_compressed_file() {
 }
 
 /// Enter refuses a cell of rows read before the file's last edit, of a grid
-/// with no rows, of rows of another file, and of a JSON or RON source shown as
-/// a grid. Only the JSON and RON sources refuse as a whole, each by its file's
-/// format.
+/// with no rows, of rows of another file, and of a JSON, RON, or YAML source
+/// shown as a grid. Only the JSON, RON, and YAML sources refuse as a whole,
+/// each by its file's format.
 ///
 /// The rows stay stale from the edit until the run over it has read the file,
 /// both while the run waits out its debounce and once it has started on a
@@ -4986,10 +5036,12 @@ fn enter_reports_why_a_cell_takes_no_edit() {
     json.type_keys("t");
     let mut ron = shown_table("theme.ron", "(name: \"a\", dim: 0.5)\n", 24);
     ron.type_keys("t");
+    let mut yaml = shown_table("ci.yaml", "name: a\ndim: 0.5\n", 24);
+    yaml.type_keys("t");
     let refused = |message: &str, editable| (Some(message.to_string()), TableFocus::Grid, editable);
 
     assert_eq!(
-        [waiting, started, empty, other, json, ron].map(enter_on_grid),
+        [waiting, started, empty, other, json, ron, yaml].map(enter_on_grid),
         [
             refused("the file changed; run again", true),
             refused("the file changed; run again", true),
@@ -4997,6 +5049,7 @@ fn enter_reports_why_a_cell_takes_no_edit() {
             refused("no cell here", true),
             refused("read only: json file", false),
             refused("read only: ron file", false),
+            refused("read only: yaml file", false),
         ],
     );
 }
@@ -5831,7 +5884,7 @@ fn an_import_of_a_file_that_does_not_parse_says_why() {
     set_text(&h, id, &broken);
     h.type_keys("space T i");
     h.settle();
-    let error = table::read_doc("sales.csv", Arc::from(broken), SourceFormat::Csv)
+    let error = table::read_doc("sales.csv", Arc::from(broken), SourceFormat::Csv, None)
         .expect_err("an unclosed quote does not parse");
 
     assert_eq!(

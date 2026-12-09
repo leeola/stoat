@@ -13,6 +13,7 @@ use crate::{
     buffer_registry::{BufferRegistry, ReadOnly},
     cell_text,
     data_view::{self, DataKind, Presentation},
+    data_yaml,
     diagnostics::{DiagnosticSet, PublishedSpan},
     display_map::syntax_theme::SyntaxStyles,
     editor_state::{EditorId, EditorState},
@@ -77,6 +78,7 @@ use stoat_kit::{
     syntax::parser,
     value::{Kind, Value},
 };
+use stoat_language::Language;
 use stoat_scheduler::{Executor, Task};
 use stoat_text::{Bias, Point, Rope};
 use tokio::sync::{
@@ -180,7 +182,8 @@ const WORKSPACE_DATABASE: &str = "stoat.duckdb";
 pub const NOTICE_KEYS: [(&str, &str); 2] = [("Space T i", "import as table"), ("Esc", "stay raw")];
 
 /// A document a query's source read, by its file's path and the CSV delimiter
-/// and header flag it was read with, `None` for a JSON, NDJSON, or RON file.
+/// and header flag it was read with, `None` for a JSON, NDJSON, RON, or YAML
+/// file.
 type DocKey = (PathBuf, Option<(u8, bool)>);
 
 new_key_type! {
@@ -205,6 +208,8 @@ pub enum SourceFormat {
     Ndjson,
     /// RON, which writes Rust's structs, enums, tuples, and maps.
     Ron,
+    /// YAML, whose aliases read as copies of their anchors' values.
+    Yaml,
 }
 
 impl SourceFormat {
@@ -213,12 +218,13 @@ impl SourceFormat {
     ///
     /// The status for a table with no tree words these, so a format joins it
     /// once it opens as a tree.
-    const STRUCTURED: [SourceFormat; 5] = [
+    const STRUCTURED: [SourceFormat; 6] = [
         SourceFormat::Json,
         SourceFormat::Jsonc,
         SourceFormat::Json5,
         SourceFormat::Ndjson,
         SourceFormat::Ron,
+        SourceFormat::Yaml,
     ];
 
     /// The format's short name, such as `csv`.
@@ -231,17 +237,18 @@ impl SourceFormat {
             SourceFormat::Json5 => "json5",
             SourceFormat::Ndjson => "ndjson",
             SourceFormat::Ron => "ron",
+            SourceFormat::Yaml => "yaml",
         }
     }
 
-    /// Whether the format holds JSON or RON records, which nest and need not
-    /// share their keys, so a table of it opens as a tree.
+    /// Whether the format holds JSON, RON, or YAML records, which nest and
+    /// need not share their keys, so a table of it opens as a tree.
     pub fn structured(self) -> bool {
         Self::STRUCTURED.contains(&self)
     }
 
     /// The formats whose tables open as a tree, in the words a status uses,
-    /// such as `json or ron`.
+    /// such as `json, ron, or yaml`.
     ///
     /// Each JSON dialect and NDJSON reads as `json`, since the status tells
     /// which sources show a tree and not how each spells its records.
@@ -256,7 +263,15 @@ impl SourceFormat {
                 words.push(word);
             }
         }
-        words.join(" or ")
+
+        let Some((last, rest)) = words.split_last() else {
+            return String::new();
+        };
+        match rest {
+            [] => last.to_string(),
+            [first] => format!("{first} or {last}"),
+            _ => format!("{}, or {last}", rest.join(", ")),
+        }
     }
 }
 
@@ -298,8 +313,9 @@ impl TableSource {
         }
     }
 
-    /// Whether the source holds JSON or RON records, which nest, so a table
-    /// of it opens as a tree. A database's relation is flat, so it never does.
+    /// Whether the source holds JSON, RON, or YAML records, which nest, so a
+    /// table of it opens as a tree. A database's relation is flat, so it never
+    /// does.
     pub fn structured(&self) -> bool {
         self.format().is_some_and(SourceFormat::structured)
     }
@@ -773,8 +789,8 @@ pub struct TableStatus {
     /// `query` for rows a query derived.
     pub kind: String,
     /// The shape of the source, its columns for a CSV or a TSV, its records
-    /// for JSON or NDJSON, its root for RON, and its columns, rows, and
-    /// comment for a relation.
+    /// for JSON or NDJSON, its root for RON, its documents for YAML, and its
+    /// columns, rows, and comment for a relation.
     /// Empty before the source's first read.
     pub facts: String,
     /// The cursor's row out of the rows and its column's name for a file, or
@@ -829,8 +845,8 @@ pub struct CellEdit {
 pub enum CellRefusal {
     /// The source's buffer must not write back to its file.
     ReadOnly(ReadOnly),
-    /// The source is JSON, NDJSON, or RON, in this format, whose values a
-    /// cell edit does not write.
+    /// The source is JSON, NDJSON, RON, or YAML, in this format, whose values
+    /// a cell edit does not write.
     Structured(SourceFormat),
     /// The rows came from a `group`, an `aggregate`, or a `join`, so a cell
     /// maps to no one field of the source.
@@ -849,14 +865,15 @@ pub enum CellRefusal {
 impl CellRefusal {
     /// The status line's words for the refusal.
     ///
-    /// A structured source reads as a `ron file` for RON and as a `json file`
-    /// for any JSON dialect or NDJSON.
+    /// A structured source reads as a `ron file` for RON, a `yaml file` for
+    /// YAML, and a `json file` for any JSON dialect or NDJSON.
     pub fn message(self) -> &'static str {
         match self {
             CellRefusal::ReadOnly(ReadOnly::Compressed) => "read only: compressed file",
             CellRefusal::ReadOnly(ReadOnly::Permission) => "read only: no write access",
             CellRefusal::ReadOnly(ReadOnly::Revision) => "read only: revision",
             CellRefusal::Structured(SourceFormat::Ron) => "read only: ron file",
+            CellRefusal::Structured(SourceFormat::Yaml) => "read only: yaml file",
             CellRefusal::Structured(_) => "read only: json file",
             CellRefusal::QueryResult => "read only: query result",
             CellRefusal::Stale => "the file changed; run again",
@@ -926,7 +943,7 @@ pub enum TableLayout {
     /// The rows as a grid of their Path Columns.
     Grid,
     /// Each record and the values inside it as rows of a path, a type, and a
-    /// value, which a JSON, NDJSON, or RON source opens in.
+    /// value, which a JSON, NDJSON, RON, or YAML source opens in.
     Tree,
 }
 
@@ -1110,8 +1127,8 @@ pub struct TableState {
     /// The frame the grid draws in, by whether the last planned run's rows
     /// each map to one record of the source.
     pub frame: FrameKind,
-    /// How the table lays its rows out, a tree for a JSON, NDJSON, or RON
-    /// source when it opens and a grid for any other.
+    /// How the table lays its rows out, a tree for a JSON, NDJSON, RON, or
+    /// YAML source when it opens and a grid for any other.
     pub layout: TableLayout,
     /// The rows of the tree of [`Self::result`], which the tree layout draws.
     pub tree: Vec<TreeRow>,
@@ -1430,9 +1447,9 @@ impl TableState {
     /// Flip the table between its grid and its tree, and answer whether it
     /// flipped.
     ///
-    /// Only a JSON, NDJSON, or RON source has a tree, so a CSV, a TSV, and a
-    /// database's relation keep their grid. A flip puts the grid's cursor on
-    /// its cell, since the tree has no row numbers to stand on.
+    /// Only a JSON, NDJSON, RON, or YAML source has a tree, so a CSV, a TSV,
+    /// and a database's relation keep their grid. A flip puts the grid's
+    /// cursor on its cell, since the tree has no row numbers to stand on.
     pub fn toggle_layout(&mut self) -> bool {
         if !self.source.structured() {
             return false;
@@ -2589,7 +2606,12 @@ impl Job {
             } => {
                 let doc = match doc {
                     Some(doc) => doc.at_revision(version),
-                    None => match read_doc(&name, Arc::from(rope.to_string()), format) {
+                    None => match read_doc(
+                        &name,
+                        Arc::from(rope.to_string()),
+                        format,
+                        catalog.sources.yaml.as_deref(),
+                    ) {
                         Ok(doc) => {
                             // Marked before `Loaded` shares it, so the mark
                             // copies nothing.
@@ -2707,6 +2729,9 @@ struct Sources {
     /// The token every DuckDB relation of the run reads under, which the
     /// table cancels once it stops wanting the run.
     cancel: Cancel,
+    /// The editor's YAML grammar, which a YAML source reads with, or `None`
+    /// when none is loaded.
+    yaml: Option<Arc<Language>>,
 }
 
 impl Sources {
@@ -2780,6 +2805,8 @@ pub(crate) struct RunContext<'a> {
     files: Option<&'a Arc<Vec<PathBuf>>>,
     fs: &'a Arc<dyn FsHost>,
     duck: &'a Arc<dyn DuckHost>,
+    /// The editor's YAML grammar, which a YAML source reads with.
+    yaml: Option<Arc<Language>>,
 }
 
 impl RunContext<'_> {
@@ -2823,6 +2850,7 @@ impl RunContext<'_> {
             duck: Arc::clone(self.duck),
             databases,
             cancel: Cancel::new(),
+            yaml: self.yaml.clone(),
         }
     }
 }
@@ -2904,7 +2932,7 @@ impl TableCatalog {
         let text = self.sources.text(path).map_err(|error| failed(&error))?;
         let doc = match csv {
             Some(options) => csv::parse(&name, text, options),
-            None => read_doc(&name, text, format),
+            None => read_doc(&name, text, format, self.sources.yaml.as_deref()),
         }
         .map_err(|error| failed(&error))?;
         if let Some(guess) = guess(&doc) {
@@ -3331,6 +3359,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         finder_path_cache,
         fs_host,
         duck_host,
+        language_registry,
         ..
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
@@ -3376,6 +3405,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             .map(|cache| &cache.paths),
         fs: fs_host,
         duck: duck_host,
+        yaml: data_yaml::grammar(language_registry),
     };
     for table in ws.tables.values_mut().filter(|table| !table.parked) {
         let source = match table.source.buffer().map(|id| ws.buffers.get(id)) {
@@ -3876,6 +3906,7 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 /// reads as one object. NDJSON reads its lines. A RON root that is a struct
 /// with a name reads the name and its fields, such as
 /// `struct Theme · 6 fields`, and any other RON root reads as one object.
+/// A YAML file reads its documents, such as `2 documents`.
 ///
 /// A document with errors adds their count, so its shape is not taken for a
 /// clean file's.
@@ -3906,6 +3937,7 @@ fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
                 None => "1 object".to_string(),
             }
         },
+        SourceFormat::Yaml => counted(doc.record_count(), "document"),
     };
     match doc.error_count() {
         0 => shape,
@@ -3956,11 +3988,11 @@ fn counted(n: usize, noun: &str) -> String {
 /// 10 rows`, and the notes after it, each a step's count of the rows it
 /// skipped and why, such as `1 skipped: qty is a string`.
 ///
-/// The count reads `records` for a JSON, JSONC, JSON5, NDJSON, or RON source
-/// and `rows` for a delimited one or a database's relation, and gives the
-/// source's total when the source knows it and the run kept another number.
-/// Both are empty until a run ends. The strip colors the notes apart from the
-/// count.
+/// The count reads `records` for a JSON, JSONC, JSON5, NDJSON, RON, or YAML
+/// source and `rows` for a delimited one or a database's relation, and gives
+/// the source's total when the source knows it and the run kept another
+/// number. Both are empty until a run ends. The strip colors the notes apart
+/// from the count.
 pub fn count_text(table: &TableState) -> (String, String) {
     let Some(summary) = &table.result.summary else {
         return (String::new(), String::new());
@@ -4127,6 +4159,7 @@ pub fn source_format(path: &Path) -> Option<SourceFormat> {
         "json5" => Some(SourceFormat::Json5),
         "ndjson" | "jsonl" => Some(SourceFormat::Ndjson),
         "ron" => Some(SourceFormat::Ron),
+        "yaml" | "yml" => Some(SourceFormat::Yaml),
         _ => None,
     }
 }
@@ -4141,7 +4174,7 @@ fn has_stem(path: &Path, name: &str) -> bool {
 }
 
 /// The reader options `options` give a source of `format`, or `None` for a
-/// JSON, JSONC, JSON5, NDJSON, or RON source, which takes none.
+/// JSON, JSONC, JSON5, NDJSON, RON, or YAML source, which takes none.
 ///
 /// A CSV or a TSV takes `delimiter`, one character, and `header`, a bool.
 fn csv_options(
@@ -4164,7 +4197,8 @@ fn csv_options(
         | SourceFormat::Jsonc
         | SourceFormat::Json5
         | SourceFormat::Ndjson
-        | SourceFormat::Ron => {
+        | SourceFormat::Ron
+        | SourceFormat::Yaml => {
             return match options.first() {
                 Some(option) => Err(refused(&option.name)),
                 None => Ok(None),
@@ -4197,10 +4231,19 @@ fn csv_options(
 /// Reads `text` as a document of `format`, named `name`.
 ///
 /// A JSON text reads in the dialect that a modeline on its first line picks,
-/// as [`json::modeline`] finds one, or else as plain JSON. A text of any JSON
-/// dialect, of NDJSON, or of RON always reads, and the document carries its
-/// errors as problems. Only a CSV or a TSV text can fail to read.
-pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<Doc>, DocError> {
+/// as [`json::modeline`] finds one, or else as plain JSON. A YAML text reads
+/// from the tree that `yaml`, the editor's YAML grammar, parses.
+///
+/// A text of any JSON dialect, of NDJSON, or of RON always reads, as does a
+/// YAML text when `yaml` is given, and the document carries its errors as
+/// problems. A CSV or a TSV text can fail to read, and so can a YAML text
+/// when `yaml` is `None`.
+pub fn read_doc(
+    name: &str,
+    text: Arc<str>,
+    format: SourceFormat,
+    yaml: Option<&Language>,
+) -> Result<Arc<Doc>, DocError> {
     match format {
         SourceFormat::Csv => csv::parse(name, text, CsvOptions::default()),
         SourceFormat::Tsv => csv::parse(
@@ -4219,6 +4262,14 @@ pub fn read_doc(name: &str, text: Arc<str>, format: SourceFormat) -> Result<Arc<
         SourceFormat::Json5 => Ok(json::read(name, text, Dialect::Json5)),
         SourceFormat::Ndjson => Ok(json::read(name, text, Dialect::Ndjson)),
         SourceFormat::Ron => Ok(ron::read(name, text)),
+        SourceFormat::Yaml => match yaml {
+            Some(language) => Ok(data_yaml::read(name, text, language)),
+            None => Err(DocError {
+                line: 1,
+                column: 1,
+                message: "no YAML grammar is loaded".to_string(),
+            }),
+        },
     }
 }
 
@@ -4326,6 +4377,7 @@ mod tests {
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
+        data_yaml,
         editor_state::EditorId,
         host::{
             Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost, RelationInfo,
@@ -4359,6 +4411,7 @@ mod tests {
         syntax::parser,
         value::{Record, Value},
     };
+    use stoat_language::LanguageRegistry;
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
     use tokio::sync::{
@@ -4373,7 +4426,7 @@ mod tests {
     const LOCKED: &str = "a.duckdb: cannot open /w/a.duckdb: locked";
 
     fn csv(text: &str) -> Arc<Doc> {
-        read_doc("sales.csv", Arc::from(text), SourceFormat::Csv).expect("the CSV reads")
+        read_doc("sales.csv", Arc::from(text), SourceFormat::Csv, None).expect("the CSV reads")
     }
 
     fn job(text: &str, format: SourceFormat, query: &str) -> Job {
@@ -4402,6 +4455,7 @@ mod tests {
             duck: Arc::new(MemoryDuckHost::new()),
             databases: Vec::new(),
             cancel: Cancel::new(),
+            yaml: None,
         }
     }
 
@@ -4466,8 +4520,8 @@ mod tests {
 
     /// The records of the JSON array `text`, a row each.
     fn json_rows(text: &str) -> Vec<Row> {
-        let doc =
-            read_doc("orders.json", Arc::from(text), SourceFormat::Json).expect("the JSON reads");
+        let doc = read_doc("orders.json", Arc::from(text), SourceFormat::Json, None)
+            .expect("the JSON reads");
         Arc::new(DocRelation(doc)).scan().collect()
     }
 
@@ -4864,7 +4918,8 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let held = read_doc("t.json", Arc::from(text), SourceFormat::Json).expect("the JSON reads");
+        let held =
+            read_doc("t.json", Arc::from(text), SourceFormat::Json, None).expect("the JSON reads");
 
         assert_eq!(
             [revisions(set(None)), revisions(set(Some(held)))],
@@ -4912,13 +4967,22 @@ mod tests {
         );
     }
 
+    /// Each format reads its text, and a YAML text with no grammar to read it
+    /// does not.
     #[test]
     fn each_format_reads_its_text() {
-        let read = |text: &str, format| {
-            read_doc("t", Arc::from(text), format)
-                .map(|doc| (doc.record_count(), doc.columns().len()))
-                .map_err(|error| error.to_string())
+        let grammar = data_yaml::grammar(&LanguageRegistry::deferred());
+        let with = |yaml: bool, text: &str, format| {
+            read_doc(
+                "t",
+                Arc::from(text),
+                format,
+                grammar.as_deref().filter(|_| yaml),
+            )
+            .map(|doc| (doc.record_count(), doc.columns().len()))
+            .map_err(|error| error.to_string())
         };
+        let read = |text: &str, format| with(true, text, format);
 
         assert_eq!(
             [
@@ -4929,6 +4993,8 @@ mod tests {
                 read("[1,]", SourceFormat::Jsonc),
                 read("1\n2\n3\n", SourceFormat::Ndjson),
                 read("Theme(a: 1,)", SourceFormat::Ron),
+                read("a: 1\n---\nb: 2\n", SourceFormat::Yaml),
+                with(false, "a: 1\n", SourceFormat::Yaml),
             ],
             [
                 Ok((1, 2)),
@@ -4937,7 +5003,9 @@ mod tests {
                 Ok((2, 0)),
                 Ok((1, 0)),
                 Ok((3, 0)),
-                Ok((1, 0))
+                Ok((1, 0)),
+                Ok((2, 0)),
+                Err("line 1, column 1: no YAML grammar is loaded".to_string()),
             ],
         );
         assert_eq!(
@@ -4948,7 +5016,8 @@ mod tests {
                 SourceFormat::Jsonc,
                 SourceFormat::Json5,
                 SourceFormat::Ndjson,
-                SourceFormat::Ron
+                SourceFormat::Ron,
+                SourceFormat::Yaml
             ]
             .map(|format| (format.label(), format.structured())),
             [
@@ -4958,7 +5027,8 @@ mod tests {
                 ("jsonc", true),
                 ("json5", true),
                 ("ndjson", true),
-                ("ron", true)
+                ("ron", true),
+                ("yaml", true)
             ],
         );
     }
@@ -4991,6 +5061,7 @@ mod tests {
             "rows.json",
             Arc::from(r#"[{"n": 1}, {"n": "12345"}, {"n": 2}]"#),
             SourceFormat::Json,
+            None,
         )
         .expect("the JSON reads");
         let rows: Vec<Row> = Arc::new(DocRelation(doc)).scan().collect();
@@ -5211,17 +5282,20 @@ mod tests {
     /// object and a root array by its elements, one of them singular, a JSON
     /// file's errors by their count, NDJSON by its lines with their thousands
     /// grouped, a RON root struct with a name by the name and its fields, any
-    /// other RON root as one object, and nothing before the first read.
+    /// other RON root as one object, a YAML file by its documents, and nothing
+    /// before the first read.
     ///
     /// The format's dialect decides the errors. JSONC takes a trailing comma,
     /// JSON5 a leading dot too, and a JSON file with a modeline for JSON5
     /// reads as JSON5.
     #[test]
     fn status_facts_follow_the_format() {
+        let grammar = data_yaml::grammar(&LanguageRegistry::deferred());
         let facts = |format, text: Option<&str>| {
             let mut table = unloaded("t", format);
             table.doc = text.map(|text| {
-                let doc = read_doc("t", Arc::from(text), format).expect("the text reads");
+                let doc = read_doc("t", Arc::from(text), format, grammar.as_deref())
+                    .expect("the text reads");
                 (0, doc)
             });
             status(&table, false).facts
@@ -5242,6 +5316,9 @@ mod tests {
                 facts(SourceFormat::Ron, Some("Theme(a: 1, b: 2)")),
                 facts(SourceFormat::Ron, Some("Theme(a: 1")),
                 facts(SourceFormat::Ron, Some("(a: 1)")),
+                facts(SourceFormat::Yaml, Some("a: 1\n")),
+                facts(SourceFormat::Yaml, Some("a: 1\n---\nb: 2\n")),
+                facts(SourceFormat::Yaml, Some("[1, 2")),
                 facts(SourceFormat::Csv, None),
             ],
             [
@@ -5257,6 +5334,9 @@ mod tests {
                 "struct Theme \u{b7} 2 fields",
                 "struct Theme \u{b7} 1 field \u{b7} 1 error",
                 "1 object",
+                "1 document",
+                "2 documents",
+                "1 document \u{b7} 1 error",
                 "",
             ],
         );
@@ -5864,8 +5944,8 @@ mod tests {
     /// columns the records', with its tree walked.
     fn json_table(text: &str) -> TableState {
         let mut table = unloaded("orders.json", SourceFormat::Json);
-        let doc =
-            read_doc("orders.json", Arc::from(text), SourceFormat::Json).expect("the JSON reads");
+        let doc = read_doc("orders.json", Arc::from(text), SourceFormat::Json, None)
+            .expect("the JSON reads");
         table.result.rows = Arc::new(DocRelation(Arc::clone(&doc))).scan().collect();
         table.result.columns = shape::columns(&table.result.rows);
         table.doc = Some((0, doc));
@@ -5977,19 +6057,21 @@ mod tests {
         );
     }
 
-    /// A JSON, NDJSON, or RON table opens as a tree and flips between its tree
-    /// and its grid, and a CSV keeps its grid.
+    /// A JSON, NDJSON, RON, or YAML table opens as a tree and flips between
+    /// its tree and its grid, and a CSV keeps its grid.
     #[test]
     fn only_a_structured_table_flips_its_layout() {
         let mut csv = unloaded("sales.csv", SourceFormat::Csv);
         let mut ndjson = unloaded("orders.ndjson", SourceFormat::Ndjson);
         let mut ron = unloaded("theme.ron", SourceFormat::Ron);
-        let opened = (csv.layout, ndjson.layout, ron.layout);
+        let mut yaml = unloaded("ci.yaml", SourceFormat::Yaml);
+        let opened = (csv.layout, ndjson.layout, ron.layout, yaml.layout);
         let csv_flips = csv.toggle_layout();
         let flips = [
             ndjson.toggle_layout(),
             ndjson.toggle_layout(),
             ron.toggle_layout(),
+            yaml.toggle_layout(),
         ];
 
         assert_eq!(
@@ -5999,14 +6081,21 @@ mod tests {
                 csv.layout,
                 flips,
                 ndjson.layout,
-                ron.layout
+                ron.layout,
+                yaml.layout
             ),
             (
-                (TableLayout::Grid, TableLayout::Tree, TableLayout::Tree),
+                (
+                    TableLayout::Grid,
+                    TableLayout::Tree,
+                    TableLayout::Tree,
+                    TableLayout::Tree
+                ),
                 false,
                 TableLayout::Grid,
-                [true, true, true],
+                [true, true, true, true],
                 TableLayout::Tree,
+                TableLayout::Grid,
                 TableLayout::Grid,
             ),
         );

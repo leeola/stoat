@@ -4305,11 +4305,12 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 ///
 /// The Capability Strip lights `edit` when `state` is `editable`. The chips
 /// stop short of the count, and the ones that do not fit give way to a `+<n>`
-/// of how many are left off. A JSON, NDJSON, or RON source's layout chips
-/// follow them, by [`paint_view_chips`]. The hint fills the cells between the
-/// two sides when [`HINT_MIN`] or more stay free, in `ui.text.disabled` with a
-/// key in `ui.data.strip.key`'s foreground, as [`strip_hint`] gives it. Inside
-/// stoatty a hairline in `ui.divider` rules the strip off from the header.
+/// of how many are left off. A JSON, NDJSON, RON, or YAML source's layout
+/// chips follow them, by [`paint_view_chips`]. The hint fills the cells
+/// between the two sides when [`HINT_MIN`] or more stay free, in
+/// `ui.text.disabled` with a key in `ui.data.strip.key`'s foreground, as
+/// [`strip_hint`] gives it. Inside stoatty a hairline in `ui.divider` rules
+/// the strip off from the header.
 ///
 /// Answers where the strip's pieces landed, or `None` for an `area` with no
 /// row, and adds the close marks and the view switch's halves to `hits` by

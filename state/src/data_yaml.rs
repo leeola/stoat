@@ -1,0 +1,1153 @@
+//! Reads a YAML file into a kit [`Doc`] from the tree the editor's YAML
+//! grammar parses.
+//!
+//! The editor parses YAML with tree-sitter to color it, so a table reads the
+//! same tree and keeps no YAML parser of its own. A mapping reads as a
+//! record, a sequence as a list, and a scalar by YAML's core schema. An alias
+//! reads as a copy of its anchor's value, and a merge key `<<` copies its
+//! anchored record's entries in, so a query reads the values a YAML loader
+//! would.
+//!
+//! See also:
+//! - [`crate::table::read_doc`], which reads a `.yaml` or `.yml` table's source with [`read`].
+
+use std::{borrow::Cow, iter, ops::Range, sync::Arc};
+use stoat_kit::{
+    doc::{
+        Doc, DocBuilder, Form, Format, NodeId,
+        problem::{Level, Problem, ProblemKind},
+    },
+    temporal::Temporal,
+    value::Scalar,
+};
+use stoat_language::{Language, LanguageRegistry, Node};
+
+/// The deepest a value nests before the reader stops reading it, so a text
+/// of many open brackets cannot exhaust the stack.
+const MAX_DEPTH: usize = 512;
+
+/// The blank space around YAML's tokens and lines.
+const BLANK: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// The walk of one YAML tree into its document's builder.
+struct Walk<'a> {
+    text: &'a str,
+    builder: DocBuilder,
+    /// The count of the values open around the one being read.
+    depth: usize,
+}
+
+/// How a flow scalar's text writes its characters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quoting {
+    /// No quotes and no escapes, as `cargo test`.
+    Plain,
+    /// In `'`, with `''` for a quote.
+    Single,
+    /// In `"`, with `\` escapes.
+    Double,
+}
+
+/// Reads `text`, the YAML file `name`, into a document, from the tree that
+/// `language`, the editor's YAML grammar, parses.
+///
+/// A file of one document reads that document's value as the root and as
+/// the one record. A file of several reads as a list of the form
+/// [`Form::Documents`] whose elements, the documents' values, are the
+/// records. A file of no document reads as a null root with no record.
+///
+/// By the core schema, a plain scalar reads as an int in decimal, `0x`, or
+/// `0o` that fits an `i64`, a float with `.inf` and `.nan`, a bool, or a null,
+/// and else as a string, so `2026-10-31` is a string. A quoted string reads its
+/// escapes, and a string over several lines folds its line breaks as YAML
+/// does. A block scalar keeps its line breaks after `|` and folds them after
+/// `>`, chomped as its header says. A tag is skipped, so `!!str 12` reads as
+/// 12.
+///
+/// Every text reads. Each stretch the grammar could not parse records a
+/// [`ProblemKind::Syntax`] error, as does each token it found missing, and
+/// the entries and items around them read as the tree holds them. A caller
+/// that shows the values refuses a document for which [`Doc::guessed`]
+/// answers.
+pub fn read(name: &str, text: Arc<str>, language: &Language) -> Arc<Doc> {
+    let mut builder = DocBuilder::new(name, Arc::clone(&text));
+    builder.set_format(Format::Yaml);
+    let mut walk = Walk {
+        text: &text,
+        builder,
+        depth: 0,
+    };
+    let Some(tree) = stoat_language::parse(language, &text, None) else {
+        walk.syntax(
+            0..0,
+            "the YAML grammar could not parse the text".to_string(),
+        );
+        return walk.builder.finish();
+    };
+
+    walk.problems(tree.root_node());
+    walk.stream(tree.root_node());
+    walk.builder.finish()
+}
+
+/// The YAML grammar of `registry`, which [`read`] takes, or `None` for a
+/// registry that holds none.
+pub fn grammar(registry: &LanguageRegistry) -> Option<Arc<Language>> {
+    registry
+        .languages()
+        .iter()
+        .find(|language| language.name == "yaml")
+        .cloned()
+}
+
+impl<'a> Walk<'a> {
+    /// Records a [`ProblemKind::Syntax`] error for each stretch of the tree
+    /// the grammar could not parse, the outermost alone, for each token it
+    /// found missing, and for text past the tree's end.
+    fn problems(&mut self, root: Node<'_>) {
+        let mut found = false;
+        let mut cursor = root.walk();
+        'walk: loop {
+            let node = cursor.node();
+            let problem = if node.is_error() {
+                Some((self.span(node), "syntax error".to_string()))
+            } else if node.is_missing() {
+                let at = node.start_byte();
+                Some((at..at, format!("missing {}", node.kind())))
+            } else {
+                None
+            };
+
+            match problem {
+                Some((span, message)) => {
+                    found = true;
+                    self.syntax(span, message);
+                },
+                None if node.has_error() && cursor.goto_first_child() => continue,
+                None => {},
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+
+        // The grammar can skip text with no error node a walk visits, as it
+        // skips a stray `]` after a `---`, so the text past the tree's end
+        // and an error the walk found no node for are errors too.
+        let tail = self.text.get(root.end_byte()..).unwrap_or_default();
+        let start = self.text.len() - tail.trim_start_matches(BLANK).len();
+        let end = start + tail.trim_matches(BLANK).len();
+        if end > start || (root.has_error() && !found) {
+            self.syntax(start..end, "syntax error".to_string());
+        }
+    }
+
+    fn syntax(&mut self, span: Range<usize>, message: String) {
+        self.builder.problem(Problem {
+            kind: ProblemKind::Syntax,
+            level: Level::Error,
+            span,
+            message,
+            fix: None,
+        });
+    }
+
+    /// Reads the tree's root, a stream of documents, or the error node a
+    /// text reads as when the grammar could place none of it.
+    fn stream(&mut self, root: Node<'_>) {
+        if root.is_error() {
+            let id = self.value(root, None);
+            self.builder.mark_record(id);
+            return;
+        }
+
+        let documents: Vec<Node<'_>> = children(root)
+            .into_iter()
+            .filter(|child| child.kind() == "document")
+            .collect();
+        match documents.as_slice() {
+            [] => {},
+            [document] => {
+                let id = self.held(*document);
+                self.builder.mark_record(id);
+            },
+            documents => {
+                let list = self.builder.open_list(None, 0);
+                self.builder.set_form(list, Form::Documents);
+                for &document in documents {
+                    let id = self.held(document);
+                    self.builder.mark_record(id);
+                }
+                self.builder.close(self.text.len());
+            },
+        }
+    }
+
+    /// Reads the value `node`, a document or a block sequence's item, holds,
+    /// or a null at its end for one that holds none, as `---` or `-` alone.
+    fn held(&mut self, node: Node<'_>) -> NodeId {
+        let value = children(node)
+            .into_iter()
+            .find(|child| matches!(child.kind(), "block_node" | "flow_node") || child.is_error());
+        match value {
+            Some(value) => self.value(value, None),
+            None => {
+                let end = self.span(node).end;
+                self.builder.scalar(None, end..end, Scalar::Null)
+            },
+        }
+    }
+
+    /// Reads `node`, a value of the tree, under `key`, and answers the node
+    /// it adds.
+    ///
+    /// A value nested past [`MAX_DEPTH`] reads as a null with a
+    /// [`ProblemKind::TooDeep`] error, and what it holds goes unread.
+    fn value(&mut self, node: Node<'_>, key: Option<&str>) -> NodeId {
+        let span = self.span(node);
+        if self.depth == MAX_DEPTH {
+            self.builder.problem(Problem {
+                kind: ProblemKind::TooDeep,
+                level: Level::Error,
+                span: span.start..span.start + 1,
+                message: format!("nests deeper than {MAX_DEPTH} levels"),
+                fix: None,
+            });
+            return self.builder.scalar(key, span, Scalar::Null);
+        }
+
+        self.depth += 1;
+        let id = match node.kind() {
+            "block_node" | "flow_node" => {
+                let (anchor, content) = parts(node);
+                let anchor = anchor.map(|anchor| self.name(anchor));
+                match content {
+                    Some(content) => self.content(content, key, anchor),
+                    None => {
+                        let id = self.builder.scalar(key, span, Scalar::Null);
+                        self.anchor(id, anchor);
+                        id
+                    },
+                }
+            },
+            _ => self.content(node, key, None),
+        };
+        self.depth -= 1;
+        id
+    }
+
+    /// Reads `content`, the value a node holds past its anchor and its tag,
+    /// under `key`, and sets `anchor` on the node it adds.
+    ///
+    /// A container takes its anchor as it opens, so an alias inside it reads
+    /// the anchor as still open. An error node in a value's place reads as a
+    /// record when it holds a pair and else as a list.
+    fn content(&mut self, content: Node<'_>, key: Option<&str>, anchor: Option<&str>) -> NodeId {
+        let record = match content.kind() {
+            "block_mapping" | "flow_mapping" => true,
+            "block_sequence" | "flow_sequence" => false,
+            "alias" => {
+                let name = self.name(content);
+                return self.builder.alias(key, content.byte_range(), name);
+            },
+            _ if content.is_error() => flattened(content).iter().any(|&(part, _)| is_pair(part)),
+            _ => {
+                let id = self.scalar(content, key);
+                self.anchor(id, anchor);
+                return id;
+            },
+        };
+
+        let span = self.span(content);
+        let id = match record {
+            true => self.builder.open_record(key, span.start),
+            false => self.builder.open_list(key, span.start),
+        };
+        let flow = matches!(content.kind(), "flow_mapping" | "flow_sequence");
+        if flow {
+            self.builder.bracketed(id);
+        }
+        self.anchor(id, anchor);
+        match record {
+            true => self.entries(content),
+            false => self.items(content),
+        }
+
+        let closer = content
+            .child(content.child_count().saturating_sub(1))
+            .filter(|last| flow && matches!(last.kind(), "]" | "}") && !last.is_missing());
+        match closer {
+            Some(closer) => self.builder.close_at(closer.byte_range()),
+            None => self.builder.close(span.end),
+        }
+        id
+    }
+
+    fn anchor(&mut self, id: NodeId, anchor: Option<&str>) {
+        if let Some(name) = anchor {
+            self.builder.anchor(id, name);
+        }
+    }
+
+    /// Reads the entries of `mapping`, a mapping or an error node in a
+    /// record's place, into the record opened last.
+    ///
+    /// A merge key, a `<<` whose value is an alias, merges in the anchored
+    /// record's entries, and each entry of the mapping whose key that record
+    /// holds overrides the merged one, before the `<<` or after it. A key
+    /// with no value, as `b` in `{a: 1, b}`, reads as a null. Of a broken
+    /// stretch inside the mapping, only the pairs read.
+    fn entries(&mut self, mapping: Node<'_>) {
+        let flow = mapping.kind() == "flow_mapping";
+        let parts = flattened(mapping);
+        let merge = parts
+            .iter()
+            .find_map(|&(part, _)| self.merge_alias(part).map(|alias| (part, alias)));
+        let skip: Vec<Cow<'a, str>> = match merge {
+            Some((merge, _)) => parts
+                .iter()
+                .filter(|&&(part, broken)| part != merge && is_entry(part, flow && !broken))
+                .map(|&(part, _)| self.key_text(key_of(part)))
+                .collect(),
+            None => Vec::new(),
+        };
+
+        let mut own = Vec::new();
+        let mut merged = Vec::new();
+        let mut last = None;
+        for (part, broken) in parts {
+            let id = match merge {
+                Some((pair, alias)) if pair == part => {
+                    let (id, keys) = self.merge(pair, alias, &skip);
+                    merged = keys;
+                    id
+                },
+                _ if is_entry(part, flow && !broken) => {
+                    let (key, id) = self.entry(part);
+                    own.push((key, id));
+                    id
+                },
+                _ => {
+                    if part.kind() == ","
+                        && !broken
+                        && let Some(last) = last
+                    {
+                        self.builder.separator(last, part.byte_range());
+                    }
+                    continue;
+                },
+            };
+            last = Some(id);
+        }
+
+        if let Some((_, alias)) = merge {
+            let name = self.name(alias);
+            for (key, id) in own {
+                if merged.iter().any(|merged| **merged == *key) {
+                    self.builder.overrides(id, name);
+                }
+            }
+        }
+    }
+
+    /// Reads the items of `sequence`, a sequence or an error node in a list's
+    /// place, into the list opened last.
+    ///
+    /// An item with no value reads as a null, and a pair, as `a: 1` in
+    /// `[a: 1]`, as a record of its one entry.
+    fn items(&mut self, sequence: Node<'_>) {
+        let mut last = None;
+        for (part, broken) in flattened(sequence) {
+            let id = match part.kind() {
+                "block_sequence_item" => self.held(part),
+                "block_node" | "flow_node" => self.value(part, None),
+                _ if is_pair(part) => {
+                    let id = self.builder.open_record(None, part.start_byte());
+                    self.entry(part);
+                    let end = self.span(part).end;
+                    self.builder.close(end);
+                    id
+                },
+                "," if !broken => {
+                    if let Some(last) = last {
+                        self.builder.separator(last, part.byte_range());
+                    }
+                    continue;
+                },
+                _ => continue,
+            };
+            last = Some(id);
+        }
+    }
+
+    /// Reads `entry`, a pair or a key with no value, into the record opened
+    /// last, and answers its key and the node its value adds.
+    ///
+    /// A key with no value reads as a null at the entry's end.
+    fn entry(&mut self, entry: Node<'_>) -> (Cow<'a, str>, NodeId) {
+        let key = key_of(entry);
+        let text = self.key_text(key);
+        if let Some(key) = key {
+            self.builder.key_span(key.byte_range());
+        }
+
+        let value = is_pair(entry)
+            .then(|| entry.child_by_field_name("value"))
+            .flatten();
+        let id = match value {
+            Some(value) => self.value(value, Some(&text)),
+            None => {
+                let end = self.span(entry).end;
+                self.builder.scalar(Some(&text), end..end, Scalar::Null)
+            },
+        };
+        (text, id)
+    }
+
+    /// Reads the merge key `pair`, whose value is `alias`, into the record
+    /// opened last, merging in each entry of the anchored record whose key
+    /// is not in `skip`, and answers the `<<` entry and that record's keys.
+    fn merge(
+        &mut self,
+        pair: Node<'_>,
+        alias: Node<'_>,
+        skip: &[Cow<'a, str>],
+    ) -> (NodeId, Vec<Arc<str>>) {
+        if let Some(key) = pair.child_by_field_name("key") {
+            self.builder.key_span(key.byte_range());
+        }
+        let name = self.name(alias);
+        let skip: Vec<&str> = skip.iter().map(|key| &**key).collect();
+        self.builder.merge(alias.byte_range(), name, &skip)
+    }
+
+    /// The alias of `part` when it is a merge key, a pair whose key is the
+    /// plain scalar `<<` and whose value is an alias.
+    fn merge_alias<'t>(&self, part: Node<'t>) -> Option<Node<'t>> {
+        if !is_pair(part) {
+            return None;
+        }
+        let key = parts(part.child_by_field_name("key")?).1?;
+        if key.kind() != "plain_scalar" || self.slice(key) != "<<" {
+            return None;
+        }
+        parts(part.child_by_field_name("value")?)
+            .1
+            .filter(|value| value.kind() == "alias")
+    }
+
+    /// The text of the key `key`, the content of a scalar, as `a b` for
+    /// `"a b"`, and else the key as written, as for an alias or a
+    /// collection. A pair with no key, as `: 2`, reads the key "".
+    fn key_text(&self, key: Option<Node<'_>>) -> Cow<'a, str> {
+        let content = key.and_then(|key| match key.kind() {
+            "block_node" | "flow_node" => parts(key).1,
+            _ => Some(key),
+        });
+        let Some(content) = content else {
+            return Cow::Borrowed("");
+        };
+
+        let raw = self.slice(content);
+        match content.kind() {
+            "plain_scalar" => flow_text(raw, Quoting::Plain),
+            "single_quote_scalar" => flow_text(quoted(raw), Quoting::Single),
+            "double_quote_scalar" => flow_text(quoted(raw), Quoting::Double),
+            _ => Cow::Borrowed(raw),
+        }
+    }
+
+    /// Adds the scalar `node` under `key`, read by the core schema.
+    fn scalar(&mut self, node: Node<'_>, key: Option<&str>) -> NodeId {
+        let span = node.byte_range();
+        let raw = self.slice(node);
+        let text = match node.kind() {
+            "plain_scalar" => {
+                let kind = node
+                    .named_child(0)
+                    .map_or("string_scalar", |child| child.kind());
+                if let Some(value) = core(kind, raw) {
+                    return self.builder.scalar(key, span, value);
+                }
+                flow_text(raw, Quoting::Plain)
+            },
+            "double_quote_scalar" => flow_text(quoted(raw), Quoting::Double),
+            "single_quote_scalar" => flow_text(quoted(raw), Quoting::Single),
+            "block_scalar" => Cow::Owned(self.block(node)),
+            _ => Cow::Borrowed(raw),
+        };
+        self.builder.scalar(key, span, Scalar::Str(&text))
+    }
+
+    /// The string the block scalar `node` spells.
+    ///
+    /// Its lines lose the indent its header sets past its entry's column, or
+    /// else the indent of its first line that holds text. A literal scalar,
+    /// `|`, keeps their line breaks, and a folded one, `>`, folds them. The
+    /// string ends in one line break, none when the header holds `-`, and
+    /// each line break after its text when the header holds `+`.
+    fn block(&self, node: Node<'_>) -> String {
+        let raw = self.slice(node);
+        let (header, body) = raw.split_once('\n').unwrap_or((raw, ""));
+        let header_end = node.start_byte() + header.len();
+        let header = header.split('#').next().unwrap_or_default();
+
+        let mut lines = Vec::new();
+        let mut at = header_end + 1;
+        for line in body.split('\n') {
+            lines.push((at, line.strip_suffix('\r').unwrap_or(line)));
+            at += line.len() + 1;
+        }
+        let indent = match header.chars().find_map(|c| c.to_digit(10)) {
+            Some(digit) => entry_column(node)
+                .map_or((digit as usize).saturating_sub(1), |column| {
+                    column + digit as usize
+                }),
+            None => lines
+                .iter()
+                .find(|(_, line)| !line.trim().is_empty())
+                .map_or(0, |(_, line)| {
+                    line.len() - line.trim_start_matches(' ').len()
+                }),
+        };
+        let blank = |line: &str| line.len() <= indent && line.trim().is_empty();
+        while lines.last().is_some_and(|&(_, line)| blank(line)) {
+            lines.pop();
+        }
+
+        // The grammar ends a block scalar's node before its trailing empty
+        // lines, except at the end of the file, so the line breaks a `+`
+        // keeps are counted from the end of its last line of text.
+        let text_end = lines
+            .last()
+            .map_or(header_end, |&(start, line)| start + line.len());
+        let after = self.text.get(text_end..).unwrap_or_default();
+        let breaks = after[..after.len() - after.trim_start_matches(BLANK).len()]
+            .matches('\n')
+            .count();
+        let chomped = if header.contains('-') {
+            0
+        } else if header.contains('+') {
+            breaks.saturating_sub(usize::from(lines.is_empty()))
+        } else {
+            usize::from(!lines.is_empty() && breaks > 0)
+        };
+
+        let lines = lines.into_iter().map(|(_, line)| match blank(line) {
+            true => "",
+            false => line
+                .get(indent..)
+                .unwrap_or_else(|| line.trim_start_matches(' ')),
+        });
+        let mut out = match header.starts_with('>') {
+            true => folded(lines),
+            false => lines.collect::<Vec<_>>().join("\n"),
+        };
+        out.extend(iter::repeat_n('\n', chomped));
+        out
+    }
+
+    /// The name an anchor or an alias spells, `defaults` for `&defaults` or
+    /// `*defaults`.
+    fn name(&self, node: Node<'_>) -> &'a str {
+        node.named_child(0).map_or("", |name| self.slice(name))
+    }
+
+    fn slice(&self, node: Node<'_>) -> &'a str {
+        self.text.get(node.byte_range()).unwrap_or_default()
+    }
+
+    /// The bytes of `node` less the blank space at its ends, which the
+    /// grammar counts into a block container or a broken stretch.
+    fn span(&self, node: Node<'_>) -> Range<usize> {
+        let range = node.byte_range();
+        let text = self.slice(node);
+        let start = range.start + (text.len() - text.trim_start_matches(BLANK).len());
+        start..start + text.trim_matches(BLANK).len()
+    }
+}
+
+/// The anchor and the content of `node`, a `block_node` or a `flow_node`,
+/// past its tag and its comments.
+fn parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
+    let mut anchor = None;
+    let mut content = None;
+    for child in named_children(node) {
+        match child.kind() {
+            "anchor" => anchor = anchor.or(Some(child)),
+            "tag" | "comment" => {},
+            _ => content = content.or(Some(child)),
+        }
+    }
+    (anchor, content)
+}
+
+/// The children of `node` in order, each error node among them replaced by
+/// its own children, which are flagged as parts of a broken stretch.
+fn flattened(node: Node<'_>) -> Vec<(Node<'_>, bool)> {
+    let mut parts = Vec::new();
+    let mut stack: Vec<(Node<'_>, bool)> = children(node)
+        .into_iter()
+        .rev()
+        .map(|child| (child, false))
+        .collect();
+    while let Some((part, broken)) = stack.pop() {
+        match part.is_error() {
+            true => stack.extend(children(part).into_iter().rev().map(|child| (child, true))),
+            false => parts.push((part, broken)),
+        }
+    }
+    parts
+}
+
+/// Whether `part` is an entry of a mapping, a pair or, where `bare` holds,
+/// a key with no value.
+fn is_entry(part: Node<'_>, bare: bool) -> bool {
+    is_pair(part) || (bare && part.kind() == "flow_node")
+}
+
+fn is_pair(part: Node<'_>) -> bool {
+    matches!(part.kind(), "block_mapping_pair" | "flow_pair")
+}
+
+/// The key of `entry`, a pair or a key with no value, or `None` for a pair
+/// with no key.
+fn key_of(entry: Node<'_>) -> Option<Node<'_>> {
+    match is_pair(entry) {
+        true => entry.child_by_field_name("key"),
+        false => Some(entry),
+    }
+}
+
+/// The column of the mapping entry or the sequence item that holds `node`,
+/// which a block scalar's indentation indicator counts from.
+fn entry_column(node: Node<'_>) -> Option<usize> {
+    iter::successors(node.parent(), Node::parent)
+        .find(|ancestor| {
+            matches!(
+                ancestor.kind(),
+                "block_mapping_pair" | "block_sequence_item"
+            )
+        })
+        .map(|entry| entry.start_position().column)
+}
+
+fn children(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).collect()
+}
+
+fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+/// The value a plain scalar of the grammar's `kind` reads as by the core
+/// schema, or `None` for one that reads as a string.
+///
+/// An int past an `i64` reads as a string.
+fn core(kind: &str, text: &str) -> Option<Scalar<'static>> {
+    match kind {
+        "null_scalar" => Some(Scalar::Null),
+        "boolean_scalar" => Some(Scalar::Bool(text.eq_ignore_ascii_case("true"))),
+        "integer_scalar" => int(text).map(Scalar::Int),
+        "float_scalar" => float(text).map(Scalar::Float),
+        "timestamp_scalar" => Temporal::parse(text).map(Scalar::Temporal),
+        _ => None,
+    }
+}
+
+/// An int in decimal with an optional sign, or in `0x` or `0o`.
+fn int(text: &str) -> Option<i64> {
+    if let Some(hex) = text.strip_prefix("0x") {
+        return i64::from_str_radix(hex, 16).ok();
+    }
+    if let Some(octal) = text.strip_prefix("0o") {
+        return i64::from_str_radix(octal, 8).ok();
+    }
+    text.parse().ok()
+}
+
+/// A float, `.inf` with an optional sign and `.nan` among them, in each case
+/// YAML spells them.
+fn float(text: &str) -> Option<f64> {
+    let (sign, unsigned) = match text.strip_prefix('-') {
+        Some(unsigned) => (-1.0, unsigned),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if unsigned.eq_ignore_ascii_case(".inf") {
+        return Some(sign * f64::INFINITY);
+    }
+    if unsigned.eq_ignore_ascii_case(".nan") {
+        return Some(f64::NAN);
+    }
+    text.parse().ok()
+}
+
+/// The text between a quoted scalar's quotes, or after the opening quote of
+/// one whose closing quote is missing.
+fn quoted(raw: &str) -> &str {
+    let inner = raw.get(1..).unwrap_or_default();
+    match raw.len() > 1 && raw.ends_with(['"', '\'']) {
+        true => &inner[..inner.len() - 1],
+        false => inner,
+    }
+}
+
+/// The characters a flow scalar's `content` spells, its quotes off.
+///
+/// A line break and the blank space around it fold into one space, and each
+/// further line break of a run reads as a line break, as YAML folds a flow
+/// scalar. Single quotes read `''` as a quote. Double quotes read YAML's
+/// escapes, and a `\` before a line break joins the two lines.
+fn flow_text(content: &str, quoting: Quoting) -> Cow<'_, str> {
+    let special: &[char] = match quoting {
+        Quoting::Plain => &['\n', '\r'],
+        Quoting::Single => &['\n', '\r', '\''],
+        Quoting::Double => &['\n', '\r', '\\'],
+    };
+    if !content.contains(special) {
+        return Cow::Borrowed(content);
+    }
+
+    let mut out = String::with_capacity(content.len());
+    // A fold drops the blank space before a line break, but not blank space
+    // an escape spells, which ends at or before this length.
+    let mut kept = 0;
+    let mut rest = content;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '\'' if quoting == Quoting::Single => {
+                out.push('\'');
+                rest = rest.strip_prefix('\'').unwrap_or(rest);
+            },
+            '\\' if quoting == Quoting::Double => {
+                rest = match line_break(rest) {
+                    Some(after) => escaped_break(after, &mut out),
+                    None => escape(rest, &mut out),
+                };
+                kept = out.len();
+            },
+            '\n' | '\r' => {
+                let end = out.trim_end_matches([' ', '\t']).len().max(kept);
+                out.truncate(end);
+                if c == '\r' {
+                    rest = rest.strip_prefix('\n').unwrap_or(rest);
+                }
+                let mut breaks = 1;
+                loop {
+                    rest = rest.trim_start_matches([' ', '\t']);
+                    let Some(after) = line_break(rest) else {
+                        break;
+                    };
+                    rest = after;
+                    breaks += 1;
+                }
+                match breaks {
+                    1 => out.push(' '),
+                    breaks => out.extend(iter::repeat_n('\n', breaks - 1)),
+                }
+            },
+            c => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// The text after the line break that starts `text`, `\r\n` as one, or
+/// `None` when no line break starts it.
+fn line_break(text: &str) -> Option<&str> {
+    text.strip_prefix("\r\n")
+        .or_else(|| text.strip_prefix('\n'))
+        .or_else(|| text.strip_prefix('\r'))
+}
+
+/// Pushes onto `out` a line break for each empty line at the start of `text`,
+/// the text after an escaped line break, and answers the text of the next
+/// line past its leading blank space.
+fn escaped_break<'t>(mut text: &'t str, out: &mut String) -> &'t str {
+    loop {
+        text = text.trim_start_matches([' ', '\t']);
+        let Some(after) = line_break(text) else {
+            return text;
+        };
+        out.push('\n');
+        text = after;
+    }
+}
+
+/// Pushes onto `out` the character the escape at the start of `text`, the
+/// text after a `\`, spells, and answers the text after the escape.
+///
+/// An escape YAML does not define, and a hex escape short of its digits,
+/// keep their text as written.
+fn escape<'t>(text: &'t str, out: &mut String) -> &'t str {
+    let Some(code) = text.chars().next() else {
+        out.push('\\');
+        return text;
+    };
+    let rest = &text[code.len_utf8()..];
+    let digits = match code {
+        'x' => 2,
+        'u' => 4,
+        'U' => 8,
+        _ => 0,
+    };
+    let hex = rest
+        .get(..digits)
+        .filter(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .and_then(char::from_u32);
+    if let Some(hex) = hex {
+        out.push(hex);
+        return &rest[digits..];
+    }
+
+    let spelled = match code {
+        '0' => '\0',
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        't' | '\t' => '\t',
+        'n' => '\n',
+        'v' => '\u{b}',
+        'f' => '\u{c}',
+        'r' => '\r',
+        'e' => '\u{1b}',
+        ' ' => ' ',
+        '"' => '"',
+        '/' => '/',
+        '\\' => '\\',
+        'N' => '\u{85}',
+        '_' => '\u{a0}',
+        'L' => '\u{2028}',
+        'P' => '\u{2029}',
+        _ => {
+            out.push('\\');
+            out.push(code);
+            return rest;
+        },
+    };
+    out.push(spelled);
+    rest
+}
+
+/// The lines of a folded block scalar, joined as YAML folds them.
+///
+/// Two lines of text join with a space, but each empty line between them
+/// reads as a line break, and the breaks around a line indented past the
+/// others stay.
+fn folded<'t>(lines: impl Iterator<Item = &'t str>) -> String {
+    let indented = |line: &str| line.starts_with([' ', '\t']);
+    let mut out = String::new();
+    let mut previous: Option<&str> = None;
+    let mut empty = 0;
+    for line in lines {
+        if line.is_empty() {
+            empty += 1;
+            continue;
+        }
+
+        let breaks = match previous {
+            Some(previous) if indented(previous) || indented(line) => empty + 1,
+            Some(_) if empty == 0 => {
+                out.push(' ');
+                0
+            },
+            _ => empty,
+        };
+        out.extend(iter::repeat_n('\n', breaks));
+        out.push_str(line);
+        previous = Some(line);
+        empty = 0;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grammar, read};
+    use std::{iter, sync::Arc};
+    use stoat_kit::{
+        doc::{Doc, Form, NodeRef, problem::ProblemKind},
+        value::Scalar,
+    };
+    use stoat_language::LanguageRegistry;
+
+    /// The CI file of the board's StructFormats frame, a job that merges its
+    /// defaults and overrides one, then a second document.
+    const CI_YAML: &str = "\
+defaults: &defaults
+  runs-on: nixos
+  timeout: 30
+jobs:
+  test:
+    <<: *defaults
+    timeout: 45
+    run: cargo test --workspace  # all crates
+  lint: {}
+---
+x: 1
+";
+
+    fn doc(text: &str) -> Arc<Doc> {
+        let yaml = grammar(&LanguageRegistry::deferred()).expect("the YAML grammar");
+        read("t.yaml", Arc::from(text), &yaml)
+    }
+
+    fn child(node: &NodeRef, key: &str) -> NodeRef {
+        node.child(key).expect("an entry of the key")
+    }
+
+    /// The string each value under `node` reads as, in order.
+    fn strings(node: &NodeRef) -> Vec<Option<String>> {
+        node.children()
+            .iter()
+            .map(|child| match child.scalar() {
+                Some(Scalar::Str(text)) => Some(text.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The board's CI file reads two documents, the first merging its
+    /// defaults into a job whose own `timeout` overrides the merged one.
+    #[test]
+    fn the_board_file_reads_two_documents_with_its_merge() {
+        let doc = doc(CI_YAML);
+        let first = doc.record(0).expect("the first document");
+        let test = child(&child(&first, "jobs"), "test");
+        let entries = test.entries();
+
+        assert_eq!(
+            (
+                doc.record_count(),
+                doc.root().form(),
+                child(&first, "defaults").anchor(),
+                doc.problems(),
+            ),
+            (2, Form::Documents, Some("defaults"), &[][..]),
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .map(|(key, node)| (
+                    &**key,
+                    node.form(),
+                    node.alias(),
+                    node.aliased(),
+                    node.scalar(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "<<",
+                    Form::Merge,
+                    Some("defaults"),
+                    false,
+                    Some(Scalar::Null)
+                ),
+                (
+                    "runs-on",
+                    Form::Merged,
+                    Some("defaults"),
+                    true,
+                    Some(Scalar::Str("nixos")),
+                ),
+                (
+                    "timeout",
+                    Form::Overrides,
+                    Some("defaults"),
+                    false,
+                    Some(Scalar::Int(45))
+                ),
+                (
+                    "run",
+                    Form::Plain,
+                    None,
+                    false,
+                    Some(Scalar::Str("cargo test --workspace")),
+                ),
+            ],
+        );
+    }
+
+    /// An alias reads as a copy of its anchor's value, its top at the alias.
+    #[test]
+    fn an_alias_reads_as_its_anchors_value() {
+        let doc = doc("a: &x [1, 2]\nb: *x\n");
+        let b = child(&doc.root(), "b");
+        let items = b.children();
+
+        assert_eq!(
+            (
+                items.iter().map(NodeRef::scalar).collect::<Vec<_>>(),
+                b.form(),
+                b.span(),
+                b.alias(),
+            ),
+            (
+                vec![Some(Scalar::Int(1)), Some(Scalar::Int(2))],
+                Form::Alias,
+                16..18,
+                Some("x"),
+            ),
+        );
+    }
+
+    /// A plain scalar reads by the core schema, so a date is a string, and a
+    /// quoted one reads its escapes.
+    #[test]
+    fn scalars_read_their_core_schema_kinds() {
+        let doc = doc(concat!(
+            r#"[1, 0x1F, 0o17, 1.5, -.inf, true, ~, 2026-10-31, "a\tb", 'it''s', plain, "#,
+            "99999999999999999999]",
+        ));
+        let items = doc.root().children();
+
+        assert_eq!(
+            items.iter().map(NodeRef::scalar).collect::<Vec<_>>(),
+            [
+                Some(Scalar::Int(1)),
+                Some(Scalar::Int(31)),
+                Some(Scalar::Int(15)),
+                Some(Scalar::Float(1.5)),
+                Some(Scalar::Float(f64::NEG_INFINITY)),
+                Some(Scalar::Bool(true)),
+                Some(Scalar::Null),
+                Some(Scalar::Str("2026-10-31")),
+                Some(Scalar::Str("a\tb")),
+                Some(Scalar::Str("it's")),
+                Some(Scalar::Str("plain")),
+                Some(Scalar::Str("99999999999999999999")),
+            ],
+        );
+    }
+
+    /// A quoted or plain scalar over several lines folds its line breaks, and
+    /// an escaped line break joins its lines.
+    #[test]
+    fn a_flow_scalar_folds_its_lines() {
+        let doc = doc(concat!(
+            "- \"x\\\n  y\"\n",
+            "- \"p\n\n  q\"\n",
+            "- 'it''s\n  folded'\n",
+            "- \"\\x41\\u00e9\\t\\\n\n  z\"\n",
+            "- one\n  two\n",
+        ));
+
+        assert_eq!(
+            strings(&doc.root()),
+            ["xy", "p\nq", "it's folded", "A\u{e9}\t\nz", "one two"]
+                .map(|text| Some(text.to_string())),
+        );
+    }
+
+    /// A literal block scalar keeps its line breaks and a folded one joins
+    /// its lines, each ending as its header says.
+    #[test]
+    fn a_block_scalar_keeps_or_folds_its_lines() {
+        let doc = doc(concat!(
+            "- |\n  a\n   b\n\n",
+            "- >\n  one\n  two\n\n  three\n    four\n",
+            "- |-\n  k\n",
+            "- |+\n  k\n\n\n",
+            "- |2\n     x\n   y\n",
+            "- >\n  z",
+        ));
+
+        assert_eq!(
+            strings(&doc.root()),
+            [
+                "a\n b\n",
+                "one two\nthree\n  four\n",
+                "k",
+                "k\n\n\n",
+                "   x\n y\n",
+                "z",
+            ]
+            .map(|text| Some(text.to_string())),
+        );
+    }
+
+    /// A broken file reads the entries the grammar could place, with a
+    /// syntax error over the text it could not, a stray closer after the last
+    /// document included.
+    #[test]
+    fn a_broken_file_reads_what_parses() {
+        let broken = doc("a: 1\nb: [1, 2\nc: 3\n");
+        let stray = doc("a: 1\n---\n]\n");
+        let problems = |doc: &Arc<Doc>| {
+            doc.problems()
+                .iter()
+                .map(|problem| (problem.kind, problem.span.clone(), problem.message.clone()))
+                .collect::<Vec<_>>()
+        };
+        let entries = broken.root().entries();
+        let syntax = |span| vec![(ProblemKind::Syntax, span, "syntax error".to_string())];
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|(key, node)| (&**key, node.scalar()))
+                .collect::<Vec<_>>(),
+            [("a", Some(Scalar::Int(1))), ("b", Some(Scalar::Null))],
+        );
+        assert_eq!(
+            [problems(&broken), problems(&stray)],
+            [syntax(8..18), syntax(9..10)],
+        );
+    }
+
+    /// A flow collection keeps the bytes of its brackets and of the comma
+    /// after each entry but its last, a merge entry's comma among them.
+    #[test]
+    fn a_flow_collection_keeps_its_brackets_and_commas() {
+        let doc = doc("d: &d {p: 1}\nk: {a: 1, b: [2, 3]}\nm: {<<: *d, x: 2}\n");
+        let root = doc.root();
+        let k = child(&root, "k");
+        let shape = |node: &NodeRef| {
+            (
+                node.open_bracket(),
+                node.close_bracket(),
+                node.children()
+                    .iter()
+                    .map(NodeRef::separator)
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        assert_eq!(
+            [shape(&k), shape(&child(&k, "b")), shape(&child(&root, "m"))],
+            [
+                (Some(16..17), Some(32..33), vec![Some(21..22), None]),
+                (Some(26..27), Some(31..32), vec![Some(28..29), None]),
+                (Some(37..38), Some(50..51), vec![Some(44..45), None, None]),
+            ],
+        );
+    }
+
+    /// A value nested past the limit reads as a null with an error, so a text
+    /// of many open brackets cannot exhaust the stack.
+    #[test]
+    fn a_value_nested_too_deep_reads_as_null() {
+        let doc = doc(&format!("{}{}", "[".repeat(600), "]".repeat(600)));
+        let chain: Vec<NodeRef> = iter::successors(Some(doc.root()), |node| node.at(0)).collect();
+        let kinds = doc
+            .problems()
+            .iter()
+            .map(|problem| (problem.kind, problem.span.clone()))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            (chain.len(), chain.last().and_then(NodeRef::scalar), kinds),
+            (
+                513,
+                Some(Scalar::Null),
+                vec![(ProblemKind::TooDeep, 512..513)]
+            ),
+        );
+    }
+}

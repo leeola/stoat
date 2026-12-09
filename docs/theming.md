@@ -399,10 +399,10 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   `+ column` in the text color. default_dark lays the block on its subtle
   surface with its accent.
 - `ui.table.view.on`, `ui.table.view.off` -- the `tree` and `table` chips
-  after the word `view` in the chip strip of a JSON, NDJSON, or RON file's
-  table view, the shown layout's in the on scope and the other's in the off
-  scope, each with the foreground for its name and the background for its
-  box.
+  after the word `view` in the chip strip of a JSON, NDJSON, RON, or YAML
+  file's table view, the shown layout's in the on scope and the other's in
+  the off scope, each with the foreground for its name and the background for
+  its box.
   Inside stoatty the two boxes join into one with rounded outer corners.
   default_dark lays both on its subtle surface, the shown one in its text
   color and the other in its dim text.

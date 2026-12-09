@@ -38,7 +38,7 @@ define_action!(
     "show the file as text",
     "Show the focused data file as plain text in every pane that shows the \
      file. A CSV or TSV table gives way to its text and keeps its query for \
-     its return, and a focused table view of a JSON, NDJSON, or RON file \
+     its return, and a focused table view of a JSON, NDJSON, RON, or YAML file \
      closes. A file already shown as text stays as it is, and a file that is \
      not data sets a status that says so.",
     ActionPriority::Common,

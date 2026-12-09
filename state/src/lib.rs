@@ -33,6 +33,7 @@ pub mod completion;
 pub mod conflict_session;
 pub mod cursor_motion;
 pub mod data_view;
+pub mod data_yaml;
 pub mod debounce;
 pub mod diagnostic_spans;
 pub mod diagnostics;
