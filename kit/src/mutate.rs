@@ -165,12 +165,17 @@ pub fn spell(value: &Value, format: Format) -> String {
 /// each later key of the path. The new keys of one record make one write. A
 /// path through a value that is no record is `E-type`.
 ///
-/// A row that came from no record of a file and a record of a table file
-/// are `E-unsupported`. Two writes to one value, or to a value and one it
-/// holds, are `E-conflict`, unchanged values included, and a new key counts
-/// as a value its record holds. A write to a value a YAML alias or merge key
-/// copied in, or a new key of such a record, is `E-alias`, since the text
-/// spells that value only at its anchor. Each refusal marks `step`.
+/// A row of a table file writes only the cells it holds, each named by one
+/// key, so the table keeps its columns.
+///
+/// A row that came from no record of a file is `E-unsupported`. So is a field
+/// of a table file's row that names no cell of the row, which would add a
+/// column, and `this`, which would write the whole row. Two writes to one
+/// value, or to a value and one it holds, are `E-conflict`, unchanged values
+/// included, and a new key counts as a value its record holds. A write to a
+/// value a YAML alias or merge key copied in, or a new key of such a record,
+/// is `E-alias`, since the text spells that value only at its anchor. Each
+/// refusal marks `step`.
 pub(crate) fn write_set(
     source: &str,
     rows: &[Row],
@@ -191,21 +196,28 @@ pub(crate) fn write_set(
             ));
         };
         let format = origin.doc().format();
-        // FIXME: The engine writes no cell of a CSV or TSV file.
-        if let Format::Delimited(_) = format {
-            return Err(Diagnostic::new(
-                Code::Unsupported,
-                step,
-                "the engine does not run `set` on a table file",
-            ));
-        }
+        let table = matches!(format, Format::Delimited(_));
 
         for field in fields {
             let Some(value) = eval::eval(&field.expr, row, &mut notes) else {
                 continue;
             };
+            if table && field.path.is_empty() {
+                return Err(Diagnostic::new(
+                    Code::Unsupported,
+                    step,
+                    "`set` writes a table's cells, not its rows",
+                ));
+            }
             let target = match reach(origin, &field.path) {
                 Ok(target) => target,
+                Err(_) if table => {
+                    return Err(Diagnostic::new(
+                        Code::Unsupported,
+                        step,
+                        "`set` adds no column to a table",
+                    ));
+                },
                 Err((parent, _)) if parent.aliased() => return Err(through_alias(step, &parent)),
                 Err((parent, index)) if parent.kind() == Kind::Record => {
                     let at = *added.entry(parent.id()).or_insert_with(|| {

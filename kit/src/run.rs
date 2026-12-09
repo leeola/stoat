@@ -3053,11 +3053,10 @@ mod tests {
         }
     }
 
-    /// A record of a table file and a row of a table a SQL engine holds are
-    /// writes the engine does not make.
+    /// A row of a table a SQL engine holds is a write the engine does not
+    /// make.
     #[test]
     fn a_set_refuses_a_write_the_engine_cannot_make() {
-        let table = "filter order_id == 10244\nset {qty = 4}";
         let sql = "from t\nset many:true {name = \"x\"}";
         let (_, events) = over_canned(sql, two_rows(), Vec::new());
         let [Event::Error(sql_error)] = events.as_slice() else {
@@ -3065,20 +3064,79 @@ mod tests {
         };
 
         assert_eq!(
-            [refused(table, csv_doc(SALES)), sql_error.clone()],
-            [
-                Diagnostic::new(
-                    Code::Unsupported,
-                    last_line(table),
-                    "the engine does not run `set` on a table file",
-                ),
-                Diagnostic::new(
-                    Code::Unsupported,
-                    last_line(sql),
-                    "`set` writes only a record read from a file",
-                ),
-            ]
+            sql_error,
+            &Diagnostic::new(
+                Code::Unsupported,
+                last_line(sql),
+                "`set` writes only a record read from a file",
+            ),
         );
+    }
+
+    /// A set over a table file replaces the bytes of the cells it writes and
+    /// no others, and a decimal keeps its scale.
+    #[test]
+    fn a_set_writes_two_cells_and_nothing_else() {
+        let (_, summary) = ran(
+            "filter order_id == 10244\nset {qty = 4, revenue = 96.00d}",
+            csv_doc(SALES),
+        );
+
+        assert_eq!(
+            applied(SALES, &summary.write.expect("the set writes")),
+            SALES.replace(
+                "10244,2026-10-03,south,stoat tee,2,48.00,ada",
+                "10244,2026-10-03,south,stoat tee,4,96.00,ada",
+            ),
+        );
+    }
+
+    /// A cell takes quotes only when its value holds the delimiter or a
+    /// quote, a quote inside them doubles, and null writes an empty cell.
+    #[test]
+    fn a_cell_is_quoted_only_when_it_must_be() {
+        let written = |set: &str| -> Vec<String> {
+            let text = format!("filter order_id == 10244\n{set}");
+            let (_, summary) = ran(&text, csv_doc(SALES));
+            let write = summary.write.expect("the set writes");
+            write
+                .text_edits()
+                .into_iter()
+                .map(|edit| edit.text)
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                written("set {product = \"tee, large\"}"),
+                written("set {product = \"say \\\"hi\\\"\"}"),
+                written("set {rep = \"bo\"}"),
+                written("set {rep = null}"),
+            ],
+            [["\"tee, large\""], ["\"say \"\"hi\"\"\""], ["bo"], [""],],
+        );
+    }
+
+    /// A field the row has no cell for and a path of more than one key would
+    /// add a column to the table, and `this` would write its whole row.
+    #[test]
+    fn a_set_of_an_unknown_column_is_refused() {
+        for (set, message) in [
+            ("set {color = \"red\"}", "`set` adds no column to a table"),
+            ("set {qty.n = 1}", "`set` adds no column to a table"),
+            (
+                "set {this = 1}",
+                "`set` writes a table's cells, not its rows",
+            ),
+        ] {
+            let text = format!("filter order_id == 10244\n{set}");
+
+            assert_eq!(
+                refused(&text, csv_doc(SALES)),
+                Diagnostic::new(Code::Unsupported, last_line(&text), message),
+                "{set:?}"
+            );
+        }
     }
 
     /// A read that fails ends a `set` with the failure in place of a write.
