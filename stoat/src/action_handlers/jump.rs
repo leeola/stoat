@@ -32,8 +32,8 @@ use crate::{
 /// A plain-file or per-file diff entry shows its file in the pane, so a
 /// changes view there parks. A diff entry turns the diff view on.
 ///
-/// A diff or changes view entry with a recorded screen row holds the cursor on
-/// that row. A plain-file landing, or a diff landing with no row, centers a
+/// An entry with a recorded screen row lands the cursor on that row of the
+/// view, whichever view the entry was taken in. An entry with no row centers a
 /// cursor that left the view.
 pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
     if let JumpView::Changes { screen_row } = entry.view
@@ -102,13 +102,26 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
     let Some(editor) = super::focused_editor_mut(stoat) else {
         return;
     };
+    let landing = match (entry.view, entry.file_screen_row) {
+        (JumpView::File, Some(screen_row)) => PendingLanding::Row {
+            screen_row,
+            scrolloff,
+        },
+        _ => PendingLanding::Center { scrolloff },
+    };
     // A cross-buffer jump shows the entry's editor in the pane again, so the
-    // center waits for the rows the next paint measures.
+    // landing waits for the rows the next paint measures.
     if swapped_buffer {
-        editor.pending_landing = Some(PendingLanding::Center { scrolloff });
-    } else {
-        editor_view::land_jump(editor, scrolloff);
+        editor.pending_landing = Some(landing);
+        return;
     }
+    match landing {
+        PendingLanding::Center { scrolloff } => editor_view::land_jump(editor, scrolloff),
+        PendingLanding::Row {
+            screen_row,
+            scrolloff,
+        } => editor_view::land_jump_on_row(editor, screen_row, scrolloff),
+    };
 }
 
 /// Land `entry` on its file's excerpt in the changes view, with the cursor held

@@ -2054,6 +2054,7 @@ mod tests {
                 goal: SelectionGoal::None,
             }],
             view: JumpView::File,
+            file_screen_row: None,
         }
     }
 
@@ -2112,6 +2113,44 @@ mod tests {
             (vec![1, 5, 9], 1, 3),
             "the entries, the cursor, and the push count survive",
         );
+    }
+
+    /// An entry's plain file row survives a restart, and an entry written
+    /// without the row, as a session saved before entries recorded it, loads
+    /// with none.
+    #[test]
+    fn a_jumps_file_row_round_trips_and_loads_as_none_when_absent() {
+        let fake = FakeFs::new();
+        let ws_dir = PathBuf::from("/jumps");
+        let exec = executor();
+
+        let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
+        let id = open_held(&mut ws, &ws_dir.join("a.txt"), "0123456789", &exec);
+        let entry = JumpEntry {
+            file_screen_row: Some(4),
+            ..jump_at(&ws.buffers, id, 1)
+        };
+        let rowless = ron::to_string(&entry)
+            .expect("the entry serializes")
+            .replace(",file_screen_row:Some(4)", "");
+        let root = ws.panes.focus();
+        ws.panes.pane_mut(root).jumplist.push(entry, &ws.buffers);
+
+        let state_path = ws_dir.join("state.ron");
+        ws.save_state(&state_path, &fake).unwrap();
+        let mut fresh = Workspace::new(PathBuf::from("/elsewhere"), &exec, crate::test_notify());
+        fresh.restore_state(&state_path, &fake, &exec).unwrap();
+
+        let restored: Vec<_> = fresh
+            .panes
+            .pane(fresh.panes.focus())
+            .jumplist
+            .entries()
+            .iter()
+            .map(|jump| jump.file_screen_row)
+            .collect();
+        let loaded: JumpEntry = ron::from_str(&rowless).expect("an entry without the row loads");
+        assert_eq!((restored, loaded.file_screen_row), (vec![Some(4)], None));
     }
 
     /// A save keeps only the buffers a pane holds or the user dirtied, so the

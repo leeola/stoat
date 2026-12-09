@@ -212,6 +212,7 @@ mod tests {
                 goal: SelectionGoal::None,
             }],
             view: JumpView::File,
+            file_screen_row: None,
         }
     }
 

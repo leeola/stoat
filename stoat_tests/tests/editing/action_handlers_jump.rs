@@ -17,12 +17,17 @@ fn selection_count(h: &mut TestHarness) -> usize {
 
 /// A 200-line `a.rs` in a 12-row window with the cursor on row 150 and the
 /// view still at the top.
+///
+/// The cursor sits off the painted rows, so a jump taken there records no
+/// screen row and a walk back to it centers.
 fn far_cursor_in_a(h: &mut TestHarness) {
     let body: String = (0..200).map(|i| format!("line {i:03}\n")).collect();
     let a = h.write_file("a.rs", &body);
     h.open_file(&a);
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     action_handlers::movement::set_cursor_row(editor, 150);
+    // set_cursor_row scrolls to the cursor, which would give the jump a row.
+    editor.scroll_row = 0;
 }
 
 /// The focused view's top row, and the top row that centers row 150 in it.

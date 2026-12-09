@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use stoat::{
-    action_handlers::{commits, dispatch},
+    action_handlers::{commits, dispatch, movement},
     app::{Stoat, UpdateEffect, focused_editor_mut},
     buffer::BufferId,
     buffer_lifecycle::{
@@ -11,14 +11,15 @@ use stoat::{
     diff_changes::DiffChangesState,
     file_content::OpenContent,
     host::FsHost,
+    jumplist,
     pane::View,
     test_harness,
     test_harness::{TestHarness, editor},
 };
 use stoat_action::{
     CloseAllBuffers, CloseBuffer, CloseOtherBuffers, DiffFiles, FocusLeft, ForceCloseAllBuffers,
-    ForceCloseBuffer, ForceCloseOtherBuffers, GotoLastAccessed, JumpBackward, NewBuffer,
-    OpenBuffer, OpenFile, SaveBuffer, SetMark, SplitRight,
+    ForceCloseBuffer, ForceCloseOtherBuffers, GotoLastAccessed, JumpBackward, JumpForward,
+    NewBuffer, OpenBuffer, OpenFile, SaveBuffer, SaveSelection, SetMark, SplitRight,
 };
 use stoat_text::LineEnding;
 
@@ -117,6 +118,97 @@ fn new_shows_a_scratch_and_the_jump_back_returns_to_the_file() {
         (shown, focused_buffer_id(&mut h.stoat) == file),
         ((UpdateEffect::Redraw, true, None, true), true),
     );
+}
+
+/// Open a 100-line `name` in the focused pane and return its id.
+///
+/// The 40x12 harness the callers use gives the text area 11 rows. Its center
+/// is screen row 5, and its band inside the default scrolloff of 3 runs from
+/// row 3 to row 7, so a row in that band other than 5 tells a landing on the
+/// row from a center.
+fn open_long_file(h: &mut TestHarness, name: &str) -> BufferId {
+    let body: String = (0..100).map(|i| format!("line {i:03}\n")).collect();
+    let path = h.write_file(name, &body);
+    h.open_file(&path);
+    let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+    assert_eq!(editor.viewport_rows, Some(11), "the text area's rows");
+    editor.buffer_id
+}
+
+/// Put the focused cursor on buffer row `row` under a view whose top is row
+/// `top`, then paint, so the cursor sits on screen row `row - top`.
+fn place_cursor(h: &mut TestHarness, row: u32, top: u32) {
+    let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+    movement::set_cursor_row(editor, row);
+    editor.scroll_row = top;
+    editor.scroll_offset = top as f32;
+    h.snapshot();
+}
+
+/// The focused buffer, the row of its cursor, and the top row of its view.
+fn landing(h: &mut TestHarness) -> (BufferId, u32, u32) {
+    let row = editor::focused_cursor_point(&mut h.stoat).row;
+    let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+    (editor.buffer_id, row, editor.scroll_row)
+}
+
+/// A walk back to a file an open left lands its cursor on the screen row it
+/// held there, and the walk forward lands the other file's cursor on the row
+/// the walk back left it on. Centering would put the tops at 45 and 25.
+#[test]
+fn a_walk_between_files_lands_each_cursor_on_its_recorded_screen_row() {
+    let mut h = TestHarness::with_size(40, 12);
+    let a = open_long_file(&mut h, "a.rs");
+    place_cursor(&mut h, 50, 44);
+    let b = open_long_file(&mut h, "b.rs");
+    place_cursor(&mut h, 30, 26);
+
+    dispatch(&mut h.stoat, &JumpBackward);
+    h.snapshot();
+    let back = landing(&mut h);
+    dispatch(&mut h.stoat, &JumpForward);
+    h.snapshot();
+
+    assert_eq!((back, landing(&mut h)), ((a, 50, 44), (b, 30, 26)));
+}
+
+/// A walk back to a selection saved in the file on screen lands its cursor on
+/// the screen row it held at the save, where centering would put the top at
+/// 45.
+#[test]
+fn a_walk_back_in_one_file_lands_the_cursor_on_its_saved_screen_row() {
+    let mut h = TestHarness::with_size(40, 12);
+    let a = open_long_file(&mut h, "a.rs");
+    place_cursor(&mut h, 50, 44);
+    dispatch(&mut h.stoat, &SaveSelection);
+    place_cursor(&mut h, 0, 0);
+
+    dispatch(&mut h.stoat, &JumpBackward);
+
+    assert_eq!(landing(&mut h), (a, 50, 44));
+}
+
+/// A jump taken in a painted file records the row of the text area its cursor
+/// sits on, and one taken with the cursor off the painted rows records none.
+#[test]
+fn a_jump_in_a_file_records_the_screen_row_of_its_cursor() {
+    let mut h = TestHarness::with_size(40, 12);
+    open_long_file(&mut h, "a.rs");
+    place_cursor(&mut h, 50, 44);
+    jumplist::push_jump(&mut h.stoat);
+    let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+    movement::set_cursor_row(editor, 90);
+    editor.scroll_row = 44;
+    jumplist::push_jump(&mut h.stoat);
+
+    let ws = h.stoat.active_workspace();
+    let jumplist = &ws.panes.pane(ws.panes.focus()).jumplist;
+    let rows: Vec<_> = jumplist
+        .entries()
+        .iter()
+        .map(|entry| entry.file_screen_row)
+        .collect();
+    assert_eq!(rows, [Some(6), None]);
 }
 
 /// A second `NewBuffer` on an untouched scratch drops that scratch, as a

@@ -1942,6 +1942,7 @@ mod tests {
                 goal: SelectionGoal::None,
             }],
             view: JumpView::File,
+            file_screen_row: None,
         };
         let shown = tree.pane_mut(pane);
         shown.prev_view = Some(View::Label("shell".into()));

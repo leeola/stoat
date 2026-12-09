@@ -44,6 +44,19 @@ pub struct JumpEntry {
     /// [`JumpView::File`].
     #[serde(default)]
     pub view: JumpView,
+    /// The row of the text area the cursor sat on, for an entry taken in a
+    /// plain file view.
+    ///
+    /// `None` when the cursor sat off the rows the view last painted, when the
+    /// view had not painted, and for an entry taken in a dock. A diff or
+    /// changes entry carries its row in [`Self::view`] instead, and a session
+    /// saved before entries recorded the row loads each entry with none.
+    ///
+    /// The row lives on the entry rather than in [`JumpView::File`] because a
+    /// struct variant there would refuse every session that wrote `File` bare,
+    /// and one entry that fails to parse fails the whole restore.
+    #[serde(default)]
+    pub file_screen_row: Option<u32>,
 }
 
 /// The view a [`JumpEntry`] was taken in, so a walk back to the entry can tell
@@ -256,6 +269,7 @@ pub fn live_entry(editor: &mut EditorState) -> JumpEntry {
         buffer_id: editor.buffer_id,
         selections: editor.selections.all_anchors().to_vec(),
         view: JumpView::File,
+        file_screen_row: None,
     }
 }
 
@@ -265,6 +279,10 @@ pub fn live_entry(editor: &mut EditorState) -> JumpEntry {
 /// an editor in a split pane that shows the per-file diff records
 /// [`JumpView::Diff`], each with the row of the view its cursor sits on. Any
 /// other editor records [`JumpView::File`]. `None` with no focused editor.
+///
+/// A plain file editor in a split pane also records the row of its text area
+/// that its cursor sits on, as [`JumpEntry::file_screen_row`]. A dock's editor
+/// records no row.
 pub fn live_jump(stoat: &mut Stoat) -> Option<JumpEntry> {
     if stoat.active_workspace().focused_diff_changes_id().is_some() {
         let screen_row = diff_changes::stack_screen_row(stoat);
@@ -283,10 +301,13 @@ pub fn live_jump(stoat: &mut Stoat) -> Option<JumpEntry> {
     };
     let editor = focused_editor_mut(stoat)?;
     let mut entry = live_entry(editor);
-    if in_pane && (pane_diff || editor.diff_view) {
-        entry.view = JumpView::Diff {
-            screen_row: editor_screen_row(editor),
-        };
+    if in_pane {
+        let screen_row = editor_screen_row(editor);
+        if pane_diff || editor.diff_view {
+            entry.view = JumpView::Diff { screen_row };
+        } else {
+            entry.file_screen_row = screen_row;
+        }
     }
     Some(entry)
 }
@@ -391,10 +412,11 @@ pub fn record_pane_switch(
             return;
         }
         let mut entry = live_entry(editor);
+        let screen_row = editor_screen_row(editor);
         if pane_diff || editor.diff_view {
-            entry.view = JumpView::Diff {
-                screen_row: editor_screen_row(editor),
-            };
+            entry.view = JumpView::Diff { screen_row };
+        } else {
+            entry.file_screen_row = screen_row;
         }
         entry
     };
@@ -425,6 +447,7 @@ mod tests {
                 goal: SelectionGoal::None,
             }],
             view: JumpView::File,
+            file_screen_row: None,
         }
     }
 

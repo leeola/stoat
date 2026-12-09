@@ -452,6 +452,16 @@ fn back_view(h: &TestHarness) -> Option<JumpView> {
     pane.jumplist.entries().last().map(|entry| entry.view)
 }
 
+/// The plain file screen row the focused pane's newest jump entry recorded.
+fn back_file_row(h: &TestHarness) -> Option<u32> {
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    pane.jumplist
+        .entries()
+        .last()
+        .and_then(|entry| entry.file_screen_row)
+}
+
 /// A jump recorded on a painted changes view notes the view and the row of
 /// the stack's view its cursor sat on.
 #[test]
@@ -469,26 +479,30 @@ fn a_jump_on_the_changes_view_records_the_view_and_its_row() {
     );
 }
 
-/// A jump recorded in a plain file notes the file view, and one recorded in
-/// the per-file diff notes the diff and the row of the view its cursor sat on.
+/// A jump recorded in a plain file notes the file view and its row of the text
+/// area. One recorded in the per-file diff notes the diff and the row of the
+/// view its cursor sat on, and no plain file row.
 #[test]
 fn a_jump_in_the_per_file_diff_records_the_diff_view() {
     let mut h = two_files();
     h.render_composited();
     jumplist::push_jump(&mut h.stoat);
-    let plain = back_view(&h);
+    let plain = (back_view(&h), back_file_row(&h));
     dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
     h.settle();
     h.render_composited();
     jumplist::push_jump(&mut h.stoat);
 
     assert_eq!(
-        (plain, back_view(&h)),
+        (plain, (back_view(&h), back_file_row(&h))),
         (
-            Some(JumpView::File),
-            Some(JumpView::Diff {
-                screen_row: Some(0)
-            })
+            (Some(JumpView::File), Some(0)),
+            (
+                Some(JumpView::Diff {
+                    screen_row: Some(0)
+                }),
+                None
+            )
         ),
     );
 }

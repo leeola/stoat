@@ -152,6 +152,7 @@ fn push_jump(ws: &mut Workspace, pane: PaneId) {
         buffer_id: editor.buffer_id,
         selections: editor.selections.all_anchors().to_vec(),
         view: JumpView::File,
+        file_screen_row: None,
     };
     let buffers = &ws.buffers;
     ws.panes.pane_mut(pane).jumplist.push(entry, buffers);
