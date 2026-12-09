@@ -97,7 +97,7 @@ pub fn diff(base: &Arc<Doc>, working: &Arc<Doc>) -> TableDiff {
     let key = key_column(&columns, &base_cells, &working_cells);
     let pairs = match key.and_then(|key| columns[key].both()) {
         Some((b, w)) => super::merge_order(&column(&base_cells, b), &column(&working_cells, w)),
-        None => by_position(base_cells.len(), working_cells.len()),
+        None => super::by_position(base_cells.len(), working_cells.len()),
     };
 
     let rows: Vec<RowPair> = pairs
@@ -194,14 +194,6 @@ fn changed(columns: &[DiffColumn], base: &[&str], working: &[&str]) -> Vec<usize
                 .is_some_and(|(b, w)| cell(base, b) != cell(working, w))
         })
         .map(|(at, _)| at)
-        .collect()
-}
-
-/// The rows of two versions that hold `base` and `working` records, paired by
-/// position, the longer version's extra rows standing alone.
-fn by_position(base: usize, working: usize) -> Vec<(Option<usize>, Option<usize>)> {
-    (0..base.max(working))
-        .map(|at| ((at < base).then_some(at), (at < working).then_some(at)))
         .collect()
 }
 

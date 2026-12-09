@@ -10,6 +10,7 @@ use std::{
 };
 
 pub mod table;
+pub mod tree;
 
 /// The rows of a side-by-side view of two sequences of keys.
 ///
@@ -79,6 +80,15 @@ fn numbered<K: Eq + Hash>(keys: &[K]) -> Vec<(&K, usize)> {
             *seen += 1;
             (key, copy)
         })
+        .collect()
+}
+
+/// The rows of a side-by-side view of two sequences of `base` and `working`
+/// items paired by position, the longer sequence's extra items standing
+/// alone.
+fn by_position(base: usize, working: usize) -> Vec<(Option<usize>, Option<usize>)> {
+    (0..base.max(working))
+        .map(|at| ((at < base).then_some(at), (at < working).then_some(at)))
         .collect()
 }
 
