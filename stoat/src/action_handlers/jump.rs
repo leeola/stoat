@@ -11,6 +11,7 @@
 pub(crate) use crate::jumplist::push_jump;
 use crate::{
     app::{Stoat, UpdateEffect},
+    editor_state::PendingLanding,
     editor_view,
     jumplist::{JumpEntry, JumpView, live_jump},
     pane::{FocusTarget, View},
@@ -104,7 +105,7 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
     // A cross-buffer jump shows the entry's editor in the pane again, so the
     // center waits for the rows the next paint measures.
     if swapped_buffer {
-        editor.pending_center = Some(scrolloff);
+        editor.pending_landing = Some(PendingLanding::Center { scrolloff });
     } else {
         editor_view::land_jump(editor, scrolloff);
     }

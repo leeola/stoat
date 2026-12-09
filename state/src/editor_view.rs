@@ -8,7 +8,7 @@
 
 use crate::{
     cursor_motion,
-    editor_state::{EditorState, ScrollGlide, ViewHold},
+    editor_state::{EditorState, PendingLanding, ScrollGlide, ViewHold},
 };
 use std::ops::Range;
 use stoat_text::{Anchor, Bias, SelectionGoal, cursor_offset};
@@ -273,6 +273,42 @@ pub fn land_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
     editor.scroll_row != prev
 }
 
+/// Land the view so the primary cursor's row sits on `screen_row` of the text
+/// area after a jump, and report whether the view moved.
+///
+/// Given the row the reader left a place on, a jump back can show the cursor
+/// where they last read it rather than centered. A row past the view's last
+/// row lands on the last row. The scroll goes no further down than a centered
+/// [`land_jump`] goes, where the last line sits the bottom padding above the
+/// view's bottom edge.
+///
+/// The landing rests on the row grid. A view already at the target keeps its
+/// wheel fraction and reports no move. A move over one row glides from the rest
+/// before the jump, as [`land_jump`] does.
+pub fn land_jump_on_row(editor: &mut EditorState, screen_row: u32, scrolloff: u32) -> bool {
+    let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
+    let cursor_row = cursor_display_row(editor);
+    let line_count = editor.display_map.snapshot().line_count();
+    let bottom = scrolloff.min(viewport / 2);
+
+    let prev = editor.scroll_row;
+    let target = cursor_row
+        .saturating_sub(screen_row.min(viewport - 1))
+        .min(max_scroll_row(line_count, viewport) + bottom);
+    if target == prev {
+        return false;
+    }
+
+    let rest = prev as f32 + editor.scroll_frac;
+    editor.scroll_row = target;
+    editor.scroll_frac = 0.0;
+    if prev.abs_diff(target) > 1 {
+        editor.scroll_offset = rest;
+        editor.scroll_glide = ScrollGlide::Page;
+    }
+    true
+}
+
 /// Frame a jump's `block` of buffer bytes in the view, and report whether the
 /// view moved.
 ///
@@ -518,8 +554,9 @@ pub(crate) fn centered_scroll(
 /// the last row, and the scroll stops where the last display row reaches the
 /// bottom. The move is a swap, so it clears a glide and the wheel fraction.
 ///
-/// A pending center lands as [`land_jump`] lands a jump, and as a swap too,
-/// since the editor it waits on has no view on screen to glide from.
+/// A pending landing lands as [`land_jump`] centers a jump, or as
+/// [`land_jump_on_row`] puts it on a row, and as a swap too, since the editor
+/// it waits on has no view on screen to glide from.
 ///
 /// A new width on a long file rewraps on the pool, and the paints before the
 /// rewrap lands show the rows of the old wrapping. The landing moves every row
@@ -528,9 +565,9 @@ pub(crate) fn centered_scroll(
 ///
 /// A reload's [`ViewHold`] scrolls so its text sits on its screen row again,
 /// on every paint until the reader next acts. It keeps the wheel fraction, and
-/// a held row or a pending center drops it, since each is a deliberate move.
+/// a held row or a pending landing drops it, since each is a deliberate move.
 pub fn apply_held_screen_row(editor: &mut EditorState) {
-    if editor.held_screen_row.is_some() || editor.pending_center.is_some() {
+    if editor.held_screen_row.is_some() || editor.pending_landing.is_some() {
         editor.view_hold = None;
     }
     if let Some(hold) = editor.view_hold.take() {
@@ -547,15 +584,21 @@ pub fn apply_held_screen_row(editor: &mut EditorState) {
         editor.scroll_offset = editor.scroll_row as f32;
         editor.scroll_glide = ScrollGlide::None;
     }
-    if let Some(scrolloff) = editor.pending_center
-        && land_jump(editor, scrolloff)
-    {
+    let landed = match editor.pending_landing {
+        Some(PendingLanding::Center { scrolloff }) => land_jump(editor, scrolloff),
+        Some(PendingLanding::Row {
+            screen_row,
+            scrolloff,
+        }) => land_jump_on_row(editor, screen_row, scrolloff),
+        None => false,
+    };
+    if landed {
         editor.scroll_offset = editor.scroll_row as f32;
         editor.scroll_glide = ScrollGlide::None;
     }
     if !editor.display_map.rewrap_pending() {
         editor.held_screen_row = None;
-        editor.pending_center = None;
+        editor.pending_landing = None;
     }
 }
 

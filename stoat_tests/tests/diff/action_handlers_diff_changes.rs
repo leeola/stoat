@@ -21,7 +21,7 @@ use stoat::{
     diff_changes::{DiffChangesId, DiffChangesState, RevealFlash, StackStamp},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     display_map::{DisplayPoint, InlayPoint},
-    editor_state::EditorId,
+    editor_state::{EditorId, PendingLanding},
     editor_view,
     host::NoopLsp,
     jumplist::{self, JumpView},
@@ -2377,7 +2377,7 @@ fn a_landing_at_a_diffs_end_keeps_its_padding_over_two_paints() {
 
     let state = focused_editor_mut(&mut h.stoat).expect("a focused editor");
     editor::place_cursor(state, 60, 0);
-    state.pending_center = Some(3);
+    state.pending_landing = Some(PendingLanding::Center { scrolloff: 3 });
     let landed = frame_view(&mut h).0;
     let kept = frame_view(&mut h).0;
     assert_eq!((landed, kept), (max_scroll + 3, max_scroll + 3));

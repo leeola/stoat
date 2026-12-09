@@ -51,6 +51,21 @@ pub struct ViewHold {
     pub rested: Option<u32>,
 }
 
+/// The landing that the next paint gives a jump into an editor with no painted
+/// view.
+///
+/// One field carries either landing, so a later center can never inherit the
+/// row of an earlier landing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingLanding {
+    /// Land as [`land_jump`](crate::editor_view::land_jump) does, centering a
+    /// cursor outside the `scrolloff` band.
+    Center { scrolloff: u32 },
+    /// Put the cursor's row on `screen_row` of the text area, as
+    /// [`land_jump_on_row`](crate::editor_view::land_jump_on_row) does.
+    Row { screen_row: u32, scrolloff: u32 },
+}
+
 /// A status-bar filename and the inputs it was rendered from.
 ///
 /// All three form the key. The buffer can be renamed under the editor, and the
@@ -201,13 +216,13 @@ pub struct EditorState {
     /// A layout flip sets it, so the line under the cursor stays on the screen
     /// row it held in the layout the flip left. Transient, not persisted.
     pub held_screen_row: Option<u32>,
-    /// The `scrolloff` padding that the next paint lands a jump with, once it
-    /// fits the display to the width.
+    /// The landing that the next paint gives a jump, once it fits the display
+    /// to the width.
     ///
-    /// A jump into an editor with no painted view sets it, so the center is
+    /// A jump into an editor with no painted view sets it, so the landing is
     /// measured against the rows the editor paints rather than a default
     /// height. Transient, not persisted.
-    pub pending_center: Option<u32>,
+    pub pending_landing: Option<PendingLanding>,
     /// The text a reload keeps on a row of the text area until the reader
     /// next acts. Transient, not persisted.
     pub view_hold: Option<ViewHold>,
@@ -437,7 +452,7 @@ impl EditorState {
             pool_swap: false,
             viewport_rows: None,
             held_screen_row: None,
-            pending_center: None,
+            pending_landing: None,
             view_hold: None,
             wrap_override: None,
             diff_view: false,

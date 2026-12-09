@@ -9,11 +9,11 @@ use stoat::{
     app::{Stoat, UpdateEffect, focused_editor_mut},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap},
     display_map::{DisplayPoint, GutterNumbering},
-    editor_state::{EditorState, ScrollGlide},
+    editor_state::{EditorState, PendingLanding, ScrollGlide},
     editor_view::{
         center_jump_on_cursor, center_jump_on_span, clamp_cursor_to_view, cursor_display_row,
-        ensure_cursor_in_view, follow_jump, frame_jump_on_block, land_jump, max_scroll_offset,
-        max_scroll_row, scroll_editor, wheel_scroll, wheel_scroll_by,
+        ensure_cursor_in_view, follow_jump, frame_jump_on_block, land_jump, land_jump_on_row,
+        max_scroll_offset, max_scroll_row, scroll_editor, wheel_scroll, wheel_scroll_by,
     },
     host::FsHost,
     multi_buffer::ShownRange,
@@ -535,15 +535,85 @@ fn land_jump_pins_the_top() {
     assert_eq!(editor.scroll_row, 0);
 }
 
+/// A jump puts the cursor's row on the named screen row, though the cursor
+/// already shows on another row, and a row past the view's last row lands on
+/// the last row. A move over one row glides from the rest before the jump,
+/// and a one-row move snaps.
+#[test]
+fn land_jump_on_row_puts_the_cursor_on_its_row() {
+    assert_eq!(
+        [
+            landed_on_row(50, 0, 2),
+            landed_on_row(45, 39, 2),
+            landed_on_row(50, 0, 40),
+            landed_on_row(45, 39, 5),
+        ],
+        [
+            (true, 48, 0.0, ScrollGlide::Page),
+            (true, 43, 39.0, ScrollGlide::Page),
+            (true, 41, 0.0, ScrollGlide::Page),
+            (true, 40, 39.0, ScrollGlide::None),
+        ],
+    );
+}
+
+/// From a view resting half a row past row 39, a landing on the row the cursor
+/// already shows on keeps the view and its wheel fraction. A landing that
+/// moves rests on the row grid and glides from the fractional rest.
+#[test]
+fn land_jump_on_row_drops_a_wheel_fraction_only_when_it_moves() {
+    let land_from_rest = |screen_row| {
+        let mut h = jump_fixture(45, 39);
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        editor.scroll_frac = 0.5;
+        let moved = land_jump_on_row(editor, screen_row, 3);
+        (
+            moved,
+            editor.scroll_row,
+            editor.scroll_frac,
+            editor.scroll_offset,
+            editor.scroll_glide,
+        )
+    };
+
+    assert_eq!(
+        [land_from_rest(6), land_from_rest(2)],
+        [
+            (false, 39, 0.5, 39.0, ScrollGlide::None),
+            (true, 43, 0.0, 39.5, ScrollGlide::Page),
+        ],
+    );
+}
+
+/// Near the file's end a row landing scrolls past the last full view, as far
+/// as a centered landing goes and no further.
+#[test]
+fn land_jump_on_row_floats_the_last_rows_by_the_padding() {
+    let max_scroll = {
+        let mut h = jump_fixture(99, 0);
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        max_scroll_row(editor.display_map.snapshot().line_count(), 10)
+    };
+    assert_eq!(
+        (
+            max_scroll,
+            landed_on_row(99, 0, 6).1,
+            landed_on_row(99, 0, 0).1
+        ),
+        (91, 93, 94),
+        "row 6 lands past the last full view, and row 0 stops the padding past it",
+    );
+}
+
 /// The view paints once before the center is set, so a paint that
 /// replays its cached pane leaves the view where it was.
 #[test]
-fn a_pending_center_lands_at_the_paint() {
+fn a_pending_landing_centers_at_the_paint() {
     let mut h = jump_fixture(50, 0);
     h.snapshot();
     focused_editor_mut(&mut h.stoat)
         .expect("focused editor")
-        .pending_center = Some(3);
+        .pending_landing = Some(PendingLanding::Center { scrolloff: 3 });
     h.snapshot();
 
     let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
@@ -552,16 +622,41 @@ fn a_pending_center_lands_at_the_paint() {
         (
             editor.scroll_row,
             editor.scroll_glide,
-            editor.pending_center
+            editor.pending_landing
         ),
         (50 - (viewport - 1) / 2, ScrollGlide::None, None),
+    );
+}
+
+/// A row landing set before the paint puts the cursor's row on its screen
+/// row at the paint, as a swap.
+#[test]
+fn a_pending_landing_puts_the_cursor_on_its_row_at_the_paint() {
+    let mut h = jump_fixture(50, 0);
+    h.snapshot();
+    focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .pending_landing = Some(PendingLanding::Row {
+        screen_row: 2,
+        scrolloff: 3,
+    });
+    h.snapshot();
+
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    assert_eq!(
+        (
+            editor.scroll_row,
+            editor.scroll_glide,
+            editor.pending_landing
+        ),
+        (50 - 2, ScrollGlide::None, None),
     );
 }
 
 /// A long file paints a new width with its old wrapping while the rewrap
 /// runs on the pool, and the center lands again once the rows rewrap.
 #[test]
-fn a_pending_center_waits_for_the_rewrap() {
+fn a_pending_landing_waits_for_the_rewrap() {
     let mut h = TestHarness::with_size(40, 12);
     let body: String = (0..150)
         .map(|i| format!("line {i:03} {}\n", "word ".repeat(12)))
@@ -570,7 +665,7 @@ fn a_pending_center_waits_for_the_rewrap() {
     h.open_file(&path);
     let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
     movement::set_cursor_row(editor, 120);
-    editor.pending_center = Some(3);
+    editor.pending_landing = Some(PendingLanding::Center { scrolloff: 3 });
 
     h.stoat.update(Event::Resize(30, 12));
     h.stoat.render();
@@ -585,7 +680,7 @@ fn a_pending_center_waits_for_the_rewrap() {
     let viewport = editor.viewport_rows.expect("a painted view");
     let cursor_row = cursor_display_row(editor);
     assert_eq!(
-        (rewrapping, editor.scroll_row, editor.pending_center),
+        (rewrapping, editor.scroll_row, editor.pending_landing),
         (true, cursor_row - (viewport - 1) / 2, None),
     );
 }
@@ -606,6 +701,25 @@ fn jump_fixture(cursor_row: u32, scroll_row: u32) -> TestHarness {
     editor.scroll_offset = scroll_row as f32;
     editor.scroll_glide = ScrollGlide::None;
     h
+}
+
+/// Land a jump on `screen_row` in a [`jump_fixture`] of `cursor_row` and
+/// `scroll_row`, and answer whether the view moved, with its scroll, its
+/// offset, and its glide.
+fn landed_on_row(
+    cursor_row: u32,
+    scroll_row: u32,
+    screen_row: u32,
+) -> (bool, u32, f32, ScrollGlide) {
+    let mut h = jump_fixture(cursor_row, scroll_row);
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let moved = land_jump_on_row(editor, screen_row, 3);
+    (
+        moved,
+        editor.scroll_row,
+        editor.scroll_offset,
+        editor.scroll_glide,
+    )
 }
 
 /// A plain editor has no block rows, so the display-row bound equals the

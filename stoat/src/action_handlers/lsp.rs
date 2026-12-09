@@ -15,7 +15,7 @@ use crate::{
     buffer_registry::OpenOrigin,
     cursor_motion,
     display_map::InlayKind,
-    editor_state::{EditorState, ScrollGlide},
+    editor_state::{EditorState, PendingLanding, ScrollGlide},
     editor_view,
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},
     input_view::{InputView, SubmitTarget},
@@ -2373,7 +2373,7 @@ pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<o
             editor_view::land_jump(editor, scrolloff);
         },
         (None, false) => {
-            editor.pending_center = Some(scrolloff);
+            editor.pending_landing = Some(PendingLanding::Center { scrolloff });
         },
     }
 }

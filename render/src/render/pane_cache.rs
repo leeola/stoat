@@ -140,7 +140,7 @@ pub(crate) fn pane_cache_key(
     let editor = editors.get_mut(editor_id)?;
     if editor.conflict_view.is_some()
         || editor.held_screen_row.is_some()
-        || editor.pending_center.is_some()
+        || editor.pending_landing.is_some()
         || editor
             .view_hold
             .as_ref()

@@ -17,7 +17,7 @@ use crate::{
     cursor_motion,
     diff_changes::{self, DiffChangesState, ExpandDir, Landing, ScopeParse, take_down},
     display_map::{DisplayPoint, DisplaySnapshot},
-    editor_state::{EditorId, EditorState},
+    editor_state::{EditorId, EditorState, PendingLanding},
     editor_view, jumplist,
     pane::{PaneId, View},
     workspace::{Workspace, diff::DiffLanding},
@@ -164,7 +164,7 @@ fn land_on_excerpt(
     } else {
         let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
         if let Some(editor) = super::focused_editor_mut(stoat) {
-            editor.pending_center = Some(scrolloff);
+            editor.pending_landing = Some(PendingLanding::Center { scrolloff });
         }
     }
 }
@@ -280,7 +280,7 @@ pub(super) fn diff_changes_open(stoat: &mut Stoat) -> UpdateEffect {
     } else {
         let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
         if let Some(editor) = super::focused_editor_mut(stoat) {
-            editor.pending_center = Some(scrolloff);
+            editor.pending_landing = Some(PendingLanding::Center { scrolloff });
         }
     }
     UpdateEffect::Redraw
