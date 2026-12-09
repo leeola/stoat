@@ -1,12 +1,14 @@
-//! Edits that add entries to a record of a data file, or delete them, in the
-//! style the file already has.
+//! Edits that add, delete, or sort the entries of a data file's containers
+//! in the style the file already has.
 //!
 //! A `set` of a field that a record lacks writes the field into the user's
 //! own file. A new entry at another indent, a key in other quotes, or a line
 //! break in a minified file would read as noise around the one change asked
 //! for, so each new entry copies the record's last entry, the one it follows.
-//! A deletion takes the entry with its comments and one separator, and
-//! touches another comma only where the new last entry needs it gone.
+//!
+//! A deletion takes the entry with its comments and one separator, and a
+//! sort moves each entry with its comments and the spaces inside it. Either
+//! changes a comma only where an entry moves into or out of the last place.
 
 use crate::{
     doc::{NodeRef, json},
@@ -14,7 +16,7 @@ use crate::{
     shape,
     value::Kind,
 };
-use std::{borrow::Cow, iter, ops::Range};
+use std::{borrow::Cow, cmp::Ordering, iter, ops::Range};
 
 /// The text around a record's last entry that a new entry copies.
 struct Neighbor<'a> {
@@ -155,6 +157,36 @@ pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
     Some(edits)
 }
 
+/// The edits that sort the entries of `node` by key, and those of every
+/// record inside it.
+///
+/// Each entry moves with its chunk, so it keeps the spaces before its colon
+/// and its comments, while the blank space between entries stays in place.
+/// Keys compare by their bytes, and entries with equal keys keep their
+/// order.
+///
+/// Commas change only where the new order needs them. The entry that leaves
+/// the last place takes a comma, and the entry that takes that place loses
+/// its own, unless the container ends in a comma. A dropped comma gives way
+/// to a space when a comment follows it on its line. An added comma takes
+/// the place of a space when two or more stand before such a comment. Either
+/// way the comment keeps its column.
+///
+/// A list keeps the order of its elements. So does a container the text
+/// opens with no bracket, such as a table's row, which must stay under its
+/// header, or a YAML block mapping, whose entries take no commas.
+///
+/// The edits are in text order and do not overlap. A node already in order
+/// gives none, and so does a scalar.
+///
+/// See also:
+/// - [`NodeRef::chunk_span`] for the comments that move with an entry.
+pub fn sort_keys(node: &NodeRef) -> Vec<TextEdit> {
+    let mut edits = Vec::new();
+    reorder(node, true, &|a, b| a.key().cmp(&b.key()), &mut edits);
+    edits
+}
+
 /// `entries` as `"key": value` joined by `, `, as a record with no entry to
 /// copy takes them.
 fn plain(entries: &[(String, String)]) -> String {
@@ -272,9 +304,126 @@ fn removal(range: Range<usize>) -> TextEdit {
     }
 }
 
+/// Adds to `out` the edits that sort the entries of `node` by `order`, and
+/// with `deep` those of every container inside it.
+///
+/// Each slot, the chunk of the entry the source has there, takes the chunk
+/// of the entry the order puts there, with that entry's own edits spliced
+/// in and its comma fixed for the slot.
+///
+/// A container the text opens with no bracket keeps its order. A table's
+/// row must stay under its header, and the entries of an NDJSON file or a
+/// YAML block take no commas.
+fn reorder(
+    node: &NodeRef,
+    deep: bool,
+    order: &dyn Fn(&NodeRef, &NodeRef) -> Ordering,
+    out: &mut Vec<TextEdit>,
+) {
+    let children: Vec<NodeRef> =
+        iter::successors(node.first_child(), NodeRef::next_sibling).collect();
+    let local: Vec<Vec<TextEdit>> = children
+        .iter()
+        .map(|child| {
+            let mut edits = Vec::new();
+            if deep {
+                reorder(child, deep, order, &mut edits);
+            }
+            edits
+        })
+        .collect();
+
+    let mut sorted: Vec<usize> = (0..children.len()).collect();
+    if node.open_bracket().is_some() {
+        sorted.sort_by(|&a, &b| order(&children[a], &children[b]));
+    }
+    if sorted.is_sorted() {
+        out.extend(local.into_iter().flatten());
+        return;
+    }
+
+    let text = node.doc().text();
+    let chunks: Vec<Range<usize>> = children.iter().map(NodeRef::chunk_span).collect();
+    let trailing = children
+        .last()
+        .is_some_and(|last| last.separator().is_some());
+    for (slot, &index) in sorted.iter().enumerate() {
+        let comma = slot + 1 < children.len() || trailing;
+        let mut moved = piece(text, &children[index], &chunks[index], &local[index], comma);
+        // A comment that runs to the end of its line would swallow the text
+        // after its new slot, such as a closing bracket on the last line.
+        if ends_in_line_comment(&children[index]) && line_end(text, chunks[slot].end).is_none() {
+            moved.push('\n');
+        }
+        if moved != text[chunks[slot].clone()] {
+            out.push(TextEdit {
+                range: chunks[slot].clone(),
+                text: moved,
+            });
+        }
+    }
+}
+
+/// The text of `chunk`, the chunk of `entry`, with `edits` spliced in, and a
+/// comma after the entry's value when `comma` holds and none when it does
+/// not.
+fn piece(
+    text: &str,
+    entry: &NodeRef,
+    chunk: &Range<usize>,
+    edits: &[TextEdit],
+    comma: bool,
+) -> String {
+    let fix = match (entry.separator().is_some(), comma) {
+        (true, false) => drop_comma(entry),
+        (false, true) => Some(add_comma(text, entry)),
+        _ => None,
+    };
+
+    let mut spliced = String::with_capacity(chunk.len() + 1);
+    let mut at = chunk.start;
+    for edit in edits.iter().chain(&fix) {
+        spliced.push_str(&text[at..edit.range.start]);
+        spliced.push_str(&edit.text);
+        at = edit.range.end;
+    }
+    spliced.push_str(&text[at..chunk.end]);
+    spliced
+}
+
+/// The edit that puts a comma after the value of `entry`, an entry with no
+/// comma after it.
+///
+/// The comma takes the place of a space when two or more stand between the
+/// value and a comment on its line, so the comment keeps its column.
+fn add_comma(text: &str, entry: &NodeRef) -> TextEdit {
+    let end = entry.span().end;
+    let spaces = text[entry.trailing_trivia()]
+        .bytes()
+        .take_while(|&byte| byte == b' ')
+        .count();
+    let range = match spaces >= 2 {
+        true => end..end + 1,
+        false => end..end,
+    };
+    TextEdit {
+        range,
+        text: ",".to_string(),
+    }
+}
+
+/// Whether the chunk of `entry` ends in a comment that runs to the end of
+/// its line, as `//` and `#` comments do.
+fn ends_in_line_comment(entry: &NodeRef) -> bool {
+    let doc = entry.doc();
+    doc.tokens_in(entry.trailing_trivia())
+        .last()
+        .is_some_and(|comment| !doc.text()[comment.span()].starts_with("/*"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{delete_entry, insert_keys};
+    use super::{delete_entry, insert_keys, sort_keys};
     use crate::{
         doc::{
             NodeRef,
@@ -285,6 +434,21 @@ mod tests {
         fixtures::SETTINGS_JSONC,
     };
     use std::sync::Arc;
+
+    /// The board's `settings.jsonc` with the keys of `$.editor` sorted, as
+    /// the StructStyleEdits board draws it after the sort.
+    const SORTED_SETTINGS: &str = r#"{
+  // editor
+  "editor": {
+    "font_size"   : 13,
+    "line_numbers": "relative",
+    "tab_width"   : 4,
+    "wrap"        : true    // soft wrap
+  },
+
+  "theme": "ermine_night"
+}
+"#;
 
     #[test]
     fn a_minified_record_takes_a_minified_entry() {
@@ -504,6 +668,133 @@ mod tests {
         assert_eq!(delete_entry(&doc.root()), None);
     }
 
+    /// Each entry of the board's `$.editor` keeps the spaces before its
+    /// colon, and the comment keeps its column. Only lines 4 to 7 change, one
+    /// edit a line.
+    #[test]
+    fn sorted_entries_keep_their_spacing_and_comments() {
+        let doc = json::read("settings.jsonc", Arc::from(SETTINGS_JSONC), Dialect::Jsonc);
+        let editor = doc.root().child("editor").expect("the board has an editor");
+        let edits = sort_keys(&editor);
+        assert_eq!(
+            (apply(SETTINGS_JSONC, &edits).as_str(), edits.len()),
+            (SORTED_SETTINGS, 4)
+        );
+    }
+
+    /// The sort reaches a record inside the root.
+    #[test]
+    fn a_minified_file_sorts_minified() {
+        assert_eq!(
+            keys_sorted(r#"{"b":2,"a":1,"c":{"z":0,"y":9}}"#),
+            r#"{"a":1,"b":2,"c":{"y":9,"z":0}}"#
+        );
+    }
+
+    /// A scalar has no entries to sort.
+    #[test]
+    fn sorted_keys_yield_no_edit() {
+        let settings = json::read("settings.jsonc", Arc::from(SORTED_SETTINGS), Dialect::Jsonc);
+        let min = json::read(
+            "min.json",
+            Arc::from(r#"{"a":1,"b":2,"c":{"y":9,"z":0}}"#),
+            Dialect::Json,
+        );
+        let scalar = min.root().child("a").expect("the record has a");
+        assert_eq!(
+            [
+                sort_keys(&settings.root()),
+                sort_keys(&min.root()),
+                sort_keys(&scalar),
+            ],
+            [Vec::new(), Vec::new(), Vec::new()]
+        );
+    }
+
+    #[test]
+    fn an_entry_in_its_place_makes_no_edit() {
+        let doc = json::read("t.json", Arc::from(r#"{"a":1,"c":3,"b":2}"#), Dialect::Json);
+        assert_eq!(
+            sort_keys(&doc.root()),
+            [
+                TextEdit {
+                    range: 7..13,
+                    text: r#""b":2,"#.to_string(),
+                },
+                TextEdit {
+                    range: 13..18,
+                    text: r#""c":3"#.to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_above_an_entry_moves_with_it() {
+        assert_eq!(
+            keys_sorted("{\n  // b\n  \"b\": 1,\n  \"a\": 2\n}"),
+            "{\n  \"a\": 2,\n  // b\n  \"b\": 1\n}"
+        );
+    }
+
+    #[test]
+    fn a_trailing_comma_style_is_kept_on_sort() {
+        assert_eq!(
+            keys_sorted("{\n  \"b\": 1,\n  \"a\": 2,\n}"),
+            "{\n  \"a\": 2,\n  \"b\": 1,\n}"
+        );
+    }
+
+    /// A comma added after a value takes the place of one of two spaces
+    /// before its comment, and goes in before a lone space.
+    #[test]
+    fn a_new_comma_keeps_a_comment_in_its_column() {
+        assert_eq!(
+            [
+                keys_sorted("{\n  \"b\": 1,\n  \"a\": 2  // two\n}"),
+                keys_sorted("{\n  \"b\": 1,\n  \"a\": 2 // two\n}"),
+            ],
+            [
+                "{\n  \"a\": 2, // two\n  \"b\": 1\n}",
+                "{\n  \"a\": 2, // two\n  \"b\": 1\n}",
+            ]
+        );
+    }
+
+    /// A `//` comment that moves before a closing bracket on its line takes
+    /// a line break, and a `/* */` comment needs none.
+    #[test]
+    fn a_moved_line_comment_ends_its_line() {
+        assert_eq!(
+            [
+                keys_sorted("{\"b\": 1, // one\n \"a\": 2}"),
+                keys_sorted("{\"b\": 1, /* one */ \"a\": 2}"),
+            ],
+            [
+                "{\"a\": 2,\n \"b\": 1  // one\n}",
+                "{\"a\": 2, \"b\": 1  /* one */}",
+            ]
+        );
+    }
+
+    /// A table's row keeps its cells under its header, and an NDJSON file
+    /// keeps the order of its records while each record sorts.
+    #[test]
+    fn only_a_container_in_brackets_sorts_its_entries() {
+        let table = csv::parse("t.csv", Arc::from("b,a\n1,2\n"), CsvOptions::default())
+            .expect("the csv reads");
+        let row = table.record(0).expect("the table has a row");
+        let lines = "{\"b\":1,\"a\":2}\n{\"d\":1,\"c\":2}\n";
+        let ndjson = json::read("t.ndjson", Arc::from(lines), Dialect::Ndjson);
+        assert_eq!(
+            (sort_keys(&row), apply(lines, &sort_keys(&ndjson.root()))),
+            (
+                Vec::new(),
+                "{\"a\":2,\"b\":1}\n{\"c\":2,\"d\":1}\n".to_string()
+            )
+        );
+    }
+
     /// `text`, read as JSON5, less the entry that `pick` finds from its root.
     fn deleted(text: &str, pick: impl FnOnce(NodeRef) -> Option<NodeRef>) -> String {
         let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
@@ -512,6 +803,12 @@ mod tests {
             text,
             &delete_entry(&entry).expect("the entry has a container"),
         )
+    }
+
+    /// `text`, read as JSON5, with the keys of its root sorted.
+    fn keys_sorted(text: &str) -> String {
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
+        apply(text, &sort_keys(&doc.root()))
     }
 
     /// The edits that add `entries` to the root record of `text`, read as
