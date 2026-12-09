@@ -3685,18 +3685,99 @@ fn grid_inset_frame(inset: u8) -> Vec<u8> {
 }
 
 /// The inset rects that [`grid_inset_frame`] of each of `insets` sets, in
-/// order.
+/// order, each the only decoration of its lane, so each takes the seq after
+/// the one before it.
 fn grid_insets(insets: &[u8]) -> Vec<GridInset> {
     insets
         .iter()
-        .map(|&inset| GridInset {
+        .zip(1..)
+        .map(|(&inset, seq)| GridInset {
             top: 1,
             left: 0,
             width: 8,
             height: 3,
             inset,
+            seq,
         })
         .collect()
+}
+
+/// A panel frame over every column of row `row` of an 8-column grid, with a
+/// body that draws nothing and holds the cells it covers.
+fn floating_panel_frame(row: u16) -> Vec<u8> {
+    encode_panel(&PanelCommand {
+        top: row,
+        left: 0,
+        width: 8,
+        height: 1,
+        style: ProtoBorderStyle::None_,
+        border: [0, 0, 0],
+        corner_radius: 0,
+        fill: None,
+        shadow: ProtoPanelShadow::None_,
+        edges: Edge::symmetric(0, 0),
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: false,
+        anchor: None,
+    })
+}
+
+/// A panel holds an inset's rows only when declared after the inset, later
+/// in its lane or in a higher lane. The panels declared before the inset in its
+/// lane leave the rows under them to rise, unless a later panel covers them
+/// too.
+#[test]
+fn a_panel_holds_the_rows_of_an_inset_declared_before_it() {
+    let mut terminal = Terminal::new(4, 8, Theme::default());
+    let mut grid = Grid::new(4, 8);
+    terminal.advance(
+        &[
+            in_lane(
+                1,
+                &[
+                    floating_panel_frame(3),
+                    floating_panel_frame(2),
+                    grid_inset_frame(9),
+                ]
+                .concat(),
+            ),
+            in_lane(2, &floating_panel_frame(3)),
+        ]
+        .concat(),
+    );
+    terminal.project(&mut grid);
+
+    assert_eq!(
+        (0..4)
+            .map(|row| grid.rise_at(row, 0, 18.0, 1.0))
+            .collect::<Vec<_>>(),
+        [0.0, 0.0, 9.0, 0.0],
+    );
+}
+
+/// A lane declared again with its panel moved from before its inset to after
+/// it holds the row the panel covers, though neither command changed.
+#[test]
+fn a_lane_that_moves_its_panel_past_its_inset_holds_the_row() {
+    let mut terminal = Terminal::new(4, 8, Theme::default());
+    let mut grid = Grid::new(4, 8);
+    let mut row_2_rise_after = |body: [Vec<u8>; 2]| {
+        terminal.advance(&in_lane(1, &body.concat()));
+        terminal.project(&mut grid);
+        grid.rise_at(2, 0, 18.0, 1.0)
+    };
+
+    assert_eq!(
+        [
+            row_2_rise_after([floating_panel_frame(2), grid_inset_frame(9)]),
+            row_2_rise_after([grid_inset_frame(9), floating_panel_frame(2)]),
+        ],
+        [9.0, 0.0],
+    );
 }
 
 /// The inset rects of every lane land on the grid in lane order, and a bare

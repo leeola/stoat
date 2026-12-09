@@ -4,12 +4,15 @@
 
 // Laid out as render::LiftsUniform. Each rect holds the cells of an inset rect's
 // rows after its first, and each hole the cells of a panel that is no backdrop
-// and meets a rect, both as left, top, right, and bottom with the right and
-// bottom exclusive. Each rect's rise is in pixels.
+// and meets a rect declared before it, both as left, top, right, and bottom with
+// the right and bottom exclusive. Each rect's rise is in pixels. The holes keep
+// declaration order, and a rect's first_hole is the first hole declared after
+// it, so the holes from there on hold the rect's cells.
 struct Lifts {
     rects: array<vec4<f32>, 4>,
     rise: vec4<f32>,
     holes: array<vec4<f32>, 6>,
+    first_hole: vec4<u32>,
     count: u32,
     hole_count: u32,
     pad0: u32,
@@ -21,9 +24,10 @@ fn lift_contains(rect: vec4<f32>, cell: vec2<f32>) -> bool {
     return all(cell >= rect.xy) && all(cell < rect.zw);
 }
 
-// Whether a held panel covers `cell`, which keeps its place.
-fn lift_held(cell: vec2<f32>) -> bool {
-    for (var i = 0u; i < globals.lifts.hole_count; i = i + 1u) {
+// Whether a hole declared after rect `rect` covers `cell`, which keeps its place
+// against that rect.
+fn lift_held(cell: vec2<f32>, rect: u32) -> bool {
+    for (var i = globals.lifts.first_hole[rect]; i < globals.lifts.hole_count; i = i + 1u) {
         if lift_contains(globals.lifts.holes[i], cell) {
             return true;
         }
@@ -31,16 +35,24 @@ fn lift_held(cell: vec2<f32>) -> bool {
     return false;
 }
 
-// The pixels `cell` draws above its place, which is the rise of the first rect
-// over it. A held cell and a cell no rect covers stay.
-fn lift_rise(cell: vec2<f32>) -> f32 {
-    if globals.lifts.count == 0u || lift_held(cell) {
-        return 0.0;
-    }
+// The first rect over `cell` that no hole holds it against, or count where no
+// rect raises it.
+fn lift_rect(cell: vec2<f32>) -> u32 {
     for (var i = 0u; i < globals.lifts.count; i = i + 1u) {
-        if lift_contains(globals.lifts.rects[i], cell) {
-            return globals.lifts.rise[i];
+        if lift_contains(globals.lifts.rects[i], cell) && !lift_held(cell, i) {
+            return i;
         }
     }
-    return 0.0;
+    return globals.lifts.count;
+}
+
+// The pixels `cell` draws above its place, the rise of the rect that raises it.
+// It stays where no rect raises it, and where a hole declared after that rect
+// covers `above`, the cell over it, since that box keeps the band.
+fn lift_rise_under(cell: vec2<f32>, above: vec2<f32>) -> f32 {
+    let rect = lift_rect(cell);
+    if rect == globals.lifts.count || lift_held(above, rect) {
+        return 0.0;
+    }
+    return globals.lifts.rise[rect];
 }

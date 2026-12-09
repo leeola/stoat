@@ -4241,6 +4241,7 @@ mod tests {
             width: cols as u16,
             height: rows as u16,
             inset: 18,
+            seq: 0,
         }]);
         [plain, above(&grid)]
     }

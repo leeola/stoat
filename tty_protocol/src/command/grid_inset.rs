@@ -9,9 +9,13 @@
 //! cell lower still.
 //!
 //! Each such row rises by a cell less the inset, rounded to physical px. A rect
-//! whose rounded inset is zero, or a whole cell or more, rises by nothing. A
-//! cell under a panel that is no backdrop keeps its place, so a box declared
-//! over the rect stays where it was declared.
+//! whose rounded inset is zero, or a whole cell or more, rises by nothing.
+//!
+//! A cell under a panel that is no backdrop, declared after the frame, keeps its
+//! place against the rect, so a box declared over the rect stays where it was
+//! declared. A panel declared before the frame holds nothing, so a float can
+//! declare its plate and then a rect over its own text. Where rects overlap, the
+//! first that moves a cell with no such panel holding it sets the cell's rise.
 //!
 //! The frame is a decoration of its lane. A lane declared again without it holds
 //! no inset, and a `reset` clears it with the other decorations.

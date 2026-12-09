@@ -209,19 +209,22 @@ pub(super) fn apply_scrim(grid: &mut Grid, command: Option<ScrimCommand>) {
     }));
 }
 
-/// Replace the grid's inset rects with one for each stored command.
+/// Replace the grid's inset rects with one for each stored command, at the
+/// seq in `seqs` beside it.
 ///
 /// Grid-level like the scrim, so the projection sets the whole list whenever it
 /// changes.
-pub(super) fn apply_grid_insets(grid: &mut Grid, commands: &[GridInsetCommand]) {
+pub(super) fn apply_grid_insets(grid: &mut Grid, commands: &[GridInsetCommand], seqs: &[u32]) {
     let insets: Vec<GridInset> = commands
         .iter()
-        .map(|command| GridInset {
+        .zip(seqs)
+        .map(|(command, &seq)| GridInset {
             top: command.top,
             left: command.left,
             width: command.width,
             height: command.height,
             inset: command.inset,
+            seq,
         })
         .collect();
     grid.set_insets(&insets);

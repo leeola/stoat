@@ -1509,30 +1509,47 @@ mod tests {
         );
     }
 
-    /// A cell under a panel that is no backdrop keeps its place. The risen row
-    /// above it reaches down to the panel's cell edge, and the risen row under
-    /// it keeps its top there. A backdrop panel holds nothing, so its column
-    /// tiles as an open one does.
+    /// A cell under a panel that is no backdrop, declared after the inset,
+    /// keeps its place. The risen row above it reaches down to the panel's
+    /// cell edge, and the risen row under it keeps its top there.
+    ///
+    /// A backdrop panel holds nothing, and neither does a panel declared
+    /// before the inset, so their columns tile as an open one does. So does
+    /// the column of a held cell that a second inset over the same rows,
+    /// declared after the panel, raises again.
     #[test]
-    fn a_cell_under_a_floating_panel_keeps_its_place() {
+    fn a_cell_under_a_later_floating_panel_keeps_its_place() {
         let (device, queue) = require_headless_device();
         let mut pass = BackgroundPass::new(&device, TextureFormat::Rgba8Unorm, CELL_METRICS);
-        let mut column = |row: u16, backdrop: bool| {
+        let inset = |seq| GridInset {
+            seq,
+            ..half_cell_inset()
+        };
+        let mut column = |row: u16, backdrop: bool, seq: u32, insets: &[GridInset]| {
             let mut grid = striped_grid();
-            grid.set_insets(&[half_cell_inset()]);
+            grid.set_insets(insets);
             grid.set_panels(vec![Panel {
                 backdrop,
+                seq,
                 ..panel_at(row, 0)
             }]);
             column_runs(&live_frame(&device, &queue, &mut pass, &grid), 0)
         };
 
         assert_eq!(
-            [column(2, false), column(2, true), column(1, false)],
+            [
+                column(2, false, 2, &[inset(1)]),
+                column(2, true, 2, &[inset(1)]),
+                column(1, false, 2, &[inset(1)]),
+                column(2, false, 0, &[inset(1)]),
+                column(2, false, 2, &[inset(1), inset(3)]),
+            ],
             [
                 stripe_runs([8, 24, 16, 16]),
                 stripe_runs([8, 16, 24, 16]),
                 stripe_runs([16; CELLS]),
+                stripe_runs([8, 16, 24, 16]),
+                stripe_runs([8, 16, 24, 16]),
             ],
         );
     }
@@ -1813,6 +1830,7 @@ mod tests {
             width: CELLS as u16,
             height: 3,
             inset: 8,
+            seq: 0,
         }
     }
 

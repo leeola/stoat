@@ -321,6 +321,7 @@ pub struct Terminal {
     /// accumulating decoration lists above so each grid component carries the
     /// z-order the renderer occludes by. Rebuilt together with its list.
     panel_seq: Vec<u32>,
+    grid_inset_seq: Vec<u32>,
     icon_seq: Vec<u32>,
     text_run_seq: Vec<u32>,
     bar_seq: Vec<u32>,
@@ -657,6 +658,7 @@ struct ProjectedDecorations {
     panel_seq: Vec<u32>,
     scales: Vec<ScaleCommand>,
     grid_insets: Vec<GridInsetCommand>,
+    grid_inset_seq: Vec<u32>,
     popovers: Vec<PopoverCommand>,
     icons: Vec<IconCommand>,
     icon_seq: Vec<u32>,
@@ -699,6 +701,7 @@ struct LaneDecorations {
     sketches: Vec<SketchCommand>,
     minimaps: Vec<MinimapCommand>,
     panel_seq: Vec<u32>,
+    grid_inset_seq: Vec<u32>,
     icon_seq: Vec<u32>,
     text_run_seq: Vec<u32>,
     bar_seq: Vec<u32>,
@@ -747,6 +750,7 @@ impl LaneDecorations {
         self.sketches.clear();
         self.minimaps.clear();
         self.panel_seq.clear();
+        self.grid_inset_seq.clear();
         self.icon_seq.clear();
         self.text_run_seq.clear();
         self.bar_seq.clear();
@@ -1342,6 +1346,7 @@ impl Terminal {
             sketches: Vec::new(),
             line_layout: None,
             panel_seq: Vec::new(),
+            grid_inset_seq: Vec::new(),
             icon_seq: Vec::new(),
             text_run_seq: Vec::new(),
             bar_seq: Vec::new(),
@@ -2577,6 +2582,8 @@ impl Terminal {
                     inset,
                     &mut self.warned_decoration_cap,
                 ) {
+                    lane.grid_inset_seq.push(lane.decoration_seq);
+                    lane.decoration_seq += 1;
                     self.lanes_changed = true;
                 }
             },
@@ -2806,6 +2813,7 @@ impl Terminal {
         self.sketches.clear();
         self.minimaps.clear();
         self.panel_seq.clear();
+        self.grid_inset_seq.clear();
         self.icon_seq.clear();
         self.text_run_seq.clear();
         self.bar_seq.clear();
@@ -2834,6 +2842,7 @@ impl Terminal {
             self.bar_nudge.extend_from_slice(&lane.bar_nudge);
 
             extend_renumbered(&mut self.panel_seq, &lane.panel_seq, base);
+            extend_renumbered(&mut self.grid_inset_seq, &lane.grid_inset_seq, base);
             extend_renumbered(&mut self.icon_seq, &lane.icon_seq, base);
             extend_renumbered(&mut self.text_run_seq, &lane.text_run_seq, base);
             extend_renumbered(&mut self.bar_seq, &lane.bar_seq, base);
@@ -3541,11 +3550,6 @@ impl Terminal {
 
         reconcile(&mut dirty.borders, &self.borders, &mut last.borders);
         reconcile(&mut dirty.scales, &self.scales, &mut last.scales);
-        reconcile(
-            &mut dirty.grid_insets,
-            &self.grid_insets,
-            &mut last.grid_insets,
-        );
         reconcile(&mut dirty.popovers, &self.popovers, &mut last.popovers);
         reconcile(
             &mut dirty.scroll_region,
@@ -3563,6 +3567,11 @@ impl Terminal {
             &mut dirty.panels,
             (&self.panels, &self.panel_seq),
             (&mut last.panels, &mut last.panel_seq),
+        );
+        reconcile_seq(
+            &mut dirty.grid_insets,
+            (&self.grid_insets, &self.grid_inset_seq),
+            (&mut last.grid_insets, &mut last.grid_inset_seq),
         );
         reconcile_seq(
             &mut dirty.icons,
@@ -4128,7 +4137,7 @@ impl Terminal {
             apply_scrim(grid, self.scrim);
         }
         if self.decorations_dirty.grid_insets || resized {
-            apply_grid_insets(grid, &self.grid_insets);
+            apply_grid_insets(grid, &self.grid_insets, &self.grid_inset_seq);
         }
         if self.decorations_dirty.scroll_region || resized {
             apply_scroll_region(grid, self.scroll_region);

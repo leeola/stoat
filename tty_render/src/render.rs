@@ -407,8 +407,9 @@ const MAX_HOLES: usize = 6;
 /// A [`GridInset`](stoatty_term::grid::GridInset) draws each row of its rect
 /// after the first a cell less its inset higher, so the text under a head that
 /// is not a whole count of cells stands at the head's exact pixel height. A
-/// cell under a panel that is no backdrop keeps its place, so a box declared
-/// over the rect stays over the cells it was declared on.
+/// cell under a panel that is no backdrop, declared after the rect, keeps its
+/// place against that rect, so a box declared over the rect stays over the
+/// cells it was declared on.
 ///
 /// At most four insets and six held panel rects per frame draw, and later ones
 /// are ignored. Cell borders and cell scales stay on the cell grid.
@@ -422,7 +423,13 @@ pub(crate) struct CellLifts {
     rects: [[f32; 4]; MAX_LIFTS],
     /// Each rect's rise in physical pixels.
     rise: [f32; MAX_LIFTS],
-    /// The cells of each held panel that meets a rect, laid out as the rects.
+    /// The index of each rect's first hole declared after it.
+    ///
+    /// The holes keep declaration order, so the holes from this index on are
+    /// the ones that hold the rect's cells.
+    first_hole: [u32; MAX_LIFTS],
+    /// The cells of each held panel that meets a rect declared before it, laid
+    /// out as the rects.
     holes: [[f32; 4]; MAX_HOLES],
     count: u32,
     hole_count: u32,
@@ -432,11 +439,12 @@ impl CellLifts {
     /// The lifts of `grid`'s insets at the cell size of `metrics`.
     ///
     /// The first four rects count, a rect whose inset rounds to no rise
-    /// included, so the first rect over a cell sets its rise as it does on the
-    /// terminal's grid.
+    /// included, so the first rect that raises a cell sets its rise as it does
+    /// on the terminal's grid.
     pub(crate) fn of(grid: &Grid, metrics: CellMetrics) -> CellLifts {
         let mut lifts = CellLifts::default();
-        for (at, inset) in grid.insets().iter().take(MAX_LIFTS).enumerate() {
+        let insets = &grid.insets()[..grid.insets().len().min(MAX_LIFTS)];
+        for (at, inset) in insets.iter().enumerate() {
             let (left, top) = (f32::from(inset.left), f32::from(inset.top));
             lifts.rects[at] = [
                 left,
@@ -449,11 +457,14 @@ impl CellLifts {
         }
 
         // A panel on a rect's first row holds the cell above its first risen
-        // row, so each rect reaches a row up to meet it.
+        // row, so each rect reaches a row up to meet it. A panel holds only the
+        // rects declared before it, so one declared before every rect it meets
+        // takes no slot.
         let rects = &lifts.rects[..lifts.count as usize];
-        let meets_a_rect = |hole: &[f32; 4]| {
-            rects.iter().any(|rect| {
-                hole[0] < rect[2]
+        let holds_a_rect = |hole: &[f32; 4], seq: u32| {
+            rects.iter().zip(insets).any(|(rect, inset)| {
+                seq > inset.seq
+                    && hole[0] < rect[2]
                     && rect[0] < hole[2]
                     && hole[1] < rect[3]
                     && rect[1] - 1.0 < hole[3]
@@ -465,45 +476,68 @@ impl CellLifts {
             .filter(|panel| !panel.backdrop)
             .map(|panel| {
                 let (left, top) = (f32::from(panel.left), f32::from(panel.top));
-                [
+                let hole = [
                     left,
                     top,
                     left + f32::from(panel.width),
                     top + f32::from(panel.height),
-                ]
+                ];
+                (hole, panel.seq)
             })
-            .filter(meets_a_rect);
-        for (at, hole) in held.take(MAX_HOLES).enumerate() {
+            .filter(|(hole, seq)| holds_a_rect(hole, *seq));
+        let mut seqs = [0; MAX_HOLES];
+        for (at, (hole, seq)) in held.take(MAX_HOLES).enumerate() {
             lifts.holes[at] = hole;
+            seqs[at] = seq;
             lifts.hole_count += 1;
+        }
+
+        // The grid lists its panels in declaration order, so the holes that
+        // hold a rect are the ones from the first declared after it.
+        let seqs = &seqs[..lifts.hole_count as usize];
+        for (first, inset) in lifts.first_hole.iter_mut().zip(insets) {
+            *first = seqs.partition_point(|&seq| seq < inset.seq) as u32;
         }
         lifts
     }
 
-    /// Whether a held panel covers the cell at `row` and `col`.
+    /// The physical pixels the cell at `row` and `col` draws above its place.
+    ///
+    /// The cell rises by the first rect over it, unless a hole declared after
+    /// that rect covers it, and then the next rect over it decides. A cell no
+    /// rect raises stays.
+    pub(crate) fn rise_at(&self, row: usize, col: usize) -> f32 {
+        self.raising_rect(row as f32, col as f32)
+            .map_or(0.0, |at| self.rise[at])
+    }
+
+    /// Whether the cell above the cell at `row` and `col` keeps its place
+    /// against the rect that raises the cell.
+    ///
+    /// A box declared over the cell above then covers the band the rise would
+    /// reach into, so a risen glyph or underline stops at its cell's top.
+    pub(crate) fn held_above(&self, row: usize, col: usize) -> bool {
+        let (row, col) = (row as f32, col as f32);
+        self.raising_rect(row, col)
+            .is_some_and(|at| self.held_against(at, row - 1.0, col))
+    }
+
+    /// The index of the first rect over the cell at `row` and `col` that no
+    /// hole holds the cell against.
+    fn raising_rect(&self, row: f32, col: f32) -> Option<usize> {
+        (0..self.count as usize)
+            .find(|&at| in_cell_rect(&self.rects[at], row, col) && !self.held_against(at, row, col))
+    }
+
+    /// Whether a hole declared after the rect at `at` covers the cell at `row`
+    /// and `col`.
     ///
     /// Takes the cell as floats so a caller can ask after the row above row 0,
     /// which no panel covers.
-    fn held(&self, row: f32, col: f32) -> bool {
-        self.holes[..self.hole_count as usize]
+    fn held_against(&self, at: usize, row: f32, col: f32) -> bool {
+        self.holes[self.first_hole[at] as usize..self.hole_count as usize]
             .iter()
             .any(|hole| in_cell_rect(hole, row, col))
-    }
-
-    /// The physical pixels the cell at `row` and `col` draws above its place.
-    ///
-    /// A held cell keeps its place. Any other cell rises by the first rect over
-    /// it, and a cell no rect covers stays.
-    pub(crate) fn rise_at(&self, row: usize, col: usize) -> f32 {
-        let (row, col) = (row as f32, col as f32);
-        if self.held(row, col) {
-            return 0.0;
-        }
-        self.rects[..self.count as usize]
-            .iter()
-            .zip(self.rise)
-            .find(|(rect, _)| in_cell_rect(rect, row, col))
-            .map_or(0.0, |(_, rise)| rise)
     }
 
     /// Whether no cell rises.
@@ -519,6 +553,7 @@ impl CellLifts {
             rects: self.rects,
             rise: self.rise,
             holes: self.holes,
+            first_hole: self.first_hole,
             count: self.count,
             hole_count: self.hole_count,
             _pad: [0; 2],
@@ -536,6 +571,7 @@ pub(crate) struct LiftsUniform {
     rects: [[f32; 4]; MAX_LIFTS],
     rise: [f32; MAX_LIFTS],
     holes: [[f32; 4]; MAX_HOLES],
+    first_hole: [u32; MAX_LIFTS],
     count: u32,
     hole_count: u32,
     _pad: [u32; 2],
@@ -1831,48 +1867,63 @@ mod tests {
         assert_eq!(cache, vec![Vec::<i32>::new(), Vec::new(), Vec::new()]);
     }
 
-    /// The lifts raise each cell as far as the grid does. They hold the
-    /// floating panels that meet a moved row or the row just above one, while
-    /// a backdrop panel and a panel away from every moved row hold nothing.
+    /// The lifts raise each cell as far as the grid does, and hold the cell
+    /// above a risen one where the grid does.
+    ///
+    /// They keep the floating panels that meet a moved row or the row just
+    /// above one, declared after a rect they meet. A backdrop panel, a panel
+    /// away from every moved row, and a panel declared before every rect hold
+    /// nothing. The second rect, declared after the panels, raises the cell
+    /// that a panel holds against the first.
     #[test]
     fn cell_lifts_raise_each_cell_as_far_as_the_grid_does() {
         let mut grid = Grid::new(6, 2);
-        grid.set_insets(&[GridInset {
+        let rect = |inset, seq| GridInset {
             top: 1,
             left: 0,
             width: 2,
             height: 3,
-            inset: 4,
-        }]);
-        let at = |top: u16, backdrop: bool| Panel {
+            inset,
+            seq,
+        };
+        grid.set_insets(&[rect(4, 2), rect(8, 4)]);
+        let at = |top: u16, backdrop: bool, seq: u32| Panel {
             top,
             backdrop,
-            ..panel(0, false)
+            ..panel(seq, false)
         };
         grid.set_panels(vec![
-            at(0, false),
-            at(1, false),
-            at(1, true),
-            at(2, false),
-            at(4, false),
+            at(3, false, 1),
+            at(0, false, 3),
+            at(1, false, 3),
+            at(1, true, 3),
+            at(2, false, 3),
+            at(4, false, 3),
         ]);
         let metrics = metrics();
         let lifts = CellLifts::of(&grid, metrics);
 
         let cells = || (0..6).flat_map(|row| (0..2).map(move |col| (row, col)));
-        let grid_rises: Vec<f32> = cells()
-            .map(|(row, col)| grid.rise_at(row, col, metrics.height, metrics.scale_factor))
+        let on_grid: Vec<(f32, bool)> = cells()
+            .map(|(row, col)| {
+                (
+                    grid.rise_at(row, col, metrics.height, metrics.scale_factor),
+                    grid.held_above(row, col),
+                )
+            })
             .collect();
         assert_eq!(
             (
                 &lifts.holes[..lifts.hole_count as usize],
+                &lifts.first_hole[..lifts.count as usize],
                 cells()
-                    .map(|(row, col)| lifts.rise_at(row, col))
+                    .map(|(row, col)| (lifts.rise_at(row, col), lifts.held_above(row, col)))
                     .collect::<Vec<_>>(),
             ),
             (
                 &[[0.0, 1.0, 1.0, 2.0], [0.0, 2.0, 1.0, 3.0]][..],
-                grid_rises
+                &[0, 2][..],
+                on_grid
             ),
         );
     }

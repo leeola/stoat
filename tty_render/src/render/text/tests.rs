@@ -1612,6 +1612,7 @@ fn a_risen_underline_stands_its_rise_higher() {
         width: 2,
         height: 3,
         inset: 4,
+        seq: 0,
     }]);
     let mut lifts = CellLifts::of(&grid, metrics);
     lifts.holes[0] = [0.0, 0.0, 1.0, 1.0];
@@ -1707,6 +1708,7 @@ fn risen_rows_grid(rows: usize, row: usize, text: &str) -> Grid {
         width: 12,
         height: 3,
         inset: 9,
+        seq: 0,
     }]);
     grid
 }

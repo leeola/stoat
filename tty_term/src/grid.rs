@@ -598,32 +598,51 @@ impl Grid {
         self.insets.extend_from_slice(insets);
     }
 
-    /// Whether a panel that is no backdrop covers the cell at `row` and `col`.
+    /// Whether the cell above the cell at `row` and `col` keeps its place
+    /// against the inset that raises the cell.
     ///
-    /// Such a cell keeps its place under an inset, so a box declared over the
-    /// rect stays over the cells it was declared on.
-    pub fn held(&self, row: usize, col: usize) -> bool {
-        self.panels.iter().any(|panel| {
-            let rows = usize::from(panel.top)..usize::from(panel.top) + usize::from(panel.height);
-            let cols = usize::from(panel.left)..usize::from(panel.left) + usize::from(panel.width);
-            !panel.backdrop && rows.contains(&row) && cols.contains(&col)
-        })
+    /// The risen cell then leaves the band it would draw over to the cell
+    /// above, since a box declared over that cell covers the band. A cell no
+    /// inset raises covers no band, so it answers `false`.
+    pub fn held_above(&self, row: usize, col: usize) -> bool {
+        let Some(above) = row.checked_sub(1) else {
+            return false;
+        };
+        self.raising_inset(row, col)
+            .is_some_and(|inset| self.held_against(inset, above, col))
     }
 
     /// The physical px the cell at `row` and `col` draws above its place, at
     /// `cell_height` physical px a cell and `scale_factor` physical px a
     /// logical px.
     ///
-    /// A held cell keeps its place. Any other cell rises by the first inset
-    /// rect that moves it, and a cell no rect moves stays.
+    /// The cell rises by the first inset rect that moves it, unless a panel
+    /// that is no backdrop and was declared after that rect covers it. A box
+    /// declared over a risen rect therefore stays over the cells it was
+    /// declared on, while a plate declared before its own rect leaves that
+    /// rect's rows to rise. A held cell falls to the next rect that moves it,
+    /// and a cell no rect raises stays.
     pub fn rise_at(&self, row: usize, col: usize, cell_height: f32, scale_factor: f32) -> f32 {
-        if self.held(row, col) {
-            return 0.0;
-        }
+        self.raising_inset(row, col)
+            .map_or(0.0, |inset| inset.rise(cell_height, scale_factor))
+    }
+
+    /// The first inset rect that moves the cell at `row` and `col` with no
+    /// panel holding the cell against it.
+    fn raising_inset(&self, row: usize, col: usize) -> Option<&GridInset> {
         self.insets
             .iter()
-            .find(|inset| inset.moves(row, col))
-            .map_or(0.0, |inset| inset.rise(cell_height, scale_factor))
+            .find(|inset| inset.moves(row, col) && !self.held_against(inset, row, col))
+    }
+
+    /// Whether a panel that is no backdrop, declared after `inset`, covers the
+    /// cell at `row` and `col`.
+    fn held_against(&self, inset: &GridInset, row: usize, col: usize) -> bool {
+        self.panels.iter().any(|panel| {
+            let rows = usize::from(panel.top)..usize::from(panel.top) + usize::from(panel.height);
+            let cols = usize::from(panel.left)..usize::from(panel.left) + usize::from(panel.width);
+            !panel.backdrop && panel.seq > inset.seq && rows.contains(&row) && cols.contains(&col)
+        })
     }
 
     /// The status icons drawn above the cells, in draw order.
@@ -2121,6 +2140,13 @@ pub struct GridInset {
     /// Logical px from the top of the rect's first row down to the top of its
     /// second.
     pub inset: u8,
+    /// The rect's place in declaration order, numbered with every panel's
+    /// [`Panel::seq`].
+    ///
+    /// Only a panel declared after the rect holds the rect's cells in place.
+    /// That way a float's plate, declared before the float's own rect, leaves
+    /// the float's rows to rise.
+    pub seq: u32,
 }
 
 impl GridInset {
@@ -3063,6 +3089,7 @@ mod tests {
             width: 2,
             height: 2,
             inset: 9,
+            seq: 0,
         };
         let mut grid = Grid::new(4, 4);
         let mut after = |change: fn(&mut Grid)| {
@@ -3091,6 +3118,7 @@ mod tests {
             width: 1,
             height: 2,
             inset,
+            seq: 0,
         };
 
         assert_eq!(
@@ -3105,11 +3133,13 @@ mod tests {
         );
     }
 
-    /// An inset over rows 1 to 3 and columns 1 to 3 raises its rows after the
-    /// first, drawn `r`. A panel over row 3 and columns 2 and 3 that is no
-    /// backdrop holds the cells it covers, and a backdrop panel holds none.
+    /// An inset over rows 1 to 3 and columns 1 to 3, declared second, raises
+    /// its rows after the first, drawn `r`. A panel over row 3 and columns 2
+    /// and 3 that is no backdrop holds the cells it covers when declared after
+    /// the inset. A backdrop panel holds none, and neither does a panel
+    /// declared before the inset.
     #[test]
-    fn rows_after_the_first_rise_except_under_a_floating_panel() {
+    fn rows_after_the_first_rise_except_under_a_later_floating_panel() {
         let mut grid = Grid::new(5, 5);
         grid.set_insets(&[GridInset {
             top: 1,
@@ -3117,48 +3147,119 @@ mod tests {
             width: 3,
             height: 3,
             inset: 9,
+            seq: 1,
         }]);
-        let mut rises_beside = |backdrop| {
+        let mut rises_beside = |backdrop, seq| {
             grid.set_panels(vec![Panel {
-                top: 3,
-                left: 2,
-                width: 2,
-                height: 1,
-                style: BorderStyle::None_,
-                border: Rgb::new(0, 0, 0),
-                corner_radius: 0,
-                fill: None,
-                shadow: PanelShadow::Drop,
-                edges: Edge::symmetric(0, 0),
-                corners: 0,
-                fillets: 0,
-                fillet_radius: 0,
-                hatch: None,
-                above_pools: false,
                 backdrop,
-                anchor: None,
-                seq: 1,
+                ..floating_panel(3, 2, 2, 1, seq)
             }]);
-            (0..5)
-                .map(|row| {
-                    (0..5)
-                        .map(|col| match grid.rise_at(row, col, 18.0, 1.0) {
-                            0.0 => '.',
-                            9.0 => 'r',
-                            _ => '?',
-                        })
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
+            rise_map(&grid)
         };
 
         assert_eq!(
-            [rises_beside(false), rises_beside(true)],
+            [
+                rises_beside(false, 2),
+                rises_beside(true, 2),
+                rises_beside(false, 0),
+            ],
             [
                 [".....", ".....", ".rrr.", ".r...", "....."],
                 [".....", ".....", ".rrr.", ".rrr.", "....."],
+                [".....", ".....", ".rrr.", ".rrr.", "....."],
             ]
         );
+    }
+
+    /// A box declared over a risen rect keeps the rect from raising its cells,
+    /// and the box's own rect, declared after it, raises the box's rows.
+    ///
+    /// This is a float over a risen pane. The pane's rect spans the grid and
+    /// rises its rows 9 px, drawn `r`. The float's plate covers rows 1 to 5 of
+    /// columns 1 and 2, and the float's rect over rows 2 to 4 of those columns
+    /// rises 13 px, drawn `f`. A card declared last over row 2 of column 1
+    /// holds that cell against the float's rect, so the risen cell under it
+    /// leaves it the band above, while the cell beside it does not.
+    #[test]
+    fn a_box_over_a_risen_rect_rises_by_its_own_rect() {
+        let mut grid = Grid::new(6, 4);
+        grid.set_insets(&[
+            GridInset {
+                top: 0,
+                left: 0,
+                width: 4,
+                height: 6,
+                inset: 9,
+                seq: 1,
+            },
+            GridInset {
+                top: 2,
+                left: 1,
+                width: 2,
+                height: 3,
+                inset: 5,
+                seq: 3,
+            },
+        ]);
+        grid.set_panels(vec![
+            floating_panel(1, 1, 2, 5, 2),
+            floating_panel(2, 1, 1, 1, 4),
+        ]);
+
+        assert_eq!(
+            (
+                rise_map(&grid),
+                [grid.held_above(3, 1), grid.held_above(3, 2)]
+            ),
+            (
+                ["....", "r..r", "r..r", "rffr", "rffr", "r..r"]
+                    .map(String::from)
+                    .to_vec(),
+                [true, false],
+            )
+        );
+    }
+
+    /// Each cell of `grid` drawn by its rise at an 18 px cell: `.` for none,
+    /// `r` for 9 px, and `f` for 13 px.
+    fn rise_map(grid: &Grid) -> Vec<String> {
+        (0..grid.rows())
+            .map(|row| {
+                (0..grid.cols())
+                    .map(|col| match grid.rise_at(row, col, 18.0, 1.0) {
+                        0.0 => '.',
+                        9.0 => 'r',
+                        13.0 => 'f',
+                        _ => '?',
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// A panel that is no backdrop over the cells at `top` and `left`, `width`
+    /// by `height`, declared at `seq`.
+    fn floating_panel(top: u16, left: u16, width: u16, height: u16, seq: u32) -> Panel {
+        Panel {
+            top,
+            left,
+            width,
+            height,
+            style: BorderStyle::None_,
+            border: Rgb::new(0, 0, 0),
+            corner_radius: 0,
+            fill: None,
+            shadow: PanelShadow::Drop,
+            edges: Edge::symmetric(0, 0),
+            corners: 0,
+            fillets: 0,
+            fillet_radius: 0,
+            hatch: None,
+            above_pools: false,
+            backdrop: false,
+            anchor: None,
+            seq,
+        }
     }
 
     /// Where two inset rects move a cell, the first declared sets its rise.
@@ -3170,6 +3271,7 @@ mod tests {
             width: 1,
             height: 2,
             inset,
+            seq: 0,
         };
         let mut grid = Grid::new(2, 1);
         grid.set_insets(&[rect(9), rect(5)]);

@@ -2816,7 +2816,7 @@ impl TextPass {
                 seq: UNOCCLUDED_SEQ,
                 row: rotation.slot(glyph.row) as u32,
             };
-            let cut = rise > 0.0 && lifts.held(glyph.row as f32 - 1.0, glyph.col as f32);
+            let cut = rise > 0.0 && lifts.held_above(glyph.row, glyph.col);
             if cut && !cut_above_row_top(&mut instance) {
                 continue;
             }
@@ -5833,7 +5833,7 @@ fn build_underline_row_into(
         };
 
         let rise = lifts.rise_at(row, col);
-        if rise > band_depth && lifts.held(row as f32 - 1.0, col as f32) {
+        if rise > band_depth && lifts.held_above(row, col) {
             continue;
         }
 

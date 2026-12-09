@@ -102,15 +102,9 @@ fn lift_edge(cell: vec2<f32>, y: f32) -> f32 {
         return 0.0;
     }
     if y < 0.5 {
-        if lift_held(cell - vec2<f32>(0.0, 1.0)) {
-            return 0.0;
-        }
-        return lift_rise(cell);
+        return lift_rise_under(cell, cell - vec2<f32>(0.0, 1.0));
     }
-    if lift_held(cell) {
-        return 0.0;
-    }
-    return lift_rise(cell + vec2<f32>(0.0, 1.0));
+    return lift_rise_under(cell + vec2<f32>(0.0, 1.0), cell);
 }
 
 struct VsOut {
