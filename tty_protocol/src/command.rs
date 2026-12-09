@@ -23,6 +23,7 @@ use crate::{
 };
 use bar::{decode_bar, decode_bars};
 use border::decode_border;
+use grid_inset::decode_grid_inset;
 use icon::decode_icon;
 use ink::decode_ink;
 use lane::decode_lane_begin;
@@ -50,6 +51,7 @@ use window::{decode_window_close, decode_window_focus, decode_window_open};
 
 pub mod bar;
 pub mod border;
+pub mod grid_inset;
 pub mod icon;
 pub mod ink;
 pub mod lane;
@@ -72,6 +74,7 @@ pub use bar::{
     BarCommand, BarsCommand, encode_bar, encode_bar_into, encode_bars, encode_bars_into,
 };
 pub use border::{BorderCommand, BorderStyle, encode_border, encode_border_into};
+pub use grid_inset::{GridInsetCommand, encode_grid_inset, encode_grid_inset_into};
 pub use icon::{IconCommand, IconKind, encode_icon, encode_icon_into};
 pub use ink::{encode_ink, encode_ink_into};
 pub use lane::{encode_lane_begin, encode_lane_begin_into, encode_lane_end, encode_lane_end_into};
@@ -312,6 +315,13 @@ pub enum Command {
     /// A decoration of its lane, so a lane declared again without one holds
     /// none. [`scrim`] has the full rules.
     Scrim(ScrimCommand),
+    /// Draw the rows of a rect after its first row a pixel inset under that
+    /// row, so text stands directly under a head that ends between two cell
+    /// edges.
+    ///
+    /// A decoration of its lane, so a lane declared again without one holds
+    /// none. [`grid_inset`] has the full rules.
+    GridInset(GridInsetCommand),
     /// The terminal's own config file changed on disk, so it should re-read and
     /// re-apply it. Carries no payload: the terminal reads the file itself, and
     /// the program that sends this is only reporting that it wrote it.
@@ -503,6 +513,7 @@ pub fn encode_into(out: &mut Vec<u8>, command: &Command) {
         Command::Nudge(offset) => encode_nudge_into(out, *offset),
         Command::Ink(ink) => encode_ink_into(out, *ink),
         Command::Scrim(c) => encode_scrim_into(out, c),
+        Command::GridInset(c) => encode_grid_inset_into(out, c),
         Command::ConfigReload => encode_config_reload_into(out),
         Command::ZoomCapture { on, inband } => encode_zoom_capture_into(out, *on, *inband),
         Command::FontStep { delta } => encode_font_step_into(out, *delta),
@@ -567,6 +578,7 @@ fn dispatch(sub: &str, args: &[Vec<u8>]) -> Option<Command> {
         "nudge" => decode_nudge(args).map(Command::Nudge),
         "ink" => decode_ink(args).map(Command::Ink),
         "scrim" => decode_scrim(args).map(Command::Scrim),
+        "grid_inset" => decode_grid_inset(args).map(Command::GridInset),
         "config_reload" => Some(Command::ConfigReload),
         "zoom_capture" => decode_zoom_capture(args),
         "font_step" => decode_font_step(args),
@@ -740,6 +752,16 @@ mod tests {
                     alpha: 4,
                     top_row: 5,
                     top_px: -6,
+                }),
+            ),
+            (
+                "grid_inset",
+                encode_grid_inset(&GridInsetCommand {
+                    top: 1,
+                    left: 2,
+                    width: 3,
+                    height: 4,
+                    inset: 5,
                 }),
             ),
             (
@@ -1346,6 +1368,13 @@ mod tests {
                 alpha: 115,
                 top_row: 2,
                 top_px: -4,
+            }),
+            Command::GridInset(GridInsetCommand {
+                top: 2,
+                left: 1,
+                width: 80,
+                height: 40,
+                inset: 9,
             }),
         ];
 

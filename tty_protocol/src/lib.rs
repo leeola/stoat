@@ -281,9 +281,15 @@
 /// it ignores the frame and draws each run and bar in its own RGB, so a program
 /// sends an ink only to a terminal at [`INK_PROTOCOL`] or later.
 ///
+/// Version 45 reads `grid_inset`, which draws the rows of a rect after its
+/// first row a pixel inset under that row, so a pane's text stands directly
+/// under a head that ends between two cell edges. A terminal that predates it
+/// ignores the frame and draws every row on its cell, so a program sends a grid
+/// inset only to a terminal at [`GRID_INSET_PROTOCOL`] or later.
+///
 /// Zero is reserved for a peer whose handshake carries no version at all, which
 /// is every build from before the field existed.
-pub const PROTOCOL_VERSION: u32 = 44;
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// The first [`PROTOCOL_VERSION`] whose terminal reads the `text_runs` and
 /// `bars` batches.
@@ -417,6 +423,13 @@ pub const SCRIM_PROTOCOL: u32 = 43;
 /// it states, so a program sends an ink only to a terminal at this version or
 /// later.
 pub const INK_PROTOCOL: u32 = 44;
+
+/// The first [`PROTOCOL_VERSION`] whose terminal draws the rows of a
+/// `grid_inset` rect a pixel inset under the rect's first row.
+///
+/// An earlier terminal ignores the frame and draws every row on its cell, so a
+/// program sends the frame only to a terminal at this version or later.
+pub const GRID_INSET_PROTOCOL: u32 = 45;
 
 pub mod command;
 pub mod detect;

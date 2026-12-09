@@ -26,8 +26,8 @@ use alacritty_terminal::{
     vte::ansi::{Handler, NamedColor, Processor, Rgb as VteRgb},
 };
 use decorate::{
-    apply_bars, apply_borders, apply_icons, apply_line_layout, apply_minimaps, apply_panels,
-    apply_polylines, apply_popovers, apply_scales, apply_scrim, apply_scroll_region,
+    apply_bars, apply_borders, apply_grid_insets, apply_icons, apply_line_layout, apply_minimaps,
+    apply_panels, apply_polylines, apply_popovers, apply_scales, apply_scrim, apply_scroll_region,
     apply_sketches, apply_text_runs, decoration_footprint, stamp_pool_decorations,
 };
 use parking_lot::Mutex;
@@ -45,8 +45,8 @@ use std::{
 };
 use stoatty_protocol::{
     command::{
-        self, BarCommand, BorderCommand, Command, FillRowsCommand, HelloCommand, IconCommand,
-        IdentReply, LineLayoutCommand, LineSummary, MinimapCommand, MinimapLenCommand,
+        self, BarCommand, BorderCommand, Command, FillRowsCommand, GridInsetCommand, HelloCommand,
+        IconCommand, IdentReply, LineLayoutCommand, LineSummary, MinimapCommand, MinimapLenCommand,
         MinimapLinesCommand, PanelCommand, PolylineCommand, PoolKind, PoolRegionCommand,
         PopoverCommand, ScaleCommand, ScrimCommand, ScrollRegionCommand, SketchCommand,
         TextRunCommand, WindowOpenCommand,
@@ -277,6 +277,9 @@ pub struct Terminal {
     /// [`Self::project`]. Like borders, they persist across the per-frame VT
     /// projection that resets each cell's scale.
     scales: Vec<ScaleCommand>,
+    /// Inset rects set by `Gstoatty;grid_inset` frames, applied to the grid by
+    /// [`Self::project`]. Grid-level like the scrim, so they stamp no cell.
+    grid_insets: Vec<GridInsetCommand>,
     /// Popover regions set by `Gstoatty;popover` frames, applied to the grid's
     /// overlay list by [`Self::project`]. They float above the cells, so they
     /// are grid-level overlays rather than cell attributes.
@@ -581,6 +584,7 @@ struct DecorationDirty {
     borders: bool,
     panels: bool,
     scales: bool,
+    grid_insets: bool,
     popovers: bool,
     scroll_region: bool,
     scrim: bool,
@@ -600,6 +604,7 @@ impl DecorationDirty {
             borders: true,
             panels: true,
             scales: true,
+            grid_insets: true,
             popovers: true,
             scroll_region: true,
             scrim: true,
@@ -621,6 +626,7 @@ impl DecorationDirty {
         self.borders = true;
         self.panels = true;
         self.scales = true;
+        self.grid_insets = true;
         self.popovers = true;
         self.scrim = true;
         self.icons = true;
@@ -650,6 +656,7 @@ struct ProjectedDecorations {
     panels: Vec<PanelCommand>,
     panel_seq: Vec<u32>,
     scales: Vec<ScaleCommand>,
+    grid_insets: Vec<GridInsetCommand>,
     popovers: Vec<PopoverCommand>,
     icons: Vec<IconCommand>,
     icon_seq: Vec<u32>,
@@ -683,6 +690,7 @@ struct LaneDecorations {
     borders: Vec<BorderCommand>,
     panels: Vec<PanelCommand>,
     scales: Vec<ScaleCommand>,
+    grid_insets: Vec<GridInsetCommand>,
     popovers: Vec<PopoverCommand>,
     icons: Vec<IconCommand>,
     text_runs: Vec<StoredTextRun>,
@@ -711,6 +719,7 @@ impl LaneDecorations {
         self.borders.is_empty()
             && self.panels.is_empty()
             && self.scales.is_empty()
+            && self.grid_insets.is_empty()
             && self.popovers.is_empty()
             && self.icons.is_empty()
             && self.text_runs.is_empty()
@@ -729,6 +738,7 @@ impl LaneDecorations {
         self.borders.clear();
         self.panels.clear();
         self.scales.clear();
+        self.grid_insets.clear();
         self.popovers.clear();
         self.icons.clear();
         self.text_runs.clear();
@@ -1321,6 +1331,7 @@ impl Terminal {
             borders: Vec::new(),
             panels: Vec::new(),
             scales: Vec::new(),
+            grid_insets: Vec::new(),
             popovers: Vec::new(),
             scroll_region: None,
             scrim: None,
@@ -1620,14 +1631,15 @@ impl Terminal {
                         // A dropped lane marker files every decoration after it
                         // under the wrong lane, a dropped nudge draws every one
                         // after it at the wrong offset, and a dropped ink in the
-                        // wrong color. A scrim belongs to
-                        // the window rather than to a page, so it lands in the
+                        // wrong color. A scrim and a grid inset belong to the
+                        // window rather than to a page, so each lands in the
                         // open lane even while a page paints.
                         | Command::LaneBegin(_)
                         | Command::LaneEnd
                         | Command::Nudge(_)
                         | Command::Ink(_)
                         | Command::Scrim(_)
+                        | Command::GridInset(_)
                         | Command::Popover(_)
                         | Command::PopoverEnd
                         | Command::TextRun(_)
@@ -1991,6 +2003,7 @@ impl Terminal {
             | Command::Panel(_)
             | Command::Scale(_)
             | Command::Scrim(_)
+            | Command::GridInset(_)
             | Command::ScrollRegion(_)
             | Command::LineLayout(_)
             | Command::Sketch(_) => self.stage_or_apply(command),
@@ -2557,6 +2570,16 @@ impl Terminal {
                     self.lanes_changed = true;
                 }
             },
+            Command::GridInset(inset) => {
+                let lane = self.lanes.entry(self.lane).or_default();
+                if push_capped(
+                    &mut lane.grid_insets,
+                    inset,
+                    &mut self.warned_decoration_cap,
+                ) {
+                    self.lanes_changed = true;
+                }
+            },
             Command::Scrim(scrim) => {
                 self.lanes.entry(self.lane).or_default().scrim = Some(scrim);
                 self.lanes_changed = true;
@@ -2774,6 +2797,7 @@ impl Terminal {
         self.borders.clear();
         self.panels.clear();
         self.scales.clear();
+        self.grid_insets.clear();
         self.popovers.clear();
         self.icons.clear();
         self.text_runs.clear();
@@ -2798,6 +2822,7 @@ impl Terminal {
             self.borders.extend_from_slice(&lane.borders);
             self.panels.extend_from_slice(&lane.panels);
             self.scales.extend_from_slice(&lane.scales);
+            self.grid_insets.extend_from_slice(&lane.grid_insets);
             self.popovers.extend_from_slice(&lane.popovers);
             self.icons.extend_from_slice(&lane.icons);
             self.text_runs.extend_from_slice(&lane.text_runs);
@@ -3516,6 +3541,11 @@ impl Terminal {
 
         reconcile(&mut dirty.borders, &self.borders, &mut last.borders);
         reconcile(&mut dirty.scales, &self.scales, &mut last.scales);
+        reconcile(
+            &mut dirty.grid_insets,
+            &self.grid_insets,
+            &mut last.grid_insets,
+        );
         reconcile(&mut dirty.popovers, &self.popovers, &mut last.popovers);
         reconcile(
             &mut dirty.scroll_region,
@@ -4097,6 +4127,9 @@ impl Terminal {
         if self.decorations_dirty.scrim || resized {
             apply_scrim(grid, self.scrim);
         }
+        if self.decorations_dirty.grid_insets || resized {
+            apply_grid_insets(grid, &self.grid_insets);
+        }
         if self.decorations_dirty.scroll_region || resized {
             apply_scroll_region(grid, self.scroll_region);
         }
@@ -4227,6 +4260,14 @@ impl Terminal {
                 &mut self.last_decoration_footprint,
                 &mut self.footprint_scratch,
             );
+        }
+        // A rect moves where the rows it holds draw, and the renderer rebuilds a
+        // row's glyphs only when that row is damaged, so a change of the list
+        // damages every row.
+        if self.decorations_dirty.grid_insets {
+            for damage in &mut self.decoration_damage {
+                *damage = whole_row(cols);
+            }
         }
 
         self.decorations_dirty = DecorationDirty::default();

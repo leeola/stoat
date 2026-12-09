@@ -7,9 +7,9 @@ use super::{
 };
 use crate::{
     grid::{
-        Bar, Border, BorderStyle, Cell, DocumentOffset, Flags, Grid, Icon, IconKind, MarkId,
-        Minimap, MinimapView, Overlay, OverlaySpan, Panel, PanelShadow, Polyline, Rgb, Scale,
-        Scrim, ScrollRegion, Sketch, TextRun, UnderlineStyle,
+        Bar, Border, BorderStyle, Cell, DocumentOffset, Flags, Grid, GridInset, Icon, IconKind,
+        MarkId, Minimap, MinimapView, Overlay, OverlaySpan, Panel, PanelShadow, Polyline, Rgb,
+        Scale, Scrim, ScrollRegion, Sketch, TextRun, UnderlineStyle,
     },
     theme::Theme,
 };
@@ -20,9 +20,9 @@ use alacritty_terminal::{
 };
 use stoatty_protocol::command::{
     BarCommand, BarsCommand, BorderCommand, BorderStyle as ProtoBorderStyle, Edge, FillCommand,
-    FillRowsCommand, HelloCommand, IconCommand, IconKind as ProtoIconKind, IdentReply,
-    LineLayoutCommand, LineSummary, MinimapCommand, MinimapDropCommand, MinimapLenCommand,
-    MinimapLinesCommand, MinimapRun, MinimapViewCommand, PanelCommand,
+    FillRowsCommand, GridInsetCommand, HelloCommand, IconCommand, IconKind as ProtoIconKind,
+    IdentReply, LineLayoutCommand, LineSummary, MinimapCommand, MinimapDropCommand,
+    MinimapLenCommand, MinimapLinesCommand, MinimapRun, MinimapViewCommand, PanelCommand,
     PanelShadow as ProtoPanelShadow, PolylineCommand, PoolAnchorCommand, PoolCursorCommand,
     PoolCursorReleaseCommand, PoolDropCommand, PoolKind, PoolPointerCommand, PoolRegionCommand,
     PopoverChrome, PopoverCommand, PopoverSpan, RepositionCommand, ScaleCommand, ScrimCommand,
@@ -30,12 +30,12 @@ use stoatty_protocol::command::{
     SketchShape, SketchStyle, SketchTiming, TextRunCommand, TextRunsCommand, WindowOpenCommand,
     encode_bar, encode_bars, encode_border, encode_config_reload, encode_fill,
     encode_fill_decorations_scope, encode_fill_end, encode_fill_rows_scope, encode_font_step,
-    encode_hello, encode_icon, encode_ident_reply, encode_ink, encode_lane_begin, encode_lane_end,
-    encode_line_layout, encode_minimap, encode_minimap_drop, encode_minimap_len,
-    encode_minimap_lines, encode_minimap_view, encode_nudge, encode_panel, encode_polyline,
-    encode_pool_anchor, encode_pool_cursor, encode_pool_cursor_release, encode_pool_drop,
-    encode_pool_pointer, encode_pool_region, encode_popover, encode_reposition, encode_reset,
-    encode_scale, encode_scrim, encode_scroll, encode_scroll_region, encode_sketch,
+    encode_grid_inset, encode_hello, encode_icon, encode_ident_reply, encode_ink,
+    encode_lane_begin, encode_lane_end, encode_line_layout, encode_minimap, encode_minimap_drop,
+    encode_minimap_len, encode_minimap_lines, encode_minimap_view, encode_nudge, encode_panel,
+    encode_polyline, encode_pool_anchor, encode_pool_cursor, encode_pool_cursor_release,
+    encode_pool_drop, encode_pool_pointer, encode_pool_region, encode_popover, encode_reposition,
+    encode_reset, encode_scale, encode_scrim, encode_scroll, encode_scroll_region, encode_sketch,
     encode_text_run, encode_text_run_end, encode_text_runs, encode_window_open,
     encode_zoom_capture,
 };
@@ -3670,6 +3670,142 @@ fn a_lane_flushed_without_a_scrim_clears_it() {
             alpha_after(&encode_reset()),
         ],
         [Some(115), Some(115), None, Some(115), None],
+    );
+}
+
+/// A grid inset frame over rows 1 to 3 of an 8-column grid, at `inset` px.
+fn grid_inset_frame(inset: u8) -> Vec<u8> {
+    encode_grid_inset(&GridInsetCommand {
+        top: 1,
+        left: 0,
+        width: 8,
+        height: 3,
+        inset,
+    })
+}
+
+/// The inset rects that [`grid_inset_frame`] of each of `insets` sets, in
+/// order.
+fn grid_insets(insets: &[u8]) -> Vec<GridInset> {
+    insets
+        .iter()
+        .map(|&inset| GridInset {
+            top: 1,
+            left: 0,
+            width: 8,
+            height: 3,
+            inset,
+        })
+        .collect()
+}
+
+/// The inset rects of every lane land on the grid in lane order, and a bare
+/// frame lands in lane 0. A frame inside a synchronized update lands when the
+/// update ends, and one inside a fill lands in the open lane, since no page
+/// holds an inset.
+#[test]
+fn a_grid_inset_frame_sets_the_insets_of_the_grid() {
+    let mut terminal = Terminal::new(4, 8, Theme::default());
+    let mut grid = Grid::new(4, 8);
+    declare_pool(&mut terminal, 0, 2, 8);
+    let mut insets_after = |stream: &[u8]| {
+        terminal.advance(stream);
+        terminal.project(&mut grid);
+        grid.insets().to_vec()
+    };
+
+    assert_eq!(
+        [
+            insets_after(&grid_inset_frame(5)),
+            insets_after(
+                &[
+                    in_lane(2, &grid_inset_frame(20)),
+                    in_lane(1, &grid_inset_frame(10)),
+                ]
+                .concat(),
+            ),
+            insets_after(&[b"\x1b[?2026h".to_vec(), in_lane(2, &grid_inset_frame(30))].concat()),
+            insets_after(b"\x1b[?2026l"),
+            insets_after(
+                &[
+                    encode_fill(&FillCommand { pool: 0, index: 0 }),
+                    in_lane(3, &grid_inset_frame(40)),
+                    encode_fill_end(),
+                ]
+                .concat(),
+            ),
+        ],
+        [
+            grid_insets(&[5]),
+            grid_insets(&[5, 10, 20]),
+            grid_insets(&[5, 10, 20]),
+            grid_insets(&[5, 10, 30]),
+            grid_insets(&[5, 10, 30, 40]),
+        ],
+    );
+}
+
+/// A lane declared again without its inset rect holds none, while another
+/// lane's declaration leaves it. A reset clears it and keeps its lane, since
+/// a lane that held an inset still declared something.
+#[test]
+fn a_lane_flushed_without_an_inset_clears_it() {
+    let mut terminal = Terminal::new(4, 8, Theme::default());
+    let mut grid = Grid::new(4, 8);
+    let mut insets_after = |stream: &[u8]| {
+        terminal.advance(stream);
+        terminal.project(&mut grid);
+        grid.insets().to_vec()
+    };
+
+    assert_eq!(
+        [
+            insets_after(&in_lane(1, &grid_inset_frame(9))),
+            insets_after(&in_lane(2, &text_run_frame("a"))),
+            insets_after(&in_lane(1, &text_run_frame("b"))),
+            insets_after(&in_lane(1, &grid_inset_frame(9))),
+            insets_after(&encode_reset()),
+        ],
+        [
+            grid_insets(&[9]),
+            grid_insets(&[9]),
+            grid_insets(&[]),
+            grid_insets(&[9]),
+            grid_insets(&[]),
+        ],
+    );
+    assert_eq!(
+        terminal.lanes.keys().copied().collect::<Vec<_>>(),
+        [1, 2],
+        "the reset keeps lane 1, which held only an inset"
+    );
+}
+
+/// A change of the inset rects damages every row, so the renderer rebuilds
+/// each row's glyphs at its new place, and a scene declared again with the
+/// same rects damages none.
+#[test]
+fn a_grid_inset_change_damages_every_row() {
+    let mut terminal = Terminal::new(4, 8, Theme::default());
+    let mut grid = Grid::new(4, 8);
+    let mut damage_after = |stream: &[u8]| {
+        terminal.advance(stream);
+        terminal.project(&mut grid);
+        let Damage::Partial(rows) = terminal.take_decoration_damage() else {
+            panic!("decoration damage is always partial");
+        };
+        rows
+    };
+    let (none, every) = (vec![None; 4], vec![whole_row(8); 4]);
+
+    assert_eq!(
+        [
+            damage_after(b""),
+            damage_after(&grid_inset_frame(9)),
+            damage_after(&[encode_reset(), grid_inset_frame(9)].concat()),
+            damage_after(&[encode_reset(), grid_inset_frame(5)].concat()),
+        ],
+        [none.clone(), every.clone(), none, every],
     );
 }
 

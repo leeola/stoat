@@ -8,8 +8,8 @@
 
 use super::Damage;
 use crate::grid::{
-    Bar, Border, BorderEdge, Grid, Icon, Minimap, MinimapView, PagePool, Polyline, Rgb, Scrim,
-    ScrollRegion, Sketch, TextRun,
+    Bar, Border, BorderEdge, Grid, GridInset, Icon, Minimap, MinimapView, PagePool, Polyline, Rgb,
+    Scrim, ScrollRegion, Sketch, TextRun,
     from_command::{
         StoredTextRun, bar_from_command, fill_polyline, grid_border_style, icon_from_command,
         minimap_strip_from_command, panel_grid, popover_overlay, text_run_from_command,
@@ -17,8 +17,8 @@ use crate::grid::{
 };
 use std::{collections::HashMap, mem};
 use stoatty_protocol::command::{
-    BarCommand, BorderCommand, IconCommand, LineLayoutCommand, MinimapCommand, PanelCommand,
-    PolylineCommand, PopoverCommand, ScaleCommand, ScrimCommand, ScrollRegionCommand,
+    BarCommand, BorderCommand, GridInsetCommand, IconCommand, LineLayoutCommand, MinimapCommand,
+    PanelCommand, PolylineCommand, PopoverCommand, ScaleCommand, ScrimCommand, ScrollRegionCommand,
     SketchCommand,
 };
 
@@ -207,6 +207,24 @@ pub(super) fn apply_scrim(grid: &mut Grid, command: Option<ScrimCommand>) {
             top_px: command.top_px,
         }
     }));
+}
+
+/// Replace the grid's inset rects with one for each stored command.
+///
+/// Grid-level like the scrim, so the projection sets the whole list whenever it
+/// changes.
+pub(super) fn apply_grid_insets(grid: &mut Grid, commands: &[GridInsetCommand]) {
+    let insets: Vec<GridInset> = commands
+        .iter()
+        .map(|command| GridInset {
+            top: command.top,
+            left: command.left,
+            width: command.width,
+            height: command.height,
+            inset: command.inset,
+        })
+        .collect();
+    grid.set_insets(&insets);
 }
 
 /// Replace the grid's icon list with each stored icon command's icon.

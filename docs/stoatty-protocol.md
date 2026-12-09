@@ -145,6 +145,7 @@ session control. "Head" is the fixed prefix of the first argument.
 | `minimap` | D | 34 B + palette arg | Strip declaration, ending in the mark class; its content store is persistent |
 | `scroll_region` | D | 10 B | Eased by the change between declarations |
 | `scrim` | D | 8 B | Dims the surface from a row down, leaving each floating box clear |
+| `grid_inset` | D | 9 B | Draws the rows of a rect a pixel inset under the rect's first row |
 | `fill` | P | 12 B | + streamed page, closed by `fill_end` |
 | `fill_rows` | P | 20 B | + streamed rows, closed by `fill_end` |
 | `fill_end` | P | -- | Commits the page onto its pool slot |
@@ -315,6 +316,22 @@ a `fill_decorations` scope, an `ink` colors the text runs and the bars of that
 page alone, and it ends with the scope. A terminal below version 44 ignores
 the frame and draws each run and bar in its own RGB, so send an ink only to a
 terminal at version 44 or later.
+
+From protocol version 45, a `grid_inset` frame carries a 9-byte argument: the
+u16 top, left, width, and height of a rect of cells, each big-endian, then an
+inset in logical px. The terminal draws each row of the rect after its first
+row higher, so the second row's top stands `inset` px under the top of the
+first row and each later row a whole cell under the row above it. A row rises
+by a cell less the inset rounded to physical px, and by nothing when that
+rounded inset is zero or a whole cell or more. A cell under a panel that is
+no backdrop keeps its place. The cursor and the pointer follow the rows, so
+the cursor block stands on its risen cell and a pointer over a risen cell
+reports that cell. Cell borders, cell scales, sketches, and minimap strips
+stay on the cell grid, and the text runs, bars, panels, and icons stay where
+they are declared. The frame is a decoration of its lane. A lane declared
+again without it holds none, and a `reset` clears it. A terminal draws at most
+four rects per frame and ignores the rest. A terminal below version 45 ignores
+the frame, so send a grid inset only to a terminal at version 45 or later.
 
 `ident` travels the other way, terminal to program, and arrives as input bytes
 on stdin. `decode` never yields it; use `decode_ident_reply`.

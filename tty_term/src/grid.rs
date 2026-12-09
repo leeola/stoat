@@ -89,6 +89,7 @@ pub struct Grid {
     panels: Vec<Panel>,
     scroll_region: Option<ScrollRegion>,
     scrim: Option<Scrim>,
+    insets: Vec<GridInset>,
     icons: Vec<Icon>,
     text_runs: Vec<TextRun>,
     bars: Vec<Bar>,
@@ -148,6 +149,7 @@ impl Grid {
             panels: Vec::new(),
             scroll_region: None,
             scrim: None,
+            insets: Vec::new(),
             icons: Vec::new(),
             text_runs: Vec::new(),
             bars: Vec::new(),
@@ -341,6 +343,7 @@ impl Grid {
         self.overlays.clear();
         self.scroll_region = None;
         self.scrim = None;
+        self.insets.clear();
         self.icons.clear();
         self.text_runs.clear();
         self.bars.clear();
@@ -418,6 +421,7 @@ impl Grid {
         self.overlays.clear();
         self.scroll_region = None;
         self.scrim = None;
+        self.insets.clear();
         self.icons.clear();
         self.text_runs.clear();
         self.bars.clear();
@@ -575,6 +579,51 @@ impl Grid {
     /// untouched. The caller sets it each frame it changes.
     pub fn set_scrim(&mut self, scrim: Option<Scrim>) {
         self.scrim = scrim;
+    }
+
+    /// The rects whose rows after the first draw a pixel inset under the rect's
+    /// first row, in declaration order.
+    ///
+    /// Only the live grid holds them, as it holds the scrim.
+    pub fn insets(&self) -> &[GridInset] {
+        &self.insets
+    }
+
+    /// Replace the inset rects.
+    ///
+    /// Grid-level like the scrim, so the per-cell projection leaves them
+    /// untouched. The caller sets the full list each frame it changes.
+    pub fn set_insets(&mut self, insets: &[GridInset]) {
+        self.insets.clear();
+        self.insets.extend_from_slice(insets);
+    }
+
+    /// Whether a panel that is no backdrop covers the cell at `row` and `col`.
+    ///
+    /// Such a cell keeps its place under an inset, so a box declared over the
+    /// rect stays over the cells it was declared on.
+    pub fn held(&self, row: usize, col: usize) -> bool {
+        self.panels.iter().any(|panel| {
+            let rows = usize::from(panel.top)..usize::from(panel.top) + usize::from(panel.height);
+            let cols = usize::from(panel.left)..usize::from(panel.left) + usize::from(panel.width);
+            !panel.backdrop && rows.contains(&row) && cols.contains(&col)
+        })
+    }
+
+    /// The physical px the cell at `row` and `col` draws above its place, at
+    /// `cell_height` physical px a cell and `scale_factor` physical px a
+    /// logical px.
+    ///
+    /// A held cell keeps its place. Any other cell rises by the first inset
+    /// rect that moves it, and a cell no rect moves stays.
+    pub fn rise_at(&self, row: usize, col: usize, cell_height: f32, scale_factor: f32) -> f32 {
+        if self.held(row, col) {
+            return 0.0;
+        }
+        self.insets
+            .iter()
+            .find(|inset| inset.moves(row, col))
+            .map_or(0.0, |inset| inset.rise(cell_height, scale_factor))
     }
 
     /// The status icons drawn above the cells, in draw order.
@@ -2054,6 +2103,50 @@ pub struct Scrim {
     pub top_px: i16,
 }
 
+/// A rect of cells whose rows after the first draw a pixel inset under the
+/// rect's first row, so a pane's text stands directly under a head that ends
+/// between two cell edges.
+///
+/// The first row keeps its place, and the second row's top stands
+/// [`Self::inset`] logical px under the first row's top. Each moved row draws
+/// [`Self::rise`] above its cell, so the rows after it follow a whole cell
+/// apart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct GridInset {
+    pub top: u16,
+    pub left: u16,
+    pub width: u16,
+    /// The rect's rows, its first row included.
+    pub height: u16,
+    /// Logical px from the top of the rect's first row down to the top of its
+    /// second.
+    pub inset: u8,
+}
+
+impl GridInset {
+    /// Whether the cell at `row` and `col` is in one of the rect's rows after
+    /// its first, the rows that rise.
+    pub fn moves(&self, row: usize, col: usize) -> bool {
+        let top = usize::from(self.top);
+        let cols = usize::from(self.left)..usize::from(self.left) + usize::from(self.width);
+        row > top && row < top + usize::from(self.height) && cols.contains(&col)
+    }
+
+    /// The physical px a moved row draws above its cell, at `cell_height`
+    /// physical px a cell and `scale_factor` physical px a logical px.
+    ///
+    /// The inset rounds to whole physical px as a pool region's inset does, so
+    /// the rows and a glide's pages land on the same pixel rows. An inset that
+    /// rounds to zero, or to a whole cell or more, moves nothing.
+    pub fn rise(&self, cell_height: f32, scale_factor: f32) -> f32 {
+        let inset = (f32::from(self.inset) * scale_factor).round();
+        if inset <= 0.0 || inset >= cell_height {
+            return 0.0;
+        }
+        cell_height - inset
+    }
+}
+
 /// One smooth-scroll surface's declared rectangle, and which pool and window
 /// it belongs to.
 ///
@@ -2447,9 +2540,10 @@ impl BitOrAssign for Flags {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bar, Border, BorderEdge, BorderId, BorderStyle, Borders, Cell, Flags, Grid, HashMap, Icon,
-        IconKind, LineSummary, MarkId, Minimap, MinimapRun, MinimapStrip, Overlay, PagePool,
-        Polyline, PopoverChrome, Rgb, Rgba, Scale, ScrollRegion, TextRun, intern_into,
+        Bar, Border, BorderEdge, BorderId, BorderStyle, Borders, Cell, Edge, Flags, Grid,
+        GridInset, HashMap, Icon, IconKind, LineSummary, MarkId, Minimap, MinimapRun, MinimapStrip,
+        Overlay, PagePool, Panel, PanelShadow, Polyline, PopoverChrome, Rgb, Rgba, Scale,
+        ScrollRegion, TextRun, intern_into,
     };
 
     /// The rows the slide vacates have to come back blank rather than holding
@@ -2957,6 +3051,130 @@ mod tests {
             None,
             "resize clears the scroll region"
         );
+    }
+
+    /// A resize and a clear each drop the inset rects, as they drop the scroll
+    /// region.
+    #[test]
+    fn insets_clear_on_resize_and_on_clear() {
+        let inset = GridInset {
+            top: 1,
+            left: 0,
+            width: 2,
+            height: 2,
+            inset: 9,
+        };
+        let mut grid = Grid::new(4, 4);
+        let mut after = |change: fn(&mut Grid)| {
+            grid.set_insets(&[inset]);
+            change(&mut grid);
+            grid.insets().to_vec()
+        };
+
+        assert_eq!(
+            [
+                after(|_| {}),
+                after(|grid| grid.resize(2, 2)),
+                after(Grid::clear),
+            ],
+            [vec![inset], vec![], vec![]]
+        );
+    }
+
+    /// A moved row rises by a cell less its inset rounded to physical px, and
+    /// by nothing when the rounded inset is zero, a whole cell, or more.
+    #[test]
+    fn an_inset_rises_by_a_cell_less_its_rounded_inset() {
+        let rect = |inset| GridInset {
+            top: 0,
+            left: 0,
+            width: 1,
+            height: 2,
+            inset,
+        };
+
+        assert_eq!(
+            [
+                rect(9).rise(18.0, 1.0),
+                rect(9).rise(27.0, 1.5),
+                rect(9).rise(18.0, 2.0),
+                rect(9).rise(18.0, 3.0),
+                rect(0).rise(18.0, 1.0),
+            ],
+            [9.0, 13.0, 0.0, 0.0, 0.0]
+        );
+    }
+
+    /// An inset over rows 1 to 3 and columns 1 to 3 raises its rows after the
+    /// first, drawn `r`. A panel over row 3 and columns 2 and 3 that is no
+    /// backdrop holds the cells it covers, and a backdrop panel holds none.
+    #[test]
+    fn rows_after_the_first_rise_except_under_a_floating_panel() {
+        let mut grid = Grid::new(5, 5);
+        grid.set_insets(&[GridInset {
+            top: 1,
+            left: 1,
+            width: 3,
+            height: 3,
+            inset: 9,
+        }]);
+        let mut rises_beside = |backdrop| {
+            grid.set_panels(vec![Panel {
+                top: 3,
+                left: 2,
+                width: 2,
+                height: 1,
+                style: BorderStyle::None_,
+                border: Rgb::new(0, 0, 0),
+                corner_radius: 0,
+                fill: None,
+                shadow: PanelShadow::Drop,
+                edges: Edge::symmetric(0, 0),
+                corners: 0,
+                fillets: 0,
+                fillet_radius: 0,
+                hatch: None,
+                above_pools: false,
+                backdrop,
+                anchor: None,
+                seq: 1,
+            }]);
+            (0..5)
+                .map(|row| {
+                    (0..5)
+                        .map(|col| match grid.rise_at(row, col, 18.0, 1.0) {
+                            0.0 => '.',
+                            9.0 => 'r',
+                            _ => '?',
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [rises_beside(false), rises_beside(true)],
+            [
+                [".....", ".....", ".rrr.", ".r...", "....."],
+                [".....", ".....", ".rrr.", ".rrr.", "....."],
+            ]
+        );
+    }
+
+    /// Where two inset rects move a cell, the first declared sets its rise.
+    #[test]
+    fn the_first_rect_over_a_cell_sets_its_rise() {
+        let rect = |inset| GridInset {
+            top: 0,
+            left: 0,
+            width: 1,
+            height: 2,
+            inset,
+        };
+        let mut grid = Grid::new(2, 1);
+        grid.set_insets(&[rect(9), rect(5)]);
+
+        assert_eq!(grid.rise_at(1, 0, 18.0, 1.0), 9.0);
     }
 
     #[test]
