@@ -7,7 +7,7 @@
 //! key first seen in a later row appends its column there.
 
 use crate::{
-    doc::{Doc, NodeId, NodeRef},
+    doc::{Doc, Form, Format, NodeId, NodeRef},
     source::{DocRelation, Relation, Row},
     value::{Kind, Scalar, Value},
 };
@@ -56,6 +56,10 @@ const DOUBLE_EXACT: i64 = 1 << 53;
 
 /// The note [`number_note`] gives an integer past [`DOUBLE_EXACT`].
 const LARGE_INTEGER: &str = "above 2^53: shown as typed, never rounded";
+
+/// The note [`type_note`] gives a raw string, whose quotes and backslashes
+/// read as typed.
+const RAW_STRING: &str = "raw string: quotes inside, no escapes";
 
 /// One column of a result, a path read from each row's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -696,6 +700,45 @@ pub fn number_note(node: &NodeRef) -> Option<&'static str> {
     above.then_some(LARGE_INTEGER)
 }
 
+/// The note a RON text view draws at the end of a node's line, which names
+/// the Rust type the text spells, or `None` for a node with no such note.
+///
+/// A struct reads its name and its field count, as in `struct Theme · 6 fields`,
+/// and a struct with no name reads as `struct · 1 field`. A map reads
+/// `map · 2` and a list `list · 3`. `Some(v)` reads `Option::Some`, `None`
+/// reads `Option::None`, and a variant reads `unit variant` or
+/// `tuple variant`. A raw string reads `raw string: quotes inside, no escapes`.
+///
+/// A tuple reads its elements' types, as in `tuple (u8, f32)`. An integer
+/// takes the first of `u8`, `u16`, `u32`, and `u64` that holds it, or of the
+/// signed types for a negative one. A float takes `f32` when an `f32` prints
+/// with the same digits, and else `f64`. A bool and a string take `bool` and
+/// `String`, and any other element reads `_`.
+///
+/// The fields or values of a named struct or variant read no note, since the
+/// note on its name covers them. A node of a document read from any other
+/// format reads none.
+pub fn type_note(node: &NodeRef) -> Option<String> {
+    if node.doc().format() != Format::Ron || is_named_payload(node) {
+        return None;
+    }
+
+    let len = node.len().unwrap_or_default();
+    let count = thousands(u64::try_from(len).unwrap_or(u64::MAX));
+    match (node.kind(), node.form()) {
+        (Kind::Tagged, _) => tagged_note(node),
+        (Kind::Record, Form::Map) => Some(format!("map \u{b7} {count}")),
+        (Kind::Record, Form::Fields) => {
+            Some(format!("struct \u{b7} {}", counted(len, "field", "fields")))
+        },
+        (Kind::List, Form::Tuple) => Some(format!("tuple ({})", element_types(node))),
+        (Kind::List, _) => Some(format!("list \u{b7} {count}")),
+        (_, Form::RawString) => Some(RAW_STRING.to_string()),
+        (_, Form::OptionNone) => Some("Option::None".to_string()),
+        _ => None,
+    }
+}
+
 /// The schema notes of a document, each on its node, in the order of the
 /// nodes in the text.
 ///
@@ -953,6 +996,76 @@ fn all_records(list: &NodeRef) -> bool {
         .all(|element| element.kind() == Kind::Record)
 }
 
+/// Whether `node` holds the fields or the values of a named struct or
+/// variant, whose [`type_note`] the tagged node above it draws.
+///
+/// The value of `Some(v)` is a value of its own, so it is no such payload.
+fn is_named_payload(node: &NodeRef) -> bool {
+    node.parent()
+        .is_some_and(|parent| parent.tag().is_some_and(|tag| tag != "Some"))
+}
+
+/// The [`type_note`] of a tagged node, `Option::Some` for `Some(v)` and else
+/// what its payload makes it.
+///
+/// A bare `Some` holds no value, so it reads `unit variant` as any name with
+/// no payload does.
+fn tagged_note(node: &NodeRef) -> Option<String> {
+    let tag = node.tag()?;
+    let Some(payload) = node.payload() else {
+        return Some("unit variant".to_string());
+    };
+    match (tag, payload.kind(), payload.form()) {
+        ("Some", _, _) => Some("Option::Some".to_string()),
+        (_, Kind::Record, _) => {
+            let fields = counted(payload.len().unwrap_or_default(), "field", "fields");
+            Some(format!("struct {tag} \u{b7} {fields}"))
+        },
+        (_, _, Form::Tuple) => Some("tuple variant".to_string()),
+        _ => None,
+    }
+}
+
+/// The Rust types of the elements of `tuple`, joined by `, `, as
+/// [`type_note`] writes them.
+fn element_types(tuple: &NodeRef) -> String {
+    iter::successors(tuple.first_child(), NodeRef::next_sibling)
+        .map(|element| match element.scalar() {
+            Some(Scalar::Int(value)) => int_type(value),
+            Some(Scalar::Float(value)) => float_type(value),
+            Some(Scalar::Bool(_)) => "bool",
+            Some(Scalar::Str(_)) => "String",
+            _ => "_",
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The first of `u8`, `u16`, `u32`, and `u64` that holds `value`, or of
+/// `i8`, `i16`, `i32`, and `i64` for a negative one.
+fn int_type(value: i64) -> &'static str {
+    match value {
+        _ if u8::try_from(value).is_ok() => "u8",
+        _ if u16::try_from(value).is_ok() => "u16",
+        _ if u32::try_from(value).is_ok() => "u32",
+        0.. => "u64",
+        _ if i8::try_from(value).is_ok() => "i8",
+        _ if i16::try_from(value).is_ok() => "i16",
+        _ if i32::try_from(value).is_ok() => "i32",
+        _ => "i64",
+    }
+}
+
+/// `f32` for a `value` that an `f32` prints with the same digits, and else
+/// `f64`.
+fn float_type(value: f64) -> &'static str {
+    if (value as f32).to_string() == value.to_string() {
+        "f32"
+    } else {
+        "f64"
+    }
+}
+
 /// The name a tree gives the values of `kind`, `number` for the three number
 /// kinds and the JSON names for the rest.
 pub(crate) fn type_name(kind: Kind) -> &'static str {
@@ -988,14 +1101,16 @@ mod tests {
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
         PreviewRun, Profile, TreeRow, cell, cell_text, columns, columns_under, doc_notes,
         header_columns, number_note, preview, profile, schema_note, size_note, tree_rows,
+        type_note,
     };
     use crate::{
         doc::{
             Doc, NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
+            ron,
         },
-        fixtures::{CI, ORDERS, SALES, STOAT_JSON},
+        fixtures::{CI, ORDERS, SALES, STOAT_JSON, THEME_RON},
         source::{DocRelation, Relation, Row},
         syntax::{
             ast::{ExprKind, SegmentKind},
@@ -1754,7 +1869,17 @@ mod tests {
 
     /// The node of the JSON `text` whose [`NodeRef::path`] is `path`.
     fn json_node(text: &str, path: &str) -> NodeRef {
-        let doc = json::read("t.json", Arc::from(text), Dialect::Json);
+        path_node(json::read("t.json", Arc::from(text), Dialect::Json), path)
+    }
+
+    /// The node of the RON `text` whose [`NodeRef::path`] is `path`, a tagged
+    /// node rather than its payload.
+    fn ron_node(text: &str, path: &str) -> NodeRef {
+        path_node(ron::read("t.ron", Arc::from(text)), path)
+    }
+
+    /// The node of `doc` whose [`NodeRef::path`] is `path`.
+    fn path_node(doc: Arc<Doc>, path: &str) -> NodeRef {
         let mut stack = vec![doc.root()];
         iter::from_fn(|| {
             let node = stack.pop()?;
@@ -1874,6 +1999,84 @@ mod tests {
                 [note, note, note, None, None, None, None],
                 "18446744073709551615".to_string()
             ),
+        );
+    }
+
+    /// The nodes of the board's theme read the notes of their Rust types, and
+    /// a float reads none.
+    #[test]
+    fn ron_nodes_read_their_type_notes() {
+        assert_eq!(
+            [
+                "$",
+                "$.panels",
+                "$.accent",
+                "$.gutter",
+                "$.banner",
+                "$.panels.Island.shadow",
+                "$.panels.Overlay.shadow",
+                "$.dim",
+            ]
+            .map(|path| type_note(&ron_node(THEME_RON, path))),
+            [
+                Some("struct Theme \u{b7} 6 fields"),
+                Some("map \u{b7} 2"),
+                Some("Option::Some"),
+                Some("tuple (u8, u8)"),
+                Some("raw string: quotes inside, no escapes"),
+                Some("unit variant"),
+                Some("tuple variant"),
+                None,
+            ]
+            .map(|note| note.map(String::from)),
+        );
+    }
+
+    /// A struct with no name counts its fields, and the fields or values of a
+    /// named struct or variant read no note, though the value of `Some` does.
+    /// A tuple's elements read as the smallest Rust types that hold them, a
+    /// list groups its count's thousands, and a JSON node reads no note.
+    #[test]
+    fn ron_type_notes_follow_the_values() {
+        let text = "(named: Panel(a: 1), drop: Drop(1, 2), some: Some((b: 2)), bare: Some, \
+                    none: None, list: [1, 2, 3], ints: (255, 256, 65536, 4294967296, -128, \
+                    -129, -32769, -2147483649), rest: (0.5, 0.123456789, true, 'c', None, \
+                    9223372036854775808))";
+        let at = |path: &str| ron_node(text, path);
+        let payload = |path: &str| at(path).payload().expect("a payload");
+        let long = format!("[{}]", vec!["1"; 1000].join(", "));
+
+        assert_eq!(
+            [
+                at("$"),
+                at("$.named"),
+                payload("$.named"),
+                payload("$.drop"),
+                payload("$.some"),
+                at("$.bare"),
+                at("$.none"),
+                at("$.list"),
+                at("$.ints"),
+                at("$.rest"),
+                ron_node(&long, "$"),
+                json_node(r#"{"a": 1}"#, "$"),
+            ]
+            .map(|node| type_note(&node)),
+            [
+                Some("struct \u{b7} 8 fields"),
+                Some("struct Panel \u{b7} 1 field"),
+                None,
+                None,
+                Some("struct \u{b7} 1 field"),
+                Some("unit variant"),
+                Some("Option::None"),
+                Some("list \u{b7} 3"),
+                Some("tuple (u8, u16, u32, u64, i8, i16, i32, i64)"),
+                Some("tuple (f32, f64, bool, String, _, _)"),
+                Some("list \u{b7} 1,000"),
+                None,
+            ]
+            .map(|note| note.map(String::from)),
         );
     }
 

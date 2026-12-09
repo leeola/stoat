@@ -133,6 +133,26 @@ pub(crate) mod fixtures {
 }
 "#;
 
+    /// The theme of the StructTextRon board, which holds a struct, a map, a
+    /// variant of each kind, an option, a tuple, a comment, a raw string, and
+    /// three trailing commas.
+    pub(crate) const THEME_RON: &str = r##"Theme(
+  name: "ermine_night",
+  panels: {
+    Island: Panel(radius: 2, shadow: Tucked),
+    Overlay: Panel(
+      radius: 2,
+      shadow: Drop(14, 32),
+    ),
+  },
+  accent: Some("#7fb0ff"),
+  gutter: (3, 3),
+  dim: 0.36,
+  // comments are valid RON
+  banner: r#"stoat "ermine" edition"#,
+)
+"##;
+
     /// A catalog that answers every source, named, quoted, or implied, with
     /// one document.
     pub(crate) struct OneDoc(pub(crate) Arc<Doc>);

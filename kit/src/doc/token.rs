@@ -43,6 +43,12 @@ pub enum TokenKind {
     Literal,
     /// A bracket, a comma, or a colon.
     Punct,
+    /// The name of a struct or an enum variant, `Some`, or `None`, which RON
+    /// writes before a payload or alone.
+    TypeName,
+    /// The name of one of a struct's fields, which RON writes with no
+    /// quotes.
+    FieldName,
     Comment,
     /// Bytes that read as no token, such as text where no entry starts or a
     /// closer that no container takes.

@@ -10,12 +10,19 @@
 //! Every text reads, as a JSON text does. At each error the reader records a
 //! [`Problem`] on the bytes at fault, reads what the text most likely means,
 //! and goes on. A trailing comma is valid RON, so it records only a note.
+//!
+//! The reader records the tokens a text view colors, as the JSON reader does.
+//! The name of a struct, a variant, `Some`, or `None` is a
+//! [`TokenKind::TypeName`], and a struct's field name is a
+//! [`TokenKind::FieldName`]. A map key is a key, whatever value it spells, so
+//! `Island` in `{Island: 1}` colors as a key does in JSON.
 
 use crate::{
     doc::{
         Doc, DocBuilder, Form, Format, NodeId, check_size,
         json::{self, MAX_DEPTH, TOKEN_CHARS},
         problem::{Fix, Level, Problem, ProblemKind},
+        token::TokenKind,
     },
     value::Scalar,
 };
@@ -146,13 +153,18 @@ impl<'a> Reader<'a> {
 
     /// Reads a RON text, whose one value is the root, past the `#![...]`
     /// attributes before it.
+    ///
+    /// An attribute records a comment token, since it holds no value of the
+    /// document.
     fn document(&mut self) {
         self.blank();
         while self.text[self.at..].starts_with("#![") {
             let Some(close) = self.text[self.at..].find(']') else {
                 break;
             };
-            self.at += close + 1;
+            let attribute = self.at..self.at + close + 1;
+            self.builder.token(TokenKind::Comment, attribute.clone());
+            self.at = attribute.end;
             self.blank();
         }
         if self.at == self.text.len() {
@@ -167,6 +179,7 @@ impl<'a> Reader<'a> {
         self.blank();
         if self.at < self.text.len() {
             let span = self.at..self.text.len();
+            self.unread(span.clone());
             self.error(
                 ProblemKind::TextAfterValue,
                 span,
@@ -207,6 +220,10 @@ impl<'a> Reader<'a> {
         }
         let inside = self.skip_blank(open + 1);
         if self.byte(inside) == Some(b')') {
+            self.builder.token(TokenKind::Punct, open..open + 1);
+            self.at = open + 1;
+            self.blank();
+            self.builder.token(TokenKind::Punct, inside..inside + 1);
             self.at = inside + 1;
             return self.builder.scalar(key, open..self.at, Scalar::Null);
         }
@@ -227,7 +244,9 @@ impl<'a> Reader<'a> {
         let tag = word.strip_prefix("r#").unwrap_or(word);
         let paren = self.skip_blank(end);
         if self.byte(paren) == Some(b'(') {
-            self.at = paren;
+            self.builder.token(TokenKind::TypeName, start..end);
+            self.at = end;
+            self.blank();
             if word == "Some" {
                 return self.option(key, start, depth);
             }
@@ -242,6 +261,12 @@ impl<'a> Reader<'a> {
         }
 
         self.at = end;
+        let kind = match word {
+            "true" | "false" => TokenKind::Literal,
+            "inf" | "NaN" => TokenKind::Number,
+            _ => TokenKind::TypeName,
+        };
+        self.builder.token(kind, start..end);
         let literal = match word {
             "true" => Scalar::Bool(true),
             "false" => Scalar::Bool(false),
@@ -275,6 +300,7 @@ impl<'a> Reader<'a> {
             return id;
         };
         let open = self.at;
+        self.builder.token(TokenKind::Punct, open..open + 1);
         self.closers.push(b')');
         self.at += 1;
         self.blank();
@@ -303,6 +329,7 @@ impl<'a> Reader<'a> {
             return self.too_deep(key);
         };
         let open = self.at;
+        self.builder.token(TokenKind::Punct, open..open + 1);
         let id = match container {
             Container::Struct | Container::Map => self.builder.open_record(key, open),
             Container::Tuple | Container::List | Container::Option => {
@@ -345,6 +372,7 @@ impl<'a> Reader<'a> {
         }
         let word = &self.text[start..end];
         self.at = end;
+        self.builder.token(TokenKind::FieldName, start..end);
         self.builder.key_span(start..end);
         self.colon(start..end);
         let value = self.value(Some(word.strip_prefix("r#").unwrap_or(word)), depth);
@@ -370,13 +398,16 @@ impl<'a> Reader<'a> {
     /// A string's name is its content. Any other key's name is its text up to
     /// the `:` at its own nesting, so `(1, 2): "a"` is keyed `(1, 2)`. Where
     /// no such `:` follows, the key is the run at the cursor.
+    ///
+    /// A string key records its quotes as key quote tokens and its text as
+    /// key tokens. Any other key records one key token over its text.
     fn map_key(&mut self) -> Option<(Range<usize>, Cow<'a, str>)> {
         if let Some(quote @ (b'"' | b'\'')) = self.peek() {
-            let string = self.string(quote);
+            let string = self.string(quote, TokenKind::KeyQuote, TokenKind::Key);
             return Some((string.span, string.content));
         }
         if self.raw_hashes(self.at).is_some() {
-            let string = self.raw_string();
+            let string = self.raw_string(TokenKind::KeyQuote, TokenKind::Key);
             return Some((string.span, string.content));
         }
 
@@ -386,6 +417,7 @@ impl<'a> Reader<'a> {
             return None;
         }
         self.at = end;
+        self.builder.token(TokenKind::Key, start..end);
         Some((start..end, Cow::Borrowed(&self.text[start..end])))
     }
 
@@ -429,6 +461,7 @@ impl<'a> Reader<'a> {
     fn colon(&mut self, key: Range<usize>) {
         self.blank();
         if self.peek() == Some(b':') {
+            self.builder.token(TokenKind::Punct, self.at..self.at + 1);
             self.at += 1;
         } else {
             let at = key.end..key.end;
@@ -458,6 +491,7 @@ impl<'a> Reader<'a> {
             match self.peek() {
                 Some(byte) if byte == closer => {
                     let bracket = self.at..self.at + 1;
+                    self.builder.token(TokenKind::Punct, bracket.clone());
                     self.at += 1;
                     return Some(End::Closer(bracket));
                 },
@@ -499,6 +533,7 @@ impl<'a> Reader<'a> {
         match self.peek() {
             Some(b',') => {
                 let comma = self.at..self.at + 1;
+                self.builder.token(TokenKind::Punct, comma.clone());
                 self.builder.separator(value, comma.clone());
                 self.at += 1;
                 self.blank();
@@ -543,6 +578,7 @@ impl<'a> Reader<'a> {
     /// Steps past a `,` that no entry stands before.
     fn extra_comma(&mut self) {
         let comma = self.at..self.at + 1;
+        self.builder.token(TokenKind::Punct, comma.clone());
         self.error(
             ProblemKind::ExtraComma,
             comma.clone(),
@@ -557,6 +593,7 @@ impl<'a> Reader<'a> {
     fn unexpected_closer(&mut self, closer: u8) {
         let span = self.at..self.at + 1;
         let message = format!("unexpected {}", char::from(closer));
+        self.unread(span.clone());
         self.error(
             ProblemKind::UnexpectedCloser,
             span.clone(),
@@ -591,6 +628,7 @@ impl<'a> Reader<'a> {
     fn skip_unexpected(&mut self) {
         let start = self.at;
         self.at = self.run_end(start);
+        self.unread(start..self.at);
         self.error(
             ProblemKind::UnexpectedText,
             start..self.at,
@@ -607,6 +645,7 @@ impl<'a> Reader<'a> {
         let message = format!("nests deeper than {MAX_DEPTH} levels");
         self.error(ProblemKind::TooDeep, start..start + 1, message, None);
         self.at = self.matching_end(start);
+        self.unread(start..self.at);
         self.recovered_null(key, start..self.at)
     }
 
@@ -639,13 +678,13 @@ impl<'a> Reader<'a> {
 
     /// Reads a string or a char under `key` that `quote` opens.
     fn string_value(&mut self, key: Option<&str>, quote: u8) -> NodeId {
-        let string = self.string(quote);
+        let string = self.string(quote, TokenKind::StringQuote, TokenKind::String);
         self.add_string(key, string)
     }
 
     /// Reads the raw string at the cursor under `key`.
     fn raw_string_value(&mut self, key: Option<&str>) -> NodeId {
-        let string = self.raw_string();
+        let string = self.raw_string(TokenKind::StringQuote, TokenKind::String);
         let id = self.add_string(key, string);
         self.builder.set_form(id, Form::RawString);
         id
@@ -666,8 +705,12 @@ impl<'a> Reader<'a> {
     ///
     /// A string may span lines, so one that no quote closes runs to the end of
     /// the text.
-    fn string(&mut self, quote: u8) -> Quoted<'a> {
+    ///
+    /// The string's quotes record tokens of `quote_kind`, each run of its
+    /// text one of `text_kind`, and each escape an escape token.
+    fn string(&mut self, quote: u8, quote_kind: TokenKind, text_kind: TokenKind) -> Quoted<'a> {
         let open = self.at;
+        self.builder.token(quote_kind, open..open + 1);
         self.at += 1;
         let mut unescaped: Option<String> = None;
         let mut piece = self.at;
@@ -675,9 +718,12 @@ impl<'a> Reader<'a> {
             match self.peek() {
                 Some(byte) if byte == quote => break true,
                 Some(b'\\') => {
+                    let backslash = self.at;
+                    self.builder.token(text_kind, piece..backslash);
                     let out = unescaped.get_or_insert_with(String::new);
-                    out.push_str(&self.text[piece..self.at]);
+                    out.push_str(&self.text[piece..backslash]);
                     self.escape(out);
+                    self.builder.token(TokenKind::Escape, backslash..self.at);
                     piece = self.at;
                 },
                 Some(_) => self.at += 1,
@@ -686,6 +732,7 @@ impl<'a> Reader<'a> {
         };
 
         let rest = &self.text[piece..self.at];
+        self.builder.token(text_kind, piece..self.at);
         let content = match unescaped {
             None => Cow::Borrowed(rest),
             Some(mut out) => {
@@ -694,6 +741,7 @@ impl<'a> Reader<'a> {
             },
         };
         if closed {
+            self.builder.token(quote_kind, self.at..self.at + 1);
             self.at += 1;
         } else {
             self.unterminated(open, &char::from(quote).to_string());
@@ -707,17 +755,25 @@ impl<'a> Reader<'a> {
 
     /// Reads the raw string at the cursor, whose content is every byte between
     /// its quotes.
-    fn raw_string(&mut self) -> Quoted<'a> {
+    ///
+    /// The `r`, the `#`s, and the quote that open the string record one token
+    /// of `quote_kind`, as do the quote and the `#`s that close it. Its
+    /// content records one token of `text_kind`.
+    fn raw_string(&mut self, quote_kind: TokenKind, text_kind: TokenKind) -> Quoted<'a> {
         let open = self.at;
         let hashes = self.raw_hashes(open).unwrap_or_default();
         let from = open + hashes + 2;
+        self.builder.token(quote_kind, open..from);
         let (content, closed) = match self.raw_close(from, hashes) {
             Some(close) => {
                 self.at = close + 1 + hashes;
+                self.builder.token(text_kind, from..close);
+                self.builder.token(quote_kind, close..self.at);
                 (&self.text[from..close], true)
             },
             None => {
                 self.at = self.text.len();
+                self.builder.token(text_kind, from..self.at);
                 self.unterminated(open, &format!("\"{}", "#".repeat(hashes)));
                 (&self.text[from..], false)
             },
@@ -888,6 +944,7 @@ impl<'a> Reader<'a> {
         };
 
         self.at = span.end;
+        self.builder.token(TokenKind::Number, span.clone());
         let id = self.builder.scalar(key, span, value);
         if !json::is_number(run) {
             self.builder.mark_respelled(id);
@@ -900,6 +957,7 @@ impl<'a> Reader<'a> {
     fn unexpected_value(&mut self, key: Option<&str>) -> NodeId {
         let start = self.at;
         self.at = self.run_end(start);
+        self.unread(start..self.at);
         self.error(
             ProblemKind::UnexpectedText,
             start..self.at,
@@ -915,6 +973,14 @@ impl<'a> Reader<'a> {
         let id = self.builder.scalar(key, span, Scalar::Null);
         self.builder.mark_recovered(id);
         id
+    }
+
+    /// Records the bytes of `span`, which read as no token, as one error
+    /// token, short of the blank space that ends them.
+    fn unread(&mut self, span: Range<usize>) {
+        let text = self.text[span.clone()].trim_end_matches([' ', '\t', '\r', '\n']);
+        self.builder
+            .token(TokenKind::Error, span.start..span.start + text.len());
     }
 
     /// Whether the parentheses that open at `open` hold a struct's fields, a
@@ -1012,8 +1078,11 @@ impl<'a> Reader<'a> {
             .map_or(self.text.len(), |at| from + at)
     }
 
-    /// Skips blank space and comments, with an error on a block comment that
-    /// no `*/` closes.
+    /// Skips blank space and comments, each comment recorded as a token, with
+    /// an error on a block comment that no `*/` closes.
+    ///
+    /// A comment's token stops short of a `\r` that ends a line comment,
+    /// since the `\r` belongs to the line break after it.
     fn blank(&mut self) {
         loop {
             if let Some(b' ' | b'\t' | b'\n' | b'\r') = self.peek() {
@@ -1023,6 +1092,9 @@ impl<'a> Reader<'a> {
             let Some((end, missing)) = self.comment_end(self.at) else {
                 return;
             };
+            let comment = self.text[self.at..end].trim_end_matches('\r');
+            self.builder
+                .token(TokenKind::Comment, self.at..self.at + comment.len());
             if missing > 0 {
                 let closers = "*/".repeat(missing);
                 self.error(
@@ -1225,35 +1297,26 @@ mod tests {
             Doc, Form, Format, NodeRef,
             problem::{Level, ProblemKind},
             ron,
+            token::TokenKind,
         },
+        fixtures::THEME_RON,
         value::{Kind, Scalar, Value},
     };
     use std::{ops::Range, sync::Arc};
-
-    /// A theme that holds a struct, a map, a variant of each kind, an option,
-    /// a tuple, a comment, a raw string, and three trailing commas.
-    const THEME_RON: &str = r##"Theme(
-  name: "ermine_night",
-  panels: {
-    Island: Panel(radius: 2, shadow: Tucked),
-    Overlay: Panel(
-      radius: 2,
-      shadow: Drop(14, 32),
-    ),
-  },
-  accent: Some("#7fb0ff"),
-  gutter: (3, 3),
-  dim: 0.36,
-  // comments are valid RON
-  banner: r#"stoat "ermine" edition"#,
-)
-"##;
 
     /// A problem as its kind, its message, and its fix's label and safety.
     type Summary<'a> = (ProblemKind, &'a str, Option<(&'a str, bool)>);
 
     fn read(text: &str) -> Arc<Doc> {
         ron::read("theme.ron", Arc::from(text))
+    }
+
+    /// Each token of `doc` as its kind and its text.
+    fn tokens(doc: &Arc<Doc>) -> Vec<(TokenKind, &str)> {
+        doc.tokens_in(0..doc.text().len())
+            .iter()
+            .map(|token| (token.kind, &doc.text()[token.span()]))
+            .collect()
     }
 
     /// The node of `doc` at `path`, which is `$` and a `.` before the name of
@@ -1932,6 +1995,131 @@ y"]"###,
                 None,
                 None,
             ]
+        );
+    }
+
+    #[test]
+    fn names_and_fields_have_their_own_kinds() {
+        assert_eq!(
+            tokens(&read("Panel(radius: 2, shadow: Tucked)")),
+            [
+                (TokenKind::TypeName, "Panel"),
+                (TokenKind::Punct, "("),
+                (TokenKind::FieldName, "radius"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::Number, "2"),
+                (TokenKind::Punct, ","),
+                (TokenKind::FieldName, "shadow"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::TypeName, "Tucked"),
+                (TokenKind::Punct, ")"),
+            ]
+        );
+    }
+
+    /// Each run reads as the token of what it spells, and each run that reads
+    /// as no value as one error token, short of the blank space after it. A
+    /// map key reads as a key whatever it spells. An attribute reads as a
+    /// comment, and a line comment's token stops short of its `\r`.
+    #[test]
+    fn each_run_reads_as_a_token_of_its_kind() {
+        let docs = [
+            r##"[Some(r#Raw), None, true, inf, 2u8, ( /* c */ ), "a\tb", r#"q"#]"##,
+            r#"{"k": 1, r"c": 2, Island: 3, (1, 2): 4,}"#,
+            "#![a]\n// x\r\n(a: 1 :, @, ]) tail \n",
+            "[r#\"ab",
+        ]
+        .map(read);
+        let deep = read(&format!("{}{}", "[".repeat(513), "]".repeat(513)));
+        let deep = tokens(&deep);
+
+        assert_eq!(
+            (docs.each_ref().map(tokens), deep.len(), &deep[511..514]),
+            (
+                [
+                    vec![
+                        (TokenKind::Punct, "["),
+                        (TokenKind::TypeName, "Some"),
+                        (TokenKind::Punct, "("),
+                        (TokenKind::TypeName, "r#Raw"),
+                        (TokenKind::Punct, ")"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::TypeName, "None"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Literal, "true"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Number, "inf"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Number, "2u8"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Punct, "("),
+                        (TokenKind::Comment, "/* c */"),
+                        (TokenKind::Punct, ")"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::StringQuote, "\""),
+                        (TokenKind::String, "a"),
+                        (TokenKind::Escape, "\\t"),
+                        (TokenKind::String, "b"),
+                        (TokenKind::StringQuote, "\""),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::StringQuote, "r#\""),
+                        (TokenKind::String, "q"),
+                        (TokenKind::StringQuote, "\"#"),
+                        (TokenKind::Punct, "]"),
+                    ],
+                    vec![
+                        (TokenKind::Punct, "{"),
+                        (TokenKind::KeyQuote, "\""),
+                        (TokenKind::Key, "k"),
+                        (TokenKind::KeyQuote, "\""),
+                        (TokenKind::Punct, ":"),
+                        (TokenKind::Number, "1"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::KeyQuote, "r\""),
+                        (TokenKind::Key, "c"),
+                        (TokenKind::KeyQuote, "\""),
+                        (TokenKind::Punct, ":"),
+                        (TokenKind::Number, "2"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Key, "Island"),
+                        (TokenKind::Punct, ":"),
+                        (TokenKind::Number, "3"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Key, "(1, 2)"),
+                        (TokenKind::Punct, ":"),
+                        (TokenKind::Number, "4"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Punct, "}"),
+                    ],
+                    vec![
+                        (TokenKind::Comment, "#![a]"),
+                        (TokenKind::Comment, "// x"),
+                        (TokenKind::Punct, "("),
+                        (TokenKind::FieldName, "a"),
+                        (TokenKind::Punct, ":"),
+                        (TokenKind::Number, "1"),
+                        (TokenKind::Error, ":"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Error, "@"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Error, "]"),
+                        (TokenKind::Punct, ")"),
+                        (TokenKind::Error, "tail"),
+                    ],
+                    vec![
+                        (TokenKind::Punct, "["),
+                        (TokenKind::StringQuote, "r#\""),
+                        (TokenKind::String, "ab"),
+                    ],
+                ],
+                1025,
+                [
+                    (TokenKind::Punct, "["),
+                    (TokenKind::Error, "[]"),
+                    (TokenKind::Punct, "]"),
+                ]
+                .as_slice(),
+            ),
         );
     }
 }
