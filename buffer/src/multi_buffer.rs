@@ -397,6 +397,73 @@ impl MultiBufferSnapshot {
             .as_ref()
             .map(|table| (table.epoch, table.version))
     }
+
+    /// This snapshot's buffer, whole, at the same version.
+    ///
+    /// For a reader beside the display layers that answers in real positions,
+    /// so it reads the very text the layers were built from.
+    pub(crate) fn whole(&self) -> MultiBufferSnapshot {
+        MultiBufferSnapshot {
+            buffer_snapshot: self.buffer_snapshot.clone(),
+            text_cache: OnceLock::new(),
+            diff_map: self.diff_map.clone(),
+            shown: None,
+        }
+    }
+
+    /// The row of this snapshot's text that shows real row `real_row`, or
+    /// `None` for a hidden row.
+    pub(crate) fn layer_row(&self, real_row: u32) -> Option<u32> {
+        match &self.shown {
+            Some(table) => table.layer_row(real_row),
+            None => Some(real_row),
+        }
+    }
+
+    /// The row of this snapshot's text that stands for real row `real_row`.
+    ///
+    /// A hidden row stands at the first row of the next shown range in real
+    /// order, or at the last row of the previous one when none follows, the
+    /// rows a hidden anchor resolves onto.
+    pub(crate) fn nearest_layer_row(&self, real_row: u32) -> u32 {
+        match &self.shown {
+            Some(table) => table.nearest_layer_row(real_row),
+            None => real_row,
+        }
+    }
+
+    /// The real row that row `layer_row` of this snapshot's text shows.
+    ///
+    /// Columns need no mapping, since every shown range is whole rows.
+    pub(crate) fn real_row(&self, layer_row: u32) -> u32 {
+        match &self.shown {
+            Some(table) => table.real_row(layer_row),
+            None => layer_row,
+        }
+    }
+
+    /// The real bytes between offsets `start` and `end` of this snapshot's
+    /// text, one range per shown range they reach, in this snapshot's order.
+    ///
+    /// `None` stands for the end of this snapshot's text. A `start` there
+    /// covers nothing. An `end` there, or one past a shown range, runs through
+    /// the newline ending that range's last row, as a span of whole rows does.
+    /// With no ranges shown this is the one range between the two offsets.
+    pub(crate) fn real_byte_ranges(
+        &self,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Vec<Range<usize>> {
+        let Some(table) = &self.shown else {
+            let len = self.rope().len();
+            let span = start.unwrap_or(len)..end.unwrap_or(len);
+            return vec![span];
+        };
+        let Some(start) = start else {
+            return Vec::new();
+        };
+        table.real_byte_ranges(start, end, self.buffer_snapshot.visible_text.len())
+    }
 }
 
 /// The ranges a [`MultiBuffer`] shows, anchored so edits carry them along.
@@ -475,6 +542,84 @@ impl ShownTable {
         let slot = &self.slots[self.slots.partition_point(|slot| slot.layer_start <= layer) - 1];
         slot.real.start + (layer - slot.layer_start).min(slot.real.len())
     }
+
+    /// The index of the slot showing real row `real_row`.
+    fn slot_at_row(&self, real_row: u32) -> Option<usize> {
+        let after = self
+            .by_real
+            .partition_point(|&ix| self.slots[ix].real_rows.start <= real_row);
+        let ix = self.by_real[after.checked_sub(1)?];
+        self.slots[ix].real_rows.contains(&real_row).then_some(ix)
+    }
+
+    fn layer_row(&self, real_row: u32) -> Option<u32> {
+        let slot = &self.slots[self.slot_at_row(real_row)?];
+        Some(slot.layer_row + (real_row - slot.real_rows.start))
+    }
+
+    /// The row [`Self::nearest_layer_offset`] places a hidden row's offsets on.
+    fn nearest_layer_row(&self, real_row: u32) -> u32 {
+        if let Some(row) = self.layer_row(real_row) {
+            return row;
+        }
+
+        let after = self
+            .by_real
+            .partition_point(|&ix| self.slots[ix].real_rows.start <= real_row);
+        match self.by_real.get(after) {
+            Some(&next) => self.slots[next].layer_row,
+            None => {
+                let previous = &self.slots[self.by_real[after - 1]];
+                previous.layer_row + (previous.real_rows.end - 1 - previous.real_rows.start)
+            },
+        }
+    }
+
+    /// The real row that `layer_row` shows.
+    ///
+    /// A row past the layer text stands for the last row of the last slot.
+    fn real_row(&self, layer_row: u32) -> u32 {
+        let slot = &self.slots[self
+            .slots
+            .partition_point(|slot| slot.layer_row <= layer_row)
+            - 1];
+        (slot.real_rows.start + (layer_row - slot.layer_row)).min(slot.real_rows.end - 1)
+    }
+
+    /// The real bytes from layer offset `start` to `end`, one range per slot
+    /// they reach, in layer order.
+    ///
+    /// A slot the bytes run past ends after its real newline, which the
+    /// newline joining it to the next slot stands for. `real_len` bounds the
+    /// slot holding the last row of the text, which has no newline.
+    fn real_byte_ranges(
+        &self,
+        start: usize,
+        end: Option<usize>,
+        real_len: usize,
+    ) -> Vec<Range<usize>> {
+        let first = self
+            .slots
+            .partition_point(|slot| slot.layer_start <= start)
+            .saturating_sub(1);
+
+        let mut ranges = Vec::new();
+        for slot in &self.slots[first..] {
+            if end.is_some_and(|end| end <= slot.layer_start) {
+                break;
+            }
+
+            let through = (slot.real.end + 1).min(real_len);
+            let range_start = slot.real.start + start.saturating_sub(slot.layer_start);
+            let range_end = end.map_or(through, |end| {
+                (slot.real.start + (end - slot.layer_start)).min(through)
+            });
+            if range_start < range_end {
+                ranges.push(range_start..range_end);
+            }
+        }
+        ranges
+    }
 }
 
 /// One shown range, widened to whole rows.
@@ -482,6 +627,8 @@ struct Slot {
     /// From the start of the first row to the end of the last row, that row's
     /// newline excluded.
     real: Range<usize>,
+    /// The rows of `real`.
+    real_rows: Range<u32>,
     layer_start: usize,
     layer_row: u32,
     label_above: Option<Arc<str>>,
@@ -528,6 +675,7 @@ fn build_table(
         let real = text.row_byte_range(first_row).start..text.row_byte_range(last_row).end;
         slots.push(Slot {
             real: real.clone(),
+            real_rows: first_row..last_row + 1,
             layer_start: rope.len(),
             layer_row: rope.max_point().row,
             label_above: label_above.clone(),
@@ -1043,6 +1191,27 @@ mod tests {
                 std::cmp::Ordering::Greater
             ],
             "15 and 10 both stand at the start of four and keep their real order"
+        );
+    }
+
+    #[test]
+    fn rows_map_between_the_shown_text_and_the_file() {
+        let layer = showing(&[(4, 6), (0, 2)]).layer_snapshot(None);
+        assert_eq!(
+            (0..7).map(|row| layer.layer_row(row)).collect::<Vec<_>>(),
+            [Some(2), Some(3), None, None, Some(0), Some(1), None]
+        );
+        assert_eq!(
+            (0..7)
+                .map(|row| layer.nearest_layer_row(row))
+                .collect::<Vec<_>>(),
+            [2, 3, 0, 0, 0, 1, 1],
+            "two and three go to four, six back to five"
+        );
+        assert_eq!(
+            (0..5).map(|row| layer.real_row(row)).collect::<Vec<_>>(),
+            [4, 5, 0, 1, 1],
+            "a row past the text stands for the last one"
         );
     }
 }

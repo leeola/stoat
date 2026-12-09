@@ -1,12 +1,13 @@
 use super::{
     BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, DisplayMap, DisplayPoint,
-    DisplayRow, DisplaySnapshot, HighlightStyle, HighlightStyleInterner, InlayKind, InlayPoint,
-    SemanticTokenHighlight, WrapSync, display_width, highlights::HighlightEndpoints, sampler,
+    DisplayRow, DisplaySnapshot, FoldPlaceholder, HighlightStyle, HighlightStyleInterner,
+    InlayKind, InlayPoint, SemanticTokenHighlight, TabPoint, WrapPoint, WrapSync, display_width,
+    highlights::HighlightEndpoints, sampler,
 };
 use crate::{
     buffer::{BufferId, TextBuffer},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap},
-    multi_buffer::MultiBuffer,
+    multi_buffer::{MultiBuffer, ShownRange},
 };
 use std::{
     ops::Range,
@@ -124,6 +125,18 @@ fn every_setter_moves_the_settings_generation() {
 
     dm.set_lsp_folding_ranges(buffer_id, vec![(range, None)]);
     assert_moved_once(&dm, &mut seen, "set_lsp_folding_ranges");
+
+    dm.set_shown_ranges(
+        vec![ShownRange {
+            range: 0..5,
+            label_above: None,
+        }],
+        None,
+    );
+    assert_moved_once(&dm, &mut seen, "set_shown_ranges");
+
+    dm.clear_shown_ranges();
+    assert_moved_once(&dm, &mut seen, "clear_shown_ranges");
 }
 
 /// A setter handed the value it already holds moves nothing.
@@ -140,6 +153,7 @@ fn a_setter_handed_what_it_holds_moves_nothing() {
     dm.set_diagnostics_max_severity(Some(super::DiagnosticSeverity::Warning));
     dm.set_wrap_width(Some(20));
     dm.set_show_deleted_blocks(true);
+    dm.clear_shown_ranges();
     let settled = dm.settings_generation;
 
     dm.set_masked(true);
@@ -148,6 +162,7 @@ fn a_setter_handed_what_it_holds_moves_nothing() {
     dm.set_diagnostics_max_severity(Some(super::DiagnosticSeverity::Warning));
     dm.set_wrap_width(Some(20));
     dm.set_show_deleted_blocks(true);
+    dm.clear_shown_ranges();
 
     assert_eq!(
         dm.settings_generation, settled,
@@ -3280,4 +3295,458 @@ fn a_wrap_snapshot_shows_at_least_the_rows_beneath_it() {
             wrap.wrap_width(),
         );
     }
+}
+
+/// Seven rows of one short word each.
+const SEVEN: &str = "zero\none\ntwo\nthree\nfour\nfive\nsix";
+
+/// A map over [`SEVEN`] showing each run of rows, end exclusive, in list
+/// order.
+///
+/// The map holds a snapshot taken before the ranges, so a setter that left
+/// the cache in place would go on showing the whole buffer.
+fn showing(runs: &[(u32, u32)]) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
+    let shared = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), SEVEN)));
+    let mut map = DisplayMap::new(
+        MultiBuffer::singleton(shared.clone()),
+        test_executor(),
+        crate::test_notify(),
+    );
+    map.snapshot();
+    show(&mut map, runs);
+    (shared, map)
+}
+
+/// Show each run of rows of `map`, end exclusive, in list order.
+fn show(map: &mut DisplayMap, runs: &[(u32, u32)]) {
+    let ranges = {
+        let whole = map.buffer_snapshot();
+        let row_start = |row| whole.rope().point_to_offset(Point::new(row, 0));
+        runs.iter()
+            .map(|&(first, end)| ShownRange {
+                range: row_start(first)..row_start(end),
+                label_above: None,
+            })
+            .collect()
+    };
+    map.set_shown_ranges(ranges, None);
+}
+
+/// Every display row's text as the chunk stream paints it, rows joined by
+/// `\n`.
+fn chunk_text(map: &mut DisplayMap) -> String {
+    let snapshot = map.snapshot();
+    snapshot
+        .highlighted_chunks(0..snapshot.line_count())
+        .map(|chunk| chunk.text)
+        .collect()
+}
+
+/// The real row each display row shows, `None` for a row a block draws.
+fn buffer_rows(snapshot: &DisplaySnapshot) -> Vec<Option<u32>> {
+    (0..snapshot.line_count())
+        .map(|row| match snapshot.classify_row(row) {
+            BlockRowKind::BufferRow { buffer_row } => Some(buffer_row),
+            BlockRowKind::Block { .. } => None,
+        })
+        .collect()
+}
+
+/// Byte ranges as start and end pairs, so a list of one can be written out.
+fn spans(ranges: Vec<Range<usize>>) -> Vec<(usize, usize)> {
+    ranges
+        .into_iter()
+        .map(|range| (range.start, range.end))
+        .collect()
+}
+
+fn hint_at(map: &DisplayMap, offset: usize, text: &str) -> (stoat_text::Anchor, String, InlayKind) {
+    let whole = map.buffer_snapshot();
+    (
+        whole.anchor_at(offset, stoat_text::Bias::Left),
+        text.to_string(),
+        InlayKind::Hint,
+    )
+}
+
+#[test]
+fn display_rows_follow_the_shown_order() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    assert_eq!(
+        (chunk_text(&mut map), map.snapshot().shows_ranges()),
+        ("four\nfive\nzero\none".to_string(), true)
+    );
+}
+
+#[test]
+fn display_to_buffer_answers_real_rows_under_reorder() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        (0..4)
+            .map(|row| snapshot.display_to_buffer(DisplayPoint::new(row, 1)))
+            .collect::<Vec<_>>(),
+        [4, 5, 0, 1].map(|row| Some(Point::new(row, 1)))
+    );
+    assert_eq!(
+        [
+            snapshot.row_start_at_or_after(2),
+            Some(snapshot.wrap_to_buffer(WrapPoint::new(1, 2))),
+        ],
+        [Some(Point::new(0, 0)), Some(Point::new(5, 2))]
+    );
+}
+
+#[test]
+fn buffer_to_display_of_a_hidden_point_is_the_next_shown_range() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let snapshot = map.snapshot();
+    let display = |row, column| snapshot.buffer_to_display(Point::new(row, column));
+
+    assert_eq!(
+        [display(2, 1), display(6, 2), display(5, 2), display(1, 3)],
+        [
+            DisplayPoint::new(0, 0),
+            DisplayPoint::new(1, 4),
+            DisplayPoint::new(1, 2),
+            DisplayPoint::new(3, 3),
+        ],
+        "two goes to the start of four, six back to the end of five"
+    );
+    assert_eq!(
+        snapshot.buffer_to_tab_point(Point::new(1, 2)),
+        TabPoint::new(3, 2)
+    );
+}
+
+#[test]
+fn classify_row_reports_real_rows() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    assert_eq!(
+        buffer_rows(&map.snapshot()),
+        [Some(4), Some(5), Some(0), Some(1)]
+    );
+}
+
+#[test]
+fn buffer_text_stays_whole_under_ranges() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        (
+            snapshot.text(),
+            snapshot.buffer_line_count(),
+            snapshot.lines().collect::<Vec<_>>(),
+        ),
+        (SEVEN, 7, SEVEN.split('\n').collect::<Vec<_>>())
+    );
+    assert_eq!(
+        [
+            snapshot
+                .buffer_chars_at(Point::new(2, 1))
+                .map(|(c, _)| c)
+                .take(4)
+                .collect::<String>(),
+            snapshot
+                .reverse_buffer_chars_at(Point::new(3, 0))
+                .map(|(c, _)| c)
+                .take(4)
+                .collect(),
+        ],
+        ["wo\nt", "\nowt"]
+    );
+    assert_eq!(
+        (
+            snapshot.visual_column(Point::new(5, 3)),
+            snapshot.buffer_column_at_visual(6, 2, stoat_text::Bias::Left),
+        ),
+        (3, 2),
+        "columns are read on the real row"
+    );
+}
+
+#[test]
+fn clearing_ranges_restores_the_singleton_rows() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    map.snapshot();
+    let set = map.shows_ranges();
+    map.clear_shown_ranges();
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        (
+            chunk_text(&mut map),
+            buffer_rows(&snapshot),
+            [set, map.shows_ranges(), snapshot.shows_ranges()],
+        ),
+        (
+            SEVEN.to_string(),
+            (0..7).map(Some).collect(),
+            [true, false, false]
+        )
+    );
+}
+
+#[test]
+fn an_edit_inside_a_shown_range_shows_in_place() {
+    let (shared, mut map) = showing(&[(4, 6), (0, 2)]);
+    let mut after = |range: Range<usize>, text: &str| {
+        shared.write().expect("poisoned").edit(range, text);
+        chunk_text(&mut map)
+    };
+
+    assert_eq!(
+        [after(19..19, "X"), after(10..11, "W"), after(0..0, "Y")],
+        [
+            "Xfour\nfive\nzero\none",
+            "Xfour\nfive\nzero\none",
+            "Xfour\nfive\nYzero\none",
+        ],
+        "the edit to hidden row two shows nothing"
+    );
+}
+
+#[test]
+fn a_fold_reaching_a_hidden_run_renders_nothing() {
+    let (_, mut map) = showing(&[(0, 2), (4, 6)]);
+    map.fold(vec![
+        Point::new(1, 1)..Point::new(2, 2),
+        Point::new(4, 1)..Point::new(4, 3),
+    ]);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        chunk_text(&mut map),
+        "zero\none\nf...r\nfive",
+        "only the fold inside one range renders"
+    );
+    assert_eq!(
+        (0..7)
+            .map(|row| snapshot.is_line_folded(row))
+            .collect::<Vec<_>>(),
+        [false, false, false, false, true, false, false]
+    );
+}
+
+#[test]
+fn an_inlay_on_a_hidden_line_draws_nothing() {
+    let (_, mut map) = showing(&[(0, 2), (4, 6)]);
+    let hints = vec![hint_at(&map, 12, ": u32"), hint_at(&map, 23, ": u32")];
+    map.splice_inlays(Vec::new(), hints);
+    let shown = chunk_text(&mut map);
+    map.clear_shown_ranges();
+
+    assert_eq!(
+        [shown, chunk_text(&mut map)],
+        [
+            "zero\none\nfour: u32\nfive",
+            "zero\none\ntwo: u32\nthree\nfour: u32\nfive\nsix",
+        ],
+        "the hint on hidden row two draws once the row shows"
+    );
+}
+
+#[test]
+fn inlays_draw_in_place_whatever_order_the_ranges_show() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let first = vec![hint_at(&map, 4, "!")];
+    map.splice_inlays(Vec::new(), first);
+    let second = vec![hint_at(&map, 23, "?")];
+    map.splice_inlays(Vec::new(), second);
+    let spliced = chunk_text(&mut map);
+    show(&mut map, &[(0, 2), (4, 6)]);
+
+    assert_eq!(
+        [spliced, chunk_text(&mut map)],
+        ["four?\nfive\nzero!\none", "zero!\none\nfour?\nfive"],
+        "spliced into one order, then shown in the other"
+    );
+}
+
+/// Over one row, where a change of ranges moves no row, so the ranges alone
+/// must take the blocks down.
+#[test]
+fn deleted_line_blocks_are_absent_under_ranges() {
+    let diff = make_diff_with_deletion(0, "line1\ndeleted", 6..13, 1);
+    let mut map = create_display_map_with_diff("line1", diff);
+    let before = buffer_rows(&map.snapshot());
+    map.set_shown_ranges(
+        vec![ShownRange {
+            range: 0..5,
+            label_above: None,
+        }],
+        None,
+    );
+    let under = buffer_rows(&map.snapshot());
+    map.clear_shown_ranges();
+
+    assert_eq!(
+        [before, under, buffer_rows(&map.snapshot())],
+        [vec![Some(0), None], vec![Some(0)], vec![Some(0), None]]
+    );
+}
+
+#[test]
+fn custom_blocks_fall_to_the_first_row_when_shown_ranges_change() {
+    let mut map = create_display_map(SEVEN);
+    map.insert_blocks(vec![BlockProperties::from_text(
+        BlockPlacement::Below(1),
+        vec!["note".to_string()],
+        BlockStyle::Fixed,
+    )]);
+    let before = buffer_rows(&map.snapshot());
+    show(&mut map, &[(4, 6), (0, 2)]);
+    let under = buffer_rows(&map.snapshot());
+    map.clear_shown_ranges();
+
+    assert_eq!(
+        [before, under, buffer_rows(&map.snapshot())],
+        [
+            vec![
+                Some(0),
+                Some(1),
+                None,
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6)
+            ],
+            vec![Some(4), None, Some(5), Some(0), Some(1)],
+            vec![
+                Some(0),
+                None,
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6)
+            ],
+        ],
+        "each change replaces every row the block could mark"
+    );
+}
+
+#[test]
+fn layer_row_answers_none_for_a_hidden_row() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        (0..7)
+            .map(|row| snapshot.layer_row(row))
+            .collect::<Vec<_>>(),
+        [Some(2), Some(3), None, None, Some(0), Some(1), None]
+    );
+}
+
+#[test]
+fn shown_byte_ranges_list_each_run_in_display_order() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        [0..4, 1..3, 0..1, 1..1, 4..6].map(|rows| spans(snapshot.shown_byte_ranges(rows))),
+        [
+            vec![(19, 29), (0, 9)],
+            vec![(24, 29), (0, 5)],
+            vec![(19, 24)],
+            Vec::new(),
+            Vec::new(),
+        ],
+        "each run reaches the start of the real row after it"
+    );
+}
+
+#[test]
+fn shown_byte_ranges_without_ranges_is_the_row_span() {
+    let mut map = create_display_map(SEVEN);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        [1..3, 5..9].map(|rows| spans(snapshot.shown_byte_ranges(rows))),
+        [vec![(5, 13)], vec![(24, 32)]]
+    );
+}
+
+#[test]
+fn toggle_fold_on_a_hidden_row_folds_it() {
+    let (_, mut map) = showing(&[(0, 2), (4, 6)]);
+    map.toggle_fold(vec![Point::new(2, 1)..Point::new(2, 3)]);
+    map.clear_shown_ranges();
+
+    assert_eq!(
+        chunk_text(&mut map),
+        "zero\none\nt...\nthree\nfour\nfive\nsix"
+    );
+}
+
+#[test]
+fn toggle_fold_over_a_fold_that_renders_nothing_folds() {
+    let (_, mut map) = showing(&[(0, 2), (4, 6)]);
+    map.fold(vec![Point::new(1, 1)..Point::new(4, 2)]);
+    map.toggle_fold(vec![Point::new(1, 2)..Point::new(1, 3)]);
+
+    assert_eq!(chunk_text(&mut map), "zero\non...\nfour\nfive");
+}
+
+#[test]
+fn toggle_fold_unfolds_a_fold_shown_out_of_file_order() {
+    for placeholder in [false, true] {
+        let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+        let range = Point::new(4, 1)..Point::new(4, 3);
+        if placeholder {
+            map.fold_with(vec![(range, FoldPlaceholder::default())]);
+        } else {
+            map.fold(vec![range]);
+        }
+        map.toggle_fold(vec![Point::new(4, 2)..Point::new(4, 3)]);
+
+        assert_eq!(
+            chunk_text(&mut map),
+            "four\nfive\nzero\none",
+            "folded with a placeholder: {placeholder}"
+        );
+    }
+}
+
+#[test]
+fn rows_painted_one_at_a_time_color_ranges_shown_in_file_order() {
+    let (_, mut map) = showing(&[(1, 2), (3, 5)]);
+    let range = {
+        let whole = map.buffer_snapshot();
+        whole.anchor_at(7, stoat_text::Bias::Right)..whole.anchor_at(14, stoat_text::Bias::Left)
+    };
+    let key = super::highlights::HighlightKey::layer(
+        super::highlights::HighlightLayer::DocumentHighlightRead,
+    );
+    map.highlight_text(key, vec![range], HighlightStyle::default());
+
+    let snapshot = map.snapshot();
+    let mut cursor = snapshot.row_highlight_cursor(snapshot.highlighted_endpoints(0..3));
+    let styled = |chunks: super::BlockChunks<'_>| {
+        chunks
+            .map(|chunk| (chunk.text.into_owned(), chunk.highlight_style.is_some()))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        (0..3)
+            .map(|row| styled(snapshot.row_chunks(row, &mut cursor)))
+            .collect::<Vec<_>>(),
+        [
+            vec![("on".to_string(), false), ("e".to_string(), true)],
+            vec![("t".to_string(), true), ("hree".to_string(), false)],
+            vec![("four".to_string(), false)],
+        ],
+        "the highlight runs from the e of one to the t of three"
+    );
+    assert_eq!(
+        styled(snapshot.highlighted_chunks_cached(0..3, &mut None)),
+        styled(snapshot.highlighted_chunks(0..3)),
+        "the cached endpoints read the shown rows too"
+    );
 }

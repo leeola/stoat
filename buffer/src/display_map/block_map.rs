@@ -1315,30 +1315,6 @@ impl BlockSnapshot {
         self.total_rows
     }
 
-    pub fn buffer_line_count(&self) -> u32 {
-        self.wrap_snapshot
-            .fold_snapshot()
-            .inlay_snapshot()
-            .buffer_snapshot()
-            .line_count()
-    }
-
-    pub fn buffer_text(&self) -> &str {
-        self.wrap_snapshot
-            .fold_snapshot()
-            .inlay_snapshot()
-            .buffer_snapshot()
-            .text()
-    }
-
-    pub fn buffer_lines(&self) -> impl Iterator<Item = &str> {
-        self.wrap_snapshot
-            .fold_snapshot()
-            .inlay_snapshot()
-            .buffer_snapshot()
-            .lines()
-    }
-
     pub fn buffer_snapshot(&self) -> &MultiBufferSnapshot {
         self.wrap_snapshot
             .fold_snapshot()

@@ -13,7 +13,7 @@ mod wrap_map;
 use crate::{
     buffer::BufferId,
     diff_map::{DeletedBlockKey, DiffMap, DiffStatus, TokenDetail},
-    multi_buffer::{MultiBuffer, MultiBufferSnapshot},
+    multi_buffer::{MultiBuffer, MultiBufferSnapshot, ShownRange},
 };
 pub use block_map::{
     Block, BlockChunks, BlockContext, BlockId, BlockMap, BlockPlacement, BlockPoint,
@@ -37,6 +37,7 @@ pub use highlights::{
 };
 pub use inlay_map::{InlayId, InlayKind, InlayMap, InlayOffset, InlayPoint, InlaySnapshot};
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, HashMap},
     mem,
     ops::Range,
@@ -285,8 +286,9 @@ pub struct DisplayMap {
     /// The `pair_modified_hunks` value applied at the last block re-splice, for
     /// the same reason as [`Self::last_show_deleted_blocks`].
     last_pair_modified_hunks: bool,
-    /// The `show_deleted_blocks` value applied at the last block re-splice, so a
+    /// The deleted-block setting applied at the last block re-splice, so a
     /// mid-session toggle re-splices even when the diff version is unchanged.
+    /// Shown ranges hold it off for as long as they show.
     last_show_deleted_blocks: bool,
     /// The wrap geometry the standing blocks broke their base lines under, so a
     /// width change re-splices them even when the diff version is unchanged.
@@ -464,8 +466,9 @@ impl DisplayMap {
             .into_iter()
             .map(|range| fold_anchors(&buffer_snapshot, range))
             .collect();
+        let layer = self.layer_buffer_snapshot();
         self.fold_map
-            .fold(anchor_ranges, FoldPlaceholder::default(), &buffer_snapshot);
+            .fold(anchor_ranges, FoldPlaceholder::default(), &layer);
     }
 
     /// Fold each range under the placeholder beside it.
@@ -475,10 +478,10 @@ impl DisplayMap {
     /// one placeholder per range.
     pub fn fold_with(&mut self, folds: Vec<(Range<Point>, FoldPlaceholder)>) {
         let buffer_snapshot = self.multi_buffer.snapshot();
+        let layer = self.layer_buffer_snapshot();
         for (range, placeholder) in folds {
             let anchors = fold_anchors(&buffer_snapshot, range);
-            self.fold_map
-                .fold(vec![anchors], placeholder, &buffer_snapshot);
+            self.fold_map.fold(vec![anchors], placeholder, &layer);
         }
     }
 
@@ -496,10 +499,15 @@ impl DisplayMap {
     }
 
     pub fn toggle_fold(&mut self, ranges: Vec<Range<Point>>) {
-        let buffer_snapshot = self.multi_buffer.snapshot();
+        let layer = self.layer_buffer_snapshot();
+        // A point on a hidden row is not folded, since no fold renders there.
         let any_folded = ranges.iter().any(|r| {
-            let offset = buffer_snapshot.rope().point_to_offset(r.start);
-            self.fold_map.is_folded_at_offset(offset, &buffer_snapshot)
+            layer.layer_row(r.start.row).is_some_and(|row| {
+                let offset = layer
+                    .rope()
+                    .point_to_offset(Point::new(row, r.start.column));
+                self.fold_map.is_folded_at_offset(offset, &layer)
+            })
         });
         if any_folded {
             self.unfold(ranges);
@@ -535,6 +543,44 @@ impl DisplayMap {
     /// on the pool that moves its rows when it lands.
     pub fn rewrap_pending(&self) -> bool {
         self.wrap_map.background_pending()
+    }
+
+    /// Show only `ranges` of the buffer, joined in list order.
+    ///
+    /// Each range shows every row it touches, and one sharing a row with a
+    /// range listed before it is dropped. A [`DisplaySnapshot`] still takes and
+    /// answers real buffer positions, so its callers need no mapping of their
+    /// own. Deleted-line diff blocks stand aside while ranges show.
+    ///
+    /// The change replaces every row the layers hold, so a custom block placed
+    /// before it falls to the first row.
+    ///
+    /// See also:
+    /// - [`MultiBuffer::set_shown_ranges`] for how the ranges follow edits.
+    pub fn set_shown_ranges(&mut self, ranges: Vec<ShownRange>, tail_label: Option<Arc<str>>) {
+        self.multi_buffer.set_shown_ranges(ranges, tail_label);
+        // The cache checks layer versions, and ranges move those only once a
+        // sync reads them.
+        self.cached_snapshot = None;
+        self.settings_generation += 1;
+    }
+
+    /// Show the whole buffer again.
+    ///
+    /// As with [`Self::set_shown_ranges`], a custom block placed before the
+    /// change falls to the first row.
+    pub fn clear_shown_ranges(&mut self) {
+        if !self.multi_buffer.shows_ranges() {
+            return;
+        }
+        self.multi_buffer.clear_shown_ranges();
+        self.cached_snapshot = None;
+        self.settings_generation += 1;
+    }
+
+    /// Whether ranges are set, counting a set whose rows were all deleted.
+    pub fn shows_ranges(&self) -> bool {
+        self.multi_buffer.shows_ranges()
     }
 
     pub fn highlight_text(
@@ -723,7 +769,7 @@ impl DisplayMap {
         self.snapshot();
 
         let ids = {
-            let buffer_snapshot = self.multi_buffer.snapshot();
+            let buffer_snapshot = self.layer_buffer_snapshot();
             self.inlay_map.splice(&buffer_snapshot, remove, insert)
         };
 
@@ -846,12 +892,26 @@ impl DisplayMap {
     /// Sync the layers up to wrapping, and everything that sync produced which
     /// a caller with more to do against the same text would otherwise rebuild.
     pub fn sync_through_wrap(&mut self) -> WrapSync {
-        let buffer_snapshot = self
-            .multi_buffer
-            .layer_snapshot(self.last_buffer_snapshot.as_ref());
+        let previous = self.last_buffer_snapshot.take();
+        let buffer_snapshot = self.multi_buffer.layer_snapshot(previous.as_ref());
         let since_version = self.last_buffer_version;
-        let buffer_edits = buffer_snapshot.edits_since(since_version);
-        let buffer_row_edits = match self.last_buffer_snapshot.take() {
+
+        // A change of shown ranges replaces the layers' text with no edit to say
+        // so, and a whole snapshot taken after shown ranges answers real offsets
+        // the layers never held. Either way every offset a layer keeps is void,
+        // so the text is replaced whole and the layers re-sort what they hold.
+        let buffer_edits = match &previous {
+            Some(previous) if previous.shown_table_id() != buffer_snapshot.shown_table_id() => {
+                self.inlay_map.rebuild_order();
+                self.fold_map.rebuild_order();
+                Patch::new(vec![stoat_text::patch::Edit {
+                    old: 0..previous.rope().len(),
+                    new: 0..buffer_snapshot.rope().len(),
+                }])
+            },
+            _ => buffer_snapshot.edits_since(since_version),
+        };
+        let buffer_row_edits = match previous {
             Some(previous) => buffer_row_patch(&buffer_edits, &previous, &buffer_snapshot),
             None => Patch::empty(),
         };
@@ -883,9 +943,21 @@ impl DisplayMap {
     /// how many lines there are -- and so needs none of the fold, wrap, or block
     /// mapping a [`DisplaySnapshot`] carries. Costs a few refcount bumps against
     /// [`Self::snapshot`]'s wrap sync, and answers about the current buffer
-    /// rather than the one the display layers were last synced against.
+    /// rather than the one the display layers were last synced against. It is
+    /// the whole buffer whatever ranges show.
     pub fn buffer_snapshot(&self) -> MultiBufferSnapshot {
         self.multi_buffer.snapshot()
+    }
+
+    /// The buffer as the layers read it now, the joined text of the shown
+    /// ranges while ranges show.
+    ///
+    /// The fold and inlay layers order what they hold by offsets into this
+    /// text, so a mutator placing an anchor among them resolves it here, though
+    /// it makes the anchor from the whole buffer.
+    fn layer_buffer_snapshot(&self) -> MultiBufferSnapshot {
+        self.multi_buffer
+            .layer_snapshot(self.last_buffer_snapshot.as_ref())
     }
 
     /// The display row count as of the buffer, its diff map, and every layer
@@ -934,17 +1006,20 @@ impl DisplayMap {
         // width while a deferred rewrap runs. Base lines break at the same
         // width as the live rows beside them, and the landing rewrap moves it.
         let wrap = WrapGeometry::of(&wrap_snapshot);
+        // A deleted-line block stands on a whole-file row, which is some other
+        // text in the joined rows of shown ranges.
+        let show_deleted_blocks = self.show_deleted_blocks && !buffer_snapshot.shows_ranges();
         // A rewrap changes how many rows a paired live line takes, and with it
         // where the base line beside it overflows, while no hunk moves.
         if diff_version != self.last_diff_version
-            || self.show_deleted_blocks != self.last_show_deleted_blocks
+            || show_deleted_blocks != self.last_show_deleted_blocks
             || self.pair_modified_hunks != self.last_pair_modified_hunks
             || wrap != self.last_wrap_geometry
             || wrap_rows_moved(&wrap_edits, &buffer_row_edits)
         {
             let buffer_rows = buffer_snapshot.line_count();
             let live_rows = |row| live_line_rows(&wrap_snapshot, row, buffer_rows);
-            let signature = if self.show_deleted_blocks {
+            let signature = if show_deleted_blocks {
                 diff_map
                     .as_ref()
                     .map(|dm| {
@@ -959,11 +1034,12 @@ impl DisplayMap {
             // re-splicing them only mints new ids for identical content while
             // forcing the transform tree to be patched around them.
             if signature != self.inserted_diff_block_signature {
-                self.resplice_diff_blocks(signature, diff_map.as_ref(), wrap, &live_rows);
+                let diff_map = diff_map.as_ref().filter(|_| show_deleted_blocks);
+                self.resplice_diff_blocks(signature, diff_map, wrap, &live_rows);
             }
 
             self.last_diff_version = diff_version;
-            self.last_show_deleted_blocks = self.show_deleted_blocks;
+            self.last_show_deleted_blocks = show_deleted_blocks;
             self.last_pair_modified_hunks = self.pair_modified_hunks;
             self.last_wrap_geometry = wrap;
         }
@@ -972,6 +1048,9 @@ impl DisplayMap {
             .sync(wrap_snapshot, &wrap_edits, &buffer_row_edits);
 
         let snapshot = DisplaySnapshot {
+            whole: buffer_snapshot
+                .shows_ranges()
+                .then(|| Arc::new(buffer_snapshot.whole())),
             block_snapshot,
             diff_map,
             pairs_modified_hunks: self.pair_modified_hunks,
@@ -1023,6 +1102,9 @@ impl DisplayMap {
 
 #[derive(Clone)]
 pub struct DisplaySnapshot {
+    /// The whole buffer, kept beside the layers while they read the joined
+    /// rows of shown ranges, and `None` while they read the whole buffer.
+    whole: Option<Arc<MultiBufferSnapshot>>,
     block_snapshot: BlockSnapshot,
     diff_map: Option<DiffMap>,
     text_highlights: TextHighlights,
@@ -1153,8 +1235,76 @@ impl DisplaySnapshot {
         self.block_snapshot.wrap_snapshot()
     }
 
+    /// The buffer this snapshot displays, whole.
+    ///
+    /// Shown ranges leave it holding every row, so a write, a search, or an LSP
+    /// position reads the real file.
     pub fn buffer_snapshot(&self) -> &MultiBufferSnapshot {
+        self.whole.as_deref().unwrap_or_else(|| self.layer())
+    }
+
+    /// The buffer as the layers read it, the joined rows of the shown ranges
+    /// while ranges show.
+    fn layer(&self) -> &MultiBufferSnapshot {
         self.block_snapshot.buffer_snapshot()
+    }
+
+    /// Where real `point` stands in the layers' text.
+    ///
+    /// A point on a hidden row stands at the start of the next shown range in
+    /// real order, or at the end of the previous one when none follows.
+    fn to_layer(&self, point: Point) -> Point {
+        if self.whole.is_none() {
+            return point;
+        }
+
+        let layer = self.layer();
+        let row = layer.nearest_layer_row(point.row);
+        match layer.real_row(row).cmp(&point.row) {
+            Ordering::Equal => Point::new(row, point.column),
+            Ordering::Greater => Point::new(row, 0),
+            Ordering::Less => Point::new(row, layer.rope().line_len(row)),
+        }
+    }
+
+    /// The real point that `point` of the layers' text shows.
+    fn to_real(&self, point: Point) -> Point {
+        if self.whole.is_none() {
+            return point;
+        }
+        Point::new(self.layer().real_row(point.row), point.column)
+    }
+
+    /// Whether this snapshot shows chosen ranges of its buffer in place of the
+    /// whole of it.
+    pub fn shows_ranges(&self) -> bool {
+        self.whole.is_some()
+    }
+
+    /// The row of the layers' text that shows real row `buffer_row`, or `None`
+    /// for a hidden row.
+    ///
+    /// The fold and inlay layers count rows of that text, so a caller reading
+    /// them by row converts first.
+    pub fn layer_row(&self, buffer_row: u32) -> Option<u32> {
+        self.layer().layer_row(buffer_row)
+    }
+
+    /// The real bytes display rows `rows` show, one range per run of them
+    /// inside one shown range, in display order.
+    ///
+    /// Each range runs from the start of its first row to the start of the
+    /// real row after its last, so it holds that row's newline. A row a block
+    /// draws counts from the first buffer row below it, since a block holds no
+    /// buffer bytes. With no ranges shown this is the one range from the start
+    /// of the first row to the start of the row after the last.
+    pub fn shown_byte_ranges(&self, rows: Range<u32>) -> Vec<Range<usize>> {
+        let layer = self.layer();
+        let row_offset = |row: u32| {
+            let point = self.block_snapshot.row_start_at_or_after(row)?;
+            Some(layer.rope().point_to_offset(point))
+        };
+        layer.real_byte_ranges(row_offset(rows.start), row_offset(rows.end))
     }
 
     pub fn chunks(&self, display_rows: Range<u32>, highlights: Highlights<'_>) -> BlockChunks<'_> {
@@ -1255,7 +1405,7 @@ impl DisplaySnapshot {
         let point = self
             .block_snapshot
             .block_to_buffer(BlockPoint::new(row, 0))?;
-        Some(self.buffer_snapshot().rope().point_to_offset(point))
+        Some(self.layer().rope().point_to_offset(point))
     }
 
     /// Whether display offsets below the block layer are buffer offsets.
@@ -1320,7 +1470,7 @@ impl DisplaySnapshot {
         highlights: Highlights<'_>,
         range: Range<usize>,
     ) -> Arc<highlights::HighlightEndpoints> {
-        let buffer = self.buffer_snapshot();
+        let buffer = self.layer();
         let text_highlights_ref = highlights.text_highlights.unwrap_or(&EMPTY_TEXT_HIGHLIGHTS);
         let semantic_ref = highlights.semantic_token_highlights;
         let lsp_ref = highlights.lsp_token_highlights;
@@ -1348,7 +1498,7 @@ impl DisplaySnapshot {
         range: Range<usize>,
         cache: &mut Option<CachedHighlightEndpoints>,
     ) -> Arc<highlights::HighlightEndpoints> {
-        let buffer = self.buffer_snapshot();
+        let buffer = self.layer();
         let text_highlights_ref = highlights.text_highlights.unwrap_or(&EMPTY_TEXT_HIGHLIGHTS);
         let semantic_ref = highlights.semantic_token_highlights;
         let lsp_ref = highlights.lsp_token_highlights;
@@ -1376,16 +1526,27 @@ impl DisplaySnapshot {
         )
     }
 
+    /// Whether a fold covers real row `buffer_row`.
+    ///
+    /// A hidden row answers false, since no fold renders on it.
     pub fn is_line_folded(&self, buffer_row: u32) -> bool {
+        let Some(row) = self.layer_row(buffer_row) else {
+            return false;
+        };
         let inlay_point = self
             .fold_snapshot()
             .inlay_snapshot()
-            .to_inlay_point(Point::new(buffer_row, 0));
+            .to_inlay_point(Point::new(row, 0));
         self.fold_snapshot().is_line_folded(inlay_point.row())
     }
 
+    /// Display position of real `point`.
+    ///
+    /// A point on a hidden row answers the start of the next shown range in
+    /// real order, or the end of the previous one when none follows, so a
+    /// caller drawing or scrolling to it always has a place to go.
     pub fn buffer_to_display(&self, point: Point) -> DisplayPoint {
-        let block = self.block_snapshot.buffer_to_block(point);
+        let block = self.block_snapshot.buffer_to_block(self.to_layer(point));
         DisplayPoint::new(block.row, block.column)
     }
 
@@ -1399,7 +1560,9 @@ impl DisplaySnapshot {
     /// is quadratic in the row.
     pub fn buffer_to_tab_point(&self, point: Point) -> TabPoint {
         let fold_snapshot = self.fold_snapshot();
-        let inlay_point = fold_snapshot.inlay_snapshot().to_inlay_point(point);
+        let inlay_point = fold_snapshot
+            .inlay_snapshot()
+            .to_inlay_point(self.to_layer(point));
         let fold_point = fold_snapshot.to_fold_point(inlay_point, Bias::Right);
         self.tab_snapshot().to_tab_point(fold_point)
     }
@@ -1414,9 +1577,12 @@ impl DisplaySnapshot {
         DisplayPoint::new(block.row, block.column)
     }
 
+    /// The real buffer position at display `point`, or `None` on a row a block
+    /// draws.
     pub fn display_to_buffer(&self, point: DisplayPoint) -> Option<Point> {
         self.block_snapshot
             .block_to_buffer(BlockPoint::new(point.row, point.column))
+            .map(|point| self.to_real(point))
     }
 
     /// Cells `point` sits at, counted from the start of its buffer line.
@@ -1460,24 +1626,40 @@ impl DisplaySnapshot {
         )
     }
 
+    /// What display row `display_row` draws, a buffer row named by its real
+    /// row or a line of a block.
     pub fn classify_row(&self, display_row: u32) -> BlockRowKind<'_> {
-        self.block_snapshot.classify_row(display_row)
+        match self.block_snapshot.classify_row(display_row) {
+            BlockRowKind::BufferRow { buffer_row } => BlockRowKind::BufferRow {
+                buffer_row: self.to_real(Point::new(buffer_row, 0)).row,
+            },
+            block => block,
+        }
     }
 
+    /// The block layer's input rows above display row `display_row`.
+    ///
+    /// They are rows of the layers' text, so while ranges show they count
+    /// shown rows and never real ones.
+    ///
+    /// See also:
+    /// - [`BlockSnapshot::buffer_rows_above`] for how blocks and wrapping count.
     pub fn buffer_rows_above(&self, display_row: u32) -> u32 {
         self.block_snapshot.buffer_rows_above(display_row)
     }
 
-    /// Buffer position of `point`, resolved through the fold layer.
+    /// Real buffer position of `point`, resolved through the fold layer.
     ///
     /// The end of a row that a fold closes resolves to the end of the fold, so
     /// the lines the fold hides count as lines above the next row.
     pub fn wrap_to_buffer(&self, point: WrapPoint) -> Point {
-        self.block_snapshot.wrap_to_buffer(point)
+        self.to_real(self.block_snapshot.wrap_to_buffer(point))
     }
 
     pub fn row_start_at_or_after(&self, display_row: u32) -> Option<Point> {
-        self.block_snapshot.row_start_at_or_after(display_row)
+        self.block_snapshot
+            .row_start_at_or_after(display_row)
+            .map(|point| self.to_real(point))
     }
 
     pub fn blocks_above(&self, display_row: u32) -> u32 {
@@ -1531,15 +1713,15 @@ impl DisplaySnapshot {
     }
 
     pub fn buffer_line_count(&self) -> u32 {
-        self.block_snapshot.buffer_line_count()
+        self.buffer_snapshot().line_count()
     }
 
     pub fn text(&self) -> &str {
-        self.block_snapshot.buffer_text()
+        self.buffer_snapshot().text()
     }
 
     pub fn lines(&self) -> impl Iterator<Item = &str> {
-        self.block_snapshot.buffer_lines()
+        self.buffer_snapshot().lines()
     }
 
     pub fn line_diff_status(&self, buffer_line: u32) -> DiffStatus {
@@ -1602,7 +1784,7 @@ impl DisplaySnapshot {
     }
 
     pub fn buffer_chars_at(&self, point: Point) -> BufferCharsAt<'_> {
-        let rope = &self.block_snapshot.buffer_snapshot().rope();
+        let rope = self.buffer_snapshot().rope();
         let offset = rope.point_to_offset(point);
         BufferCharsAt {
             chars: rope.chars_at(offset),
@@ -1611,7 +1793,7 @@ impl DisplaySnapshot {
     }
 
     pub fn reverse_buffer_chars_at(&self, point: Point) -> ReversedBufferCharsAt<'_> {
-        let rope = &self.block_snapshot.buffer_snapshot().rope();
+        let rope = self.buffer_snapshot().rope();
         let offset = rope.point_to_offset(point);
         ReversedBufferCharsAt {
             chars: rope.reversed_chars_at(offset),
@@ -1630,7 +1812,7 @@ impl DisplaySnapshot {
     pub fn next_line_boundary(&self, point: Point) -> (Point, DisplayPoint) {
         let display = self.buffer_to_display(point);
         let end = DisplayPoint::new(display.row, self.line_len(display.row));
-        let max = self.block_snapshot.buffer_snapshot().rope().max_point();
+        let max = self.buffer_snapshot().rope().max_point();
         let buf = self.display_to_buffer(end).unwrap_or(max);
         (buf, end)
     }

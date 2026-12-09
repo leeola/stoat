@@ -255,11 +255,15 @@ impl InlayMap {
             .then(|| splice_patch(spliced, buffer_snapshot.rope()));
         let edits_in = splice_edits.as_ref().unwrap_or(buffer_edits);
 
+        // Under shown ranges an edit replaces the joined text whole, which
+        // carries no order to shift the inlays by, and the full resolve is
+        // where a hint on a hidden line is emptied.
         let can_incremental = !edits_in.is_empty()
             && (!inlays_changed || splice_edits.is_some())
             && self.cached_snapshot.is_some()
             && self.inlays_sorted
-            && self.cached_offsets.len() == self.inlays.len();
+            && self.cached_offsets.len() == self.inlays.len()
+            && !buffer_snapshot.shows_ranges();
 
         // Both paths leave their answer on the map, so what follows reads it
         // rather than carrying it, which is what lets the resolved inlays be
@@ -336,12 +340,20 @@ impl InlayMap {
             .zip(offsets)
             .zip(points)
             .map(|((ai, offset), position)| {
+                // A hint on a hidden line resolves onto the nearest shown one,
+                // where it does not belong. It draws nothing there and keeps
+                // its place, so the parallel vectors stay one entry per inlay.
+                let text = if buffer_snapshot.shows_anchor(&ai.position) {
+                    Arc::clone(&ai.text)
+                } else {
+                    Arc::from("")
+                };
                 (
                     offset,
                     Inlay {
                         id: ai.id,
                         position,
-                        text: Arc::clone(&ai.text),
+                        text,
                         kind: ai.kind,
                     },
                 )
@@ -449,6 +461,18 @@ impl InlayMap {
 
     pub fn version_unchanged(&self) -> bool {
         self.version == self.last_self_version
+    }
+
+    /// Send the next sync down the full resolve, which orders the inlays by
+    /// where they stand in the snapshot it syncs to.
+    ///
+    /// For a caller that replaced the text the inlays are ordered in, as a
+    /// change of shown ranges does. Their order there need not hold in the new
+    /// text, and only the full resolve sorts.
+    pub(crate) fn rebuild_order(&mut self) {
+        self.inlays_sorted = false;
+        self.spliced_offsets.clear();
+        self.version += 1;
     }
 
     /// Remove the inlays named by `remove`, add `insert`, and return the ids of

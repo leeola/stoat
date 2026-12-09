@@ -540,7 +540,11 @@ impl FoldMap {
                     // folded is their own state, and an edit that swallows one is
                     // undoable, so dropping the record here would lose the fold
                     // for good.
-                    if start_inlay < end_inlay {
+                    //
+                    // A fold with an end on a hidden row, or one reaching from
+                    // one shown range into another, has no place in the joined
+                    // text, and keeps its record the same way.
+                    if start_inlay < end_inlay && buffer.shows_span(&af.range) {
                         resolved.push(Fold {
                             id: af.id,
                             range: start_inlay..end_inlay,
@@ -713,6 +717,10 @@ impl FoldMap {
         self.version += 1;
     }
 
+    /// Whether a fold that renders covers `offset` of `buffer_snapshot`'s text.
+    ///
+    /// A fold that renders nothing because it reaches a hidden row covers no
+    /// offset, so toggling over one folds rather than dropping its record.
     pub fn is_folded_at_offset(
         &self,
         offset: usize,
@@ -730,7 +738,9 @@ impl FoldMap {
             if fold.resolved_start > offset {
                 return false;
             }
-            if fold.range.contains_offset(offset, &resolve) {
+            if fold.range.contains_offset(offset, &resolve)
+                && buffer_snapshot.shows_span(&fold.range)
+            {
                 return true;
             }
             cursor.next();
@@ -740,6 +750,15 @@ impl FoldMap {
 
     pub fn version_unchanged(&self) -> bool {
         self.version == self.last_self_version
+    }
+
+    /// Send the next sync down the full resolve, which re-reads every fold's
+    /// anchors and orders the folds by where they stand.
+    ///
+    /// For a caller that replaced the text the folds are ordered in, as a
+    /// change of shown ranges does.
+    pub(crate) fn rebuild_order(&mut self) {
+        self.version += 1;
     }
 }
 
