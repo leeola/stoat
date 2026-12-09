@@ -4843,6 +4843,72 @@ fn the_data_chord_shows_text_under_a_22_px_strip() {
     }
 }
 
+/// The Text presentation's first text row stands 27 px under the pane's
+/// content top, right under the strip, its rule, and its 4 px pad.
+///
+/// The tab bar's band takes rows 0 and 1, so the content top is pixel row 36,
+/// and the strip, its rule, and its pad take the pixel rows 36 to 62. The first
+/// text row's cells are row 4, at pixel row 72 at rest, and the row rises 9 px
+/// to the pixel rows 63 to 80. The toggle keeps the table's cursor on the first
+/// data line, so `gg` puts it on the header line, whose cursor line then fills
+/// the risen row. At cell 80, past every line's end, the pixel rows 62 and 81
+/// read the base on either side of that fill.
+///
+/// The header's first field, `order_id`, takes the eight text columns from
+/// cell 6, past the gutter. It draws in its column's color, so its ink counts
+/// as any pixel brighter than 0x80 in a channel, which no surface reaches. The
+/// ink lies in the risen row and none of it in the pad's pixel rows 59 to 62.
+///
+/// The status band takes rows 48 and 49, so the last text row is row 47, at
+/// the pixel rows 846 to 863 at rest. Its rise leaves the pixel rows 855 to 863
+/// under it, which read the base.
+#[test]
+fn the_text_strip_sets_its_first_row_27_pixels_under_the_pane_top() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "data-view",
+        "data/sales.csv",
+        "<Space>Tt<Settle>gg<Settle>",
+    );
+    let (x, _, width, height) = cell_rect(80, 0, 1, 1);
+    let (_, last_row, ..) = cell_rect(80, ROWS - 3, 1, 1);
+    let (text_x, _, text_width, _) = cell_rect(6, 0, 8, 1);
+    let ink = |y, rows| {
+        pixels_where(&shot, (text_x, y, text_width, rows), |[r, g, b]| {
+            r.max(g).max(b) > 0x80
+        })
+    };
+
+    expect_region(
+        &shot,
+        &mut home,
+        (x, 63, width, height),
+        CURSOR_LINE,
+        "first_text_row",
+    );
+    let half = height / 2;
+    let checks = [
+        ("pixel row 62 reads the base", pixel(&shot, x, 62) == BASE),
+        (
+            "pixel row 63 reads the cursor line",
+            pixel(&shot, x, 63) == CURSOR_LINE,
+        ),
+        (
+            "pixel row 80 reads the cursor line",
+            pixel(&shot, x, 80) == CURSOR_LINE,
+        ),
+        ("pixel row 81 reads the base", pixel(&shot, x, 81) == BASE),
+        ("the header's ink in the risen row", ink(63, height) > 0),
+        ("no ink in the pad", ink(59, 4) == 0),
+        (
+            "the base under the last text row",
+            pixels_of(&shot, (x, last_row + half, width, half), BASE) == (width * half) as usize,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "text_strip_first_row");
+}
+
 /// The data chord's second press returns the csv to the table grid, and the
 /// status row's Data View chip with it.
 ///
