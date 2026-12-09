@@ -263,10 +263,7 @@ pub(crate) fn render_pane(
                         .saturating_sub(editor.foot_rows),
                     ..content_area
                 };
-                // A float's plate is a panel that holds the cells under it in
-                // place, so only a split's rows rise.
-                let rise = TextRise::of((editor.head_px, editor.head_rows), scene)
-                    .filter(|_| pane.placement == Placement::Split);
+                let rise = TextRise::of((editor.head_px, editor.head_rows), scene);
                 editor.text_inset = rise.map_or(0, |rise| rise.inset);
                 if let Some(rise) = rise {
                     rise.raise(text_area, scene);

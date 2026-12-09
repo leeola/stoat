@@ -4763,11 +4763,10 @@ fn a_text_strip_pane_below_protocol_45_sends_no_inset() {
     );
 }
 
-/// A float that shows the strip keeps its text rows in their cells, since its
-/// plate holds the cells under it in place, while the split pane under it asks
-/// for its rows to rise.
+/// A float that shows the strip asks for its own text rows to rise, after the
+/// split pane under it asks for its rows.
 #[test]
-fn a_text_strip_float_keeps_its_rows_in_their_cells() {
+fn a_text_strip_float_raises_its_rows_under_its_head() {
     let mut h = text_strip_at(PROTOCOL_VERSION);
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     action_handlers::dispatch(&mut h.stoat, &FloatToggle);
@@ -4775,17 +4774,17 @@ fn a_text_strip_float_keeps_its_rows_in_their_cells() {
 
     let ws = h.stoat.active_workspace();
     let split = ws.panes.pane(ws.panes.split_pane_ids()[0]).area;
-    let View::Editor(float) = ws.panes.pane(ws.panes.focus()).view else {
+    let float = ws.panes.pane(ws.panes.focus());
+    let View::Editor(editor) = float.view else {
         panic!("the float shows an editor");
     };
-    let float = &ws.editors[float];
 
     assert_eq!(
         (
             grid_insets(&decode_stream(&h.stoat.apc_scene.all_bytes())),
-            [float.head_rows, u16::from(float.text_inset)],
+            ws.editors[editor].text_inset,
         ),
-        (vec![risen_rows(split)], [2, 0]),
+        (vec![risen_rows(split), risen_rows(float.area)], 9),
     );
 }
 

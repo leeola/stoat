@@ -4909,6 +4909,75 @@ fn the_text_strip_sets_its_first_row_27_pixels_under_the_pane_top() {
     expect_checks(&shot, &mut home, &checks, "text_strip_first_row");
 }
 
+/// A float that shows the strip sets its first text row 27 px under its body's
+/// top, as a split pane does.
+///
+/// [`FLOAT_KEYS`] gives the float the box of cells (36, 7, 80, 36), so its body
+/// takes the rows 9 to 40 between its header row and its status row, and its
+/// content top is pixel row 162. The strip, its rule, and its pad take the
+/// pixel rows 162 to 188. The first text row, row 11, stands at pixel row 198
+/// at rest and rises 9 px to the pixel rows 189 to 206. The float's plate is
+/// declared before the float's rect, so it holds none of those rows. `gg` puts
+/// the float's cursor line on the header row, and at cell 100, past every
+/// line's end, the pixel rows 188 and 207 read the base on either side of it.
+///
+/// The float's text starts at cell 42, under the block cursor. The seven text
+/// columns after it hold `rder_id`, whose glyphs reach into the risen row's top
+/// half, the pixel rows 189 to 197, which belong to the head at rest. No ink
+/// lies in the pad's pixel rows 185 to 188.
+///
+/// The last text row, row 40, takes the pixel rows 720 to 737 at rest. Its rise
+/// leaves the pixel rows 729 to 737 under it, which read the base.
+#[test]
+fn a_text_strip_float_sets_its_first_row_27_pixels_under_its_body_top() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "data-view",
+        "data/sales.csv",
+        &format!("<Space>Tt<Settle>{FLOAT_KEYS}gg<Settle>"),
+    );
+    let (x, _, width, height) = cell_rect(100, 0, 1, 1);
+    let (_, last_row, ..) = cell_rect(100, 40, 1, 1);
+    let (text_x, _, text_width, _) = cell_rect(43, 0, 7, 1);
+    let ink = |y, rows| {
+        pixels_where(&shot, (text_x, y, text_width, rows), |[r, g, b]| {
+            r.max(g).max(b) > 0x80
+        })
+    };
+
+    expect_region(
+        &shot,
+        &mut home,
+        (x, 189, width, height),
+        CURSOR_LINE,
+        "first_float_row",
+    );
+    let half = height / 2;
+    let checks = [
+        ("pixel row 188 reads the base", pixel(&shot, x, 188) == BASE),
+        (
+            "pixel row 189 reads the cursor line",
+            pixel(&shot, x, 189) == CURSOR_LINE,
+        ),
+        (
+            "pixel row 206 reads the cursor line",
+            pixel(&shot, x, 206) == CURSOR_LINE,
+        ),
+        ("pixel row 207 reads the base", pixel(&shot, x, 207) == BASE),
+        (
+            "the header's ink in the risen row's top half",
+            ink(189, half) > 0,
+        ),
+        ("no ink in the pad", ink(185, 4) == 0),
+        (
+            "the base under the last text row",
+            pixels_of(&shot, (x, last_row + half, width, half), BASE) == (width * half) as usize,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "float_strip_first_row");
+}
+
 /// The data chord's second press returns the csv to the table grid, and the
 /// status row's Data View chip with it.
 ///
