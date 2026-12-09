@@ -2,26 +2,28 @@ use super::{
     DIM_FRACTION_BITS, FOLLOW_SHIFT, GlyphSource, GridBuild, KIND_COLOR, KIND_MASK,
     OVERLAY_RING_PX, OverlayContent, PendingGlyph, RectInstance, RowRotation, RowShaping,
     STYLE_DOTTED, TextGlobals, TextInstance, TextPass, UnderlineInstance, build_underline_row,
-    cell_box, cell_box_rect, cell_glyph_scale, cell_rect_scissor, cursor_cell, fill_cell_box,
-    fit_glyph_box, follow_slot, font, glyph_origin, grid_build, inset_scissor, is_cell_fill,
-    overlay_center_px, overlay_content_cells, pack_dim, pack_fg, region_split, row_len, row_slot,
-    slots_of_rows, text_run_origin, underline_rows_to_build, visible_lines,
+    build_underline_row_into, cell_box, cell_box_rect, cell_glyph_scale, cell_rect_scissor,
+    cursor_cell, fill_cell_box, fit_glyph_box, follow_slot, font, glyph_origin, grid_build,
+    inset_scissor, is_cell_fill, overlay_center_px, overlay_content_cells, pack_dim, pack_fg,
+    region_split, row_len, row_slot, slots_of_rows, text_run_origin, underline_rows_to_build,
+    visible_lines,
 };
 use crate::{
     atlas::{AtlasKind, GlyphInfo},
     render::{
-        CellMetrics, Frame, GridLayout, HostRide, PoolOccluders, RowAnchor, Scroll, SketchReveal,
-        row_uploads,
+        CellLifts, CellMetrics, Frame, GridLayout, HostRide, PoolOccluders, RowAnchor, Scroll,
+        SketchReveal, row_uploads,
     },
     test_support::{require_headless_device, still_frame},
 };
+use bytemuck::Pod;
 use stoatty_protocol::command::{
     SketchBounds, SketchCommand, SketchEasing, SketchPhase, SketchShape, SketchStyle, SketchTiming,
 };
 use stoatty_term::{
     grid::{
-        Cell, Flags, Grid, MarkId, Overlay, OverlaySpan, PopoverChrome, Rgb, Scale, ScrollRegion,
-        Sketch, TextRun, UnderlineStyle, whole_row,
+        Cell, Flags, Grid, GridInset, MarkId, Overlay, OverlaySpan, PopoverChrome, Rgb, Scale,
+        ScrollRegion, Sketch, TextRun, UnderlineStyle, whole_row,
     },
     term::Damage,
 };
@@ -962,7 +964,9 @@ fn shader_is_valid_wgsl() {
 #[test]
 fn bg_shader_is_valid_wgsl() {
     let module = wgsl::parse_str(&crate::render::with_rows(&crate::render::with_occlusion(
-        &crate::render::with_cover(include_str!("../../shaders/bg.wgsl")),
+        &crate::render::with_cover(&crate::render::with_lift(include_str!(
+            "../../shaders/bg.wgsl"
+        ))),
     )))
     .expect("parse bg.wgsl");
     Validator::new(ValidationFlags::all(), Capabilities::all())
@@ -1448,6 +1452,7 @@ fn a_stored_placement_builds_what_a_fresh_lookup_would() {
         &pending,
         RowRotation::unrotated(),
         [0.0; 2],
+        CellLifts::default(),
         &mut from_stored,
     );
 
@@ -1467,6 +1472,7 @@ fn a_stored_placement_builds_what_a_fresh_lookup_would() {
         &stale,
         RowRotation::unrotated(),
         [0.0; 2],
+        CellLifts::default(),
         &mut from_lookup,
     );
 
@@ -1500,6 +1506,7 @@ fn a_stored_placement_builds_what_a_fresh_lookup_would() {
         &poisoned,
         RowRotation::unrotated(),
         [0.0; 2],
+        CellLifts::default(),
         &mut trusted,
     );
 
@@ -1517,6 +1524,7 @@ fn a_stored_placement_builds_what_a_fresh_lookup_would() {
         &poisoned_stale,
         RowRotation::unrotated(),
         [0.0; 2],
+        CellLifts::default(),
         &mut refused,
     );
 
@@ -1530,6 +1538,270 @@ fn a_stored_placement_builds_what_a_fresh_lookup_would() {
         bytes(&from_stored),
         "a moved epoch means it is looked up again instead"
     );
+}
+
+/// A glyph in a risen row stands its cell's rise higher, and nothing else of
+/// its instance moves.
+#[test]
+fn a_risen_glyph_instance_stands_its_rise_higher() {
+    let (device, queue, mut pass) = headless_text_pass();
+    let grid = risen_rows_grid(3, 1, "glyphs");
+    let lifts = CellLifts::of(&grid, pass.face.metrics);
+    let pending = rasterized_row(&device, &queue, &mut pass, &grid, 1);
+
+    let plain = built_row(&device, &queue, &mut pass, &pending, CellLifts::default());
+    let risen = built_row(&device, &queue, &mut pass, &pending, lifts);
+
+    let rise = lifts.rise_at(1, 0);
+    let raised: Vec<TextInstance> = plain
+        .iter()
+        .map(|instance| TextInstance {
+            pos: [instance.pos[0], instance.pos[1] - rise],
+            ..*instance
+        })
+        .collect();
+    assert_eq!(
+        (rise, instance_bytes(&risen)),
+        (10.0, instance_bytes(&raised))
+    );
+}
+
+/// A risen glyph under a held cell stays below its cell's top, where the held
+/// cell ends. Its quad loses what the rise lifted above that top, and its texel
+/// rect loses the same share of the bitmap, so the part left draws as it did.
+#[test]
+fn a_glyph_under_a_held_cell_is_cut_at_its_cell_top() {
+    let (device, queue, mut pass) = headless_text_pass();
+    let grid = risen_rows_grid(3, 1, "M");
+    let mut lifts = CellLifts::of(&grid, pass.face.metrics);
+    lifts.holes[0] = [0.0, 0.0, 1.0, 1.0];
+    lifts.hole_count = 1;
+    let pending = rasterized_row(&device, &queue, &mut pass, &grid, 1);
+
+    let plain = built_row(&device, &queue, &mut pass, &pending, CellLifts::default())[0];
+    let cut = built_row(&device, &queue, &mut pass, &pending, lifts);
+
+    let above = lifts.rise_at(1, 0) - plain.pos[1];
+    let height = f32::from(plain.dim[1]) / (1 << DIM_FRACTION_BITS) as f32;
+    let texels = above.round() as u16;
+    let expected = TextInstance {
+        pos: [plain.pos[0], 0.0],
+        dim: [plain.dim[0], pack_dim([0.0, height - above])[1]],
+        texel_origin: [plain.texel_origin[0], plain.texel_origin[1] + texels],
+        texel_size: [plain.texel_size[0], plain.texel_size[1] - texels],
+        ..plain
+    };
+    assert_eq!(
+        (above > 0.0, instance_bytes(&cut)),
+        (true, instance_bytes(&[expected]))
+    );
+}
+
+/// An underline in a risen row stands its cell's rise higher. Under a held
+/// cell it draws nothing once the rise lifts its band above the cell's top.
+#[test]
+fn a_risen_underline_stands_its_rise_higher() {
+    let metrics = CellMetrics::from_font_size(30, 1.0);
+    let mut grid = Grid::new(3, 2);
+    for col in 0..2 {
+        grid.get_mut(1, col).underline = UnderlineStyle::Straight;
+    }
+    grid.set_insets(&[GridInset {
+        top: 0,
+        left: 0,
+        width: 2,
+        height: 3,
+        inset: 4,
+    }]);
+    let mut lifts = CellLifts::of(&grid, metrics);
+    lifts.holes[0] = [0.0, 0.0, 1.0, 1.0];
+    lifts.hole_count = 1;
+
+    let plain = build_underline_row(&grid, 1, metrics, RowRotation::unrotated());
+    let mut risen = Vec::new();
+    build_underline_row_into(
+        &grid,
+        1,
+        metrics,
+        RowRotation::unrotated(),
+        lifts,
+        &mut risen,
+    );
+
+    let rise = lifts.rise_at(1, 1);
+    let raised = UnderlineInstance {
+        cell_pos: [plain[1].cell_pos[0], -rise],
+        ..plain[1]
+    };
+    assert_eq!(
+        (rise, instance_bytes(&risen)),
+        (32.0, instance_bytes(&[raised]))
+    );
+}
+
+/// A frame that changes only the lifts moves the glyphs and the underlines of
+/// every row they raise, though it damages no row.
+#[test]
+fn a_change_of_lifts_alone_moves_the_rows_it_raises() {
+    let (device, queue, mut pass) = headless_text_pass();
+    let (_, _, mut fresh) = headless_text_pass();
+    let mut grid = risen_rows_grid(3, 1, "glyphs");
+    grid.get_mut(1, 0).underline = UnderlineStyle::Straight;
+    let lifts = CellLifts::of(&grid, pass.face.metrics);
+    let undamaged = Damage::Partial(vec![None; 3]);
+
+    let unlifted = CellLifts::default();
+    prepare_lifted(
+        &device,
+        &queue,
+        &mut pass,
+        &grid,
+        &Damage::Full,
+        0,
+        unlifted,
+    );
+    prepare_lifted(&device, &queue, &mut pass, &grid, &undamaged, 0, lifts);
+    prepare_lifted(&device, &queue, &mut fresh, &grid, &Damage::Full, 0, lifts);
+
+    assert_eq!(built_rows(&pass), built_rows(&fresh));
+}
+
+/// A scroll under lifts gives each row it keeps the rise of the row it lands
+/// on, though the scroll damages only the row it exposes.
+#[test]
+fn a_scroll_under_lifts_raises_each_row_by_its_new_place() {
+    let (device, queue, mut pass) = headless_text_pass();
+    let (_, _, mut fresh) = headless_text_pass();
+    let before = risen_rows_grid(4, 3, "glyphs");
+    let after = risen_rows_grid(4, 2, "glyphs");
+    let lifts = CellLifts::of(&before, pass.face.metrics);
+    let mut exposed = vec![None; 4];
+    exposed[3] = whole_row(12);
+    let exposed = Damage::Partial(exposed);
+
+    prepare_lifted(&device, &queue, &mut pass, &before, &Damage::Full, 0, lifts);
+    prepare_lifted(&device, &queue, &mut pass, &after, &exposed, 1, lifts);
+    prepare_lifted(
+        &device,
+        &queue,
+        &mut fresh,
+        &before,
+        &Damage::Full,
+        0,
+        lifts,
+    );
+    prepare_lifted(&device, &queue, &mut fresh, &after, &Damage::Full, 1, lifts);
+
+    assert_eq!(built_rows(&pass), built_rows(&fresh));
+}
+
+/// A `rows` by 12 grid with `text` at the start of `row`, under an inset over
+/// rows 0 to 2 whose rows after the first rise 10 px at the headless pass's
+/// 19 px cell.
+fn risen_rows_grid(rows: usize, row: usize, text: &str) -> Grid {
+    let mut grid = Grid::new(rows, 12);
+    fill_row(&mut grid, row, text);
+    grid.set_insets(&[GridInset {
+        top: 0,
+        left: 0,
+        width: 12,
+        height: 3,
+        inset: 9,
+    }]);
+    grid
+}
+
+/// The glyphs of `row` of `grid` as [`TextPass::rasterize_row`] places them,
+/// with every character shaped by the primary font.
+fn rasterized_row(
+    device: &Device,
+    queue: &Queue,
+    pass: &mut TextPass,
+    grid: &Grid,
+    row: usize,
+) -> Vec<PendingGlyph> {
+    let covers = |_: char| true;
+    let family = Some("JetBrains Mono".to_owned());
+    let shaping = RowShaping {
+        primary: font::shape_family(family.as_deref()),
+        covers: &covers,
+        reshapes: &|_| true,
+        cursor_cell: None,
+    };
+    let mut pending = Vec::new();
+    pass.rasterize_row(device, queue, grid, row, &shaping, &mut pending);
+    pending
+}
+
+/// The unrotated instances [`TextPass::build_text_instances_into`] builds for
+/// `pending` under `lifts`.
+fn built_row(
+    device: &Device,
+    queue: &Queue,
+    pass: &mut TextPass,
+    pending: &[PendingGlyph],
+    lifts: CellLifts,
+) -> Vec<TextInstance> {
+    let mut out = Vec::new();
+    pass.build_text_instances_into(
+        device,
+        queue,
+        pending,
+        RowRotation::unrotated(),
+        [0.0; 2],
+        lifts,
+        &mut out,
+    );
+    out
+}
+
+/// Prepare `pass` to draw `grid` raised by `lifts`, in a frame with `damage`
+/// that scrolled the grid `scrolled_rows` rows.
+fn prepare_lifted(
+    device: &Device,
+    queue: &Queue,
+    pass: &mut TextPass,
+    grid: &Grid,
+    damage: &Damage,
+    scrolled_rows: isize,
+    lifts: CellLifts,
+) {
+    let frame = Frame {
+        scrolled_rows,
+        ..still_frame(damage, damage)
+    };
+    pass.prepare(
+        device,
+        queue,
+        grid,
+        [640.0, 480.0],
+        &frame,
+        &[],
+        &[],
+        &[],
+        RowAnchor::UNIFORM,
+        lifts,
+    );
+}
+
+/// The bytes of the glyph instances and of the underline instances of each
+/// row that `pass` holds.
+fn built_rows(pass: &TextPass) -> [Vec<Vec<u8>>; 2] {
+    [
+        pass.plain_row_instances
+            .iter()
+            .map(|row| instance_bytes(row))
+            .collect(),
+        pass.underline_row_instances
+            .iter()
+            .map(|row| instance_bytes(row))
+            .collect(),
+    ]
+}
+
+/// The bytes of `instances`, which compare every field without a float equality.
+fn instance_bytes<T: Pod>(instances: &[T]) -> Vec<u8> {
+    bytemuck::cast_slice(instances).to_vec()
 }
 
 /// The instance hands the vertex stage an atlas origin and a size, and the
@@ -1572,6 +1844,7 @@ fn a_built_glyph_decodes_to_its_atlas_rect_and_color() {
         &pending,
         RowRotation::unrotated(),
         [0.0; 2],
+        CellLifts::default(),
         &mut built,
     );
     let [instance] = built[..] else {
@@ -2310,6 +2583,7 @@ fn a_patched_region_frame_matches_one_built_from_scratch() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     let mut second = build("aaaaaaaaaa");
@@ -2326,6 +2600,7 @@ fn a_patched_region_frame_matches_one_built_from_scratch() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let patched = (
         pass.count,
@@ -2346,6 +2621,7 @@ fn a_patched_region_frame_matches_one_built_from_scratch() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     assert_eq!(
@@ -2609,6 +2885,7 @@ fn only_the_grid_rows_buffers_carry_a_rotation() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     let rows_of = |globals: Option<TextGlobals>| globals.expect("globals written").rows;
@@ -2675,6 +2952,7 @@ fn a_scroll_then_a_moved_region_splits_like_a_build_that_never_scrolled() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let mut last_row_only = vec![None; rows];
     last_row_only[rows - 1] = whole_row(20);
@@ -2688,6 +2966,7 @@ fn a_scroll_then_a_moved_region_splits_like_a_build_that_never_scrolled() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     pass.prepare(
         &device,
@@ -2699,6 +2978,7 @@ fn a_scroll_then_a_moved_region_splits_like_a_build_that_never_scrolled() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     fresh.prepare(
@@ -2711,6 +2991,7 @@ fn a_scroll_then_a_moved_region_splits_like_a_build_that_never_scrolled() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     assert_eq!(
@@ -2843,6 +3124,7 @@ fn an_unchanged_grid_rebuilds_neither_the_runs_nor_the_popovers() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     pass.prepare(
         &device,
@@ -2854,6 +3136,7 @@ fn an_unchanged_grid_rebuilds_neither_the_runs_nor_the_popovers() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         (pass.run_builds, pass.overlay_builds),
@@ -2872,6 +3155,7 @@ fn an_unchanged_grid_rebuilds_neither_the_runs_nor_the_popovers() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         (pass.run_builds, pass.overlay_builds),
@@ -2907,6 +3191,7 @@ fn an_anchored_run_leaves_the_base_draw_and_rides_shifted() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let settled = pass.text_run_count;
     assert!(settled > 0, "both runs build glyphs");
@@ -2934,6 +3219,7 @@ fn an_anchored_run_leaves_the_base_draw_and_rides_shifted() {
         &anchored,
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     assert!(
@@ -3004,6 +3290,7 @@ fn a_second_glide_frame_rebuilds_no_riding_run() {
         &ride(3, 10.5),
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let first = pass.riding_glyph_scratch[0].pos[1];
     pass.prepare(
@@ -3016,6 +3303,7 @@ fn a_second_glide_frame_rebuilds_no_riding_run() {
         &ride(3, 10.25),
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         (
@@ -3036,6 +3324,7 @@ fn a_second_glide_frame_rebuilds_no_riding_run() {
         &ride(3, 10.25),
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(pass.riding_builds, 2, "new runs build again");
 
@@ -3049,6 +3338,7 @@ fn a_second_glide_frame_rebuilds_no_riding_run() {
         &ride(9, 0.5),
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         (pass.riding_builds, pass.riding_runs.len()),
@@ -3091,6 +3381,7 @@ fn each_riding_run_shifts_by_its_own_host_and_top_row() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let unshifted: Vec<f32> = pass
         .text_run_build_scratch
@@ -3112,6 +3403,7 @@ fn each_riding_run_shifts_by_its_own_host_and_top_row() {
         &rides,
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     let shifts: Vec<f32> = pass
@@ -3157,6 +3449,7 @@ fn a_run_whose_host_is_still_does_not_ride() {
         &elsewhere,
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     assert!(pass.riding_runs.is_empty(), "nothing rides");
@@ -3190,6 +3483,7 @@ fn a_host_starting_to_glide_rebuilds_the_base_runs() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     pass.prepare(
         &device,
@@ -3201,6 +3495,7 @@ fn a_host_starting_to_glide_rebuilds_the_base_runs() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(pass.run_builds, 1, "a still frame reuses");
 
@@ -3214,6 +3509,7 @@ fn a_host_starting_to_glide_rebuilds_the_base_runs() {
         &anchored,
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(pass.run_builds, 2, "the glide starting rebuilds");
 
@@ -3227,6 +3523,7 @@ fn a_host_starting_to_glide_rebuilds_the_base_runs() {
         &anchored,
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(pass.run_builds, 2, "and mid-glide frames reuse again");
 
@@ -3240,6 +3537,7 @@ fn a_host_starting_to_glide_rebuilds_the_base_runs() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(pass.run_builds, 3, "the glide ending rebuilds too");
 }
@@ -3277,6 +3575,7 @@ fn a_label_fades_in_over_the_tail_of_its_mark_s_reveal() {
             &[],
             &[],
             RowAnchor::UNIFORM,
+            CellLifts::default(),
         );
         pass.last_sketch_alpha.clone()
     };
@@ -3337,6 +3636,7 @@ fn a_changed_mark_list_rebuilds_the_runs_it_renumbers() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     pass.prepare(
         &device,
@@ -3348,6 +3648,7 @@ fn a_changed_mark_list_rebuilds_the_runs_it_renumbers() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(pass.run_builds, 1, "an unchanged mark list reuses");
 
@@ -3362,6 +3663,7 @@ fn a_changed_mark_list_rebuilds_the_runs_it_renumbers() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         pass.run_builds, 2,
@@ -3399,6 +3701,7 @@ fn a_second_grid_holding_the_same_run_count_is_not_the_first() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     pass.prepare(
         &device,
@@ -3410,6 +3713,7 @@ fn a_second_grid_holding_the_same_run_count_is_not_the_first() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         pass.text_run_count, 8,
@@ -3446,6 +3750,7 @@ fn a_second_grid_holding_the_same_popover_count_is_not_the_first() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let one_glyph = pass.overlay_count;
     pass.prepare(
@@ -3458,6 +3763,7 @@ fn a_second_grid_holding_the_same_popover_count_is_not_the_first() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         (one_glyph, pass.overlay_count),
@@ -3503,6 +3809,7 @@ fn only_a_moved_region_rectangle_resplits_the_rows() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let split = (
         row_len(&pass.plain_row_instances),
@@ -3521,6 +3828,7 @@ fn only_a_moved_region_rectangle_resplits_the_rows() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         (
@@ -3543,6 +3851,7 @@ fn only_a_moved_region_rectangle_resplits_the_rows() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let resplit = (
         row_len(&pass.plain_row_instances),
@@ -3590,6 +3899,7 @@ fn a_rotated_frame_matches_one_built_from_scratch() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     let mut scrolled = Grid::new(rows, 20);
@@ -3606,6 +3916,7 @@ fn a_rotated_frame_matches_one_built_from_scratch() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let rotated = pass.collect_grid_glyphs();
 
@@ -3621,6 +3932,7 @@ fn a_rotated_frame_matches_one_built_from_scratch() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let fresh = fresh_pass.collect_grid_glyphs();
 
@@ -4604,6 +4916,7 @@ fn overlays_reshift_cached_bases_and_rebuild_on_content_change() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         pass.overlay_count, 2,
@@ -4626,6 +4939,7 @@ fn overlays_reshift_cached_bases_and_rebuild_on_content_change() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         pass.overlay_count, 2,
@@ -4643,6 +4957,7 @@ fn overlays_reshift_cached_bases_and_rebuild_on_content_change() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         pass.overlay_count, 2,
@@ -4665,6 +4980,7 @@ fn overlays_reshift_cached_bases_and_rebuild_on_content_change() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     assert_eq!(
         pass.overlay_count, 4,
@@ -4713,6 +5029,7 @@ fn a_moved_last_row_moves_an_overlay_that_reaches_it() {
             &[],
             &[],
             anchor,
+            CellLifts::default(),
         );
         (
             pass.overlay_draws[0].scissor.map(|rect| rect[1]),
@@ -4799,6 +5116,7 @@ fn an_overlay_taller_than_its_box_builds_only_the_visible_window() {
             &[],
             &[],
             RowAnchor::UNIFORM,
+            CellLifts::default(),
         );
         pass.overlay_instance_scratch
             .iter()
@@ -4885,6 +5203,7 @@ fn a_rescrolled_overlay_holds_only_this_frame_s_instances() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
     let unscrolled = tops(&pass);
     assert_eq!(
@@ -4908,6 +5227,7 @@ fn a_rescrolled_overlay_holds_only_this_frame_s_instances() {
             &[],
             &[],
             RowAnchor::UNIFORM,
+            CellLifts::default(),
         );
     }
 
@@ -5028,6 +5348,7 @@ fn prepare_skips_unchanged_grid() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     let iterations = 50;
@@ -5043,6 +5364,7 @@ fn prepare_skips_unchanged_grid() {
             &[],
             &[],
             RowAnchor::UNIFORM,
+            CellLifts::default(),
         );
     }
     let full = full_start.elapsed();
@@ -5059,6 +5381,7 @@ fn prepare_skips_unchanged_grid() {
             &[],
             &[],
             RowAnchor::UNIFORM,
+            CellLifts::default(),
         );
     }
     let idle = idle_start.elapsed();
@@ -5112,6 +5435,7 @@ fn cache_lookup_cost() {
         &[],
         &[],
         RowAnchor::UNIFORM,
+        CellLifts::default(),
     );
 
     // A changing scroll forces the full grid-glyph build -- every glyph's atlas
@@ -5137,6 +5461,7 @@ fn cache_lookup_cost() {
             &[],
             &[],
             RowAnchor::UNIFORM,
+            CellLifts::default(),
         );
     }
     let per_call = start.elapsed() / iterations;

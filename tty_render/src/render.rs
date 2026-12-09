@@ -395,6 +395,158 @@ impl Cover {
     }
 }
 
+/// The most inset rects one frame draws.
+const MAX_LIFTS: usize = 4;
+
+/// The most held panel rects one frame keeps in place under the inset rects.
+const MAX_HOLES: usize = 6;
+
+/// The rows of the grid's inset rects that draw risen this frame, for the
+/// passes that place the live grid's cells.
+///
+/// A [`GridInset`](stoatty_term::grid::GridInset) draws each row of its rect
+/// after the first a cell less its inset higher, so the text under a head that
+/// is not a whole count of cells stands at the head's exact pixel height. A
+/// cell under a panel that is no backdrop keeps its place, so a box declared
+/// over the rect stays over the cells it was declared on.
+///
+/// At most four insets and six held panel rects per frame draw, and later ones
+/// are ignored. Cell borders and cell scales stay on the cell grid.
+///
+/// See also:
+/// - [`Grid::rise_at`] for the rule each cell's rise follows.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) struct CellLifts {
+    /// The cells of each rect's rows after its first, as left, top, right, and
+    /// bottom, the right and bottom exclusive.
+    rects: [[f32; 4]; MAX_LIFTS],
+    /// Each rect's rise in physical pixels.
+    rise: [f32; MAX_LIFTS],
+    /// The cells of each held panel that meets a rect, laid out as the rects.
+    holes: [[f32; 4]; MAX_HOLES],
+    count: u32,
+    hole_count: u32,
+}
+
+impl CellLifts {
+    /// The lifts of `grid`'s insets at the cell size of `metrics`.
+    ///
+    /// The first four rects count, a rect whose inset rounds to no rise
+    /// included, so the first rect over a cell sets its rise as it does on the
+    /// terminal's grid.
+    pub(crate) fn of(grid: &Grid, metrics: CellMetrics) -> CellLifts {
+        let mut lifts = CellLifts::default();
+        for (at, inset) in grid.insets().iter().take(MAX_LIFTS).enumerate() {
+            let (left, top) = (f32::from(inset.left), f32::from(inset.top));
+            lifts.rects[at] = [
+                left,
+                top + 1.0,
+                left + f32::from(inset.width),
+                top + f32::from(inset.height),
+            ];
+            lifts.rise[at] = inset.rise(metrics.height, metrics.scale_factor);
+            lifts.count += 1;
+        }
+
+        // A panel on a rect's first row holds the cell above its first risen
+        // row, so each rect reaches a row up to meet it.
+        let rects = &lifts.rects[..lifts.count as usize];
+        let meets_a_rect = |hole: &[f32; 4]| {
+            rects.iter().any(|rect| {
+                hole[0] < rect[2]
+                    && rect[0] < hole[2]
+                    && hole[1] < rect[3]
+                    && rect[1] - 1.0 < hole[3]
+            })
+        };
+        let held = grid
+            .panels()
+            .iter()
+            .filter(|panel| !panel.backdrop)
+            .map(|panel| {
+                let (left, top) = (f32::from(panel.left), f32::from(panel.top));
+                [
+                    left,
+                    top,
+                    left + f32::from(panel.width),
+                    top + f32::from(panel.height),
+                ]
+            })
+            .filter(meets_a_rect);
+        for (at, hole) in held.take(MAX_HOLES).enumerate() {
+            lifts.holes[at] = hole;
+            lifts.hole_count += 1;
+        }
+        lifts
+    }
+
+    /// Whether a held panel covers the cell at `row` and `col`.
+    ///
+    /// Takes the cell as floats so a caller can ask after the row above row 0,
+    /// which no panel covers.
+    fn held(&self, row: f32, col: f32) -> bool {
+        self.holes[..self.hole_count as usize]
+            .iter()
+            .any(|hole| in_cell_rect(hole, row, col))
+    }
+
+    /// The physical pixels the cell at `row` and `col` draws above its place.
+    ///
+    /// A held cell keeps its place. Any other cell rises by the first rect over
+    /// it, and a cell no rect covers stays.
+    pub(crate) fn rise_at(&self, row: usize, col: usize) -> f32 {
+        let (row, col) = (row as f32, col as f32);
+        if self.held(row, col) {
+            return 0.0;
+        }
+        self.rects[..self.count as usize]
+            .iter()
+            .zip(self.rise)
+            .find(|(rect, _)| in_cell_rect(rect, row, col))
+            .map_or(0.0, |(_, rise)| rise)
+    }
+
+    /// Whether no cell rises.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rise[..self.count as usize]
+            .iter()
+            .all(|&rise| rise == 0.0)
+    }
+
+    /// The lifts as the background shader reads them.
+    pub(crate) fn uniform(&self) -> LiftsUniform {
+        LiftsUniform {
+            rects: self.rects,
+            rise: self.rise,
+            holes: self.holes,
+            count: self.count,
+            hole_count: self.hole_count,
+            _pad: [0; 2],
+        }
+    }
+}
+
+/// [`CellLifts`] laid out as the `Lifts` struct in `shaders/lift.wgsl`.
+///
+/// Every array entry fills a 16-byte slot, and the pad rounds the struct up to
+/// the 16-byte multiple WGSL sizes it to.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
+pub(crate) struct LiftsUniform {
+    rects: [[f32; 4]; MAX_LIFTS],
+    rise: [f32; MAX_LIFTS],
+    holes: [[f32; 4]; MAX_HOLES],
+    count: u32,
+    hole_count: u32,
+    _pad: [u32; 2],
+}
+
+/// Whether the cell at `row` and `col` lies inside `rect`, a cell rect laid out
+/// as [`CellLifts`] lays out its rects.
+fn in_cell_rect(rect: &[f32; 4], row: f32, col: f32) -> bool {
+    col >= rect[0] && row >= rect[1] && col < rect[2] && row < rect[3]
+}
+
 /// One pool that glides this frame, for the components anchored to it.
 ///
 /// A panel, mark, or text run anchored to a pool is laid out by a live frame,
@@ -1139,6 +1291,17 @@ pub(crate) fn with_cover(body: &str) -> String {
 
 const COVER_WGSL: &str = include_str!("shaders/cover.wgsl");
 
+/// Prepend the inset-rect rise to a pass that fills the live grid's cells.
+///
+/// The shader's rise follows the rule of [`CellLifts`], which decides the same
+/// rise on the CPU for the glyphs and the underlines. It reads
+/// `globals.lifts`, which the background pass declares.
+pub(crate) fn with_lift(body: &str) -> String {
+    format!("{LIFT_WGSL}\n{body}")
+}
+
+const LIFT_WGSL: &str = include_str!("shaders/lift.wgsl");
+
 /// Prepend the shared row placement to a pass's own WGSL.
 ///
 /// Every pass that turns a cell row into a pixel y has to agree with
@@ -1231,8 +1394,8 @@ const PARTIAL_ROW_MIN: f32 = 1.0 / 3.0;
 #[cfg(test)]
 mod tests {
     use super::{
-        ALL_CORNERS, CellMetrics, CompositeSlots, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS, GridLayout,
-        MAX_COMPOSITE_POOLS, Occluder, PoolOccluders, RowAnchor, build_occluders_into,
+        ALL_CORNERS, CellLifts, CellMetrics, CompositeSlots, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS,
+        GridLayout, MAX_COMPOSITE_POOLS, Occluder, PoolOccluders, RowAnchor, build_occluders_into,
         exposed_rows, globals_offset, globals_upload_needed, grid_dims, grid_layout, grid_size,
         place_occluder_rows, pool_occluders_into, push_bar_occluders, rotate_row_cache, row_runs,
         row_uploads, upload_needed,
@@ -1397,7 +1560,7 @@ mod tests {
         Edge, SketchBounds, SketchCommand, SketchEasing, SketchFill, SketchFillStyle, SketchPhase,
         SketchShape, SketchStyle, SketchTiming,
     };
-    use stoatty_term::grid::{Bar, BorderStyle, Panel, PanelShadow, Rgb, Sketch};
+    use stoatty_term::grid::{Bar, BorderStyle, Grid, GridInset, Panel, PanelShadow, Rgb, Sketch};
 
     /// Every pool reads its own aligned slot, and none reads the live grid's.
     #[test]
@@ -1666,6 +1829,52 @@ mod tests {
         rotate_row_cache(&mut cache, 3, |_: &mut i32| panic!("nothing survives"));
 
         assert_eq!(cache, vec![Vec::<i32>::new(), Vec::new(), Vec::new()]);
+    }
+
+    /// The lifts raise each cell as far as the grid does. They hold the
+    /// floating panels that meet a moved row or the row just above one, while
+    /// a backdrop panel and a panel away from every moved row hold nothing.
+    #[test]
+    fn cell_lifts_raise_each_cell_as_far_as_the_grid_does() {
+        let mut grid = Grid::new(6, 2);
+        grid.set_insets(&[GridInset {
+            top: 1,
+            left: 0,
+            width: 2,
+            height: 3,
+            inset: 4,
+        }]);
+        let at = |top: u16, backdrop: bool| Panel {
+            top,
+            backdrop,
+            ..panel(0, false)
+        };
+        grid.set_panels(vec![
+            at(0, false),
+            at(1, false),
+            at(1, true),
+            at(2, false),
+            at(4, false),
+        ]);
+        let metrics = metrics();
+        let lifts = CellLifts::of(&grid, metrics);
+
+        let cells = || (0..6).flat_map(|row| (0..2).map(move |col| (row, col)));
+        let grid_rises: Vec<f32> = cells()
+            .map(|(row, col)| grid.rise_at(row, col, metrics.height, metrics.scale_factor))
+            .collect();
+        assert_eq!(
+            (
+                &lifts.holes[..lifts.hole_count as usize],
+                cells()
+                    .map(|(row, col)| lifts.rise_at(row, col))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                &[[0.0, 1.0, 1.0, 2.0], [0.0, 2.0, 1.0, 3.0]][..],
+                grid_rises
+            ),
+        );
     }
 
     fn panel(seq: u32, above_pools: bool) -> Panel {

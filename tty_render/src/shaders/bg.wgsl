@@ -48,6 +48,11 @@ struct Globals {
     // composite carries a last_row that no row reaches.
     bottom_row_y: f32,
     last_row: u32,
+    // The rows of the grid's inset rects that draw risen, and the panel cells
+    // that keep their place, which lift.wgsl reads. Zero on every draw but the
+    // live cell fill, since a pool composite and the cursor block carry their
+    // own place.
+    lifts: Lifts,
 }
 
 @group(0) @binding(0)
@@ -83,6 +88,29 @@ fn occluded(frag: vec2<f32>) -> bool {
         }
     }
     return false;
+}
+
+// The pixels the edge of `cell` at `y`, 0 for its top and 1 for its bottom,
+// draws above its place.
+//
+// A top edge rises with its cell, and a bottom edge with the cell below, so
+// each row starts where the row above it ends and no clear color shows between
+// them. A held cell keeps its place, and so does the top of the cell under one,
+// which leaves the panel's cells where they were declared.
+fn lift_edge(cell: vec2<f32>, y: f32) -> f32 {
+    if globals.lifts.count == 0u {
+        return 0.0;
+    }
+    if y < 0.5 {
+        if lift_held(cell - vec2<f32>(0.0, 1.0)) {
+            return 0.0;
+        }
+        return lift_rise(cell);
+    }
+    if lift_held(cell) {
+        return 0.0;
+    }
+    return lift_rise(cell + vec2<f32>(0.0, 1.0));
 }
 
 struct VsOut {
@@ -145,9 +173,11 @@ fn vs_main(
     // smooth scrolling stays fractional and the grid only snaps once it settles.
     //
     // Both edges go through row_y, so a cell above the last row ends where the
-    // last row starts and never paints under it.
-    let pixel = round(cell_px(cell + globals.origin_cells + corners[vertex_index]))
-        + vec2<f32>(0.0, globals.scroll_y);
+    // last row starts and never paints under it. A rise is whole pixels and
+    // comes off after the snap, so a risen cell spans whole pixels too.
+    let corner = corners[vertex_index];
+    let pixel = round(cell_px(cell + globals.origin_cells + corner))
+        + vec2<f32>(0.0, globals.scroll_y - lift_edge(cell, corner.y));
     let ndc = vec2<f32>(
         pixel.x / globals.resolution.x * 2.0 - 1.0,
         1.0 - pixel.y / globals.resolution.y * 2.0

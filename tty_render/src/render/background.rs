@@ -11,8 +11,9 @@
 //! [`Cell`]: stoatty_term::grid::Cell
 
 use crate::render::{
-    CellMetrics, CompositeSlot, CompositeSlots, Cover, GLOBALS_SLOT_STRIDE, GLOBALS_SLOTS,
-    Occluder, OccluderBuffer, PoolOccluders, RowAnchor, exposed_rows, globals_offset,
+    CellLifts, CellMetrics, CompositeSlot, CompositeSlots, Cover, GLOBALS_SLOT_STRIDE,
+    GLOBALS_SLOTS, LiftsUniform, Occluder, OccluderBuffer, PoolOccluders, RowAnchor, exposed_rows,
+    globals_offset,
 };
 use bytemuck::{Pod, Zeroable};
 use std::{
@@ -149,11 +150,17 @@ struct Globals {
     /// every other draw, which leaves each color as it is.
     dim: [f32; 4],
     /// The [`RowAnchor`] the cell rows, the cursor corners, and the occluder
-    /// rows are placed by. The padding rounds the struct up to the 16-byte
-    /// multiple WGSL sizes it to.
+    /// rows are placed by. The padding puts [`Self::lifts`] on the 16-byte
+    /// boundary its arrays require.
     bottom_row_y: f32,
     last_row: u32,
     _pad: [u32; 2],
+    /// The rows of the grid's inset rects that draw risen, and the panel cells
+    /// that keep their place.
+    ///
+    /// Only the live cell fill carries them. A pool composite and the cursor
+    /// block write zero, since each carries its own place.
+    lifts: LiftsUniform,
 }
 
 const _: () = assert!(size_of::<Globals>() as u64 <= GLOBALS_SLOT_STRIDE);
@@ -259,7 +266,9 @@ impl BackgroundPass {
             label: Some("background"),
             source: ShaderSource::Wgsl(
                 crate::render::with_rows(&crate::render::with_occlusion(
-                    &crate::render::with_cover(include_str!("../shaders/bg.wgsl")),
+                    &crate::render::with_cover(&crate::render::with_lift(include_str!(
+                        "../shaders/bg.wgsl"
+                    ))),
                 ))
                 .into(),
             ),
@@ -395,7 +404,9 @@ impl BackgroundPass {
     /// the pool repaints it, unless it meets one of `occluders`, the frame's live
     /// list.
     ///
-    /// `anchor` places the grid's rows and the cursor's corners.
+    /// `anchor` places the grid's rows and the cursor's corners, and `lifts`
+    /// raises the cells of the grid's inset rects. A change of lifts rewrites
+    /// the uniform alone, since no instance carries its cell's place.
     ///
     /// Reallocates the instance buffer only when the grid outgrows the current
     /// capacity. With partial `damage`, only the damaged rows' cells are rewritten.
@@ -415,6 +426,7 @@ impl BackgroundPass {
         occluders: &[Occluder],
         covered: &[[u32; 4]],
         anchor: RowAnchor,
+        lifts: CellLifts,
     ) {
         let cols = grid.cols();
         let rows = grid.rows();
@@ -469,6 +481,7 @@ impl BackgroundPass {
             bottom_row_y: anchor.bottom_row_y,
             last_row: anchor.last_row,
             _pad: [0; 2],
+            lifts: lifts.uniform(),
         };
         crate::render::upload_globals(queue, &self.globals, 0, globals, &mut self.last_globals);
         // The cursor reads its own slot, so a live frame seeds it here with the same
@@ -658,6 +671,7 @@ impl BackgroundPass {
             bottom_row_y: RowAnchor::UNIFORM.bottom_row_y,
             last_row: RowAnchor::UNIFORM.last_row,
             _pad: [0; 2],
+            lifts: LiftsUniform::zeroed(),
         };
         queue.write_buffer(
             &self.globals,
@@ -761,6 +775,7 @@ impl BackgroundPass {
             bottom_row_y: anchor.bottom_row_y,
             last_row: anchor.last_row,
             _pad: [0; 2],
+            lifts: LiftsUniform::zeroed(),
         };
         // The cursor's own slot, so this can run after the cell globals are placed
         // without disturbing them.
@@ -1029,13 +1044,13 @@ mod tests {
         damaged_row_runs, row_slot,
     };
     use crate::{
-        render::{self, CellMetrics, Occluder, PoolOccluders, RowAnchor},
+        render::{self, CellLifts, CellMetrics, Occluder, PoolOccluders, RowAnchor},
         test_support::{read_back, require_headless_device},
     };
     use std::ops::Range;
     use stoatty_protocol::command::Edge;
     use stoatty_term::{
-        grid::{BorderStyle, Flags, Grid, Panel, PanelShadow, Rgb},
+        grid::{BorderStyle, Flags, Grid, GridInset, Panel, PanelShadow, Rgb},
         term::Damage,
     };
     use wgpu::{
@@ -1112,7 +1127,7 @@ mod tests {
     #[test]
     fn shader_is_valid_wgsl() {
         let module = wgsl::parse_str(&render::with_rows(&render::with_occlusion(
-            &render::with_cover(include_str!("../shaders/bg.wgsl")),
+            &render::with_cover(&render::with_lift(include_str!("../shaders/bg.wgsl"))),
         )))
         .expect("parse bg.wgsl");
         Validator::new(ValidationFlags::all(), Capabilities::all())
@@ -1306,6 +1321,7 @@ mod tests {
                 &[],
                 &[],
                 RowAnchor::UNIFORM,
+                CellLifts::default(),
             );
         };
 
@@ -1395,6 +1411,14 @@ mod tests {
         scale_factor: 1.0,
     };
 
+    /// One background a row, none of them [`SKIP`] or [`CLEARED`].
+    const STRIPES: [Rgb; CELLS] = [
+        Rgb::new(200, 0, 0),
+        Rgb::new(0, 200, 0),
+        Rgb::new(0, 0, 200),
+        Rgb::new(200, 200, 0),
+    ];
+
     /// A cell of the skip color draws no quad, so the clear shows through it,
     /// while a cell of any other color paints itself.
     #[test]
@@ -1460,6 +1484,73 @@ mod tests {
             expected,
             "the middle cells the panel misses show the clear, and every other cell paints",
         );
+    }
+
+    /// The rows after an inset rect's first draw higher and tile with the rows
+    /// around them. Here the rect spans rows 0 to 2 and rises half a cell, so
+    /// row 0 ends where risen row 1 starts, and row 2 reaches down to row 3.
+    ///
+    /// Row 0 ends there above a cell of the clear color too, which draws
+    /// nothing, so the clear color shows in that cell's risen place.
+    #[test]
+    fn a_risen_row_tiles_with_the_rows_around_it() {
+        let (device, queue) = require_headless_device();
+        let mut pass = BackgroundPass::new(&device, TextureFormat::Rgba8Unorm, CELL_METRICS);
+        let mut grid = striped_grid();
+        grid.set_insets(&[half_cell_inset()]);
+        grid.get_mut(1, 1).bg = SKIP;
+        let rgba = live_frame(&device, &queue, &mut pass, &grid);
+
+        let mut cleared = stripe_runs([8, 16, 24, 16]);
+        cleared[1].0 = rgb(CLEARED);
+        assert_eq!(
+            [column_runs(&rgba, 0), column_runs(&rgba, 1)],
+            [stripe_runs([8, 16, 24, 16]), cleared],
+        );
+    }
+
+    /// A cell under a panel that is no backdrop keeps its place. The risen row
+    /// above it reaches down to the panel's cell edge, and the risen row under
+    /// it keeps its top there. A backdrop panel holds nothing, so its column
+    /// tiles as an open one does.
+    #[test]
+    fn a_cell_under_a_floating_panel_keeps_its_place() {
+        let (device, queue) = require_headless_device();
+        let mut pass = BackgroundPass::new(&device, TextureFormat::Rgba8Unorm, CELL_METRICS);
+        let mut column = |row: u16, backdrop: bool| {
+            let mut grid = striped_grid();
+            grid.set_insets(&[half_cell_inset()]);
+            grid.set_panels(vec![Panel {
+                backdrop,
+                ..panel_at(row, 0)
+            }]);
+            column_runs(&live_frame(&device, &queue, &mut pass, &grid), 0)
+        };
+
+        assert_eq!(
+            [column(2, false), column(2, true), column(1, false)],
+            [
+                stripe_runs([8, 24, 16, 16]),
+                stripe_runs([8, 16, 24, 16]),
+                stripe_runs([16; CELLS]),
+            ],
+        );
+    }
+
+    /// A grid draws the same frame once its insets clear as before it had any,
+    /// and another frame while one is up.
+    #[test]
+    fn a_grid_without_an_inset_draws_the_same_frame() {
+        let (device, queue) = require_headless_device();
+        let mut pass = BackgroundPass::new(&device, TextureFormat::Rgba8Unorm, CELL_METRICS);
+        let mut grid = striped_grid();
+        let plain = live_frame(&device, &queue, &mut pass, &grid);
+        grid.set_insets(&[half_cell_inset()]);
+        let risen = live_frame(&device, &queue, &mut pass, &grid);
+        grid.set_insets(&[]);
+        let cleared = live_frame(&device, &queue, &mut pass, &grid);
+
+        assert_eq!((risen == plain, cleared == plain), (false, true));
     }
 
     /// A pool composite covers the live grid under it, so it paints every cell,
@@ -1701,6 +1792,68 @@ mod tests {
         grid
     }
 
+    /// A [`CELLS`]-square grid whose row `r` has the background
+    /// [`STRIPES`]`[r]`.
+    fn striped_grid() -> Grid {
+        let mut grid = Grid::new(CELLS, CELLS);
+        for (row, &color) in STRIPES.iter().enumerate() {
+            for col in 0..CELLS {
+                grid.get_mut(row, col).bg = color;
+            }
+        }
+        grid
+    }
+
+    /// An inset over rows 0 to 2 of every column whose rows after the first
+    /// rise half a [`CELL_METRICS`] cell.
+    fn half_cell_inset() -> GridInset {
+        GridInset {
+            top: 0,
+            left: 0,
+            width: CELLS as u16,
+            height: 3,
+            inset: 8,
+        }
+    }
+
+    /// The live frame `pass` draws for `grid`, as [`prepare_live`] uploads it.
+    fn live_frame(
+        device: &Device,
+        queue: &Queue,
+        pass: &mut BackgroundPass,
+        grid: &Grid,
+    ) -> Vec<u8> {
+        prepare_live(device, queue, pass, grid, &[], &[]);
+        render_rgba(device, queue, CLEARED, |render_pass| pass.draw(render_pass))
+    }
+
+    /// The colors down the pixel column through the middle of column `col` of
+    /// `rgba`, a frame of the [`TARGET`] square, as runs of a color and its
+    /// length in pixels.
+    fn column_runs(rgba: &[u8], col: usize) -> Vec<([u8; 3], usize)> {
+        let cell = TARGET as usize / CELLS;
+        let x = col * cell + cell / 2;
+        let mut runs: Vec<([u8; 3], usize)> = Vec::new();
+        for y in 0..TARGET as usize {
+            let at = (y * TARGET as usize + x) * 4;
+            let color = [rgba[at], rgba[at + 1], rgba[at + 2]];
+            match runs.last_mut() {
+                Some((last, run)) if *last == color => *run += 1,
+                _ => runs.push((color, 1)),
+            }
+        }
+        runs
+    }
+
+    /// The [`column_runs`] of rows of [`STRIPES`] `lengths` pixels tall.
+    fn stripe_runs(lengths: [usize; CELLS]) -> Vec<([u8; 3], usize)> {
+        STRIPES
+            .iter()
+            .zip(lengths)
+            .map(|(&color, run)| (rgb(color), run))
+            .collect()
+    }
+
     /// A [`CELLS`]-wide grid of `rows` rows whose row `r` holds document row
     /// `top + r`, each cell colored by its document row and its column.
     fn document_rows(top: u8, rows: usize) -> Grid {
@@ -1780,7 +1933,8 @@ mod tests {
     }
 
     /// Upload `grid` as a whole live frame that skips [`SKIP`], with the cursor
-    /// hidden, under the pools at `covered` and the panels in `occluders`.
+    /// hidden, under the pools at `covered` and the panels in `occluders`, and
+    /// with the lifts of `grid`'s own insets and panels.
     fn prepare_live(
         device: &Device,
         queue: &Queue,
@@ -1807,6 +1961,7 @@ mod tests {
             occluders,
             covered,
             RowAnchor::UNIFORM,
+            CellLifts::of(grid, pass.metrics),
         );
     }
 

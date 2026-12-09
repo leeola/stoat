@@ -16,7 +16,7 @@ pub use crate::render::{
 use crate::{
     perf::FrameProfiler,
     render::{
-        CellMetrics, GridLayout, MAX_COVERED, Occluder, PoolOccluders, RowAnchor,
+        CellLifts, CellMetrics, GridLayout, MAX_COVERED, Occluder, PoolOccluders, RowAnchor,
         background::{BackgroundPass, CursorFill, CursorState},
         bar::BarPass,
         decoration::DecorationPass,
@@ -699,6 +699,7 @@ impl Renderer {
         );
         crate::render::push_bar_occluders(grid.bars(), &mut self.occluders);
         crate::render::place_occluder_rows(&mut self.occluders, anchor, self.metrics.height);
+        let lifts = CellLifts::of(grid, self.metrics);
 
         let resolution = [self.width as f32, self.height as f32];
         self.background.prepare(
@@ -718,6 +719,7 @@ impl Renderer {
             &self.occluders,
             covered,
             anchor,
+            lifts,
         );
         self.decoration.prepare(
             device,
@@ -740,6 +742,7 @@ impl Renderer {
             &self.clamped_rides,
             covered,
             anchor,
+            lifts,
         );
         let grid_scroll = frame.scroll.grid + frame.scroll.document + frame.scroll.scrollback;
         self.text.prepare_cursor_clip(
@@ -3217,8 +3220,8 @@ mod tests {
     use stoatty_protocol::command::Edge;
     use stoatty_term::{
         grid::{
-            BorderStyle, Grid, Icon, IconKind, Panel, PanelShadow, Rgb, Scrim, ScrollRegion,
-            UnderlineStyle,
+            BorderStyle, Cell, Grid, GridInset, Icon, IconKind, Panel, PanelShadow, Rgb, Scrim,
+            ScrollRegion, UnderlineStyle,
         },
         term::Damage,
     };
@@ -4197,6 +4200,49 @@ mod tests {
             over_marks == over_blank,
             "the pool paints the same pixels over the marks as over a blank grid",
         );
+    }
+
+    /// A glyph in a risen row draws into the cell above its own, half a cell
+    /// higher.
+    #[test]
+    fn a_risen_glyph_inks_the_cell_above() {
+        assert_eq!(cell_above_inked(|cell| cell.ch = 'M'), [false, true]);
+    }
+
+    /// A risen row's background fills the bottom half of the cell above its
+    /// own.
+    #[test]
+    fn a_risen_background_fills_the_cell_above() {
+        assert_eq!(
+            cell_above_inked(|cell| cell.bg = Rgb::new(200, 0, 0)),
+            [false, true]
+        );
+    }
+
+    /// Whether the cell above row 1 of column 1 shows ink once `mark` changes
+    /// that cell, first on a plain grid and then under an inset that raises
+    /// row 1 half a cell.
+    fn cell_above_inked(mark: impl Fn(&mut Cell)) -> [bool; 2] {
+        let (device, queue) = require_headless_device();
+        let ground = Rgb::new(0, 0, 90);
+        let (target, mut renderer) = readback_renderer(&device, ground);
+        let (rows, cols) = renderer.grid_size();
+        let mut grid = filled_grid(rows, cols, ground);
+        mark(grid.get_mut(1, 1));
+        let mut above = |grid: &Grid| {
+            let shot = draw_covered(&device, &queue, &mut renderer, &target, grid, &[]);
+            inked(&shot, 0, 1, [0, 0, 90])
+        };
+
+        let plain = above(&grid);
+        grid.set_insets(&[GridInset {
+            top: 0,
+            left: 0,
+            width: cols as u16,
+            height: rows as u16,
+            inset: 18,
+        }]);
+        [plain, above(&grid)]
     }
 
     /// A pool that skips the clear leaves its cells of the clear color to what

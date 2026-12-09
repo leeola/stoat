@@ -11,7 +11,7 @@
 use crate::{
     atlas::{AtlasKind, GlyphAtlas, GlyphInfo},
     render::{
-        CellMetrics, CompositeSlot, CompositeSlots, Cover, Frame, GLOBALS_SLOT_STRIDE,
+        CellLifts, CellMetrics, CompositeSlot, CompositeSlots, Cover, Frame, GLOBALS_SLOT_STRIDE,
         GLOBALS_SLOTS, GridVersion, HostRide, MAX_COMPOSITE_POOLS, Occluder, OccluderBuffer,
         PoolOccluders, RowAnchor, SketchReveal, exposed_rows, globals_offset, globals_slot_index,
         overlay, rgb_f32, row_len, row_uploads,
@@ -582,6 +582,13 @@ pub struct TextPass {
     /// through the globals uniform rather than through the split, so a region
     /// that only scrolled keeps the instances it had.
     last_region_rect: Option<(u16, u16, u16, u16)>,
+    /// The lifts the live grid's glyph and underline instances were built
+    /// with, which the per-row rebuilds read.
+    ///
+    /// Each instance carries its cell's rise, so new lifts rebuild every row,
+    /// and so does a scroll under lifts that raise anything, since it moves a
+    /// row's instances to a row that may rise by another amount.
+    last_lifts: CellLifts,
     /// The group-0 layout the four globals bind groups share, kept so they can
     /// be rebuilt when either occluder buffer reallocates.
     globals_layout: BindGroupLayout,
@@ -1190,6 +1197,7 @@ impl TextPass {
             row_offset: 0,
             grid_rows: 0,
             last_region_rect: None,
+            last_lifts: CellLifts::default(),
             globals_layout,
             occluders,
             composite_occluders,
@@ -1546,6 +1554,10 @@ impl TextPass {
     /// screen-anchored run on the last row, or an overlay that reaches that
     /// row, moves onto it.
     ///
+    /// `lifts` raises the glyphs and underlines of the grid's inset rects, and
+    /// the glyph redrawn in the cursor with them. The screen-anchored runs and
+    /// overlays stay where they are declared.
+    ///
     /// Runs in two phases: every visible glyph is rasterized first (which may
     /// grow the atlas), then each glyph's atlas sub-rect is read once the atlas
     /// has reached its final size, so normalized coordinates stay valid.
@@ -1563,6 +1575,7 @@ impl TextPass {
         anchored: &[HostRide],
         covered: &[[u32; 4]],
         row_anchor: RowAnchor,
+        lifts: CellLifts,
     ) {
         let cursor = frame.cursor;
         let scroll = frame.scroll;
@@ -1570,6 +1583,9 @@ impl TextPass {
         let decoration_damage = frame.decoration_damage;
 
         self.carry_caches_across_scroll(grid.rows(), frame.scrolled_rows);
+        let lifts_moved =
+            lifts != self.last_lifts || (!lifts.is_empty() && frame.scrolled_rows != 0);
+        self.last_lifts = lifts;
 
         // Upload one occluder per live panel, shared by the three globals bind
         // groups. Only the static globals carry a non-zero panel count, so only
@@ -1612,7 +1628,7 @@ impl TextPass {
 
         // Underlines are built first, before the glyph path can return early on
         // an all-blank grid: an underlined space has no glyph but still draws.
-        self.prepare_underlines(device, queue, grid, damage);
+        self.prepare_underlines(device, queue, grid, damage, lifts_moved);
 
         self.atlas.begin_frame();
         let atlas_dims = self.atlas.texture_dims();
@@ -1758,7 +1774,7 @@ impl TextPass {
         let build = grid_build(
             rebuilt.is_empty(),
             self.exposed_from.is_some(),
-            region_rect != self.last_region_rect,
+            region_rect != self.last_region_rect || lifts_moved,
             self.atlas.content_epoch(),
             self.grid_atlas_epoch,
         );
@@ -1854,6 +1870,7 @@ impl TextPass {
                     content.window(window.clone()),
                     RowRotation::unrotated(),
                     [0.0; 2],
+                    CellLifts::default(),
                     base,
                 );
                 self.overlay_windows.push(window);
@@ -2362,7 +2379,14 @@ impl TextPass {
             let at = rotation.slot(row);
             let before = underline_rows[at].len();
             underline_rows[at].clear();
-            build_underline_row_into(grid, row, metrics, rotation, &mut underline_rows[at]);
+            build_underline_row_into(
+                grid,
+                row,
+                metrics,
+                rotation,
+                CellLifts::default(),
+                &mut underline_rows[at],
+            );
             if underline_rows[at].len() != before {
                 underline_from = Some(underline_from.map_or(at, |held: usize| held.min(at)));
             }
@@ -2528,6 +2552,7 @@ impl TextPass {
                 &glyph_rows[at],
                 rotation,
                 origin_cells,
+                CellLifts::default(),
                 &mut glyph_instances[at],
             );
             if glyph_instances[at].len() != before {
@@ -2566,6 +2591,7 @@ impl TextPass {
             &pending,
             rotation,
             origin_cells,
+            CellLifts::default(),
             &mut cursor_glyphs,
         );
         let target = self.composite_slots.entry(pool, || new_slot(device));
@@ -2690,6 +2716,12 @@ impl TextPass {
     /// `origin` is the region origin in cells written into those same globals,
     /// so the pixel snap lands on the absolute screen grid rather than the
     /// region's. A screen-anchored draw passes zero.
+    ///
+    /// `lifts` raises each glyph by its cell's rise. A cell risen under a held
+    /// cell keeps its top where the held cell ends, so its glyph loses what
+    /// reaches above that top, and a glyph with nothing left is dropped. A
+    /// screen-anchored or pool draw passes the default, which raises nothing.
+    #[allow(clippy::too_many_arguments)]
     fn build_text_instances_into(
         &mut self,
         device: &Device,
@@ -2697,6 +2729,7 @@ impl TextPass {
         pending: &[PendingGlyph],
         rotation: RowRotation,
         origin: [f32; 2],
+        lifts: CellLifts,
         out: &mut Vec<TextInstance>,
     ) {
         out.clear();
@@ -2769,16 +2802,25 @@ impl TextPass {
                 },
             };
 
+            let rise = lifts.rise_at(glyph.row, glyph.col);
             let (texel_origin, texel_size) = pack_atlas_rect(info);
-            out.push(TextInstance {
-                pos: [pos[0], pos[1] - glyph.row as f32 * self.face.metrics.height],
+            let mut instance = TextInstance {
+                pos: [
+                    pos[0],
+                    pos[1] - glyph.row as f32 * self.face.metrics.height - rise,
+                ],
                 dim: pack_dim(dim),
                 texel_origin,
                 texel_size,
                 fg: pack_fg(glyph.fg, info.kind),
                 seq: UNOCCLUDED_SEQ,
                 row: rotation.slot(glyph.row) as u32,
-            });
+            };
+            let cut = rise > 0.0 && lifts.held(glyph.row as f32 - 1.0, glyph.col as f32);
+            if cut && !cut_above_row_top(&mut instance) {
+                continue;
+            }
+            out.push(instance);
         }
     }
 
@@ -3195,26 +3237,40 @@ impl TextPass {
     ///
     /// Underline is a VT cell attribute, so `damage` tracks it. Unchanged rows reuse
     /// last frame's [`Self::underline_row_instances`], while damaged rows, and every
-    /// row on `Damage::Full` or a resize, rebuild. Scroll rides the globals uniform
+    /// row on `Damage::Full`, a resize, or `lifts_moved`, rebuild. An underline
+    /// carries its cell's rise as a glyph does. Scroll rides the globals uniform
     /// and the rotation, so a scroll-only frame rewrites from the lowest slot it
     /// emptied and leaves the rest of the buffer untouched.
     ///
     /// The rebuilt slots are patched where they sit, adjacent ones sharing a write.
     /// A slot that came back a different length displaced the slots after it, so
     /// from there to the end the buffer is rewritten as one span.
-    fn prepare_underlines(&mut self, device: &Device, queue: &Queue, grid: &Grid, damage: &Damage) {
+    fn prepare_underlines(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        grid: &Grid,
+        damage: &Damage,
+        lifts_moved: bool,
+    ) {
         let rows = grid.rows();
-        let stale = self.underline_row_instances.len() != rows;
-        if stale {
+        let resized = self.underline_row_instances.len() != rows;
+        if resized {
             self.underline_row_instances = vec![Vec::new(); rows];
         }
 
-        underline_rows_to_build(damage, rows, stale, &mut self.underline_rows_to_build);
+        underline_rows_to_build(
+            damage,
+            rows,
+            resized || lifts_moved,
+            &mut self.underline_rows_to_build,
+        );
         if self.underline_rows_to_build.is_empty() && self.exposed_from.is_none() {
             return;
         }
 
         let metrics = self.face.metrics;
+        let lifts = self.last_lifts;
         let rotation = self.grid_rotation();
         let mut rewrite_from = self.exposed_from;
         {
@@ -3229,7 +3285,7 @@ impl TextPass {
                 let held = built.len();
 
                 built.clear();
-                build_underline_row_into(grid, row, metrics, rotation, built);
+                build_underline_row_into(grid, row, metrics, rotation, lifts, built);
 
                 if built.len() != held {
                     rewrite_from = Some(rewrite_from.map_or(slot, |from| from.min(slot)));
@@ -3773,7 +3829,15 @@ impl TextPass {
         let mut pending = mem::take(&mut self.cursor_pending_scratch);
         cursor_cell_glyphs_into(grid, &self.glyph_row_cache, rotation, cell, &mut pending);
         let mut built = mem::take(&mut self.cursor_glyph_scratch);
-        self.build_text_instances_into(device, queue, &pending, rotation, [0.0; 2], &mut built);
+        self.build_text_instances_into(
+            device,
+            queue,
+            &pending,
+            rotation,
+            [0.0; 2],
+            self.last_lifts,
+            &mut built,
+        );
         self.cursor_pending_scratch = pending;
 
         let held: &[u8] = bytemuck::cast_slice(&self.cursor_glyphs);
@@ -4048,6 +4112,7 @@ impl TextPass {
                     &outside_pending,
                     rotation,
                     [0.0; 2],
+                    self.last_lifts,
                     &mut plain,
                 );
                 self.build_text_instances_into(
@@ -4056,6 +4121,7 @@ impl TextPass {
                     &inside_pending,
                     rotation,
                     [0.0; 2],
+                    self.last_lifts,
                     &mut inside,
                 );
                 self.plain_pending_scratch = outside_pending;
@@ -4063,7 +4129,13 @@ impl TextPass {
             },
             None => {
                 self.build_text_instances_into(
-                    device, queue, &glyphs, rotation, [0.0; 2], &mut plain,
+                    device,
+                    queue,
+                    &glyphs,
+                    rotation,
+                    [0.0; 2],
+                    self.last_lifts,
+                    &mut plain,
                 );
                 inside.clear();
             },
@@ -4652,6 +4724,10 @@ enum GridBuild {
 /// wrong height. Patching the damaged rows would not move the undamaged ones
 /// the rectangle now covers, so this is a full rebuild rather than a patch.
 ///
+/// New lifts, or a scroll under lifts that raise anything, rebuild the same
+/// way. Each instance carries its cell's rise, and the cells whose rise
+/// changed need not be damaged. `placement_moved` carries either reason.
+///
 /// A scroll that emptied a slot is a patch even with nothing rebuilt. The rows
 /// it kept are already where they belong and need no write, but the emptied
 /// slot's instances are still in the buffer and would keep painting, now as
@@ -4659,11 +4735,11 @@ enum GridBuild {
 fn grid_build(
     rebuilt_empty: bool,
     slots_emptied: bool,
-    region_moved: bool,
+    placement_moved: bool,
     current_epoch: u64,
     cached_epoch: u64,
 ) -> GridBuild {
-    if current_epoch != cached_epoch || region_moved {
+    if current_epoch != cached_epoch || placement_moved {
         GridBuild::RebuildAll
     } else if rebuilt_empty && !slots_emptied {
         GridBuild::Reuse
@@ -5390,6 +5466,33 @@ fn pack_atlas_rect(info: GlyphInfo) -> ([u16; 2], [u16; 2]) {
     )
 }
 
+/// Cut the part of `instance`'s quad that lies above the top of its row.
+///
+/// The texel rect moves down by the same share of the bitmap, so the part left
+/// draws as it did. Answers `false` when nothing of the quad is left.
+///
+/// The texel rect moves by whole texels, so a quad that draws its bitmap at
+/// another scale keeps the cut within half a texel of its share.
+fn cut_above_row_top(instance: &mut TextInstance) -> bool {
+    let cut = -instance.pos[1];
+    if cut <= 0.0 {
+        return true;
+    }
+    let height = f32::from(instance.dim[1]) / (1 << DIM_FRACTION_BITS) as f32;
+    if cut >= height {
+        return false;
+    }
+    let texels = (cut / height * f32::from(instance.texel_size[1])).round() as u16;
+    if texels >= instance.texel_size[1] {
+        return false;
+    }
+    instance.pos[1] = 0.0;
+    instance.dim[1] = pack_dim([0.0, height - cut])[1];
+    instance.texel_origin[1] += texels;
+    instance.texel_size[1] -= texels;
+    true
+}
+
 /// The integer scale to rasterize a cell's glyph at, or `None` to draw no glyph.
 ///
 /// A blank cell and a [`Scale::Covered`] cell (inside a scaled glyph's block but
@@ -5685,7 +5788,8 @@ fn slots_of_rows(rotation: RowRotation, rows: &[usize], out: &mut Vec<usize>) {
     out.sort_unstable();
 }
 
-/// One underline instance per underlined cell in `row`, in column order.
+/// One underline instance per underlined cell in `row`, in column order, with
+/// no cell risen.
 #[cfg(test)]
 fn build_underline_row(
     grid: &Grid,
@@ -5694,7 +5798,7 @@ fn build_underline_row(
     rotation: RowRotation,
 ) -> Vec<UnderlineInstance> {
     let mut out = Vec::new();
-    build_underline_row_into(grid, row, metrics, rotation, &mut out);
+    build_underline_row_into(grid, row, metrics, rotation, CellLifts::default(), &mut out);
     out
 }
 
@@ -5704,21 +5808,39 @@ fn build_underline_row(
 ///
 /// `rotation` must be the one the globals of the draw these are bound to
 /// carry, since each instance stores its slot rather than its row.
+///
+/// `lifts` raises each underline by its cell's rise. A cell risen under a held
+/// cell keeps its top where the held cell ends, so its underline draws nothing
+/// once the rise lifts the underline's band above that top.
 fn build_underline_row_into(
     grid: &Grid,
     row: usize,
     metrics: CellMetrics,
     rotation: RowRotation,
+    lifts: CellLifts,
     out: &mut Vec<UnderlineInstance>,
 ) {
+    // The band that `underline_coverage` in shaders/text.wgsl draws centers
+    // 0.87 of a cell down and reaches less than 3 px above that center, so a
+    // rise past this depth lifts the band above its cell's top. The floor of
+    // zero keeps the underline of a cell that does not rise.
+    let band_depth = (metrics.height * 0.87 - 3.0).max(0.0);
+
     for col in 0..grid.cols() {
         let cell = grid.get(row, col);
         let Some(style) = underline_style_flag(cell.underline) else {
             continue;
         };
 
+        let rise = lifts.rise_at(row, col);
+        if rise > band_depth && lifts.held(row as f32 - 1.0, col as f32) {
+            continue;
+        }
+
+        // Taken from zero rather than negated, which would give a cell that
+        // does not rise -0.0 rather than the +0.0 of its row top.
         out.push(UnderlineInstance {
-            cell_pos: [col as f32 * metrics.width, 0.0],
+            cell_pos: [col as f32 * metrics.width, 0.0 - rise],
             color: rgb_f32(cell.underline_color),
             style,
             row: rotation.slot(row) as u32,
