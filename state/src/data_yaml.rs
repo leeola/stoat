@@ -16,6 +16,7 @@ use stoat_kit::{
     doc::{
         Doc, DocBuilder, Form, Format, NodeId,
         problem::{Level, Problem, ProblemKind},
+        token::TokenKind,
     },
     temporal::Temporal,
     value::Scalar,
@@ -48,6 +49,19 @@ enum Quoting {
     Double,
 }
 
+/// What the leaves under a node of the tree spell, which decides the kinds
+/// of their tokens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// A mapping's key, whose text and quotes color as a key's.
+    Key,
+    /// A value, whose text and quotes color as a string's.
+    Value,
+    /// A stretch the grammar could not parse, whose bytes all color as an
+    /// error.
+    Error,
+}
+
 /// Reads `text`, the YAML file `name`, into a document, from the tree that
 /// `language`, the editor's YAML grammar, parses.
 ///
@@ -64,11 +78,18 @@ enum Quoting {
 /// `>`, chomped as its header says. A tag is skipped, so `!!str 12` reads as
 /// 12.
 ///
+/// The document holds a token for each leaf of the tree, so an editor colors
+/// the file as it colors JSON and RON. A key's text and quotes color as a
+/// key's, and a value's as a string's. An anchor, an alias, and a tag color
+/// as a type name, and YAML's indicators, such as `:`, `-`, `|`, and `---`,
+/// as punctuation. A directive's parts take no token.
+///
 /// Every text reads. Each stretch the grammar could not parse records a
 /// [`ProblemKind::Syntax`] error, as does each token it found missing, and
-/// the entries and items around them read as the tree holds them. A caller
-/// that shows the values refuses a document for which [`Doc::guessed`]
-/// answers.
+/// the entries and items around them read as the tree holds them. The bytes
+/// of such a stretch, and the text past the last document, take error
+/// tokens. A caller that shows the values refuses a document for which
+/// [`Doc::guessed`] answers.
 pub fn read(name: &str, text: Arc<str>, language: &Language) -> Arc<Doc> {
     let mut builder = DocBuilder::new(name, Arc::clone(&text));
     builder.set_format(Format::Yaml);
@@ -87,6 +108,7 @@ pub fn read(name: &str, text: Arc<str>, language: &Language) -> Arc<Doc> {
 
     walk.problems(tree.root_node());
     walk.stream(tree.root_node());
+    walk.tokens(tree.root_node());
     walk.builder.finish()
 }
 
@@ -549,6 +571,91 @@ impl<'a> Walk<'a> {
         out
     }
 
+    /// Records a token for each leaf of the tree under `root`, in text order,
+    /// and an error token over the text past the tree's end.
+    ///
+    /// A quoted scalar, a block scalar, and an error node record their leaves
+    /// and the bytes between them in one step, since those bytes lie in no
+    /// leaf.
+    fn tokens(&mut self, root: Node<'_>) {
+        let mut cursor = root.walk();
+        let mut parents: Vec<(Node<'_>, Role)> = Vec::new();
+        let mut role = role_of(None, None, root);
+        'walk: loop {
+            let node = cursor.node();
+            let gapped = node.is_error()
+                || matches!(
+                    node.kind(),
+                    "double_quote_scalar" | "single_quote_scalar" | "block_scalar"
+                );
+            if gapped {
+                self.gapped(node, role);
+            } else if node.child_count() == 0
+                && let Some(kind) = leaf_kind(node.kind(), role)
+            {
+                self.builder.token(kind, node.byte_range());
+            }
+
+            if !gapped && cursor.goto_first_child() {
+                parents.push((node, role));
+            } else {
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        break 'walk;
+                    }
+                    parents.pop();
+                }
+            }
+            role = role_of(parents.last().copied(), cursor.field_name(), cursor.node());
+        }
+
+        let tail = trimmed(self.text, root.end_byte()..self.text.len());
+        self.builder.token(TokenKind::Error, tail);
+    }
+
+    /// Records the tokens of `node`, a quoted scalar, a block scalar, or an
+    /// error node, in the role `role`, a token for each leaf under it and one
+    /// for each run of its bytes that lies in no leaf.
+    ///
+    /// A quoted scalar's runs are its text, blank space and all, as a JSON
+    /// string's runs are. A block scalar's runs and an error node's leave out
+    /// the blank space at their ends, the line break after a header and the
+    /// indent before a line.
+    fn gapped(&mut self, node: Node<'_>, role: Role) {
+        let gap = match role {
+            Role::Key => TokenKind::Key,
+            Role::Value => TokenKind::String,
+            Role::Error => TokenKind::Error,
+        };
+        let quoted = role != Role::Error && node.kind() != "block_scalar";
+        let text = self.text;
+        let run = |range: Range<usize>| match quoted {
+            true => range,
+            false => trimmed(text, range),
+        };
+
+        let mut at = node.start_byte();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            'leaves: loop {
+                while cursor.goto_first_child() {}
+                let leaf = cursor.node();
+                self.builder.token(gap, run(at..leaf.start_byte()));
+                if let Some(kind) = leaf_kind(leaf.kind(), role) {
+                    self.builder.token(kind, leaf.byte_range());
+                }
+                at = leaf.end_byte();
+
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        break 'leaves;
+                    }
+                }
+            }
+        }
+        self.builder.token(gap, run(at..node.end_byte()));
+    }
+
     /// The name an anchor or an alias spells, `defaults` for `&defaults` or
     /// `*defaults`.
     fn name(&self, node: Node<'_>) -> &'a str {
@@ -562,10 +669,7 @@ impl<'a> Walk<'a> {
     /// The bytes of `node` less the blank space at its ends, which the
     /// grammar counts into a block container or a broken stretch.
     fn span(&self, node: Node<'_>) -> Range<usize> {
-        let range = node.byte_range();
-        let text = self.slice(node);
-        let start = range.start + (text.len() - text.trim_start_matches(BLANK).len());
-        start..start + text.trim_matches(BLANK).len()
+        trimmed(self.text, node.byte_range())
     }
 }
 
@@ -866,12 +970,63 @@ fn folded<'t>(lines: impl Iterator<Item = &'t str>) -> String {
     out
 }
 
+/// The role of `node`, which stands in the field `field` of `parent`, a
+/// node and its role, or is the tree's root when `parent` is `None`.
+///
+/// A pair's key field holds a key and its value field a value, the nearest
+/// pair deciding. A node directly in a flow mapping is a key with no value,
+/// as `a` in `{a, b: 1}`. Any other node takes its parent's role.
+fn role_of(parent: Option<(Node<'_>, Role)>, field: Option<&str>, node: Node<'_>) -> Role {
+    if node.is_error() {
+        return Role::Error;
+    }
+    let Some((parent, role)) = parent else {
+        return Role::Value;
+    };
+
+    match field {
+        Some("key") if is_pair(parent) => Role::Key,
+        Some("value") if is_pair(parent) => Role::Value,
+        _ if parent.kind() == "flow_mapping" && node.kind() == "flow_node" => Role::Key,
+        _ => role,
+    }
+}
+
+/// The kind of the token of a leaf of the grammar's `kind` in the role
+/// `role`, or `None` for a leaf that takes no token, as a directive's parts.
+fn leaf_kind(kind: &str, role: Role) -> Option<TokenKind> {
+    let kind = match (kind, role) {
+        (_, Role::Error) => TokenKind::Error,
+        ("comment", _) => TokenKind::Comment,
+        (":" | "-" | "," | "[" | "]" | "{" | "}" | "?" | "|" | ">" | "---" | "...", _) => {
+            TokenKind::Punct
+        },
+        ("&" | "anchor_name" | "*" | "alias_name" | "tag", _) => TokenKind::TypeName,
+        ("integer_scalar" | "float_scalar", _) => TokenKind::Number,
+        ("boolean_scalar" | "null_scalar", _) => TokenKind::Literal,
+        ("escape_sequence", _) => TokenKind::Escape,
+        ("string_scalar" | "timestamp_scalar", Role::Key) => TokenKind::Key,
+        ("string_scalar" | "timestamp_scalar", _) => TokenKind::String,
+        ("\"" | "'", Role::Key) => TokenKind::KeyQuote,
+        ("\"" | "'", _) => TokenKind::StringQuote,
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// `range` of `text` less the blank space at its ends.
+fn trimmed(text: &str, range: Range<usize>) -> Range<usize> {
+    let slice = text.get(range.clone()).unwrap_or_default();
+    let start = range.start + (slice.len() - slice.trim_start_matches(BLANK).len());
+    start..start + slice.trim_matches(BLANK).len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{grammar, read};
     use std::{iter, sync::Arc};
     use stoat_kit::{
-        doc::{Doc, Form, NodeRef, problem::ProblemKind},
+        doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
         value::Scalar,
     };
     use stoat_language::LanguageRegistry;
@@ -909,6 +1064,14 @@ x: 1
                 Some(Scalar::Str(text)) => Some(text.to_string()),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// The tokens of `doc` in text order, each by its kind and its text.
+    fn colors(doc: &Arc<Doc>) -> Vec<(TokenKind, &str)> {
+        doc.tokens_in(0..doc.text().len())
+            .iter()
+            .map(|token| (token.kind, &doc.text()[token.span()]))
             .collect()
     }
 
@@ -1148,6 +1311,132 @@ x: 1
                 Some(Scalar::Null),
                 vec![(ProblemKind::TooDeep, 512..513)]
             ),
+        );
+    }
+
+    /// A pair colors its key apart from its value, and its anchor and its
+    /// comment by their own kinds.
+    #[test]
+    fn a_pair_colors_its_key_its_anchor_and_its_comment() {
+        let doc = doc("defaults: &defaults  # base\n  timeout: 30");
+
+        assert_eq!(
+            colors(&doc),
+            [
+                (TokenKind::Key, "defaults"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::TypeName, "&"),
+                (TokenKind::TypeName, "defaults"),
+                (TokenKind::Comment, "# base"),
+                (TokenKind::Key, "timeout"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::Number, "30"),
+            ],
+        );
+    }
+
+    /// A quoted scalar colors its quotes, the runs of its text, and its
+    /// escapes apart, and a run keeps its spaces.
+    #[test]
+    fn a_quoted_scalar_splits_at_its_escapes() {
+        let doc = doc("k: \"a\\tb\"\nj: ' c '\n");
+
+        assert_eq!(
+            colors(&doc),
+            [
+                (TokenKind::Key, "k"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::StringQuote, "\""),
+                (TokenKind::String, "a"),
+                (TokenKind::Escape, "\\t"),
+                (TokenKind::String, "b"),
+                (TokenKind::StringQuote, "\""),
+                (TokenKind::Key, "j"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::StringQuote, "'"),
+                (TokenKind::String, " c "),
+                (TokenKind::StringQuote, "'"),
+            ],
+        );
+    }
+
+    /// A collection that is a key colors its text as a key's, and so does a
+    /// flow mapping's key with no value.
+    #[test]
+    fn a_collection_key_and_a_bare_key_color_as_keys() {
+        let doc = doc("? [a]\n: {b, c: 1}\n");
+
+        assert_eq!(
+            colors(&doc),
+            [
+                (TokenKind::Punct, "?"),
+                (TokenKind::Punct, "["),
+                (TokenKind::Key, "a"),
+                (TokenKind::Punct, "]"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::Punct, "{"),
+                (TokenKind::Key, "b"),
+                (TokenKind::Punct, ","),
+                (TokenKind::Key, "c"),
+                (TokenKind::Punct, ":"),
+                (TokenKind::Number, "1"),
+                (TokenKind::Punct, "}"),
+            ],
+        );
+    }
+
+    /// A block scalar colors its header and its comment apart from its text,
+    /// and a tag colors as a type name.
+    #[test]
+    fn a_block_scalar_colors_its_header_apart_from_its_text() {
+        let doc = doc("- >- # c\n  x y\n- !!str true\n...\n");
+
+        assert_eq!(
+            colors(&doc),
+            [
+                (TokenKind::Punct, "-"),
+                (TokenKind::Punct, ">-"),
+                (TokenKind::Comment, "# c"),
+                (TokenKind::String, "x y"),
+                (TokenKind::Punct, "-"),
+                (TokenKind::TypeName, "!!str"),
+                (TokenKind::Literal, "true"),
+                (TokenKind::Punct, "..."),
+            ],
+        );
+    }
+
+    /// The bytes of a stretch the grammar could not parse color as errors,
+    /// those in no leaf among them, and so does a stray closer after the last
+    /// document.
+    #[test]
+    fn a_broken_stretch_and_a_stray_closer_color_as_errors() {
+        let broken = doc("a: 1\nb: [1, 2\nc: 3\n");
+        let stray = doc("a: 1\n---\n]\n");
+
+        assert_eq!(
+            [colors(&broken), colors(&stray)],
+            [
+                vec![
+                    (TokenKind::Key, "a"),
+                    (TokenKind::Punct, ":"),
+                    (TokenKind::Number, "1"),
+                    (TokenKind::Key, "b"),
+                    (TokenKind::Punct, ":"),
+                    (TokenKind::Error, "["),
+                    (TokenKind::Error, "1"),
+                    (TokenKind::Error, ","),
+                    (TokenKind::Error, "2"),
+                    (TokenKind::Error, "c: 3"),
+                ],
+                vec![
+                    (TokenKind::Key, "a"),
+                    (TokenKind::Punct, ":"),
+                    (TokenKind::Number, "1"),
+                    (TokenKind::Punct, "---"),
+                    (TokenKind::Error, "]"),
+                ],
+            ],
         );
     }
 }
